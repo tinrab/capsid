@@ -47,6 +47,7 @@ mod remote_logs;
 mod restarts;
 mod retention;
 mod runs;
+mod saves;
 mod scripts;
 mod secrets;
 mod sessions;
@@ -90,6 +91,7 @@ pub use measures::{
 pub use pools::PoolAccess;
 pub use projects::{Enforced, Spent};
 pub use runs::{NewInstance, Placement};
+pub use saves::leased;
 pub use scripts::HostChange;
 pub use sleep::Wake;
 pub use ssh_gateway::GatewayKey;

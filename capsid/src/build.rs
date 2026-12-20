@@ -5,6 +5,7 @@ use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_model::{
     EgressPolicy, Instance, Launch, RegistryReference, RequestId, Resources, RunSpec, Runtime,
+    Standby,
     api::route,
     bundle::Mount,
     image::{BUILD_IMAGE, BuildImageRequest, Preparation},
@@ -119,7 +120,8 @@ pub(crate) async fn run(mut args: BuildArgs, client: &Client, output: Output) ->
         name: format!("build-{}", &request[..8]).parse()?,
         auto_remove: true,
         sleep_after_ms: None,
-        sleep_standby: false,
+        standby: Standby::None,
+        standby_every_ms: None,
         launch,
     };
     let sandbox = create::start(client, run, output).await?;

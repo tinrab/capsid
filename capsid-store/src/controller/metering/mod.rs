@@ -163,7 +163,7 @@ fn stored(connection: &Connection) -> Result<Vec<(Owner, Meter, u64)>> {
             stored.push((
                 Owner::new(project, "checkpoint", id, name, &untagged),
                 Meter::SnapshotMibSeconds,
-                manifest.size_bytes().div_ceil(MIB),
+                checkpoint.places() * manifest.size_bytes().div_ceil(MIB),
             ));
         }
     }

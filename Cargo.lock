@@ -1972,6 +1972,7 @@ version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-core",
  "capsid-protocol",
+ "rustix 1.1.5",
  "socket2",
 ]
 
@@ -2009,6 +2010,7 @@ dependencies = [
  "capsid-image",
  "capsid-model",
  "capsid-protocol",
+ "capsid-relay",
  "capsid-task",
  "futures-util",
  "hyper",
@@ -2270,6 +2272,7 @@ dependencies = [
  "capsid-model",
  "capsid-placement",
  "capsid-protocol",
+ "capsid-relay",
  "capsid-runtime",
  "capsid-store",
  "capsid-worker",

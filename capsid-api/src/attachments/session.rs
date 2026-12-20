@@ -1,17 +1,14 @@
-use std::time::Duration;
-
 use axum::response::Response;
 use capsid_attachment::{Channel, Operation, Target, selection::Selection};
 use capsid_error::{Error, Result};
 use capsid_model::{RequestId, api::EXEC_PROTOCOL};
+use capsid_protocol::forwarding::GUEST_TIMEOUT;
 
 use crate::{
     ApiState,
     attachments::{Client, Held},
     sessions::Permit,
 };
-
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) async fn attach_session(
     state: &ApiState,
@@ -52,9 +49,8 @@ pub(crate) async fn open_session(
 ) -> Result<Channel> {
     let operation = Operation::Attach { exec_id, offset };
     let mut channel = state.cluster.attachments.open(target, operation).await?;
-    let event =
-        capsid_host::with_deadline(HANDSHAKE_TIMEOUT, "exec attachment", channel.read_frame())
-            .await??;
+    let event = capsid_host::with_deadline(GUEST_TIMEOUT, "exec attachment", channel.read_frame())
+        .await??;
     capsid_runtime::attached(event)?;
     Ok(channel)
 }

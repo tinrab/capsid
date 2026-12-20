@@ -14,12 +14,20 @@ pub(crate) struct Barrier {
     pause: Pause,
     // A barrier taken before launch captures a booted guest that clones share.
     before_launch: bool,
+    // Whether the guest's programs were told of the capture.
+    announced: bool,
 }
 
 impl Barrier {
-    pub(crate) fn new(checkpoint: CheckpointId, attempt: AttemptId, before_launch: bool) -> Self {
+    pub(crate) fn new(
+        checkpoint: CheckpointId,
+        attempt: AttemptId,
+        before_launch: bool,
+        announced: bool,
+    ) -> Self {
         Self {
             before_launch,
+            announced,
             status: Status {
                 version: VERSION,
                 checkpoint,
@@ -37,6 +45,10 @@ impl Barrier {
 
     pub(crate) fn before_launch(&self) -> bool {
         self.before_launch
+    }
+
+    pub(crate) fn announced(&self) -> bool {
+        self.announced
     }
 
     pub(crate) fn bind(&mut self, checkpoint: CheckpointId, attempt: AttemptId) -> Result<()> {
@@ -87,7 +99,7 @@ mod tests {
     #[test]
     fn test_restore_binding_fences_source_and_cannot_change_again() -> Result<()> {
         let (checkpoint, source, new) = (CheckpointId::new(), AttemptId::new(), AttemptId::new());
-        let mut barrier = Barrier::new(checkpoint, source, false);
+        let mut barrier = Barrier::new(checkpoint, source, false, true);
         assert!(barrier.bind(checkpoint, new).is_err());
         barrier.status.phase = Phase::Quiesced;
         assert!(barrier.bind(CheckpointId::new(), new).is_err());

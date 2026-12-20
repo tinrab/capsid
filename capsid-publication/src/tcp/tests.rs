@@ -18,10 +18,10 @@ use std::{
 use capsid_core::{testing::Result, thread::JoinExt as _};
 use capsid_model::publication::MAX_ROUTED_ATTEMPTS;
 use capsid_protocol::{
-    forwarding::{self, Request, Response},
+    forwarding::{MAX_CONNECTIONS, Request, Response},
     write_frame,
 };
-use capsid_relay::StopFlag;
+use capsid_relay::{StopFlag, Streams};
 use capsid_runtime::Channel;
 
 use super::*;
@@ -152,14 +152,14 @@ impl Guest {
         let (stopped, gate) = (stop.clone(), Arc::clone(&release));
         let worker = thread::spawn(move || {
             let mut connections = capsid_relay::Connections::default();
+            let streams = Streams::new(MAX_CONNECTIONS);
             while !stopped.is_stopped() {
                 match listener.accept() {
                     Ok((stream, _)) => {
                         let (sender, gate) = (sender.clone(), Arc::clone(&gate));
+                        let streams = streams.clone();
                         connections.spawn(move |stop| {
-                            let mut wire =
-                                capsid_relay::Handshake::new(OwnedFd::from(stream).into());
-                            let request = testing::accept_forwarding(&mut wire)?;
+                            let (mut wire, request) = testing::accept_forwarding(&streams, stream)?;
                             let accepted =
                                 request.attempt == attempt && request.port == binding.guest_port;
                             sender.send(request).map_err(io::Error::other)?;
@@ -372,7 +372,7 @@ fn test_a_full_replica_is_passed_over_until_one_of_its_connections_ends() -> Res
     let (full, free) = (AttemptId::new(), AttemptId::new());
     let connections = Connections::default();
     let last = connections.open(full).ok_or("full at once")?;
-    let _others = (1..forwarding::MAX_CONNECTIONS)
+    let _others = (1..MAX_CONNECTIONS)
         .map(|_| connections.open(full).ok_or("full too early"))
         .collect::<Result<Vec<_>, _>>()?;
     let alone = Routing::new(Backends::create(

@@ -1,9 +1,11 @@
-use std::{collections::BTreeMap, fs, path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, fs, os::fd::OwnedFd, path::PathBuf, sync::Arc};
 
 use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
 use capsid_host::{NOBODY, ServiceTask, StateRoot, net};
 use capsid_model::{AttemptId, Instance, ProcessIdentity, RuntimeMode};
+use capsid_protocol::forwarding::GUEST_TIMEOUT;
+use capsid_relay::Streams;
 use capsid_worker::InstanceFeed;
 use rustix::process;
 use tokio::{
@@ -162,9 +164,11 @@ async fn accept<G: AttemptGateway>(
 ) {
     let id = attempt.instance.attempt;
     let connections = gateway.connections(&attempt.instance);
+    let streams = Streams::new(connections);
     let result = net::serve_with_permits(
         listener,
-        Arc::new(Semaphore::new(connections)),
+        // Each stream may come back on another connection.
+        Arc::new(Semaphore::new(2 * connections)),
         stop,
         G::NAME,
         || {
@@ -175,11 +179,8 @@ async fn accept<G: AttemptGateway>(
         },
         move |stream| {
             let (attempt, gateway) = (Arc::clone(&attempt), Arc::clone(&gateway));
-            let permit = net::admit(&host, "host connection");
-            async move {
-                let _permit = permit?;
-                connection(gateway, attempt, stream).await
-            }
+            let (streams, host) = (streams.clone(), Arc::clone(&host));
+            async move { connection(gateway, attempt, streams, host, stream).await }
         },
     )
     .await;
@@ -193,9 +194,11 @@ async fn accept<G: AttemptGateway>(
 async fn connection<G: AttemptGateway>(
     gateway: Arc<G>,
     attempt: Arc<Attempt>,
-    stream: UnixStream,
+    streams: Streams,
+    host: Arc<Semaphore>,
+    mut connection: UnixStream,
 ) -> Result<()> {
-    let credentials = stream.peer_cred()?;
+    let credentials = connection.peer_cred()?;
     let peer = Peer {
         uid: credentials.uid(),
         pid: credentials
@@ -209,5 +212,21 @@ async fn connection<G: AttemptGateway>(
             G::NAME
         )));
     }
-    gateway.serve(attempt, stream).await
+
+    let open = capsid_host::with_deadline(
+        GUEST_TIMEOUT,
+        "guest stream",
+        net::read_frame(&mut connection),
+    )
+    .await??;
+    let connection = connection.into_std()?;
+    connection.set_nonblocking(false)?;
+    let wire = OwnedFd::from(connection);
+    // One that resumes a stream leaves it with whoever serves that stream.
+    let Some(stream) = streams.admit(open, wire.into())? else {
+        return Ok(());
+    };
+    let _permit = net::admit(&host, "host connection")?;
+    stream.set_nonblocking(true)?;
+    gateway.serve(attempt, UnixStream::from_std(stream)?).await
 }

@@ -7,7 +7,7 @@ use std::{
 use capsid_core::{Category, testing::Result};
 use capsid_database::StoreError;
 use capsid_model::{
-    EgressPolicy, InstanceSpec, NodeId, PublishedPort, RequestId, Runtime, RuntimeMode,
+    EgressPolicy, InstanceSpec, NodeId, PublishedPort, RequestId, Runtime, RuntimeMode, Standby,
     cluster::Labels,
     gpu::Kind,
     placement::Tolerations,
@@ -206,6 +206,21 @@ fn test_each_policy_field_refuses_what_it_does_not_allow() -> Result {
         ..testing::small_spec("open")
     };
     assert!(denied(create(&mut store, open))?.contains("--egress public"));
+
+    update(
+        &mut store,
+        PolicyUpdate {
+            standby: Some(Standby::Asleep),
+            ..PolicyUpdate::default()
+        },
+    )?;
+    let mut saved = InstanceSpec {
+        standby: Standby::Always,
+        ..testing::small_spec("saved")
+    };
+    assert!(denied(create(&mut store, saved.clone()))?.contains("--standby always"));
+    saved.standby = Standby::Asleep;
+    create(&mut store, saved)?;
     Ok(())
 }
 

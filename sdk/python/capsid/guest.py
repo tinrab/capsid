@@ -244,8 +244,9 @@ def lifecycle(
     """Yield this sandbox's own lifecycle events, forever.
 
     `sleeping` comes as it is about to be captured, to sleep or for a checkpoint
-    or a move; `woke`, with `slept_ms`, after it continues from a capture; and
-    `forked` in a fork. Each has a `sequence`, numbered from 1 since the sandbox
+    or a move; `woke`, with `slept_ms`, after it continues from a capture;
+    `forked` in a fork; and `restored`, with `lost_ms`, when it went back to its
+    last save. Each has a `sequence`, numbered from 1 since the sandbox
     booted, and `after` resumes past one.
     """
     while True:

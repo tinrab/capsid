@@ -154,20 +154,22 @@ Ceilings of counts and sizes, such as `function_steps`, `durable_shards`, `durab
 
 What a project may do.
 
-| Option            | Values                                                                          | `default` profile       | `unrestricted` profile |
-| ----------------- | ------------------------------------------------------------------------------- | ----------------------- | ---------------------- |
-| `--runtimes`      | `firecracker`, `gvisor`, `docker`, `host`                                       | `firecracker`, `gvisor` | All but `host`         |
-| `--gpu-kinds`     | `all`, `none`, or kinds such as `h100-80gb,l4-24gb`                             | `none`                  | `all`                  |
-| `--gpu-runtimes`  | Where an instance can have a GPU: `gvisor`, `docker`                            | `gvisor`                | `gvisor`, `docker`     |
-| `--host-ports`    | A range such as `20000-20999`, or `none`                                        | `none`                  | All                    |
-| `--public-bind`   | Whether ports can be published on addresses other than loopback                 | `false`                 | `true`                 |
-| `--egress`        | `none`, `policies`, or `public`                                                 | `public`                | `public`               |
-| `--network-speed` | What an instance can send, and receive, in a second, up to `1GiB`               | `8MiB`                  | `1GiB`                 |
-| `--placement`     | Labels that workers must have                                                   | None                    | None                   |
-| `--tolerations`   | Taints its instances tolerate: a list, `any`, or `none`                         | `none`                  | `any`                  |
-| `--destination`   | Where Capsid may connect for it: `any`, `public`, or `HOST:PORT`                | Nowhere                 | `any`                  |
-| `--hosts`         | Names for its [routes](/docs/concepts/routes#names): `any`, `none`, or a domain | `none`                  | `any`                  |
-| `--public-routes` | Whether a route can work without a key                                          | `true`                  | `true`                 |
+| Option            | Values                                                                                                                           | `default` profile       | `unrestricted` profile |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------- | ----------------------- | ---------------------- |
+| `--runtimes`      | `firecracker`, `gvisor`, `docker`, `host`                                                                                        | `firecracker`, `gvisor` | All but `host`         |
+| `--gpu-kinds`     | `all`, `none`, or kinds such as `h100-80gb,l4-24gb`                                                                              | `none`                  | `all`                  |
+| `--gpu-runtimes`  | Where an instance can have a GPU: `gvisor`, `docker`                                                                             | `gvisor`                | `gvisor`, `docker`     |
+| `--host-ports`    | A range such as `20000-20999`, or `none`                                                                                         | `none`                  | All                    |
+| `--public-bind`   | Whether ports can be published on addresses other than loopback                                                                  | `false`                 | `true`                 |
+| `--egress`        | `none`, `policies`, or `public`                                                                                                  | `public`                | `public`               |
+| `--network-speed` | What an instance can send, and receive, in a second, up to `1GiB`                                                                | `8MiB`                  | `1GiB`                 |
+| `--placement`     | Labels that workers must have                                                                                                    | None                    | None                   |
+| `--tolerations`   | Taints its instances tolerate: a list, `any`, or `none`                                                                          | `none`                  | `any`                  |
+| `--destination`   | Where Capsid may connect for it: `any`, `public`, or `HOST:PORT`                                                                 | Nowhere                 | `any`                  |
+| `--hosts`         | Names for its [routes](/docs/concepts/routes#names): `any`, `none`, or a domain                                                  | `none`                  | `any`                  |
+| `--public-routes` | Whether a route can work without a key                                                                                           | `true`                  | `true`                 |
+| `--standby`       | The most a sandbox or a service may ask of its [standby](/docs/guides/survive-the-loss-of-a-host): `none`, `asleep`, or `always` | `always`                | `always`               |
+| `--standby-every` | The shortest time from one save of a running sandbox to the next, 1 minute to 1 day                                              | `1m`                    | `1m`                   |
 
 With `--hosts DOMAIN`, each project gets its own name below the domain, such as `acme.apps.example`, and a project below that one gets `shop.acme.apps.example`.
 For a domain that belongs to one customer, use `capsid project set acme --domain NAME`.
@@ -179,6 +181,10 @@ It doesn't change what instances can reach; that's `--egress`.
 A new network speed applies to each instance from its next start.
 
 If a change stops a function from starting sandboxes, its calls wait until the profile allows them again, and `capsid function inspect` says why.
+
+Each save of a sandbox with `standby = "always"` counts toward `--snapshots` on both workers that keep it.
+If a profile stops allowing `always`, the saves end and the sandbox runs on without them, with the reason in `capsid inspect`.
+A shorter interval than `--standby-every` is stretched to it.
 
 With a list of tolerations, all instances of the project tolerate those taints without asking.
 

@@ -82,6 +82,8 @@ Don't store the seal file next to your snapshots.
 
 A checkpoint holds a sandbox's memory and disk, and so any secret the sandbox read.
 Its files are encrypted wherever they are stored: on the worker that captured it, on the controllers that hold its export, and on any worker that fetched a copy to fork it.
+That includes the saves of a sandbox with `--standby always`, on both workers.
+
 Each checkpoint has a key of its own, and the project's key encrypts that key in the controller's database.
 Rotating the project's key moves checkpoint keys along with secrets, and purging the project deletes them, so a copy of a checkpoint left anywhere can't be opened after that.
 

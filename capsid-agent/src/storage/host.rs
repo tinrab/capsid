@@ -44,7 +44,7 @@ impl Gateway {
     // Sends one request and reads the answer to the end; the gateway closes
     // each connection after one answer.
     fn request(&self, method: &str, path: &str, body: &[u8], kind: &str) -> Result<Reply> {
-        let mut stream = self.transport.connect(ports::GUEST_API)?;
+        let mut stream = self.transport.open(ports::GUEST_API)?;
         stream.set_read_timeout(Some(READ_TIMEOUT))?;
         let head = format!(
             "{method} {PATH_PREFIX}{path} HTTP/1.1\r\nhost: capsid\r\nconnection: close\r\ncontent-type: {kind}\r\ncontent-length: {}\r\n\r\n",

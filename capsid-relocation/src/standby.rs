@@ -12,11 +12,7 @@ use crate::moves;
 pub(crate) fn sweep(context: &mut Context<'_>) -> Result<()> {
     context.store.advance_standbys(context.wall)?;
     for instance in context.store.standbys_wanted(context.wall)? {
-        let made = choose(context, &instance).and_then(|node| {
-            context.store.prepare_standby(instance.id, node)?;
-            Ok(())
-        });
-        match made {
+        match prepare(context, &instance) {
             Err(error) if error.is_infrastructure() => return Err(error),
             Err(error) => context
                 .store
@@ -27,21 +23,30 @@ pub(crate) fn sweep(context: &mut Context<'_>) -> Result<()> {
     Ok(())
 }
 
-// The worker for a standby, if it can be under another value of the label that
-// the sandbox's rules spread by.
-fn choose(context: &Context<'_>, instance: &Instance) -> Result<NodeId> {
+fn prepare(context: &mut Context<'_>, instance: &Instance) -> Result<()> {
     let checkpoint = context
         .store
         .resumable_checkpoint(instance)?
         .ok_or_else(|| Error::busy("the sandbox is not at rest"))?;
     let candidates = moves::copy_candidates(context, &checkpoint)?;
+    let node = choose(context, instance, &candidates)?;
+    Ok(context.store.prepare_standby(instance.id, node)?)
+}
+
+// The worker for a standby, if it can be under another value of the label that
+// the sandbox's rules spread by.
+pub(crate) fn choose(
+    context: &Context<'_>,
+    instance: &Instance,
+    candidates: &[Candidate],
+) -> Result<NodeId> {
     if let Some(key) = &instance.spec.placement.spread {
         let online = placement_candidates(context.root, context.store)?;
         let own = online
             .iter()
             .find(|candidate| candidate.node == instance.worker)
             .and_then(|candidate| label(candidate, key));
-        let mut apart = candidates.clone();
+        let mut apart = candidates.to_vec();
         apart.retain(|candidate| {
             let value = label(candidate, key);
             value.is_some() && value != own
@@ -56,7 +61,7 @@ fn choose(context: &Context<'_>, instance: &Instance) -> Result<NodeId> {
     }
     Ok(context
         .store
-        .place_relocation(instance, None, false, &candidates)?)
+        .place_relocation(instance, None, false, candidates)?)
 }
 
 fn label<'a>(candidate: &'a Candidate, key: &str) -> Option<&'a str> {

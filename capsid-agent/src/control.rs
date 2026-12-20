@@ -126,10 +126,15 @@ impl<'a> Control<'a> {
 
         let request: GuestRequest = decode_frame(&body)?;
         self.prepare_checkpoint(&request)?;
+        let attempt = self.agent.attempt();
         let result = self.agent.handle(request);
-        if self.agent.is_checkpointing() {
+        // What was attached to the source of a capture doesn't belong to the
+        // attempt that was restored from it.
+        if self.agent.attempt() != attempt {
             self.attachments = None;
-        } else if self.attachments.is_none() {
+        }
+
+        if self.attachments.is_none() && !self.agent.is_checkpointing() {
             self.attachments = Some(Attachments::start(self.boot, self.transport, self.agent)?);
         }
 
@@ -145,10 +150,10 @@ impl<'a> Control<'a> {
         Ok(())
     }
 
-    // Attachments hold guest sockets open; a checkpoint must close them before
-    // quiescing and reopen them when the barrier is released.
+    // Attachments hold guest sockets open. Where those can't be saved, they must
+    // close before a checkpoint quiesces, and open when its barrier is released.
     fn prepare_checkpoint(&mut self, request: &GuestRequest) -> Result<()> {
-        if request.attempt_id != self.agent.attempt() {
+        if self.transport.outlives_capture() || request.attempt_id != self.agent.attempt() {
             return Ok(());
         }
 

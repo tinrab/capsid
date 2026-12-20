@@ -147,7 +147,7 @@ pub fn deliver(
             durable: false,
         },
     };
-    let mut guest = channel.connect(ports::COPY, copy::DEADLINE)?;
+    let mut guest = channel.open(ports::COPY, copy::DEADLINE)?;
     write_frame(&mut guest, &request)?;
     match read_frame(&mut guest)? {
         Response::Ready => {}

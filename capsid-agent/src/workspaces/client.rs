@@ -1,16 +1,12 @@
 use std::{
     fs, io,
-    os::fd::OwnedFd,
+    os::{fd::OwnedFd, unix::net::UnixStream},
     path::Path,
     process::{Child, Command, Stdio},
     time::Duration,
 };
 
-use capsid_guest::{
-    Error, Result, boot,
-    files::nonblocking,
-    transport::{Stream, Transport},
-};
+use capsid_guest::{Error, Result, boot, files::nonblocking, transport::Transport};
 use capsid_protocol::{
     AttemptId, VERSION, WorkspaceAttachmentId, WorkspaceGrantId,
     ports::WORKSPACE_CLIENT,
@@ -92,7 +88,7 @@ pub(crate) fn run(arguments: &ClientArguments) -> Result<()> {
     }
 
     let target = Path::new(SESSIONS).join(arguments.grant.to_string());
-    let mut stream = Transport::for_platform(boot.platform).connect(WORKSPACE_CLIENT)?;
+    let mut stream = Transport::for_platform(boot.platform).open(WORKSPACE_CLIENT)?;
     stream.set_read_timeout(Some(ADMISSION_TIMEOUT))?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
     write_frame(
@@ -206,7 +202,7 @@ impl Pending {
     }
 }
 
-fn pump(stream: &Stream, input: &fs::File, output: &fs::File, child: &mut Child) -> Result<()> {
+fn pump(stream: &UnixStream, input: &fs::File, output: &fs::File, child: &mut Child) -> Result<()> {
     let mut to_client = Pending::default();
     let mut to_storage = Pending::default();
     loop {

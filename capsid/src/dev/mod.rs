@@ -309,7 +309,8 @@ pub(crate) fn workload_spec(
             launch,
             seed: None,
             sleep_after_ms: None,
-            sleep_standby: false,
+            standby: None,
+            standby_every_ms: None,
         },
     }
 }

@@ -34,6 +34,10 @@ pub fn poll(context: &mut Context<'_>, sweep: bool) -> Result<()> {
             continue;
         }
 
+        if context.store.resumes_saved(instance)? {
+            continue;
+        }
+
         let advanced = advance(context, instance);
         context
             .failures

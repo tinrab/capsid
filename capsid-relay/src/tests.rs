@@ -64,11 +64,14 @@ fn test_partial_handshake_bytes_do_not_extend_absolute_deadline() -> io::Result<
             thread::sleep(Duration::from_millis(200));
         }
     });
-    let mut handshake = Handshake::new(socket(source));
     let started = Instant::now();
+    let mut handshake = Handshake {
+        socket: socket(source),
+        deadline: started + Duration::from_secs(1),
+    };
     let result = handshake.read_exact(&mut [0; 20]);
     assert!(result.is_err());
-    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(started.elapsed() < Duration::from_secs(2));
     drop(handshake);
     writer.join_named("writer")?;
     Ok(())

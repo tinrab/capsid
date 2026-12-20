@@ -32,8 +32,12 @@ use capsid_model::{
     management as remote,
     time::UnixMillis,
 };
-use capsid_protocol::{GuestResult, MAX_RESULT_CHUNK, copy, forwarding, ports, reason, session};
-use capsid_runtime::{Channel, DeadlineStream};
+use capsid_protocol::{
+    GuestResult, MAX_RESULT_CHUNK, copy,
+    forwarding::{self, GUEST_TIMEOUT},
+    ports, reason, session,
+};
+use capsid_runtime::Channel;
 use capsid_worker::management::transfer;
 use capsid_worker_journal::WorkerJournal;
 use capsid_workspace_host::{data, storage};
@@ -59,8 +63,6 @@ const RETRY_INTERVAL: Duration = Duration::from_millis(500);
 const LOG_INTERVAL: Duration = Duration::from_millis(50);
 
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
-
-const GUEST_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
 // What a worker serves attachments from besides its attempts.
 #[derive(Clone)]
@@ -432,7 +434,7 @@ impl Running<'_> {
             Operation::Tcp { port } => self.tcp(*port),
             Operation::Copy { request_id, action } => {
                 action.validate()?;
-                let mut wire = self.socket.connect(ports::COPY, GUEST_CONNECT_TIMEOUT)?;
+                let mut wire = self.socket.open(ports::COPY, GUEST_TIMEOUT)?;
                 capsid_protocol::write_frame(
                     &mut wire,
                     &copy::Request {
@@ -442,7 +444,7 @@ impl Running<'_> {
                         action: action.clone(),
                     },
                 )?;
-                Ok(Prepared::Guest(detach(wire)?))
+                Ok(Prepared::Guest(wire.detach()?))
             }
             Operation::Control { request_id, action } => {
                 if !matches!(
@@ -456,10 +458,10 @@ impl Running<'_> {
                     ));
                 }
 
-                framed(&self.socket.request(attempt, request_id, action.clone())?)
+                framed(&self.socket.request_patiently(attempt, request_id, action)?)
             }
             Operation::Attach { exec_id, offset } => {
-                let mut wire = self.socket.connect(ports::SESSION, GUEST_CONNECT_TIMEOUT)?;
+                let mut wire = self.socket.open(ports::SESSION, GUEST_TIMEOUT)?;
                 capsid_protocol::write_frame(
                     &mut wire,
                     &session::Attach {
@@ -470,7 +472,7 @@ impl Running<'_> {
                     },
                 )?;
                 // The controller consumes the guest's first event before upgrading the public API.
-                Ok(Prepared::Guest(detach(wire)?))
+                Ok(Prepared::Guest(wire.detach()?))
             }
             Operation::ManagedCopy { .. }
             | Operation::Logs { .. }
@@ -498,26 +500,13 @@ impl Running<'_> {
             ));
         }
 
-        let mut wire = self
-            .socket
-            .connect(ports::FORWARDING, forwarding::CONNECT_TIMEOUT)?;
-        capsid_protocol::write_frame(&mut wire, &forwarding::Request::attached(attempt, port))?;
-        let response: forwarding::Response = capsid_protocol::read_frame(&mut wire)?;
-        response.verify(attempt)?;
-        Ok(Prepared::Tcp(detach(wire)?))
+        let request = forwarding::Request::attached(attempt, port);
+        Ok(Prepared::Tcp(self.socket.forward(&request)?))
     }
 }
 
 fn framed(value: &impl Serialize) -> Result<Prepared> {
     Ok(Prepared::Result(capsid_protocol::encode_frame(value)?))
-}
-
-fn detach(wire: DeadlineStream) -> Result<UnixStream> {
-    let socket: UnixStream = wire.into_socket().into();
-    socket.set_read_timeout(None)?;
-    socket.set_write_timeout(None)?;
-    socket.set_nonblocking(true)?;
-    Ok(socket)
 }
 
 async fn serve(

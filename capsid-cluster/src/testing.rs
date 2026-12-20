@@ -185,6 +185,7 @@ impl Cluster {
             epoch,
             current,
             capsid_host::boot_time()?.ms,
+            Vec::new(),
         )?;
         Ok(ConnectedWorker {
             member,

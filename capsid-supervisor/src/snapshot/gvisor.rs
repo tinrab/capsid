@@ -9,7 +9,7 @@ use std::{
 };
 
 use capsid_attempt::SupervisorConfig;
-use capsid_checkpoint as checkpoint;
+use capsid_checkpoint::{self as checkpoint, Gate};
 use capsid_core::{IgnoreNotFound as _, Scratch, files, poll_until};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
@@ -142,6 +142,7 @@ pub(crate) fn freeze(
     process: &mut Process,
     disk: &Path,
     staging: &Path,
+    gate: &Gate,
 ) -> Result<Manifest, Failure> {
     let sandbox = Sandbox::of(state, &config.launch(), gvisor::settings(config)?);
     let channel = Channel::of(state, &config.launch());
@@ -150,7 +151,11 @@ pub(crate) fn freeze(
     fs::remove_file(sandbox.save_result()).ignore_not_found()?;
     let mut prepared = false;
     let saved = (|| {
-        let status = checkpoint::guest(config, &channel, Action::Prepare { checkpoint })?;
+        let prepare = Action::Prepare {
+            checkpoint,
+            announced: true,
+        };
+        let status = checkpoint::guest(config, &channel, prepare, gate)?;
         prepared = true;
         checkpoint::confirm_quiesced(config, &status, checkpoint)?;
         let memory_bytes = save(config, process, &sandbox, disk, staging)?;
@@ -182,6 +187,7 @@ pub(crate) fn freeze(
                         checkpoint,
                         captured: false,
                     },
+                    gate,
                 )
                 .ok()
                 .filter(|status| status.phase == Phase::Running),

@@ -60,7 +60,7 @@ fn receive(
     let action = Action::Tree {
         path: target.as_bytes().to_vec(),
     };
-    let mut guest = channel.connect(ports::COPY, action.deadline())?;
+    let mut guest = channel.open(ports::COPY, action.deadline())?;
     write_frame(
         &mut guest,
         &Request {

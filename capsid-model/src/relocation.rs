@@ -111,6 +111,11 @@ pub struct Relocation {
     // afterwards.
     pub wake: bool,
 
+    // When the save was taken that the sandbox went on from, since its worker
+    // was gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_at: Option<UnixMillis>,
+
     pub state: State,
 
     pub blocked: Option<String>,

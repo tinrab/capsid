@@ -5,7 +5,7 @@ use capsid_model::{
     DesiredState, IdempotentRequest, InstanceSpec, ObservedState, OperationKind, RequestId,
     Validate,
     api::Creation,
-    checkpoint::{self, Checkpoint, ForkRequest, RestoreReply, State},
+    checkpoint::{self, Checkpoint, ForkRequest, Purpose, RestoreReply, State},
     private_network::Attachment,
 };
 use capsid_store::{ControllerStore, NewInstance, PoolAccess};
@@ -49,7 +49,7 @@ impl Request for List {
             .store
             .list_checkpoints()?
             .into_iter()
-            .filter(|record| !matches!(record.state, State::Deleted))
+            .filter(|record| record.state != State::Deleted && record.purpose != Purpose::Save)
             .collect())
     }
 }
@@ -191,12 +191,6 @@ impl Request for Fork {
 
         if !matches!(record.state, State::Ready) {
             return Err(Error::conflict("checkpoint is not ready to fork"));
-        }
-
-        if record.in_place {
-            return Err(Error::conflict(
-                "an idle checkpoint restores only into its own sandbox",
-            ));
         }
 
         worker::validate_image(context.root, &template)?;

@@ -9,7 +9,7 @@ Restore it, and the programs inside carry on in the middle of whatever they were
 ## Taking one
 
 1. The worker gets the checkpoint's key from the leader and hands it to the VM's supervisor.
-2. The guest agent closes its own connections to the host and pauses the programs in the VM; connections the programs hold stay open, and break later.
+2. The guest agent pauses the programs in the VM. Their connections stay open, and those to other machines break in a copy.
 3. Firecracker pauses the VM and writes out its memory and CPU state, and the supervisor clones the private disk and each volume beside them.
 4. A checkpoint that keeps its sandbox running resumes the VM here.
 5. The supervisor encrypts the memory, the CPU state, and the disks into the checkpoint, and writes a list of all the files with their hashes.
@@ -21,7 +21,9 @@ The files are encrypted in 64 KiB pieces, each bound to its place in its file, a
 
 Stopping is the default because a checkpoint taken before a move or a stop shouldn't let the instance run on.
 With `capsid checkpoint create --keep-running`, the guest is paused only while its memory is written and its disks are cloned, which takes a reflink on XFS or Btrfs and a copy of each disk elsewhere.
-Its programs keep their memory and the connections they opened; exec sessions and connections to published ports end, as with any capture, and a program reading the guest API's events sees `resumed`.
+Its programs keep their memory and their connections, and a program reading the guest API's events sees `resumed`.
+Exec sessions, forwards, and connections to published ports go on as well, since they [outlive the vsock connection](/docs/architecture/guest-agent#streams-that-resume) that the capture cuts.
+Under gVisor they end.
 If something fails along the way, the VM is resumed too.
 
 ## Using one
@@ -156,7 +158,7 @@ A worker that is declared lost took the checkpoints with it, so what slept there
 
 ### Standbys
 
-A sandbox with `sleep_standby` gets the first half of a move when it has slept for a minute: another worker copies its checkpoint and a spare of each volume.
+A sandbox with a `standby` gets the first half of a move when it has slept for a minute: another worker copies its checkpoint and a spare of each volume.
 The instance's `sleep.standby` names the worker and the spares, and `whole_since` says that all of it has arrived.
 
 The standby takes over in two cases:
@@ -174,6 +176,30 @@ A standby that isn't whole is never used.
 It is also dropped when something else mounts one of the volumes, and when its worker drains or is lost; the next sweep then looks for another worker.
 
 A move to the standby's worker goes on from its copies, and a move elsewhere drops them.
+
+### Saves
+
+A sandbox with `standby = "always"` is captured again and again while it runs, as a running sandbox is when you [fork](/docs/guides/checkpoint-and-fork) it.
+A save is a checkpoint whose `purpose` is `save`, so it holds the volumes too: memory that expects a file as it was can't go on with a newer one.
+Nothing but its own sandbox can start from it, and `capsid checkpoint ls` leaves it out.
+
+The leader takes the saves in `capsid-store`'s `saves`, and `capsid-relocation` asks for them once a second.
+It picks the second worker before the capture, by the rules of a move, and keeps it from save to save.
+The instance's `saves.next` is the save being made and `saves.latest` the newest one that the second worker has whole.
+When `next` is whole, it takes the place of `latest`, whose files both workers delete.
+
+A save gives way to everything else that is asked of the sandbox, such as a stop, a checkpoint, a move, or a deploy.
+The supervisor seals it in a thread while the sandbox runs on, so a stop doesn't wait for it.
+
+If the sandbox ends without its own doing, it goes on from `saves.latest`:
+
+- Its worker restarted, or the VM or its supervisor died. The sandbox is restored where it was, and its volumes go back to the save.
+- Its worker is [unavailable](/docs/architecture/failures#leases). In one transaction, the instance changes workers, gets new volumes there under the old names, and starts. The restore fills the volumes from the save. After that it's a move that lands, shown by `capsid moves`, and the old worker removes what it has when it returns.
+
+A program that exits or fails by itself isn't restored, since it would do the same again.
+Its restart policy decides, and so it does if the sandbox ends again before it has a newer save.
+
+A sandbox that falls asleep keeps its last save until the standby of its sleep is whole.
 
 ## Storage
 

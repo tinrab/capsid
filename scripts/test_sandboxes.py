@@ -5,22 +5,27 @@ The suite imports `capsid.Sandbox` from `sdk/python` and runs it against a
 disposable daemon: commands that share files and a working directory, separate
 output streams and exit statuses, standard input, timeouts, background
 processes, file copies, more commands than the guest retains, reattaching by
-name, a lifetime that stops a forgotten sandbox, and forks of a running one.
+name, a lifetime that stops a forgotten sandbox, forks of a running one, and
+connections that lose nothing while it is captured three times.
 With `--cluster`, sandboxes also fork onto the other worker, move there and
 back, and move off a draining worker.
 """
 
 import contextlib
+import hashlib
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
 import scratch
 from acceptance_arguments import suite_parser
+from acceptance_http import unused_port
 from acceptance_network import stop
 from acceptance_process import terminal, wait_until
 from acceptance_suite import REPO, suite
@@ -93,6 +98,162 @@ CALL = (
     "import socket; connection = socket.create_connection(('db', 7000), timeout=10); "
     "print(connection.recv(100).decode(), end='')"
 )
+
+
+ECHO_PORT = 7100
+
+ECHO = f"""import shutil, socketserver
+class Echo(socketserver.StreamRequestHandler):
+    def handle(self):
+        shutil.copyfileobj(self.rfile, self.wfile, 4096)
+class Server(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+Server(("", {ECHO_PORT}), Echo).serve_forever()
+"""
+
+# Reads a ledger with one request, for as long as the host answers it.
+FOLLOW = """import urllib.request
+url = "http://127.0.0.1:7377/v1/ledgers/notes/entries?follow=true"
+with urllib.request.urlopen(url) as entries, open("/root/followed", "ab", 0) as out:
+    while piece := entries.read1():
+        out.write(piece)
+    out.write(b"ended")
+"""
+
+
+class Echoed:
+    """Sends numbered lines to an echo and reads them back, until it is stopped."""
+
+    def __init__(self, reader, writer, close):
+        self.writer, self.close = writer, close
+        self.sent, self.received = hashlib.sha256(), hashlib.sha256()
+        self.lines = 0
+        self.stopping = threading.Event()
+        self.threads = [
+            threading.Thread(target=self.send, daemon=True),
+            threading.Thread(target=self.receive, args=(reader,), daemon=True),
+        ]
+        for thread in self.threads:
+            thread.start()
+
+    def send(self):
+        while not self.stopping.is_set():
+            # Now a full connection, and now one with nothing to say.
+            for _ in range(500):
+                line = f"{self.lines:080}\n".encode()
+                self.writer.write(line)
+                self.sent.update(line)
+                self.lines += 1
+            self.writer.flush()
+            time.sleep(0.05 if self.lines % 10_000 else 2)
+        self.close()
+
+    def receive(self, reader):
+        while chunk := reader.read1(1 << 16):
+            self.received.update(chunk)
+
+    def whole(self):
+        self.stopping.set()
+        for thread in self.threads:
+            thread.join(60)
+        return self.lines > 0 and self.sent.digest() == self.received.digest()
+
+
+def echoed_by_port(port):
+    connection = socket.create_connection(("127.0.0.1", port), timeout=60)
+    return Echoed(
+        connection.makefile("rb"),
+        connection.makefile("wb"),
+        lambda: connection.shutdown(socket.SHUT_WR),
+    )
+
+
+def connections_live_through_captures(session, cli, image, report):
+    """Capture a sandbox three times while it is used in every way a host can."""
+    session.json("ledger", "create", "notes", "--max-size", "16MiB")
+    session.wait(
+        lambda: session.json("ledger", "inspect", "notes").get("sequencer"),
+        60,
+        description="a sequencer for the ledger",
+    )
+    published, forwarded = unused_port(), unused_port()
+    session.command(
+        "run", "-d", "--name", "talker", "--memory-mib", "256", "--egress", "none",
+        "-p", f"127.0.0.1:{published}:{ECHO_PORT}", "--ledger", "notes", image, "--",
+        "python3", "-c", ECHO,
+        timeout=300,
+    )  # fmt: skip
+    box = capsid.Sandbox.attach("talker", workdir="/root", cli=cli)
+    boot = "/proc/sys/kernel/random/boot_id"
+    before = (box.inspect()["attempt"], box.exec("cat", boot, check=True).text)
+    box.fs.write("/root/follow.py", FOLLOW)
+    box.exec("sh", "-c", "setsid python3 /root/follow.py </dev/null >/dev/null 2>&1 &")
+    capsid_command = [str(session.capsid), "--socket", str(session.socket_path)]
+    forward = subprocess.Popen(
+        [*capsid_command, "forward", "talker", f"{forwarded}:{ECHO_PORT}"],
+        stdout=subprocess.DEVNULL,
+        env=session.environment,
+    )
+    shell = subprocess.Popen(
+        [*capsid_command, "exec", "-i", "talker", "--", "cat"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        env=session.environment,
+    )
+    try:
+        uses = {
+            "published port": wait_until(
+                lambda: echoed_by_port(published), 60, ignored=(OSError,)
+            ),
+            "forward": wait_until(
+                lambda: echoed_by_port(forwarded), 60, ignored=(OSError,)
+            ),
+            "exec": Echoed(shell.stdout, shell.stdin, shell.stdin.close),
+        }
+        new = []
+        for number in range(3):
+            time.sleep(2)
+            lines = {name: use.lines for name, use in uses.items()}
+            saved = box.checkpoint()
+            # Opened right after the guest stood still, or while it did.
+            new.append(echoed_by_port(published))
+            session.command("ledger", "append", "notes", f"note {number}")
+            wait_until(
+                lambda lines=lines: all(
+                    uses[name].lines > count + 2000 for name, count in lines.items()
+                ),
+                60,
+                0.2,
+                description=f"every connection going on after capture {number}",
+            )
+            saved.remove()
+        whole = {name: use.whole() for name, use in uses.items()}
+        report["connections"] = {name: use.lines for name, use in uses.items()}
+        report.check(
+            "a port, a forward, and an exec lose no byte over three captures",
+            all(whole.values()) and shell.wait(60) == 0,
+        )
+        report.check(
+            "a connection opened after a capture works", all(use.whole() for use in new)
+        )
+    finally:
+        for process in (forward, shell):
+            process.terminate()
+            process.wait(timeout=30)
+    followed = wait_until(
+        lambda: b"note 2" in (read := box.fs.read("/root/followed")) and read,
+        30,
+        0.5,
+        description="what a program follows",
+    )
+    report.check(
+        "a request a program has open at the guest API goes on as well",
+        b"ended" not in followed,
+    )
+    after = (box.inspect()["attempt"], box.exec("cat", boot, check=True).text)
+    report.check("the sandbox is the one it was", before == after)
+    box.remove()
+    session.command("ledger", "rm", "notes")
 
 
 def call_db(sandbox):
@@ -839,6 +1000,8 @@ def main():
         session.command("volume", "rm", "work", timeout=120)
         session.command("dataset", "rm", "inputs")
         session.command("volume", "rm", f"{moved.name}-work", timeout=120)
+
+        connections_live_through_captures(session, cli, args.image, report)
 
         short = create(name="short", lifetime=5)
         started = time.monotonic()

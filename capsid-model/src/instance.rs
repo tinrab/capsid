@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AttemptId, CheckpointId, InstanceId, InstanceSpec, JobGroupId, NamedCreation, NodeId,
     OperationId, ProjectId, WorkloadId, access::Principal, gpu, relocation::VolumeMove,
-    restart::Control, time::UnixMillis,
+    restart::Control, standby::Saves, time::UnixMillis,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -252,9 +252,9 @@ pub struct Sleep {
 
     pub reason: SleepReason,
 
-    // For a sandbox with `sleep_standby`.
+    // For a sandbox with a `standby`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub standby: Option<Standby>,
+    pub standby: Option<SleepCopy>,
 
     // Why there is no standby; the next sweep tries again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -262,7 +262,7 @@ pub struct Sleep {
 }
 
 impl Sleep {
-    pub fn whole_standby(&self) -> Option<&Standby> {
+    pub fn whole_standby(&self) -> Option<&SleepCopy> {
         self.standby
             .as_ref()
             .filter(|standby| standby.whole_since.is_some())
@@ -273,7 +273,7 @@ impl Sleep {
 // spare of each volume.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Standby {
+pub struct SleepCopy {
     pub node: NodeId,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -355,6 +355,10 @@ pub struct Instance {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sleep: Option<Sleep>,
+
+    // For a sandbox whose standby is there while it runs.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub saves: Saves,
 
     // Why the last sleep or wake failed; the sandbox ran on as it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]

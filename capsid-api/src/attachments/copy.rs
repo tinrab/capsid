@@ -13,7 +13,7 @@ use capsid_model::{
     AttemptId,
     api::{CopyRequest, FILES_PROTOCOL},
 };
-use capsid_protocol::{copy, reason};
+use capsid_protocol::{copy, forwarding::GUEST_TIMEOUT, reason};
 use hyper::upgrade::Upgraded;
 use hyper_util::rt;
 use tokio::{
@@ -32,7 +32,6 @@ use crate::{
 
 const STOPPED_WAIT: Duration = Duration::from_secs(5);
 const STOPPED_POLL_INTERVAL: Duration = Duration::from_millis(50);
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 const FAILURE_REPORT_TIMEOUT: Duration = Duration::from_secs(2);
 const MANAGEMENT_ACCEPT_TIMEOUT: Duration = Duration::from_secs(35);
 const MANAGEMENT_ACCEPT_INTERVAL: Duration = Duration::from_millis(100);
@@ -108,7 +107,7 @@ async fn running(
 
     let mut channel = state.cluster.attachments.open(target, operation).await?;
     let response: copy::Response = capsid_host::with_deadline(
-        HANDSHAKE_TIMEOUT,
+        GUEST_TIMEOUT,
         "copy handshake (retry the original request identity to inspect its outcome)",
         channel.read_frame(),
     )
@@ -141,7 +140,7 @@ async fn acknowledge(channel: &mut attachment::Channel, receipt: &copy::Receipt)
     channel.shutdown().await?;
     let mut trailing = [0; 1];
     let count = capsid_host::with_deadline(
-        HANDSHAKE_TIMEOUT,
+        GUEST_TIMEOUT,
         "copy receipt acknowledgement",
         channel.read(&mut trailing),
     )

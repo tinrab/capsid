@@ -7,7 +7,7 @@ use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     DesiredState, Instance, InstanceId, NodeId, ObservedState, Operation, OperationKind, RequestId,
     Sleep, SleepReason, StartupStage,
-    checkpoint::{Checkpoint, CreateRequest, State},
+    checkpoint::{Checkpoint, CreateRequest, Purpose, State},
     failure::WORKER_LOST,
     private_network::Sleeper,
     relocation::Relocation,
@@ -18,8 +18,7 @@ use capsid_placement::Candidate;
 
 use crate::{
     controller::{
-        ControllerStore,
-        checkpoints::{self, Use},
+        ControllerStore, checkpoints,
         instances::{self, find_operation_for_request, get_operation_for_request, update_instance},
         placement,
         projects::quota,
@@ -119,9 +118,9 @@ impl ControllerStore {
             &instance,
             None,
             match reason {
-                SleepReason::Idle => Use::Idle,
-                SleepReason::Requested => Use::InPlace,
-                SleepReason::Moving => Use::Move,
+                SleepReason::Idle => Purpose::Idle,
+                SleepReason::Requested => Purpose::Sleep,
+                SleepReason::Moving => Purpose::Move,
             },
         )?;
         let mut instance = instances::find(&tx, id)?;

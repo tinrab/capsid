@@ -22,6 +22,7 @@ use crate::{
         failure,
         instances::{self, INSERT_ATTEMPT_HISTORY, update_instance},
         management,
+        saves::takeover::lapsed,
     },
 };
 
@@ -165,13 +166,27 @@ fn depart(tx: &Connection, instance: &Instance, released: bool) -> Result<Depart
 // with nothing but what was copied there. The worker it leaves keeps its files
 // until `release`.
 pub(crate) fn hand_over(tx: &Connection, id: InstanceId, node: NodeId) -> Result<Instance> {
-    let mut instance = instances::find(tx, id)?;
+    let instance = instances::find(tx, id)?;
     if !terminated(tx, &instance)? {
         return Err(StoreError::busy(
             "the instance's last attempt has not ended on its worker",
         ));
     }
+    leave(tx, instance, node)
+}
 
+// The same for an instance whose worker is gone, where its last attempt may run
+// no longer than its lease, which is over.
+pub(crate) fn take_over(tx: &Connection, id: InstanceId, node: NodeId) -> Result<Instance> {
+    let instance = instances::find(tx, id)?;
+    if !lapsed(tx, &instance)? {
+        return Err(StoreError::busy("the instance may run on its worker"));
+    }
+    leave(tx, instance, node)
+}
+
+fn leave(tx: &Connection, mut instance: Instance, node: NodeId) -> Result<Instance> {
+    let id = instance.id;
     if clearing(tx, id)?.contains(&node) {
         return Err(StoreError::busy(
             "the worker still removes what the instance left there",
@@ -200,7 +215,7 @@ pub(crate) fn hand_back(tx: &Connection, id: InstanceId) -> Result<Instance> {
         .ok_or_else(|| StoreError::conflict("the worker that the instance left is gone"))?;
     let departure = get(tx, id, origin.worker)?
         .ok_or_else(|| StoreError::corrupt("a departure is not stored under its worker"))?;
-    if !terminated(tx, &instance)? {
+    if !terminated(tx, &instance)? && !lapsed(tx, &instance)? {
         return Err(StoreError::busy(
             "the instance's last attempt has not ended on its worker",
         ));

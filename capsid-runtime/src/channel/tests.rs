@@ -138,8 +138,8 @@ fn test_a_guest_on_another_protocol_version_is_refused_with_both_versions() -> R
     Ok(())
 }
 
-#[tokio::test]
-async fn test_a_link_in_the_channel_leads_nowhere() -> Result {
+#[test]
+fn test_a_link_in_the_channel_leads_nowhere() -> Result {
     let temporary = tempfile::tempdir()?;
     let directory = temporary.path().join("channel");
     fs::create_dir(&directory)?;
@@ -155,11 +155,9 @@ async fn test_a_link_in_the_channel_leads_nowhere() -> Result {
             .connect(ports::GUEST, Duration::from_secs(1))
             .is_err()
     );
-    assert!(channel.connect_async(ports::GUEST).await.is_err());
 
     fs::remove_file(&socket)?;
     let _guest = UnixListener::bind(&socket)?;
     channel.connect(ports::GUEST, Duration::from_secs(1))?;
-    channel.connect_async(ports::GUEST).await?;
     Ok(())
 }

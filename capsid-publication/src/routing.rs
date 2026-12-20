@@ -16,8 +16,9 @@ use capsid_model::{
     AttemptId, NodeId, PublishedPort, RevisionId, WorkloadId,
     publication::{self, Admission, MAX_ROUTED_ATTEMPTS, PublicationTarget, Split},
 };
-use capsid_protocol::forwarding;
+use capsid_protocol::forwarding::{MAX_CONNECTIONS, Request};
 use capsid_runtime::Channel;
+use tokio::{net::UnixStream, task};
 
 // One ready attempt that published connections may be routed to.
 #[derive(Clone)]
@@ -57,9 +58,11 @@ pub enum Upstream {
 impl Endpoint {
     pub async fn connect(&self, port: NonZeroU16) -> Result<Attachment> {
         match &self.upstream {
-            Upstream::Guest(channel) => Ok(Box::new(
-                channel.connect_forwarding(self.attempt, port).await?,
-            )),
+            Upstream::Guest(channel) => {
+                let (channel, request) = (channel.clone(), Request::new(self.attempt, port));
+                let guest = task::spawn_blocking(move || channel.forward(&request)).await??;
+                Ok(Box::new(UnixStream::from_std(guest)?))
+            }
             Upstream::Worker(worker) => worker.connect(port).await,
         }
     }
@@ -186,7 +189,7 @@ impl Connections {
     pub(crate) fn open(&self, attempt: AttemptId) -> Option<ConnectionCount> {
         let mut counted = lock(&self.0);
         let count = counted.active.entry(attempt).or_default();
-        if len_u64(forwarding::MAX_CONNECTIONS) <= u64::from(*count) {
+        if len_u64(MAX_CONNECTIONS) <= u64::from(*count) {
             return None;
         }
 

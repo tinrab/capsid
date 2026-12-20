@@ -15,7 +15,7 @@ use sha2::{Digest as _, Sha256};
 use crate::{
     CheckpointId, DURABLE_KEY, DurableClassId, DurableId, EgressPolicy, Instance, InstanceId,
     InstanceSpec, Launch, Name, NodeId, ProjectId, PullPolicy, RequestId, Resources, RunSpec,
-    Runtime, SELECTOR, Validate, VolumeId, VolumeMountRequest,
+    Runtime, SELECTOR, Standby, Validate, VolumeId, VolumeMountRequest,
     access::Principal,
     bundle,
     error::{Error, Result},
@@ -432,7 +432,8 @@ impl ClassSpec {
             name,
             auto_remove: false,
             sleep_after_ms: None,
-            sleep_standby: false,
+            standby: Standby::None,
+            standby_every_ms: None,
             launch: Launch {
                 pull_policy: PullPolicy::Never,
                 argv: self.argv.clone(),

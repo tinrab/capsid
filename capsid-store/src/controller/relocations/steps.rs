@@ -23,6 +23,10 @@ use crate::controller::{
     placement,
     relocations::{find, moving, under_way, update_relocation},
     restarts::start_again,
+    saves::{
+        self,
+        takeover::{lapsed, write_off},
+    },
     sleep::{lifetime_ended, standby, wake_request},
     volumes::{self, spares},
     workloads::{self, moves},
@@ -74,7 +78,7 @@ fn unchanged(tx: &Connection, expected: &Relocation) -> Result<Relocation> {
 
 // Puts the copies of the volumes in the place of the originals, or `back`, in
 // the instance and in the revisions of its service.
-fn change_over(
+pub(crate) fn change_over(
     tx: &Connection,
     record: &Relocation,
     instance: &mut Instance,
@@ -107,6 +111,13 @@ fn land(tx: &Connection, record: &mut Relocation) -> Result<()> {
         .map(|id| checkpoints::land(tx, id))
         .transpose()?;
     departures::release(tx, record.instance, left.as_ref())?;
+    // What it was before the move lies behind it.
+    if record.saved_at.is_none() {
+        let mut instance = instances::find(tx, record.instance)?;
+        saves::discard(tx, &mut instance)?;
+        update_instance(tx, &instance)?;
+    }
+
     for (from, _) in copied_volumes(record)? {
         spares::discard(tx, from)?;
     }
@@ -135,10 +146,28 @@ fn discard_copies(tx: &Connection, record: &Relocation) -> Result<()> {
         spares::discard(tx, id)?;
     }
 
-    if let Some(id) = record.checkpoint {
+    // A save stays what the sandbox may go on from.
+    if let Some(id) = record.checkpoint
+        && record.saved_at.is_none()
+    {
         checkpoints::copy_to(tx, id, None)?;
     }
     Ok(())
+}
+
+// Ends a move that hasn't taken the sandbox away.
+pub(crate) fn give_up(tx: &Connection, record: &Relocation, reason: &str) -> Result<()> {
+    discard_copies(tx, record)?;
+    update_relocation(
+        tx,
+        &Relocation {
+            state: State::Failed {
+                reason: reason.to_owned(),
+            },
+            blocked: None,
+            ..record.clone()
+        },
+    )
 }
 
 // Starts the sandbox on the worker it is on now, from its memory if it brought
@@ -313,6 +342,16 @@ impl ControllerStore {
         }
 
         if !able.is_empty() {
+            // The worker that keeps its saves, if it can be.
+            let saved = instance.saves.latest.map(|save| save.node);
+            if let Some(candidate) = able.iter().find(|other| Some(other.node) == saved) {
+                let candidates = slice::from_ref(candidate);
+                match placement::admit_move(&self.connection, instance, size_mib, awake, candidates)
+                {
+                    Err(error) if !error.is_infrastructure() => {}
+                    placed => return placed,
+                }
+            }
             return placement::admit_move(&self.connection, instance, size_mib, awake, &able);
         }
 
@@ -523,6 +562,13 @@ impl ControllerStore {
         Ok(record)
     }
 
+    // Whether the worker a sandbox was to land on is gone, while the one it left
+    // can take it back.
+    pub fn stranded(&self, record: &Relocation, instance: &Instance) -> Result<bool> {
+        Ok(lapsed(&self.connection, instance)?
+            && failure::unavailable(&self.connection, record.from)?.is_none())
+    }
+
     // Ends the move of a sandbox that runs on the target, once that has all of
     // its memory. Answers whether it has.
     pub fn land_relocation(&mut self, expected: &Relocation) -> Result<Option<Relocation>> {
@@ -562,6 +608,15 @@ impl ControllerStore {
             return Ok(Some(record));
         }
 
+        // The worker that was to run it is gone too, and can't say how it went.
+        if lapsed(&tx, &instance)? {
+            if let Some(id) = record.checkpoint {
+                checkpoints::interrupt_restore(&tx, id)?;
+            }
+
+            write_off(&tx, &mut instance)?;
+        }
+
         // The capture or the restore that failed settles first.
         if let Some(id) = record.checkpoint
             && checkpoints::find(&tx, id)?.state.busy()
@@ -582,7 +637,7 @@ impl ControllerStore {
             return Ok(None);
         }
 
-        if !stopped(&instance) || !terminated(&tx, &instance)? {
+        if !stopped(&instance) || (!terminated(&tx, &instance)? && !lapsed(&tx, &instance)?) {
             return Ok(None);
         }
 

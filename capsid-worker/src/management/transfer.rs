@@ -102,7 +102,7 @@ fn transfer<T: AsyncRead + AsyncWrite + Unpin>(
         }
     };
     let channel = control.ready()?;
-    let mut guest = channel.connect(ports::COPY, copy::DEADLINE)?;
+    let mut guest = channel.open(ports::COPY, copy::DEADLINE)?;
     write_frame(&mut guest, request)?;
     let first: Response = read_frame(&mut guest)?;
     match (&request.action, upload, first) {

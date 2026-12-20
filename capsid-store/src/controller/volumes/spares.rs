@@ -1,6 +1,6 @@
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    AttemptId, Instance, NodeId, RequestId, VolumeId,
+    AttemptId, CheckpointId, Instance, NodeId, RequestId, VolumeId,
     volume::{Export, Moving, Purpose, Source, State, Volume, remote::CAPACITY},
 };
 use rusqlite::Connection;
@@ -31,30 +31,7 @@ pub(crate) fn prepare(
         return Err(StoreError::conflict("the volume is already on that worker"));
     }
 
-    placement::admit_node(tx, node)?;
-    records::ensure_capacity(tx, RETAINED_ON_WORKER, [node], CAPACITY, || {
-        StoreError::quota_exceeded(
-            "worker volume catalogue is full, including retained removal records",
-        )
-    })?;
-    let spare = Volume {
-        created_by: old.created_by.clone(),
-        project: old.project,
-        worker: node,
-        source: Some(Source::Volume { id: old.id }),
-        moving: None,
-        move_error: None,
-        owner: None,
-        spare: true,
-        backup: None,
-        backups: None,
-        id: VolumeId::new(),
-        attempt: AttemptId::new(),
-        request_id: request,
-        spec: old.spec.clone(),
-        state: State::Creating,
-    };
-    insert_volume(tx, &spare)?;
+    let spare = insert(tx, &old, request, node, Source::Volume { id: old.id })?;
     update_volume(
         tx,
         &Volume {
@@ -70,6 +47,57 @@ pub(crate) fn prepare(
     Ok(spare)
 }
 
+// A spare of a volume on `node` that a restore fills from mount `mount` of a
+// checkpoint.
+pub(crate) fn from_checkpoint(
+    tx: &Connection,
+    old: &Volume,
+    request: RequestId,
+    node: NodeId,
+    checkpoint: CheckpointId,
+    mount: u16,
+) -> Result<Volume> {
+    let source = Source::Checkpoint {
+        id: checkpoint,
+        mount,
+    };
+    insert(tx, old, request, node, source)
+}
+
+fn insert(
+    tx: &Connection,
+    old: &Volume,
+    request: RequestId,
+    node: NodeId,
+    source: Source,
+) -> Result<Volume> {
+    placement::admit_node(tx, node)?;
+    records::ensure_capacity(tx, RETAINED_ON_WORKER, [node], CAPACITY, || {
+        StoreError::quota_exceeded(
+            "worker volume catalogue is full, including retained removal records",
+        )
+    })?;
+    let spare = Volume {
+        created_by: old.created_by.clone(),
+        project: old.project,
+        worker: node,
+        source: Some(source),
+        moving: None,
+        move_error: None,
+        owner: None,
+        spare: true,
+        backup: None,
+        backups: None,
+        id: VolumeId::new(),
+        attempt: AttemptId::new(),
+        request_id: request,
+        spec: old.spec.clone(),
+        state: State::Creating,
+    };
+    insert_volume(tx, &spare)?;
+    Ok(spare)
+}
+
 // Puts the spares in the place of the volumes that `instance` mounts: they
 // take the names, the owners, and the backups, and the old ones become the
 // spares.
@@ -81,7 +109,12 @@ pub(crate) fn swap(
     for &(from, to) in pairs {
         let mut old = volumes::find(tx, from)?;
         let mut new = volumes::find(tx, to)?;
-        if !new.spare || old.spare || new.state != State::Ready {
+        // The restore that starts in this transaction fills one that comes from
+        // a checkpoint.
+        let filled = new.state == State::Ready
+            || new.state == State::Creating
+                && matches!(new.source, Some(Source::Checkpoint { .. }));
+        if !new.spare || old.spare || !filled {
             return Err(StoreError::conflict(format!(
                 "volume {} has no ready copy to change over to",
                 old.spec.name

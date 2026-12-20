@@ -205,3 +205,33 @@ fn test_the_box_and_services_sleep_unless_the_file_says_otherwise() -> Result {
     assert!(parse(&with("", "sleep_after_ms = 1000")).is_err());
     Ok(())
 }
+
+#[test]
+fn test_the_box_and_services_have_the_standby_of_the_file_unless_they_say_otherwise() -> Result {
+    let standby = |service: &str, dev: &str| -> Result<(Option<Standby>, Option<u64>)> {
+        let text = FULL
+            .replace("exposed_ports = [5432]", service)
+            .replace("forward = [5173]", dev);
+        let file = parse(&text)?;
+        let mut spec = file.service(&"db".parse()?)?;
+        file.dev.keep_standby(&mut spec)?;
+        Ok((spec.template.standby, spec.template.standby_every_ms))
+    };
+    let always = "standby = \"always\"\nstandby_every_ms = 120000";
+    assert_eq!(standby("", "")?, (None, None));
+    assert_eq!(
+        standby("", always)?,
+        (Some(Standby::Always), Some(2 * MINUTE_MS))
+    );
+    assert_eq!(
+        standby("standby = \"none\"", always)?,
+        (Some(Standby::None), None)
+    );
+    assert_eq!(
+        standby("standby = \"asleep\"", always)?,
+        (Some(Standby::Asleep), None)
+    );
+    assert!(standby("replicas = 2", always).is_err());
+    assert!(standby("", "standby_every_ms = 120000").is_err());
+    Ok(())
+}

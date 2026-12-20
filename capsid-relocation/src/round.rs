@@ -4,7 +4,7 @@ use capsid_error::Result;
 use capsid_model::{RequestId, relocation::MoveRequest};
 use capsid_protocol::reason;
 
-use crate::{moves, standby, volumes};
+use crate::{moves, saves, standby, volumes};
 
 // Advances every move by a step.
 pub fn poll(context: &mut Context<'_>) -> Result<()> {
@@ -55,5 +55,7 @@ pub fn sweep(context: &mut Context<'_>) -> Result<()> {
             }
         }
     }
+
+    saves::sweep(context)?;
     standby::sweep(context)
 }

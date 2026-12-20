@@ -5,12 +5,13 @@ use std::{
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{self, Stdio},
-    thread::JoinHandle,
+    sync::Arc,
+    thread::{self, JoinHandle},
 };
 
 use capsid_artifact::image::{self, PreparedImage};
 use capsid_attempt::{DiskClaimState, ProcessState, Snapshot, SupervisorConfig};
-use capsid_checkpoint::{pages::PageServer, restore};
+use capsid_checkpoint::{Gate, LeaseWatch, pages::PageServer, restore};
 use capsid_core::{ErrorReport, files, thread::JoinExt as _, units::mib};
 use capsid_dataset as dataset;
 use capsid_disk::{self as disk, Disk, DiskClaims};
@@ -21,7 +22,7 @@ use capsid_host::{
     AttemptDir, FileLock, InstanceDir, StateRoot, output, secret::LaunchEnvironment,
 };
 use capsid_model::{
-    AttemptId, DiskStagingId, EgressPolicy, ObservedState, RuntimeMode, StartupStage,
+    AttemptId, DiskStagingId, EgressPolicy, ObservedState, RuntimeMode, Standby, StartupStage,
     logs::LogStream, versions,
 };
 use capsid_network::{GuestLink, NetworkLease, NetworkPlan, Uplink};
@@ -38,7 +39,7 @@ use capsid_task::{Invocation, Task};
 
 use crate::{
     files as management, gvisor, host,
-    monitor::Monitor,
+    monitor::{Monitor, POLL_INTERVAL},
     snapshot::{self, Programs},
     startup,
 };
@@ -683,12 +684,56 @@ impl Attempt<'_> {
         launched: &mut Launched,
         environment: Option<LaunchEnvironment>,
     ) -> Result<()> {
+        let leased = self.config.spec.standby == Standby::Always;
+        let gate = Arc::new(Gate::new(
+            self.state,
+            root,
+            capsid_host::process_identity(launched.process.id()).ok(),
+            leased.then(|| self.id()),
+        ));
+        if !self.wait_for_lease(&gate, &mut launched.process)? {
+            return Ok(());
+        }
+
+        let lease = LeaseWatch::start(&gate)?;
+        let result = self.run_guest(root, launched, environment, &gate);
+        let followed = lease.join();
+        result.and(followed)
+    }
+
+    // Waits until the attempt may run for long enough to start, and answers
+    // whether it is to start.
+    fn wait_for_lease(&mut self, gate: &Gate, process: &mut Process) -> Result<bool> {
+        while !gate.allows(restore::LOAD_TIMEOUT)? {
+            if self.stop_requested()? {
+                self.status
+                    .observe(ObservedState::Stopped { outcome: None });
+                return Ok(false);
+            }
+
+            // The monitor tells how the runtime ended.
+            if process.try_wait()?.is_some() {
+                return Ok(true);
+            }
+
+            thread::sleep(POLL_INTERVAL);
+        }
+        Ok(true)
+    }
+
+    fn run_guest(
+        &mut self,
+        root: &Path,
+        launched: &mut Launched,
+        environment: Option<LaunchEnvironment>,
+        gate: &Gate,
+    ) -> Result<()> {
         if let Some(memory) = self.memory.take() {
-            launched.pages = restore::load(self.config, root, memory)?;
+            launched.pages = restore::load(self.config, root, memory, gate)?;
         }
 
         if let Some(clone) = &mut self.clone {
-            let resumed = snapshot::resume(self.state, self.config, root, clone);
+            let resumed = snapshot::resume(self.state, self.config, root, clone, gate);
             clone.release();
             if let Err(error) = resumed {
                 // A snapshot that does not restore is not offered to the next attempt.
@@ -732,6 +777,7 @@ impl Attempt<'_> {
             &mut launched.publications,
             launched.network.as_mut(),
             environment,
+            gate,
         )
         .run()
     }

@@ -1,29 +1,33 @@
+mod saves;
 mod simulation;
 mod standby;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    mem,
     time::Instant,
 };
 
+use capsid_attempt::lease::Leases;
 use capsid_cluster_protocol::sessions::LIVE_MS;
 use capsid_cluster_registry::testing::{online_worker, silent_worker};
-use capsid_controller::{Core, testing};
+use capsid_controller::{Context, Core, testing};
 use capsid_core::testing::Result;
-use capsid_host::StateRoot;
+use capsid_host::{BootTime, StateRoot, boot_time};
 use capsid_model::{
     DesiredState, Instance, InstanceId, InstanceSpec, NodeId, OperationKind, RequestId,
-    STANDBY_AFTER_MS, SleepReason, Valid, VolumeMount,
+    SleepReason, Valid, VolumeMount,
     drain::DrainRequest,
     failure::GRACE_MS,
     relocation::{MoveRequest, State},
+    standby::STANDBY_AFTER_MS,
     time::UnixMillis,
     volume::{self, Volume},
     worker::CleanupState,
 };
 use capsid_placement::node::Report;
 use capsid_store::{
-    WorkerPresence,
+    WorkerPresence, leased,
     testing::{
         candidate, new_instance, small_spec, valid_name,
         workers::{self, Workers},
@@ -34,8 +38,6 @@ use crate::{poll, sweep, wake::wake};
 
 // The steps that the slowest of these moves takes, with some to spare.
 const ROUNDS: usize = 20;
-
-const EPOCH: u64 = 1;
 
 // Memory for one sandbox of the fixtures, with its supervisor and the headroom
 // of a worker, and not for two.
@@ -49,6 +51,21 @@ struct World {
     away: NodeId,
     reports: BTreeMap<NodeId, Report>,
     unreachable: BTreeSet<NodeId>,
+
+    // Those that can be reached again and report only once the leader has looked
+    // at who did.
+    late: BTreeSet<NodeId>,
+
+    // What each worker heard last of the attempts that may run on there, and
+    // when.
+    leases: BTreeMap<NodeId, Leases>,
+    heard: BTreeMap<NodeId, u64>,
+
+    // How far the clock is ahead, and by how much more that of the leader, which
+    // runs on a host that started at another time.
+    passed_ms: u64,
+    leader_ahead_ms: u64,
+    epoch: u64,
 }
 
 impl World {
@@ -63,26 +80,75 @@ impl World {
             away: NodeId::new(),
             reports: BTreeMap::new(),
             unreachable: BTreeSet::new(),
+            late: BTreeSet::new(),
+            leases: BTreeMap::new(),
+            heard: BTreeMap::new(),
+            passed_ms: 0,
+            leader_ahead_ms: 0,
+            epoch: 1,
         };
         world.online(report(world.home))?;
         world.online(report(world.away))?;
         Ok(world)
     }
 
-    fn online(&mut self, report: Report) -> Result {
-        let node = report.id;
-        online_worker(&self.core.root, &self.core.store, report.clone())?;
-        self.reports.insert(node, report);
-        self.unreachable.remove(&node);
-        self.observe(node, true, UnixMillis::now())
+    fn context(&mut self) -> Result<Context<'_>> {
+        let passed = self.passed_ms;
+        let mut context = self.core.context()?;
+        context.wall = context.wall.after(passed);
+        Ok(context)
     }
 
-    // The workers that can be reached report as they did last.
-    fn heartbeat(&self) -> Result {
-        for (node, report) in &self.reports {
-            if !self.unreachable.contains(node) {
-                online_worker(&self.core.root, &self.core.store, report.clone())?;
+    fn online(&mut self, report: Report) -> Result {
+        let node = report.id;
+        self.reports.insert(node, report);
+        self.unreachable.remove(&node);
+        self.heartbeat()?;
+        self.observe(node, true, self.now()?.ms)
+    }
+
+    fn now(&self) -> Result<BootTime> {
+        Ok(boot_time()?.after(self.passed_ms))
+    }
+
+    // The workers that can be reached report as they did last, and hear which
+    // attempts may run on.
+    fn heartbeat(&mut self) -> Result {
+        let (root, store, now) = (&self.core.root, &self.core.store, self.now()?);
+        for (&node, report) in &self.reports {
+            if !self.unreachable.contains(&node) {
+                online_worker(root, store, report.clone())?;
+                self.heard.insert(node, now.ms);
+                let attempts = leased(&store.authority(), node)?;
+                if !attempts.is_empty() {
+                    self.leases.insert(node, Leases::new(&now, attempts));
+                }
             }
+        }
+        Ok(())
+    }
+
+    // Lets time go by, after which the workers report and the leader looks at who
+    // did.
+    fn pass(&mut self, ms: u64) -> Result {
+        self.passed_ms += ms;
+        let late = mem::take(&mut self.late);
+        self.unreachable.extend(&late);
+        self.heartbeat()?;
+        self.look()?;
+        self.unreachable.retain(|node| !late.contains(node));
+        self.heartbeat()
+    }
+
+    fn look(&mut self) -> Result {
+        let now = self.now()?.ms;
+        for (node, heard) in self.heard.clone() {
+            let silent = now - heard;
+            if self.unreachable.contains(&node) {
+                let report = self.reports[&node].clone();
+                silent_worker(&self.core.root, &self.core.store, report, silent)?;
+            }
+            self.observe(node, silent < LIVE_MS, now)?;
         }
         Ok(())
     }
@@ -90,8 +156,8 @@ impl World {
     // Nobody hears from `node` for long enough that it counts as unavailable.
     fn lose_contact(&mut self, node: NodeId) -> Result {
         self.silence(node, 2 * LIVE_MS)?;
-        let now = UnixMillis::now();
-        self.observe(node, false, now.before(GRACE_MS))?;
+        let now = self.now()?.ms;
+        self.observe(node, false, now - GRACE_MS)?;
         self.observe(node, false, now)
     }
 
@@ -101,15 +167,17 @@ impl World {
         Ok(())
     }
 
-    fn observe(&mut self, node: NodeId, online: bool, now: UnixMillis) -> Result {
+    fn observe(&mut self, node: NodeId, online: bool, boot_ms: u64) -> Result {
         let presence = WorkerPresence {
             node,
             online,
             reported: true,
         };
-        self.core
-            .store
-            .observe_worker_availability(EPOCH, now, &[presence])?;
+        self.core.store.observe_worker_availability(
+            self.epoch,
+            boot_ms + self.leader_ahead_ms,
+            &[presence],
+        )?;
         Ok(())
     }
 
@@ -176,7 +244,7 @@ impl World {
 
     fn wake(&mut self, id: InstanceId) -> Result<Instance> {
         self.heartbeat()?;
-        wake(&mut self.core.context()?, id)?;
+        wake(&mut self.context()?, id)?;
         self.find(id)
     }
 
@@ -196,19 +264,18 @@ impl World {
         let nodes: Vec<_> = self.reports.keys().copied().collect();
         for _ in 0..ROUNDS {
             self.sweep()?;
-            poll(&mut self.core.context()?)?;
+            poll(&mut self.context()?)?;
             for &node in &nodes {
                 self.work(node)?;
             }
-            self.core
-                .store
-                .advance_sleep(UnixMillis::now(), Instant::now())?;
+            let now = UnixMillis::now().after(self.passed_ms);
+            self.core.store.advance_sleep(now, Instant::now())?;
         }
         Ok(())
     }
 
     fn sweep(&mut self) -> Result {
-        sweep(&mut self.core.context()?)?;
+        sweep(&mut self.context()?)?;
         Ok(())
     }
 
@@ -279,7 +346,7 @@ fn test_a_wake_elsewhere_brings_the_volume_and_does_not_turn_around() -> Result 
     world.fall_asleep(sandbox.id)?;
     let occupant = world.fill(world.home, "occupant")?;
     world.wake(sandbox.id)?;
-    poll(&mut world.core.context()?)?;
+    poll(&mut world.context()?)?;
     assert!(world.find(sandbox.id)?.asleep());
 
     world
@@ -382,7 +449,7 @@ fn test_a_sandbox_that_fails_on_its_new_worker_goes_back_once_its_restore_settle
     let (sandbox, volume) = world.with_volume(small_spec("box"))?;
     world.request(sandbox.id)?;
     while world.find(sandbox.id)?.worker == world.home {
-        poll(&mut world.core.context()?)?;
+        poll(&mut world.context()?)?;
         world.work(world.home)?;
         if world.find(sandbox.id)?.worker == world.home {
             world.work(world.away)?;
@@ -394,7 +461,7 @@ fn test_a_sandbox_that_fails_on_its_new_worker_goes_back_once_its_restore_settle
         .workers
         .run_failing(store, world.away, CleanupState::TerminationConfirmed)?;
     for _ in 0..2 {
-        poll(&mut world.core.context()?)?;
+        poll(&mut world.context()?)?;
     }
     assert!(matches!(&world.states()?[..], [State::Returning { .. }]));
 

@@ -14,7 +14,10 @@ use capsid_host::{
     secret::{SealedFile, SealingKey, random_bytes},
     userfault,
 };
-use capsid_model::{RuntimeMode, checkpoint::Manifest};
+use capsid_model::{
+    RuntimeMode,
+    checkpoint::{Manifest, RestoreSource},
+};
 use capsid_protocol::{
     AttemptId, CheckpointId,
     checkpoint::{Action, Phase},
@@ -24,7 +27,7 @@ use capsid_runtime::{
     firecracker::{
         self, API_SOCKET, CHECKPOINT_STAGE, MEMORY_SOCKET, MemorySource, PRIVATE_DISK,
         RESTORE_MACHINE, RESTORE_MEMORY, RESTORE_PRIVATE, RESTORE_VOLUME, SNAPSHOT_MACHINE,
-        SNAPSHOT_MEMORY, VSOCK_SOCKET, VmState, volume_disk,
+        SNAPSHOT_MEMORY, VSOCK_SOCKET, volume_disk,
     },
 };
 use capsid_transfer::{MANIFEST, modified};
@@ -32,6 +35,7 @@ use capsid_transfer::{MANIFEST, modified};
 use crate::{
     capture,
     conversion::to_u64,
+    gate::Gate,
     keys,
     manifest::{validate, verify_manifest},
     opened,
@@ -112,7 +116,7 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
         || manifest.source_attempt == config.attempt
         || manifest.mode != config.mode
         || manifest.volumes.len() + manifest.left_volumes.len() != manifest.spec.mounts.len()
-        || (restore.fork && restore.fills.len() != manifest.volumes.len())
+        || !filled(restore, &manifest)
     {
         return Err(Error::invalid(
             "checkpoint does not authorize this instance or attempt",
@@ -194,10 +198,16 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
     Ok(memory)
 }
 
+// Whether the restore fills all volumes of the checkpoint or none. A fork has no
+// others, and a sandbox that went to another worker left its own behind.
+fn filled(restore: &RestoreSource, manifest: &Manifest) -> bool {
+    let all = restore.fills.len() == manifest.volumes.len();
+    all || (!restore.fork && restore.fills.is_empty())
+}
+
 // Puts each volume back as the checkpoint holds it, from the file `source`
-// gives for its mount: a fork fills its new volumes, and a restore rolls its
-// instance's volumes back, since the guest's memory expects those bytes. An
-// idle checkpoint holds none.
+// gives for its mount: it fills new volumes, or rolls those of its instance back,
+// since the guest's memory expects those bytes. An in-place checkpoint holds none.
 fn restore_volumes(
     root: &StateRoot,
     config: &SupervisorConfig,
@@ -211,14 +221,16 @@ fn restore_volumes(
     for (index, mount) in mounts.take(manifest.volumes.len()) {
         let source = source(index)?;
         match restore.fills.get(index) {
-            Some(fill) if restore.fork => {
+            Some(fill) => {
                 if fill.volume != mount.volume {
-                    return Err(Error::invalid("a fork fills a volume it does not mount"));
+                    return Err(Error::invalid(
+                        "a restore fills a volume that its instance does not mount",
+                    ));
                 }
 
                 capsid_volume::fill(root, fill, config.mode, &source)?;
             }
-            _ => capsid_volume::overwrite(root, mount.volume, &source)?,
+            None => capsid_volume::overwrite(root, mount.volume, &source)?,
         }
     }
     Ok(())
@@ -260,7 +272,12 @@ fn served(
 
 // Loads the restore, on a page server if `memory` is served, which runs on
 // until the memory is whole.
-pub fn load(config: &SupervisorConfig, vm: &Path, memory: Memory) -> Result<Option<PageServer>> {
+pub fn load(
+    config: &SupervisorConfig,
+    vm: &Path,
+    memory: Memory,
+    gate: &Gate,
+) -> Result<Option<PageServer>> {
     let restore = config
         .restore
         .as_ref()
@@ -276,6 +293,7 @@ pub fn load(config: &SupervisorConfig, vm: &Path, memory: Memory) -> Result<Opti
         restore.source_attempt,
         restore.fork,
         server.is_some(),
+        gate,
     )?;
     Ok(server)
 }
@@ -290,6 +308,7 @@ pub fn resume(
     source_attempt: AttemptId,
     fork: bool,
     served: bool,
+    gate: &Gate,
 ) -> Result<()> {
     let deadline = Instant::now() + LOAD_TIMEOUT;
     let api = vm.join(API_SOCKET);
@@ -309,7 +328,7 @@ pub fn resume(
     firecracker::load_snapshot(&api, &file(RESTORE_MACHINE), source, &file(VSOCK_SOCKET))?;
     // All application tasks were stopped by guest PID 1 before capture. Resume
     // the VCPUs to rebind that agent before releasing any application task.
-    firecracker::set_state(&api, VmState::Resumed)?;
+    gate.start()?;
     rebind(
         config,
         &Channel::in_directory(vm),
@@ -317,6 +336,7 @@ pub fn resume(
         source_attempt,
         fork,
         deadline,
+        gate,
     )
 }
 
@@ -328,6 +348,7 @@ pub fn rebind(
     source_attempt: AttemptId,
     fork: bool,
     deadline: Instant,
+    gate: &Gate,
 ) -> Result<()> {
     capsid_core::poll_until(
         deadline.saturating_duration_since(Instant::now()),
@@ -344,6 +365,7 @@ pub fn rebind(
                         fork,
                         entropy: random_bytes(BIND_ENTROPY_BYTES)?,
                     },
+                    gate,
                 )
                 .ok()
                 .filter(|status| {
@@ -356,7 +378,7 @@ pub fn rebind(
     )?
     .ok_or_else(|| Error::invalid("restored guest did not bind to the accepted new attempt"))?;
 
-    let status = capture::guest(config, channel, Action::Resume { checkpoint })?;
+    let status = capture::guest(config, channel, Action::Resume { checkpoint }, gate)?;
     if status.phase != Phase::Running {
         return Err(Error::invalid(
             "restored guest did not release its application barrier",

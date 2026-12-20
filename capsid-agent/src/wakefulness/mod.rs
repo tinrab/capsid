@@ -37,6 +37,10 @@ pub(crate) enum EventKind {
 
     // A checkpoint was taken and the sandbox went on without stopping.
     Resumed,
+
+    // The sandbox went back to what it was at its last save, since it ended or
+    // its host was lost.
+    Restored,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -49,6 +53,11 @@ pub(crate) struct Event {
     // How long the sandbox was captured, by the host's clock.
     #[serde(skip_serializing_if = "Option::is_none")]
     slept_ms: Option<u64>,
+
+    // How long before the restore the save was taken, which is what the sandbox
+    // did since and no longer knows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lost_ms: Option<u64>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -87,7 +96,14 @@ struct State {
 }
 
 impl Wakefulness {
-    pub(crate) fn record(&self, kind: EventKind, slept_ms: Option<u64>) {
+    // `missed_ms` is the time between the capture that the sandbox comes from and
+    // now.
+    pub(crate) fn record(&self, kind: EventKind, missed_ms: Option<u64>) {
+        let (slept_ms, lost_ms) = if kind == EventKind::Restored {
+            (None, missed_ms)
+        } else {
+            (missed_ms, None)
+        };
         let mut state = lock(&self.state);
         state.last += 1;
         let sequence = state.last;
@@ -95,6 +111,7 @@ impl Wakefulness {
             sequence,
             kind,
             slept_ms,
+            lost_ms,
         });
         if state.events.len() > MAX_EVENTS {
             state.events.pop_front();

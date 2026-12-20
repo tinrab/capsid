@@ -10,6 +10,7 @@ use capsid_model::{
     execution::{ACTIVE_CAPACITY, KEPT_CAPACITY},
     restart::Control,
     run::{self, RunIntent, RunSource, RunStage},
+    standby::Saves,
     time::UnixMillis,
     volume::{Owner, backup::Policy},
 };
@@ -590,6 +591,7 @@ impl Creator {
             },
             operation: OperationId::new(),
             sleep: None,
+            saves: Saves::default(),
             sleep_error: None,
             lifetime_ends,
         };

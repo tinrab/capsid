@@ -70,9 +70,7 @@ impl ControllerStore {
         volume: &Volume,
         mounted_by: Option<InstanceId>,
     ) -> Result<bool> {
-        // A moving service's replica mounts the volume, and the service's
-        // revisions name it.
-        let service = if let Some(id) = mounted_by {
+        if let Some(id) = mounted_by {
             let instance = instances::find(&self.connection, id)?;
             if instance.desired == DesiredState::Running
                 || !matches!(
@@ -82,11 +80,24 @@ impl ControllerStore {
             {
                 return Ok(false);
             }
+        }
+        Ok(!self.volume_wanted_elsewhere(volume, mounted_by)?)
+    }
 
-            workloads::owner(&self.connection, id)?.map(|workload| workload.id)
-        } else {
-            None
-        };
+    // Whether anything refers to a volume but the sandbox that goes with it, and
+    // that sandbox's service.
+    pub(crate) fn volume_wanted_elsewhere(
+        &self,
+        volume: &Volume,
+        mounted_by: Option<InstanceId>,
+    ) -> Result<bool> {
+        // A service's replica mounts the volume, and the service's revisions
+        // name it.
+        let service = mounted_by
+            .map(|id| workloads::owner(&self.connection, id))
+            .transpose()?
+            .flatten()
+            .map(|workload| workload.id);
 
         let references = self.volume_references(volume.id)?;
         for id in &references.instances {
@@ -105,16 +116,16 @@ impl ControllerStore {
                 || !ended
                 || workloads::owner(&self.connection, *id)?.map(|workload| workload.id) != service
             {
-                return Ok(false);
+                return Ok(true);
             }
         }
 
-        Ok(references.runs.is_empty()
-            && self.list_volume_workspaces(volume.id)?.is_empty()
-            && self
+        Ok(!references.runs.is_empty()
+            || !self.list_volume_workspaces(volume.id)?.is_empty()
+            || self
                 .list_volume_workloads(volume.id)?
                 .iter()
-                .all(|workload| Some(*workload) == service))
+                .any(|workload| Some(*workload) != service))
     }
 
     // Starts a move: a new allocation on the target that imports this

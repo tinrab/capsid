@@ -552,6 +552,28 @@ fn test_a_fork_gets_its_own_copy_of_each_volume_that_its_restore_fills() -> Resu
             .is_err()
     );
     assert!(store.find_instance("taken").is_err());
+
+    // Nor does one of a checkpoint that Capsid took for itself, and it says so
+    // before it looks at the volumes.
+    store.take_save(source.id, NodeId::new(), UnixMillis::from_ms(1))?;
+    let save = store.find_instance(source.id)?.saves.next;
+    let save = save.ok_or("no save was taken")?.checkpoint;
+    let refused = store.create_instance(NewInstance {
+        placement: Placement::Worker(node),
+        ..new_instance(
+            RequestId::new(),
+            InstanceSpec {
+                name: "saved".parse()?,
+                ..source.spec.clone()
+            },
+        )
+        .fork(save)
+    });
+    let error = refused.err().ok_or("a save was forked")?;
+    assert!(
+        error.to_string().contains("which alone goes on from it"),
+        "{error}"
+    );
     Ok(())
 }
 

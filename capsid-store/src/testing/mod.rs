@@ -15,6 +15,7 @@ use capsid_host::secret::{Keyring, SealingKey};
 pub use capsid_model::testing::{image_id, valid_name};
 use capsid_model::{
     ClusterId, InstanceSpec, NodeId, ProjectId, RequestId, Resources, Runtime, RuntimeMode,
+    Standby,
     cluster::{Labels, Role, WorkerSession},
     profile::{LimitsUpdate, ProfileUpdate},
     project::{CreateRequest, Limit, Project},
@@ -69,7 +70,8 @@ pub fn spec(name: impl Into<String>) -> InstanceSpec {
         image_mib: 0,
         lifetime_ms: None,
         sleep_after_ms: None,
-        sleep_standby: false,
+        standby: Standby::None,
+        standby_every_ms: None,
         runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: None,

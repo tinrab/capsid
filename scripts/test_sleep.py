@@ -16,7 +16,8 @@ With `--cluster`, two workers have room for one sandbox each: a sleeper whose
 worker is full wakes on the other one with its memory, its files, and its
 volume, and a call to its published port follows it to a worker it moved to
 asleep. A sandbox with a standby outlives its worker: killed, it wakes on the
-other one, and forgotten, it sleeps on there.
+other one, and forgotten, it sleeps on there. One with saves keeps a standby in
+place of its save while it sleeps.
 """
 
 import json
@@ -179,6 +180,15 @@ class Sleeper:
             self.asleep, SLEEP_WAIT, 0.5, description=f"{self.name} sleeping"
         )
 
+    def whole_standby(self):
+        """Wait for the whole copy of it on the other worker, while it sleeps."""
+
+        def whole():
+            sleep = self.inspect()["sleep"]
+            return (sleep.get("standby") or {}).get("whole_since") is not None and sleep
+
+        return self.session.wait(whole, SLEEP_WAIT, 1, description="a whole standby")
+
     def unchanged(self):
         """Whether it is the instance it was, with its memory and its files."""
         return (
@@ -278,20 +288,16 @@ def standby(session, report, image, workers):
         session,
         "guarded",
         image,
-        "--sleep-standby",
+        "--standby",
+        "asleep",
         "--mount",
         "volume=kept,target=/work",
         volume=True,
     )
     first = guarded.inspect()
-
-    def whole():
-        sleep = guarded.inspect()["sleep"]
-        return (sleep.get("standby") or {}).get("whole_since") is not None and sleep
-
     counted = guarded.count()
     guarded.sleep()
-    slept = session.wait(whole, SLEEP_WAIT, 1, description="a whole standby")
+    slept = guarded.whole_standby()
     report.check(
         "a sleeping sandbox gets a standby on the other worker",
         first["worker"] == nodes[0] and slept["standby"]["node"] == nodes[1],
@@ -334,8 +340,25 @@ def standby(session, report, image, workers):
         guarded.unchanged(),
     )
 
+    saved = Sleeper(session, "saved", image, "--standby", "always")
+
+    def save():
+        return saved.inspect().get("saves", {}).get("latest")
+
+    session.wait(save, SLEEP_WAIT, 1, description="a save of the running sandbox")
+    saved.sleep()
+    saved.whole_standby()
+    session.wait(
+        lambda: not save(), SLEEP_WAIT, 1, description="the removal of the save"
+    )
+    report.check(
+        "a sandbox with saves has a standby instead once it sleeps", saved.unchanged()
+    )
+    session.command("stop", saved.id, timeout=60)
+    session.command("rm", saved.id, timeout=60)
+
     guarded.sleep()
-    session.wait(whole, SLEEP_WAIT, 1, description="another standby")
+    guarded.whole_standby()
     single = Sleeper(session, "single", image, "--node", nodes[1])
     single.sleep()
     workers.kill(1)

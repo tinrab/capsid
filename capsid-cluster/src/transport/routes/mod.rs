@@ -7,6 +7,7 @@ mod workspaces;
 
 use std::{num::NonZeroU64, sync::Arc, time::Duration};
 
+use capsid_authority::Authority;
 use capsid_cluster_protocol::{
     Audience, BULK_PROTOCOL, BindRequest, Call, Check, Enrollment, HostEnrollment, LEADER_HEADER,
     Renewal, Route, Traffic,
@@ -219,10 +220,20 @@ pub(crate) async fn handle(
             registry(request, route, peer, connection, connect).await,
             JSON,
         ),
-        Route::Heartbeat => reply(
-            registry(request, route, peer, connection, heartbeat).await,
-            JSON,
-        ),
+        Route::Heartbeat => {
+            let authority = connection.authority.clone();
+            reply(
+                registry(
+                    request,
+                    route,
+                    peer,
+                    connection,
+                    move |registry, body, member| heartbeat(registry, &authority, body, member),
+                )
+                .await,
+                JSON,
+            )
+        }
         Route::Disconnect => reply(
             registry(request, route, peer, connection, disconnect).await,
             JSON,
@@ -534,14 +545,21 @@ fn connect(registry: &mut Registry, body: &[u8], member: &Member) -> Result<Vec<
     json(&registry.connect(&member.peer, &request, member.epoch, member.now)?)
 }
 
-fn heartbeat(registry: &mut Registry, body: &[u8], member: &Member) -> Result<Vec<u8>> {
+fn heartbeat(
+    registry: &mut Registry,
+    authority: &Authority,
+    body: &[u8],
+    member: &Member,
+) -> Result<Vec<u8>> {
     let request: Heartbeat = parse(body, "invalid worker observation")?;
+    let leases = capsid_store::leased(authority, request.session.node)?;
     json(&registry.heartbeat(
         &member.peer,
         &request,
         member.epoch,
         member.now,
         capsid_host::boot_time()?.ms,
+        leases,
     )?)
 }
 

@@ -260,7 +260,7 @@ pub fn observe_workers(context: &mut Context<'_>) -> Result<()> {
         let workers: Vec<_> = nodes.iter().filter_map(worker_presence).collect();
         context
             .store
-            .observe_worker_availability(epoch, context.wall, &workers)?;
+            .observe_worker_availability(epoch, capsid_host::boot_time()?.ms, &workers)?;
         for node in &nodes {
             if node.role == Role::Worker
                 && node.availability == Availability::Online

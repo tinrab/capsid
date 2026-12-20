@@ -2,7 +2,7 @@ use std::result;
 
 use capsid_core::testing::Result;
 use capsid_model::{
-    ChildBudget, Instance, InstanceSpec, Name, NamedCreation, RequestId, Runtime,
+    ChildBudget, Instance, InstanceSpec, Name, NamedCreation, RequestId, Runtime, Standby,
     ledger::{Access, Binding},
     workload::{AcquisitionState, Spec, Workload},
 };
@@ -29,7 +29,8 @@ pub fn parent_on(
         image_mib: 0,
         lifetime_ms: None,
         sleep_after_ms: None,
-        sleep_standby: false,
+        standby: Standby::None,
+        standby_every_ms: None,
         runtime,
         workspaces: Vec::new(),
         private_network: None,

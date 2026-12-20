@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::error::{Error, Result};
@@ -15,25 +15,16 @@ const MAX_RESPONSE_BYTES: u64 = 64 * 1024;
 const MAX_RESPONSE_BODY_BYTES: usize = 32 * 1024;
 
 // Firecracker spells its states in PascalCase.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize)]
 pub enum VmState {
     Paused,
 
     Resumed,
-
-    #[serde(other)]
-    Other,
 }
 
 #[derive(Serialize)]
 struct VmStateBody {
     state: VmState,
-}
-
-#[derive(Deserialize)]
-struct InstanceInfo {
-    #[serde(default)]
-    state: Option<VmState>,
 }
 
 #[derive(Serialize)]
@@ -98,13 +89,14 @@ pub fn listens(socket: &Path) -> io::Result<bool> {
     }
 }
 
-pub fn state(socket: &Path) -> Result<Option<VmState>> {
-    let info: InstanceInfo = serde_json::from_value(send(socket, "GET", "/", None)?)?;
-    Ok(info.state)
+pub fn set_state(socket: &Path, state: VmState) -> Result<()> {
+    set_state_within(socket, state, TIMEOUT)
 }
 
-pub fn set_state(socket: &Path, state: VmState) -> Result<()> {
-    send_json(socket, "PATCH", "/vm", &VmStateBody { state })
+pub fn set_state_within(socket: &Path, state: VmState, timeout: Duration) -> Result<()> {
+    let body = serde_json::to_vec(&VmStateBody { state })?;
+    send(socket, "PATCH", "/vm", Some(body), timeout)?;
+    Ok(())
 }
 
 pub fn create_snapshot(socket: &Path, machine: &str, memory: &str) -> Result<()> {
@@ -147,15 +139,27 @@ pub fn load_snapshot(
 }
 
 fn send_json(socket: &Path, method: &str, path: &str, body: &impl Serialize) -> Result<()> {
-    send(socket, method, path, Some(serde_json::to_vec(body)?))?;
+    send(
+        socket,
+        method,
+        path,
+        Some(serde_json::to_vec(body)?),
+        TIMEOUT,
+    )?;
     Ok(())
 }
 
-fn send(socket: &Path, method: &str, path: &str, body: Option<Vec<u8>>) -> Result<Value> {
+fn send(
+    socket: &Path,
+    method: &str,
+    path: &str,
+    body: Option<Vec<u8>>,
+    timeout: Duration,
+) -> Result<Value> {
     let bytes = body.unwrap_or_default();
     let mut socket = UnixStream::connect(socket)?;
-    socket.set_read_timeout(Some(TIMEOUT))?;
-    socket.set_write_timeout(Some(TIMEOUT))?;
+    socket.set_read_timeout(Some(timeout))?;
+    socket.set_write_timeout(Some(timeout))?;
     write!(
         socket,
         "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",

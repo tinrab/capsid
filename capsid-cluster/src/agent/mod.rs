@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_attempt::lease::Leases;
 use capsid_cluster_protocol::sessions::{Ack, Connect, Connected, Disconnect, Heartbeat};
 use capsid_core::{Category, ErrorReport, diagnostic};
 use capsid_durable_storage::Shards;
@@ -485,14 +486,17 @@ impl Agent {
         loop {
             let report = self.report(services)?;
             // The controller heard from the worker no earlier than this, so
-            // the worker's lease on its durable shards counts from here.
-            let sent = Instant::now();
+            // the leases on its durable shards and its sandboxes count from here.
+            let (sent, sent_since_boot) = (Instant::now(), capsid_host::boot_time()?);
             let result = tokio::select! {
                 () = stop.cancelled() => break,
                 result = self.client.tick(report) => result,
             };
-            if result.is_ok() {
+            if let Ok(ack) = &result {
                 services.shards.contacted(sent);
+                if !ack.leases.is_empty() {
+                    Leases::new(&sent_since_boot, ack.leases.clone()).save(&self.root)?;
+                }
             }
 
             services.update(result.as_ref().ok());

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, CallId, FunctionId, InstanceId, InstanceSpec, Launch, Name, ProjectId, RequestId,
-    RunSpec, Validate,
+    RunSpec, Standby, Validate,
     access::Principal,
     dataset,
     error::{Error, Result},
@@ -338,7 +338,8 @@ impl Spec {
             name: self.name.clone(),
             auto_remove: false,
             sleep_after_ms: None,
-            sleep_standby: false,
+            standby: Standby::None,
+            standby_every_ms: None,
             launch: self.launch.clone(),
         }
     }

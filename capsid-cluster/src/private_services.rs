@@ -21,7 +21,10 @@ use capsid_model::{
     publication,
 };
 use capsid_placement::node::{Capability, Ingress};
-use capsid_protocol::{ContentDigest, forwarding};
+use capsid_protocol::{
+    ContentDigest,
+    forwarding::{self, GUEST_TIMEOUT},
+};
 use capsid_proxy::backend::Backend;
 use capsid_store::ControllerStore;
 use capsid_worker_journal::WorkerJournal;
@@ -36,7 +39,8 @@ use tokio_rustls::server;
 use crate::private_calls::CallCounter;
 
 // How long one backend's worker may take to accept a connection before the
-// caller's worker tries the next; all of them share `CONNECT_TIMEOUT`.
+// caller's worker tries the next; all of them share `GUEST_TIMEOUT`, which the
+// only backend has for itself.
 const BACKEND_TIMEOUT: Duration = Duration::from_millis(750);
 
 // From all sandboxes of this worker; each takes up to
@@ -313,7 +317,7 @@ async fn reach(
         })?;
         if tried.as_ref() != Some(&route.backends) {
             let connected = capsid_host::with_deadline(
-                forwarding::CONNECT_TIMEOUT,
+                GUEST_TIMEOUT,
                 "private worker connection",
                 connect(root, member, &table, route, source),
             )
@@ -371,6 +375,11 @@ async fn connect(
         |backend| canary.is_some_and(|canary| canary.backends.contains(&backend.instance)),
     );
 
+    let patience = if backends.len() > 1 {
+        BACKEND_TIMEOUT
+    } else {
+        GUEST_TIMEOUT
+    };
     let mut failure = None;
     for backend in backends {
         let Some(ingress) = table.ingress.get(&backend.node).copied() else {
@@ -383,7 +392,7 @@ async fn connect(
             attempt: backend.attempt,
         };
         let attempt = capsid_host::with_deadline(
-            BACKEND_TIMEOUT,
+            patience,
             "private backend connection",
             dial(root, member, backend, ingress, &call),
         )

@@ -7,6 +7,7 @@ capsid_core::uuid_id!(
     DurableClassId,
     InstanceId,
     RequestId,
+    StreamId,
     WorkspaceAttachmentId,
     WorkspaceGrantId,
     WorkspaceId,

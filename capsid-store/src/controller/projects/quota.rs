@@ -90,6 +90,13 @@ pub(crate) fn capture_estimate(spec: &InstanceSpec, volumes: &[volume::Spec]) ->
     }
 }
 
+// A save before its capture finishes, with the copy on a second worker.
+pub(crate) fn save_estimate(spec: &InstanceSpec, volumes: &[volume::Spec]) -> Usage {
+    let mut usage = capture_estimate(spec, volumes);
+    usage.snapshot_mib = usage.snapshot_mib.saturating_mul(2);
+    usage
+}
+
 // Copies on a second worker of the checkpoint that a sandbox sleeps in and of
 // its volumes.
 pub(crate) fn standby(record: &Checkpoint, volumes: &[Volume]) -> Usage {

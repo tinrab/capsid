@@ -1,7 +1,6 @@
 use std::{
     fs,
     io::{self, Read, Write},
-    net::Shutdown,
     os::{
         fd::{AsFd, BorrowedFd},
         unix::{
@@ -84,7 +83,20 @@ impl Transport {
         self.listen(port)
     }
 
-    pub fn connect(&self, port: u32) -> io::Result<Stream> {
+    // Opens a stream to the host that outlives the connection it begins on.
+    pub fn open(&self, port: u32) -> io::Result<UnixStream> {
+        let transport = self.clone();
+        let connect = move || transport.connect(port)?.socket();
+        capsid_relay::open(connect()?, connect)
+    }
+
+    // Whether a stream goes on after the host has saved the guest. gVisor can't
+    // save one at all.
+    pub fn outlives_capture(&self) -> bool {
+        matches!(self, Self::Vsock)
+    }
+
+    fn connect(&self, port: u32) -> io::Result<Stream> {
         match self {
             Self::Vsock => Ok(Stream::Vsock(VsockStream::connect_with_cid_port(
                 VMADDR_CID_HOST,
@@ -162,23 +174,11 @@ impl Stream {
     }
 
     pub fn handshake(&self) -> io::Result<Handshake> {
-        Ok(Handshake::new(Socket::from(
-            self.as_fd().try_clone_to_owned()?,
-        )))
+        Ok(Handshake::new(self.socket()?))
     }
 
-    pub fn try_clone(&self) -> io::Result<Self> {
-        match self {
-            Self::Vsock(stream) => stream.try_clone().map(Self::Vsock),
-            Self::Unix(stream) => stream.try_clone().map(Self::Unix),
-        }
-    }
-
-    pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
-        match self {
-            Self::Vsock(stream) => stream.shutdown(how),
-            Self::Unix(stream) => stream.shutdown(how),
-        }
+    pub(crate) fn socket(&self) -> io::Result<Socket> {
+        Ok(self.as_fd().try_clone_to_owned()?.into())
     }
 
     pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
@@ -192,13 +192,6 @@ impl Stream {
         match self {
             Self::Vsock(stream) => stream.set_write_timeout(timeout),
             Self::Unix(stream) => stream.set_write_timeout(timeout),
-        }
-    }
-
-    pub fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
-        match self {
-            Self::Vsock(stream) => stream.set_nonblocking(nonblocking),
-            Self::Unix(stream) => stream.set_nonblocking(nonblocking),
         }
     }
 }

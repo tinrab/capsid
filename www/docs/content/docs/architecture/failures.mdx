@@ -26,6 +26,7 @@ The memory is gone, and so is anything the program hadn't written to disk yet.
 ## The daemon
 
 Nothing happens to your instances, because their supervisors are separate processes.
+The exception is a sandbox with `--standby always`, which is [paused](#leases) if the daemon of its worker is away for more than 20 seconds, and goes on when it is back.
 Their network rules stay, and so do the ports you published with `capsid run -p`.
 
 The ports of a service are different.
@@ -40,6 +41,7 @@ Then it reads its records, finds its supervisors, and continues.
 All its VMs are gone.
 When the daemon or worker comes back, it sees that the machine has restarted since, so it knows that none of the old attempts can still be running.
 It cleans up and applies the restart policies.
+A sandbox with `--standby always` goes on from its last save, on this worker if it is back before another one takes over.
 
 ## A worker disappears
 
@@ -55,7 +57,8 @@ What happens then depends on what was running there:
 | Services without volumes                     | Waits, or starts a replacement if the manifest says `failover = "replace_unreachable"` |
 | Anything with a volume                       | Waits                                                                                  |
 | Jobs and sandboxes                           | Waits                                                                                  |
-| Sleeping sandboxes with `--sleep-standby`    | Wakes each on the worker that has its standby, at its next use                         |
+| Sleeping sandboxes with `--standby asleep`   | Wakes each on the worker that has its standby, at its next use                         |
+| Sandboxes with `--standby always`            | Goes on from each one's last save on the worker that has a copy                        |
 | Shards of script durable classes             | Moves them to a host on another worker after 20 seconds                                |
 | Durable sandboxes with storage and no volume | Starts each key on another worker after 20 seconds, or at its next request             |
 | The project's script host                    | Starts a replacement replica, since it has `failover = "replace_unreachable"`          |
@@ -66,6 +69,29 @@ For a web server that's fine.
 For something that must run only once, it isn't.
 
 If the worker returns, it carries on, and nothing was lost.
+
+### Leases
+
+A sandbox with `--standby always` starts on another worker without anyone asking, so Capsid must know that the old one has stopped, on a host it can't reach.
+It knows because the old one stops itself.
+
+1. A worker reports to the leader every 2 seconds. The leader stores that on a majority of controllers, and its answer names the attempts that may run on.
+2. The worker writes that down with a deadline, 20 seconds after it _sent_ the report. A lost or late answer can only make the time shorter.
+3. The supervisor of each such attempt is a process of its own, which watches the deadline and pauses the VM when it passes. It doesn't need the worker's daemon for that, which may be what died. A VM that doesn't stop within 2 seconds is killed.
+4. The leader counts a worker as unavailable when it has been offline for 30 seconds, which starts 10 seconds after the last report it received. Only then does the second worker start the sandbox.
+
+The 20 seconds between the two are for what can be late: clocks that don't run at quite the same speed, and a host so busy that the supervisor has to wait for its turn.
+All deadlines count time since a host's boot, so setting a clock doesn't move them.
+
+Once the leader misses a worker, it names no attempts for it, until it has taken note that the worker is back.
+It names attempts and not workers, so an old worker that returns after its sandbox went elsewhere doesn't get a new lease for the old attempt.
+A leader that was cut off from the other controllers can't store the report, and so can't give a lease either.
+
+One gap is left.
+If a whole machine stands still for a minute, as a suspended laptop does, its VMs can run for a moment when it wakes, before the supervisor has looked at the clock.
+
+Don't restore the controllers from a [snapshot](/docs/guides/back-up-the-controllers) while a host that was cut off since still runs.
+A snapshot from before the sandbox changed workers knows only the old one, and would give it a lease again.
 
 ### Durables
 
@@ -104,6 +130,7 @@ After that:
 - services get new replicas on other workers;
 - jobs run again, if their retry policy allows it;
 - sandboxes with a restart policy start again elsewhere;
+- sandboxes with `--standby always` go on from their last save;
 - sleeping sandboxes go on sleeping at their [standby](/docs/architecture/checkpoints#standbys), and those without one lose their memory;
 - volumes are restored from their newest backup, unless a standby brought them along;
 - the worker leaves the replicas of every durable shard, of script classes and of image classes with storage, and another worker gets a copy.
@@ -131,7 +158,7 @@ The leader writes a warning to its log when the last edge loses an address.
 
 ## A controller dies
 
-With three controllers, the other two elect a leader in a second or two.
+With three controllers, the other two elect a leader in a second or two, well before any [lease](#leases) ends.
 Work that was in progress, such as an update or a drain, continues there.
 
 With one controller, you're in the situation of the next section.
@@ -139,6 +166,7 @@ With one controller, you're in the situation of the next section.
 ## Most controllers are gone
 
 Instances keep running, and proxies and calls between private services keep working.
+The exception again is a sandbox with `--standby always`, which is [paused](#leases) after 20 seconds and goes on with the next leader.
 But nobody can make decisions: no deploys, no restarts on other workers, no scaling.
 Programs behind an egress policy can't open new connections either, because each one needs the controller's permission.
 
@@ -157,4 +185,4 @@ Without it, the secrets in a snapshot can't be opened.
 
 Capsid has test suites that do these things to real clusters.
 They kill leaders in the middle of updates, switch off workers with volumes, and stop processes between two steps of a change.
-In the repository, look at `scripts/test_ha.py` and `scripts/test_worker_loss.py`.
+In the repository, look at `scripts/test_ha.py`, `scripts/test_worker_loss.py`, and `scripts/test_standby.py`.

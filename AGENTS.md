@@ -82,7 +82,8 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-file`: file snapshots and publication for `capsid cp`, in `operations` the `capsid fs` operations confined to a sandbox's root, and in `archive` the canonical tar whose digest is a bundle's ID.
 - `capsid-raft`: the replicated command log behind several controllers.
 - `capsid-p2p`: peer networking between hosts over libp2p.
-- `capsid-relay`: the thread-based relay and connection pool that carry forwarded TCP streams over guest channels in the guest agent; the host uses it only in tests.
+- `capsid-relay`: the thread-based relay and connection pool that carry forwarded TCP streams over guest channels in the guest agent.
+  Its `stream` module has the streams between host and guest that outlive the connection carrying them, which a capture cuts: `open` on the side that starts one, and `Streams` on the side that takes them; `link` has the protocol without sockets, and `pump` the thread that moves the bytes.
 
 ### Guest programs
 
@@ -91,6 +92,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-agent`: the guest init and supervisor, PID 1 in every guest; it runs a launch's init steps, then its sidecars, then the application, and on stop the pre-stop hook before the signal.
   It writes and renews the workload identity files and the certificates of project authorities that a launch asks for.
   In a durable sandbox with storage it answers `/v1/storage/sql`, `/v1/storage/kv`, and `/v1/alarm` itself from the key's database, and delivers the key's alarm through its worker.
+  Its attachments stay open through the capture of a VM and close in a restored one.
   It tells the supervisor whether the guest is busy, a command running, a program that holds it awake, or a TCP connection from outside that the agent carries, for a sandbox that may sleep.
   Its copy service runs `capsid fs` operations as the copy owner, with no copy slot or receipt, since each operation is safe to repeat.
 - `capsid-builder`: the guest program that unpacks OCI images; the host never runs filesystem tools on image content.
@@ -136,6 +138,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   Its `buckets` module keeps the objects of buckets as rows, with their conditions, listings, and the blobs they name.
   Its `children` module keeps the sandboxes that a sandbox or a script started, by `Parent`.
   Its `sleep` module puts a sandbox idle for its `sleep_after_ms` to sleep in an in-place checkpoint, wakes it with one restore however many calls ask, and ends the sleep once the restore settles; `sleep::standby` keeps the copies of it on a second worker.
+  Its `saves` module takes the saves of sandboxes with `standby = "always"`, names the attempts whose leases a heartbeat renews, and in `takeover` hands a sandbox whose worker is gone to the one that has its save.
   Its `relocations` module hands an instance to another worker under its own ID, with the copies of its volumes from `volumes::spares`, and `dispatch::departures` keeps what the worker it left still has to remove.
   Its `checkpoints::keys` keeps each checkpoint's data key, sealed by its project's key, which the leader gives only to the worker that captures or restores the checkpoint.
   Its `authorities` module keeps projects' certificate authorities, with the newest root's key sealed by the project's key, and issues their certificates.
@@ -150,6 +153,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 ### Node runtime
 
 - `capsid-attempt`: the records of one instance attempt that the worker and the VM supervisor share: `SupervisorConfig`, `ProcessState` with recorded child processes, `Snapshot`, stop intents, network options, private network context, the attempt's logs, and `local_channel`, which opens a checked guest channel.
+  Its `lease` module has the file in which a worker tells its supervisors how long the attempts with a standby may run on.
 - `capsid-artifact`: the content-addressed artifact cache and the prepared images stored in it, and in `blob` the blobs of buckets on a controller: pieces under a digest, uploads under an ID, joins of parts, and the sweep.
 - `capsid-bundle`: code bundles, stored as canonical tars and staged into guests before launch.
 - `capsid-dataset`: versioned datasets: files by digest for each project, resumable copies between hosts, the directories that sandboxes mount, the read-only ext4 disk of a version that Firecracker attaches, what a worker removes to make room, and the new versions that sandboxes wrote.
@@ -163,6 +167,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-publication`: published ports: the host listeners and the TCP forwarders into guests.
 - `capsid-checkpoint`: capturing and restoring Firecracker VM state, the ledger of checkpoint storage on a host, and moving checkpoints between hosts.
   In `opened` it keeps one plaintext copy of a checkpoint on a host that its forks and later restores hard-link, counted by its links and swept when idle; in `pages` the page server, a thread of the supervisor that fills a restore's memory from the sealed file through Firecracker's `Uffd` backend, the pieces the guest touches first, and zeros where the balloon took back a page it had placed; and in `transfer::lazy` the copy from a checkpoint's holder that a restore starts from before the memory has arrived.
+  Its `gate` module pauses and resumes the VM for captures, restores, and the lease, in a thread of its own for the lease.
   The supervisor seals a capture and opens a restore with the checkpoint's key, which the worker gets from the leader through the `keys::Keys` trait, implemented in `capsid-cluster`, and hands over in the `KeyDirectory`; the same module keeps the host key that seals snapshots after a setup.
 - `capsid-transfer`: resumable extent transfers of artifact files between hosts, with their staging, the `Manifest` trait and generic folder fetch, upload, and receive, digest checks, and the sweep of fetched copies; checkpoints and volumes build on it.
 - `capsid-volume`: named volumes: provisioning, backups, moves between hosts, and the volume controller.
@@ -191,7 +196,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-controller`: the control actor's request framework: `Core`, the `Context` it lends to requests with the instance helpers the domains share, `Channel`, `ExecutionHandle`, and the waiters for pool claims, with no domain logic.
 - `capsid-recovery`: state directory checks after a restart and the inventory a lost worker left behind.
 - `capsid-job`: jobs, job groups, and `capsid run` requests.
-- `capsid-relocation`: checkpoint capture, automatic restarts, the steps of sandbox moves, in `wake` the wakes of sleeping sandboxes, on another worker if their own can't run them, and in `standby` the choice of the worker that keeps a sleeper's standby.
+- `capsid-relocation`: checkpoint capture, automatic restarts, the steps of sandbox moves, in `wake` the wakes of sleeping sandboxes, on another worker if their own can't run them, in `standby` the choice of the worker that keeps a sleeper's standby, and in `saves` the sweep that saves running sandboxes and takes them over.
 - `capsid-workload`: workloads, sandbox pools, and deployed functions: revisions, rolling updates, autoscaling, the sandboxes that take calls, service publication, and in `wake` the sleeping sandboxes that callers wait for.
 - `capsid-workspace-host`: the host side of shared workspaces: storage, mounts, data streams, and their gateway.
 - `capsid-guest-gateway`: the host side of calls a guest makes: child sandboxes, function calls, brokered attachments, script hosts' storage and calls to durables, calls to ledgers, uses of KMS keys, certificates of project authorities, buckets in `gateway::buckets` and their S3 form in `gateway::s3`, and the gateway each worker runs.

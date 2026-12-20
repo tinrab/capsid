@@ -16,7 +16,7 @@ use capsid_host::StateRoot;
 use capsid_model::{
     DesiredState, EgressPolicy, Instance, InstanceId, InstanceSpec, JobGroupId, NetworkId,
     ObservedState, OperationKind, PendingReason, ProcessIdentity, RequestId, Resources,
-    Runtime as InstanceRuntime, StartupStage,
+    Runtime as InstanceRuntime, Standby, StartupStage,
     cluster::WorkerSession,
     execution::Delivery,
     private_network::Attachment,
@@ -120,7 +120,8 @@ fn uncreated_attempt(
             image_mib: 0,
             lifetime_ms: None,
             sleep_after_ms: None,
-            sleep_standby: false,
+            standby: Standby::None,
+            standby_every_ms: None,
             runtime: InstanceRuntime::Firecracker,
             workspaces: Vec::new(),
             private_network: None,

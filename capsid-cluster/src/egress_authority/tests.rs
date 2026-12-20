@@ -476,6 +476,7 @@ fn test_controller_restart_keeps_preparation_pending_until_a_fresh_session_heart
         epoch,
         UnixMillis::now(),
         capsid_host::boot_time()?.ms,
+        Vec::new(),
     )?;
     drop(registry);
     let grant: Handle = serde_json::from_slice(&fixture.request(fixture.launch())?)?;

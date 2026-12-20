@@ -1,10 +1,17 @@
-use std::io::{self, Read, Write};
+use std::{
+    io::{self, Read as _, Write as _},
+    os::{fd::OwnedFd, unix::net::UnixStream},
+};
 
-use capsid_protocol::{forwarding::Request, ports::FORWARDING};
+use capsid_protocol::{forwarding::Request, ports::FORWARDING, read_frame};
+use capsid_relay::{Handshake, Streams};
 
-// The host side of a fake guest's forwarding port: answers the Firecracker
-// vsock CONNECT line and reads the forwarding request.
-pub(crate) fn accept_forwarding(stream: &mut (impl Read + Write)) -> io::Result<Request> {
+// A connection to a fake guest's forwarding port: answers the Firecracker vsock
+// CONNECT line, and returns the stream with its forwarding request.
+pub(crate) fn accept_forwarding(
+    streams: &Streams,
+    mut stream: UnixStream,
+) -> io::Result<(Handshake, Request)> {
     let mut line = Vec::new();
     while !line.ends_with(b"\n") {
         let mut byte = [0];
@@ -16,5 +23,10 @@ pub(crate) fn accept_forwarding(stream: &mut (impl Read + Write)) -> io::Result<
     }
 
     stream.write_all(b"OK 1026\n")?;
-    capsid_protocol::read_frame(stream)
+    let stream = streams
+        .accept(OwnedFd::from(stream).into())?
+        .ok_or_else(|| io::Error::other("no new stream"))?;
+    let mut stream = Handshake::new(OwnedFd::from(stream).into());
+    let request = read_frame(&mut stream)?;
+    Ok((stream, request))
 }

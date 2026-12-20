@@ -346,7 +346,7 @@ fn test_an_idle_checkpoint_resumes_the_sandbox_once_and_is_then_discarded() -> R
         )
     })?;
     let mut record = fixture.store.find_checkpoint(id)?;
-    assert!(record.in_place);
+    assert!(record.purpose.in_place());
     assert_eq!(record.source_attempt, instance.attempt);
     assert_eq!(
         fixture.store.find_instance(instance.id)?.desired,

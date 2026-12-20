@@ -11,7 +11,8 @@ use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_model::{
     EgressPolicy, Instance, InstanceId, Launch, Name, ObservedState, PublishedPort, PullPolicy,
-    RequestId, Resources, RunSpec, Runtime, Selector, VolumeMountRequest, WorkspaceMountRequest,
+    RequestId, Resources, RunSpec, Runtime, Selector, Standby, VolumeMountRequest,
+    WorkspaceMountRequest,
     api::{Creation, RunRequest, route},
     bucket, bundle, ca,
     cluster::Labels,
@@ -247,10 +248,21 @@ pub(crate) struct RunArgs {
 
     #[arg(
         long,
+        default_value_t,
+        hide_default_value = true,
+        value_name = "WHEN",
         conflicts_with = "auto_remove",
-        help = "Keep a copy of what the sandbox sleeps in on a second worker, where it wakes if its own can't be reached"
+        help = "Keep a copy of the sandbox on a second worker, where it goes on if its own is gone: `asleep` while it sleeps, or `always`, which also saves it while it runs; it then goes back to its last save"
     )]
-    sleep_standby: bool,
+    standby: Standby,
+
+    #[arg(
+        long,
+        value_parser = parse::duration,
+        requires = "standby",
+        help = "How long after one save a sandbox with `--standby always` gets the next, such as 10m; 5m by default"
+    )]
+    standby_every: Option<Duration>,
 
     #[arg(
         long = "init",
@@ -363,7 +375,8 @@ struct Settings {
     name: Name,
     auto_remove: bool,
     sleep_after_ms: Option<u64>,
-    sleep_standby: bool,
+    standby: Standby,
+    standby_every_ms: Option<u64>,
     argv: Vec<String>,
     environment: BTreeMap<String, String>,
     secrets: secrets::Delivery,
@@ -478,7 +491,8 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         },
         auto_remove: args.auto_remove,
         sleep_after_ms: args.sleep_after.map(millis),
-        sleep_standby: args.sleep_standby,
+        standby: args.standby,
+        standby_every_ms: args.standby_every.map(millis),
         argv: args.argv,
         environment,
         secrets,
@@ -554,7 +568,8 @@ fn run_spec(
         name: settings.name,
         auto_remove: settings.auto_remove,
         sleep_after_ms: settings.sleep_after_ms,
-        sleep_standby: settings.sleep_standby,
+        standby: settings.standby,
+        standby_every_ms: settings.standby_every_ms,
         launch: Launch {
             placement: settings.placement,
             image,
@@ -669,7 +684,8 @@ pub(crate) async fn with_sandbox<T>(
         name: format!("{prefix}-{}", &request[..8]).parse()?,
         auto_remove: true,
         sleep_after_ms: None,
-        sleep_standby: false,
+        standby: Standby::None,
+        standby_every_ms: None,
         launch,
     };
     let sandbox = start(client, run, output).await?;

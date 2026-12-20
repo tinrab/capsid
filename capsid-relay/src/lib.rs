@@ -1,3 +1,5 @@
+mod stream;
+
 use std::{
     io::{self, Read, Write},
     mem,
@@ -14,11 +16,13 @@ use capsid_core::{millis, thread::JoinExt as _};
 use capsid_protocol::{
     Error as ProtocolError,
     forwarding::{
-        CONNECT_TIMEOUT, DATA_HEADER_BYTES, MAX_CONNECTIONS, MAX_DATA_BYTES, RECEIPT, data_header,
+        DATA_HEADER_BYTES, GUEST_TIMEOUT, MAX_CONNECTIONS, MAX_DATA_BYTES, RECEIPT, data_header,
         data_length, verify_receipt,
     },
 };
 use socket2::Socket;
+
+pub use stream::{Streams, open};
 
 pub const WORKER_STACK_BYTES: usize = 256 * 1024;
 
@@ -50,7 +54,7 @@ impl Handshake {
     pub fn new(socket: Socket) -> Self {
         Self {
             socket,
-            deadline: Instant::now() + CONNECT_TIMEOUT,
+            deadline: Instant::now() + GUEST_TIMEOUT,
         }
     }
 

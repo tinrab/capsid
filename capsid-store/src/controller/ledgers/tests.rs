@@ -6,7 +6,7 @@ use capsid_core::{
     units::{KIB, MIB},
 };
 use capsid_model::{
-    InstanceSpec, LedgerId, NodeId, RequestId, Runtime,
+    InstanceSpec, LedgerId, NodeId, RequestId, Runtime, Standby,
     cluster::Labels,
     drain::{Blocker, DrainRequest},
     event::{Detail, Kind},
@@ -297,7 +297,8 @@ fn bound_spec(name: &str, bindings: Vec<Binding>) -> InstanceSpec {
         image_mib: 0,
         lifetime_ms: None,
         sleep_after_ms: None,
-        sleep_standby: false,
+        standby: Standby::None,
+        standby_every_ms: None,
         runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: None,

@@ -332,7 +332,7 @@ impl Agent {
     }
 
     pub(crate) fn forwarding_active(&self) -> bool {
-        self.main.running().is_some() && self.stop_deadline.is_none() && self.checkpoint.is_none()
+        self.main.running().is_some() && self.stop_deadline.is_none()
     }
 
     fn readiness_status(&self) -> Option<check::Status> {
@@ -476,7 +476,7 @@ impl Agent {
                     GuestAction::Status | GuestAction::Hello | GuestAction::Capabilities
                 )
             {
-                return Err(Error::conflict("application is quiesced for checkpoint"));
+                return Err(Error::busy("the sandbox stands still while it is saved"));
             }
         }
 

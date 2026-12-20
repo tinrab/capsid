@@ -14,7 +14,7 @@ mod process;
 pub mod testing;
 
 pub use artifact::{Artifact, ArtifactError};
-pub use channel::{Channel, CopyOpening, DeadlineStream, attached, label};
+pub use channel::{Channel, DeadlineStream, attached, label};
 pub use drivers::{DockerDriver, Drivers, GuestAssets};
 pub use error::{Error, Result};
 pub use firecracker::Firecracker;

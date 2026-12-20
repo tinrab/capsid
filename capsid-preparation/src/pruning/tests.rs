@@ -11,7 +11,7 @@ use capsid_authority::Authority;
 use capsid_core::{Category, files, testing::Result, units::MIB};
 use capsid_host::StateRoot;
 use capsid_model::{
-    InstanceSpec, ObservedState, Runtime, RuntimeMode, TransferId,
+    InstanceSpec, ObservedState, Runtime, RuntimeMode, Standby, TransferId,
     image::{ConversionKey, ObjectSpec},
 };
 use capsid_protocol::image::ImageDefaults;
@@ -61,7 +61,8 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
             image_mib: 0,
             lifetime_ms: None,
             sleep_after_ms: None,
-            sleep_standby: false,
+            standby: Standby::None,
+            standby_every_ms: None,
             runtime: Runtime::Firecracker,
             workspaces: Vec::new(),
             private_network: None,

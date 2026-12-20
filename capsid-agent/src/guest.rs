@@ -155,19 +155,18 @@ impl Local for TcpStream {
 }
 
 fn splice<S: Local>(local: S, head: &Head, transport: &Transport) -> Result<()> {
-    let mut host = transport.connect(ports::GUEST_API)?;
+    let mut host = transport.open(ports::GUEST_API)?;
     host.write_all(&head.bytes)?;
     let mut upload_from = Local::try_clone(&local)?;
     let mut upload_to = host.try_clone()?;
-    // The VMM passes on that both directions closed, but not that one did.
-    let end = if head.hangup() {
-        Shutdown::Both
-    } else {
-        Shutdown::Write
-    };
+    let hangup = head.hangup();
     let upload = thread::spawn(move || {
         let result = copy(&mut upload_from, &mut upload_to);
-        let _ = upload_to.shutdown(end);
+        // The host takes the end of a request for a client that left, and one
+        // that only has no more to send still waits for its answer.
+        if hangup {
+            let _ = upload_to.shutdown(Shutdown::Both);
+        }
         result
     });
     let mut download_from = host;

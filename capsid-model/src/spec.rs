@@ -17,7 +17,7 @@ use capsid_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Demand, EgressPolicy, Name, PublishedPort, Resources, Runtime, Validate, VolumeMount,
+    Demand, EgressPolicy, Name, PublishedPort, Resources, Runtime, Standby, Validate, VolumeMount,
     VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bucket, bundle, ca,
     cluster::Labels,
     dataset,
@@ -424,11 +424,6 @@ const MIN_SLEEP_AFTER_MS: u64 = MINUTE_MS;
 
 const MAX_SLEEP_AFTER_MS: u64 = 30 * DAY_MS;
 
-// How long a sandbox sleeps before it gets its standby. One that pauses for
-// seconds between calls would otherwise have all of its memory copied each
-// time.
-pub const STANDBY_AFTER_MS: u64 = MINUTE_MS;
-
 // How long a call waits for the sandbox that it wakes.
 pub const WAKE_WAIT_MS: u64 = 2 * MINUTE_MS;
 
@@ -452,9 +447,13 @@ pub struct RunSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sleep_after_ms: Option<u64>,
 
-    // Keeps a copy of what it sleeps in on a second worker.
     #[serde(default, skip_serializing_if = "is_default")]
-    pub sleep_standby: bool,
+    pub standby: Standby,
+
+    // How long after one save a sandbox with a standby while it runs gets the
+    // next.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standby_every_ms: Option<u64>,
 
     #[serde(flatten)]
     pub launch: Launch,
@@ -482,7 +481,8 @@ impl RunSpec {
             restart: launch.restart,
             lifetime_ms: launch.lifetime_ms,
             sleep_after_ms: self.sleep_after_ms,
-            sleep_standby: self.sleep_standby,
+            standby: self.standby,
+            standby_every_ms: self.standby_every_ms,
             auto_remove: self.auto_remove,
             workspaces: Vec::new(),
             mounts: Vec::new(),
@@ -522,7 +522,8 @@ impl Validate for RunSpec {
             credentials: !launch.secrets.credentials.is_empty(),
             pinned: launch.placement.node.is_some(),
         }
-        .validate(self.sleep_after_ms, self.sleep_standby)?;
+        .validate(self.sleep_after_ms, self.standby)?;
+        self.standby.validate(self.standby_every_ms)?;
         launch.validate()
     }
 }
@@ -538,8 +539,8 @@ struct Sleeper {
 }
 
 impl Sleeper {
-    fn validate(&self, sleep_after_ms: Option<u64>, standby: bool) -> Result<()> {
-        if sleep_after_ms.is_none() && !standby {
+    fn validate(&self, sleep_after_ms: Option<u64>, standby: Standby) -> Result<()> {
+        if sleep_after_ms.is_none() && standby == Standby::None {
             return Ok(());
         }
 
@@ -548,14 +549,14 @@ impl Sleeper {
         }
 
         let refused = if self.runtime != Runtime::Firecracker {
-            Some("only a Firecracker sandbox can sleep")
+            Some("only a Firecracker sandbox can sleep or have a standby")
         } else if self.auto_remove {
-            Some("a sandbox removed when it stops can't sleep")
+            Some("a sandbox removed when it stops can't sleep or have a standby")
         } else if self.workspaces {
-            Some("a sandbox with shared workspaces can't sleep")
+            Some("a sandbox with shared workspaces can't sleep or have a standby")
         } else if self.credentials {
-            Some("a sandbox with issued credentials can't sleep")
-        } else if standby && self.pinned {
+            Some("a sandbox with issued credentials can't sleep or have a standby")
+        } else if standby != Standby::None && self.pinned {
             Some("a sandbox pinned to a worker can't have a standby on another one")
         } else {
             None
@@ -621,7 +622,10 @@ pub struct InstanceSpec {
     pub sleep_after_ms: Option<u64>,
 
     #[serde(default, skip_serializing_if = "is_default")]
-    pub sleep_standby: bool,
+    pub standby: Standby,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standby_every_ms: Option<u64>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workspaces: Vec<WorkspaceMount>,
@@ -726,7 +730,8 @@ impl InstanceSpec {
         expected.tags.clone_from(&self.tags);
         expected.private_network.clone_from(&self.private_network);
         expected.sleep_after_ms = self.sleep_after_ms;
-        expected.sleep_standby = self.sleep_standby;
+        expected.standby = self.standby;
+        expected.standby_every_ms = self.standby_every_ms;
         // A replica's identity, like its name, is its own; the restored memory
         // holds the source's.
         for name in IDENTITY {
@@ -807,7 +812,8 @@ impl Validate for InstanceSpec {
             credentials: !self.secrets.credentials.is_empty(),
             pinned: self.placement.node.is_some(),
         }
-        .validate(self.sleep_after_ms, self.sleep_standby)?;
+        .validate(self.sleep_after_ms, self.standby)?;
+        self.standby.validate(self.standby_every_ms)?;
         self.identity.validate()?;
         ca::validate_delivery(&self.identity)?;
         self.placement.validate()?;

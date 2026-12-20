@@ -347,7 +347,8 @@ class Sandbox:
         labels: Mapping[str, str] | None = None,
         lifetime: float | None = None,
         sleep_after: float | None = None,
-        sleep_standby: bool = False,
+        standby: str = "none",
+        standby_every: float | None = None,
         network: str | None = None,
         provide: Iterable[str] = (),
         allow: Iterable[str] = (),
@@ -359,9 +360,11 @@ class Sandbox:
         /run/capsid/secrets, to secrets of the project by name (`NAME`, or
         `NAME@REVISION` to keep one revision). `lifetime` (seconds) stops the
         sandbox even if this process dies. After `sleep_after` (seconds) idle
-        it sleeps until its next use, and with `sleep_standby` a second worker
-        keeps a copy of it meanwhile. It runs on a worker that has every
-        label of `labels`, or on `node`. `gpu` takes kinds and a number, as in
+        it sleeps until its next use. With `standby="asleep"` a second worker
+        keeps a copy of it meanwhile, and with `"always"` also while it runs,
+        saved every `standby_every` (seconds): if its worker is gone, it goes
+        on from there. It runs on a worker that has every label of `labels`,
+        or on `node`. `gpu` takes kinds and a number, as in
         `"a100-40gb,a100-80gb:2"`, and `datasets` maps directories to datasets;
         with either, `runtime` is gVisor unless it says otherwise. `volumes`
         maps directories to the project's volumes by name. On the private
@@ -403,8 +406,10 @@ class Sandbox:
             command += ["--lifetime", f"{max(1, int(lifetime))}s"]
         if sleep_after is not None:
             command += ["--sleep-after", f"{int(sleep_after)}s"]
-        if sleep_standby:
-            command.append("--sleep-standby")
+        if standby != "none":
+            command += ["--standby", standby]
+        if standby_every is not None:
+            command += ["--standby-every", f"{int(standby_every)}s"]
         if network is not None:
             command += ["--network", network]
         command += [flag for port in provide for flag in ("--private-service", port)]
