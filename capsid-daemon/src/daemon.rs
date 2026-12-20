@@ -15,7 +15,7 @@ use capsid_cluster::{
     controllers::{ControllerConnections, RaftPeers},
 };
 use capsid_controller::{Admission, Channel, Core};
-use capsid_core::{thread::JoinExt as _, throttle::Every};
+use capsid_core::{ErrorReport as _, diagnostic, thread::JoinExt as _, throttle::Every};
 use capsid_dataset as dataset;
 use capsid_error::{Error, Result};
 use capsid_host::{
@@ -72,7 +72,17 @@ pub struct Config {
     pub worker: Option<agent::Settings>,
 }
 
-pub async fn serve(config: Config) -> Result<()> {
+// Why the daemon ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exit {
+    Stopped,
+
+    // A write of its controller went without an answer; a restart applies the
+    // committed log again.
+    Poisoned,
+}
+
+pub async fn serve(config: Config) -> Result<Exit> {
     let Config {
         state_dir,
         runtime,
@@ -152,6 +162,7 @@ pub async fn serve(config: Config) -> Result<()> {
         .as_ref()
         .map_or_else(CancellationToken::new, ServiceTask::finished);
     let stopping = authority.clone();
+    let poisoned = authority.clone();
     let result = api::serve(
         listener,
         api::Config {
@@ -171,6 +182,12 @@ pub async fn serve(config: Config) -> Result<()> {
             tokio::select! {
                 () = shutdown.requested() => {}
                 () = failed.cancelled() => {}
+                () = poisoned.poisoned() => {
+                    diagnostic::error!(
+                        "a write of this controller went without an answer; \
+                         the daemon exits so that a restart applies the committed log again"
+                    );
+                }
             }
             stopping.stop();
         },
@@ -183,9 +200,20 @@ pub async fn serve(config: Config) -> Result<()> {
     };
     cluster.shutdown().await;
     drain(&uploads, &socket, actor).await?;
+    let poisoned = authority.is_poisoned();
     drop(authority);
     drop(lock);
-    result.and(worked)
+    let stopped = result.and(worked);
+    if !poisoned {
+        stopped?;
+        return Ok(Exit::Stopped);
+    }
+
+    // What failed while stopping failed on the databases it can't trust.
+    if let Err(error) = stopped {
+        diagnostic::warning!("stopping: {}", error.report());
+    }
+    Ok(Exit::Poisoned)
 }
 
 struct Controllers {

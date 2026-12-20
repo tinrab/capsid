@@ -8,13 +8,16 @@ a named seam, kills it, and checks that a new leader finishes the work without
 a duplicate launch or lost cleanup, and that the worker follows it. The killed
 controller then restarts as a follower. A bundle that no workload names yet
 runs on the worker from the next leader, and a durable sandbox that was
-active when the leader died is the one the next leader reaches.
+active when the leader died is the one the next leader reaches. A leader cut
+off from the others for longer than a write may wait exits, as one whose
+database can't be trusted, and follows once it starts again.
 Requires a fault-injection build.
 """
 
 import http.client
 import json
 import shutil
+import signal
 import socket
 import subprocess
 import threading
@@ -38,6 +41,11 @@ LOOP = "while :; do sleep 1; done"
 # Two candidates are left when a leader dies, so this many elections without the
 # host winning one is a 1 in 1024 chance.
 MAX_ELECTIONS = 10
+# How long a leader whose followers stand still may take to exit: a write
+# waits 30 seconds for them, and stopping takes the rest.
+GIVE_UP_WAIT = 100
+# What a controller exits with after a write that went without an answer.
+TEMPORARY_FAILURE = 75
 WEB = (
     "mkdir -p /tmp/www && echo {body} > /tmp/www/data && "
     "exec /bin/busybox httpd -f -p 8080 -h /tmp/www"
@@ -988,6 +996,23 @@ def main():
         current.wait(lambda: fetch_ready(public) == b"two\n", 120)
         assert fetch_ready(port) == b"two\n"
         report.check("published_service_keeps_serving_and_proxy_follows_the_new_leader")
+
+        # The worker's heartbeats keep a write pending on the leader while the
+        # others stand still.
+        old = leader()
+        others = [controller for controller in controllers if controller is not old]
+        for other in others:
+            other.daemon.send_signal(signal.SIGSTOP)
+        try:
+            exited = old.daemon.wait(timeout=GIVE_UP_WAIT)
+        finally:
+            for other in others:
+                other.daemon.send_signal(signal.SIGCONT)
+        assert exited == TEMPORARY_FAILURE, exited
+        current = leader(excluding=old)
+        rejoin(old, current)
+        assert fetch_ready(public) == b"two\n"
+        report.check("a_leader_whose_write_went_unanswered_exits_and_follows_again")
 
         for workload in current.json("workload", "ls"):
             current.command("workload", "rm", workload["id"])

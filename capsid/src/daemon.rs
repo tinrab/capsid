@@ -9,7 +9,8 @@ use capsid_client::DEFAULT_SOCKET;
 use capsid_cluster::agent::Settings;
 use capsid_core::units::MIB;
 use capsid_daemon::{
-    BuilderConcurrency, daemon,
+    BuilderConcurrency,
+    daemon::{self, Exit},
     host::{
         self, DEFAULT_CPU_OVERCOMMIT, DEFAULT_DNS_UPSTREAM, DEFAULT_HEADROOM_PERCENT,
         MAX_CPU_OVERCOMMIT, RuntimeOptions, Version, WorkerConfig,
@@ -25,7 +26,7 @@ use capsid_model::{
 };
 use clap::{Args, value_parser};
 
-use crate::cli::parse;
+use crate::{cli::parse, exit};
 
 #[derive(Args)]
 pub(crate) struct RuntimeArgs {
@@ -301,7 +302,7 @@ pub(crate) struct WorkerArgs {
 pub(crate) async fn run(args: DaemonArgs, socket: Option<&Path>) -> Result<ExitCode> {
     capsid_host::raise_descriptor_limit()?;
     let settings = args.labels.settings()?;
-    daemon::serve(daemon::Config {
+    let exit = daemon::serve(daemon::Config {
         state_dir: args.state_dir,
         runtime: args.runtime.into(),
         socket: socket.map_or_else(|| DEFAULT_SOCKET.into(), Path::to_owned),
@@ -314,7 +315,10 @@ pub(crate) async fn run(args: DaemonArgs, socket: Option<&Path>) -> Result<ExitC
         worker: (!args.no_worker).then_some(settings),
     })
     .await?;
-    Ok(ExitCode::SUCCESS)
+    Ok(match exit {
+        Exit::Stopped => ExitCode::SUCCESS,
+        Exit::Poisoned => ExitCode::from(exit::TEMPORARY_FAILURE),
+    })
 }
 
 pub(crate) async fn worker(args: WorkerArgs) -> Result<ExitCode> {

@@ -84,7 +84,9 @@ Sometimes the leader proposes a change and gets no reply within 30 seconds.
 The change may have been agreed, or not.
 
 Capsid doesn't guess.
-That controller stops using its database until it restarts, and the restart applies whatever was agreed.
+That controller stops using its database, gives up the lead, and exits with code 75.
+Its service manager starts it again, and the restart applies whatever was agreed; meanwhile, the others elect a leader if they can.
+Sandboxes on its host keep running, as they do through any restart of the daemon.
 A controller that's down for a moment is better than one that acts on old information.
 
 ## Adding a controller
