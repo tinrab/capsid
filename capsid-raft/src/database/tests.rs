@@ -1,4 +1,4 @@
-use std::{fs, future, result};
+use std::{fs, future, result, time::Duration};
 
 use openraft::{
     StorageError,
@@ -73,6 +73,36 @@ async fn test_members_apply_the_same_changesets_and_a_lagging_member_installs_a_
         ]
     );
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_quorum_that_needs_a_slow_snapshot_goes_on_without_the_third_member() -> Result {
+    let cluster = Cluster::create(Timing {
+        snapshot_entries: 5,
+        ..TIMING
+    })?;
+    cluster.start_all(&[1, 2, 3]).await?;
+    let leader = cluster.leader(&[1, 2, 3]).await?;
+    let raft = cluster.raft(leader)?;
+    let mut followers = (1..=3).filter(|id| *id != leader);
+    let lagging = followers.next().ok_or("no follower")?;
+    let lost = followers.next().ok_or("no second follower")?;
+    cluster.isolate(lagging, true);
+    let expected = items(0..12);
+    cluster.insert(leader, &expected).await?;
+    wait(|| {
+        raft.metrics()
+            .borrow()
+            .purged
+            .is_some_and(|purged| purged.index >= 5)
+            .then_some(())
+    })
+    .await?;
+
+    cluster.delay_snapshots(Duration::from_secs(1));
+    cluster.stop(lost).await?;
+    cluster.isolate(lagging, false);
+    cluster.converge(&[leader, lagging], &expected).await
 }
 
 #[tokio::test(flavor = "multi_thread")]

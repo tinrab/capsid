@@ -40,8 +40,8 @@ It opens a transaction, writes, and commits.
 
 ## When the leader dies
 
-The leader sends the others a heartbeat every 100 milliseconds.
-If they hear nothing for one to two seconds, they elect a new leader from among themselves.
+The leader sends the others a heartbeat every 250 milliseconds.
+If they hear nothing for three to four seconds, they elect a new leader from among themselves.
 
 A new leader first checks with a majority that it really is the leader, and applies everything that was agreed before.
 Then it starts the control loop's work from the records in the database.

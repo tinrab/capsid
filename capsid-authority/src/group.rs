@@ -46,7 +46,7 @@ pub(crate) const SNAPSHOT_ENTRIES: u64 = 128;
 // hundreds of milliseconds; a shorter election timeout moves leadership
 // between controllers that are all healthy.
 const TIMING: Timing = Timing {
-    heartbeat: Duration::from_millis(100),
+    heartbeat: Duration::from_millis(250),
     election: Duration::from_secs(1),
     snapshot_entries: SNAPSHOT_ENTRIES,
 };

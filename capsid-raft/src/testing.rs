@@ -39,6 +39,10 @@ struct Members {
     isolated: BTreeSet<MemberId>,
     // Members that receive heartbeats but no new entries.
     lagging: BTreeSet<MemberId>,
+    // How long a snapshot takes to arrive.
+    snapshot_delay: Duration,
+    // How long each entry takes to arrive.
+    entry_delay: Duration,
 }
 
 #[derive(Clone)]
@@ -54,7 +58,7 @@ impl Transport for Router {
         _node: &BasicNode,
         request: Request,
     ) -> io::Result<Response> {
-        let raft = {
+        let (raft, delay) = {
             let members = lock(&self.members);
             if members.isolated.contains(&self.from) || members.isolated.contains(&target) {
                 return Err(io::Error::new(io::ErrorKind::NotConnected, "partitioned"));
@@ -68,12 +72,21 @@ impl Transport for Router {
             if entries && members.lagging.contains(&target) {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "lagging"));
             }
-            members
+            let raft = members
                 .running
                 .get(&target)
                 .cloned()
-                .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "member is down"))?
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "member is down"))?;
+            let delay = match &request {
+                Request::InstallSnapshot(_) => members.snapshot_delay,
+                Request::AppendEntries(append) => {
+                    members.entry_delay * u32::try_from(append.entries.len()).unwrap_or(u32::MAX)
+                }
+                Request::Vote(_) | Request::ReadIndex => Duration::ZERO,
+            };
+            (raft, delay)
         };
+        time::sleep(delay).await;
         // Round trip through JSON, as a real transport would.
         let request: Request = serde_json::from_slice(&serde_json::to_vec(&request)?)?;
         let response = serve(&raft, request).await;
@@ -165,6 +178,14 @@ impl Cluster {
         } else {
             members.lagging.remove(&id);
         }
+    }
+
+    pub(crate) fn delay_snapshots(&self, delay: Duration) {
+        lock(&self.members).snapshot_delay = delay;
+    }
+
+    pub(crate) fn delay_entries(&self, delay: Duration) {
+        lock(&self.members).entry_delay = delay;
     }
 
     pub(crate) fn transport(&self, id: MemberId) -> impl Transport {

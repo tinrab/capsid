@@ -37,8 +37,17 @@ pub type MemberId = u64;
 
 pub type Raft = openraft::Raft<TypeConfig>;
 
+// A member that installs a snapshot writes every database to disk first. One
+// that runs out of time starts over, and never catches up.
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+// The entries one request carries. A request that a follower doesn't answer
+// within a heartbeat is sent again whole, so a larger one might never succeed.
+const MAX_ENTRIES: u64 = 64;
+
 #[derive(Debug, Clone, Copy)]
 pub struct Timing {
+    // Also how long a follower has to store the entries of one request.
     pub heartbeat: Duration,
 
     pub election: Duration,
@@ -60,6 +69,8 @@ pub async fn start<T: Transport>(
         heartbeat_interval: millis(timing.heartbeat),
         election_timeout_min: election,
         election_timeout_max: election.saturating_mul(2),
+        install_snapshot_timeout: millis(INSTALL_TIMEOUT),
+        max_payload_entries: MAX_ENTRIES,
         snapshot_policy: SnapshotPolicy::LogsSinceLast(timing.snapshot_entries),
         max_in_snapshot_log_to_keep: 0,
         ..Default::default()

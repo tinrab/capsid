@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, time::Duration};
 use tokio::time;
 
 use crate::{
-    BasicNode, Error, propose, read_index,
+    BasicNode, Error, Timing, propose, read_index,
     testing::{Cluster, MAIN, Result, TIMING, items},
 };
 
@@ -52,6 +52,24 @@ async fn test_a_follower_refuses_a_proposal_and_names_the_leader() -> Result {
 
 // A follower that has not applied the leader's latest change, such as a token
 // revocation, waits for it before a read instead of answering from its replica.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_follower_far_behind_catches_up_over_a_slow_connection() -> Result {
+    let cluster = Cluster::create(Timing {
+        heartbeat: Duration::from_millis(100),
+        ..TIMING
+    })?;
+    cluster.start_all(&[1, 2, 3]).await?;
+    let leader = cluster.leader(&[1, 2, 3]).await?;
+    let lagging = (1..=3).find(|id| *id != leader).ok_or("no follower")?;
+    cluster.lag(lagging, true);
+    let expected = items(0..200);
+    cluster.insert(leader, &expected).await?;
+
+    cluster.delay_entries(Duration::from_millis(1));
+    cluster.lag(lagging, false);
+    cluster.converge(&[lagging], &expected).await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_lagging_follower_reads_after_the_leaders_latest_change() -> Result {
     let cluster = Cluster::create(TIMING)?;
