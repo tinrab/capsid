@@ -191,7 +191,7 @@ fn resume(
 impl ControllerStore {
     // Whether the sandbox is on its way to another worker, so that nobody else
     // may start, stop, or remove it.
-    pub fn check_still(&self, id: InstanceId) -> Result<()> {
+    pub(crate) fn check_still(&self, id: InstanceId) -> Result<()> {
         if super::under_way(&self.connection, id)?.is_some() {
             return Err(StoreError::busy(
                 "the sandbox is moving to another worker; try again once it has",

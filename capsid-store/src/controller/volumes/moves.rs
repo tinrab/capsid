@@ -48,14 +48,14 @@ fn remap_mounts(connection: &rusqlite::Connection, old: VolumeId, new: VolumeId)
 }
 
 impl ControllerStore {
-    pub(crate) fn moving_volumes(&self) -> Result<Vec<Volume>> {
-        records::list(&self.connection, MOVING, [])
-    }
-
     // Whether a volume can move: ready on a worker, not moving, and named by
     // nothing that would follow its identifier, except the stopped sandbox
     // that moves with it.
-    pub fn volume_movable(&self, volume: &Volume, mounted_by: Option<InstanceId>) -> Result<bool> {
+    pub(crate) fn volume_movable(
+        &self,
+        volume: &Volume,
+        mounted_by: Option<InstanceId>,
+    ) -> Result<bool> {
         Ok(volume.state == State::Ready
             && volume.moving.is_none()
             && !volume.spare
@@ -65,7 +65,11 @@ impl ControllerStore {
 
     // Whether nothing refers to a volume but the stopped sandbox that moves
     // with it, and that sandbox's service.
-    pub fn volume_unshared(&self, volume: &Volume, mounted_by: Option<InstanceId>) -> Result<bool> {
+    pub(crate) fn volume_unshared(
+        &self,
+        volume: &Volume,
+        mounted_by: Option<InstanceId>,
+    ) -> Result<bool> {
         // A moving service's replica mounts the volume, and the service's
         // revisions name it.
         let service = if let Some(id) = mounted_by {
@@ -233,7 +237,7 @@ impl ControllerStore {
     pub fn advance_volume_moves(&mut self) -> Result<Vec<Volume>> {
         // Every controller tick calls this; a write transaction replicates
         // through the group, so it opens one only while a volume moves.
-        if self.moving_volumes()?.is_empty() {
+        if records::list::<Volume>(&self.connection, MOVING, [])?.is_empty() {
             return Ok(Vec::new());
         }
 
