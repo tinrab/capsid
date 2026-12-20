@@ -2,7 +2,7 @@ use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
-    Instance, InstanceSpec, RequestId, Runtime, Valid, VolumeMount,
+    Instance, InstanceSpec, RequestId, Runtime, Standby, Valid, VolumeMount,
     volume::{self, Filesystem},
     workspace::{CreateRequest, Quota, STORAGE_TARGET},
 };
@@ -37,7 +37,8 @@ pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
                 image_mib: 0,
                 lifetime_ms: None,
                 sleep_after_ms: None,
-                sleep_standby: false,
+                standby: Standby::None,
+                standby_every_ms: None,
                 bundles: Vec::new(),
                 runtime: Runtime::Firecracker,
                 workspaces: Vec::new(),

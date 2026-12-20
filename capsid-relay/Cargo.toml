@@ -15,6 +15,7 @@ include.workspace = true
 [dependencies]
 capsid-core.workspace = true
 capsid-protocol.workspace = true
+rustix = { workspace = true, features = ["event"] }
 socket2.workspace = true
 
 [lints]

@@ -4,7 +4,7 @@ use capsid_attempt::{Snapshot, SupervisorConfig};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{AttemptId, DesiredState, Instance, InstanceId, NodeId};
-use capsid_protocol::{forwarding, ports, read_frame, write_frame};
+use capsid_protocol::forwarding;
 use capsid_runtime::Channel;
 use capsid_worker_journal::WorkerJournal;
 
@@ -58,18 +58,7 @@ impl Backend {
         }
 
         admits(&running)?;
-        let mut guest = Channel::of(root, &running.config.launch())
-            .connect(ports::FORWARDING, forwarding::CONNECT_TIMEOUT)?;
-        write_frame(
-            &mut guest,
-            &forwarding::Request::new(self.attempt, self.port),
-        )?;
-        let response: forwarding::Response = read_frame(&mut guest)?;
-        response.verify(self.attempt).map_err(|error| {
-            Error::denied("guest rejected the forwarded connection").with_source(error)
-        })?;
-        let socket: UnixStream = guest.into_socket().into();
-        socket.set_nonblocking(true)?;
-        Ok(socket)
+        let request = forwarding::Request::new(self.attempt, self.port);
+        Ok(Channel::of(root, &running.config.launch()).forward(&request)?)
     }
 }

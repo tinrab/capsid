@@ -81,7 +81,7 @@ fn call<T: DeserializeOwned>(
     body: &impl Serialize,
 ) -> Result<T> {
     let body = serde_json::to_vec(body)?;
-    let mut stream = transport.connect(ports::GUEST_API)?;
+    let mut stream = transport.open(ports::GUEST_API)?;
     stream.set_read_timeout(Some(CALL_TIMEOUT))?;
     stream.set_write_timeout(Some(CALL_TIMEOUT))?;
     write!(

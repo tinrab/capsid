@@ -93,11 +93,7 @@ pub fn admit(channel: &Channel, authority: &GrantSpec) -> Result<UnixStream> {
         _ => return Err(denied()),
     }
 
-    let socket = wire.into_socket();
-    socket.set_read_timeout(None)?;
-    socket.set_write_timeout(None)?;
-    socket.set_nonblocking(true)?;
-    Ok(socket.into())
+    Ok(wire.detach()?)
 }
 
 pub async fn backend(plan: Plan, broker: Arc<Broker>) -> Result<Attachment> {

@@ -26,6 +26,7 @@ mod process;
 pub mod reason;
 pub mod secrets;
 pub mod session;
+pub mod stream;
 pub mod volume;
 pub mod workspace;
 
@@ -42,8 +43,8 @@ pub use frame::{
     read_frame_body, write_frame,
 };
 pub use ids::{
-    AttemptId, CheckpointId, DurableClassId, InstanceId, RequestId, WorkspaceAttachmentId,
-    WorkspaceGrantId, WorkspaceId,
+    AttemptId, CheckpointId, DurableClassId, InstanceId, RequestId, StreamId,
+    WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
 };
 pub use process::{
     CommandProbe, ExecOverrides, HttpProbe, MAX_ARG_BYTES, MAX_ARGS, MAX_ENVIRONMENT,

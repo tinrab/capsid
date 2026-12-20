@@ -5,7 +5,8 @@ use std::{
     time::Duration,
 };
 
-use capsid_relay::{Connections, Handshake, StopFlag, WORKER_STACK_BYTES};
+use capsid_protocol::forwarding::MAX_CONNECTIONS;
+use capsid_relay::{Connections, Handshake, StopFlag, Streams, WORKER_STACK_BYTES};
 
 use crate::{Error, Result, transport::Listener};
 
@@ -30,15 +31,24 @@ impl Server {
             .stack_size(WORKER_STACK_BYTES)
             .spawn(move || {
                 let mut connections = Connections::default();
+                let streams = Streams::new(MAX_CONNECTIONS);
                 while !stopping.is_stopped() {
-                    if let Some(stream) = listener.accept_within(ACCEPT_POLL)? {
-                        let handler = Arc::clone(&handler);
-                        connections.spawn(move |stop| {
-                            let _ = handler(stream.handshake()?, stop);
-                            Ok(())
-                        })?;
-                    }
+                    let Some(connection) = listener.accept_within(ACCEPT_POLL)? else {
+                        continue;
+                    };
+                    // One that says nothing useful costs only itself.
+                    let Ok(Some(stream)) = streams.accept(connection.socket()?) else {
+                        continue;
+                    };
+                    let handler = Arc::clone(&handler);
+                    connections.spawn(move |stop| {
+                        let _ = handler(Handshake::new(stream.into()), stop);
+                        Ok(())
+                    })?;
                 }
+
+                drop(connections);
+                streams.close();
                 Ok(())
             })?;
         Ok(Self {

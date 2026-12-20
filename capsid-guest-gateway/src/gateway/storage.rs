@@ -19,7 +19,6 @@ use capsid_protocol::{
     },
     forwarding,
     guest::ALARM_DELIVERY_PATH,
-    ports,
 };
 use tokio::{fs::File, io, net::UnixStream, task, time};
 use tokio_util::io::ReaderStream;
@@ -133,17 +132,8 @@ pub(crate) async fn deliver_alarm(State(context): State<Arc<Context>>) -> Result
     );
     let port = seat.port;
     let guest = task::spawn_blocking(move || -> Result<StdUnixStream> {
-        let attempt = instance.attempt;
-        let mut wire = local_channel(&root, &instance)?
-            .connect(ports::FORWARDING, forwarding::CONNECT_TIMEOUT)?;
-        capsid_protocol::write_frame(&mut wire, &forwarding::Request::new(attempt, port))?;
-        let response: forwarding::Response = capsid_protocol::read_frame(&mut wire)?;
-        response.verify(attempt)?;
-        let socket: StdUnixStream = wire.into_socket().into();
-        socket.set_read_timeout(None)?;
-        socket.set_write_timeout(None)?;
-        socket.set_nonblocking(true)?;
-        Ok(socket)
+        let request = forwarding::Request::new(instance.attempt, port);
+        Ok(local_channel(&root, &instance)?.forward(&request)?)
     })
     .await??;
     // The guest's port speaks forwarding frames.

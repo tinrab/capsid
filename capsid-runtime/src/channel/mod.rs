@@ -1,32 +1,29 @@
-mod streams;
+mod session;
 
 use std::{
     io::{self, Read, Write},
     net::Shutdown,
-    num::NonZeroU16,
     os::{
-        self,
         fd::{AsRawFd as _, OwnedFd},
+        unix::net::UnixStream,
     },
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
-use capsid_host::{StateRoot, net};
+use capsid_host::StateRoot;
 use capsid_model::AttemptId;
 use capsid_protocol::{
     GuestAction, GuestRequest, GuestResponse, GuestResult, VERSION, Versioned,
     boot::{guest_socket, host_socket},
-    decode_frame, forwarding, ports, read_frame_body, write_frame,
+    decode_frame, forwarding, ports, read_frame, read_frame_body,
+    stream::RESUME_TIMEOUT,
+    write_frame,
 };
 use rustix::fs::{self, Mode, OFlags};
 use serde::{Deserialize, Serialize};
+pub use session::attached;
 use socket2::{Domain, SockAddr, Socket, Type};
-pub use streams::{CopyOpening, attached};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::UnixStream,
-};
 
 use crate::{Error, LaunchSpec, Result, RuntimeConfig, directory, firecracker::VSOCK_SOCKET};
 
@@ -164,45 +161,26 @@ impl Channel {
         }
     }
 
-    pub(crate) async fn connect_async(&self, port: u32) -> io::Result<UnixStream> {
-        let socket = match self {
-            Self::Vsock { socket } => socket,
-            Self::Unix { directory } => {
-                let socket = GuestSocket::open(&guest_socket(directory, port))?;
-                return UnixStream::connect(socket.path()).await;
-            }
-        };
-        let mut stream = UnixStream::connect(socket).await?;
-        stream
-            .write_all(format!("CONNECT {port}\n").as_bytes())
-            .await?;
-        let mut acknowledgement = Acknowledgement::default();
-        loop {
-            if acknowledgement.push(stream.read_u8().await?)? {
-                return Ok(stream);
-            }
-        }
+    // Opens a stream that outlives the connection it begins on, which the capture
+    // of a VM cuts.
+    pub fn open(&self, port: u32, timeout: Duration) -> io::Result<DeadlineStream> {
+        let connection = self.connect(port, timeout)?;
+        let deadline = connection.deadline;
+        let channel = self.clone();
+        let stream = capsid_relay::open(connection.into_socket(), move || {
+            Ok(channel.connect(port, RESUME_TIMEOUT)?.into_socket())
+        })?;
+        Ok(DeadlineStream { stream, deadline })
     }
 
-    // Opens the guest's forwarding port for `port` and completes the handshake;
-    // payload bytes may follow at once.
-    pub async fn connect_forwarding(
-        &self,
-        attempt: AttemptId,
-        port: NonZeroU16,
-    ) -> Result<UnixStream> {
-        capsid_host::with_deadline(
-            forwarding::CONNECT_TIMEOUT,
-            "guest forwarding handshake",
-            async {
-                let mut guest = self.connect_async(ports::FORWARDING).await?;
-                net::write_frame(&mut guest, &forwarding::Request::new(attempt, port)).await?;
-                let response: forwarding::Response = net::read_frame(&mut guest).await?;
-                response.verify(attempt)?;
-                Ok(guest)
-            },
-        )
-        .await?
+    // Opens the guest's forwarding port and completes the handshake; payload
+    // bytes may follow at once.
+    pub fn forward(&self, request: &forwarding::Request) -> Result<UnixStream> {
+        let mut guest = self.open(ports::FORWARDING, forwarding::GUEST_TIMEOUT)?;
+        write_frame(&mut guest, request)?;
+        let response: forwarding::Response = read_frame(&mut guest)?;
+        response.verify(request.attempt)?;
+        Ok(guest.detach()?)
     }
 
     pub fn request(
@@ -294,7 +272,7 @@ impl Acknowledgement {
 }
 
 pub struct DeadlineStream {
-    stream: os::unix::net::UnixStream,
+    stream: UnixStream,
     deadline: Instant,
 }
 
@@ -310,8 +288,16 @@ impl DeadlineStream {
         self.stream.shutdown(direction)
     }
 
-    pub fn into_socket(self) -> Socket {
+    fn into_socket(self) -> Socket {
         OwnedFd::from(self.stream).into()
+    }
+
+    // Returns the stream without its deadline, for an event loop.
+    pub fn detach(self) -> io::Result<UnixStream> {
+        self.stream.set_read_timeout(None)?;
+        self.stream.set_write_timeout(None)?;
+        self.stream.set_nonblocking(true)?;
+        Ok(self.stream)
     }
 
     pub fn set_deadline(&mut self, deadline: Instant) {

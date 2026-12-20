@@ -84,7 +84,20 @@ impl Transport {
         self.listen(port)
     }
 
-    pub fn connect(&self, port: u32) -> io::Result<Stream> {
+    // Opens a stream to the host that outlives the connection it begins on.
+    pub fn open(&self, port: u32) -> io::Result<UnixStream> {
+        let transport = self.clone();
+        let connect = move || transport.connect(port)?.socket();
+        capsid_relay::open(connect()?, connect)
+    }
+
+    // Whether a stream goes on after the host has saved the guest. gVisor can't
+    // save one at all.
+    pub fn outlives_capture(&self) -> bool {
+        matches!(self, Self::Vsock)
+    }
+
+    fn connect(&self, port: u32) -> io::Result<Stream> {
         match self {
             Self::Vsock => Ok(Stream::Vsock(VsockStream::connect_with_cid_port(
                 VMADDR_CID_HOST,
@@ -162,9 +175,11 @@ impl Stream {
     }
 
     pub fn handshake(&self) -> io::Result<Handshake> {
-        Ok(Handshake::new(Socket::from(
-            self.as_fd().try_clone_to_owned()?,
-        )))
+        Ok(Handshake::new(self.socket()?))
+    }
+
+    pub(crate) fn socket(&self) -> io::Result<Socket> {
+        Ok(self.as_fd().try_clone_to_owned()?.into())
     }
 
     pub fn try_clone(&self) -> io::Result<Self> {

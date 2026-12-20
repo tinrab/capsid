@@ -16,6 +16,10 @@ pub const MAX_DATA_BYTES: usize = 16 * 1024;
 
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
+// How long a guest may take to answer a handshake. One that is captured stands
+// still meanwhile, for as long as writing its memory takes.
+pub const GUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
 pub const DATA_HEADER_BYTES: usize = 4;
 
 pub const RECEIPT: &[u8; 4] = b"DONE";
