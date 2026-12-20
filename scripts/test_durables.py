@@ -584,7 +584,7 @@ def main():
             checkpoints["room-2"],
             "--name",
             "copy",
-            contains="only into its own sandbox",
+            contains="which alone goes on from it",
         )
         removed_name = before["room-2"]["durable"]["instance_name"]
         session.json("durable", "rm", "resume/room-2")

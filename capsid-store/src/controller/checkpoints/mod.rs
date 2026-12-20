@@ -356,7 +356,9 @@ pub(crate) fn captured_volumes(
     connection: &Connection,
     checkpoint: CheckpointId,
 ) -> Result<Vec<volume::Spec>> {
-    Ok(find(connection, checkpoint)?.volumes)
+    let record = find(connection, checkpoint)?;
+    check_kept(&record)?;
+    Ok(record.volumes)
 }
 
 // Records the first attempt of a fork as a restore of a ready checkpoint, in
