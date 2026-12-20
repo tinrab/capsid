@@ -221,12 +221,13 @@ If that one fails, the client decides whether to try again.
 
 These are options of `capsid daemon` and `capsid worker`:
 
-| Option                    | Meaning                                                                                   |
-| ------------------------- | ----------------------------------------------------------------------------------------- |
-| `--edge ADDRESS`          | Serves routes there, such as `0.0.0.0:443`                                                |
-| `--edge-certificates DIR` | A directory with `NAME.crt` and `NAME.key` files in PEM. Without it, the edge speaks HTTP |
-| `--edge-behind-tls`       | A load balancer ends TLS on port 443, and is the only one that can reach the edge         |
-| `--edge-acme`             | Serves the certificates that the leader gets from the cluster's [ACME CA](#certificates)  |
+| Option                    | Meaning                                                                                                         |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `--edge ADDRESS`          | Serves routes there, such as `0.0.0.0:443`                                                                      |
+| `--edge-certificates DIR` | A directory with `NAME.crt` and `NAME.key` files in PEM. Without it, the edge speaks HTTP                       |
+| `--edge-behind-tls`       | A load balancer ends TLS on port 443, and is the only one that can reach the edge                               |
+| `--edge-acme`             | Serves the certificates that the leader gets from the cluster's [ACME CA](#certificates)                        |
+| `--edge-shared`           | Takes the cluster's [shared addresses](/docs/reference/edge-address) too. Needs `--edge` on `0.0.0.0` or `[::]` |
 
 The edge picks the certificate whose names fit the host, and wildcards work.
 It looks for new files every 5 seconds, so a renewal needs no restart.

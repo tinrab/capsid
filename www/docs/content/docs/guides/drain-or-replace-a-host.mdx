@@ -21,6 +21,7 @@ The worker gets nothing new, and Capsid moves what it has:
 | Sandboxes with volumes | They stop, the volume is copied, and they start again                                        |
 | Jobs                   | They finish                                                                                  |
 | System workloads       | They stay                                                                                    |
+| A shared edge address  | The edge gives it up, and [its connections end on their own](#edges-with-a-shared-address)   |
 
 When it's done, you see this, and can update or reboot the host:
 
@@ -60,6 +61,42 @@ Common reasons:
 
 Remove what you don't need, or move it with `capsid move`.
 A drain never kills something to get done.
+
+## Edges with a shared address
+
+An edge with a [shared address](/docs/guides/share-an-address-between-edges) leaves in this order:
+
+1. The other edges learn which one is leaving.
+   From then on they pass on packets of connections that they don't know, so they reach the edge that does.
+2. The edge gives the address up, and new connections go to the others.
+3. It asks its clients to go: HTTP/1 answers get `connection: close`, and HTTP/2 connections get a GOAWAY.
+   Requests that run go on until they're answered.
+4. When its last connection has ended, the drain is done.
+
+Until then, the drain shows how many are left:
+
+```txt
+ea4b271b-5a42-4229-b6c5-76d5bd588640: draining
+shared address web, 3 connections: its clients are still connected
+```
+
+A WebSocket can stay open for hours.
+The edge doesn't close it, so the drain runs into its timeout, and you decide whether to stop the host.
+
+A connection also ends with the replica it leads to.
+The drain moves the host's replicas at the same time, and an old one has `drain_timeout_ms` to finish, which is 5 seconds unless the [manifest](/docs/reference/manifest#updates) says more.
+
+Passing packets on needs a link that the edges have in common.
+Without one, connections that move to another edge are reset, and `capsid cluster address inspect` says so before you drain.
+
+Edges leave one at a time.
+If you drain two, the second waits for the first.
+
+A drain never takes an address from the last edge that has it.
+It then says that no other edge has the address, and needs you: start another edge, or stop the host and lose the connections.
+
+`capsid cluster resume` gives the edge its address back.
+An edge without a shared address keeps serving while it's drained, so move its DNS record first.
 
 ## When a worker is suddenly gone
 

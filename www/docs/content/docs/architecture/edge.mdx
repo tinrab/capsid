@@ -17,7 +17,7 @@ flowchart LR
 ```
 
 1. The edge finds the route by host and path, and checks the key, the identity token, or the [pass](#passes).
-2. It picks the ready replica with the fewest of its own requests, and connects to that replica's worker.
+2. It picks the ready replica with the fewest of its own requests, [in its region if it can](#regions), and connects to that replica's worker.
 3. The worker checks that the caller is an allowed edge and that a route leads to this port.
    It also checks whether the replica has a free slot.
 4. The edge sends the request, and streams both bodies.
@@ -83,6 +83,68 @@ Workers next to a controller are allowed already, since a controller knows all t
 Even an edge has only hashes of the keys.
 But it sees the keys that clients send, and it can open a connection to each routed port.
 Treat its host with the same care as a controller's.
+
+## One address, several edges
+
+A [shared address](/docs/reference/edge-address) is a record in the controller store.
+The leader puts it into the part of each edge that the record's labels select, with the BGP password, and the edge keeps that part on disk with the rest.
+The edges report every 2 seconds what they do with it.
+
+BIRD speaks BGP and keepalived speaks VRRP.
+Capsid writes their configuration, runs one or both, and reads their state.
+
+```mermaid
+flowchart LR
+  d["Daemon<br/>with the edge"] -->|"a plan each second"| h["Helper"]
+  h -->|"a report"| d
+  h --> b["BIRD or keepalived"]
+  h --> k["Address on lo,<br/>nftables, ARP"]
+  b -->|"BGP or VRRP"| r["Router or other edges"]
+```
+
+### Who holds the address
+
+The worst case isn't an edge that loses its address, it's one that keeps it and can't serve.
+Then the router sends it a share of all clients, and each of them fails.
+
+So the address hangs on a chain in which each part lets go when the one before it is gone:
+
+- The daemon opens a connection to the address every second, and the edge's own accept loop has to take it.
+  The kernel would accept one for a process that hangs.
+- The daemon sends a plan to its helper every second.
+  The helper withdraws all addresses after 5 seconds without one, and undoes everything on the host when its input closes, however the daemon died.
+- BIRD and keepalived get a signal from the kernel when the helper dies.
+  BIRD's sessions close with it, and the router drops the route at once, since graceful restart is off.
+- A floating address has a lifetime of 10 seconds on its interface, which the helper renews.
+  If every process on the host is killed at once, the kernel removes it.
+- The next helper first undoes what the last one left, from a list it keeps in a file.
+
+None of this asks a controller.
+
+### Connections that change edges
+
+A router picks an edge for each connection by a hash, and when an edge comes or goes, some connections land on another one.
+That edge has never heard of them, and would answer with a reset.
+
+So it passes such packets on: nftables looks for a packet to the address that opens no connection and belongs to none here, and sends it to the other edge by its link-layer address.
+The other edge finds its socket and answers the client itself.
+A packet that another edge has passed on isn't passed on again; if nobody knows the connection, the client gets its reset.
+
+With two edges, each passes to the other all the time.
+With more, they pass to the one that is leaving, so only one edge leaves at a time.
+The leader tells an edge to leave once the others have reported that they pass to it.
+
+This needs a link between the edges, since the packet keeps the shared address as its destination and no router in between would know where to send it.
+Two edges find out by themselves that they have one: each reports its addresses, and tries those that are in one of its own networks.
+
+### Regions
+
+Workers carry a `region` label if their operator gives them one.
+The leader compares it and tells an edge which of its workers are far.
+The edge tries near replicas first, and gives a far worker 3 seconds instead of 750 milliseconds, since the connection takes three round trips.
+
+The region comes before the replica that a conversation belongs to.
+Otherwise half of all conversations would cross an ocean.
 
 ## Requests that don't agree with themselves
 
@@ -160,11 +222,12 @@ If an edge crashes, up to 10 seconds of traffic are missing from the bill.
 
 ## Where the code is
 
-| Crate            | What it holds                                                                                                                               |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `capsid-edge`    | The HTTP server, admission, streaming, people's passes in `src/people.rs`, calls of functions, and requests to durables in `src/durable.rs` |
-| `capsid-cluster` | What each worker gets, and both ends of a connection, in `src/edge/`; the requests to durables in `src/durables.rs`                         |
-| `capsid-store`   | Routes, keys, passes, and the table, in `src/controller/edge/`; certificates in `src/controller/certificates/`                              |
-| `capsid-acme`    | The ACME client                                                                                                                             |
-| `capsid-daemon`  | The leader's orders, in `src/certificates.rs`                                                                                               |
-| `capsid-model`   | Routes, keys, and how a host and path find a route, in `src/edge/`                                                                          |
+| Crate             | What it holds                                                                                                                                                       |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `capsid-edge`     | The HTTP server, admission, streaming, people's passes in `src/people.rs`, calls of functions, and requests to durables in `src/durable.rs`                         |
+| `capsid-cluster`  | What each worker gets, and both ends of a connection, in `src/edge/`, with shared addresses in `src/edge/addresses/`; the requests to durables in `src/durables.rs` |
+| `capsid-store`    | Routes, keys, passes, and the table, in `src/controller/edge/`; certificates in `src/controller/certificates/`                                                      |
+| `capsid-acme`     | The ACME client                                                                                                                                                     |
+| `capsid-announce` | The helper of shared addresses, with the configuration of BIRD and keepalived and the nftables rules                                                                |
+| `capsid-daemon`   | The leader's orders, in `src/certificates.rs`                                                                                                                       |
+| `capsid-model`    | Routes, keys, and how a host and path find a route, in `src/edge/`                                                                                                  |

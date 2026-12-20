@@ -41,6 +41,8 @@
     "restrict-outbound-traffic",
     "connect-services",
     "serve-routes-over-https",
+    "share-an-address-between-edges",
+    "serve-users-from-several-regions",
     "pass-secrets",
     "encrypt-data-with-a-kms-key",
     "issue-certificates-for-internal-services",

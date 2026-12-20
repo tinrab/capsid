@@ -12,6 +12,7 @@ This page goes through the parts from small to large.
 | A supervisor             | Its VM is stopped, then the policy applies         | Nothing                                |
 | The daemon               | Instances keep running                             | Start it again; systemd can do that    |
 | A worker's host          | Services can be replaced elsewhere; the rest waits | Bring it back, or forget it            |
+| An edge                  | Clients reach another, with a shared address       | Bring it back when convenient          |
 | One of three controllers | Another one leads within seconds                   | Replace it when convenient             |
 | Most controllers         | Nothing can change, and instances keep running     | Bring them back, or restore a snapshot |
 
@@ -111,6 +112,20 @@ A volume without a backup is lost.
 
 If the old host does turn up again, it's refused.
 Wipe its state directory and join it as a new one.
+
+## An edge dies
+
+Replicas go on, since only the way in is gone.
+
+What clients notice depends on how they found the edge.
+With a [shared address](/docs/reference/edge-address), they lose their connections to it, and the next ones reach another edge: at once if the daemon died, after the hold time of 9 seconds if the host did.
+Without one, they fail until the edge is back or DNS names another.
+
+An edge gives up its address when it can't serve, and that's also true if it only hangs, or if a program it depends on dies.
+It keeps the address if it can't reach a replica or a controller.
+Such a fault may affect all edges in the same moment, and if they all gave up their address, clients would reach nothing at all.
+
+The leader writes a warning to its log when the last edge loses an address.
 
 ## A controller dies
 

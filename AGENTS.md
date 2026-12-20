@@ -59,7 +59,7 @@ The layers, from the bottom:
 3. Host primitives: `capsid-host`, `capsid-identity`, `capsid-kms`, `capsid-acme`, `capsid-oidc`, `capsid-runtime`, `capsid-task`, `capsid-client`, `capsid-egress`, and `capsid-issuer`.
 4. Storage and errors: `capsid-database`, `capsid-placement`, `capsid-authority`, `capsid-image-catalog`, `capsid-worker-journal`, `capsid-store`, `capsid-error`, and `capsid-fault`.
 5. Node runtime: `capsid-attempt`, `capsid-artifact`, `capsid-bundle`, `capsid-dataset`, `capsid-disk`, `capsid-durable-storage`, `capsid-segment-log`, `capsid-ledger-storage`, `capsid-network`, `capsid-publication`, `capsid-checkpoint`, `capsid-transfer`, `capsid-volume`, `capsid-supervisor`, and `capsid-preparation`.
-6. Cluster: `capsid-cluster-protocol`, `capsid-membership`, `capsid-cluster-registry`, `capsid-egress-authority`, `capsid-attachment`, `capsid-proxy`, and `capsid-edge`.
+6. Cluster: `capsid-cluster-protocol`, `capsid-membership`, `capsid-cluster-registry`, `capsid-egress-authority`, `capsid-attachment`, `capsid-proxy`, `capsid-edge`, and `capsid-announce`.
 7. The worker: `capsid-worker`.
 8. Controllers: `capsid-controller`, then the domains that take its `Context` (`capsid-recovery`, `capsid-job`, `capsid-relocation`, `capsid-workload`, `capsid-workspace-host`), then `capsid-guest-gateway`, `capsid-cluster`, and `capsid-api`.
 9. Binaries: `capsid-daemon` wires the host service together, and `capsid` is the executable.
@@ -132,7 +132,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-image-catalog`: the image, pull, and prune databases.
 - `capsid-worker-journal`: a worker's journal: its membership, the attempts it runs and their history, and the deliveries it received from controllers.
 - `capsid-store`: `ControllerStore`, the controller's records over the authority, with request receipts, the queue of what waits for room, and the recovery database.
-  Its `edge` module keeps routes and API keys and compiles the edges' table; `edge::passes` keeps the tickets and passes of people who open a route.
+  Its `edge` module keeps routes and API keys and compiles the edges' table; `edge::passes` keeps the tickets and passes of people who open a route, and `edge::addresses` the addresses that edges share, with their BGP passwords sealed under the keyring's root.
   Its `buckets` module keeps the objects of buckets as rows, with their conditions, listings, and the blobs they name.
   Its `children` module keeps the sandboxes that a sandbox or a script started, by `Parent`.
   Its `sleep` module puts a sandbox idle for its `sleep_after_ms` to sleep in an in-place checkpoint, wakes it with one restore however many calls ask, and ends the sleep once the restore settles.
@@ -177,7 +177,10 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   The controller's half is in `capsid-cluster`.
 - `capsid-attachment`: the attachment broker: tickets that connect a client to a process, port, or workspace on any worker, worker selection for them, direct grants with the `Delegator`, and targets that name a worker alone, such as the operator's calls to a ledger's sequencer.
 - `capsid-proxy`: service proxies: the routes a controller assigns to proxies, the proxy and relay runtimes, ingress credentials, and backend connections to a guest port.
-- `capsid-edge`: the HTTP edge: routes by host and path, API keys, the passes that browsers of people carry in `people`, TLS certificates from a directory and from the leader with the TLS-ALPN-01 answer, requests that wait for a replica, limits that hold across edges, calls of functions over HTTP, and requests to the owners of durable shards.
+- `capsid-edge`: the HTTP edge: routes by host and path, API keys, the passes that browsers of people carry in `people`, TLS certificates from a directory and from the leader with the TLS-ALPN-01 answer, requests that wait for a replica, limits that hold across edges, calls of functions over HTTP, requests to the owners of durable shards, and in `shared` the connections at shared addresses.
+
+- `capsid-announce`: the addresses that several edges share, on the edge's host: the `edge-address` helper that the worker tells each second what to announce and that undoes all of it when it ends, the configurations of BIRD for BGP and of keepalived for a floating address with what they report, the nftables table that lets only the edge's port in and passes packets of unknown connections to another edge, and the checks of `--edge-shared`.
+  The leader's half, which tells each edge what to do and which one leaves first in a drain, is in `capsid-cluster`'s `edge::addresses`.
 
 ### The worker
 

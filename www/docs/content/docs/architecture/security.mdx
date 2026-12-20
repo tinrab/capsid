@@ -112,6 +112,10 @@ An edge keeps the certificates it serves, keys included, as plain files under it
 It has to serve after a restart while no controller answers, so a key kept only in memory wouldn't do.
 The leader hands them only to allowed edges started with `--edge-acme`.
 
+The password of a [shared address](/docs/reference/edge-address) is kept the same way: sealed under the keyring's root in the database, and as a plain file on the edges that the address selects.
+On a host with `--edge-shared`, an operator of the cluster decides which addresses the host takes and which routers it talks to.
+A router can't change the host's routes in return, since BIRD imports nothing.
+
 ## KMS keys
 
 A [KMS key](/docs/reference/kms)'s versions are sealed under its project's key, as secrets are, and opened only on the leader for one operation at a time.

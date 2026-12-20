@@ -1,0 +1,185 @@
+---
+title: Share an address between edges
+description: Give several Capsid edges one IP address, by BGP or as a floating address, so that clients reach another edge when a host dies, without a DNS change.
+---
+
+Without a shared address, a client reaches one edge at that host's own IP address.
+When the host dies, its clients fail until you change DNS and their caches run out.
+In this guide, two edges serve `203.0.113.10`, and clients go on at the other one when a host dies.
+
+## Pick a way to share it
+
+| Way                      | Who has the address                                     | What it needs                                               |
+| ------------------------ | ------------------------------------------------------- | ----------------------------------------------------------- |
+| [BGP](#by-bgp)           | All edges, and the router spreads connections over them | A provider or a router of your own that takes a BGP session |
+| [Floating](#as-floating) | One edge, and another takes it over                     | Edges on one local network, such as a rack or an office     |
+
+Both need DNS only once: point each route's host at the shared address.
+
+## Start the edges
+
+You need two [workers](/docs/guides/add-workers) that run as root, with `bird` (version 2), `keepalived`, and `nftables` installed.
+Capsid starts BIRD or keepalived itself and writes their configuration, so disable the services that your distribution starts for them:
+
+```sh
+sudo systemctl disable --now bird keepalived
+```
+
+Then start each worker with an edge on every address of the host, and with `--edge-shared`:
+
+```sh
+sudo capsid worker --edge 0.0.0.0:443 --edge-acme --edge-shared --label site=ams
+```
+
+`--edge-shared` lets the cluster put shared addresses on this host.
+For IPv6 addresses, use `--edge [::]:443`, which also takes IPv4.
+
+Allow both workers to be edges, as without a shared address:
+
+```sh
+capsid node allow-edge NODE
+```
+
+`capsid doctor --edge-shared` checks a host for the programs and capabilities before you start.
+
+## By BGP
+
+Write the address, the labels of its edges, and the routers they talk to into a file:
+
+```toml title="web.toml"
+address = "203.0.113.10"
+edges = { site = "ams" }
+
+[bgp]
+asn = 65512
+peers = [{ address = "gateway", asn = 65512 }]
+```
+
+`gateway` is each host's own default gateway.
+Put it under a name:
+
+```sh
+capsid cluster address put web web.toml
+```
+
+Each edge that answers requests at the address now announces it, and the router spreads new connections over them.
+
+```sh
+capsid cluster address inspect web
+```
+
+```txt
+web: 203.0.113.10, shared by BGP
+NODE                                  STATE      SINCE                CONNECTIONS  REASON
+ea4b271b-5a42-4229-b6c5-76d5bd588640  announced  2026-12-20T08:37:57Z 12           -
+f0c1b7c2-9d0e-4b2f-8f0b-1f1d3b1c7a55  announced  2026-12-20T08:37:58Z 9            -
+ea4b271b-5a42-4229-b6c5-76d5bd588640: the BGP session with 198.51.100.1 is Established
+f0c1b7c2-9d0e-4b2f-8f0b-1f1d3b1c7a55: the BGP session with 198.51.100.65 is Established
+```
+
+When the daemon or BIRD dies, the router hears of it at once.
+When the host freezes or loses its network, the router waits for `hold_seconds`, which is 9 by default.
+Connections to the lost edge break, and clients that connect again reach the other one.
+
+### At Latitude.sh
+
+<Callout type="info">
+
+This section and the next come from the providers' documentation.
+They haven't been run there.
+
+</Callout>
+
+Latitude.sh gives you a `/32` from its own addresses, so you need no AS number and no prefix of your own.
+Order an Elastic IP for BGP at the site of your servers, and use the file above: the peer is each server's default gateway, with AS 65512 on both sides.
+The address works at one site, and only IPv4 is offered.
+Their advice for the hold time is 9 seconds, which is the default here.
+
+### At Vultr
+
+Vultr can share a reserved IP between instances in one location.
+Ask for BGP on your account, and use the AS number and the password that you get:
+
+```toml title="web.toml"
+address = "203.0.113.10"
+
+[bgp]
+asn = 64512
+peers = [{ address = "169.254.169.254", asn = 64515, multihop = 2 }]
+```
+
+```sh
+capsid cluster address put web web.toml --password-file bgp-password
+```
+
+The password is sealed in the controller store, and no command shows it again.
+Vultr's own example turns on graceful restart, which keeps the route of a dead host.
+Capsid turns it off.
+
+## As floating
+
+```toml title="office.toml"
+address = "192.168.1.50"
+
+[floating]
+router_id = 51
+```
+
+Pick an address that nothing else on the network has and that your DHCP server doesn't hand out.
+`router_id` is a number from 1 to 255 that no other VRRP group on this network uses; some routers come with one.
+
+```sh
+capsid cluster address put office office.toml
+```
+
+One edge is `announced` now, and the others are `standby`.
+Each edge finds the interface by itself: the one whose subnet contains the address.
+
+When the holder dies, another edge has the address within 4 seconds.
+When the daemon on the holder stops, it takes less than one.
+The first edge doesn't take it back when it returns.
+
+<Callout type="warn">
+
+Any host on a network can claim an address there.
+VRRP has no protection against that which is worth the name, so use a network whose hosts you trust.
+
+</Callout>
+
+## Restart an edge without breaking connections
+
+```sh
+capsid cluster drain NODE
+```
+
+The edge gives up the address, its open connections go on until they end, and then the drain is done.
+That works if the edges have a common link, such as a private VLAN: the packets of open connections then arrive at another edge, which passes them on.
+If they have none, `inspect` says that a drain resets the connections that move.
+
+[Drain, replace, or lose a host](/docs/guides/drain-or-replace-a-host#edges-with-a-shared-address) has the rest.
+
+## When an edge doesn't have the address
+
+`capsid cluster address inspect` gives the reason for each edge.
+
+| Reason                                                   | What to do                                                                                                                                                                   |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| the worker runs without --edge-shared                    | Start it with the option                                                                                                                                                     |
+| the edge has yet to get its certificates from the leader | Wait, or see [why a certificate fails](/docs/guides/serve-routes-over-https#when-it-fails)                                                                                   |
+| the edge takes no connections at the address             | The daemon hangs, or a firewall on the host drops connections from the host to itself                                                                                        |
+| the keyring is sealed, so the edge has no password …     | Open the [keyring](/docs/concepts/secrets-and-identity#the-keyring)                                                                                                          |
+| … has the same address and selects this edge too         | Two records name this edge for one address. Change the labels of one                                                                                                         |
+| The BGP session is `Active` or `Connect`                 | The router refuses the session or can't be reached: check both AS numbers, the password, and `multihop`. Some routers also refuse an edge for a minute after a session broke |
+
+`/metrics` has [`capsid_edge_address_announced`](/docs/reference/metrics#shared-addresses) for an alert when fewer edges than you expect have an address.
+
+## Settings on the host
+
+Capsid doesn't change these, and you may have to:
+
+- With many connections, raise `net.netfilter.nf_conntrack_max`.
+  The kernel tracks each connection to a shared address, and drops new ones when its table is full.
+- If transfers hang for clients behind a tunnel or a VPN, set `net.ipv4.tcp_mtu_probing = 1`.
+  A router spreads the message that a packet is too big on its own, so it may reach the wrong edge.
+
+The [shared address reference](/docs/reference/edge-address) has every field and limit, and what Capsid changes on the host.

@@ -43,6 +43,7 @@ flowchart TB
 | Where durables keep their data     | `capsid-durable-sqlite` in guests, `capsid-durable-storage` on workers |
 | Where ledgers keep their entries   | `capsid-segment-log`, with `capsid-ledger-storage` on top              |
 | Firewall rules                     | `capsid-network/rules/`                                                |
+| How edges share an address         | `capsid-announce`, and `capsid-cluster/src/edge/addresses/`            |
 | These pages                        | `www/docs/content/docs/`                                               |
 
 The architecture pages each end with the crates they're about.

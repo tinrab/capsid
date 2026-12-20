@@ -82,6 +82,9 @@ Every edge started with `--edge-acme` serves the same certificates: the leader o
 Point the name's DNS at any of them; the CA's check can reach whichever it lands on.
 An edge keeps what it fetched on disk, so it serves after a restart while no controller answers.
 
+A client still reaches one edge, the one that its DNS answer named, and fails if that host dies.
+To have it reach another one, [share an address between the edges](/docs/guides/share-an-address-between-edges).
+
 ## CAs that need an account binding
 
 Some CAs, such as ZeroSSL, give you a key ID and an HMAC key for an external account binding:

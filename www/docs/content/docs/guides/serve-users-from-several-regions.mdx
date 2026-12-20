@@ -1,0 +1,106 @@
+---
+title: Serve users from several regions
+description: Run Capsid edges and replicas in several regions behind one address, so each user reaches the closest, and another region takes over when one fails.
+---
+
+With edges in two regions and one address announced from both, the internet brings each client to the region that's closest for it.
+The edge there uses replicas in its own region, and goes to the other region only when its own has no room.
+
+You need:
+
+- workers with edges in both regions, set up as in [Share an address between edges](/docs/guides/share-an-address-between-edges);
+- a prefix of your own, at least an IPv4 `/24` or an IPv6 `/48`, and a provider in each region that takes it by BGP;
+- a way for workers to reach each other: a VPN such as WireGuard, or [ingress over libp2p](/docs/architecture/cluster-network).
+
+## Say where each worker is
+
+The label `region` does it.
+No other label or setting counts:
+
+```sh
+sudo capsid worker --label region=eu --edge [::]:443 --edge-acme --edge-shared …
+sudo capsid worker --label region=us --edge [::]:443 --edge-acme --edge-shared …
+```
+
+An edge tries replicas in this order:
+
+1. When a [canary update](/docs/reference/manifest) runs, the new or the old ones, by its share of requests.
+2. Those in its own region.
+3. The one that a conversation belongs to, if the route has a `--sticky-header`.
+4. Those with the fewest of its requests.
+
+A worker without the label counts as near for every edge.
+An edge gives a worker in another region 3 seconds to connect, and one in its own region 750 milliseconds.
+
+## Put a replica in each region
+
+```toml title="web.toml"
+name = "web"
+kind = "service"
+image = "web"
+replicas = 2
+
+[placement]
+spread = "region"
+```
+
+`spread` puts each new replica in the region that has the fewest, so with as many replicas as regions, each gets one.
+With four replicas, each of two regions gets two.
+
+To keep a service in one region, for example beside its database, select the region instead:
+
+```toml
+[placement]
+labels = { region = "eu" }
+```
+
+Edges elsewhere then pass its requests to that region.
+
+## Announce the address from both
+
+Each region has its own router, so each gets a record of its own, with the same address and the same prefix:
+
+```toml title="eu.toml"
+address = "203.0.113.10"
+edges = { region = "eu" }
+
+[bgp]
+asn = 64500
+announce = "203.0.113.0/24"
+peers = [{ address = "198.51.100.1", asn = 64510 }]
+```
+
+```toml title="us.toml"
+address = "203.0.113.10"
+edges = { region = "us" }
+
+[bgp]
+asn = 64500
+announce = "203.0.113.0/24"
+peers = [{ address = "198.51.100.129", asn = 64511 }]
+```
+
+```sh
+capsid cluster address put web-eu eu.toml
+capsid cluster address put web-us us.toml
+```
+
+When the last edge of a region stops or dies, its route goes, and its clients reach the other region.
+How long that takes depends on the networks in between; expect seconds to a few minutes.
+
+## Keep the controllers together
+
+Put all three controllers in one region.
+They agree on every write, and count on answers within a fraction of a second.
+Edges and replicas in the other region go on without them if the connection between the regions breaks: requests are still served, and only changes, such as new replicas, wait.
+
+## What a client sees
+
+- **The internet picks the region**, by the paths between networks.
+  That's mostly the closest one, and sometimes it isn't.
+  Many providers let you steer it with `communities`.
+- **A client can move in the middle of a connection**, when a path changes.
+  Its connection is reset, and it connects again to the other region.
+  Edges in two regions share no link, so they can't pass packets on to each other as edges at one site do.
+- **A conversation with a sticky header stays at one replica within a region.**
+  If the client moves, it gets another replica there, so keep what must not be lost in a [durable](/docs/concepts/durables) or a database.

@@ -17,6 +17,7 @@ curl https://chat.acme.example/v1/models -H "Authorization: Bearer csk_…"
 The requests arrive at an **edge**.
 That's a worker, or the daemon on a single server, that you start with `--edge ADDRESS`.
 One edge serves the routes of all projects, and you can run several.
+Several edges can [share one IP address](/docs/guides/share-an-address-between-edges), so clients go on at another when a host dies.
 
 ## Who may call
 
