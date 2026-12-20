@@ -344,9 +344,9 @@ impl ControllerStore {
         self.end_sleep(instance.id, error)
     }
 
-    // Follows each sleep to its end, and puts to sleep the sandboxes idle for their
-    // `sleep_after`, by the busy times their workers reported. A sandbox that
-    // fails to sleep keeps the reason and is idle afresh.
+    // Follows each sleep to its end, and puts to sleep the sandboxes idle for
+    // their `sleep_after`, by the busy times their workers reported. A sandbox
+    // that fails to sleep keeps the reason and is idle afresh.
     pub fn advance_sleep(&mut self, wall: UnixMillis, now: Instant) -> Result<()> {
         let scope = self.scope;
         let sleepers: Vec<Instance> = records::list(&self.connection, SLEEPERS, [])?;

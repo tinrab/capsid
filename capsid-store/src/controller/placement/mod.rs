@@ -15,13 +15,12 @@ use capsid_model::{
 };
 use capsid_placement::{
     self as placement, Candidate, Choice, Demand, Inputs, Node, Preemption, Request, Resident,
-    Standing, node::Report,
+    Standing,
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::controller::{
-    ControllerStore,
     dispatch::terminated,
     drain, events, failure, functions,
     instances::{self, request_in_transaction, update_instance},
@@ -171,20 +170,6 @@ impl<'s> Subject<'s> {
             nodes: None,
             yields: false,
         }
-    }
-}
-
-impl ControllerStore {
-    // Whether a worker meets the hard rules an instance was placed with: it
-    // carries the instance's labels and only taints the instance tolerates.
-    pub fn admits_rules(&self, instance: &Instance, report: &Report) -> Result<bool> {
-        let Some(scheduling) = &report.scheduling else {
-            return Ok(false);
-        };
-        let rules = &instance.spec.placement;
-        let tolerate =
-            policy::tolerations(&self.connection, instance.project)?.under(&rules.tolerate);
-        Ok(scheduling.labels.contains(&rules.labels) && tolerate.contains(&scheduling.taints))
     }
 }
 

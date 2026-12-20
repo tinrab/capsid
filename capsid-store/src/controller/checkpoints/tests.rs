@@ -166,14 +166,12 @@ fn test_a_fork_is_a_new_instance_whose_first_attempt_restores_the_checkpoint() -
         .create_instance(new_instance(request, spec("fork")).fork(record.id))?
         .instance;
     assert_ne!(fork.id, source.id);
-    let restore = store
-        .checkpoint_restore(fork.id, fork.attempt)?
+    let restore = restore_source(&store.connection, fork.id, fork.attempt)?
         .ok_or("the fork has no restore source")?;
     assert!(restore.fork && restore.checkpoint == record.id);
     assert_eq!(restore.source_attempt, source.attempt);
     assert!(
-        !store
-            .checkpoint_restore(source.id, source.attempt)?
+        !restore_source(&store.connection, source.id, source.attempt)?
             .is_some_and(|restore| restore.fork)
     );
     assert_eq!(
@@ -514,8 +512,7 @@ fn test_a_fork_gets_its_own_copy_of_each_volume_that_its_restore_fills() -> Resu
     // A retry finds the fork it made, though its spec names the source's volume.
     assert_eq!(fork(&mut store)?.instance.id, forked.id);
 
-    let restore = store
-        .checkpoint_restore(forked.id, forked.attempt)?
+    let restore = restore_source(&store.connection, forked.id, forked.attempt)?
         .ok_or("the fork has no restore source")?;
     assert_eq!(
         restore.fills,

@@ -110,7 +110,6 @@ class Sleeper:
     def __init__(self, session, name, image, *options, volume=False):
         self.session = session
         self.name = name
-        self.volume = volume
         session.command(
             "run",
             "-d",

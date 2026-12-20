@@ -558,7 +558,7 @@ pub struct Durable {
     // The class revision its current instance runs.
     pub revision: u64,
 
-    // How many instances have served it; a move or a replacement adds one.
+    // How many instances have served it; a replacement adds one.
     // A class with storage fences each key's commits by it.
     pub generation: u64,
 

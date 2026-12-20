@@ -929,14 +929,6 @@ impl ControllerStore {
         operation_busy(&self.connection, instance)
     }
 
-    pub fn checkpoint_restore(
-        &self,
-        instance: InstanceId,
-        attempt: AttemptId,
-    ) -> Result<Option<RestoreSource>> {
-        restore_source(&self.connection, instance, attempt)
-    }
-
     pub fn create_checkpoint(&mut self, request: &CreateRequest) -> Result<Checkpoint> {
         if let Some(record) = self.replay_create_checkpoint(request)? {
             return Ok(record);

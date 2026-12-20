@@ -21,14 +21,14 @@ use crate::controller::{
     drain, failure,
     instances::{self, request_in_transaction, update_instance},
     placement,
-    relocations::{find, update_relocation},
+    relocations::{find, moving, under_way, update_relocation},
     restarts::start_again,
     sleep::{lifetime_ended, standby, wake_request},
     volumes::{self, spares},
     workloads::{self, moves},
 };
 
-pub(crate) const REMOVED: &str = "the sandbox was removed";
+const REMOVED: &str = "the sandbox was removed";
 
 // The volumes that travel as copies. Those restored from backups took the place
 // of the lost ones already.
@@ -72,8 +72,8 @@ fn unchanged(tx: &Connection, expected: &Relocation) -> Result<Relocation> {
     })
 }
 
-// Puts `pairs` of volumes in each other's place, in the instance and in the
-// revisions of its service.
+// Puts the copies of the volumes in the place of the originals, or `back`, in
+// the instance and in the revisions of its service.
 fn change_over(
     tx: &Connection,
     record: &Relocation,
@@ -113,6 +113,15 @@ fn land(tx: &Connection, record: &mut Relocation) -> Result<()> {
 
     record.state = State::Moved;
     Ok(())
+}
+
+// The checkpoint of a move, if the target has all of it.
+fn whole_copy(tx: &Connection, record: &Relocation) -> Result<Option<CheckpointId>> {
+    let Some(id) = record.checkpoint else {
+        return Ok(None);
+    };
+    let copy = checkpoints::find(tx, id)?.copy;
+    Ok(copy.is_some_and(|copy| copy.whole).then_some(id))
 }
 
 // Gives up the copies on the target worker.
@@ -192,7 +201,7 @@ impl ControllerStore {
     // Whether the sandbox is on its way to another worker, so that nobody else
     // may start, stop, or remove it.
     pub(crate) fn check_still(&self, id: InstanceId) -> Result<()> {
-        if super::under_way(&self.connection, id)?.is_some() {
+        if under_way(&self.connection, id)?.is_some() {
             return Err(StoreError::busy(
                 "the sandbox is moving to another worker; try again once it has",
             ));
@@ -202,7 +211,7 @@ impl ControllerStore {
 
     // The move that is to take the sandbox away, or takes it already.
     pub fn pending_relocation(&self, id: InstanceId) -> Result<Option<Relocation>> {
-        super::moving(&self.connection, id)
+        moving(&self.connection, id)
     }
 
     // The checkpoint that a sandbox at rest goes on from.
@@ -613,13 +622,4 @@ impl ControllerStore {
         tx.commit()?;
         Ok(record)
     }
-}
-
-// The checkpoint of a move, if the target has all of it.
-fn whole_copy(tx: &Connection, record: &Relocation) -> Result<Option<CheckpointId>> {
-    let Some(id) = record.checkpoint else {
-        return Ok(None);
-    };
-    let copy = checkpoints::find(tx, id)?.copy;
-    Ok(copy.is_some_and(|copy| copy.whole).then_some(id))
 }

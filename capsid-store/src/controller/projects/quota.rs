@@ -16,7 +16,7 @@ use rusqlite::Connection;
 
 use crate::{
     controller::{
-        ControllerStore, metering,
+        metering,
         projects::{
             path_to, terms_for,
             usage::{count, usage_except},
@@ -135,17 +135,6 @@ pub(crate) fn is_child(connection: &Connection, launch: RequestId) -> Result<boo
 
 pub(crate) fn is_child_instance(connection: &Connection, instance: InstanceId) -> Result<bool> {
     records::exists(connection, CHILD_INSTANCE, [instance])
-}
-
-impl ControllerStore {
-    // Why a launch of this template waits, naming the limit it would pass.
-    pub fn quota_blocker(&self, project: ProjectId, launch: &Launch) -> Result<Option<String>> {
-        Ok(
-            admit(&self.connection, self.home, project, &replicas(launch, 1))
-                .err()
-                .map(|error| error.to_string()),
-        )
-    }
 }
 
 // A budget that is used up.

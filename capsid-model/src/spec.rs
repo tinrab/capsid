@@ -422,6 +422,8 @@ const MAX_LIFETIME_MS: u64 = 30 * DAY_MS;
 
 const MIN_SLEEP_AFTER_MS: u64 = MINUTE_MS;
 
+const MAX_SLEEP_AFTER_MS: u64 = 30 * DAY_MS;
+
 // How long a sandbox sleeps before it gets its standby. One that pauses for
 // seconds between calls would otherwise have all of its memory copied each
 // time.
@@ -429,8 +431,6 @@ pub const STANDBY_AFTER_MS: u64 = MINUTE_MS;
 
 // How long a call waits for the sandbox that it wakes.
 pub const WAKE_WAIT_MS: u64 = 2 * MINUTE_MS;
-
-const MAX_SLEEP_AFTER_MS: u64 = 30 * DAY_MS;
 
 fn validate_lifetime(lifetime_ms: Option<u64>) -> Result<()> {
     if lifetime_ms.is_some_and(|lifetime| lifetime == 0 || lifetime > MAX_LIFETIME_MS) {

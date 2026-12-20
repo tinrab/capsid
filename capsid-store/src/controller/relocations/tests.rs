@@ -2,8 +2,8 @@ use std::time::Instant;
 
 use capsid_core::testing::Result;
 use capsid_model::{
-    CheckpointId, DesiredState, InstanceSpec, NodeId, OperationKind, SleepReason, Valid, VolumeId,
-    VolumeMount,
+    CheckpointId, DesiredState, InstanceSpec, NodeId, OperationKind, SleepReason, StartupStage,
+    Valid, VolumeId, VolumeMount, VolumeMountRequest,
     drain::{self, DrainRequest},
     project,
     relocation::VolumeMove,
@@ -260,7 +260,7 @@ fn test_a_sleeping_sandbox_moves_asleep_with_its_volumes_and_wakes_there() -> Re
         c.store
             .resolve_mounts(
                 Default::default(),
-                &[capsid_model::VolumeMountRequest {
+                &[VolumeMountRequest {
                     volume: "one".into(),
                     target: "/data".into(),
                     read_only: false,
@@ -342,7 +342,7 @@ fn test_a_sandbox_that_fails_on_its_new_worker_wakes_where_it_was() -> Result {
     let command = c.store.worker_command(to, None)?.ok_or("no command")?;
     c.store.worker_command(to, Some(&command.receipt()?))?;
     let failed = ObservedState::Failed {
-        stage: capsid_model::StartupStage::Application,
+        stage: StartupStage::Application,
         category: None,
         reason: "no such CPU".into(),
     };
