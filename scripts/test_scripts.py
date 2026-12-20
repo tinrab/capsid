@@ -1026,12 +1026,15 @@ def counter(report, session, script, deploy, known, fetch, base):
 
     bad = apply("bad", '"three"')
     applied = apply("one", 3)
+    declared = member.execute("kind", "deploy", kind, expected=None)
+    for result in (bad, applied, declared):
+        print(result.returncode, result.stdout, result.stderr)
     report.check(
         "a member granted a kind applies its objects below, and its schema refuses bad ones",
         applied.returncode == 0
         and bad.returncode != 0
         and "count" in bad.stderr
-        and member.execute("workload", "ls", expected=None).returncode != 0,
+        and declared.returncode != 0,
     )
 
     def sandboxes():
