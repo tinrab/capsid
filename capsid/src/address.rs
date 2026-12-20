@@ -24,7 +24,7 @@ use crate::{
 #[derive(Subcommand)]
 pub(crate) enum Command {
     #[command(
-        about = "Creates or replaces an address that the edges started with --edge-shared have in common"
+        about = "Create or replace an address that the edges started with --edge-shared have in common"
     )]
     Put {
         name: Name,

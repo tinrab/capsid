@@ -26,8 +26,6 @@ const MAX_COMMUNITIES: usize = 32;
 // What the kernel takes as the key of a TCP MD5 signature.
 const MAX_PASSWORD_BYTES: usize = 80;
 
-const DEFAULT_HOLD_SECONDS: u16 = 9;
-
 const GATEWAY: &str = "gateway";
 
 // An address that several edges serve.
@@ -157,7 +155,7 @@ pub struct Bgp {
     pub announce: Option<IpNet>,
 
     // How long a router keeps the route of an edge it no longer hears.
-    #[serde(default = "default_hold")]
+    #[serde(default = "default_hold_seconds")]
     pub hold_seconds: u16,
 
     #[serde(default, skip_serializing_if = "is_default")]
@@ -167,8 +165,8 @@ pub struct Bgp {
     pub communities: BTreeSet<Community>,
 }
 
-const fn default_hold() -> u16 {
-    DEFAULT_HOLD_SECONDS
+fn default_hold_seconds() -> u16 {
+    9
 }
 
 impl Bgp {
@@ -372,11 +370,11 @@ pub struct Floating {
     pub router_id: u8,
 
     // Between two signs of life. The address moves after three are missing.
-    #[serde(default = "default_interval")]
+    #[serde(default = "default_interval_ms")]
     pub interval_ms: u32,
 }
 
-const fn default_interval() -> u32 {
+fn default_interval_ms() -> u32 {
     1_000
 }
 
@@ -494,27 +492,6 @@ pub struct AddressStatus {
     pub connections: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct BgpSession {
-    pub peer: IpAddr,
-
-    // As BIRD names it, such as Established or Active.
-    pub state: String,
-}
-
-// What an edge that runs with `--edge-shared` says of every address it has.
-pub type AddressReport = BTreeMap<SharedAddressId, AddressStatus>;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AddressInspection {
-    pub address: SharedAddress,
-
-    // Every edge that the record selects.
-    pub edges: BTreeMap<NodeId, AddressStatus>,
-}
-
 impl AddressStatus {
     pub fn new(state: AddressState, reason: Option<String>) -> Self {
         Self {
@@ -535,6 +512,27 @@ impl AddressStatus {
     pub fn serves(&self) -> bool {
         matches!(self.state, AddressState::Announced | AddressState::Standby)
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BgpSession {
+    pub peer: IpAddr,
+
+    // As BIRD names it, such as Established or Active.
+    pub state: String,
+}
+
+// What an edge that runs with `--edge-shared` says of every address it has.
+pub type AddressReport = BTreeMap<SharedAddressId, AddressStatus>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddressInspection {
+    pub address: SharedAddress,
+
+    // Every edge that the record selects.
+    pub edges: BTreeMap<NodeId, AddressStatus>,
 }
 
 impl AddressInspection {

@@ -168,20 +168,11 @@ impl<'a> AddressView<'a> {
             });
         }
 
-        let serving = edge::serving_nodes(store, nodes, controllers)?;
-        let allowed = store.edge_nodes()?;
-        let edges = nodes
-            .iter()
-            .filter(|node| node.reported(&[]))
-            .filter(|node| {
-                node.report
-                    .as_ref()
-                    .is_some_and(|report| report.edge.is_some())
-            })
-            .filter(|node| allowed.contains(&node.id) || controllers.contains(&node.id))
+        let edges = edge::edges(store, nodes, controllers)?
+            .into_iter()
             .map(|node| Edge {
                 node,
-                present: serving.contains(&node.id),
+                present: edge::present(store, node, &[]),
             })
             .collect();
         let draining = store

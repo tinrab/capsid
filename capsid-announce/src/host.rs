@@ -16,9 +16,15 @@ const LOOPBACK: &str = "lo";
 // Discards what it gets, if anything listens there at all.
 const DISCARD_PORT: u16 = 9;
 
-const STRICT: u8 = 1;
+// Answers for an interface's own addresses alone.
+const ARP_IGNORE: u8 = 1;
 
-const LOOSE: u8 = 2;
+// Asks under an address of the interface itself.
+const ARP_ANNOUNCE: u8 = 2;
+
+const RP_FILTER_STRICT: u8 = 1;
+
+const RP_FILTER_LOOSE: u8 = 2;
 
 // How long a floating address stays on the host after its helper is gone.
 const LIFETIME_SECONDS: &str = "10";
@@ -251,23 +257,22 @@ impl Applied {
         )
     }
 
-    // An address on the loopback interface stays out of ARP: the host answers
-    // for an interface's own addresses alone, and asks under one of them.
+    // Keeps the addresses on the loopback interface out of ARP.
     pub(crate) fn keep_quiet(&mut self, interface: &str) -> Result<()> {
-        self.set(&setting(interface, "arp_ignore"), STRICT)?;
-        self.set(&setting(interface, "arp_announce"), 2)
+        self.set(&setting(interface, "arp_ignore"), ARP_IGNORE)?;
+        self.set(&setting(interface, "arp_announce"), ARP_ANNOUNCE)
     }
 
     // Packets that another edge passes on come from clients that the host
     // reaches by another interface.
     pub(crate) fn accept_detours(&mut self, interface: &str) -> Result<()> {
-        let strict = STRICT.to_string();
+        let strict = RP_FILTER_STRICT.to_string();
         let everywhere = read_setting(&setting("all", "rp_filter"))?;
         let own = setting(interface, "rp_filter");
         // The higher of the two holds.
         if everywhere.as_deref() == Some(&strict) || read_setting(&own)?.as_deref() == Some(&strict)
         {
-            self.set(&own, LOOSE)?;
+            self.set(&own, RP_FILTER_LOOSE)?;
         }
         Ok(())
     }

@@ -13,7 +13,7 @@ pub(crate) const ESTABLISHED: &str = "Established";
 
 // One BGP session, which the records that name its peer have in common.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Session {
+struct Session {
     local: IpAddr,
     settings: Settings,
     prefixes: BTreeMap<IpNet, BTreeSet<Community>>,

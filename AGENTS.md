@@ -178,7 +178,6 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-attachment`: the attachment broker: tickets that connect a client to a process, port, or workspace on any worker, worker selection for them, direct grants with the `Delegator`, and targets that name a worker alone, such as the operator's calls to a ledger's sequencer.
 - `capsid-proxy`: service proxies: the routes a controller assigns to proxies, the proxy and relay runtimes, ingress credentials, and backend connections to a guest port.
 - `capsid-edge`: the HTTP edge: routes by host and path, API keys, the passes that browsers of people carry in `people`, TLS certificates from a directory and from the leader with the TLS-ALPN-01 answer, requests that wait for a replica, limits that hold across edges, calls of functions over HTTP, requests to the owners of durable shards, and in `shared` the connections at shared addresses.
-
 - `capsid-announce`: the addresses that several edges share, on the edge's host: the `edge-address` helper that the worker tells each second what to announce and that undoes all of it when it ends, the configurations of BIRD for BGP and of keepalived for a floating address with what they report, the nftables table that lets only the edge's port in and passes packets of unknown connections to another edge, and the checks of `--edge-shared`.
   The leader's half, which tells each edge what to do and which one leaves first in a drain, is in `capsid-cluster`'s `edge::addresses`.
 

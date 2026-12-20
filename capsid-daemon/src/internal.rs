@@ -50,9 +50,17 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<()> {
             devices,
             program,
         } => match firecracker::confine(&root, &devices, &program)? {},
-        Task::EdgeAddress => edge_address(state),
         Task::Join { owner, program } => join(&owner, &program),
+        Task::EdgeAddress => edge_address(state),
     }
+}
+
+fn join(owner: &ProcessIdentity, program: &[OsString]) -> Result<()> {
+    let (executable, arguments) = program
+        .split_first()
+        .ok_or_else(|| Error::invalid("internal join names no program"))?;
+    capsid_host::join_namespaces(owner)?;
+    Err(Command::new(executable).args(arguments).exec().into())
 }
 
 fn edge_address(state: &StateRoot) -> Result<()> {
@@ -70,12 +78,4 @@ fn edge_address(state: &StateRoot) -> Result<()> {
         Ok(())
     })?;
     capsid_announce::run(state)
-}
-
-fn join(owner: &ProcessIdentity, program: &[OsString]) -> Result<()> {
-    let (executable, arguments) = program
-        .split_first()
-        .ok_or_else(|| Error::invalid("internal join names no program"))?;
-    capsid_host::join_namespaces(owner)?;
-    Err(Command::new(executable).args(arguments).exec().into())
 }

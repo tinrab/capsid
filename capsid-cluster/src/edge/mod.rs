@@ -130,25 +130,24 @@ pub(crate) fn far_from(
         .collect()
 }
 
-// The workers that run an edge and may. `controllers` are the nodes that hold
-// everything anyway. Any other worker gets the routes and keys of every project
-// only if an operator allowed it.
-fn serving_nodes(
+// The workers that last said they run an edge, and may. `controllers` are the
+// nodes that hold everything anyway. Any other worker gets the routes and keys
+// of every project only if an operator allowed it.
+fn edges<'a>(
     store: &ControllerStore,
-    nodes: &[Node],
+    nodes: &'a [Node],
     controllers: &BTreeSet<NodeId>,
-) -> Result<BTreeSet<NodeId>> {
+) -> Result<Vec<&'a Node>> {
     let allowed = store.edge_nodes()?;
     Ok(nodes
         .iter()
-        .filter(|node| present(store, node, &[]))
+        .filter(|node| node.reported(&[]))
         .filter(|node| {
             node.report
                 .as_ref()
                 .is_some_and(|report| report.edge.is_some())
         })
-        .map(|node| node.id)
-        .filter(|id| allowed.contains(id) || controllers.contains(id))
+        .filter(|node| allowed.contains(&node.id) || controllers.contains(&node.id))
         .collect())
 }
 
@@ -161,7 +160,11 @@ impl Share {
         node: NodeId,
         now: UnixMillis,
     ) -> Result<Self> {
-        let edges = serving_nodes(store, nodes, controllers)?;
+        let edges: BTreeSet<NodeId> = edges(store, nodes, controllers)?
+            .into_iter()
+            .filter(|node| present(store, node, &[]))
+            .map(|node| node.id)
+            .collect();
         let ports = store.edge_ports(node)?;
         let serving = edges
             .contains(&node)

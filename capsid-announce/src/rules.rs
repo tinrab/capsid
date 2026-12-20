@@ -74,7 +74,7 @@ impl fmt::Display for Script<'_> {
                 .rules
                 .addresses
                 .iter()
-                .filter(|(address, _)| of(address) == family)
+                .filter(|(address, _)| family_of(address) == family)
                 .collect();
             if !addresses.is_empty() {
                 self.table(out, family, &addresses)?;
@@ -155,7 +155,7 @@ impl Script<'_> {
     }
 }
 
-fn of(address: &IpAddr) -> &'static str {
+fn family_of(address: &IpAddr) -> &'static str {
     if address.is_ipv4() { "ip" } else { "ip6" }
 }
 

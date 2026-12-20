@@ -52,9 +52,14 @@ impl Announcer {
     pub(crate) fn start(root: StateRoot, shares: &Shares, edge: SharedAddresses) -> Result<Self> {
         capsid_announce::check_tools()?;
         capsid_announce::check_capabilities()?;
+        let node = load_membership(&root, Role::Worker)?
+            .certificate
+            .member
+            .node;
         let report = Arc::default();
         let keeper = Keeper {
             root,
+            identity: identity(node),
             shares: shares.current.subscribe(),
             edge,
             helper: Err(Absence {
@@ -83,6 +88,7 @@ impl Announcer {
 
 struct Keeper {
     root: StateRoot,
+    identity: u32,
     shares: watch::Receiver<Arc<Share>>,
     edge: SharedAddresses,
     helper: Result<UpkeepProcess, Absence>,
@@ -93,6 +99,16 @@ struct Keeper {
 struct Absence {
     until: Instant,
     reason: String,
+}
+
+impl Absence {
+    fn after(error: Error) -> Self {
+        diagnostic::error!("shared addresses: {}", error.report());
+        Self {
+            until: Instant::now() + RESTART_DELAY,
+            reason: error.to_string(),
+        }
+    }
 }
 
 impl Keeper {
@@ -108,7 +124,7 @@ impl Keeper {
                 _ = self.shares.changed() => {}
             }
             let share = Arc::clone(&self.shares.borrow_and_update());
-            self.step(&share).await?;
+            self.step(&share).await;
         }
 
         if let Ok(helper) = self.helper {
@@ -117,13 +133,17 @@ impl Keeper {
         Ok(())
     }
 
-    async fn step(&mut self, share: &Share) -> Result<()> {
+    async fn step(&mut self, share: &Share) {
         let orders = share
             .serving
             .as_ref()
             .map_or(&[][..], |serving| serving.addresses.as_slice());
         let problems = join_all(orders.iter().map(|order| problem(&self.edge, order))).await;
-        let plan = plan(&self.root, self.edge.port(), orders, &problems)?;
+        let plan = Plan {
+            identity: self.identity,
+            port: self.edge.port(),
+            addresses: announcements(orders, &problems),
+        };
         self.tell(&plan).await;
         let mut told = match &mut self.helper {
             Ok(helper) => mem::take(&mut helper.told),
@@ -157,7 +177,6 @@ impl Keeper {
                 .collect(),
         );
         self.publish(report);
-        Ok(())
     }
 
     fn publish(&self, mut report: AddressReport) {
@@ -190,16 +209,6 @@ impl Keeper {
     }
 }
 
-impl Absence {
-    fn after(error: Error) -> Self {
-        diagnostic::error!("shared addresses: {}", error.report());
-        Self {
-            until: Instant::now() + RESTART_DELAY,
-            reason: error.to_string(),
-        }
-    }
-}
-
 // Why the edge can't serve clients at an address now. Nothing here asks the
 // leader, so an edge keeps its addresses without one.
 async fn problem(edge: &SharedAddresses, order: &Order) -> Option<String> {
@@ -219,13 +228,11 @@ async fn problem(edge: &SharedAddresses, order: &Order) -> Option<String> {
     Some(problem.to_owned())
 }
 
-fn plan(
-    root: &StateRoot,
-    port: u16,
+fn announcements(
     orders: &[Order],
     problems: &[Option<String>],
-) -> Result<Plan> {
-    let addresses: BTreeMap<SharedAddressId, Announcement> = orders
+) -> BTreeMap<SharedAddressId, Announcement> {
+    orders
         .iter()
         .zip(problems)
         .filter(|(order, _)| order.refused.is_none())
@@ -243,17 +250,7 @@ fn plan(
             };
             (order.id, announcement)
         })
-        .collect();
-    let identity = if addresses.is_empty() {
-        0
-    } else {
-        identity(load_membership(root, Role::Worker)?.certificate.member.node)
-    };
-    Ok(Plan {
-        identity,
-        port,
-        addresses,
-    })
+        .collect()
 }
 
 // Most of a node ID is random.

@@ -338,11 +338,11 @@ impl Task {
                     .collect(),
                 program: mem::take(&mut flags.program),
             },
-            TaskKind::EdgeAddress => Self::EdgeAddress,
             TaskKind::Join => Self::Join {
                 owner: flags.owner()?,
                 program: mem::take(&mut flags.program),
             },
+            TaskKind::EdgeAddress => Self::EdgeAddress,
         })
     }
 }
@@ -524,7 +524,6 @@ mod tests {
                     OsString::from("--no-api"),
                 ],
             },
-            Task::EdgeAddress,
             Task::Join {
                 owner: owner.clone(),
                 program: vec![
@@ -532,6 +531,7 @@ mod tests {
                     OsString::from("internal"),
                 ],
             },
+            Task::EdgeAddress,
         ] {
             let invocation = Invocation::new(&StateRoot::new("/var/lib/capsid"), task);
             let args = invocation.args();

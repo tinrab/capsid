@@ -342,29 +342,16 @@ async fn serve(
         .keep_alive_interval(KEEP_ALIVE_INTERVAL);
     let connection = builder.serve_connection_with_upgrades(TokioIo::new(stream), service);
     let mut connection = pin!(connection);
-    let ended = async {
-        tokio::select! {
-            () = activity.ended() => Ending::Idle,
-            () = left(leaving, &activity) => Ending::Leaving,
-        }
-    };
     tokio::select! {
         // A client that goes away or sends nonsense is no failure of the edge.
         _ = connection.as_mut() => return,
-        ending = ended => match ending {
-            Ending::Idle => return,
-            Ending::Leaving => connection.as_mut().graceful_shutdown(),
-        },
+        () = activity.ended() => return,
+        () = left(leaving, &activity) => connection.as_mut().graceful_shutdown(),
     }
     tokio::select! {
         _ = connection => {}
         () = activity.ended() => {}
     }
-}
-
-enum Ending {
-    Idle,
-    Leaving,
 }
 
 // Returns once the client is to go. One that has just connected first gets an
