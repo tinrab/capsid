@@ -45,7 +45,34 @@ struct State {
     certificate: Option<String>,
     // The controller that answered last.
     leader: Option<Controller>,
+    // The ones that didn't, whose hosts may be gone.
+    silent: Vec<Controller>,
     open: Vec<Open>,
+}
+
+impl State {
+    fn answered(&mut self, target: Controller) {
+        self.silent.retain(|silent| *silent != target);
+    }
+
+    fn fell_silent(&mut self, target: Controller) {
+        self.open.retain(|open| open.target != target);
+        if !self.silent.contains(&target) {
+            self.silent.push(target);
+        }
+    }
+
+    // Puts the controllers in the order to try them: the one that answered last,
+    // then the others as they are `known`, and last those that didn't answer,
+    // each of which can take seconds that a lease doesn't have.
+    fn order(&self, mut known: Vec<Controller>) -> Vec<Controller> {
+        if let Some(leader) = self.leader {
+            known.insert(0, leader);
+        }
+
+        known.sort_by_key(|controller| self.silent.contains(controller));
+        known
+    }
 }
 
 #[derive(Clone)]
@@ -104,13 +131,18 @@ impl Link {
             let result = client::exchange(self, info, target, credentials, route, body.clone());
             let error = match result.await {
                 Ok(Ok(bytes)) => {
-                    sync::lock(&self.shared.state).leader = Some(target);
+                    let mut state = sync::lock(&self.shared.state);
+                    state.answered(target);
+                    state.leader = Some(target);
                     return Ok(bytes);
                 }
                 // The connection still works, whatever the answer.
-                Ok(Err(refusal)) => refusal,
+                Ok(Err(refusal)) => {
+                    sync::lock(&self.shared.state).answered(target);
+                    refusal
+                }
                 Err(error) => {
-                    self.close(target);
+                    sync::lock(&self.shared.state).fell_silent(target);
                     error
                 }
             };
@@ -130,16 +162,14 @@ impl Link {
         Err(last.unwrap_or_else(|| Error::busy("no controller is reachable")))
     }
 
-    // The controllers to try, from the end: the one that answered last, then
-    // the node's own, then the others. libp2p control reaches the single
+    // The controllers to try, from the end. libp2p control reaches the single
     // controller by its peer identity.
     fn controllers(&self, info: &Info) -> Result<Vec<Controller>> {
         let mut known = Controller::known(&self.shared.root, info)?;
-        let leader = sync::lock(&self.shared.state).leader;
         if info.control_transport == ControlTransport::Libp2p {
             known.truncate(1);
-        } else if let Some(leader) = leader {
-            known.insert(0, leader);
+        } else {
+            known = sync::lock(&self.shared.state).order(known);
         }
 
         known.reverse();
@@ -151,12 +181,6 @@ impl Link {
         if state.leader == Some(target) {
             state.leader = None;
         }
-    }
-
-    fn close(&self, target: Controller) {
-        sync::lock(&self.shared.state)
-            .open
-            .retain(|open| open.target != target);
     }
 
     pub(crate) async fn send(
@@ -241,3 +265,35 @@ impl Link {
 }
 
 pub const HTTP2: &[u8] = b"h2";
+
+#[cfg(test)]
+mod tests {
+    use std::net::{Ipv4Addr, SocketAddr};
+
+    use capsid_core::testing::Result;
+
+    use super::*;
+
+    #[test]
+    fn test_a_controller_that_fell_silent_is_tried_last_until_it_answers() -> Result {
+        let mut known = Vec::new();
+        for port in 7001..=7003 {
+            let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+            known.push(Controller::Remote(address.try_into()?));
+        }
+
+        let (first, second, third) = (known[0], known[1], known[2]);
+        let mut state = State::default();
+        assert_eq!(state.order(known.clone()), [first, second, third]);
+
+        state.fell_silent(first);
+        assert_eq!(state.order(known.clone()), [second, third, first]);
+
+        state.leader = Some(third);
+        assert_eq!(state.order(known.clone()), [third, second, third, first]);
+
+        state.answered(first);
+        assert_eq!(state.order(known), [third, first, second, third]);
+        Ok(())
+    }
+}
