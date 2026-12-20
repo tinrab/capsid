@@ -40,6 +40,9 @@ const PUT_ATTEMPT: &str = "
     INSERT INTO attempts (id, record, held_from, held_seen) VALUES (?1, ?2, ?3, ?3)
     ON CONFLICT(id) DO UPDATE SET record = excluded.record";
 
+const IS_RETIRED: &str =
+    "SELECT EXISTS(SELECT 1 FROM execution_retired_attempts WHERE attempt = ?1)";
+
 const RETIRE_ATTEMPT: &str = "INSERT OR IGNORE INTO execution_retired_attempts VALUES (?1, ?2)";
 
 fn validate(connection: &Connection) -> Result<()> {
@@ -83,6 +86,12 @@ impl WorkerJournal {
         let previous: Option<String> = records::value(&tx, ATTEMPT_BY_ID, [record.attempt])?;
         if previous.as_ref() == Some(&bytes) {
             return Ok(());
+        }
+
+        // A command that brought the instance back meanwhile has forgotten it,
+        // and a record of it would have no owner.
+        if previous.is_none() && records::exists(&tx, IS_RETIRED, [record.attempt])? {
+            return Err(StoreError::conflict("the attempt was retired"));
         }
 
         // An attempt holds its resources from its first record until its end is

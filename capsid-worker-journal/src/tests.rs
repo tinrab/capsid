@@ -566,14 +566,15 @@ fn test_an_instance_comes_back_to_a_worker_only_after_that_removed_it() -> Resul
         assert!(f.journal.accept_execution(&back).is_err());
         f.journal
             .observe_execution(left.id, left.attempt, ObservedState::Removed)?;
-        f.journal.put(&WorkerRecord {
+        let mut removed = WorkerRecord {
             instance: left.id,
             attempt: left.attempt,
             host_boot_id: "boot".into(),
             supervisor: None,
             observed: ObservedState::Removed,
             cleanup: CleanupState::ResourcesRemoved,
-        })?;
+        };
+        f.journal.put(&removed)?;
 
         // Its old attempt stays retired.
         let mut old = back.clone();
@@ -581,6 +582,10 @@ fn test_an_instance_comes_back_to_a_worker_only_after_that_removed_it() -> Resul
         old.command.attempts[0].id = left.attempt;
         assert!(f.journal.accept_execution(&old).is_err());
         f.journal.accept_execution(&back)?;
+
+        // Nor does whoever still removes it bring its record back.
+        removed.cleanup = CleanupState::TerminationConfirmed;
+        assert!(f.journal.put(&removed).is_err());
         f.journal.check_execution_history()?;
         delivery = back;
     }
