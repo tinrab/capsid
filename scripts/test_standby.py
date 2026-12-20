@@ -124,11 +124,15 @@ class Saved:
         return record["worker"] == node and record["observed"]["kind"] == "running"
 
     def save(self, after=None):
-        """Wait for a whole save, taken later than `after` if given."""
+        """Wait for a save that another worker has whole, taken later than `after`
+        if given. The one that the sandbox went on from last is on its own."""
 
         def taken():
-            latest = self.inspect().get("saves", {}).get("latest")
-            return latest if latest and latest["taken_at"] > (after or 0) else None
+            record = self.inspect()
+            latest = record.get("saves", {}).get("latest")
+            if not latest or latest["node"] == record["worker"]:
+                return None
+            return latest if latest["taken_at"] > (after or 0) else None
 
         return self.session.wait(
             taken, SAVE_WAIT, 1, description=f"a save of {self.name}"
@@ -406,14 +410,14 @@ def box(session, report, image):
     (tree / "capsid.toml").write_text(BOX.format(image=image))
     with contextlib.chdir(tree):
         session.command("dev", "lock", timeout=600)
-        session.command("dev", "up", "--instance", "box", timeout=900)
+        session.command("dev", "up", "box", timeout=900)
     scope = ("--project", "default/box")
     [record] = session.json(*scope, "ps")
     saved = Saved(session, record["id"], *scope)
     saved.save()
     report.check("a box from a capsid.toml is saved while it runs")
     with contextlib.chdir(tree):
-        session.command("dev", "down", "--instance", "box", timeout=300)
+        session.command("dev", "down", "--instance", "box", "--purge", timeout=300)
 
 
 def main():

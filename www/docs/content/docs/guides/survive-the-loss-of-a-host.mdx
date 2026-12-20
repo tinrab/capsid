@@ -91,6 +91,7 @@ Connections from outside end when the sandbox goes to another worker, since the 
 From the outside, a host without power and one without network look the same.
 So that a sandbox never runs twice, its worker needs to hear from a controller all the time.
 20 seconds after the last answer, the sandbox is paused where it is, and the second worker starts it no sooner than 40 seconds after the last report.
+A second worker that has never run the sandbox's image fetches it first, which adds to the 40 seconds.
 
 If the connection comes back in between, the sandbox goes on and has lost nothing but the time.
 The same pause comes when the worker's daemon is down for more than 20 seconds, so restart it quickly.

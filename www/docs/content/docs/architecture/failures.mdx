@@ -158,7 +158,7 @@ The leader writes a warning to its log when the last edge loses an address.
 
 ## A controller dies
 
-With three controllers, the other two elect a leader in a second or two.
+With three controllers, the other two elect a leader in a second or two, well before any [lease](#leases) ends.
 Work that was in progress, such as an update or a drain, continues there.
 
 With one controller, you're in the situation of the next section.
@@ -166,6 +166,7 @@ With one controller, you're in the situation of the next section.
 ## Most controllers are gone
 
 Instances keep running, and proxies and calls between private services keep working.
+The exception again is a sandbox with `--standby always`, which is [paused](#leases) after 20 seconds and goes on with the next leader.
 But nobody can make decisions: no deploys, no restarts on other workers, no scaling.
 Programs behind an egress policy can't open new connections either, because each one needs the controller's permission.
 

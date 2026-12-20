@@ -29,6 +29,7 @@ import tomllib
 import unittest
 import urllib.parse
 import uuid
+from functools import partial
 from pathlib import Path
 
 from acceptance_http import unused_port
@@ -915,6 +916,23 @@ class Sdk(unittest.TestCase):
         self.assertIsInstance(
             capsid.errors.from_body(b'{"failure": "new_one", "reason": "?"}'),
             capsid.Internal,
+        )
+
+    def test_a_sandbox_asks_for_a_standby(self):
+        create = partial(capsid.Sandbox.create, "base", cli=self.cli)
+        create()
+        create(standby="asleep")
+        create(standby="always", standby_every=300)
+        plain, asleep, always = (
+            command for command in self.commands() if command[0] == "run"
+        )
+        self.assertNotIn("--standby", plain)
+        self.assertEqual(asleep[asleep.index("--standby") + 1], "asleep")
+        self.assertNotIn("--standby-every", asleep)
+        start = always.index("--standby")
+        self.assertEqual(
+            always[start : start + 4],
+            ["--standby", "always", "--standby-every", "300s"],
         )
 
     def test_a_sandboxs_files_are_read_and_written_in_pieces(self):
