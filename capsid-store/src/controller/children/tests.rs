@@ -6,6 +6,7 @@ use capsid_model::{
     ledger::{self, Binding},
     project, script,
     time::{self, UnixMillis},
+    workload::State,
 };
 
 use crate::{
@@ -114,10 +115,23 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
         .map(|child| child.name)
         .collect();
     assert_eq!(names, ["a", "b"]);
-    assert_eq!(
-        store.find_child(Parent::Instance(&parent), "b")?.name,
-        format!("b-{}", &parent.id.to_string()[..8])
-    );
+    let b = store.find_child(Parent::Instance(&parent), "b")?;
+    assert_eq!(b.name, format!("b-{}", &parent.id.to_string()[..8]));
+
+    // A removed child is gone by its name, though its record stays a while.
+    let removing = store.remove_workload(b.id, RequestId::new(), false, UnixMillis::now())?;
+    for replica in &removing.replicas {
+        store.observe_replica(
+            b.id,
+            replica.id,
+            &replica.state,
+            State::Removed,
+            UnixMillis::now(),
+        )?;
+    }
+    store.finish_workload_removal(b.id, UnixMillis::now())?;
+    let gone = store.find_child(Parent::Instance(&parent), "b").err();
+    assert_eq!(gone.map(|error| error.category()), Some(Category::NotFound));
     Ok(())
 }
 

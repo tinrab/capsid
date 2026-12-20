@@ -1025,12 +1025,12 @@ impl Catalog {
 
             let now = Instant::now();
             let all = resync_at.is_none_or(|at| at <= now);
-            // An object that changed while its handler runs is due once the
-            // handler ends, so the ask waits no more than a retry then.
-            let longest = if due.keys().any(|id| busy.contains(id)) {
-                RECONCILE_RETRY
-            } else {
+            // A handler that ends may have changed an object or asked to run
+            // again soon, so the ask waits no more than a retry while one runs.
+            let longest = if busy.is_empty() {
                 Duration::from_millis(MAX_WORK_WAIT_MS)
+            } else {
+                RECONCILE_RETRY
             };
             let wait = if more {
                 Duration::ZERO
