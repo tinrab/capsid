@@ -664,11 +664,14 @@ def main():
         for _ in range(3):
             fetch("hello", project="other")
 
-        def refusing():
+        # A busy worker may refuse a fetch too, which says nothing of the budget.
+        def out_of_budget():
             reply = fetch("hello", project="other", expected=None)
-            return reply if reply.returncode != 0 else None
+            return "used its budget of 2 script_invocations" in reply.stdout
 
-        refusal = session.wait(refusing, timeout=240)
+        # The budget refuses once the reports the controller holds reach it,
+        # which may be before the host reports the last fetches.
+        session.wait(out_of_budget, timeout=240)
         usage = session.json("--project", "other", "usage")
         invocations = sum(
             total["milli"] for total in usage if total["meter"] == "script_invocations"
@@ -682,9 +685,6 @@ def main():
                 if line.strip()
             }
 
-        # The budget refuses once the reports the controller holds reach it,
-        # which may be before the host reports the last fetches.
-        assert "used its budget of 2 script_invocations" in refusal.stdout, refusal
         assert invocations >= 2000, usage
         session.wait(lambda: "budget" in outcomes(), timeout=30)
         report.check("script meters count invocations and a used-up budget answers 429")

@@ -321,7 +321,7 @@ def move_off_lost_worker(lab):
     lab.submit(
         group,
         "moved-held",
-        "echo held-start; while [ ! -e /tmp/release ]; do sleep 0.1; done",
+        "echo held-start; while [ ! -e /tmp/release ]; do sleep 0.1; done; sleep 2",
         retry="on_failure",
         attempts=2,
         timeout_ms=180000,

@@ -208,6 +208,8 @@ def main():
         )
         coordinator.acknowledge(timed, "acknowledge_idle", expected=FAILURE)
         coordinator.enqueue()
+        # Until it hears of the task, the autoscaler may retire the worker again.
+        coordinator.tick()
         coordinator.acknowledge(cancelled, "acknowledge_cancellation")
         wait(lambda value: len(coordinator.active) == 2)
         report.check(
