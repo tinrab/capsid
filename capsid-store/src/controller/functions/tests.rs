@@ -2,8 +2,8 @@ use std::{collections::BTreeSet, slice};
 
 use capsid_core::testing::Result;
 use capsid_model::{
-    CallId, DesiredState, Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind,
-    ProjectId, RequestId, RunSpec, TokenId,
+    CallId, DesiredState, Instance, InstanceSpec, NamedCreation, NodeId, ObservedState,
+    OperationKind, ProjectId, RequestId, RunSpec, TokenId,
     access::Principal,
     event::Kind,
     function::{
@@ -765,6 +765,28 @@ fn test_a_call_on_a_failed_gpu_runs_again_without_using_a_retry() -> Result {
         .map(|event| event.state.as_str())
         .collect();
     assert_eq!(states, ["ready", "unknown", "unhealthy"]);
+    Ok(())
+}
+
+#[test]
+fn test_workers_that_share_a_gpu_each_tell_of_it_once() -> Result {
+    let mut fixture = Fixture::create(|_| {})?;
+    let device = testing_gpu("one", "l4-24gb");
+    let nodes = [NodeId::new(), NodeId::new()];
+    for node in nodes.iter().chain(&nodes) {
+        fixture
+            .store
+            .observe_gpus(*node, slice::from_ref(&device), fixture.now)?;
+    }
+
+    let events = fixture.store.list_events(&EventFilter {
+        scope: Scope::All,
+        after: None,
+        kinds: vec![Kind::Gpu],
+        name: None,
+        limit: 10,
+    })?;
+    assert_eq!(events.events.len(), nodes.len());
     Ok(())
 }
 

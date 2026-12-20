@@ -22,9 +22,9 @@ const WITHDRAWN: &str = "
     SELECT uuid, reason FROM gpu_withdrawals
     WHERE node = ?1 AND reason IS NOT NULL ORDER BY uuid";
 
-const OBSERVED: &str = "SELECT record FROM gpu_states WHERE uuid = ?1";
+const OBSERVED: &str = "SELECT record FROM gpu_states WHERE node = ?1 AND uuid = ?2";
 
-const OBSERVE: &str = "INSERT OR REPLACE INTO gpu_states (uuid, record) VALUES (?1, ?2)";
+const OBSERVE: &str = "INSERT OR REPLACE INTO gpu_states (node, uuid, record) VALUES (?1, ?2, ?3)";
 
 // What the last report said about a GPU.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,7 +57,8 @@ impl ControllerStore {
                 kind: gpu.kind.clone(),
                 state: gpu.state.clone(),
             };
-            let before: Option<Observed> = records::get(&self.connection, OBSERVED, [&gpu.uuid])?;
+            let before: Option<Observed> =
+                records::get(&self.connection, OBSERVED, params![node, gpu.uuid])?;
             let holder = match (&gpu.state, gpu.holder) {
                 (State::Unhealthy { .. }, Some(holder)) => {
                     instances::get(&self.connection, holder)?
@@ -75,7 +76,11 @@ impl ControllerStore {
 
             let tx = self.connection.write()?;
             if before.as_ref() != Some(&seen) {
-                records::execute(&tx, OBSERVE, params![gpu.uuid, records::encode(&seen)?])?;
+                records::execute(
+                    &tx,
+                    OBSERVE,
+                    params![node, gpu.uuid, records::encode(&seen)?],
+                )?;
                 events::record(&tx, before.as_ref(), &seen, now)?;
             }
 

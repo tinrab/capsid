@@ -379,8 +379,13 @@ CREATE TABLE IF NOT EXISTS gpu_withdrawals (
     node TEXT NOT NULL,
     reason TEXT
 );
--- What each GPU was like at the last look.
-CREATE TABLE IF NOT EXISTS gpu_states (uuid TEXT PRIMARY KEY, record TEXT NOT NULL);
+-- What each worker said about each of its GPUs at the last look.
+CREATE TABLE IF NOT EXISTS gpu_states (
+    node TEXT NOT NULL,
+    uuid TEXT NOT NULL,
+    record TEXT NOT NULL,
+    PRIMARY KEY(node, uuid)
+);
 CREATE TABLE IF NOT EXISTS placement_holds (
     request TEXT PRIMARY KEY,
     node TEXT NOT NULL,

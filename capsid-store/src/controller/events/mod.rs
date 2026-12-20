@@ -510,7 +510,7 @@ impl Evented for Observed {
 
     fn details(before: Option<&Self>, after: &Self) -> Vec<Detail> {
         let mut details = Vec::new();
-        if before.is_none_or(|before| before.node != after.node) {
+        if before.is_none() {
             details.push(Detail::Worker { worker: after.node });
         }
 
