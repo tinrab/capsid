@@ -6,9 +6,8 @@ import threading
 import time
 import traceback
 from collections import Counter
-from pathlib import Path
 
-from acceptance_process import identity, process, stat
+from acceptance_process import process, vmms
 
 
 class GroupObserver:
@@ -31,24 +30,14 @@ class GroupObserver:
 
     def _sample(self, connection):
         actual = []
-        for entry in Path("/proc").glob("[0-9]*"):
-            try:
-                if (entry / "comm").read_text().strip() != "firecracker":
-                    continue
-                # A VMM's own arguments name paths in its root; the task that
-                # supervises it names the worker's state directory.
-                parent = Path("/proc", stat(entry.name)[1])
-                arguments = (parent / "cmdline").read_text().split("\0")
-                if not {"--state-dir", "--attempt"} <= set(arguments):
-                    continue
-                state = arguments[arguments.index("--state-dir") + 1]
-                attempt = arguments[arguments.index("--attempt") + 1]
-                for worker in self.workers:
-                    if state == str(worker.root):
-                        record = identity(int(entry.name))
-                        actual.append((attempt, record, worker.root))
-            except (FileNotFoundError, ProcessLookupError):
+        for record, supervisor in vmms():
+            if "--attempt" not in supervisor:
                 continue
+            state = supervisor[supervisor.index("--state-dir") + 1]
+            attempt = supervisor[supervisor.index("--attempt") + 1]
+            for worker in self.workers:
+                if state == str(worker.root):
+                    actual.append((attempt, record, worker.root))
         # Creation commits before fork. Refresh after enumerating processes so a
         # newly accepted VM cannot be mistaken for an unowned process.
         observed_at = time.monotonic()

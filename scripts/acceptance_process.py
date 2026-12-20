@@ -93,6 +93,21 @@ def identity(pid):
     return {"pid": pid, "start_ticks": int(stat(pid)[19])}
 
 
+def vmms():
+    """The identity of each live Firecracker process, with the arguments of the
+    task that supervises it: a VMM's own name paths in its root."""
+    for path in Path("/proc").glob("[0-9]*/comm"):
+        try:
+            if path.read_text().strip() != "firecracker":
+                continue
+            record = identity(int(path.parent.name))
+            supervisor = Path("/proc", stat(record["pid"])[1], "cmdline").read_text()
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        if process(record):
+            yield record, supervisor.split("\0")
+
+
 def resources(pid):
     """Sample one process identity, including exit after address-space release."""
     root = Path(f"/proc/{pid}")
