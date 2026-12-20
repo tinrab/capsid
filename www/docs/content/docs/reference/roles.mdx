@@ -127,7 +127,7 @@ To let a tenant write the objects of one kind and nothing else:
 
 ```sh
 capsid --project platform role create counter-writer --action object.read --action object.write
-capsid --project platform/acme access grant counter-writer --on kind/counter --to token/acme
+capsid --project platform/acme token create acme --role counter-writer --on kind/counter
 ```
 
 The kind's script writes an object's status and finalizers through its script host, without a grant.

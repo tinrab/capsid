@@ -1006,10 +1006,9 @@ def counter(report, session, script, deploy, known, fetch, base):
         "--action", "object.read", "--action", "object.write",
     )  # fmt: skip
     credentials = base / "counter-writer.json"
-    session.command("token", "create", "counter-writer", "--credentials", credentials)
     session.command(
-        "access", "grant", "counter-writer",
-        "--on", "kind/counter", "--to", "token/counter-writer",
+        "token", "create", "counter-writer", "--role", "counter-writer",
+        "--on", "kind/counter", "--credentials", credentials,
     )  # fmt: skip
     member = session.with_credentials(credentials)
     session.wait(
@@ -1027,8 +1026,6 @@ def counter(report, session, script, deploy, known, fetch, base):
     bad = apply("bad", '"three"')
     applied = apply("one", 3)
     declared = member.execute("kind", "deploy", kind, expected=None)
-    for result in (bad, applied, declared):
-        print(result.returncode, result.stdout, result.stderr)
     report.check(
         "a member granted a kind applies its objects below, and its schema refuses bad ones",
         applied.returncode == 0

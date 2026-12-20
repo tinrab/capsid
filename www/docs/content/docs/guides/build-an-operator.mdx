@@ -114,7 +114,7 @@ The tenant adds the credentials as a context:
 capsid context add acme --credentials acme.json
 ```
 
-The token can't list workloads or start sandboxes: `capsid --context acme workload ls` is refused.
+The token can't declare kinds or start sandboxes: `capsid --context acme kind deploy counter.toml` is refused, and `capsid --context acme workload ls` lists nothing.
 
 ## Create an object
 
