@@ -12,8 +12,7 @@ use crate::moves;
 pub(crate) fn sweep(context: &mut Context<'_>) -> Result<()> {
     context.store.advance_standbys(context.wall)?;
     for instance in context.store.standbys_wanted(context.wall)? {
-        let made = prepare(context, &instance);
-        match made {
+        match prepare(context, &instance) {
             Err(error) if error.is_infrastructure() => return Err(error),
             Err(error) => context
                 .store

@@ -130,8 +130,8 @@ class Echoed:
         self.lines = 0
         self.stopping = threading.Event()
         self.threads = [
-            threading.Thread(target=self.send),
-            threading.Thread(target=self.receive, args=(reader,)),
+            threading.Thread(target=self.send, daemon=True),
+            threading.Thread(target=self.receive, args=(reader,), daemon=True),
         ]
         for thread in self.threads:
             thread.start()

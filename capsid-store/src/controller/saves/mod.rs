@@ -74,21 +74,27 @@ pub(crate) fn discard(tx: &Connection, instance: &mut Instance) -> Result<()> {
 }
 
 // Whether `node` can keep a save, or an error that says why it can't.
-fn check_keeper(connection: &Connection, node: NodeId) -> Result<()> {
+fn check_save_worker(connection: &Connection, node: NodeId) -> Result<()> {
     if failure::lost(connection, node)? {
-        return Err(StoreError::conflict("the standby's worker was lost"));
+        return Err(StoreError::conflict("the save's worker was lost"));
     }
 
     if failure::unavailable(connection, node)?.is_some() {
-        return Err(StoreError::conflict(
-            "the standby's worker can't be reached",
-        ));
+        return Err(StoreError::conflict("the save's worker can't be reached"));
     }
 
     if drain::draining(connection, node)?.is_some() {
-        return Err(StoreError::conflict("the standby's worker is draining"));
+        return Err(StoreError::conflict("the save's worker is draining"));
     }
     Ok(())
+}
+
+// Whether a worker takes new work, or an error if nobody can tell.
+fn admitted(admission: Result<()>) -> Result<bool> {
+    match admission {
+        Err(error) if error.is_infrastructure() => Err(error),
+        admission => Ok(admission.is_ok()),
+    }
 }
 
 // Whether the sandbox does what it was doing when its saves were taken, so that
@@ -108,12 +114,12 @@ impl ControllerStore {
             let saves = &instance.saves;
             if instance.spec.standby == Standby::Always
                 && saves.next.is_none()
-                && saves.due.is_none_or(|due| due.reached_by(now))
+                && saves.due.is_none_or(|at| at.reached_by(now))
                 && instance.desired == DesiredState::Running
                 && instance.observed_ready()
                 && instance.sleep.is_none()
                 && relocations::moving(&self.connection, instance.id)?.is_none()
-                && placement::admit_node(&self.connection, instance.worker).is_ok()
+                && admitted(placement::admit_node(&self.connection, instance.worker))?
                 && policy::standby(&self.connection, instance.project)?.0 == Standby::Always
             {
                 due.push(instance);
@@ -165,7 +171,7 @@ impl ControllerStore {
     pub fn explain_save(&mut self, id: InstanceId, error: String, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         let mut instance = instances::find(&tx, id)?;
-        let every = every(&tx, &instance)?;
+        let every = save_every_ms(&tx, &instance)?;
         give_way(&tx, &mut instance)?;
         instance.saves.failed(error, every, now);
         update_instance(&tx, &instance)?;
@@ -229,7 +235,7 @@ impl ControllerStore {
     }
 }
 
-fn every(connection: &Connection, instance: &Instance) -> Result<u64> {
+fn save_every_ms(connection: &Connection, instance: &Instance) -> Result<u64> {
     let (_, shortest) = policy::standby(connection, instance.project)?;
     Ok(every_ms(instance.spec.standby_every_ms, shortest))
 }
@@ -244,7 +250,7 @@ fn advance(tx: &Connection, instance: &mut Instance, now: UnixMillis) -> Result<
         // The next one goes to another worker, and doesn't wait.
         if instance.saves.failures == 0
             && latest.node != instance.worker
-            && check_keeper(tx, latest.node).is_err()
+            && check_save_worker(tx, latest.node).is_err()
         {
             instance.saves.due = None;
         }
@@ -253,17 +259,20 @@ fn advance(tx: &Connection, instance: &mut Instance, now: UnixMillis) -> Result<
     let Some(next) = instance.saves.next else {
         return Ok(());
     };
+    // The take-over decides once its own worker is gone.
+    if failure::unavailable(tx, instance.worker)?.is_some() {
+        return Ok(());
+    }
+
     let record = checkpoints::find(tx, next.checkpoint)?;
     let copied = record.copy.as_ref().is_some_and(|copy| copy.whole);
     let error = match &record.state {
-        // The take-over decides once its own worker is gone.
-        _ if failure::unavailable(tx, instance.worker)?.is_some() => return Ok(()),
         checkpoint::State::Failed { error, .. } => Some(error.clone()),
         checkpoint::State::Ready if copied => None,
         checkpoint::State::Creating
         | checkpoint::State::Captured
         | checkpoint::State::Ready
-        | checkpoint::State::Restoring { .. } => match check_keeper(tx, next.node) {
+        | checkpoint::State::Restoring { .. } => match check_save_worker(tx, next.node) {
             Ok(()) => return Ok(()),
             Err(error) if error.is_infrastructure() => return Err(error),
             Err(error) => Some(error.to_string()),
@@ -272,7 +281,7 @@ fn advance(tx: &Connection, instance: &mut Instance, now: UnixMillis) -> Result<
             Some("the save was removed".to_owned())
         }
     };
-    let every = every(tx, instance)?;
+    let every = save_every_ms(tx, instance)?;
     if let Some(error) = error {
         give_way(tx, instance)?;
         instance.saves.failed(error, every, now);

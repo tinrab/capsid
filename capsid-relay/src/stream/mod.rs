@@ -5,7 +5,10 @@ use std::{
     collections::BTreeMap,
     io::{self, Write as _},
     os::unix::net::UnixStream,
-    sync::{Arc, Condvar, Mutex, PoisonError},
+    sync::{
+        Arc, Condvar, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -45,6 +48,9 @@ fn greeted(mut wire: Socket, open: Open) -> io::Result<Socket> {
 struct Live {
     limit: usize,
 
+    // Set once the streams close, after which no new one is taken.
+    closed: AtomicBool,
+
     streams: Mutex<BTreeMap<StreamId, Arc<Mailbox>>>,
 
     ended: Condvar,
@@ -58,6 +64,7 @@ impl Streams {
     pub fn new(limit: usize) -> Self {
         Self(Arc::new(Live {
             limit,
+            closed: AtomicBool::new(false),
             streams: Mutex::default(),
             ended: Condvar::new(),
         }))
@@ -84,7 +91,10 @@ impl Streams {
             return Ok(None);
         }
 
-        if streams.len() >= self.0.limit || streams.contains_key(&id) {
+        if self.0.closed.load(Ordering::Acquire)
+            || streams.len() >= self.0.limit
+            || streams.contains_key(&id)
+        {
             wire.write_all(&Frame::Gone.encode())?;
             return Ok(None);
         }
@@ -102,6 +112,7 @@ impl Streams {
     // Ends the streams, whose sockets are closed already, once the other side has
     // read them.
     pub fn close(&self) {
+        self.0.closed.store(true, Ordering::Release);
         let mut streams = lock(&self.0.streams);
         let deadline = Instant::now() + CLOSE_TIMEOUT;
         for mailbox in streams.values() {

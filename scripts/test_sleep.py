@@ -180,7 +180,7 @@ class Sleeper:
             self.asleep, SLEEP_WAIT, 0.5, description=f"{self.name} sleeping"
         )
 
-    def standby(self):
+    def whole_standby(self):
         """Wait for the whole copy of it on the other worker, while it sleeps."""
 
         def whole():
@@ -297,7 +297,7 @@ def standby(session, report, image, workers):
     first = guarded.inspect()
     counted = guarded.count()
     guarded.sleep()
-    slept = guarded.standby()
+    slept = guarded.whole_standby()
     report.check(
         "a sleeping sandbox gets a standby on the other worker",
         first["worker"] == nodes[0] and slept["standby"]["node"] == nodes[1],
@@ -347,7 +347,7 @@ def standby(session, report, image, workers):
 
     session.wait(save, SLEEP_WAIT, 1, description="a save of the running sandbox")
     saved.sleep()
-    saved.standby()
+    saved.whole_standby()
     session.wait(
         lambda: not save(), SLEEP_WAIT, 1, description="the removal of the save"
     )
@@ -358,7 +358,7 @@ def standby(session, report, image, workers):
     session.command("rm", saved.id, timeout=60)
 
     guarded.sleep()
-    guarded.standby()
+    guarded.whole_standby()
     single = Sleeper(session, "single", image, "--node", nodes[1])
     single.sleep()
     workers.kill(1)

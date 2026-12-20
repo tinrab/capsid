@@ -62,12 +62,12 @@ impl Vmm for Firecracker {
     }
 }
 
-struct Renewed {
+struct LeaseFile {
     root: StateRoot,
     attempt: AttemptId,
 }
 
-impl Lease for Renewed {
+impl Lease for LeaseFile {
     fn left(&self) -> Result<Duration> {
         let now = boot_time()?;
         Ok(Leases::load(&self.root)?
@@ -108,7 +108,7 @@ impl Gate {
             process,
         };
         let lease = leased.map(|attempt| {
-            Box::new(Renewed {
+            Box::new(LeaseFile {
                 root: root.clone(),
                 attempt,
             }) as Box<dyn Lease>
@@ -137,15 +137,17 @@ impl Gate {
         lock(&self.state).lapsed
     }
 
-    // Waits while the attempt has no lease, in which its guest answers nothing.
-    pub(crate) fn wait(&self) {
+    // Waits while the attempt has no lease, in which its guest answers nothing,
+    // and answers whether the lease is still followed.
+    pub(crate) fn wait(&self) -> bool {
         let mut state = lock(&self.state);
         while state.lapsed && !state.closed {
             state = self.sleep(state, CHECK_INTERVAL);
         }
+        !state.closed
     }
 
-    pub fn hold(&self) -> Result<()> {
+    pub(crate) fn hold(&self) -> Result<()> {
         let mut state = lock(&self.state);
         // A pause that failed may still have stopped the VM, so a release
         // resumes it either way.
@@ -157,7 +159,7 @@ impl Gate {
     }
 
     // Lets the VM run again, unless its lease has run out meanwhile.
-    pub fn release(&self) -> Result<()> {
+    pub(crate) fn release(&self) -> Result<()> {
         let mut state = lock(&self.state);
         if state.held {
             if self.allows(Duration::ZERO)? {
@@ -207,6 +209,11 @@ impl Gate {
         Ok(left.min(CHECK_INTERVAL).max(SHORTEST_CHECK))
     }
 
+    fn close(&self) {
+        lock(&self.state).closed = true;
+        self.changed.notify_all();
+    }
+
     fn sleep<'a>(&self, state: MutexGuard<'a, State>, timeout: Duration) -> MutexGuard<'a, State> {
         self.changed
             .wait_timeout(state, timeout)
@@ -224,6 +231,7 @@ impl Gate {
                         "the sandbox can't follow its lease and is killed: {}",
                         error.report()
                     );
+                    self.close();
                     return self.vmm.kill();
                 }
             };
@@ -268,8 +276,7 @@ impl LeaseWatch {
     }
 
     fn close(&self) {
-        lock(&self.gate.state).closed = true;
-        self.gate.changed.notify_all();
+        self.gate.close();
     }
 }
 

@@ -72,8 +72,8 @@ const HELD: &str = "
         WHERE instance = ?1 AND json_extract(record, '$.holder') = ?2 AND state <> 'deleted'
     )";
 
-// An in-place checkpoint being deleted no longer holds its instance, which
-// it was only ever restored into, and a replica's checkpoint never restores
+// A checkpoint that Capsid took, being deleted, no longer holds its instance,
+// which it was only ever restored into, and a replica's checkpoint never restores
 // into its instance; the reaper keeps the row while a checkpoint names it.
 const PINS_INSTANCE: &str = "
     SELECT EXISTS(
@@ -89,7 +89,7 @@ const IN_PLACE: &str = "
         AND json_extract(record, '$.purpose') IN ('sleep', 'idle', 'move')
     ORDER BY rowid";
 
-// An idle checkpoint is deleted after its sandbox resumed from it, so its
+// An in-place checkpoint is deleted after its sandbox resumed from it, so its
 // deletion leaves the running instance alone; it still pins the instance
 // until the files are gone. A save gives way to any operation.
 const OPERATION_BUSY: &str = "
@@ -189,7 +189,7 @@ fn validate_name(name: Option<&str>) -> Result<()> {
 }
 
 // The checkpoint a template's seed names, which its new replicas fork: a ready
-// one that is not idle, with a volume at the path and of the size of each of
+// one that an operator took, with a volume at the path and of the size of each of
 // the template's claims, and no other.
 pub(crate) fn seed(
     connection: &Connection,
@@ -206,7 +206,7 @@ pub(crate) fn seed(
         .filter(|_| matches!(record.state, State::Ready) && record.purpose == Purpose::Kept)
     else {
         return Err(StoreError::conflict(
-            "a seed must be a ready checkpoint that is not idle",
+            "a seed must be a ready checkpoint that an operator took",
         ));
     };
     let claimed = manifest.spec.mounts.len() == template.volumes.len()
@@ -455,7 +455,11 @@ pub(crate) fn restore_source(
         return Ok(None);
     };
     let fork = record.instance != instance;
-    let fills = if fork || record.filled_by == Some(attempt) {
+    let fills = if fork {
+        fills(connection, &record, instance)?.ok_or_else(|| {
+            StoreError::conflict("a fork mounts a volume its checkpoint does not fill")
+        })?
+    } else if record.filled_by == Some(attempt) {
         match fills(connection, &record, instance)? {
             Some(fills) => fills,
             None => return Ok(None),
@@ -472,8 +476,9 @@ pub(crate) fn restore_source(
 }
 
 // The volumes that a fork, or a sandbox that went to another worker, mounts in
-// place of its checkpoint's, which the restore fills. One that has moved since
-// mounts copies of them, and that restore lies behind it.
+// place of its checkpoint's, which the restore fills, or nothing if it mounts
+// others. A sandbox that has moved again since mounts copies of them, and that
+// restore lies behind it.
 fn fills(
     connection: &Connection,
     record: &Checkpoint,
@@ -656,7 +661,7 @@ pub(crate) fn insert(
             instance.id,
             request.request_id,
             OperationKind::Stop,
-            // The controller captures an idle checkpoint on its own.
+            // The controller captures an in-place checkpoint on its own.
             if purpose.in_place() {
                 Origin::Rollout
             } else {
@@ -683,7 +688,7 @@ pub(crate) fn insert(
         copy: None,
         purpose,
         keep_running: request.keep_running,
-        // An idle checkpoint leaves its volumes where they are.
+        // An in-place checkpoint leaves its volumes where they are.
         volumes: if purpose.in_place() {
             Vec::new()
         } else {
@@ -762,7 +767,7 @@ pub(crate) fn drop_save(tx: &Connection, id: CheckpointId) -> Result<()> {
 
 // The same for what a sandbox slept in, whatever its worker was doing with it
 // when it went away.
-pub(crate) fn drop_unreachable(tx: &Connection, id: CheckpointId) -> Result<()> {
+pub(crate) fn drop_sleep(tx: &Connection, id: CheckpointId) -> Result<()> {
     drop_record(tx, find(tx, id)?)
 }
 
@@ -785,12 +790,17 @@ fn drop_record(tx: &Connection, mut record: Checkpoint) -> Result<()> {
     }
 
     if failure::lost(tx, record.holder)? {
-        record.manifest = None;
-        record.state = State::Deleted;
+        forget(&mut record);
     } else {
         record.state = State::Deleting;
     }
     update_checkpoint(tx, &record)
+}
+
+// Takes a checkpoint whose worker was lost, with its files, for deleted.
+fn forget(record: &mut Checkpoint) {
+    record.manifest = None;
+    record.state = State::Deleted;
 }
 
 // Has `node` copy a checkpoint, or no worker.
@@ -829,8 +839,7 @@ pub(crate) fn discard_in_place(tx: &Connection, instance: InstanceId, lost: bool
     let records: Vec<Checkpoint> = records::list(tx, IN_PLACE, [instance])?;
     for mut record in records {
         if lost {
-            record.manifest = None;
-            record.state = State::Deleted;
+            forget(&mut record);
         } else if matches!(record.state, State::Ready) {
             record.state = State::Deleting;
         } else {
@@ -1228,7 +1237,7 @@ pub(crate) fn restore_in(
         && instances::find(tx, record.instance)?.attempt != record.source_attempt
     {
         return Err(StoreError::conflict(
-            "the sandbox ran again after its idle checkpoint",
+            "the sandbox ran again after its in-place checkpoint",
         ));
     }
 

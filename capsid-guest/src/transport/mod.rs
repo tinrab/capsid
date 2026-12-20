@@ -1,7 +1,6 @@
 use std::{
     fs,
     io::{self, Read, Write},
-    net::Shutdown,
     os::{
         fd::{AsFd, BorrowedFd},
         unix::{
@@ -182,20 +181,6 @@ impl Stream {
         Ok(self.as_fd().try_clone_to_owned()?.into())
     }
 
-    pub fn try_clone(&self) -> io::Result<Self> {
-        match self {
-            Self::Vsock(stream) => stream.try_clone().map(Self::Vsock),
-            Self::Unix(stream) => stream.try_clone().map(Self::Unix),
-        }
-    }
-
-    pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
-        match self {
-            Self::Vsock(stream) => stream.shutdown(how),
-            Self::Unix(stream) => stream.shutdown(how),
-        }
-    }
-
     pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
         match self {
             Self::Vsock(stream) => stream.set_read_timeout(timeout),
@@ -207,13 +192,6 @@ impl Stream {
         match self {
             Self::Vsock(stream) => stream.set_write_timeout(timeout),
             Self::Unix(stream) => stream.set_write_timeout(timeout),
-        }
-    }
-
-    pub fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
-        match self {
-            Self::Vsock(stream) => stream.set_nonblocking(nonblocking),
-            Self::Unix(stream) => stream.set_nonblocking(nonblocking),
         }
     }
 }

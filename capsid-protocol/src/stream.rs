@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use capsid_core::len_u64;
 use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result, StreamId, VERSION, conversion::to_usize};
@@ -71,7 +72,7 @@ pub enum Frame {
 impl Frame {
     pub fn encode(self) -> [u8; HEADER_BYTES] {
         let (kind, value) = match self {
-            Self::Data(count) => (0, count as u64),
+            Self::Data(count) => (0, len_u64(count)),
             Self::End => (1, 0),
             Self::Taken(count) => (2, count),
             Self::Stop => (3, 0),
@@ -128,7 +129,7 @@ mod tests {
 
     #[test]
     fn test_frames_that_no_side_sends_are_refused() {
-        for (kind, value) in [(0, 0), (0, MAX_DATA_BYTES as u64 + 1), (1, 1), (6, 0)] {
+        for (kind, value) in [(0, 0), (0, len_u64(MAX_DATA_BYTES) + 1), (1, 1), (6, 0)] {
             let mut header = [0; HEADER_BYTES];
             header[0] = kind;
             header[1..].copy_from_slice(&u64::to_be_bytes(value));

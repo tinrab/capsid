@@ -251,6 +251,7 @@ pub(crate) struct RunArgs {
         default_value_t,
         hide_default_value = true,
         value_name = "WHEN",
+        conflicts_with = "auto_remove",
         help = "Keep a copy of the sandbox on a second worker, where it goes on if its own is gone: `asleep` while it sleeps, or `always`, which also saves it while it runs; it then goes back to its last save"
     )]
     standby: Standby,
@@ -259,7 +260,7 @@ pub(crate) struct RunArgs {
         long,
         value_parser = parse::duration,
         requires = "standby",
-        help = "How long after one save a sandbox with `--standby always` gets the next, such as 10m [default: 5m]"
+        help = "How long after one save a sandbox with `--standby always` gets the next, such as 10m; 5m by default"
     )]
     standby_every: Option<Duration>,
 

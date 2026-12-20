@@ -112,7 +112,7 @@ impl Response {
 
     pub fn verify(&self, attempt: AttemptId) -> Result<()> {
         if self.version != VERSION || self.attempt != attempt || !self.accepted {
-            return Err(Error::internal("guest rejected the forwarding handshake"));
+            return Err(Error::denied("guest rejected the forwarding handshake"));
         }
         Ok(())
     }

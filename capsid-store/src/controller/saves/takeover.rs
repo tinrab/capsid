@@ -65,19 +65,19 @@ pub(crate) fn write_off(tx: &Connection, instance: &mut Instance) -> Result<()> 
 
 // Ends what the sandbox was about to do on its old worker: a move that has not
 // taken it away, and a sleep.
-fn interrupt(tx: &Connection, instance: &mut Instance) -> Result<()> {
+fn cancel_pending(tx: &Connection, instance: &mut Instance) -> Result<()> {
     if let Some(record) = relocations::moving(tx, instance.id)? {
         steps::give_up(
             tx,
             &record,
-            "its worker can't be reached; it goes on from a save",
+            &format!("{UNREACHABLE}; it goes on from a save"),
         )?;
     }
 
     saves::give_way(tx, instance)?;
     if let Some(checkpoint) = instance.sleep.as_ref().map(|sleep| sleep.checkpoint) {
         standby::discard(tx, instance)?;
-        checkpoints::drop_unreachable(tx, checkpoint)?;
+        checkpoints::drop_sleep(tx, checkpoint)?;
         instance.sleep = None;
     }
     Ok(())
@@ -87,11 +87,15 @@ impl ControllerStore {
     // Whether the sandbox goes on from a save, and not by its restart policy.
     pub fn resumes_saved(&self, instance: &Instance) -> Result<bool> {
         let ended = instance.saves.resuming
-            || instance.desired == DesiredState::Running
-                && matches!(instance.observed, ObservedState::Unknown { .. });
-        Ok(ended && untried(instance).is_some()
-            || failure::unavailable(&self.connection, instance.worker)?.is_some()
-                && covered(&self.connection, instance)?)
+            || (instance.desired == DesiredState::Running
+                && matches!(instance.observed, ObservedState::Unknown { .. }));
+        if ended && untried(instance).is_some() {
+            return Ok(true);
+        }
+        Ok(
+            failure::unavailable(&self.connection, instance.worker)?.is_some()
+                && covered(&self.connection, instance)?,
+        )
     }
 
     // The sandboxes that ended without their doing, as when their host
@@ -223,7 +227,7 @@ impl ControllerStore {
             moves::check_bound(&workload, id)?;
         }
 
-        interrupt(&tx, &mut instance)?;
+        cancel_pending(&tx, &mut instance)?;
         write_off(&tx, &mut instance)?;
         let volumes = spares_of(&tx, &instance, &checkpoint, save)?;
         let mut record = relocations::insert(

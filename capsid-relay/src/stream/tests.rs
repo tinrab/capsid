@@ -6,7 +6,7 @@ use std::{
     thread,
 };
 
-use capsid_core::{testing::Result, thread::JoinExt as _};
+use capsid_core::{len_u64, testing::Result, thread::JoinExt as _};
 use capsid_protocol::stream::WINDOW_BYTES;
 
 use super::{link::Link, *};
@@ -40,10 +40,8 @@ struct End {
 
 impl End {
     fn new(writes: Vec<u8>, leaves_after: Option<usize>) -> Self {
-        let mut link = Link::default();
-        link.connect();
         Self {
-            link,
+            link: Link::default(),
             writes,
             ends: false,
             read: Vec::new(),
@@ -118,8 +116,8 @@ fn play(left: &mut End, right: &mut End, random: &mut Random, cuts: &[usize]) ->
 
         if until == Some(0) {
             until = cuts.next();
-            left.link.connect();
-            right.link.connect();
+            left.link.begin();
+            right.link.begin();
         }
     }
     Err("the stream never ended".into())
@@ -129,7 +127,7 @@ fn play(left: &mut End, right: &mut End, random: &mut Random, cuts: &[usize]) ->
 fn test_both_ends_see_the_same_bytes_wherever_the_connection_is_cut() -> Result {
     let (there, back) = (numbered(300), numbered(200));
     for cut in 0..700 {
-        let mut random = Random(cut as u64 + 1);
+        let mut random = Random(len_u64(cut) + 1);
         let mut left = End::new(there.clone(), None);
         let mut right = End::new(back.clone(), None);
         play(&mut left, &mut right, &mut random, &[cut, cut / 2, 1])
@@ -166,7 +164,9 @@ fn test_long_streams_survive_many_cuts() -> Result {
 // Takes the connections of one side to the other, and cuts them.
 struct Network {
     streams: Streams,
+
     wires: Receiver<UnixStream>,
+
     used: Sender<UnixStream>,
 }
 
@@ -183,8 +183,11 @@ impl Network {
 
 struct Connected {
     network: Network,
+
     wire: UnixStream,
+
     opened: UnixStream,
+
     accepted: UnixStream,
 }
 

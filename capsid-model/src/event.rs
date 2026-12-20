@@ -264,7 +264,7 @@ impl fmt::Display for Detail {
         match self {
             Self::Worker { worker } => write!(formatter, "worker={worker}"),
             Self::Attempt { attempt } => write!(formatter, "attempt={attempt}"),
-            Self::Restored { taken_at } => write!(formatter, "save={}", taken_at.timestamp()),
+            Self::Restored { taken_at } => write!(formatter, "taken_at={}", taken_at.timestamp()),
             Self::Instance { instance } => write!(formatter, "instance={instance}"),
             Self::Revision { revision } => write!(formatter, "revision={revision}"),
             Self::Replicas { replicas } => write!(formatter, "replicas={replicas}"),

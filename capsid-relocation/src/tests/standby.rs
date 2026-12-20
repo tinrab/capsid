@@ -20,7 +20,6 @@ use crate::wake::wake;
 fn guarded(name: &str) -> InstanceSpec {
     InstanceSpec {
         standby: Standby::Asleep,
-        standby_every_ms: None,
         ..small_spec(name)
     }
 }

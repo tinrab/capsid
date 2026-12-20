@@ -219,7 +219,9 @@ async fn connection<G: AttemptGateway>(
         net::read_frame(&mut connection),
     )
     .await??;
-    let wire = OwnedFd::from(connection.into_std()?);
+    let connection = connection.into_std()?;
+    connection.set_nonblocking(false)?;
+    let wire = OwnedFd::from(connection);
     // One that resumes a stream leaves it with whoever serves that stream.
     let Some(stream) = streams.admit(open, wire.into())? else {
         return Ok(());

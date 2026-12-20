@@ -1,6 +1,7 @@
 use std::{collections::BTreeSet, num::NonZeroU64};
 
 use capsid_cluster_protocol::{BindRequest, sessions::*};
+use capsid_cluster_registry::Registry;
 use capsid_core::{Category, testing::Result};
 use capsid_error::Error;
 use capsid_host::StateRoot;
@@ -28,15 +29,8 @@ fn test_heartbeat_rejects_unknown_peer_memory_budgets_without_advancing_the_repo
         memory_mib: 64,
     });
     assert!(
-        registry
-            .heartbeat(
-                &fixture.peer,
-                &report,
-                epoch,
-                fixture.current,
-                100,
-                Vec::new()
-            )
+        fixture
+            .heartbeat(&mut registry, &report, epoch, 100)
             .is_err()
     );
     assert_eq!(registry.nodes(epoch, 100)?[0].last_sequence, None);
@@ -46,14 +40,7 @@ fn test_heartbeat_rejects_unknown_peer_memory_budgets_without_advancing_the_repo
         .as_mut()
         .ok_or("missing reservation")?
         .version = capsid_p2p::MEMORY_RESERVATION_VERSION;
-    registry.heartbeat(
-        &fixture.peer,
-        &report,
-        epoch,
-        fixture.current,
-        101,
-        Vec::new(),
-    )?;
+    fixture.heartbeat(&mut registry, &report, epoch, 101)?;
     assert_eq!(
         registry.nodes(epoch, 101)?[0]
             .report
@@ -97,6 +84,17 @@ impl Fixture {
             boot_id: RequestId::new().to_string().into(),
             last_controller_epoch: 0,
         }
+    }
+
+    // A heartbeat that the leader answers without naming leases.
+    fn heartbeat(
+        &self,
+        registry: &mut Registry,
+        report: &Heartbeat,
+        epoch: NonZeroU64,
+        seen_ms: u64,
+    ) -> Result<Ack, Error> {
+        registry.heartbeat(&self.peer, report, epoch, self.current, seen_ms, Vec::new())
     }
 
     fn report(&self, session: WorkerSession, boot: &BootId, sequence: u64) -> Result<Heartbeat> {
@@ -158,28 +156,14 @@ fn test_worker_peer_destination_requires_its_own_enrolled_binding() -> Result {
         connected: true,
     });
     assert!(
-        registry
-            .heartbeat(
-                &fixture.peer,
-                &report,
-                epoch,
-                fixture.current,
-                100,
-                Vec::new()
-            )
+        fixture
+            .heartbeat(&mut registry, &report, epoch, 100)
             .is_err()
     );
     let member = registry.authorize(&fixture.peer, fixture.current, Role::Worker)?;
     let proof = BindRequest::sign(&identity, &member, RequestId::new())?;
     registry.bind_peer(&fixture.peer, Role::Worker, &proof, fixture.current)?;
-    registry.heartbeat(
-        &fixture.peer,
-        &report,
-        epoch,
-        fixture.current,
-        100,
-        Vec::new(),
-    )?;
+    fixture.heartbeat(&mut registry, &report, epoch, 100)?;
     report.sequence = NonZeroU64::new(2).ok_or("zero")?;
     report.report.ingress = Some(Ingress::Libp2p {
         version: versions::CLUSTER_PROTOCOL,
@@ -187,15 +171,8 @@ fn test_worker_peer_destination_requires_its_own_enrolled_binding() -> Result {
         connected: true,
     });
     assert!(
-        registry
-            .heartbeat(
-                &fixture.peer,
-                &report,
-                epoch,
-                fixture.current,
-                101,
-                Vec::new()
-            )
+        fixture
+            .heartbeat(&mut registry, &report, epoch, 101)
             .is_err()
     );
     Ok(())
@@ -210,77 +187,35 @@ fn test_duplicate_reports_do_not_refresh_liveness_and_stale_or_conflicting_repor
     let hello = fixture.hello();
     let connected = registry.connect(&fixture.peer, &hello, epoch, fixture.current)?;
     let first = fixture.report(connected.session, &hello.boot_id, 1)?;
-    registry.heartbeat(
-        &fixture.peer,
-        &first,
-        epoch,
-        fixture.current,
-        100,
-        Vec::new(),
-    )?;
-    registry.heartbeat(
-        &fixture.peer,
-        &first,
-        epoch,
-        fixture.current,
-        20_000,
-        Vec::new(),
-    )?;
+    fixture.heartbeat(&mut registry, &first, epoch, 100)?;
+    fixture.heartbeat(&mut registry, &first, epoch, 20_000)?;
     assert_eq!(
         registry.nodes(epoch, 20_000)?[0].availability,
         Availability::Offline
     );
     let second = fixture.report(connected.session, &hello.boot_id, 2)?;
-    registry.heartbeat(
-        &fixture.peer,
-        &second,
-        epoch,
-        fixture.current,
-        20_001,
-        Vec::new(),
-    )?;
+    fixture.heartbeat(&mut registry, &second, epoch, 20_001)?;
     assert_eq!(
         registry.nodes(epoch, 20_002)?[0].availability,
         Availability::Online
     );
     assert!(
-        registry
-            .heartbeat(
-                &fixture.peer,
-                &first,
-                epoch,
-                fixture.current,
-                20_003,
-                Vec::new()
-            )
+        fixture
+            .heartbeat(&mut registry, &first, epoch, 20_003)
             .is_err()
     );
     let mut conflicting = second;
     conflicting.report.capacity.vcpus = 3;
     assert!(
-        registry
-            .heartbeat(
-                &fixture.peer,
-                &conflicting,
-                epoch,
-                fixture.current,
-                20_003,
-                Vec::new()
-            )
+        fixture
+            .heartbeat(&mut registry, &conflicting, epoch, 20_003)
             .is_err()
     );
     let mut foreign = fixture.report(connected.session, &hello.boot_id, 3)?;
     foreign.report.id = NodeId::new();
     assert!(
-        registry
-            .heartbeat(
-                &fixture.peer,
-                &foreign,
-                epoch,
-                fixture.current,
-                20_003,
-                Vec::new()
-            )
+        fixture
+            .heartbeat(&mut registry, &foreign, epoch, 20_003)
             .is_err()
     );
     assert_eq!(
@@ -303,14 +238,7 @@ fn test_newer_worker_incarnations_fence_delayed_messages_and_closed_sessions_can
         .connect(&fixture.peer, &hello, epoch, fixture.current)?
         .session;
     let heartbeat = fixture.report(first, &hello.boot_id, 1)?;
-    registry.heartbeat(
-        &fixture.peer,
-        &heartbeat,
-        epoch,
-        fixture.current,
-        100,
-        Vec::new(),
-    )?;
+    fixture.heartbeat(&mut registry, &heartbeat, epoch, 100)?;
     let goodbye = Disconnect {
         protocol: versions::CLUSTER_PROTOCOL,
         session: first,
@@ -324,15 +252,8 @@ fn test_newer_worker_incarnations_fence_delayed_messages_and_closed_sessions_can
             .is_err()
     );
     assert!(
-        registry
-            .heartbeat(
-                &fixture.peer,
-                &heartbeat,
-                epoch,
-                fixture.current,
-                101,
-                Vec::new()
-            )
+        fixture
+            .heartbeat(&mut registry, &heartbeat, epoch, 101)
             .is_err()
     );
     hello.agent = AgentTag {
@@ -342,13 +263,11 @@ fn test_newer_worker_incarnations_fence_delayed_messages_and_closed_sessions_can
     let second = registry
         .connect(&fixture.peer, &hello, epoch, fixture.current)?
         .session;
-    registry.heartbeat(
-        &fixture.peer,
+    fixture.heartbeat(
+        &mut registry,
         &fixture.report(second, &hello.boot_id, 1)?,
         epoch,
-        fixture.current,
         102,
-        Vec::new(),
     )?;
     assert!(
         registry
@@ -362,14 +281,12 @@ fn test_newer_worker_incarnations_fence_delayed_messages_and_closed_sessions_can
     );
     registry.revoke(fixture.node)?;
     assert_eq!(
-        registry
+        fixture
             .heartbeat(
-                &fixture.peer,
+                &mut registry,
                 &fixture.report(second, &hello.boot_id, 2)?,
                 epoch,
-                fixture.current,
-                104,
-                Vec::new()
+                104
             )
             .err()
             .ok_or("accepted revoked worker")?
@@ -419,41 +336,20 @@ fn test_controller_incarnations_require_reconnection_and_reject_a_worker_with_la
         .connect(&fixture.peer, &hello, first_epoch, fixture.current)?
         .session;
     let heartbeat = fixture.report(first, &hello.boot_id, 1)?;
-    registry.heartbeat(
-        &fixture.peer,
-        &heartbeat,
-        first_epoch,
-        fixture.current,
-        100,
-        Vec::new(),
-    )?;
+    fixture.heartbeat(&mut registry, &heartbeat, first_epoch, 100)?;
     let second_epoch = registry.next_controller_epoch()?;
     assert_eq!(
         registry.nodes(second_epoch, 101)?[0].availability,
         Availability::Offline
     );
     assert!(
-        registry
-            .heartbeat(
-                &fixture.peer,
-                &heartbeat,
-                first_epoch,
-                fixture.current,
-                101,
-                Vec::new()
-            )
+        fixture
+            .heartbeat(&mut registry, &heartbeat, first_epoch, 101)
             .is_err()
     );
     assert!(
-        registry
-            .heartbeat(
-                &fixture.peer,
-                &heartbeat,
-                second_epoch,
-                fixture.current,
-                101,
-                Vec::new()
-            )
+        fixture
+            .heartbeat(&mut registry, &heartbeat, second_epoch, 101)
             .is_err()
     );
     hello.last_controller_epoch = second_epoch.get() + 1;
@@ -466,13 +362,11 @@ fn test_controller_incarnations_require_reconnection_and_reject_a_worker_with_la
     let second = registry
         .connect(&fixture.peer, &hello, second_epoch, fixture.current)?
         .session;
-    registry.heartbeat(
-        &fixture.peer,
+    fixture.heartbeat(
+        &mut registry,
         &fixture.report(second, &hello.boot_id, 1)?,
         second_epoch,
-        fixture.current,
         102,
-        Vec::new(),
     )?;
     assert_eq!(
         registry.nodes(second_epoch, 103)?[0].availability,
@@ -492,14 +386,7 @@ fn test_a_worker_keeps_its_last_report_until_it_reports_to_a_new_leader() -> Res
         .session;
     assert!(!registry.nodes(first_epoch, 100)?[0].returning);
     let heartbeat = fixture.report(first, &hello.boot_id, 1)?;
-    registry.heartbeat(
-        &fixture.peer,
-        &heartbeat,
-        first_epoch,
-        fixture.current,
-        100,
-        Vec::new(),
-    )?;
+    fixture.heartbeat(&mut registry, &heartbeat, first_epoch, 100)?;
     assert!(!registry.nodes(first_epoch, 101)?[0].returning);
 
     // The new leader reads the sessions before it opens its epoch.
@@ -518,14 +405,7 @@ fn test_a_worker_keeps_its_last_report_until_it_reports_to_a_new_leader() -> Res
     }
 
     let heartbeat = fixture.report(second, &hello.boot_id, 1)?;
-    registry.heartbeat(
-        &fixture.peer,
-        &heartbeat,
-        epoch,
-        fixture.current,
-        104,
-        Vec::new(),
-    )?;
+    fixture.heartbeat(&mut registry, &heartbeat, epoch, 104)?;
     let back = registry.nodes(epoch, 105)?.remove(0);
     assert_eq!(back.availability, Availability::Online);
     assert!(!back.returning);

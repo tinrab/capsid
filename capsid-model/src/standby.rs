@@ -11,9 +11,8 @@ use crate::{
     time::{Backoff, UnixMillis},
 };
 
-// How long a sandbox sleeps before its worker's standby copies it. One that
-// pauses for seconds between calls would otherwise have all of its memory
-// copied each time.
+// How long a sandbox sleeps before it gets its standby. One that pauses for
+// seconds between calls would otherwise have all of its memory copied each time.
 pub const STANDBY_AFTER_MS: u64 = MINUTE_MS;
 
 // How long an attempt that another worker may take over runs on after its

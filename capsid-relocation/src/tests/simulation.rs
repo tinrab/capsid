@@ -1,7 +1,7 @@
 use std::{array, thread, time::Instant};
 
 use capsid_cluster_protocol::sessions::LIVE_MS;
-use capsid_core::testing::Result;
+use capsid_core::{testing::Result, units::DAY_MS};
 use capsid_model::{
     DesiredState, Instance, InstanceId, InstanceSpec, NodeId, ObservedState, OperationKind,
     RequestId, SleepReason, Standby,
@@ -21,6 +21,9 @@ use crate::poll;
 const MAX_STALL_MS: u64 = 9_000;
 
 const MAX_PASSED_MS: u64 = 12_000;
+
+// The leader's clock since its boot has nothing to do with a worker's.
+const MAX_LEADER_AHEAD_MS: u64 = 2 * DAY_MS;
 
 const SEEDS: usize = 48;
 
@@ -77,7 +80,7 @@ impl Seen {
 
 // A worker that was told to run a sandbox runs it until it hears otherwise,
 // reachable or not, or until its lease runs out if it has one.
-pub(crate) fn runners(world: &World, id: InstanceId) -> Result<Vec<NodeId>> {
+fn runners(world: &World, id: InstanceId) -> Result<Vec<NodeId>> {
     let mut now = world.now()?;
     now.ms -= MAX_STALL_MS;
     Ok(told(world, id)
@@ -119,7 +122,7 @@ fn disturb(world: &mut World, rng: &mut Rng, id: InstanceId, node: NodeId) -> Re
         }
         4 => {
             world.epoch += 1;
-            world.leader_ahead_ms = rng.below(MAX_PASSED_MS) * MAX_PASSED_MS;
+            world.leader_ahead_ms = rng.below(MAX_LEADER_AHEAD_MS);
         }
         5 => {
             let instance = world.find(id)?;

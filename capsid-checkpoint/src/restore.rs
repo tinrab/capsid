@@ -202,12 +202,12 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
 // others, and a sandbox that went to another worker left its own behind.
 fn filled(restore: &RestoreSource, manifest: &Manifest) -> bool {
     let all = restore.fills.len() == manifest.volumes.len();
-    all || !restore.fork && restore.fills.is_empty()
+    all || (!restore.fork && restore.fills.is_empty())
 }
 
 // Puts each volume back as the checkpoint holds it, from the file `source`
 // gives for its mount: it fills new volumes, or rolls those of its instance back,
-// since the guest's memory expects those bytes. An idle checkpoint holds none.
+// since the guest's memory expects those bytes. An in-place checkpoint holds none.
 fn restore_volumes(
     root: &StateRoot,
     config: &SupervisorConfig,

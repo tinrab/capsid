@@ -201,18 +201,17 @@ impl ControllerStore {
             let instances: Vec<Instance> =
                 records::list(&self.connection, ON_WORKER, [worker.node])?;
             for mut instance in instances {
-                // A move finds out by itself, and may have a copy to go on from.
+                // One that goes on from a save finds out by itself.
+                if saves::takeover::covered(&self.connection, &instance)? {
+                    continue;
+                }
+
+                // So does a move, which may have a copy to go on from.
                 if instance.sleep.is_some()
-                    && !saves::takeover::covered(&self.connection, &instance)?
                     && instance.desired != DesiredState::Absent
                     && relocations::under_way(&self.connection, instance.id)?.is_none()
                 {
                     instance = self.lose_sleep(instance.id)?;
-                }
-
-                // So does one that goes on from a save.
-                if saves::takeover::covered(&self.connection, &instance)? {
-                    continue;
                 }
 
                 let observed = if instance.desired == DesiredState::Absent {

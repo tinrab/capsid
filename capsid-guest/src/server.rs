@@ -37,13 +37,14 @@ impl Server {
                     let Some(connection) = listener.accept_within(ACCEPT_POLL)? else {
                         continue;
                     };
-                    // One that says nothing useful costs only itself.
-                    let Ok(Some(stream)) = streams.accept(connection.socket()?) else {
-                        continue;
-                    };
+                    let wire = connection.socket()?;
+                    let streams = streams.clone();
                     let handler = Arc::clone(&handler);
                     connections.spawn(move |stop| {
-                        let _ = handler(Handshake::new(OwnedFd::from(stream).into()), stop);
+                        // One that says nothing useful costs only itself.
+                        if let Ok(Some(stream)) = streams.accept(wire) {
+                            let _ = handler(Handshake::new(OwnedFd::from(stream).into()), stop);
+                        }
                         Ok(())
                     })?;
                 }

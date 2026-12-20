@@ -40,7 +40,7 @@ Look at it with `capsid inspect box`:
 
 `latest` is the save that the sandbox would go on from, and `node` the worker that has a copy of it.
 `next` appears while a save is being taken or copied.
-If one fails, `error` says why; the sandbox runs on, the last save stays, and Capsid tries again after a wait that doubles each time, up to an hour.
+If one fails, `error` says why; the sandbox runs on, the last save stays, and Capsid tries again after a wait that starts at the interval and doubles each time, up to an hour or the interval if that's longer.
 
 For a service with one replica, set it in the [manifest](/docs/reference/manifest):
 
@@ -72,6 +72,8 @@ Connections stay open during a save.
 A program in the sandbox hears that it went back, with the time between the save and now:
 
 ```python
+import time
+
 import capsid
 
 for event in capsid.lifecycle():

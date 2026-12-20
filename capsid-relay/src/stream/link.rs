@@ -1,4 +1,4 @@
-use std::{collections::VecDeque, mem};
+use std::{array, collections::VecDeque, mem};
 
 use capsid_core::len_u64;
 use capsid_protocol::{
@@ -120,7 +120,7 @@ pub(crate) struct Link {
 
 impl Link {
     // Starts on a new connection, where both sides say first what they have.
-    pub(crate) fn connect(&mut self) {
+    pub(crate) fn begin(&mut self) {
         self.outbound.sent = None;
         self.inbound.waiting.clear();
         self.inbound.ending = false;
@@ -226,11 +226,7 @@ impl Link {
     pub(crate) fn receive(&mut self, bytes: &[u8]) -> Result<()> {
         self.input.extend(bytes);
         while self.input.len() >= HEADER_BYTES {
-            let mut header = [0; HEADER_BYTES];
-            for (to, from) in header.iter_mut().zip(&self.input) {
-                *to = *from;
-            }
-
+            let header = array::from_fn(|index| self.input[index]);
             let frame = Frame::decode(header)?;
             let count = match frame {
                 Frame::Data(count) => count,

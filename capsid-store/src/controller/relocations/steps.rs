@@ -344,7 +344,7 @@ impl ControllerStore {
         if !able.is_empty() {
             // The worker that keeps its saves, if it can be.
             let saved = instance.saves.latest.map(|save| save.node);
-            if let Some(candidate) = able.iter().find(|able| Some(able.node) == saved) {
+            if let Some(candidate) = able.iter().find(|other| Some(other.node) == saved) {
                 let candidates = slice::from_ref(candidate);
                 match placement::admit_move(&self.connection, instance, size_mib, awake, candidates)
                 {
@@ -637,7 +637,7 @@ impl ControllerStore {
             return Ok(None);
         }
 
-        if !stopped(&instance) || !terminated(&tx, &instance)? && !lapsed(&tx, &instance)? {
+        if !stopped(&instance) || (!terminated(&tx, &instance)? && !lapsed(&tx, &instance)?) {
             return Ok(None);
         }
 

@@ -40,7 +40,7 @@ const PUT_ATTEMPT: &str = "
     INSERT INTO attempts (id, record, held_from, held_seen) VALUES (?1, ?2, ?3, ?3)
     ON CONFLICT(id) DO UPDATE SET record = excluded.record";
 
-const IS_RETIRED: &str =
+const RETIRED_ATTEMPT: &str =
     "SELECT EXISTS(SELECT 1 FROM execution_retired_attempts WHERE attempt = ?1)";
 
 const RETIRE_ATTEMPT: &str = "INSERT OR IGNORE INTO execution_retired_attempts VALUES (?1, ?2)";
@@ -90,7 +90,7 @@ impl WorkerJournal {
 
         // A command that brought the instance back meanwhile has forgotten it,
         // and a record of it would have no owner.
-        if previous.is_none() && records::exists(&tx, IS_RETIRED, [record.attempt])? {
+        if previous.is_none() && records::exists(&tx, RETIRED_ATTEMPT, [record.attempt])? {
             return Err(StoreError::conflict("the attempt was retired"));
         }
 

@@ -23,7 +23,7 @@ Stopping is the default because a checkpoint taken before a move or a stop shoul
 With `capsid checkpoint create --keep-running`, the guest is paused only while its memory is written and its disks are cloned, which takes a reflink on XFS or Btrfs and a copy of each disk elsewhere.
 Its programs keep their memory and their connections, and a program reading the guest API's events sees `resumed`.
 Exec sessions, forwards, and connections to published ports go on as well, since they [outlive the vsock connection](/docs/architecture/guest-agent#streams-that-resume) that the capture cuts.
-gVisor cuts them.
+Under gVisor they end.
 If something fails along the way, the VM is resumed too.
 
 ## Using one

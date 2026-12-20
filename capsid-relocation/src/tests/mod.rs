@@ -156,7 +156,7 @@ impl World {
     // Nobody hears from `node` for long enough that it counts as unavailable.
     fn lose_contact(&mut self, node: NodeId) -> Result {
         self.silence(node, 2 * LIVE_MS)?;
-        let now = boot_time()?.ms;
+        let now = self.now()?.ms;
         self.observe(node, false, now - GRACE_MS)?;
         self.observe(node, false, now)
     }

@@ -81,8 +81,7 @@ pub fn reserve(
 
     let private_bytes = open_file(&private)?.metadata()?.len();
     // The plain memory in the stage, the sealed copies, and, unless the
-    // checkpoint stays in place, the clones of the disk and the volumes that
-    // the opened copy keeps with the memory.
+    // checkpoint stays in place, the clones of the disk and the volumes.
     let memory = mib(u64::from(config.spec.resources.memory_mib));
     let mut needed = memory
         .saturating_add(sealed_length(memory))
@@ -115,7 +114,8 @@ pub fn reserve(
 fn check_copied(config: &SupervisorConfig, vm: &Path, private: &Path) -> Result<()> {
     let mut copied = capsid_host::cloned_bytes(private, vm)?;
     for index in 0..config.spec.mounts.len() {
-        copied += capsid_host::cloned_bytes(&vm.join(firecracker::volume_disk(index)), vm)?;
+        let volume = vm.join(firecracker::volume_disk(index));
+        copied = copied.saturating_add(capsid_host::cloned_bytes(&volume, vm)?);
     }
 
     if copied > MAX_COPIED_BYTES {
@@ -172,9 +172,9 @@ pub fn stage(
         open_file(&vm.join(name))?.sync_all()?;
     }
 
-    // The guest stays paused, so its disks hold still while they are cloned
-    // for the opened copy. An idle checkpoint seals its private disk in place
-    // and leaves its volumes where they are.
+    // The guest stays paused, so its disks hold still while they are cloned.
+    // An in-place checkpoint seals its private disk where it is and leaves its
+    // volumes there.
     let mut files = vec![
         (stage.join(SNAPSHOT_MEMORY), SNAPSHOT_MEMORY.to_owned()),
         (stage.join(SNAPSHOT_MACHINE), SNAPSHOT_MACHINE.to_owned()),
@@ -393,9 +393,9 @@ pub fn guest(
     gate: &Gate,
 ) -> Result<Status> {
     loop {
-        gate.wait();
+        let followed = gate.wait();
         match ask(config, channel, action.clone()) {
-            Err(_) if gate.lapsed() => {}
+            Err(_) if followed && gate.lapsed() => {}
             answered => return answered,
         }
     }

@@ -18,7 +18,6 @@ import os
 import signal
 import threading
 import time
-from pathlib import Path
 
 from acceptance_arguments import suite_parser
 from acceptance_process import terminal
@@ -161,7 +160,13 @@ class Counter(Saved):
                 timeout=COMMAND_WAIT,
             )  # fmt: skip
         super().__init__(session, name)
-        session.wait(lambda: self.count() > 20, 60, 0.2, ignored=(Exception,))
+        session.wait(
+            lambda: self.count() > 20,
+            60,
+            0.2,
+            description="counting",
+            ignored=(AssertionError, ValueError),
+        )
 
     def count(self):
         return int(self.session.command("fs", "cat", self.name, "/work/count"))
@@ -197,7 +202,7 @@ def files_of(root, ids):
     return [
         path
         for path in root.rglob("*")
-        if any(id in path.name for id in ids) and path.parent.name != "disk-leases"
+        if any(key in path.name for key in ids) and path.parent.name != "disk-leases"
     ]
 
 
@@ -365,7 +370,7 @@ def died_in_a_save(session, report, workers, counter):
     )
 
 
-def service(session, report, workers, image):
+def service(session, report, image):
     """A service's replica keeps its place and its memory."""
     manifest = report.root / "web.toml"
     manifest.write_text(SERVICE.format(image=image))
@@ -373,7 +378,7 @@ def service(session, report, workers, image):
     [replica] = [
         instance
         for instance in session.json("ps")
-        if instance["spec"]["name"] not in ("counter",)
+        if instance["spec"]["name"] != "counter"
     ]
     web = Saved(session, replica["id"])
     web.shell("echo left in memory > /tmp/note")
@@ -382,6 +387,7 @@ def service(session, report, workers, image):
 
 
 def service_taken_over(session, report, workers, web):
+    """The replica goes on from its save when its worker is killed."""
     save = web.save()
     old = workers.nodes.index(web.inspect()["worker"])
     workers.kill(old)
@@ -454,7 +460,7 @@ def main():
             workers.start(index)
 
         counter = Counter(session, "counter", args.image, workers.nodes[0])
-        web = service(session, report, workers, args.image)
+        web = service(session, report, args.image)
         killed(session, report, workers, counter)
         cut_off_briefly(session, report, workers, counter)
         died_in_a_save(session, report, workers, counter)
@@ -471,7 +477,7 @@ def main():
         session.command("volume", "rm", "work", timeout=COMMAND_WAIT)
         session.wait(lambda: session.json("--all-projects", "ps") == [], 120)
         for worker in workers.workers:
-            session.wait(lambda root=Path(worker.root): terminal(root), 60)
+            session.wait(lambda root=worker.root: terminal(root), 60)
         report.check("nothing outlives the suite")
         report.succeed()
 

@@ -114,7 +114,6 @@ impl Pump {
             cut: None,
             closing: None,
         };
-        pump.link.connect();
         thread::Builder::new()
             .name("stream".into())
             .stack_size(WORKER_STACK_BYTES)
@@ -129,13 +128,14 @@ impl Pump {
 
     fn run(&mut self) -> io::Result<()> {
         while !self.link.finished() {
-            if self.wire.is_none() {
-                self.reconnect()?;
-            }
-
             let deadline = self.deadline();
             if deadline.is_some_and(|deadline| deadline <= Instant::now()) {
                 return Err(io::ErrorKind::TimedOut.into());
+            }
+
+            if self.wire.is_none() && !self.reconnect()? {
+                thread::sleep(RECONNECT_PAUSE);
+                continue;
             }
 
             self.step(deadline)?;
@@ -151,7 +151,9 @@ impl Pump {
         }
     }
 
-    fn reconnect(&mut self) -> io::Result<()> {
+    // Whether the stream has a connection again, or waits for the other side to
+    // bring one. A connection that fails is tried again until the deadline.
+    fn reconnect(&mut self) -> io::Result<bool> {
         // Nobody resumes a stream that is closed, such as one of a guest that
         // was restored.
         if self.closing.is_some() {
@@ -159,21 +161,19 @@ impl Pump {
         }
 
         let Some(connect) = &self.connect else {
-            return Ok(());
+            return Ok(true);
         };
-        if self.cut.is_some_and(|cut| cut.elapsed() >= RESUME_TIMEOUT) {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-
-        let wire = connect()?;
+        let Ok(wire) = connect() else {
+            return Ok(false);
+        };
         wire.set_nonblocking(true)?;
         self.wire = Some(wire);
-        Ok(())
+        Ok(true)
     }
 
     fn lose(&mut self) {
         self.wire = None;
-        self.link.connect();
+        self.link.begin();
         if self.cut.is_none() {
             self.cut = Some(Instant::now());
         } else if self.connect.is_some() {
@@ -246,7 +246,7 @@ impl Pump {
             self.closing = closing;
             if let Some(wire) = wire {
                 wire.set_nonblocking(true)?;
-                self.link.connect();
+                self.link.begin();
                 self.wire = Some(wire);
             }
         }

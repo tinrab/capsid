@@ -30,11 +30,11 @@ impl Leases {
     }
 
     pub fn save(&self, root: &StateRoot) -> Result<()> {
-        Ok(capsid_host::atomic_json(&root.leases(), self)?)
+        Ok(capsid_host::atomic_json(&root.attempt_leases(), self)?)
     }
 
     pub fn load(root: &StateRoot) -> Result<Option<Self>> {
-        Ok(capsid_host::read_json_optional(&root.leases())?)
+        Ok(capsid_host::read_json_optional(&root.attempt_leases())?)
     }
 
     // How long `attempt` may run on.
@@ -57,10 +57,7 @@ mod tests {
         let sent = capsid_host::boot_time()?;
         let (named, other) = (AttemptId::new(), AttemptId::new());
         let leases = Leases::new(&sent, vec![named]);
-        let at = |ms| BootTime {
-            ms: sent.ms + ms,
-            ..sent.clone()
-        };
+        let at = |ms| sent.after(ms);
         assert_eq!(leases.left(named, &sent), Duration::from_millis(LEASE_MS));
         assert_eq!(leases.left(named, &at(LEASE_MS - 1)).as_millis(), 1);
         assert_eq!(leases.left(named, &at(LEASE_MS)), Duration::ZERO);

@@ -13,7 +13,7 @@ pub(crate) fn sweep(context: &mut Context<'_>) -> Result<()> {
     context.store.advance_saves(context.wall)?;
     resume(context)?;
     for instance in context.store.saves_due(context.wall)? {
-        match take(context, &instance) {
+        match save(context, &instance) {
             Err(error) if error.is_infrastructure() => return Err(error),
             // What is in the way passes by itself.
             Err(error) if error.category() == Category::Busy => {}
@@ -29,7 +29,7 @@ pub(crate) fn sweep(context: &mut Context<'_>) -> Result<()> {
     Ok(())
 }
 
-fn take(context: &mut Context<'_>, instance: &Instance) -> Result<()> {
+fn save(context: &mut Context<'_>, instance: &Instance) -> Result<()> {
     let candidates = moves::capturing_candidates(context, instance)?;
     if candidates.is_empty() {
         return Err(Error::conflict(moves::NOWHERE));
@@ -54,7 +54,7 @@ fn resume(context: &mut Context<'_>) -> Result<()> {
             Err(error) if error.is_infrastructure() => return Err(error.into()),
             Err(error) => context
                 .store
-                .explain_resume(instance.id, error.to_string())?,
+                .explain_resume(instance.id, reason::of(&error))?,
             Ok(()) => {}
         }
     }

@@ -25,14 +25,14 @@ fn running(store: &mut ControllerStore, standby: Standby) -> Result<Instance> {
 }
 
 // A save that the second worker has whole.
-fn saved(store: &mut ControllerStore, instance: &Instance, keeper: NodeId) -> Result<Save> {
-    store.take_save(instance.id, keeper, NOW)?;
+fn whole_save(store: &mut ControllerStore, instance: &Instance, second: NodeId) -> Result<Save> {
+    store.take_save(instance.id, second, NOW)?;
     let next = store.find_instance(instance.id)?.saves.next;
     let save = next.ok_or("no save was taken")?;
     let mut record = store.find_checkpoint(save.checkpoint)?;
     record.state = checkpoint::State::Ready;
     store.observe_checkpoint(&record)?;
-    store.finish_checkpoint_copy(save.checkpoint, keeper)?;
+    store.finish_checkpoint_copy(save.checkpoint, second)?;
     store.advance_saves(NOW)?;
     assert_eq!(store.find_instance(instance.id)?.saves.latest, Some(save));
     Ok(save)
@@ -90,15 +90,15 @@ fn test_a_worker_declared_lost_counts_as_silent_only_after_its_leases() -> Resul
 fn test_a_save_is_due_after_the_interval_and_gives_way_to_a_stop() -> Result {
     let mut store = testing::store()?;
     let instance = running(&mut store, Standby::Always)?;
-    let keeper = NodeId::new();
+    let second = NodeId::new();
     assert_eq!(store.saves_due(NOW)?.len(), 1);
-    let save = saved(&mut store, &instance, keeper)?;
+    let save = whole_save(&mut store, &instance, second)?;
     assert_eq!(store.saves_due(NOW)?, []);
     let later = NOW.after(every_ms(None, 0));
     assert_eq!(store.saves_due(later)?.len(), 1);
 
-    store.take_save(instance.id, keeper, later)?;
-    assert!(store.take_save(instance.id, keeper, later).is_err());
+    store.take_save(instance.id, second, later)?;
+    assert!(store.take_save(instance.id, second, later).is_err());
     assert_eq!(store.saves_due(later)?, []);
     store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
     assert_eq!(store.find_instance(instance.id)?.saves, Saves::default());
@@ -110,10 +110,10 @@ fn test_a_save_is_due_after_the_interval_and_gives_way_to_a_stop() -> Result {
 }
 
 #[test]
-fn test_an_operator_can_t_use_a_save() -> Result {
+fn test_an_operator_cannot_use_a_save() -> Result {
     let mut store = testing::store()?;
     let instance = running(&mut store, Standby::Always)?;
-    let save = saved(&mut store, &instance, NodeId::new())?.checkpoint;
+    let save = whole_save(&mut store, &instance, NodeId::new())?.checkpoint;
     let request = RequestId::new();
     assert!(store.remove_checkpoint(save, request).is_err());
     assert!(store.restore_checkpoint(save, request).is_err());
