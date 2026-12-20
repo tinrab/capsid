@@ -338,7 +338,7 @@ fn test_a_grant_on_a_kind_reaches_its_objects_in_the_granting_project_and_below(
 }
 
 #[test]
-fn test_a_kinds_script_owns_records_below_its_object_and_they_go_with_it() -> Result {
+fn test_a_kinds_script_owns_records_below_its_kind_and_they_go_with_it() -> Result {
     let mut store = testing::store()?;
     let (platform, tenant, _) = platform(&mut store)?;
     let operator: ScriptId = records::one_row(
@@ -361,16 +361,22 @@ fn test_a_kinds_script_owns_records_below_its_object_and_they_go_with_it() -> Re
         Some(Category::PermissionDenied)
     );
 
-    // A record above the object's project is outside what it may own.
-    store.set_scope(Scope::Project(platform));
-    let above = store.create_bucket(RequestId::new(), &"above".parse()?, now)?;
+    // A record outside the kind's project is outside what its objects own.
+    let other = project(&mut store, "other")?;
+    store.set_scope(Scope::Project(other));
+    let outside = store.create_bucket(RequestId::new(), &"outside".parse()?, now)?;
     let refused = store
-        .own(operator, object.id, Owned::Bucket(above.id))
+        .own(operator, object.id, Owned::Bucket(outside.id))
         .err();
     assert_eq!(
         refused.map(|error| error.category()),
         Some(Category::PermissionDenied)
     );
+
+    // The platform's own records may go with a tenant's object.
+    store.set_scope(Scope::Project(platform));
+    let above = store.create_bucket(RequestId::new(), &"above".parse()?, now)?;
+    store.own(operator, object.id, Owned::Bucket(above.id))?;
 
     store.set_scope(Scope::Project(tenant));
     store.own(operator, object.id, Owned::Bucket(bucket.id))?;
@@ -385,6 +391,8 @@ fn test_a_kinds_script_owns_records_below_its_object_and_they_go_with_it() -> Re
     store.set_scope(Scope::Project(tenant));
     assert!(store.find_bucket(bucket.id).is_err());
     store.set_scope(Scope::Project(platform));
-    assert!(store.find_bucket(above.id).is_ok());
+    assert!(store.find_bucket(above.id).is_err());
+    store.set_scope(Scope::Project(other));
+    assert!(store.find_bucket(outside.id).is_ok());
     Ok(())
 }

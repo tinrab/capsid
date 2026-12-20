@@ -30,8 +30,10 @@ const FORGET: &str = "DELETE FROM owned WHERE resource = ?1 AND id = ?2";
 
 impl ControllerStore {
     // The object that `script` may name as the owner of a record of the
-    // scope's project: an object of a kind the script reconciles, in that
-    // project or one above it, that isn't being removed.
+    // scope's project: an object of a kind the script reconciles, declared in
+    // that project or one above it, that isn't being removed. The object may
+    // be in a project below the record's, as a tenant's object owns what the
+    // platform's script runs for it in the platform's project.
     pub fn check_owner(&self, script: ScriptId, owner: CustomObjectId) -> Result<CustomObject> {
         check(&self.connection, script, owner, self.project())
     }
@@ -103,10 +105,10 @@ fn check(
         )));
     }
 
-    if !projects::path_ids(connection, project)?.contains(&object.project) {
+    if !projects::path_ids(connection, project)?.contains(&kind.project) {
         return Err(StoreError::denied(format!(
-            "{}/{} owns records only in its own project and below",
-            object.kind_name, object.name
+            "{}/{} owns records only in the project of kind {} and below",
+            object.kind_name, object.name, kind.name
         )));
     }
 

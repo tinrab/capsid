@@ -110,7 +110,7 @@ Capsid removes owned records once their owner is gone.
 The header is refused unless the request comes from a script, and the owner is refused unless:
 
 - the script is the one that reconciles the object's kind, in the kind's own project;
-- the record is created in the object's project or a project below it;
+- the record is created in the kind's project or a project below it, which may be above the object's own, as a tenant's object owns the sandboxes that the platform's script runs for it in the platform's project;
 - the object isn't being removed.
 
 The inspection of an owned workload, volume, or bucket shows its owner as `owner`.
