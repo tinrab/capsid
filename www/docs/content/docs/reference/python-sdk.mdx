@@ -361,27 +361,29 @@ finally:
 
 ### `Sandbox.create(image, ...)`
 
-| Argument       | Default         | Meaning                                                   |
-| -------------- | --------------- | --------------------------------------------------------- |
-| `name`         | made up         |                                                           |
-| `cpus`         | 1               |                                                           |
-| `memory_mib`   | 512             |                                                           |
-| `writable_mib` | 1,024           |                                                           |
-| `gpu`          | none            | As for a function                                         |
-| `datasets`     | none            | As for a function                                         |
-| `volumes`      | none            | Directories to the project's volumes, by name             |
-| `runtime`      | `"firecracker"` | `"gvisor"` is the default with `gpu`                      |
-| `egress`       | `"none"`        | `"public"` for internet access                            |
-| `env`          | none            | Variables                                                 |
-| `secrets`      | none            | Variables from secrets                                    |
-| `secret_files` | none            | Files from secrets, in `/run/capsid/secrets`              |
-| `workdir`      | the image's     | The directory for commands                                |
-| `node`         | any             | A worker                                                  |
-| `labels`       | none            | Labels the worker must have                               |
-| `lifetime`     | no limit        | Seconds until it's stopped, even if your program has died |
-| `network`      | none            | A private network to join                                 |
-| `provide`      | none            | Services it provides there, as `SERVICE:PORT`             |
-| `allow`        | none            | Services it calls there, as `SERVICE:PORT`                |
+| Argument        | Default         | Meaning                                                                                               |
+| --------------- | --------------- | ----------------------------------------------------------------------------------------------------- |
+| `name`          | made up         |                                                                                                       |
+| `cpus`          | 1               |                                                                                                       |
+| `memory_mib`    | 512             |                                                                                                       |
+| `writable_mib`  | 1,024           |                                                                                                       |
+| `gpu`           | none            | As for a function                                                                                     |
+| `datasets`      | none            | As for a function                                                                                     |
+| `volumes`       | none            | Directories to the project's volumes, by name                                                         |
+| `runtime`       | `"firecracker"` | `"gvisor"` is the default with `gpu`                                                                  |
+| `egress`        | `"none"`        | `"public"` for internet access                                                                        |
+| `env`           | none            | Variables                                                                                             |
+| `secrets`       | none            | Variables from secrets                                                                                |
+| `secret_files`  | none            | Files from secrets, in `/run/capsid/secrets`                                                          |
+| `workdir`       | the image's     | The directory for commands                                                                            |
+| `node`          | any             | A worker                                                                                              |
+| `labels`        | none            | Labels the worker must have                                                                           |
+| `lifetime`      | no limit        | Seconds until it's stopped, even if your program has died                                             |
+| `sleep_after`   | never           | Idle seconds before it [sleeps](/docs/guides/let-idle-sandboxes-sleep), at least 60                   |
+| `sleep_standby` | `False`         | Keeps a [standby](/docs/guides/let-idle-sandboxes-sleep#survive-the-loss-of-its-host) while it sleeps |
+| `network`       | none            | A private network to join                                                                             |
+| `provide`       | none            | Services it provides there, as `SERVICE:PORT`                                                         |
+| `allow`         | none            | Services it calls there, as `SERVICE:PORT`                                                            |
 
 `Sandbox.attach(name)` opens one that's already running.
 
@@ -396,7 +398,7 @@ finally:
 | `commit(name)`                             | Saves the files as an image                                   |
 | `checkpoint(name=None, keep_running=True)` | Saves memory, programs, and files, and returns a `Checkpoint` |
 | `fork(n=1)`                                | Starts `n` copies from the current state                      |
-| `move(node=None)`                          | Moves it to another worker                                    |
+| `move(node=None)`                          | Moves it to another worker, with its memory and volumes       |
 | `inspect()`                                | Its record, as a dictionary                                   |
 | `stop()`                                   | Stops it, and keeps its files                                 |
 | `remove()`                                 | Stops it, and deletes it                                      |

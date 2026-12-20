@@ -85,13 +85,42 @@ A connection to a port published with `-p` wakes it too, and so does a call to a
 A wake counts against the project's [quota](/docs/reference/profiles) as a start does.
 If the project has no room left for the sandbox, the call fails with `quota_exceeded`, and the sandbox stays asleep with its memory saved.
 
-The wake waits up to 2 minutes.
-If its worker has no memory free for it by then, the call fails with the reason, and the sandbox keeps waiting until there is room.
-A sleeping sandbox stays on the worker it slept on.
-When that worker is [drained](/docs/guides/drain-or-replace-a-host), the sandbox wakes and then moves.
+It wakes on the worker it slept on.
+If that one has no memory free for it, the sandbox [moves](/docs/architecture/checkpoints#move) to another worker with the same kind of CPU and wakes there, with its ID, memory, files, and volumes.
+One that you pinned with `--node` waits for room on its own worker.
+
+The call waits up to 2 minutes.
+If no worker has room by then, or a large volume is still being copied, it fails with the reason.
+The sandbox stays asleep, and the next call tries again.
+
+When its worker is [drained](/docs/guides/drain-or-replace-a-host), the sandbox moves to another one without waking, and `capsid move box` does the same at any time.
 
 A wake starts a new attempt of the same instance, with the same name, files, and memory.
 Its clock is set again, and its kernel gets fresh random bytes.
+
+## Survive the loss of its host
+
+A sleeping sandbox is a set of files on one worker, so while that worker is down, nobody can wake it.
+With `--sleep-standby`, a second worker keeps a copy of those files, a **standby**:
+
+```sh
+capsid run -d --name box --sleep-after 10m --sleep-standby docker.io/library/python:3.13-slim -- sleep infinity
+```
+
+Capsid makes the copy once the sandbox has slept for a minute, so one that naps between two calls costs nothing extra.
+`capsid inspect box` shows it under `sleep.standby`: the worker, and `whole_since` once all of it is there.
+If there is none, `sleep.standby_error` says why.
+
+When the sandbox's worker has been away for about 40 seconds, the next call wakes the sandbox at its standby, with the memory, files, and volumes it fell asleep with.
+When the old worker returns, it deletes what it has.
+If you [forget](/docs/guides/drain-or-replace-a-host#when-it-isnt-coming-back) the worker instead, the sandbox goes on sleeping at its standby, and gets a new one on a third worker.
+
+A standby takes as much disk on the second worker as the sleeping sandbox's checkpoint and volumes, and the project's [quota](/docs/reference/profiles) counts both copies.
+The worker needs the same kind of CPU.
+If the sandbox's [placement rules](/docs/reference/manifest#placement) spread by a label, such as `zone`, a worker with another value of it is preferred.
+
+The standby is gone as soon as the sandbox wakes.
+A sandbox that is awake when its host dies loses its memory, with or without `--sleep-standby`.
 
 ## Know when it slept
 
@@ -116,6 +145,7 @@ name = "db"
 kind = "service"
 image = "docker.io/library/postgres:17"
 sleep_after_ms = 600000 # ten minutes
+sleep_standby = true # optional: a copy on a second worker
 ```
 
 The replica keeps its place in the service while it sleeps, with its volumes and its instance ID, and nothing starts another one for it.
@@ -139,6 +169,7 @@ One whose lifetime ends while it sleeps stays stopped, and its saved memory is t
 While a sandbox sleeps, its worker listens on the ports it published with `-p`.
 It accepts up to 32 connections, wakes the sandbox, and passes them on once the sandbox is ready, with everything they sent in the meantime.
 A connection that has waited for a minute is closed.
+If the sandbox wakes on another worker, its ports open there, and the connections to the old worker end.
 
 Once the wake starts, the worker gives the ports back, and the sandbox takes them when it runs again.
 A connection that comes between the two is refused, so a client should try again.
@@ -163,7 +194,7 @@ A sandbox can sleep only if it could be [checkpointed](/docs/guides/checkpoint-a
 - it wasn't started with `--rm`;
 - it has no shared workspace or issued database users.
 
-Volumes are fine, since the sandbox wakes where they are.
+Volumes are fine: they are where the sandbox wakes, or go there with it.
 If another sandbox wrote to one of them meanwhile, the memory no longer matches the disk, so the sandbox boots afresh instead of waking.
 
 A private network is fine too: the sandbox wakes into a new attempt with its routes, and connections through the network that were open when it fell asleep end.

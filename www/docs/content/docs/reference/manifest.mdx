@@ -39,6 +39,7 @@ In TOML, put plain fields like `replicas` before the first `[table]`.
 | `ordering`       | `ordered` | For services with `[volumes]`: `ordered` starts replicas one after another, `parallel` all at once                                                                                                 |
 | `seed`           | none      | A [checkpoint](/docs/guides/checkpoint-and-fork#seed-a-workload), by name or ID, that new replicas of a service start from instead of booting                                                      |
 | `sleep_after_ms` | never     | How long the replica of a service stays idle before it [sleeps](/docs/guides/let-idle-sandboxes-sleep#services), 1 minute to 30 days. Needs Firecracker, at most one replica, and no `[autoscale]` |
+| `sleep_standby`  | `false`   | Keeps a [copy on a second worker](/docs/guides/let-idle-sandboxes-sleep#survive-the-loss-of-its-host) while the replica sleeps, which takes over if its worker is gone                             |
 
 ## The program
 

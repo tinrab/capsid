@@ -55,6 +55,7 @@ What happens then depends on what was running there:
 | Services without volumes                     | Waits, or starts a replacement if the manifest says `failover = "replace_unreachable"` |
 | Anything with a volume                       | Waits                                                                                  |
 | Jobs and sandboxes                           | Waits                                                                                  |
+| Sleeping sandboxes with `--sleep-standby`    | Wakes each on the worker that has its standby, at its next use                         |
 | Shards of script durable classes             | Moves them to a host on another worker after 20 seconds                                |
 | Durable sandboxes with storage and no volume | Starts each key on another worker after 20 seconds, or at its next request             |
 | The project's script host                    | Starts a replacement replica, since it has `failover = "replace_unreachable"`          |
@@ -103,7 +104,8 @@ After that:
 - services get new replicas on other workers;
 - jobs run again, if their retry policy allows it;
 - sandboxes with a restart policy start again elsewhere;
-- volumes are restored from their newest backup;
+- sleeping sandboxes go on sleeping at their [standby](/docs/architecture/checkpoints#standbys), and those without one lose their memory;
+- volumes are restored from their newest backup, unless a standby brought them along;
 - the worker leaves the replicas of every durable shard, of script classes and of image classes with storage, and another worker gets a copy.
 - the worker leaves the replicas of every ledger, and another worker gets a copy.
 

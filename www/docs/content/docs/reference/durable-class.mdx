@@ -216,7 +216,8 @@ One that still isn't ready `ready_timeout_ms` after its idle time is stopped.
 
 With `idle = "checkpoint"`, the checkpoint stays on the sandbox's worker and counts toward the project's snapshot quota.
 It can resume only that sandbox, and only once.
-A move, a volume restored from a backup, and `capsid durable rm` throw it away.
+It moves along with the sandbox.
+A volume restored from a backup and `capsid durable rm` throw it away.
 If saving or resuming fails, the sandbox stops or boots normally, and `capsid durable inspect` shows the reason as `checkpoint_error`.
 
 A sandbox that crashes is started again at once.
@@ -243,7 +244,7 @@ A script can't be removed while a class names it.
 
 ## When a worker drains or is lost
 
-A drain moves a sandbox together with its volume.
+A drain moves a sandbox together with its volume and its memory, and an idle one with its checkpoint.
 If a worker is lost for good, its sandboxes start on another one from the latest backup of their volume.
 Without `backups`, they can't come back.
 
