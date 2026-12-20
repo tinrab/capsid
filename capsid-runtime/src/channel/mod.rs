@@ -8,9 +8,11 @@ use std::{
         unix::net::UnixStream,
     },
     path::{Path, PathBuf},
+    thread,
     time::{Duration, Instant},
 };
 
+use capsid_core::Category;
 use capsid_host::StateRoot;
 use capsid_model::AttemptId;
 use capsid_protocol::{
@@ -28,6 +30,9 @@ use socket2::{Domain, SockAddr, Socket, Type};
 use crate::{Error, LaunchSpec, Result, RuntimeConfig, directory, firecracker::VSOCK_SOCKET};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+
+// How soon a guest that is captured is asked again.
+const CAPTURED_INTERVAL: Duration = Duration::from_millis(50);
 
 // Request IDs the host uses for its own guest requests.
 pub mod label {
@@ -190,6 +195,37 @@ impl Channel {
         action: GuestAction,
     ) -> Result<GuestResult> {
         self.request_timeout(attempt, id, action, REQUEST_TIMEOUT)
+    }
+
+    // The same for a request that someone waits for. A guest that is captured
+    // meanwhile is busy, or its connection is cut; asked again under the same ID,
+    // the request still runs once.
+    pub fn request_patiently(
+        &self,
+        attempt: AttemptId,
+        id: &str,
+        action: &GuestAction,
+    ) -> Result<GuestResult> {
+        let deadline = Instant::now() + forwarding::GUEST_TIMEOUT;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let result = self.request_timeout(attempt, id, action.clone(), left);
+            let captured = match &result {
+                Ok(GuestResult::Error { category, .. }) => *category == Category::Busy,
+                Err(Error::Io(error)) => matches!(
+                    error.kind(),
+                    io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::BrokenPipe
+                        | io::ErrorKind::UnexpectedEof
+                ),
+                _ => false,
+            };
+            if !captured || left <= CAPTURED_INTERVAL {
+                return result;
+            }
+
+            thread::sleep(CAPTURED_INTERVAL);
+        }
     }
 
     pub fn request_timeout(

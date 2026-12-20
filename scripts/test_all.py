@@ -47,6 +47,7 @@ HOST = [
     ("durables-cluster", "cluster", "test_durables.py", ["--cluster"]),
     ("sleep", "core", "test_sleep.py", []),
     ("sleep-cluster", "cluster", "test_sleep.py", ["--cluster"]),
+    ("standby", "cluster", "test_standby.py", []),
     ("wake", "core", "test_wake.py", []),
     ("ledgers", "core", "test_ledgers.py", []),
     ("ledgers-cluster", "cluster", "test_ledgers.py", ["--cluster"]),

@@ -458,7 +458,7 @@ impl Running<'_> {
                     ));
                 }
 
-                framed(&self.socket.request(attempt, request_id, action.clone())?)
+                framed(&self.socket.request_patiently(attempt, request_id, action)?)
             }
             Operation::Attach { exec_id, offset } => {
                 let mut wire = self.socket.open(ports::SESSION, GUEST_TIMEOUT)?;

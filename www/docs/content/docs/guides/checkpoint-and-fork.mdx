@@ -43,7 +43,7 @@ capsid checkpoint create box --name ready --keep-running
 ```
 
 The sandbox pauses while its memory and disks are copied, then its programs carry on.
-Exec sessions and connections to its published ports end, as with any checkpoint.
+Exec sessions and connections to its published ports stay open, unless it runs on gVisor.
 
 ## Make copies
 
@@ -120,7 +120,7 @@ capsid checkpoint fork ready --name copy --network trial
 `trial` has the same services as `app`, at the same addresses, and `copy` provides there what `box` provides in `app`.
 A program that looked up an address before the checkpoint keeps reaching the service under that address.
 
-Connections through the network that were open at the checkpoint end, in the original too, and a program connects again by name.
+In the copies, connections through the network that were open at the checkpoint end, and a program connects again by name.
 
 ## Seed a workload
 
@@ -189,7 +189,7 @@ with capsid.Sandbox.create(IMAGE) as box:
 ## Good to know
 
 - Checkpoints may take a quarter of the host's disk. One that doesn't fit is refused with what it needs and what is free, and the sandbox keeps running. Remove old checkpoints, or start the daemon with a larger `--checkpoint-storage`.
-- Connections to other machines don't survive. The program sees them break and has to connect again.
+- Connections to other machines don't survive in a copy or a restore. The program sees them break and has to connect again.
 - Copies start with the same memory, so anything random that your program generated before is the same in each.
 - A checkpoint contains secrets that were in memory. Its files are encrypted under a key that the leader gives out only while the [keyring](/docs/architecture/security#checkpoints-and-setup-snapshots) is unsealed, so a fork waits while it is sealed.
 - It works only with the same CPU model, kernel, and Firecracker version. To keep files for longer, use `capsid commit` or a volume.

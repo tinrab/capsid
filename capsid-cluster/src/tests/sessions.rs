@@ -6,7 +6,7 @@ use capsid_error::Error;
 use capsid_host::StateRoot;
 use capsid_identity::PeerDigest;
 use capsid_model::{
-    AgentId, AgentTag, NodeId, RequestId, Runtime, RuntimeMode,
+    AgentId, AgentTag, AttemptId, NodeId, RequestId, Runtime, RuntimeMode,
     cluster::{Role, WorkerSession},
     time::{BootId, UnixMillis},
     versions,
@@ -380,6 +380,31 @@ fn test_newer_worker_incarnations_fence_delayed_messages_and_closed_sessions_can
         registry.nodes(epoch, 104)?[0].availability,
         Availability::Revoked
     );
+    Ok(())
+}
+
+#[test]
+fn test_the_answer_to_a_repeated_heartbeat_renews_no_lease() -> Result {
+    let fixture = Fixture::create()?;
+    let mut registry = fixture.cluster.registry()?;
+    let epoch = registry.next_controller_epoch()?;
+    let hello = fixture.hello();
+    let session = registry
+        .connect(&fixture.peer, &hello, epoch, fixture.current)?
+        .session;
+    let report = fixture.report(session, &hello.boot_id, 1)?;
+    let leases = vec![AttemptId::new()];
+    for renewed in [leases.clone(), Vec::new()] {
+        let ack = registry.heartbeat(
+            &fixture.peer,
+            &report,
+            epoch,
+            fixture.current,
+            100,
+            leases.clone(),
+        )?;
+        assert_eq!(ack.leases, renewed);
+    }
     Ok(())
 }
 

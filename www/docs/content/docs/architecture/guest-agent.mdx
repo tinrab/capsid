@@ -25,6 +25,21 @@ So a large `capsid cp` doesn't hold up a stop request.
 A request for a forwarded connection says whether it comes from someone who may run commands in the sandbox, through `capsid forward` or SSH.
 For them the agent connects to any loopback port but the guest API's; for an edge, a private call, or a published port it takes only the ports the sandbox declares.
 
+### Streams that resume
+
+When Firecracker captures a VM, every vsock connection into it breaks.
+A sandbox that is [saved while it runs](/docs/guides/survive-the-loss-of-a-host) would lose each terminal and each WebSocket every few minutes.
+So a forwarded connection, a terminal session, a copy, and a request to the guest API are streams that can change connections.
+
+The side that opens a stream gives it an ID.
+Each side counts the bytes it has passed on to the program at its end, and keeps what it sent until the other side has passed it on, 256 KiB at most.
+When the connection breaks, the side that opened the stream connects again and names the stream.
+Both say how much they have passed on, and send the rest.
+An idle stream notices within a second that its connection is gone.
+
+A stream ends for good when its VM is gone, or after 30 seconds without a connection.
+The agent of a restored guest closes the streams it had, since whoever was at the other end talked to the original.
+
 ## Control messages
 
 The supervisor asks and the agent answers.

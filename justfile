@@ -149,6 +149,11 @@ test-durables *args:
 test-sleep *args:
     {{ python }} scripts/test_sleep.py "$@"
 
+# Lose the hosts of running sandboxes that are saved every minute: killed, cut off for good and for seconds, and with a daemon that dies in a save.
+[positional-arguments]
+test-standby *args:
+    {{ python }} scripts/test_standby.py "$@"
+
 # Wake a sleeping service or sandbox with requests at the edge, on a published port, and in a private network.
 [positional-arguments]
 test-wake *args:

@@ -1,5 +1,6 @@
 use std::{
     io,
+    os::fd::OwnedFd,
     sync::Arc,
     thread::{self, JoinHandle},
     time::Duration,
@@ -42,7 +43,7 @@ impl Server {
                     };
                     let handler = Arc::clone(&handler);
                     connections.spawn(move |stop| {
-                        let _ = handler(Handshake::new(stream.into()), stop);
+                        let _ = handler(Handshake::new(OwnedFd::from(stream).into()), stop);
                         Ok(())
                     })?;
                 }
