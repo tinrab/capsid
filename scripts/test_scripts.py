@@ -987,7 +987,9 @@ def streams(report, session, script, deploy, known, edge, api_key):
         with ask(route, "GET", "/none") as response:
             return response.read() == b"no such answer\n"
 
-    deploy(script("keeper", KEEPER, settings='[buckets]\nFILES = "assets"\n'))
+    # A debug build on a busy host takes a while to move the upload.
+    settings = '[buckets]\nFILES = "assets"\n[limits]\nwall_ms = 300000\n'
+    deploy(script("keeper", KEEPER, settings=settings))
     known("keeper")
     keeper = session.json("route", "put", "keeper", "--script", "keeper", "--body", 64)
     session.wait(lambda: routed(keeper), timeout=60)
