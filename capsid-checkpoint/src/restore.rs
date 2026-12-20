@@ -27,13 +27,13 @@ use capsid_runtime::{
         SNAPSHOT_MEMORY, VSOCK_SOCKET, VmState, volume_disk,
     },
 };
-use capsid_transfer::MANIFEST;
+use capsid_transfer::{MANIFEST, modified};
 
 use crate::{
     capture,
     conversion::to_u64,
     keys,
-    manifest::{modified, validate, verify_manifest},
+    manifest::{validate, verify_manifest},
     opened,
     pages::{PageServer, Pieces},
     transfer::{self, lazy},
@@ -123,7 +123,7 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
     // and volumes; a restore runs its instance's own.
     if restore.fork {
         config.spec.check_restorable_as(&manifest.spec)?;
-    } else if manifest.spec != config.spec {
+    } else if !config.spec.continues(&manifest.spec) {
         return Err(Error::invalid(
             "checkpoint was captured with another configuration of its instance",
         ));

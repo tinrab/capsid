@@ -19,6 +19,17 @@ use crate::{
 // Records the worker `report` names as online, in the cluster of `root`, which
 // it creates when there is none.
 pub fn online_worker(root: &StateRoot, store: &ControllerStore, report: Report) -> Result<()> {
+    silent_worker(root, store, report, 0)
+}
+
+// The same for a worker that was last heard of `silent_ms` ago, which is offline
+// after `LIVE_MS`.
+pub fn silent_worker(
+    root: &StateRoot,
+    store: &ControllerStore,
+    report: Report,
+    silent_ms: u64,
+) -> Result<()> {
     if Identity::load_if_present(root)?.is_none() {
         let identity = capsid_identity::bootstrap(NodeId::new(), None, UnixMillis::now())?;
         files::private_directory(&root.cluster())?;
@@ -31,27 +42,28 @@ pub fn online_worker(root: &StateRoot, store: &ControllerStore, report: Report) 
         Some(epoch) => epoch,
         None => registry.next_controller_epoch()?,
     };
+    let node = report.id;
+    let boot_id = report.boot_id.clone();
+    let last = Some(Receipt {
+        sequence: NonZeroU64::MIN,
+        sha: ContentDigest::of(b"report"),
+        seen_ms: capsid_host::boot_time()?.ms.saturating_sub(silent_ms),
+        report,
+    });
     let tx = registry.connection.write()?;
-    records::execute(&tx, ADD_WORKER_ROLE, [report.id])?;
+    records::execute(&tx, ADD_WORKER_ROLE, [node])?;
     save(
         &tx,
-        report.id,
+        node,
         &Stored {
             previous: None,
             agent: AgentTag {
                 id: AgentId::new(),
                 generation: NonZeroU64::MIN,
             },
-            boot_id: report.boot_id.clone(),
+            boot_id,
             controller_epoch: epoch,
-            phase: Phase::Connected {
-                last: Some(Receipt {
-                    sequence: NonZeroU64::MIN,
-                    sha: ContentDigest::of(b"report"),
-                    seen_ms: capsid_host::boot_time()?.ms,
-                    report,
-                }),
-            },
+            phase: Phase::Connected { last },
         },
     )?;
     tx.commit()?;

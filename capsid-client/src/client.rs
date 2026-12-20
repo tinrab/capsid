@@ -10,7 +10,7 @@ use capsid_core::{Category, io_category, len_u64, sync::lock};
 use capsid_host::{net, with_deadline};
 use capsid_image::{MAX_SOURCE_BYTES, pack_layout};
 use capsid_model::{
-    InstanceId, NodeId, RequestId, SecretName, SecretReference, TransferId,
+    InstanceId, NodeId, RequestId, SecretName, SecretReference, TransferId, WAKE_WAIT_MS,
     api::{self, SecretMetadata, route},
     bucket,
     durable::MAX_READY_TIMEOUT_MS,
@@ -50,6 +50,10 @@ const ATTACH_TIMEOUT: Duration = Duration::from_secs(5);
 const ATTACH_RETRY_DELAY: Duration = Duration::from_millis(50);
 
 pub(crate) const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
+
+// The daemon holds a call to a sleeping sandbox until that is awake.
+pub(crate) const WAKE_TIMEOUT: Duration =
+    Duration::from_millis(WAKE_WAIT_MS).saturating_add(CONTROL_TIMEOUT);
 
 const IMAGE_TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -257,8 +261,12 @@ impl Client {
     }
 
     async fn attach_stream(&self, path: &str, kind: Upgrade) -> Result<Attachment> {
+        let deadline = match kind {
+            Upgrade::Exec => ATTACH_TIMEOUT,
+            Upgrade::Tcp { .. } => WAKE_TIMEOUT,
+        };
         with_deadline(
-            ATTACH_TIMEOUT,
+            deadline,
             "attachment handshake (the command was not rerun)",
             async {
                 loop {
@@ -549,6 +557,7 @@ impl Client {
                 || path == route::BUNDLE_PULLS
                 || path == route::SCRIPT_PUSHES
                 || path == route::SCRIPT_PULLS);
+        let wakes = method == Method::POST && route::within(route::INSTANCES, path);
         let activation = route::within(route::DURABLE_CLASSES, path) && path.ends_with("/activate");
         let waits = route::within(route::FUNCTIONS, path) && path.ends_with("/answers");
         let ledger_snapshot = route::within(route::LEDGERS, path) && path.contains("/snapshots/");
@@ -559,6 +568,8 @@ impl Client {
             deadline
         } else if commit {
             COMMIT_TIMEOUT
+        } else if wakes {
+            WAKE_TIMEOUT
         } else if activation {
             // The daemon answers within the class's own ready timeout.
             Duration::from_millis(MAX_READY_TIMEOUT_MS) + CONTROL_TIMEOUT

@@ -422,6 +422,14 @@ const MAX_LIFETIME_MS: u64 = 30 * DAY_MS;
 
 const MIN_SLEEP_AFTER_MS: u64 = MINUTE_MS;
 
+// How long a sandbox sleeps before it gets its standby. One that pauses for
+// seconds between calls would otherwise have all of its memory copied each
+// time.
+pub const STANDBY_AFTER_MS: u64 = MINUTE_MS;
+
+// How long a call waits for the sandbox that it wakes.
+pub const WAKE_WAIT_MS: u64 = 2 * MINUTE_MS;
+
 const MAX_SLEEP_AFTER_MS: u64 = 30 * DAY_MS;
 
 fn validate_lifetime(lifetime_ms: Option<u64>) -> Result<()> {
@@ -443,6 +451,10 @@ pub struct RunSpec {
     // How long the sandbox may sit idle before it sleeps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sleep_after_ms: Option<u64>,
+
+    // Keeps a copy of what it sleeps in on a second worker.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub sleep_standby: bool,
 
     #[serde(flatten)]
     pub launch: Launch,
@@ -470,6 +482,7 @@ impl RunSpec {
             restart: launch.restart,
             lifetime_ms: launch.lifetime_ms,
             sleep_after_ms: self.sleep_after_ms,
+            sleep_standby: self.sleep_standby,
             auto_remove: self.auto_remove,
             workspaces: Vec::new(),
             mounts: Vec::new(),
@@ -507,8 +520,9 @@ impl Validate for RunSpec {
             auto_remove: self.auto_remove,
             workspaces: !launch.workspaces.is_empty(),
             credentials: !launch.secrets.credentials.is_empty(),
+            pinned: launch.placement.node.is_some(),
         }
-        .validate(self.sleep_after_ms)?;
+        .validate(self.sleep_after_ms, self.sleep_standby)?;
         launch.validate()
     }
 }
@@ -520,14 +534,19 @@ struct Sleeper {
     auto_remove: bool,
     workspaces: bool,
     credentials: bool,
+    pinned: bool,
 }
 
 impl Sleeper {
-    fn validate(&self, sleep_after_ms: Option<u64>) -> Result<()> {
-        let Some(after) = sleep_after_ms else {
+    fn validate(&self, sleep_after_ms: Option<u64>, standby: bool) -> Result<()> {
+        if sleep_after_ms.is_none() && !standby {
             return Ok(());
-        };
-        validate_sleep_after(after)?;
+        }
+
+        if let Some(after) = sleep_after_ms {
+            validate_sleep_after(after)?;
+        }
+
         let refused = if self.runtime != Runtime::Firecracker {
             Some("only a Firecracker sandbox can sleep")
         } else if self.auto_remove {
@@ -536,6 +555,8 @@ impl Sleeper {
             Some("a sandbox with shared workspaces can't sleep")
         } else if self.credentials {
             Some("a sandbox with issued credentials can't sleep")
+        } else if standby && self.pinned {
+            Some("a sandbox pinned to a worker can't have a standby on another one")
         } else {
             None
         };
@@ -598,6 +619,9 @@ pub struct InstanceSpec {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sleep_after_ms: Option<u64>,
+
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub sleep_standby: bool,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workspaces: Vec<WorkspaceMount>,
@@ -702,6 +726,7 @@ impl InstanceSpec {
         expected.tags.clone_from(&self.tags);
         expected.private_network.clone_from(&self.private_network);
         expected.sleep_after_ms = self.sleep_after_ms;
+        expected.sleep_standby = self.sleep_standby;
         // A replica's identity, like its name, is its own; the restored memory
         // holds the source's.
         for name in IDENTITY {
@@ -737,6 +762,19 @@ impl InstanceSpec {
         )))
     }
 
+    // Whether this is the captured spec of the same instance, which may have
+    // moved to another worker since, with its volumes.
+    pub fn continues(&self, captured: &Self) -> bool {
+        let mut expected = captured.clone();
+        expected.placement.node = self.placement.node;
+        if expected.mounts.len() == self.mounts.len() {
+            for (expected, own) in expected.mounts.iter_mut().zip(&self.mounts) {
+                expected.volume = own.volume;
+            }
+        }
+        expected == *self
+    }
+
     pub fn has_exclusive_storage(&self) -> bool {
         exclusive_storage(
             self.mounts.len(),
@@ -767,8 +805,9 @@ impl Validate for InstanceSpec {
             auto_remove: self.auto_remove,
             workspaces: !self.workspaces.is_empty(),
             credentials: !self.secrets.credentials.is_empty(),
+            pinned: self.placement.node.is_some(),
         }
-        .validate(self.sleep_after_ms)?;
+        .validate(self.sleep_after_ms, self.sleep_standby)?;
         self.identity.validate()?;
         ca::validate_delivery(&self.identity)?;
         self.placement.validate()?;

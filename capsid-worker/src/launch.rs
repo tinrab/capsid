@@ -8,6 +8,7 @@ use capsid_attempt::{SupervisorConfig, private_network};
 use capsid_bundle as bundle;
 use capsid_core::files;
 use capsid_dataset as dataset;
+use capsid_disk::{Disk, DiskLease};
 use capsid_egress::gateway::{self, Proxied};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
@@ -155,6 +156,11 @@ impl Worker {
             } else {
                 dataset::check_out(&self.root, &key)?;
             }
+        }
+
+        // An instance may come back to a worker that removed it.
+        if instance.previous_attempt.is_none() {
+            DiskLease::renew(&self.root, Disk::Instance(instance.id))?;
         }
 
         let directory = self.root.attempt(instance.attempt);

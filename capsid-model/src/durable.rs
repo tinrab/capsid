@@ -432,6 +432,7 @@ impl ClassSpec {
             name,
             auto_remove: false,
             sleep_after_ms: None,
+            sleep_standby: false,
             launch: Launch {
                 pull_policy: PullPolicy::Never,
                 argv: self.argv.clone(),

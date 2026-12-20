@@ -37,6 +37,7 @@ pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
                 image_mib: 0,
                 lifetime_ms: None,
                 sleep_after_ms: None,
+                sleep_standby: false,
                 bundles: Vec::new(),
                 runtime: Runtime::Firecracker,
                 workspaces: Vec::new(),

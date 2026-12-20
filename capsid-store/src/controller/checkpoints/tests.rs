@@ -6,18 +6,13 @@ use capsid_host::{
     secret::{Keyring, SealingKey},
 };
 use capsid_model::{
-    Instance, InstanceSpec, NodeId, RuntimeMode, Valid, VolumeMount,
-    checkpoint::{Artifact, Compatibility, Manifest},
-    restart::Policy,
-    time::UnixMillis,
-    volume,
+    Instance, InstanceSpec, NodeId, Valid, VolumeMount, restart::Policy, time::UnixMillis, volume,
 };
-use capsid_protocol::ContentDigest;
 
 use crate::{
     NewInstance, NewSeal, Placement,
     controller::checkpoints::*,
-    testing::{self, new_instance, spec},
+    testing::{self, new_instance, spec, workers},
 };
 
 fn running(store: &mut ControllerStore, name: &str) -> capsid_database::Result<Instance> {
@@ -251,7 +246,7 @@ fn test_a_fork_on_another_worker_reads_from_the_holder_and_an_export_is_the_oper
     let record = complete_capture(&mut store, created)?;
     let exports = |store: &ControllerStore| -> Result<Vec<Checkpoint>> {
         let tx = store.connection.snapshot()?;
-        Ok(worker_work(&tx, source.id)?)
+        Ok(worker_work(&tx, source.id, holder)?)
     };
 
     store.create_instance(on(holder, "beside").fork(record.id))?;
@@ -265,6 +260,7 @@ fn test_a_fork_on_another_worker_reads_from_the_holder_and_an_export_is_the_oper
         checkpoint: record.id,
         holder,
         readers: vec![other],
+        copy: None,
     };
     assert_eq!(store.checkpoint_routes(holder)?, vec![route.clone()]);
     assert_eq!(store.checkpoint_routes(other)?, [route]);
@@ -656,37 +652,6 @@ fn test_a_replica_is_captured_only_while_it_keeps_running_and_never_restored() -
     Ok(())
 }
 
-fn manifest(record: &Checkpoint, spec: &InstanceSpec) -> Manifest {
-    let artifact = || Artifact {
-        size_bytes: 1,
-        digest: ContentDigest::of(b"piece"),
-    };
-    Manifest {
-        mode: RuntimeMode::Confined,
-        version: 1,
-        id: record.id,
-        project: record.project,
-        instance: record.instance,
-        source_attempt: record.source_attempt,
-        spec: spec.clone(),
-        compatibility: Compatibility {
-            uid: 1000,
-            architecture: "x86_64".into(),
-            kernel: "6.1".into(),
-            cpu_digest: ContentDigest::of(b"cpu"),
-            firecracker: artifact(),
-        },
-        memory: artifact(),
-        machine_state: artifact(),
-        private_disk: artifact(),
-        kernel: artifact(),
-        runtime: artifact(),
-        application: artifact(),
-        volumes: spec.mounts.iter().map(|_| artifact()).collect(),
-        left_volumes: Vec::new(),
-    }
-}
-
 #[test]
 fn test_a_seed_gives_a_new_replica_the_volumes_of_its_claims() -> Result {
     let mut store = testing::store()?;
@@ -735,7 +700,7 @@ fn test_a_seed_gives_a_new_replica_the_volumes_of_its_claims() -> Result {
         name: Some("warm".into()),
         keep_running: true,
     })?;
-    record.manifest = Some(manifest(&record, &source.spec));
+    record.manifest = Some(workers::manifest(&store, &record)?);
     record.state = State::Captured;
     store.observe_checkpoint(&record)?;
     record.state = State::Ready;

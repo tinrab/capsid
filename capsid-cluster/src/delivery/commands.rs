@@ -128,7 +128,7 @@ impl Commands {
         if let Some(routes) = &polled.private_routes {
             self.routed
                 .sleepers
-                .replace(routes.routes.sleepers.iter().copied().collect());
+                .replace(routes.routes.sleepers.iter().cloned());
         }
         accepted
     }

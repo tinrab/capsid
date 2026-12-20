@@ -6,7 +6,6 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     task::{Context, Poll},
-    time::Duration,
 };
 
 use capsid_core::len_u64;
@@ -37,9 +36,7 @@ use tokio_util::{
     sync::{CancellationToken, WaitForCancellationFutureOwned},
 };
 
-use crate::{Attachment, Client, DelegatedCopy, Error, Result, exchange};
-
-const COPY_SETUP_TIMEOUT: Duration = Duration::from_secs(45);
+use crate::{Attachment, Client, DelegatedCopy, Error, Result, client::WAKE_TIMEOUT, exchange};
 
 enum Connection {
     Stream { stream: Attachment, drain: bool },
@@ -167,7 +164,7 @@ impl Client {
         match self.copy_response(resource, request).await? {
             CopyResponse::Local(connection) => Ok(connection),
             CopyResponse::Proxy(bytes) => match with_deadline(
-                COPY_SETUP_TIMEOUT,
+                WAKE_TIMEOUT,
                 "delegated copy setup",
                 self.delegate()?.copy(self, &bytes, request),
             )
@@ -192,7 +189,7 @@ impl Client {
             Full::new(Bytes::from(bytes)),
         )?;
         with_deadline(
-            COPY_SETUP_TIMEOUT,
+            WAKE_TIMEOUT,
             "copy setup (retry the original request ID to inspect its receipt)",
             async {
                 let reply = self.exchange(request).await?;

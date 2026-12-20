@@ -1,34 +1,26 @@
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    DesiredState, Instance, ObservedState, RequestId,
-    relocation::Relocation,
-    time::UnixMillis,
-    workload::{Kind, Lifecycle, State, Workload},
+    DesiredState, Instance, InstanceId, ObservedState, VolumeId, WorkloadId,
+    workload::{Kind, Lifecycle, Revision, State, Workload},
 };
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 
-use crate::controller::{
-    ControllerStore,
-    workloads::{
-        created, find, revision,
-        rollout::renew_revision,
-        scaling::{add_replica, retire},
-        update_workload,
-    },
-};
+use crate::controller::workloads::revision;
 
-const WORKLOAD_LAUNCH_EXISTS_BY_REQUEST: &str =
-    "SELECT EXISTS(SELECT 1 FROM workload_launches WHERE request = ?1)";
+const REVISIONS: &str = "SELECT record FROM workload_revisions WHERE workload = ?1";
+
+const UPDATE_REVISION: &str = "UPDATE workload_revisions SET record = ?2 WHERE id = ?1";
 
 // Whether a service's replica can move with its volumes: a stateful
 // service's, or a single-replica service's with named volumes, placed on the
-// cluster, with no rollout in progress, whose replica runs, or whose worker
-// was lost.
+// cluster, with no rollout in progress, whose replica runs or is `settled`:
+// asleep, or on a lost worker. One without volumes moves only asleep, since a
+// running one is replaced by another.
 pub(crate) fn check_movable(
     connection: &Connection,
     workload: &Workload,
     instance: &Instance,
-    lost: bool,
+    settled: bool,
 ) -> Result<()> {
     let definition = revision(connection, workload.revision)?;
     if workload.job.is_some() || definition.spec.kind == Kind::Job {
@@ -47,9 +39,7 @@ pub(crate) fn check_movable(
         ));
     }
 
-    if (definition.mounts.is_empty() && !definition.spec.stateful())
-        || instance.spec.mounts.is_empty()
-    {
+    if instance.spec.mounts.is_empty() && !instance.asleep() {
         return Err(StoreError::conflict(
             "a service without volumes moves by draining its worker",
         ));
@@ -86,7 +76,7 @@ pub(crate) fn check_movable(
         ));
     }
 
-    if !lost
+    if !settled
         && (instance.desired != DesiredState::Running
             || !matches!(instance.observed, ObservedState::Running { .. }))
     {
@@ -95,67 +85,49 @@ pub(crate) fn check_movable(
     Ok(())
 }
 
-impl ControllerStore {
-    // Points the service at its moved volumes: a revision with the same
-    // template resolves named volumes to their new allocations, the replica
-    // on the old worker retires, and a replica with its ordinal, launched
-    // under the move's replacement request, takes its place. Claims resolve
-    // by name at launch, so a stateful workload keeps its revision and its
-    // other replicas. Repeating it does nothing.
-    pub fn remap_service(&mut self, record: &Relocation, wall: UnixMillis) -> Result<()> {
-        let id = record
-            .workload
-            .ok_or_else(|| StoreError::conflict("the move is not a service's"))?;
-        let tx = self.connection.write()?;
-        if records_launch(&tx, record)? {
-            return Ok(());
-        }
-
-        let mut workload = find(&tx, id)?;
-        if workload.state != Lifecycle::Active {
-            return Err(StoreError::conflict("the service is being removed"));
-        }
-
-        let current = revision(&tx, workload.revision)?;
-        if !current.mounts.is_empty() {
-            renew_revision(&tx, &mut workload, &current)?;
-        }
-
-        let drain_timeout_ms = workload.update.drain_timeout_ms;
-        let replica = workload
-            .replicas
-            .iter_mut()
-            .find(|replica| {
-                replica.state
-                    == State::Bound {
-                        instance: record.instance,
-                    }
-            })
-            .ok_or_else(|| StoreError::conflict("the moved replica no longer serves"))?;
-        retire(&tx, replica, drain_timeout_ms)?;
-        // The replacement keeps the ordinal, whose volumes moved with it.
-        let ordinal = replica.ordinal;
-        add_replica(
-            &tx,
-            &mut workload,
-            record.replacement_request,
-            Some(ordinal),
-        )?;
-        update_workload(&tx, &workload, wall)?;
-        tx.commit()?;
-        Ok(())
+// Whether the workload still wants the replica that moves, and as it is.
+pub(crate) fn check_bound(workload: &Workload, instance: InstanceId) -> Result<()> {
+    if workload.state != Lifecycle::Active {
+        return Err(StoreError::conflict("the service is being removed"));
     }
 
-    // The instance a workload launched for a request, once it exists.
-    pub fn find_created_instance(&self, request: RequestId) -> Result<Option<Instance>> {
-        created(&self.connection, request)
+    let settled = workload.replicas.iter().any(|replica| {
+        replica.state == State::Bound { instance }
+            && replica
+                .rollout
+                .as_ref()
+                .is_none_or(|rollout| rollout.phase.terminal())
+    });
+    if !settled {
+        return Err(StoreError::conflict(
+            "the service replaced the replica while it moved",
+        ));
     }
+    Ok(())
 }
 
-fn records_launch(connection: &Connection, record: &Relocation) -> Result<bool> {
-    records::exists(
-        connection,
-        WORKLOAD_LAUNCH_EXISTS_BY_REQUEST,
-        [record.replacement_request],
-    )
+// Points a service's revisions at the volumes that took the place of others,
+// as `(old, new)`. Claims resolve by name and need nothing.
+pub(crate) fn remap_mounts(
+    tx: &Connection,
+    workload: WorkloadId,
+    pairs: &[(VolumeId, VolumeId)],
+) -> Result<()> {
+    for mut revision in records::list::<Revision>(tx, REVISIONS, [workload])? {
+        let before = revision.mounts.clone();
+        for mount in &mut revision.mounts {
+            if let Some((_, new)) = pairs.iter().find(|(old, _)| *old == mount.volume) {
+                mount.volume = *new;
+            }
+        }
+
+        if revision.mounts != before {
+            records::execute(
+                tx,
+                UPDATE_REVISION,
+                params![revision.id, records::encode(&revision)?],
+            )?;
+        }
+    }
+    Ok(())
 }

@@ -43,8 +43,7 @@ struct ReadRequest {
 }
 
 // A checkpoint's files as a reader's connection holds them open, so a copy
-// under way outlives the checkpoint's removal, as when a move removes its
-// checkpoint once the replacement runs.
+// under way outlives the checkpoint's removal.
 struct Held {
     checkpoint: CheckpointId,
     manifest: Vec<u8>,

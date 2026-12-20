@@ -16,7 +16,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{
-        ControllerStore, failure, functions, ledgers, pools, relocations,
+        ControllerStore,
+        dispatch::departures,
+        failure, functions, ledgers, pools, relocations,
         workloads::{self, budget},
     },
     receipts::{self, RequestKind},
@@ -188,7 +190,6 @@ impl ControllerStore {
         }
 
         let mut blockers = Vec::new();
-        // A sandbox a move replaced has no name, but stays until it is removed.
         let instances: Vec<Instance> = records::list(&self.connection, ON_WORKER, [drain.node])?;
         for instance in instances
             .into_iter()
@@ -205,11 +206,17 @@ impl ControllerStore {
             blockers.push(self.instance_blocker(drain, &instance)?);
         }
 
+        // What a sandbox left here stays until it has landed elsewhere.
+        for instance in departures::departed(&self.connection, drain.node)? {
+            blockers.push(Blocker::Moving { instance });
+        }
+
         // A volume that is moving away has no name, but stays until removed.
         let volumes: Vec<Volume> =
             records::list(&self.connection, VOLUMES_ON_WORKER, [drain.node])?;
         for volume in volumes {
             if volume.moving.is_some()
+                || volume.spare
                 || volume.move_error.is_none() && self.volume_movable(&volume, None)?
             {
                 blockers.push(Blocker::MovingVolume { volume: volume.id });
@@ -290,6 +297,12 @@ impl ControllerStore {
                 });
             }
 
+            if instance.asleep() {
+                return Ok(Blocker::Asleep {
+                    instance: instance.id,
+                });
+            }
+
             return Ok(Blocker::DirectInstance {
                 instance: instance.id,
             });
@@ -306,7 +319,7 @@ impl ControllerStore {
         // A service replica with volumes moves as a sandbox does, once its
         // workload's disruption budget allows.
         if relocations::drain_pending(&self.connection, instance, drain.request)? {
-            if relocations::moving(&self.connection, instance)?.is_none()
+            if relocations::moving(&self.connection, instance.id)?.is_none()
                 && let Some(allowance) = budget::held(&self.connection, &workload, instance)?
             {
                 return Ok(Blocker::Budget {
@@ -317,6 +330,12 @@ impl ControllerStore {
             }
 
             return Ok(Blocker::Moving {
+                instance: instance.id,
+            });
+        }
+
+        if instance.asleep() {
+            return Ok(Blocker::Asleep {
                 instance: instance.id,
             });
         }

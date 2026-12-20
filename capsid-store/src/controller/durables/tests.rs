@@ -2,10 +2,11 @@ use std::slice;
 
 use capsid_core::testing::Result;
 use capsid_model::{
-    DesiredState, Instance, InstanceSpec, NamedCreation, NodeId, ObservedState, OperationKind,
-    RequestId, Valid, checkpoint,
+    DesiredState, Instance, InstanceId, InstanceSpec, NamedCreation, NodeId, ObservedState,
+    OperationKind, RequestId, SleepReason, Valid, checkpoint,
     durable::{self, Activity, ClassSpec, ClassState, Inspection, KeyAlarm, Settled, State},
     private_network::{Fencing, Seat},
+    relocation::{self, MoveRequest, Relocation},
     run::RunSource,
     time::UnixMillis,
 };
@@ -14,12 +15,15 @@ use capsid_protocol::{ContentDigest, guest::DURABLE_KEY_VARIABLE};
 use crate::{
     ControllerStore,
     controller::durables::{ClassSource, WorkerContact, durable_routes},
-    testing::{candidate, image_id, new_instance, node, store, valid_name},
+    testing::{candidate, image_id, new_instance, node, store, valid_name, workers::Workers},
 };
 
 const IDLE_MS: u64 = 5000;
 
 const PORT: u16 = 8080;
+
+// When the sandbox of a test moves, long before it counts as idle.
+const MOVING_MS: u64 = 15;
 
 struct Fixture {
     store: ControllerStore,
@@ -389,6 +393,98 @@ fn test_an_idle_checkpoint_resumes_the_sandbox_once_and_is_then_discarded() -> R
     Ok(())
 }
 
+// Copies the sandbox's checkpoint to another worker and hands it over, as a
+// drain does.
+fn moved(
+    fixture: &mut Fixture,
+    workers: &mut Workers,
+    id: InstanceId,
+    wake: bool,
+) -> Result<NodeId> {
+    let (from, to) = (fixture.store.find_instance(id)?.worker, NodeId::new());
+    let request = MoveRequest {
+        request_id: RequestId::new(),
+        node: Some(to),
+        force: false,
+    };
+    let record = fixture.store.create_relocation(id, &request, None)?;
+    if wake {
+        fixture.store.sleep_instance(
+            id,
+            RequestId::new(),
+            SleepReason::Moving,
+            UnixMillis::from_ms(0),
+        )?;
+        workers.run(&mut fixture.store, from)?;
+    }
+    let instance = fixture.store.find_instance(id)?;
+    let checkpoint = fixture
+        .store
+        .resumable_checkpoint(&instance)?
+        .ok_or("nothing to resume from")?;
+    let next = Relocation {
+        node: Some(to),
+        checkpoint: Some(checkpoint.id),
+        wake,
+        state: relocation::State::Copying,
+        ..record.clone()
+    };
+    assert!(fixture.store.advance_relocation(&record, &next)?);
+    let next = fixture.store.copy_for_relocation(&next)?;
+    Workers::run_copies(&mut fixture.store, to)?;
+    // Nothing happens to the durable on the way.
+    let before = fixture.store.inspect_durable("chat", "room-1")?.durable;
+    assert_eq!(fixture.advance(MOVING_MS)?.durable.state, before.state);
+    let next = fixture
+        .store
+        .hand_over_relocation(&next, &[candidate(to)])?;
+    if wake {
+        workers.run(&mut fixture.store, to)?;
+        assert!(fixture.store.land_relocation(&next)?.is_some());
+    }
+    Ok(to)
+}
+
+#[test]
+fn test_a_sandbox_that_moves_running_or_idle_keeps_its_generation() -> Result {
+    let mut fixture = Fixture::with(serde_json::json!({"idle": "checkpoint"}))?;
+    let mut workers = Workers::default();
+    let first = fixture.activate("room-1", 0)?;
+    let instance = fixture.boot(&first)?;
+    workers.run(&mut fixture.store, instance.worker)?;
+    let running = fixture.advance(10)?.durable;
+    assert_eq!(running.state, State::Running);
+
+    let to = moved(&mut fixture, &mut workers, instance.id, true)?;
+    let after = fixture.advance(20)?.durable;
+    assert_eq!(after.state, State::Running);
+    assert_eq!(after.generation, running.generation);
+    assert_eq!(after.instance, Some(instance.id));
+
+    let stopping = fixture.advance(IDLE_MS + 30)?.durable;
+    assert_eq!(stopping.state, State::Stopping);
+    workers.run(&mut fixture.store, to)?;
+    let idle = fixture.advance(IDLE_MS + 40)?.durable;
+    assert_eq!(idle.state, State::Stopped);
+    let last = moved(&mut fixture, &mut workers, instance.id, false)?;
+    let resting = fixture.advance(IDLE_MS + 50)?.durable;
+    assert_eq!(resting.state, State::Stopped);
+    assert_eq!(resting.checkpoint, idle.checkpoint);
+
+    let woken = fixture.activate("room-1", 20_000)?.durable;
+    assert_eq!(woken.state, State::Starting);
+    workers.run(&mut fixture.store, last)?;
+    let woken = fixture.advance(20_010)?.durable;
+    assert_eq!(woken.state, State::Running);
+    assert_eq!(woken.generation, running.generation);
+    let told = &workers.told[&(last, instance.id)];
+    assert_eq!(
+        told.restore.as_ref().map(|restore| restore.checkpoint),
+        idle.checkpoint
+    );
+    Ok(())
+}
+
 #[test]
 fn test_a_slow_start_counts_the_idle_time_from_readiness() -> Result {
     let mut fixture = Fixture::create()?;
@@ -503,7 +599,7 @@ fn test_a_sandbox_with_storage_starts_elsewhere_when_its_worker_is_gone() -> Res
         .observe_instance(old.id, old.attempt, ObservedState::Removed)?;
     assert_eq!(
         fixture.advance(60)?.durable.abandoned,
-        [] as [capsid_model::InstanceId; 0]
+        [] as [InstanceId; 0]
     );
     Ok(())
 }

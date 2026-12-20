@@ -20,6 +20,7 @@ use capsid_model::{
 };
 use capsid_placement::node::Capability;
 use capsid_protocol::copy;
+use capsid_relocation::wake::wake;
 use capsid_store::{NewInstance, Wake as Woken};
 use capsid_worker::{self as worker, UploadAllocation};
 
@@ -295,13 +296,13 @@ impl Request for Wake {
 
     const ADMITS_RESOURCES: bool = true;
 
-    fn run(self, context: Context<'_>) -> Result<Instance> {
+    fn run(self, mut context: Context<'_>) -> Result<Instance> {
         let instance = context.store.find_instance(&self.target)?;
         if instance.awake() {
             return Ok(instance);
         }
 
-        context.store.wake_instance(instance.id, context.wall)?;
+        wake(&mut context, instance.id)?;
         Ok(context.store.find_instance(instance.id)?)
     }
 }
@@ -438,7 +439,7 @@ pub(crate) fn start(
     }
 
     if instance.sleep.is_some() {
-        match context.store.wake_instance(instance.id, context.wall)? {
+        match wake(context, instance.id)? {
             Woken::Waking(Some(operation)) => return Ok(StartReply::Accepted { operation }),
             Woken::Waking(None) => {
                 return Ok(StartReply::Waiting {

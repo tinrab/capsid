@@ -178,6 +178,7 @@ const KINDS: [Kind; 19] = [
             WHERE removed_at <= ?1
                 AND NOT EXISTS (SELECT 1 FROM checkpoints c WHERE c.instance = i.id)
                 AND NOT EXISTS (SELECT 1 FROM workspaces w WHERE w.storage = i.id)
+                AND NOT EXISTS (SELECT 1 FROM departures d WHERE d.instance = i.id)
                 AND NOT EXISTS (
                     SELECT 1 FROM relocations r
                     WHERE r.instance = i.id AND r.state NOT IN ('moved', 'failed'))

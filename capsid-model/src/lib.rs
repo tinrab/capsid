@@ -87,7 +87,7 @@ pub use ids::{
 };
 pub use instance::{
     Attempt, Completion, DesiredState, Instance, ObservedKind, ObservedState, PendingReason, Sleep,
-    SleepReason, StartupStage,
+    SleepReason, Standby, StartupStage,
 };
 pub use mounts::{VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest};
 pub use name::{DURABLE_KEY, IMAGE_ALIAS, NAME, Name, SECRET_NAME, SELECTOR, SecretName, Selector};
@@ -99,7 +99,8 @@ pub use secrets::{
     SecretBindings, SecretReference, restarts_on_change, validate_secret_bindings, validate_secrets,
 };
 pub use spec::{
-    ChildBudget, InstanceSpec, Launch, NamedCreation, PullPolicy, RunSpec, process_defaults,
+    ChildBudget, InstanceSpec, Launch, NamedCreation, PullPolicy, RunSpec, STANDBY_AFTER_MS,
+    WAKE_WAIT_MS, process_defaults,
 };
 pub use valid::{Valid, Validate};
 

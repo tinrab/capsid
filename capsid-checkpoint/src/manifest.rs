@@ -1,4 +1,4 @@
-use std::{env::consts::ARCH, fs, os::unix::fs::MetadataExt as _, path::Path};
+use std::{env::consts::ARCH, fs, path::Path};
 
 use capsid_artifact::image::PreparedImage;
 use capsid_attempt::SupervisorConfig;
@@ -6,7 +6,7 @@ use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, outer_uid};
 use capsid_model::{
     AttemptId, CheckpointId, InstanceId,
-    checkpoint::{Artifact, Compatibility, Manifest, Modified},
+    checkpoint::{Artifact, Compatibility, Manifest},
     versions,
 };
 use capsid_protocol::ContentDigest;
@@ -108,14 +108,6 @@ pub fn verify_manifest(
         }
     }
     Ok(())
-}
-
-pub(crate) fn modified(disk: &Path) -> Result<Modified> {
-    let metadata = fs::metadata(disk)?;
-    Ok(Modified {
-        seconds: metadata.mtime(),
-        nanoseconds: metadata.mtime_nsec(),
-    })
 }
 
 // The files of a checkpoint with what its manifest records of each: the

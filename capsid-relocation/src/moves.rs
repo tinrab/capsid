@@ -1,395 +1,380 @@
-use capsid_cluster_registry::placement::{placement_candidates, restore_candidates};
+use capsid_cluster_registry::placement::{
+    placement_candidates, require_worker, restore_candidates,
+};
 use capsid_controller::Context;
-use capsid_core::ErrorReport;
+use capsid_core::{ErrorReport, units::mib};
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
 use capsid_model::{
-    DesiredState, Instance, InstanceSpec, NodeId, ObservedState, OperationKind, RequestId,
+    DesiredState, Instance, NodeId, ObservedState, RequestId, SleepReason,
     checkpoint::{self, Checkpoint},
-    drain::Mode,
     relocation::{MoveRequest, Relocation, Restored, State, VolumeMove},
     volume::{self, Volume, backup::RestoreRequest},
 };
-use capsid_placement::node::Capability;
+use capsid_placement::{Candidate, node::Capability};
 use capsid_protocol::reason;
-use capsid_store::{ControllerStore, NewInstance};
+use capsid_store::ControllerStore;
 
-// The state a move takes after a step fails: it reverts, and a failed revert
-// ends the move.
+const NOWHERE: &str = "no other online worker can restore this sandbox; its memory needs the CPU, the kernel, and the Firecracker it was running on";
+
+// The state a move takes after a step fails: before it has found a worker,
+// nothing happened to the sandbox, and later it goes back to where it was.
 pub(crate) fn fail(state: State, error: &Error) -> State {
     match state {
-        State::Reverting { reason } => State::Failed {
-            reason: reason::truncate(&format!("{reason}; reverting failed: {}", error.report())),
+        State::Placing => State::Failed {
+            reason: reason::of(error),
         },
-        _ => State::Reverting {
+        State::Returning { reason } => State::Failed {
+            reason: reason::truncate(&format!("{reason}; going back failed: {}", error.report())),
+        },
+        _ => State::Returning {
             reason: reason::of(error),
         },
     }
 }
 
 pub(crate) fn step(context: &mut Context<'_>, record: &mut Relocation) -> Result<()> {
-    let checkpoint = record
-        .checkpoint
-        .map(|id| context.store.find_checkpoint(id))
-        .transpose()?;
-    let source = context.store.find_instance(record.instance)?;
+    let instance = context.store.find_instance(record.instance)?;
+    if instance.desired == DesiredState::Absent {
+        *record = context.store.abandon_relocation(record)?;
+        return Ok(());
+    }
+
     match record.state.clone() {
-        State::Checkpointing => checkpointing(context, record, checkpoint.as_ref(), &source),
-        State::Stopping => stopping(context, record, &source),
-        State::MovingVolumes => moving_volumes(context, record, &source),
-        State::Restoring | State::Starting => starting(context.store, record),
-        // The service retires its old replica itself.
-        State::Removing if record.workload.is_some() => {
-            if source.observed == ObservedState::Removed {
-                record.state = State::Moved;
+        State::Placing => placing(context, record, &instance),
+        State::Sleeping => sleeping(context, record, &instance),
+        State::Stopping => stopping(context, record, &instance),
+        State::Copying => copying(context, record, &instance),
+        State::Landing => landing(context, record, &instance),
+        State::Returning { reason } => {
+            if let Some(returned) = context.store.return_relocation(record, &reason)? {
+                *record = returned;
             }
             Ok(())
-        }
-        State::Removing => removing(context.store, record, checkpoint.as_ref(), &source),
-        State::Reverting { reason } => {
-            reverting(context.store, record, checkpoint.as_ref(), &source, reason)
         }
         State::Moved | State::Failed { .. } => Ok(()),
     }
 }
 
-fn checkpointing(
+fn placing(context: &mut Context<'_>, record: &mut Relocation, instance: &Instance) -> Result<()> {
+    if !context.store.relocation_wanted(record)? {
+        return Err(Error::conflict(
+            "the worker that the sandbox was leaving takes work again",
+        ));
+    }
+
+    if context.store.relocation_queued(record)? {
+        return Err(Error::busy(
+            "another sandbox leaves the worker before this one",
+        ));
+    }
+
+    if context.store.worker_lost(instance.worker)? {
+        // Nobody asked to stop it.
+        record.wake = true;
+        return leave_cold(context, record, instance);
+    }
+
+    if let Some(checkpoint) = context.store.resumable_checkpoint(instance)? {
+        return leave_asleep(context, record, instance, &checkpoint);
+    }
+
+    if instance.sleep.is_some() {
+        return Err(Error::busy("the sandbox is falling asleep or waking"));
+    }
+
+    if instance.desired != DesiredState::Running
+        || !matches!(instance.observed, ObservedState::Running { .. })
+    {
+        return Err(Error::conflict("the sandbox is not running any more"));
+    }
+
+    record.wake = true;
+    leave_running(context, record, instance)
+}
+
+// One at rest needs nothing but its files copied.
+fn leave_asleep(
+    context: &Context<'_>,
+    record: &mut Relocation,
+    instance: &Instance,
+    checkpoint: &Checkpoint,
+) -> Result<()> {
+    let node = copy_target(context, instance, checkpoint, record.node, record.wake)?;
+    set_out(record, instance, node);
+    record.checkpoint = Some(checkpoint.id);
+    record.state = State::Copying;
+    Ok(())
+}
+
+// The workers that can restore a checkpoint, other than the one that has it.
+pub(crate) fn copy_candidates(
+    context: &Context<'_>,
+    checkpoint: &Checkpoint,
+) -> Result<Vec<Candidate>> {
+    let Some(manifest) = checkpoint
+        .manifest
+        .as_ref()
+        .filter(|_| matches!(checkpoint.state, checkpoint::State::Ready))
+    else {
+        return Err(Error::busy("the sandbox is falling asleep"));
+    };
+    let mut candidates = restore_candidates(context.root, context.store, checkpoint, manifest)?;
+    candidates.retain(|candidate| candidate.node != checkpoint.holder);
+    if candidates.is_empty() {
+        return Err(Error::conflict(NOWHERE));
+    }
+    Ok(candidates)
+}
+
+// The worker for a sandbox at rest to go on at.
+fn copy_target(
+    context: &Context<'_>,
+    instance: &Instance,
+    checkpoint: &Checkpoint,
+    named: Option<NodeId>,
+    awake: bool,
+) -> Result<NodeId> {
+    let candidates = copy_candidates(context, checkpoint)?;
+    Ok(context
+        .store
+        .place_relocation(instance, named, awake, &candidates)?)
+}
+
+// Moves a sandbox at rest for somebody who waits for it, to the `named` worker
+// if only that will do.
+pub(crate) fn leave_to_wake(
+    context: &mut Context<'_>,
+    instance: &Instance,
+    named: Option<NodeId>,
+) -> Result<()> {
+    if let Some(moving) = context.store.pending_relocation(instance.id)? {
+        if let Some(blocked) = moving.blocked {
+            return Err(Error::busy(blocked));
+        }
+
+        let wanted = Relocation {
+            wake: true,
+            ..moving.clone()
+        };
+        context.store.advance_relocation(&moving, &wanted)?;
+        return Ok(());
+    }
+
+    // Every caller that waits asks again, so there is no record of a move
+    // before there is a worker for it.
+    let checkpoint = context
+        .store
+        .resumable_checkpoint(instance)?
+        .ok_or_else(|| Error::busy("the sandbox is not at rest"))?;
+    copy_target(context, instance, &checkpoint, named, true)?;
+    let request = MoveRequest {
+        request_id: RequestId::new(),
+        node: None,
+        force: false,
+    };
+    let record = context
+        .store
+        .create_relocation(instance.id, &request, None)?;
+    let mut next = Relocation {
+        wake: true,
+        ..record.clone()
+    };
+    leave_asleep(context, &mut next, instance, &checkpoint)?;
+    context.store.advance_relocation(&record, &next)?;
+    Ok(())
+}
+
+// A running sandbox sleeps to take its memory along. One that can't, for want
+// of a worker that could restore it or by what it is, stops instead if it has
+// volumes, which it starts with elsewhere.
+fn leave_running(
     context: &mut Context<'_>,
     record: &mut Relocation,
-    checkpoint: Option<&Checkpoint>,
-    source: &Instance,
+    instance: &Instance,
 ) -> Result<()> {
-    let checkpoint =
-        checkpoint.ok_or_else(|| Error::internal("a checkpoint move has no checkpoint"))?;
+    let candidates = capturing_candidates(context, instance)?;
+    if candidates.is_empty() {
+        if instance.spec.mounts.is_empty() {
+            return Err(Error::conflict(NOWHERE));
+        }
+        return leave_cold(context, record, instance);
+    }
+
+    let node = context
+        .store
+        .place_relocation(instance, record.node, true, &candidates)?;
+    let slept = context.store.sleep_instance(
+        instance.id,
+        record.request_id,
+        SleepReason::Moving,
+        context.wall,
+    );
+    let sleep = match slept {
+        Ok(asleep) => asleep
+            .sleep
+            .ok_or_else(|| Error::internal("a sandbox put to sleep has no sleep"))?,
+        Err(error)
+            if error.is_infrastructure()
+                || error.is_temporary_refusal()
+                || instance.spec.mounts.is_empty() =>
+        {
+            return Err(error.into());
+        }
+        Err(_) => return leave_cold(context, record, instance),
+    };
+    set_out(record, instance, node);
+    record.checkpoint = Some(sleep.checkpoint);
+    record.state = State::Sleeping;
+    Ok(())
+}
+
+fn leave_cold(
+    context: &mut Context<'_>,
+    record: &mut Relocation,
+    instance: &Instance,
+) -> Result<()> {
+    let candidates = placement_candidates(context.root, context.store)?;
+    let node = context
+        .store
+        .place_relocation(instance, record.node, true, &candidates)?;
+    if !context.store.worker_lost(instance.worker)? {
+        context.store.stop_for_relocation(record)?;
+    }
+
+    set_out(record, instance, node);
+    record.checkpoint = None;
+    record.state = State::Stopping;
+    Ok(())
+}
+
+fn set_out(record: &mut Relocation, instance: &Instance, node: NodeId) {
+    record.node = Some(node);
+    record.volumes = instance
+        .spec
+        .mounts
+        .iter()
+        .map(|mount| VolumeMove {
+            from: mount.volume,
+            request_id: RequestId::new(),
+            to: None,
+            restored: None,
+        })
+        .collect();
+}
+
+// The other workers that could restore the sandbox if it were captured now.
+fn capturing_candidates(context: &Context<'_>, instance: &Instance) -> Result<Vec<Candidate>> {
+    let (root, store) = (context.root, &*context.store);
+    let own = require_worker(root, store, instance.worker, &[])?.restore;
+    let resources = &instance.spec.resources;
+    let needed = mib(u64::from(resources.memory_mib) + u64::from(resources.writable_mib));
+    Ok(placement_candidates(root, store)?
+        .into_iter()
+        .filter(|candidate| {
+            candidate.node != instance.worker
+                && candidate.report.has(Capability::Execution)
+                && own.is_some()
+                && candidate.report.restore == own
+                && candidate.report.capacity.checkpoint_free_bytes >= needed
+        })
+        .collect())
+}
+
+fn sleeping(context: &mut Context<'_>, record: &mut Relocation, instance: &Instance) -> Result<()> {
+    let id = record
+        .checkpoint
+        .ok_or_else(|| Error::internal("a move of a sleeping sandbox has no checkpoint"))?;
+    let checkpoint = context.store.find_checkpoint(id)?;
     match &checkpoint.state {
         checkpoint::State::Ready => {
-            let replacement = replace(context.root, context.store, record, checkpoint, source)?;
-            record.replacement = Some(replacement.id);
-            record.state = State::Restoring;
+            record.state = State::Copying;
+            Ok(())
         }
-        checkpoint::State::Failed { error, .. } => {
-            record.state = State::Failed {
-                reason: reason::truncate(&format!("the checkpoint failed: {error}")),
-            };
+        checkpoint::State::Failed {
+            source_running: true,
+            ..
+        } if !instance.spec.mounts.is_empty() && instance.desired == DesiredState::Running => {
+            leave_cold(context, record, instance)
         }
+        checkpoint::State::Failed { error, .. } => Err(Error::conflict(format!(
+            "the sandbox could not be captured: {error}"
+        ))),
         checkpoint::State::Deleting | checkpoint::State::Deleted => {
-            record.state = State::Failed {
-                reason: "the checkpoint was removed".into(),
-            };
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-fn stopping(context: &mut Context<'_>, record: &mut Relocation, source: &Instance) -> Result<()> {
-    // The target is chosen before the source stops, so a sandbox that has
-    // nowhere to go keeps running.
-    record.node = Some(cold_target(context.root, context.store, record, source)?);
-    if context.store.worker_lost(source.worker)? {
-        record.state = State::MovingVolumes;
-    } else if source.desired == DesiredState::Running {
-        context
-            .store
-            .request_operation(source.id, RequestId::new(), OperationKind::Stop)?;
-    } else if stopped(source) {
-        record.state = State::MovingVolumes;
-    }
-    Ok(())
-}
-
-fn moving_volumes(
-    context: &mut Context<'_>,
-    record: &mut Relocation,
-    source: &Instance,
-) -> Result<()> {
-    let node = record
-        .node
-        .ok_or_else(|| Error::internal("a volume move has no target worker"))?;
-    let mut ready = true;
-    for volume in &mut record.volumes {
-        let to = if let Some(to) = volume.to {
-            to
-        } else {
-            let new = if context.store.find_volume(volume.from)?.state == volume::State::Lost {
-                restore_lost(context.store, volume, node, source)?
-            } else {
-                let request = MoveRequest {
-                    request_id: volume.request_id,
-                    node: Some(node),
-                    force: false,
-                };
-                context
-                    .store
-                    .move_volume(volume.from, &request, node, Some(source.id))?
-            };
-            volume.to = Some(new.id);
-            new.id
-        };
-        match context.store.find_volume(to)?.state {
-            volume::State::Ready => {}
-            volume::State::Creating => ready = false,
-            volume::State::Failed { reason } => {
-                return Err(Error::conflict(format!("a volume did not move: {reason}")));
-            }
-            _ => return Err(Error::conflict("a moved volume was removed")),
-        }
-    }
-
-    if !ready {
-        return Ok(());
-    }
-
-    if record.workload.is_some() {
-        context.store.remap_service(record, context.wall)?;
-    } else {
-        let replacement = start(context.root, context.store, record, source)?;
-        record.replacement = Some(replacement.id);
-    }
-
-    record.state = State::Starting;
-    Ok(())
-}
-
-fn starting(store: &ControllerStore, record: &mut Relocation) -> Result<()> {
-    // The service launches its replacement replica in its own time.
-    if record.replacement.is_none() && record.workload.is_some() {
-        match store.find_created_instance(record.replacement_request)? {
-            Some(replacement) => record.replacement = Some(replacement.id),
-            None => return Ok(()),
-        }
-    }
-
-    let id = record
-        .replacement
-        .ok_or_else(|| Error::internal("a restoring move has no replacement"))?;
-    let replacement = store.find_instance(id)?;
-    if replacement.observed_ready() {
-        record.state = State::Removing;
-        return Ok(());
-    }
-
-    match &replacement.observed {
-        ObservedState::Failed { reason, .. } | ObservedState::Unknown { reason } => {
-            Err(Error::conflict(format!("the replacement failed: {reason}")))
-        }
-        ObservedState::Stopped { .. } | ObservedState::Removed => {
-            Err(Error::conflict("the replacement stopped"))
+            Err(Error::conflict("the sandbox's checkpoint was removed"))
         }
         _ => Ok(()),
     }
 }
 
-fn removing(
-    store: &mut ControllerStore,
-    record: &mut Relocation,
-    checkpoint: Option<&Checkpoint>,
-    source: &Instance,
-) -> Result<()> {
-    let removed = match checkpoint {
-        Some(checkpoint) => remove_checkpoint(store, checkpoint)?,
-        None => true,
-    };
-    if !removed {
-        return Ok(());
-    }
-
-    if source.desired != DesiredState::Absent {
-        store.request_operation(source.id, RequestId::new(), OperationKind::Remove)?;
-    } else if source.observed == ObservedState::Removed {
-        record.state = State::Moved;
-    }
-    Ok(())
-}
-
-fn reverting(
-    store: &mut ControllerStore,
-    record: &mut Relocation,
-    checkpoint: Option<&Checkpoint>,
-    source: &Instance,
-    reason: String,
-) -> Result<()> {
-    let reverted = match checkpoint {
-        Some(checkpoint) => revert(store, record, checkpoint, source)?,
-        // Once the service points at the moved volumes, it owns the
-        // replacement replica; the move only reports the failure.
-        None if record.workload.is_some()
-            && store.workload_launch(record.replacement_request)? =>
-        {
-            true
-        }
-        None => revert_cold(store, record, source)?,
-    };
-    if reverted {
-        record.state = State::Failed { reason };
-    }
-    Ok(())
-}
-
-// Creates the instance that restores the checkpoint on another worker under
-// the source's name; a retried step finds it by its creation request.
-fn replace(
-    root: &StateRoot,
-    store: &mut ControllerStore,
-    record: &Relocation,
-    checkpoint: &Checkpoint,
-    source: &Instance,
-) -> Result<Instance> {
-    let manifest = checkpoint
-        .manifest
-        .as_ref()
-        .ok_or_else(|| Error::conflict("the checkpoint has no complete manifest"))?;
-    let draining = draining(store)?;
-    let candidates: Vec<_> = restore_candidates(root, store, manifest, checkpoint.holder)?
-        .into_iter()
-        .filter(|candidate| candidate.node != source.worker && !draining.contains(&candidate.node))
-        .collect();
-    let mut spec = manifest.spec.clone();
-    spec.name = source.spec.name.clone();
-    repin(&mut spec, record);
-    let new = NewInstance::new(record.replacement_request, spec)
-        .fork(checkpoint.id)
-        .replaces(source.id);
-    let creation = if let Some(node) = record.node {
-        if !candidates.iter().any(|candidate| candidate.node == node) {
-            return Err(Error::conflict(format!(
-                "worker {node} is not an online worker that can restore this sandbox"
-            )));
-        }
-        store.create_instance(new.targeted(node, &candidates))?
-    } else {
-        if candidates.is_empty() {
-            return Err(Error::conflict(
-                "no other online worker can restore this sandbox",
-            ));
-        }
-        store.create_instance(new.scheduled(&candidates))?
-    };
-    Ok(creation.instance)
-}
-
-// A sandbox pinned to its old worker is pinned to the one it moves to.
-fn repin(spec: &mut InstanceSpec, record: &Relocation) {
-    if spec.placement.node.is_some() {
-        spec.placement.node = record.node;
-    }
-}
-
-// Removes the move's checkpoint and answers whether it is gone.
-fn remove_checkpoint(store: &mut ControllerStore, checkpoint: &Checkpoint) -> Result<bool> {
-    match checkpoint.state {
-        checkpoint::State::Deleted => Ok(true),
-        checkpoint::State::Ready | checkpoint::State::Failed { .. } => {
-            store.remove_checkpoint(checkpoint.id, RequestId::new())?;
-            Ok(false)
-        }
-        _ => Ok(false),
-    }
-}
-
-// Removes a replacement, gives the source its name back, restores the source
-// from the checkpoint where it ran, and removes the checkpoint. Answers
-// whether every step is done.
-fn revert(
-    store: &mut ControllerStore,
-    record: &Relocation,
-    checkpoint: &Checkpoint,
-    source: &Instance,
-) -> Result<bool> {
-    if !remove_replacement(store, record)? {
-        return Ok(false);
-    }
-
-    let source = if source.replaced_by.is_some() {
-        store.reclaim_relocated_name(record)?
-    } else {
-        source.clone()
-    };
-    match checkpoint.state {
-        checkpoint::State::Ready
-            if source.attempt == checkpoint.source_attempt
-                && source.desired == DesiredState::Stopped =>
-        {
-            if !store.restart_ready(&source)? {
-                return Ok(false);
-            }
-
-            store.restore_checkpoint(checkpoint.id, RequestId::new())?;
-            Ok(false)
-        }
-        checkpoint::State::Restoring { .. } => Ok(false),
-        _ => remove_checkpoint(store, checkpoint),
-    }
-}
-
-fn stopped(instance: &Instance) -> bool {
-    instance.desired != DesiredState::Running
+fn stopping(context: &Context<'_>, record: &mut Relocation, instance: &Instance) -> Result<()> {
+    let stopped = instance.desired == DesiredState::Stopped
         && matches!(
             instance.observed,
             ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-        )
+        );
+    if stopped && context.store.restart_ready(instance)? {
+        record.state = State::Copying;
+    }
+    Ok(())
 }
 
-// Stops and removes a move's replacement, and answers whether it is gone.
-fn remove_replacement(store: &mut ControllerStore, record: &Relocation) -> Result<bool> {
-    let Some(id) = record.replacement else {
-        return Ok(true);
-    };
-    let replacement = store.find_instance(id)?;
-    let stopped = matches!(
-        replacement.observed,
-        ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-    );
-    match replacement.desired {
-        DesiredState::Absent => Ok(replacement.observed == ObservedState::Removed),
-        _ if stopped => {
-            store.request_operation(id, RequestId::new(), OperationKind::Remove)?;
-            Ok(false)
-        }
-        DesiredState::Running => {
-            store.request_operation(id, RequestId::new(), OperationKind::Stop)?;
-            Ok(false)
-        }
-        DesiredState::Stopped => Ok(false),
+fn copying(context: &mut Context<'_>, record: &mut Relocation, instance: &Instance) -> Result<()> {
+    let node = record
+        .node
+        .ok_or_else(|| Error::internal("a move under way has no target worker"))?;
+    let candidates = placement_candidates(context.root, context.store)?;
+    if !candidates.iter().any(|candidate| candidate.node == node)
+        || context.store.worker_unavailable(node)?.is_some()
+    {
+        return Err(Error::conflict(format!("worker {node} went away")));
     }
+
+    let mut lost = false;
+    for volume in &mut record.volumes {
+        if volume.to.is_none()
+            && context.store.find_volume(volume.from)?.state == volume::State::Lost
+        {
+            volume.to = Some(restore_lost(context.store, volume, node, instance)?.id);
+            lost = true;
+        }
+    }
+
+    // The caller saves what the backups became.
+    if lost {
+        return Ok(());
+    }
+
+    *record = context.store.copy_for_relocation(record)?;
+    if context.store.relocation_copied(record)? {
+        *record = context.store.hand_over_relocation(record, &candidates)?;
+    } else if context.store.worker_lost(record.from)? && record.checkpoint.is_some() {
+        return Err(Error::conflict(
+            "its worker was lost before the sandbox was copied",
+        ));
+    }
+    Ok(())
 }
 
-// An online worker other than the source's, not draining, that runs
-// instances and has room for every volume the sandbox mounts; the
-// requested worker if the move names one.
-fn cold_target(
-    root: &StateRoot,
-    store: &ControllerStore,
-    record: &Relocation,
-    source: &Instance,
-) -> Result<NodeId> {
-    let mut size_mib = 0;
-    for volume in &record.volumes {
-        size_mib += store.find_volume(volume.from)?.spec.size_mib;
+fn landing(context: &mut Context<'_>, record: &mut Relocation, instance: &Instance) -> Result<()> {
+    match &instance.observed {
+        // It may have finished already.
+        ObservedState::Stopped { outcome: Some(_) } => {}
+        _ if instance.observed_ready() => {}
+        ObservedState::Failed { reason, .. } | ObservedState::Unknown { reason } => {
+            return Err(Error::conflict(format!(
+                "the sandbox failed on its new worker: {reason}"
+            )));
+        }
+        ObservedState::Stopped { outcome: None } | ObservedState::Removed => {
+            return Err(Error::conflict("the sandbox stopped on its new worker"));
+        }
+        _ => return Ok(()),
     }
 
-    let draining = draining(store)?;
-    for candidate in placement_candidates(root, store)? {
-        if candidate.node == source.worker
-            || record.node.is_some_and(|node| node != candidate.node)
-            || draining.contains(&candidate.node)
-            || !candidate.report.has(Capability::Volumes)
-            || !candidate.report.has(Capability::Execution)
-            || !store.admits_rules(source, &candidate.report)?
-        {
-            continue;
-        }
-
-        if store
-            .admit_volume(candidate.node, &candidate.report, size_mib)
-            .is_ok()
-        {
-            return Ok(candidate.node);
-        }
+    if let Some(landed) = context.store.land_relocation(record)? {
+        *record = landed;
     }
-    Err(Error::busy(
-        "no other online worker has room for the sandbox and its volumes",
-    ))
+    Ok(())
 }
 
 // Fills a new volume on the target from the newest backup of a volume that
@@ -416,79 +401,4 @@ fn restore_lost(
         node: Some(node),
     };
     Ok(store.restore_volume(volume.from, &request, node, Some(source.id))?)
-}
-
-// Creates the replacement that starts cold on the target with the moved
-// volumes under the source's name; a retried step finds it by its creation
-// request.
-fn start(
-    root: &StateRoot,
-    store: &mut ControllerStore,
-    record: &Relocation,
-    source: &Instance,
-) -> Result<Instance> {
-    let node = record
-        .node
-        .ok_or_else(|| Error::internal("a volume move has no target worker"))?;
-    let mut spec = source.spec.clone();
-    // A restore already remapped the source's mounts to the new volumes.
-    for mount in &mut spec.mounts {
-        mount.volume = record
-            .volumes
-            .iter()
-            .find(|volume| volume.from == mount.volume || volume.to == Some(mount.volume))
-            .and_then(|volume| volume.to)
-            .ok_or_else(|| Error::internal("a mounted volume did not move"))?;
-    }
-
-    repin(&mut spec, record);
-    let candidates = placement_candidates(root, store)?;
-    let new = NewInstance::new(record.replacement_request, spec)
-        .replaces(source.id)
-        .targeted(node, &candidates);
-    Ok(store.create_instance(new)?.instance)
-}
-
-// Removes a replacement, gives the source its name back, and starts the
-// source again where its volumes still are. A volume that already moved
-// stays moved, and the source stays stopped. Answers whether every step is
-// done.
-fn revert_cold(
-    store: &mut ControllerStore,
-    record: &Relocation,
-    source: &Instance,
-) -> Result<bool> {
-    if !remove_replacement(store, record)? {
-        return Ok(false);
-    }
-
-    let source = if source.replaced_by.is_some() {
-        store.reclaim_relocated_name(record)?
-    } else {
-        source.clone()
-    };
-    for volume in &record.volumes {
-        let old = store.find_volume(volume.from)?;
-        if old.moving.is_some() {
-            return Ok(false);
-        }
-
-        if old.state != volume::State::Ready {
-            return Ok(true);
-        }
-    }
-
-    if stopped(&source) {
-        store.request_operation(source.id, RequestId::new(), OperationKind::Start)?;
-    }
-    Ok(true)
-}
-
-pub(crate) fn draining(store: &ControllerStore) -> Result<Vec<NodeId>> {
-    Ok(store
-        .list_node_policies()?
-        .into_iter()
-        .filter(|policy| matches!(policy.mode, Mode::Draining { .. }))
-        .map(|policy| policy.node)
-        .collect())
 }

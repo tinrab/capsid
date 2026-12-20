@@ -30,12 +30,14 @@ capsid-preparation.workspace = true
 capsid-protocol.workspace = true
 capsid-proxy.workspace = true
 capsid-publication.workspace = true
+capsid-relocation.workspace = true
 capsid-store.workspace = true
 capsid-task.workspace = true
 rustix = { workspace = true, features = ["process"] }
 
 [dev-dependencies]
 capsid-artifact = { workspace = true, features = ["testing"] }
+capsid-cluster-registry = { workspace = true, features = ["testing"] }
 capsid-controller = { workspace = true, features = ["testing"] }
 capsid-host = { workspace = true, features = ["testing"] }
 capsid-store = { workspace = true, features = ["testing"] }

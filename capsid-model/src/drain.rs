@@ -46,7 +46,14 @@ pub enum Blocker {
         instance: InstanceId,
     },
 
-    // A standalone sandbox the drain moves to another worker.
+    // A sleeping sandbox that no other worker could take: its memory needs the
+    // same CPU, kernel, and Firecracker.
+    Asleep {
+        instance: InstanceId,
+    },
+
+    // A sandbox the drain moves to another worker, or what one left here until
+    // it has landed.
     Moving {
         instance: InstanceId,
     },
@@ -128,6 +135,7 @@ impl Blocker {
         matches!(
             self,
             Self::DirectInstance { .. }
+                | Self::Asleep { .. }
                 | Self::Pinned { .. }
                 | Self::Volume { .. }
                 | Self::Service {

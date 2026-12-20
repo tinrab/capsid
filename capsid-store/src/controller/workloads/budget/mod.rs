@@ -132,7 +132,7 @@ fn replica_ready(connection: &Connection, replica: &Replica) -> Result<bool> {
 }
 
 pub(crate) fn instance_ready(connection: &Connection, instance: &Instance) -> Result<bool> {
-    if !instance.serves_traffic() || relocations::moving(connection, instance)?.is_some() {
+    if !instance.serves_traffic() || relocations::moving(connection, instance.id)?.is_some() {
         return Ok(false);
     }
     Ok(failure::unavailable(connection, instance.worker)?.is_none())

@@ -8,7 +8,8 @@ use capsid_placement::{Candidate, Choice};
 use rusqlite::Connection;
 
 use crate::controller::{
-    ControllerStore, dispatch,
+    ControllerStore,
+    dispatch::{self, departures},
     instances::{self, request_in_transaction, update_instance},
     placement,
     projects::policy,
@@ -117,6 +118,10 @@ pub(crate) fn start_again(
 ) -> Result<()> {
     let Choice { node: target, gpu } = placement::admit_restart(tx, instance, candidates)?;
     placement::admit_node(tx, target)?;
+    if target != instance.worker {
+        departures::hand_over(tx, instance.id, target)?;
+    }
+
     request_in_transaction(tx, None, instance.id, request, OperationKind::Start, origin)?;
     // It may get another kind of GPU than the last time, or another speed.
     let network_mib = policy::network_mib(tx, instance.project)?;
@@ -125,10 +130,6 @@ pub(crate) fn start_again(
         started.gpu_kind = gpu;
         started.network_mib = network_mib;
         update_instance(tx, &started)?;
-    }
-
-    if target != instance.worker {
-        dispatch::rehome(tx, instance.id, target)?;
     }
     Ok(())
 }

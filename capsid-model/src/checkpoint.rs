@@ -190,9 +190,14 @@ pub struct Checkpoint {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub export: Option<Export>,
 
-    // A durable sandbox's idle checkpoint, which may include volumes: it
+    // The copy of it on another worker than the one that holds it, made for
+    // its sandbox to wake there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<Copied>,
+
+    // The checkpoint a sandbox sleeps in, or a durable one is idle in: it
     // restores only into its own instance before that instance runs again,
-    // and is never forked, exported, or moved.
+    // is never forked or shared, and leaves its worker only with its sandbox.
     #[serde(default, skip_serializing_if = "is_default")]
     pub in_place: bool,
 
@@ -232,6 +237,16 @@ pub struct ReplicaOf {
     pub workload: WorkloadId,
 
     pub ordinal: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Copied {
+    pub node: NodeId,
+
+    // The worker reported that it has all of it.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub whole: bool,
 }
 
 // A copy of a worker's checkpoint on the controllers, from which any
@@ -287,7 +302,8 @@ pub struct RestoreReply {
 }
 
 // Who reads a checkpoint from the worker that holds it: the workers of the
-// attempts that restore it. Both ends find it in their route table.
+// attempts that restore it, and the one that gets a copy. Both ends find it in
+// their route table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckpointRoute {
@@ -296,6 +312,9 @@ pub struct CheckpointRoute {
     pub holder: NodeId,
 
     pub readers: Vec<NodeId>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<Copied>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

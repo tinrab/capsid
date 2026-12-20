@@ -238,6 +238,10 @@ impl WorkerJournal {
         let incoming = &command.instance;
         let previous = get_intent(&tx, incoming.id)?;
         match &previous {
+            Some(old) if returned(old, incoming) => {
+                admit_intent(&tx, delivery)?;
+                drop_attempts(&tx, incoming.id, &ownership.attempts)?;
+            }
             Some(old) => retire_attempts(&tx, old, incoming, &ownership.attempts)?,
             None => admit_intent(&tx, delivery)?,
         }
@@ -398,7 +402,8 @@ impl WorkerJournal {
             .into_iter()
             .flat_map(|intent| intent.checkpoints)
             .filter(|record| {
-                matches!(record.state, State::Ready) && record.export == Some(Export::Requested)
+                matches!(record.state, State::Ready | State::Restoring { .. })
+                    && record.export == Some(Export::Requested)
             })
             .collect())
     }
@@ -631,12 +636,13 @@ fn retire_attempts(
         ));
     }
 
-    let retained = attempts(connection, incoming.id)?;
     if old.instance.attempt != incoming.attempt {
         let proof = get_attempt(connection, old.instance.attempt)?;
         // An unknown outcome is fine once termination is confirmed:
         // the controller retries one only under `unless_stopped`.
-        if retained.iter().any(|a| a.id == incoming.attempt)
+        if attempts(connection, incoming.id)?
+            .iter()
+            .any(|a| a.id == incoming.attempt)
             || incoming.previous_attempt != Some(old.instance.attempt)
             || !matches!(
                 old.instance.observed,
@@ -656,21 +662,40 @@ fn retire_attempts(
         ));
     }
 
-    for attempt in retained {
+    drop_attempts(connection, incoming.id, commanded)
+}
+
+// Whether an instance that left this worker, which removed what it had, comes
+// back from another one.
+fn returned(old: &Intent, incoming: &Instance) -> bool {
+    matches!(old.instance.observed, ObservedState::Removed)
+        && old.instance.project == incoming.project
+        && old.instance.attempt != incoming.attempt
+        && incoming.desired == DesiredState::Running
+}
+
+// Forgets the attempts that the controller no longer names, whose resources
+// must be gone.
+fn drop_attempts(
+    connection: &Connection,
+    instance: InstanceId,
+    commanded: &HashSet<AttemptId>,
+) -> Result<()> {
+    for attempt in attempts(connection, instance)? {
         if commanded.contains(&attempt.id) {
             continue;
         }
 
-        if get_attempt(connection, attempt.id)?.is_none_or(|p| {
-            p.instance != incoming.id || p.cleanup != CleanupState::ResourcesRemoved
-        }) {
+        if get_attempt(connection, attempt.id)?
+            .is_none_or(|p| p.instance != instance || p.cleanup != CleanupState::ResourcesRemoved)
+        {
             return Err(StoreError::conflict(
                 "command drops an attempt before resource removal",
             ));
         }
 
         records::execute(connection, DROP_ATTEMPT, [attempt.id])?;
-        retire_attempt(connection, attempt.id, incoming.id)?;
+        retire_attempt(connection, attempt.id, instance)?;
         forget_removed(connection, attempt.id)?;
     }
     Ok(())

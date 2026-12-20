@@ -167,6 +167,12 @@ CREATE TABLE IF NOT EXISTS execution_assignments (
     instance TEXT PRIMARY KEY,
     record TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS departures (
+    instance TEXT NOT NULL REFERENCES instances(id),
+    node TEXT NOT NULL,
+    record TEXT NOT NULL,
+    PRIMARY KEY(instance, node)
+);
 CREATE TABLE IF NOT EXISTS remote_attempt_logs (
     attempt TEXT PRIMARY KEY,
     instance TEXT NOT NULL REFERENCES instances(id),

@@ -247,10 +247,23 @@ pub struct Moving {
 
     pub export: Export,
 
-    // A restore from a backup: the stopped instances that mount the old
+    pub purpose: Purpose,
+}
+
+// What a new allocation of a volume is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Purpose {
+    // It takes over the name, and the old allocation goes.
+    Move,
+
+    // The same, filled from a backup: the stopped instances that mount the old
     // allocation mount the new one once it is ready.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub restore: bool,
+    Restore,
+
+    // A spare that takes over only when the sandbox that mounts the volume is
+    // handed over to its worker.
+    Spare,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -288,6 +301,11 @@ pub struct Volume {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<Owner>,
+
+    // Nothing finds it by name or mounts it: the copy of a volume made ahead of
+    // a handover, or after one, the original until the sandbox has landed.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub spare: bool,
 
     pub id: VolumeId,
 

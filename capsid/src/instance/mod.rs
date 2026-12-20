@@ -121,7 +121,7 @@ pub(crate) enum Command {
     },
 
     #[command(
-        about = "Move a running standalone sandbox to another worker: it pauses into a checkpoint and a replacement with the same name restores it there. A sandbox that mounts volumes stops instead, its volumes move, and the replacement starts cold"
+        about = "Move a sandbox to another worker, with its memory, its files, and its volumes. One that sleeps moves asleep. Where no other worker can restore its memory, a sandbox with volumes stops and starts afresh with them"
     )]
     Move {
         target: Selector,
@@ -251,15 +251,16 @@ async fn result(
 async fn moves(client: &Client, output: Output) -> Result<ExitCode> {
     let records: Vec<Relocation> = client.get(route::RELOCATIONS).await?;
     let now = UnixMillis::now();
-    let mut table = Table::new("ID\tNAME\tSTATE\tREPLACEMENT\tRESTORED_FROM");
+    let mut table = Table::new("ID\tNAME\tSTATE\tFROM\tTO\tRESTORED_FROM");
     for record in &records {
         table.row(format_args!(
-            "{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}",
             record.id,
             record.name,
             relocation_state(&record.state),
+            record.from,
             record
-                .replacement
+                .node
                 .map_or_else(|| "-".to_owned(), |id| id.to_string()),
             restored_from(&record.volumes, now),
         ));
@@ -289,8 +290,6 @@ pub(crate) async fn follow_move(
     Ok(())
 }
 
-// A move checkpoints the sandbox, or stops it and moves its volumes, copies
-// the data through the controllers, and starts it on the target worker.
 async fn wait_moved(client: &Client, record: Relocation) -> Result<Relocation> {
     let path = route::relocation(record.id);
     wait::until_changed(
@@ -334,13 +333,12 @@ fn restored_from(volumes: &[VolumeMove], now: UnixMillis) -> String {
 
 fn relocation_state(state: &State) -> String {
     match state {
-        State::Checkpointing => "checkpointing".into(),
+        State::Placing => "placing".into(),
+        State::Sleeping => "falling asleep".into(),
         State::Stopping => "stopping".into(),
-        State::MovingVolumes => "moving volumes".into(),
-        State::Starting => "starting".into(),
-        State::Restoring => "restoring".into(),
-        State::Reverting { reason } => format!("reverting: {reason}"),
-        State::Removing => "removing".into(),
+        State::Copying => "copying".into(),
+        State::Landing => "landing".into(),
+        State::Returning { reason } => format!("returning: {reason}"),
         State::Moved => "moved".into(),
         State::Failed { reason } => format!("failed: {reason}"),
     }

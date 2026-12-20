@@ -40,6 +40,11 @@ pub(crate) fn inspect(
     let instances = database.instances()?;
     let mut dependencies = Vec::new();
     for instance in instances {
+        // Nothing of it is on its worker yet.
+        if instance.arrived {
+            continue;
+        }
+
         let node = instance.worker;
         let recovered = database.recovery_ownership(&instance)?;
         let cleanup = recovered.ownership.map(|ownership| ownership.cleanup);
@@ -74,6 +79,19 @@ pub(crate) fn inspect(
             });
         }
     }
+
+    // Its resources there go once it has landed elsewhere.
+    dependencies.extend(
+        database
+            .departures()?
+            .into_iter()
+            .map(|(instance, _)| RemoteInstance {
+                node: instance.worker,
+                instance: instance.id,
+                attempt: instance.attempt,
+                cleanup: Some(CleanupState::TerminationConfirmed),
+            }),
+    );
 
     let leases = database.remote_management()?;
     for lease in leases.into_iter().filter(|lease| !lease.state.released()) {

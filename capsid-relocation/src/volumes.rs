@@ -27,8 +27,8 @@ pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
         }
     }
 
-    for old in context.store.advance_volume_moves()? {
-        volumes::discard(context.root, old.id)?;
+    for volume in context.store.advance_volume_moves()? {
+        volumes::discard(context.root, volume.id)?;
     }
 
     context.store.schedule_backups(context.wall)?;

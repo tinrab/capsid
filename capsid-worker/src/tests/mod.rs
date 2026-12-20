@@ -120,6 +120,7 @@ fn uncreated_attempt(
             image_mib: 0,
             lifetime_ms: None,
             sleep_after_ms: None,
+            sleep_standby: false,
             runtime: InstanceRuntime::Firecracker,
             workspaces: Vec::new(),
             private_network: None,

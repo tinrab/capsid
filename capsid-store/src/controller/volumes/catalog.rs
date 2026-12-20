@@ -134,6 +134,7 @@ pub(crate) fn insert_new(
         moving: None,
         move_error: None,
         owner: None,
+        spare: false,
         backup: None,
         backups: None,
         id: VolumeId::new(),

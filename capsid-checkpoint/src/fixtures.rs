@@ -21,6 +21,7 @@ pub(crate) fn spec() -> InstanceSpec {
         image_mib: 0,
         lifetime_ms: None,
         sleep_after_ms: None,
+        sleep_standby: false,
         runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: None,

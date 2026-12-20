@@ -1,7 +1,12 @@
-use capsid_cluster_protocol::sessions::{Availability, Node};
+use capsid_cluster_protocol::sessions::{Availability, FRESH_MS, Node};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
-use capsid_model::{NodeId, certificate::EdgeTls, checkpoint::Manifest, cluster::Role};
+use capsid_model::{
+    NodeId,
+    certificate::EdgeTls,
+    checkpoint::{Checkpoint, Manifest},
+    cluster::Role,
+};
 use capsid_placement::{
     Candidate,
     node::{Capability, Report},
@@ -106,21 +111,34 @@ pub fn placement_candidates(root: &StateRoot, store: &ControllerStore) -> Result
         .collect())
 }
 
-// The placement candidates that can restore a checkpoint with this manifest,
-// kept by `holder`.
+// Whether a worker sent its last heartbeat in time. One that died a moment ago
+// didn't, but counts as online until it has been silent for `LIVE_MS`.
+pub fn heard_from(root: &StateRoot, store: &ControllerStore, node: NodeId) -> Result<bool> {
+    Ok(worker_inventory(root, store)?.is_some_and(|(_, nodes)| {
+        nodes
+            .iter()
+            .find(|listed| listed.id == node)
+            .and_then(|listed| listed.observation_age_ms)
+            .is_some_and(|age| age < FRESH_MS)
+    }))
+}
+
+// The placement candidates that can restore a checkpoint with this manifest.
 pub fn restore_candidates(
     root: &StateRoot,
     store: &ControllerStore,
+    checkpoint: &Checkpoint,
     manifest: &Manifest,
-    holder: NodeId,
 ) -> Result<Vec<Candidate>> {
-    // The worker that captured it has the files; any other one needs room for
-    // a copy.
+    let copying = checkpoint.copy.as_ref().map(|copy| copy.node);
+    // A worker that has the files, or has begun to copy them, needs no more room
+    // for them.
     Ok(placement_candidates(root, store)?
         .into_iter()
         .filter(|candidate| {
             candidate.report.has(Capability::Execution)
-                && (candidate.node == holder
+                && (candidate.node == checkpoint.holder
+                    || Some(candidate.node) == copying
                     || candidate.report.capacity.checkpoint_free_bytes >= manifest.size_bytes())
                 && candidate.report.restore.as_ref() == Some(&manifest.compatibility)
         })

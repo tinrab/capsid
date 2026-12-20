@@ -8,7 +8,7 @@ use crate::{
     load::Wakes,
     private_network::{
         CallRoute, Canary, DurableRoute, Endpoint, HttpRule, Identity, LedgerRoute, Routes, Seat,
-        ServeRoute,
+        ServeRoute, Sleeper,
     },
 };
 
@@ -45,7 +45,7 @@ pub(crate) struct Packed {
     held_ledgers: Vec<LedgerId>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    sleepers: Vec<InstanceId>,
+    sleepers: Vec<Sleeper>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -321,7 +321,10 @@ mod tests {
                 call_only: false,
             }],
             held_ledgers: vec![LedgerId::new()],
-            sleepers: vec![InstanceId::new()],
+            sleepers: vec![Sleeper {
+                instance: InstanceId::new(),
+                arrived: vec![],
+            }],
         };
         // One backend admits fewer, and keeps a list of its own.
         routes.serves[0].callers.truncate(1);

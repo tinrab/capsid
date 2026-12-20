@@ -149,6 +149,10 @@ pub struct Template {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sleep_after_ms: Option<u64>,
 
+    // Keeps a copy of what the replica sleeps in on a second worker.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub sleep_standby: bool,
+
     #[serde(flatten)]
     pub launch: Launch,
 }
@@ -213,9 +217,9 @@ impl Validate for Spec {
             ));
         }
 
-        if self.replicas > 1 && self.template.sleep_after_ms.is_some() {
+        if self.replicas > 1 && self.template.sleeps() {
             return Err(Error::invalid(
-                "sleep_after_ms requires a service with one replica",
+                "sleep_after_ms and sleep_standby require a service with one replica",
             ));
         }
         self.template.validate()
@@ -223,11 +227,15 @@ impl Validate for Spec {
 }
 
 impl Template {
+    pub fn sleeps(&self) -> bool {
+        self.sleep_after_ms.is_some() || self.sleep_standby
+    }
+
     pub fn validate_autoscale(&self, policy: &autoscale::Policy) -> Result<()> {
         policy.validate()?;
-        if self.sleep_after_ms.is_some() {
+        if self.sleeps() {
             return Err(Error::invalid(
-                "sleep_after_ms and autoscaling don't go together; min_replicas = 0 stops an idle service",
+                "a service that sleeps can't autoscale; min_replicas = 0 stops an idle service",
             ));
         }
 
@@ -393,6 +401,7 @@ impl Template {
             name,
             auto_remove: false,
             sleep_after_ms: self.sleep_after_ms,
+            sleep_standby: self.sleep_standby,
             launch: self.launch.clone(),
         }
     }
@@ -451,8 +460,10 @@ impl Validate for Template {
             }
         }
 
-        if self.sleep_after_ms.is_some() && self.kind != Kind::Service {
-            return Err(Error::invalid("only a service takes sleep_after_ms"));
+        if self.sleeps() && self.kind != Kind::Service {
+            return Err(Error::invalid(
+                "only a service takes sleep_after_ms and sleep_standby",
+            ));
         }
 
         if launch

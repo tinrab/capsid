@@ -23,6 +23,7 @@ fn named(name: &str) -> Result<NamedCreation> {
             name: valid_name(name),
             auto_remove: false,
             sleep_after_ms: None,
+            sleep_standby: false,
             launch: Launch::new("local-name".to_owned()),
         },
         manifest: capsid_protocol::ContentDigest::read(b"original manifest".as_slice())?,

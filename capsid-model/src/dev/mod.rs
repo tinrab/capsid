@@ -171,6 +171,10 @@ pub struct Dev {
     // before it sleeps; 0 for never.
     #[serde(default = "default_sleep_after_ms")]
     pub sleep_after_ms: u64,
+
+    // Whether they keep a copy of what they sleep in on a second worker.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub sleep_standby: bool,
 }
 
 impl Default for Dev {
@@ -180,6 +184,7 @@ impl Default for Dev {
             prebuild: Vec::new(),
             import: Vec::new(),
             sleep_after_ms: default_sleep_after_ms(),
+            sleep_standby: false,
         }
     }
 }
@@ -194,6 +199,7 @@ impl Dev {
 
         let mut sleeping = spec.clone();
         sleeping.template.sleep_after_ms = Some(self.sleep_after_ms);
+        sleeping.template.sleep_standby |= self.sleep_standby;
         sleeping.validate()?;
         *spec = sleeping;
         Ok(())

@@ -1,11 +1,16 @@
-use std::{fs::File, io::Read, path::Path};
+use std::{
+    fs::{self, File},
+    io::Read,
+    os::unix::fs::MetadataExt as _,
+    path::Path,
+};
 
 use capsid_core::len_u64;
 use capsid_error::{Error, Result};
 use capsid_host::MANIFEST;
-use capsid_model::checkpoint::Artifact;
+use capsid_model::checkpoint::{Artifact, Modified};
 use capsid_protocol::Hasher;
-use rustix::fs::{Mode, OFlags, open};
+use rustix::fs::{Mode, OFlags, Timespec, Timestamps, UTIME_OMIT, futimens, open};
 
 const READ_BUFFER_BYTES: usize = 64 * 1024;
 
@@ -34,6 +39,35 @@ pub fn read_manifest(folder: &Path, max_bytes: u64) -> Result<Vec<u8>> {
         )));
     }
     Ok(bytes)
+}
+
+// When a file was last written to, which is how a checkpoint recognizes the
+// volumes it left in place.
+pub fn modified(path: &Path) -> Result<Modified> {
+    let metadata = fs::metadata(path)?;
+    Ok(Modified {
+        seconds: metadata.mtime(),
+        nanoseconds: metadata.mtime_nsec(),
+    })
+}
+
+// Gives a copy the time its source was last written to.
+pub fn set_modified(file: &File, modified: Modified) -> Result<()> {
+    futimens(
+        file,
+        &Timestamps {
+            last_access: Timespec {
+                tv_sec: 0,
+                tv_nsec: UTIME_OMIT,
+            },
+            last_modification: Timespec {
+                tv_sec: modified.seconds,
+                tv_nsec: modified.nanoseconds,
+            },
+        },
+    )?;
+    file.sync_all()?;
+    Ok(())
 }
 
 pub fn inspect_artifact(path: &Path) -> Result<Artifact> {

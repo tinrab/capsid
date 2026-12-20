@@ -11,6 +11,12 @@ a sandbox on a private network sleeps and wakes serving its service;
 and `stop` discards the checkpoint it sleeps in, so the next start boots it
 afresh. A guest that frees 512 MiB gives it back to the host through the
 balloon, booted and after a wake.
+
+With `--cluster`, two workers have room for one sandbox each: a sleeper whose
+worker is full wakes on the other one with its memory, its files, and its
+volume, and a call to its published port follows it to a worker it moved to
+asleep. A sandbox with a standby outlives its worker: killed, it wakes on the
+other one, and forgotten, it sleeps on there.
 """
 
 import json
@@ -20,9 +26,11 @@ import time
 import urllib.request
 
 from acceptance_arguments import suite_parser
+from acceptance_http import fetch
 from acceptance_process import resources, terminal
 from acceptance_suite import suite
 from cli_session import CliSession
+from cluster_fixture import Cluster
 
 IMAGE = "docker.io/library/python:3.13-slim"
 
@@ -35,6 +43,16 @@ BACKGROUND = (
     "setsid sleep 1d </dev/null >/dev/null 2>&1 & echo $! > /root/pid; "
     "cd /root && setsid python3 -m http.server 8000 </dev/null >/dev/null 2>&1 &"
 )
+
+# Counts in memory only, and writes each number to the volume.
+COUNT = """
+import itertools, os, time
+for number in itertools.count(1):
+    with open("/work/next", "w") as out:
+        out.write(str(number))
+    os.rename("/work/next", "/work/count")
+    time.sleep(0.05)
+"""
 
 ALIVE = "kill -0 $(cat /root/pid) && cat /root/note"
 
@@ -77,7 +95,7 @@ HOLD = (
 # An idle minute, the worker's two-second reports, and the capture.
 SLEEP_WAIT = 180
 
-WAKE_WAIT = 150
+WAKE_WAIT = 180
 
 
 def free_port():
@@ -86,9 +104,270 @@ def free_port():
         return probe.getsockname()[1]
 
 
+class Sleeper:
+    """A sandbox whose processes and files tell whether it is still the same."""
+
+    def __init__(self, session, name, image, *options, volume=False):
+        self.session = session
+        self.name = name
+        self.volume = volume
+        session.command(
+            "run",
+            "-d",
+            "--name",
+            name,
+            "--memory-mib",
+            "256",
+            "-w",
+            "/root",
+            *options,
+            image,
+            "--",
+            "sleep",
+            "infinity",
+            timeout=300,
+        )
+        self.shell(f"echo left in memory > /root/note; {BACKGROUND}")
+        if volume:
+            session.command("fs", "write", name, "/root/count.py", input=COUNT)
+            self.shell("setsid python3 /root/count.py </dev/null >/dev/null 2>&1 &")
+            session.wait(lambda: self.count() > 20, 60, 0.2, ignored=(Exception,))
+        self.id = self.inspect()["id"]
+        self.boot = self.boot_id()
+
+    def shell(self, command, target=None):
+        return self.session.command(
+            "exec",
+            target or self.name,
+            "--",
+            "sh",
+            "-c",
+            command,
+            timeout=WAKE_WAIT,
+        )
+
+    def inspect(self):
+        return self.session.inspect(self.name)
+
+    def boot_id(self):
+        return self.shell("cat /proc/sys/kernel/random/boot_id")
+
+    def count(self):
+        return int(self.session.command("fs", "cat", self.name, "/work/count"))
+
+    def asleep(self):
+        instance = self.inspect()
+        return (
+            instance.get("sleep") is not None
+            and instance["desired"] == "stopped"
+            and instance["observed"]["kind"] == "stopped"
+        )
+
+    def sleep(self):
+        """Put it to sleep, once its last wake has settled."""
+        self.session.wait(
+            lambda: (
+                self.session.execute(
+                    "sleep", self.name, expected=None, timeout=WAKE_WAIT
+                ).returncode
+                == 0
+            ),
+            60,
+            1,
+            description=f"a request for {self.name} to sleep",
+        )
+        self.session.wait(
+            self.asleep, SLEEP_WAIT, 0.5, description=f"{self.name} sleeping"
+        )
+
+    def unchanged(self):
+        """Whether it is the instance it was, with its memory and its files."""
+        return (
+            self.shell(ALIVE) == "left in memory\n"
+            and self.boot_id() == self.boot
+            and self.inspect()["id"] == self.id
+        )
+
+
+def cluster(session, report, image):
+    """Wake sandboxes on a worker other than the one they slept on."""
+    workers = Cluster(report, session, 2, cpus=1)
+    session.initialize_cluster(f"127.0.0.1:{free_port()}")
+    nodes = [workers.join(index) for index in range(2)]
+    workers.start(0)
+    session.command(
+        "volume", "create", "work", "--node", nodes[0], "--size", "64MiB", timeout=120
+    )
+    port = free_port()
+    plain = Sleeper(session, "plain", image, "-p", f"127.0.0.1:{port}:{GUEST_PORT}")
+    plain.sleep()
+    stateful = Sleeper(
+        session, "stateful", image, "--mount", "volume=work,target=/work", volume=True
+    )
+    counted = stateful.count()
+    stateful.sleep()
+    occupant = Sleeper(session, "occupant", image)
+    workers.start(1)
+    assert all(
+        sandbox.inspect()["worker"] == nodes[0]
+        for sandbox in (plain, stateful, occupant)
+    )
+
+    started = time.monotonic()
+    plain.shell("true")
+    report["wake_elsewhere_seconds"] = round(time.monotonic() - started, 3)
+    report.check(
+        "exec wakes a sandbox on the other worker when its own is full",
+        plain.inspect()["worker"] == nodes[1] and plain.unchanged(),
+    )
+    plain.sleep()
+
+    started = time.monotonic()
+    stateful.shell("true", target=stateful.id)
+    report["wake_elsewhere_with_volume_seconds"] = round(time.monotonic() - started, 3)
+    after = stateful.count()
+    session.wait(lambda: stateful.count() > after, 30, 0.2, description="counting")
+    volume = session.json("volume", "inspect", "work")["volume"]
+    report.check(
+        "a sandbox with a volume wakes there too, and goes on counting",
+        after >= counted
+        and stateful.unchanged()
+        and stateful.inspect()["worker"] == volume["worker"] == nodes[1],
+    )
+
+    session.command("stop", "occupant", timeout=WAKE_WAIT)
+    plain.shell("true")
+    report.check(
+        "a sandbox wakes again on a worker it once left",
+        plain.inspect()["worker"] == nodes[0] and plain.unchanged(),
+    )
+
+    session.command("stop", "stateful", timeout=WAKE_WAIT)
+    plain.sleep()
+    session.command("move", "plain", "--node", nodes[1], timeout=300)
+    moved = plain.inspect()
+    report.check(
+        "a sandbox moves asleep",
+        moved["worker"] == nodes[1] and plain.asleep(),
+    )
+    answer = session.wait(
+        lambda: fetch(port, "/note"),
+        WAKE_WAIT,
+        0.5,
+        ignored=(OSError,),
+        description="a connection to the port of a sandbox that moved asleep",
+    )
+    report.check(
+        "a connection to its published port wakes it on its new worker",
+        answer == b"left in memory\n"
+        and plain.inspect()["worker"] == nodes[1]
+        and plain.unchanged(),
+    )
+    session.command("stop", "plain", timeout=WAKE_WAIT)
+    for name in ("plain", "stateful", "occupant"):
+        session.command("rm", name, timeout=WAKE_WAIT)
+    standby(session, report, image, workers)
+
+
+def standby(session, report, image, workers):
+    """Lose the workers of sandboxes that sleep, with a copy on the other one."""
+    nodes = workers.nodes
+    session.command(
+        "volume", "create", "kept", "--node", nodes[0], "--size", "64MiB", timeout=120
+    )
+    guarded = Sleeper(
+        session,
+        "guarded",
+        image,
+        "--sleep-standby",
+        "--mount",
+        "volume=kept,target=/work",
+        volume=True,
+    )
+    first = guarded.inspect()
+
+    def whole():
+        sleep = guarded.inspect()["sleep"]
+        return (sleep.get("standby") or {}).get("whole_since") is not None and sleep
+
+    counted = guarded.count()
+    guarded.sleep()
+    slept = session.wait(whole, SLEEP_WAIT, 1, description="a whole standby")
+    report.check(
+        "a sleeping sandbox gets a standby on the other worker",
+        first["worker"] == nodes[0] and slept["standby"]["node"] == nodes[1],
+    )
+
+    workers.kill(0)
+
+    # Until it has missed a heartbeat, a call would still go to the dead worker.
+    def silent():
+        listed = session.json("cluster", "nodes")
+        node = next(node for node in listed if node["id"] == nodes[0])
+        return node["observation_age_ms"] > 3000
+
+    session.wait(silent, 30, 0.1, description="a missed heartbeat")
+    started = time.monotonic()
+    guarded.shell("true")
+    report["failover_seconds"] = round(time.monotonic() - started, 3)
+    report.check(
+        "an exec wakes it at its standby when its worker is gone",
+        guarded.inspect()["worker"] == nodes[1]
+        and guarded.unchanged()
+        and guarded.count() >= counted,
+    )
+
+    workers.start(0)
+    left = [
+        guarded.id,
+        first["attempt"],
+        slept["checkpoint"],
+        first["spec"]["mounts"][0]["volume"],
+    ]
+    session.wait(
+        lambda: not files_of(workers.workers[0].root, left),
+        120,
+        1,
+        description="the old worker removing what it had",
+    )
+    report.check(
+        "its old worker removes every file of it once it is back",
+        guarded.unchanged(),
+    )
+
+    guarded.sleep()
+    session.wait(whole, SLEEP_WAIT, 1, description="another standby")
+    single = Sleeper(session, "single", image, "--node", nodes[1])
+    single.sleep()
+    workers.kill(1)
+    session.command("cluster", "forget", nodes[1], timeout=60)
+    session.wait(
+        lambda: guarded.inspect()["worker"] == nodes[0] and guarded.asleep(),
+        60,
+        0.5,
+        description="the sandbox sleeping at its standby",
+    )
+    lost = single.inspect()
+    report.check(
+        "after a forget one with a standby sleeps on there, and one without failed",
+        lost["observed"]["kind"] == "failed" and lost.get("sleep") is None,
+    )
+    report.check("it wakes there as it was", guarded.unchanged())
+
+
+def files_of(root, ids):
+    """What `root` has named after one of `ids`, but for the records of removed disks."""
+    return [
+        path
+        for path in root.rglob("*")
+        if any(id in path.name for id in ids) and path.parent.name != "disk-leases"
+    ]
+
+
 def main():
     parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument("--image", default=IMAGE)
+    parser.add_argument("--cluster", action="store_true")
     args = parser.parse_args()
     with suite(args, "csl", image=args.image) as report:
         root, output = report.root, report.directory
@@ -97,10 +376,15 @@ def main():
             root,
             output,
             args.assets.resolve(),
+            worker=not args.cluster,
         )
         report.defer(session.stop_daemon)
         session.start()
         session.command("pull", args.image, timeout=900)
+        if args.cluster:
+            cluster(session, report, args.image)
+            report.succeed()
+            return
 
         def inspect():
             return session.inspect(NAME)

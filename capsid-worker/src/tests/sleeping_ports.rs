@@ -4,7 +4,7 @@ use std::{
     time::Instant,
 };
 
-use capsid_model::PublishedPort;
+use capsid_model::{PublishedPort, private_network::Sleeper};
 
 use super::*;
 
@@ -47,7 +47,10 @@ fn stopped() -> Result<(
     };
     let instance = controller.create(&mut worker, spec)?;
     controller.request(&mut worker, instance.id, OperationKind::Stop)?;
-    worker.sleepers().replace([instance.id].into());
+    worker.sleepers().replace([Sleeper {
+        instance: instance.id,
+        arrived: Vec::new(),
+    }]);
     poll(&mut worker)?;
     assert!(
         connect(&port).is_err(),
@@ -94,7 +97,7 @@ fn test_a_wake_frees_the_ports_and_keeps_the_connections() -> Result {
     held(&mut worker, instance.id)?;
     controller.request(&mut worker, instance.id, OperationKind::Start)?;
     // The leader drops it from the list once the restore has settled.
-    worker.sleepers().replace(Default::default());
+    worker.sleepers().replace([]);
     poll(&mut worker)?;
 
     let supervisor = TcpListener::bind((port.bind_address, port.host_port.get()))?;
@@ -115,7 +118,28 @@ fn test_a_sandbox_stopped_for_good_gives_up_its_ports() -> Result {
     let (_temporary, mut worker, _controller, instance, port) = stopped()?;
     let caller = connect(&port)?;
     held(&mut worker, instance.id)?;
-    worker.sleepers().replace(Default::default());
+    worker.sleepers().replace([]);
+    poll(&mut worker)?;
+    closed(caller)?;
+    assert!(connect(&port).is_err());
+    Ok(())
+}
+
+#[test]
+fn test_a_sandbox_that_fell_asleep_elsewhere_has_its_ports_here() -> Result {
+    let (_temporary, mut worker, _controller, _, _) = uncreated_attempt(EgressPolicy::None)?;
+    let port = free_port()?;
+    let id = InstanceId::new();
+    worker.sleepers().replace([Sleeper {
+        instance: id,
+        arrived: vec![port.clone()],
+    }]);
+    poll(&mut worker)?;
+    let caller = connect(&port)?;
+    held(&mut worker, id)?;
+
+    // It woke on yet another worker.
+    worker.sleepers().replace([]);
     poll(&mut worker)?;
     closed(caller)?;
     assert!(connect(&port).is_err());

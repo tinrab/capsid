@@ -8,7 +8,8 @@ use capsid_model::{
 use rusqlite::{Connection, params};
 
 use crate::controller::{
-    ControllerStore, durables, instances, ledgers, metering, volumes::update_volume,
+    ControllerStore, dispatch::departures, durables, instances, ledgers, metering, relocations,
+    volumes::update_volume,
 };
 
 const LOST: &str = "SELECT record FROM lost_workers WHERE node = ?1";
@@ -121,6 +122,7 @@ impl ControllerStore {
         request: RequestId,
         now: UnixMillis,
     ) -> Result<LostWorker> {
+        self.advance_standbys(now)?;
         let tx = self.connection.write()?;
         if let Some(record) = records::get::<LostWorker>(&tx, LOST, [node])? {
             return Ok(record);
@@ -150,8 +152,16 @@ impl ControllerStore {
         metering::forget_worker(&tx, node)?;
         durables::forget_shard_replicas(&tx, node)?;
         ledgers::forget(&tx, node)?;
+        departures::forget_worker(&tx, node)?;
+        for instance in &instances {
+            if instance.asleep() {
+                relocations::fail_over(&tx, instance)?;
+            }
+        }
+
         for mut volume in volumes {
             volume.state = match volume.state {
+                _ if volume.spare => volume::State::Removed,
                 volume::State::Deleting => volume::State::Removed,
                 _ => volume::State::Lost,
             };
@@ -185,7 +195,11 @@ impl ControllerStore {
             let instances: Vec<Instance> =
                 records::list(&self.connection, ON_WORKER, [worker.node])?;
             for mut instance in instances {
-                if instance.sleep.is_some() && instance.desired != DesiredState::Absent {
+                // A move finds out by itself, and may have a copy to go on from.
+                if instance.sleep.is_some()
+                    && instance.desired != DesiredState::Absent
+                    && relocations::under_way(&self.connection, instance.id)?.is_none()
+                {
                     instance = self.lose_sleep(instance.id)?;
                 }
 

@@ -13,6 +13,9 @@ use serde::{Deserialize, Serialize};
 
 pub const LIVE_MS: u64 = 10_000;
 
+// A worker that has been silent for longer missed a heartbeat.
+pub const FRESH_MS: u64 = 3_000;
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Connect {

@@ -81,6 +81,14 @@ while True:
     connection.close()
 """
 
+# Counts in memory only, and writes each number to the volume.
+COUNT = (
+    "import itertools, time\n"
+    "for number in itertools.count(1):\n"
+    "    open('/work/count', 'w').write(str(number))\n"
+    "    time.sleep(0.05)\n"
+)
+
 CALL = (
     "import socket; connection = socket.create_connection(('db', 7000), timeout=10); "
     "print(connection.recv(100).decode(), end='')"
@@ -122,6 +130,55 @@ def holds(directory, marker):
                     return True
                 tail = chunk[-len(needle) :]
     return False
+
+
+def moves_with_a_volume(cli, nodes, image, report):
+    """Move a sandbox with a volume there, back, and there again."""
+    cli.output("volume", "create", "work", "--node", nodes[0], "--size", "64MiB")
+    box = capsid.Sandbox.create(
+        image,
+        memory_mib=256,
+        writable_mib=256,
+        workdir="/root",
+        node=nodes[0],
+        volumes={"/work": "work"},
+        cli=cli,
+    )
+    identity = (box.inspect()["id"], machine(box))
+    box.fs.write("private.txt", "on its own disk\n")
+    box.exec("sh", "-c", f'setsid python3 -c "{COUNT}" >/dev/null 2>&1 &', check=True)
+    counts = []
+
+    # The file is empty for a moment at each write.
+    def count():
+        number = wait_until(lambda: box.fs.read("/work/count"), description="a count")
+        counts.append(int(number))
+        return counts[-1]
+
+    wait_until(lambda: count() > 20, 30, 0.2, description="some counting")
+    for node in (nodes[1], nodes[0], nodes[1]):
+        box.move(node=node)
+        assert box.inspect()["worker"] == node
+        before = count()
+        wait_until(lambda before=before: count() > before, 30, 0.2)
+    report["cluster_volume_counts"] = counts
+    report.check(
+        "a sandbox with a volume goes on counting after each of three moves",
+        counts == sorted(counts)
+        and (box.inspect()["id"], machine(box)) == identity
+        and box.fs.read("private.txt") == b"on its own disk\n",
+    )
+    report.check(
+        "its volume moved along under its name",
+        [
+            (volume["spec"]["name"], volume["worker"])
+            for volume in cli.json("volume", "ls")
+        ]
+        == [("work", nodes[1])],
+    )
+    box.stop()
+    box.remove()
+    cli.output("volume", "rm", "work")
 
 
 def cluster(
@@ -213,12 +270,14 @@ def cluster(
     for fork in [*forks, away]:
         fork.remove()
 
+    identity = (box.inspect()["id"], machine(box))
     started = time.monotonic()
     box.move(node=nodes[1])
     report["cluster_move_seconds"] = round(time.monotonic() - started, 3)
     report.check(
-        "a moved sandbox runs on the other worker under its name, with its files and a running process",
+        "a moved sandbox runs on the other worker as the same instance and machine, with its files and a running process",
         box.inspect()["worker"] == nodes[1]
+        and (box.inspect()["id"], machine(box)) == identity
         and ticking(box)
         and box.fs.read("before.txt") == b"written before the fork\n",
     )
@@ -227,6 +286,8 @@ def cluster(
         "a sandbox moves back to the worker a move names",
         box.inspect()["worker"] == nodes[0] and ticking(box),
     )
+    with contextlib.suppress(TimeoutError):
+        wait_until(lambda: cli.json("checkpoint", "ls") == [], 30, 0.5)
     moves = cli.json("moves")
     report.check(
         "both moves finished and removed their checkpoints",
@@ -237,6 +298,7 @@ def cluster(
     # The command's session lives in the guest, which the moves carried along.
     with contextlib.suppress(capsid.SandboxError, capsid.ExecError, capsid.CapsidError):
         ticker.kill()
+    moves_with_a_volume(cli, nodes, image, report)
 
     marker, holder = remember_marker(box)
     checkpoint = box.checkpoint()

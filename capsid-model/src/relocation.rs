@@ -22,29 +22,23 @@ pub struct MoveRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum State {
-    // The source is pausing into a checkpoint.
-    Checkpointing,
+    // It looks for a worker with room, and nothing has stopped yet.
+    Placing,
 
-    // A sandbox that mounts volumes stops once a target worker has room for
-    // the sandbox and its volumes.
+    // The sandbox falls asleep in the checkpoint that takes its memory along.
+    Sleeping,
+
+    // A sandbox that can't keep its memory stops.
     Stopping,
 
-    // The stopped sandbox's volumes move to the target worker.
-    MovingVolumes,
+    // Its checkpoint and its volumes are copied to the target worker.
+    Copying,
 
-    // The replacement starts cold on the target with the moved volumes.
-    Starting,
+    // It belongs to the target worker, which starts it.
+    Landing,
 
-    // The replacement restores the checkpoint on another worker under the
-    // source's name.
-    Restoring,
-
-    // The replacement failed; it is removed, and the source takes back its
-    // name and restores from the checkpoint where it was.
-    Reverting { reason: String },
-
-    // The checkpoint and then the source are removed.
-    Removing,
+    // It goes back to the worker it left, and runs there again if it ran.
+    Returning { reason: String },
 
     Moved,
 
@@ -80,10 +74,11 @@ pub struct Restored {
     pub taken_at: Option<UnixMillis>,
 }
 
-// Moves a standalone sandbox to another worker under the same name, and
-// removes the source. A checkpoint of a sandbox without volumes restores as
-// the replacement; a sandbox that mounts volumes stops, its volumes move,
-// and the replacement starts cold.
+// Moves a sandbox to another worker. It sleeps, unless it already does, its
+// checkpoint and its volumes are copied, and the target worker takes over the
+// instance and wakes it if it ran before. The worker it leaves keeps its files
+// until it has landed. A sandbox that can't keep its memory stops instead, and
+// starts afresh with its volumes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Relocation {
@@ -95,25 +90,26 @@ pub struct Relocation {
 
     pub name: String,
 
-    // A service's replica moves by a revision whose mounts name the moved
-    // volumes; the workload launches the replacement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workload: Option<WorkloadId>,
 
+    pub from: NodeId,
+
+    // The worker that the request named, or that was chosen since.
     pub node: Option<NodeId>,
 
-    // The drain that asked for the move, if any.
-    pub drain: Option<RequestId>,
+    // The drain or the lost worker that the move is for, if any.
+    pub cause: Option<RequestId>,
 
+    // What its memory travels in.
     pub checkpoint: Option<CheckpointId>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub volumes: Vec<VolumeMove>,
 
-    // The replacement's creation request, so a retried step finds it.
-    pub replacement_request: RequestId,
-
-    pub replacement: Option<InstanceId>,
+    // The sandbox ran before the move or somebody called it since, so it runs
+    // afterwards.
+    pub wake: bool,
 
     pub state: State,
 

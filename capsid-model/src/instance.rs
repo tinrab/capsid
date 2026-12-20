@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, CheckpointId, InstanceId, InstanceSpec, JobGroupId, NamedCreation, NodeId,
-    OperationId, ProjectId, WorkloadId, access::Principal, gpu, restart::Control, time::UnixMillis,
+    OperationId, ProjectId, WorkloadId, access::Principal, gpu, relocation::VolumeMove,
+    restart::Control, time::UnixMillis,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,6 +237,8 @@ named_enum! {
     pub enum SleepReason {
         Idle = "idle",
         Requested = "requested",
+        // It sleeps only while a move takes it to another worker.
+        Moving = "moving",
     }
 }
 
@@ -248,6 +251,37 @@ pub struct Sleep {
     pub since: UnixMillis,
 
     pub reason: SleepReason,
+
+    // For a sandbox with `sleep_standby`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standby: Option<Standby>,
+
+    // Why there is no standby; the next sweep tries again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standby_error: Option<String>,
+}
+
+impl Sleep {
+    pub fn whole_standby(&self) -> Option<&Standby> {
+        self.standby
+            .as_ref()
+            .filter(|standby| standby.whole_since.is_some())
+    }
+}
+
+// Copies on a second worker of what a sandbox sleeps in: its checkpoint, and a
+// spare of each volume.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Standby {
+    pub node: NodeId,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volumes: Vec<VolumeMove>,
+
+    // Since when the worker has all of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whole_since: Option<UnixMillis>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -289,8 +323,8 @@ pub struct Instance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion: Option<Completion>,
 
-    // A replacement on another worker holds this instance's name while the
-    // move that started it removes this one.
+    // The instance that took this one's name, when a durable sandbox started
+    // elsewhere because nobody could tell whether this one still runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaced_by: Option<InstanceId>,
 
@@ -302,6 +336,11 @@ pub struct Instance {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_attempt: Option<AttemptId>,
+
+    // Its last attempt ended on another worker, which it left: this one has
+    // nothing of it until it starts here.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub arrived: bool,
 
     pub spec: InstanceSpec,
 

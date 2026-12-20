@@ -34,7 +34,8 @@ impl Worker {
             observed: instance.observed.clone(),
             cleanup: CleanupState::Pending,
         });
-        if record.cleanup == CleanupState::Pending {
+        // The last attempt of one that arrived asleep ended on the worker it left.
+        if record.cleanup == CleanupState::Pending && !instance.arrived {
             self.confirm_stopped(instance, snapshot)?;
             self.finish_egress(instance)?;
         }

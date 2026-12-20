@@ -1,23 +1,19 @@
+mod steps;
+
 use std::collections::BTreeMap;
 
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    CheckpointId, DesiredState, Instance, InstanceId, ObservedState, RelocationId, RequestId,
-    WorkloadId,
-    checkpoint::CreateRequest,
+    DesiredState, Instance, InstanceId, NodeId, ObservedState, RelocationId, RequestId, VolumeId,
+    WorkloadId, checkpoint,
     drain::Mode,
-    relocation::{MoveRequest, Relocation, State, VolumeMove},
-    workload::Workload,
+    relocation::{MoveRequest, Relocation, State},
 };
 use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        ControllerStore,
-        checkpoints::{self, Use},
-        durables, failure, functions,
-        instances::{self, update_instance},
-        pools,
+        ControllerStore, checkpoints, durables, failure, functions, pools,
         workloads::{self, budget, moves},
     },
     named,
@@ -47,19 +43,55 @@ const MOVING: &str = "
     SELECT record FROM relocations
     WHERE instance = ?1 AND state NOT IN ('moved', 'failed')";
 
-const DRAIN_TRIED: &str = "
+const TRIED: &str = "
     SELECT EXISTS(
         SELECT 1 FROM relocations
-        WHERE instance = ?1 AND json_extract(record, '$.drain') = ?2
+        WHERE instance = ?1 AND json_extract(record, '$.cause') = ?2
     )";
 
 const ON_WORKER: &str = "
     SELECT record FROM instances WHERE worker = ?1 AND state <> 'removed' ORDER BY rowid";
 
-const TRIED: &str = "SELECT EXISTS(SELECT 1 FROM relocations WHERE instance = ?1)";
-
 fn find(connection: &Connection, id: RelocationId) -> Result<Relocation> {
     records::find(connection, BY_ID, [id], Resource::Relocation, id)
+}
+
+fn insert(
+    tx: &Connection,
+    instance: &Instance,
+    request_id: RequestId,
+    node: Option<NodeId>,
+    cause: Option<RequestId>,
+) -> Result<Relocation> {
+    let workload = workloads::owner(tx, instance.id)?;
+    let record = Relocation {
+        id: RelocationId::new(),
+        request_id,
+        instance: instance.id,
+        name: workload
+            .as_ref()
+            .map_or_else(|| instance.spec.name.to_string(), |w| w.name.clone()),
+        workload: workload.map(|workload| workload.id),
+        from: instance.worker,
+        node,
+        cause,
+        checkpoint: None,
+        volumes: Vec::new(),
+        wake: false,
+        state: State::Placing,
+        blocked: None,
+    };
+    records::execute(
+        tx,
+        INSERT_RELOCATION,
+        params![
+            record.id,
+            record.request_id,
+            record.instance,
+            records::encode(&record)?
+        ],
+    )?;
+    Ok(record)
 }
 
 fn update_relocation(connection: &Connection, record: &Relocation) -> Result<()> {
@@ -73,94 +105,111 @@ fn update_relocation(connection: &Connection, record: &Relocation) -> Result<()>
 }
 
 // The relocation that is moving an instance now, if any.
-pub(crate) fn moving(connection: &Connection, instance: &Instance) -> Result<Option<Relocation>> {
-    records::get(connection, MOVING, [instance.id])
+pub(crate) fn moving(connection: &Connection, instance: InstanceId) -> Result<Option<Relocation>> {
+    records::get(connection, MOVING, [instance])
 }
 
-// A running standalone sandbox on a worker, or a service replica with
-// volumes that `check_movable` accepts: a checkpoint captures a sandbox
-// without volumes, and the rest move cold. On a lost worker nothing runs, so
-// only the shape is checked.
-fn movable(connection: &Connection, instance: &Instance) -> Result<bool> {
-    if instance.replaced_by.is_some()
+// The same once it found a worker: until it ends, nothing else starts, stops, or
+// removes the instance.
+pub(crate) fn under_way(
+    connection: &Connection,
+    instance: InstanceId,
+) -> Result<Option<Relocation>> {
+    Ok(moving(connection, instance)?.filter(|record| record.state != State::Placing))
+}
+
+// Whether a volume is on its way to another worker with its sandbox.
+pub(crate) fn carries(connection: &Connection, volume: VolumeId) -> Result<bool> {
+    let active: Vec<Relocation> = records::list(connection, ACTIVE_RELOCATIONS, [])?;
+    Ok(active
+        .iter()
+        .any(|record| record.volumes.iter().any(|moving| moving.from == volume)))
+}
+
+// Takes a sleeping sandbox to its standby, whose copies are whole, as the worker
+// it sleeps on is lost.
+pub(crate) fn fail_over(tx: &Connection, instance: &Instance) -> Result<()> {
+    let Some(sleep) = &instance.sleep else {
+        return Ok(());
+    };
+    let Some(standby) = sleep.whole_standby() else {
+        return Ok(());
+    };
+    let pending = moving(tx, instance.id)?;
+    if pending
+        .as_ref()
+        .is_some_and(|record| record.state != State::Placing)
+    {
+        return Ok(());
+    }
+
+    let record = match pending {
+        Some(record) => record,
+        None => insert(tx, instance, RequestId::new(), None, None)?,
+    };
+    update_relocation(
+        tx,
+        &Relocation {
+            node: Some(standby.node),
+            checkpoint: Some(sleep.checkpoint),
+            volumes: standby.volumes.clone(),
+            state: State::Copying,
+            blocked: None,
+            ..record
+        },
+    )
+}
+
+// Whether a sandbox that doesn't run goes on from a checkpoint later, which can
+// travel to another worker.
+fn rests(connection: &Connection, instance: &Instance) -> Result<bool> {
+    Ok(instance.desired == DesiredState::Stopped
+        && checkpoints::resumable(connection, instance)?
+            .is_some_and(|record| matches!(record.state, checkpoint::State::Ready)))
+}
+
+// A sandbox that runs or sleeps on its worker, or a service's replica that
+// `moves::check_movable` accepts. On a lost worker nothing runs, so only the
+// shape is checked.
+fn check_movable(connection: &Connection, instance: &Instance) -> Result<()> {
+    if instance.replaced_by.is_some() {
+        return Err(StoreError::conflict("the sandbox was already replaced"));
+    }
+
+    let settled = failure::lost(connection, instance.worker)? || rests(connection, instance)?;
+    match workloads::owner(connection, instance.id)? {
+        Some(workload) => moves::check_movable(connection, &workload, instance, settled),
+        None if settled => checkpoints::check_standalone_shape(connection, instance),
+        None => checkpoints::check_standalone(connection, instance),
+    }
+}
+
+// Whether a drain or a lost worker can still move an instance: it is movable
+// and the same cause has not tried yet. A move that failed leaves it to the
+// operator, and so does a sandbox pinned to the worker.
+fn untried(connection: &Connection, instance: &Instance, cause: RequestId) -> Result<bool> {
+    if instance.spec.placement.node.is_some()
         || pools::owning_member(connection, instance.id)?.is_some()
         || functions::owning_runner(connection, instance.id)?.is_some()
+        || records::exists(connection, TRIED, params![instance.id, cause])?
     {
         return Ok(false);
     }
 
-    let lost = failure::lost(connection, instance.worker)?;
-    let checked = match workloads::owner(connection, instance.id)? {
-        Some(workload) => moves::check_movable(connection, &workload, instance, lost),
-        None if lost => checkpoints::check_standalone_shape(connection, instance),
-        None => checkpoints::check_standalone(connection, instance),
-    };
-    Ok(checked.is_ok())
+    match check_movable(connection, instance) {
+        Ok(()) => Ok(true),
+        Err(error) if error.is_infrastructure() => Err(error),
+        Err(_) => Ok(false),
+    }
 }
 
-// Whether a drain still has to move this instance: it is movable and the
-// drain has not tried yet. A move that failed leaves it to the operator, and
-// so does a sandbox pinned to the worker.
+// Whether a drain still has to move this instance.
 pub(crate) fn drain_pending(
     connection: &Connection,
     instance: &Instance,
     drain: RequestId,
 ) -> Result<bool> {
-    if moving(connection, instance)?.is_some() {
-        return Ok(true);
-    }
-
-    Ok(instance.spec.placement.node.is_none()
-        && movable(connection, instance)?
-        && !records::exists(connection, DRAIN_TRIED, params![instance.id, drain])?)
-}
-
-// How a move starts. A sandbox whose worker was lost starts cold elsewhere,
-// its volumes restored from their newest backups. A sandbox that mounts
-// volumes cannot be checkpointed; it stops, its volumes move, and it starts
-// again on the target. Any other sandbox pauses in a checkpoint.
-fn first_step(
-    tx: &Connection,
-    instance: &Instance,
-    workload: Option<&Workload>,
-    lost: bool,
-) -> Result<(Option<CheckpointId>, Vec<VolumeMove>, State)> {
-    if instance.spec.mounts.is_empty() && !lost {
-        let checkpoint = checkpoints::insert(
-            tx,
-            &CreateRequest {
-                request_id: RequestId::new(),
-                instance: instance.id.to_string(),
-                name: None,
-                keep_running: false,
-            },
-            instance,
-            None,
-            Use::Kept,
-        )?;
-        return Ok((Some(checkpoint.id), Vec::new(), State::Checkpointing));
-    }
-
-    if workload.is_none() {
-        if lost {
-            checkpoints::check_standalone_shape(tx, instance)?;
-        } else {
-            checkpoints::check_standalone(tx, instance)?;
-        }
-    }
-
-    let volumes = instance
-        .spec
-        .mounts
-        .iter()
-        .map(|mount| VolumeMove {
-            from: mount.volume,
-            request_id: RequestId::new(),
-            to: None,
-            restored: None,
-        })
-        .collect();
-    Ok((None, volumes, State::Stopping))
+    Ok(moving(connection, instance.id)?.is_some() || untried(connection, instance, drain)?)
 }
 
 // The move made under a request ID, if its sandbox is in `scope`; another
@@ -182,9 +231,10 @@ fn replayed(
 }
 
 impl ControllerStore {
-    // The sandboxes and replicas with volumes that draining workers still
-    // have to move, with the drain that moves each; a workload's replicas
-    // move only as far as its disruption budget allows.
+    // The sandboxes and replicas that draining workers still have to move, with
+    // the drain that moves each; a workload's replicas move only as far as its
+    // disruption budget allows. Those that sleep come last, since nobody waits
+    // for them.
     pub fn drain_moves(&self) -> Result<Vec<(RequestId, Instance)>> {
         let mut moves = Vec::new();
         let mut spare: BTreeMap<WorkloadId, u16> = BTreeMap::new();
@@ -196,8 +246,8 @@ impl ControllerStore {
             let instances: Vec<Instance> =
                 records::list(&self.connection, ON_WORKER, [policy.node])?;
             for instance in instances {
-                if moving(&self.connection, &instance)?.is_some()
-                    || !drain_pending(&self.connection, &instance, policy.request_id)?
+                if moving(&self.connection, instance.id)?.is_some()
+                    || !untried(&self.connection, &instance, policy.request_id)?
                 {
                     continue;
                 }
@@ -219,16 +269,18 @@ impl ControllerStore {
                 moves.push((policy.request_id, instance));
             }
         }
+
+        moves.sort_by_key(|(_, instance)| instance.desired != DesiredState::Running);
         Ok(moves)
     }
 
-    // Accepts a move of a running standalone sandbox on a worker and starts
-    // the checkpoint that pauses it, in one transaction.
+    // Accepts a move of a sandbox on a worker. Nothing happens to the sandbox
+    // before the move has found another worker for it.
     pub fn create_relocation(
         &mut self,
         target: impl Into<Target<InstanceId>>,
         request: &MoveRequest,
-        drain: Option<RequestId>,
+        cause: Option<RequestId>,
     ) -> Result<Relocation> {
         let target = target.into();
         let tx = self.connection.write()?;
@@ -243,10 +295,9 @@ impl ControllerStore {
         }
 
         let instance: Instance = named::find_named(&tx, self.scope, &target)?;
-        let worker = instance.worker;
-        if request.node == Some(worker) {
+        if request.node == Some(instance.worker) {
             return Err(StoreError::conflict(
-                "the sandbox already runs on that worker",
+                "the sandbox is already on that worker",
             ));
         }
 
@@ -258,53 +309,22 @@ impl ControllerStore {
             )));
         }
 
-        if moving(&tx, &instance)?.is_some() {
+        if moving(&tx, instance.id)?.is_some() {
             return Err(StoreError::busy("the sandbox is already moving"));
         }
 
-        if instance.replaced_by.is_some() {
-            return Err(StoreError::conflict("the sandbox was already replaced"));
+        check_movable(&tx, &instance)?;
+        // A replica that is down already, with its worker or asleep, takes
+        // nothing from the budget.
+        if let Some(workload) = workloads::owner(&tx, instance.id)?
+            && instance.desired == DesiredState::Running
+            && !failure::lost(&tx, instance.worker)?
+            && !request.force
+        {
+            budget::admit(&tx, &workload, &instance)?;
         }
 
-        let lost = failure::lost(&tx, worker)?;
-        let workload = workloads::owner(&tx, instance.id)?;
-        if let Some(workload) = &workload {
-            moves::check_movable(&tx, workload, &instance, lost)?;
-            // A lost worker's replica is down already.
-            if !lost && !request.force {
-                budget::admit(&tx, workload, &instance)?;
-            }
-        }
-
-        let (checkpoint, volumes, state) = first_step(&tx, &instance, workload.as_ref(), lost)?;
-        checkpoints::discard_in_place(&tx, instance.id, lost)?;
-        let record = Relocation {
-            id: RelocationId::new(),
-            request_id: request.request_id,
-            instance: instance.id,
-            name: workload
-                .as_ref()
-                .map_or_else(|| instance.spec.name.to_string(), |w| w.name.clone()),
-            workload: workload.map(|workload| workload.id),
-            node: request.node,
-            drain,
-            checkpoint,
-            volumes,
-            replacement_request: RequestId::new(),
-            replacement: None,
-            state,
-            blocked: None,
-        };
-        records::execute(
-            &tx,
-            INSERT_RELOCATION,
-            params![
-                record.id,
-                record.request_id,
-                record.instance,
-                records::encode(&record)?
-            ],
-        )?;
+        let record = insert(&tx, &instance, request.request_id, request.node, cause)?;
         tx.commit()?;
         Ok(record)
     }
@@ -312,8 +332,8 @@ impl ControllerStore {
     // Standalone sandboxes with volumes and a restart policy, durable
     // sandboxes with volumes, and service replicas with volumes, whose worker
     // was lost, that aren't pinned to it, and that no move has tried to bring
-    // back.
-    pub fn recovery_moves(&self) -> Result<Vec<Instance>> {
+    // back, with the loss each is for.
+    pub fn recovery_moves(&self) -> Result<Vec<(RequestId, Instance)>> {
         let mut found = Vec::new();
         for worker in self.list_lost_workers()? {
             let instances: Vec<Instance> =
@@ -322,17 +342,16 @@ impl ControllerStore {
                 let service = workloads::owner(&self.connection, instance.id)?.is_some();
                 let durable = durables::holds(&self.connection, &instance)?;
                 if instance.spec.mounts.is_empty()
-                    || instance.spec.placement.node.is_some()
                     || !service && !durable && instance.spec.restart.is_never()
                     || instance.desired == DesiredState::Absent
                     || !matches!(instance.observed, ObservedState::Failed { .. })
-                    || !movable(&self.connection, &instance)?
-                    || records::exists(&self.connection, TRIED, [instance.id])?
+                    || moving(&self.connection, instance.id)?.is_some()
+                    || !untried(&self.connection, &instance, worker.request_id)?
                 {
                     continue;
                 }
 
-                found.push(instance);
+                found.push((worker.request_id, instance));
             }
         }
         Ok(found)
@@ -361,48 +380,9 @@ impl ControllerStore {
             return Ok(false);
         }
 
-        if next.id != expected.id
-            || next.instance != expected.instance
-            || next.checkpoint != expected.checkpoint
-            || next.replacement_request != expected.replacement_request
-            || next.volumes.len() != expected.volumes.len()
-            || next
-                .volumes
-                .iter()
-                .zip(&expected.volumes)
-                .any(|(next, old)| next.from != old.from || next.request_id != old.request_id)
-        {
-            return Err(StoreError::conflict(
-                "relocation step changed its accepted identity",
-            ));
-        }
-
         update_relocation(&tx, next)?;
         tx.commit()?;
         Ok(true)
-    }
-
-    // Gives a reverted move's source its name back once the replacement
-    // stopped holding it.
-    pub fn reclaim_relocated_name(&mut self, record: &Relocation) -> Result<Instance> {
-        let tx = self.connection.write()?;
-        let mut source = instances::find(&tx, record.instance)?;
-        if source.replaced_by.is_some() {
-            if let Some(replacement) = record.replacement {
-                let replacement = instances::find(&tx, replacement)?;
-                if replacement.observed != ObservedState::Removed {
-                    return Err(StoreError::busy(
-                        "the replacement still holds the sandbox's name",
-                    ));
-                }
-            }
-
-            source.replaced_by = None;
-            update_instance(&tx, &source)?;
-        }
-
-        tx.commit()?;
-        Ok(source)
     }
 }
 

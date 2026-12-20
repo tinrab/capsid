@@ -1,3 +1,5 @@
+pub(crate) mod departures;
+
 use std::{
     collections::{BTreeSet, HashSet},
     io,
@@ -6,7 +8,7 @@ use std::{
 
 use capsid_authority::Changed;
 use capsid_core::is_default;
-use capsid_database::{Resource, Result, StoreError, records};
+use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, Validate,
     checkpoint::{Checkpoint, RestoreSource},
@@ -25,7 +27,7 @@ use crate::{
     OfflineDatabase,
     controller::{
         ControllerStore, checkpoints, failure,
-        instances::{self, Capture, update_instance},
+        instances::{self, Capture},
         management, metering, pools, retention,
     },
     conversion::to_i64,
@@ -51,8 +53,7 @@ const REFERENCED_IMAGES: &str = "
     UNION
     SELECT image FROM image_names";
 
-const NODE_INSTANCES: &str = "
-    SELECT record FROM instances WHERE worker = ?1 ORDER BY rowid";
+const NODE_INSTANCES: &str = "SELECT id FROM instances WHERE worker = ?1 ORDER BY rowid";
 
 const PUT_ASSIGNMENT: &str = "
     INSERT INTO execution_assignments VALUES (?1, ?2)
@@ -110,7 +111,7 @@ struct Channel {
     resend: bool,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Assignment {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -120,7 +121,7 @@ struct Assignment {
     observation: Option<Observed>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Observed {
     sequence: NonZeroU64,
@@ -139,26 +140,35 @@ struct CollectedAttempt {
     history: Option<Attempt>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Collection {
     command: NonZeroU64,
     attempts: Vec<AttemptId>,
 }
 
-struct Extras<'a> {
-    management: &'a [Intent],
-    checkpoints: &'a [Checkpoint],
-    restore: Option<&'a RestoreSource>,
-    arm: Option<&'a Arm>,
+struct Extras {
+    management: Vec<Intent>,
+    checkpoints: Vec<Checkpoint>,
+    restore: Option<RestoreSource>,
+    arm: Option<Arm>,
 }
 
-fn fingerprint(
-    instance: &Instance,
-    attempts: &[Attempt],
-    collect: &[AttemptId],
-    extras: &Extras<'_>,
-) -> io::Result<String> {
+// What a worker should know of an instance.
+struct Order {
+    instance: Instance,
+    attempts: Vec<Attempt>,
+    collect: Vec<AttemptId>,
+    extras: Extras,
+}
+
+fn fingerprint(order: &Order) -> io::Result<String> {
+    let Order {
+        instance,
+        attempts,
+        collect,
+        extras,
+    } = order;
     let mut ids = attempts.iter().map(|a| a.id).collect::<Vec<_>>();
     ids.sort_unstable();
     let base = ContentDigest::of(&serde_json::to_vec(&(
@@ -184,10 +194,10 @@ fn fingerprint(
     } else {
         Ok(ContentDigest::of(&serde_json::to_vec(&(
             base,
-            extras.management,
-            extras.checkpoints,
-            extras.restore,
-            extras.arm,
+            &extras.management,
+            &extras.checkpoints,
+            &extras.restore,
+            &extras.arm,
         ))?)
         .hex()
         .to_owned())
@@ -201,19 +211,18 @@ fn assignment(connection: &Connection, id: InstanceId) -> Result<Option<Assignme
 // Takes a worker's accepted sequence as the base of its assignments and
 // clears their fingerprints, so each instance gets a new command after it.
 fn adopt(connection: &Connection, node: NodeId, accepted: NonZeroU64) -> Result<()> {
-    let instances: Vec<Instance> = records::list(connection, NODE_INSTANCES, [node])?;
-    for instance in instances {
-        if let Some(mut entry) = assignment(connection, instance.id)? {
+    for id in records::values::<InstanceId>(connection, NODE_INSTANCES, [node])? {
+        if let Some(mut entry) = assignment(connection, id)? {
             entry.command = entry.command.max(accepted);
             entry.fingerprint.clear();
             records::execute(
                 connection,
                 PUT_ASSIGNMENT,
-                params![instance.id, records::encode(&entry)?],
+                params![id, records::encode(&entry)?],
             )?;
         }
     }
-    Ok(())
+    departures::adopt(connection, node, accepted)
 }
 
 fn channel(connection: &Connection, node: NodeId) -> Result<Option<Channel>> {
@@ -422,16 +431,16 @@ impl ControllerStore {
             current => current?,
         };
         if current.worker != node {
-            return Err(StoreError::conflict(
-                "worker observation belongs to another node",
-            ));
+            if self.observe_departure(node, observation)? {
+                return Ok(());
+            }
+            // A controller restored from before the instance came here.
+            return self.observe_stray(node, observation);
         }
 
         let mut assigned = assignment(&self.connection, id)?
             .ok_or_else(|| StoreError::conflict("worker observation has no accepted assignment"))?;
-        let digest = ContentDigest::of(&serde_json::to_vec(observation)?)
-            .hex()
-            .to_owned();
+        let digest = observation_digest(observation)?;
         if replayed(&assigned, observation, &digest)? {
             return Ok(());
         }
@@ -493,7 +502,9 @@ impl ControllerStore {
         let id = observation.instance.id;
         let mut channel = channel(&self.connection, node)?.unwrap_or_default();
         if !channel.restored {
-            return Err(StoreError::missing(Resource::Instance, id.to_string()));
+            return Err(StoreError::conflict(format!(
+                "instance {id} does not belong to this worker"
+            )));
         }
 
         let changed = match observation.instance.observed {
@@ -669,20 +680,9 @@ impl ControllerStore {
     }
 }
 
-// Places a restarted instance on another worker. Its earlier attempts and
-// their disks stayed on the lost worker, so the new attempt starts fresh.
-pub(crate) fn rehome(connection: &Connection, id: InstanceId, node: NodeId) -> Result<()> {
-    let mut instance = instances::find(connection, id)?;
-    records::execute(connection, DELETE_EXECUTION_ASSIGNMENT_BY_INSTANCE, [id])?;
-    records::execute(connection, DELETE_ATTEMPT_HISTORY_BY_INSTANCE, [id])?;
-    instance.worker = node;
-    instance.previous_attempt = None;
-    update_instance(connection, &instance)?;
-    Ok(())
-}
-
 pub(crate) fn terminated(connection: &Connection, instance: &Instance) -> Result<bool> {
-    if failure::lost(connection, instance.worker)? {
+    // One that arrived ended before it left the other worker.
+    if instance.arrived || failure::lost(connection, instance.worker)? {
         return Ok(true);
     }
 
@@ -744,16 +744,12 @@ fn issue(
     channel: &mut Channel,
     work: Changed<InstanceId>,
 ) -> Result<(bool, Changed<InstanceId>)> {
-    let instances: Vec<Instance> = match work {
-        Changed::All => records::list(tx, NODE_INSTANCES, [node])?,
-        Changed::Only(changed) => {
-            let mut instances = Vec::with_capacity(changed.len());
-            for id in changed {
-                instances
-                    .extend(instances::get(tx, id)?.filter(|instance| instance.worker == node));
-            }
-            instances
-        }
+    let changed: Vec<InstanceId> = match work {
+        Changed::All => records::values(tx, NODE_INSTANCES, [node])?
+            .into_iter()
+            .chain(departures::departed(tx, node)?)
+            .collect(),
+        Changed::Only(changed) => changed.into_iter().collect(),
     };
     let mut bytes = 0;
     for command in &channel.pending {
@@ -761,21 +757,26 @@ fn issue(
     }
 
     let (mut issued, mut rest) = (false, Changed::default());
-    for instance in instances {
+    for id in changed {
         // A worker accepts one command of an instance before it gets the next.
         let waiting = channel
             .pending
             .iter()
-            .any(|command| command.instance.id == instance.id);
+            .any(|command| command.instance.id == id);
         if waiting
             || channel.pending.len() >= MAX_PENDING_COMMANDS
             || bytes + MAX_COMMAND_BYTES > MAX_PENDING_BYTES
         {
-            rest.add(instance.id);
+            rest.add(id);
             continue;
         }
 
-        if let Some(command) = next_command(tx, channel.last_sequence(), instance)? {
+        let last = channel.last_sequence();
+        let command = match instances::get(tx, id)? {
+            Some(instance) if instance.worker == node => next_command(tx, last, instance)?,
+            _ => departures::next_command(tx, last, node, id)?,
+        };
+        if let Some(command) = command {
             bytes += serde_json::to_vec(&command)?.len();
             channel.pending.push(command);
             issued = true;
@@ -785,6 +786,11 @@ fn issue(
 }
 
 fn next_command(tx: &Connection, last: u64, instance: Instance) -> Result<Option<Command>> {
+    // The worker has nothing of it until it starts there or goes.
+    if instance.arrived && instance.desired == DesiredState::Stopped {
+        return Ok(None);
+    }
+
     let old = assignment(tx, instance.id)?;
     let mut attempts: Vec<Attempt> = records::list(tx, ATTEMPT_HISTORY_BY_INSTANCE, [instance.id])?;
     attempts.push(Attempt {
@@ -800,20 +806,37 @@ fn next_command(tx: &Connection, last: u64, instance: Instance) -> Result<Option
         None => Vec::new(),
     };
     let management = management::intents(tx, instance.id)?;
-    let checkpoints = checkpoints::worker_work(tx, instance.id)?;
+    let checkpoints = checkpoints::worker_work(tx, instance.id, instance.worker)?;
     let restore = checkpoints::restore_source(tx, instance.id, instance.attempt)?;
     let arm = pools::arm(tx, instance.id)?;
-    let hash = fingerprint(
-        &instance,
-        &attempts,
-        &collect,
-        &Extras {
-            management: &management,
-            checkpoints: &checkpoints,
-            restore: restore.as_ref(),
-            arm: arm.as_ref(),
+    let id = instance.id;
+    let order = Order {
+        instance,
+        attempts,
+        collect,
+        extras: Extras {
+            management,
+            checkpoints,
+            restore,
+            arm,
         },
-    )?;
+    };
+    let Some((command, entry)) = compose(last, old, order)? else {
+        return Ok(None);
+    };
+    records::execute(tx, PUT_ASSIGNMENT, params![id, records::encode(&entry)?])?;
+    management::publish(tx, id, command.sequence)?;
+    Ok(Some(command))
+}
+
+// The command that brings a worker from what `old` told it to `order`, if
+// anything changed.
+fn compose(
+    last: u64,
+    old: Option<Assignment>,
+    order: Order,
+) -> Result<Option<(Command, Assignment)>> {
+    let hash = fingerprint(&order)?;
     if old.as_ref().is_some_and(|a| a.fingerprint == hash) {
         return Ok(None);
     }
@@ -825,37 +848,37 @@ fn next_command(tx: &Connection, last: u64, instance: Instance) -> Result<Option
         .and_then(|a| a.collection.as_ref())
         .map_or(sequence, |g| g.command);
     let entry = Assignment {
-        collection: (!collect.is_empty()).then(|| Collection {
+        collection: (!order.collect.is_empty()).then(|| Collection {
             command: collection,
-            attempts: collect.clone(),
+            attempts: order.collect.clone(),
         }),
         command: sequence,
         fingerprint: hash,
         observation: old.and_then(|a| a.observation),
     };
-    records::execute(
-        tx,
-        PUT_ASSIGNMENT,
-        params![instance.id, records::encode(&entry)?],
-    )?;
-    management::publish(tx, instance.id, sequence)?;
     let command = Command {
-        management,
-        checkpoints,
-        restore,
-        arm,
-        collect,
+        management: order.extras.management,
+        checkpoints: order.extras.checkpoints,
+        restore: order.extras.restore,
+        arm: order.extras.arm,
+        collect: order.collect,
         protocol: versions::CLUSTER_PROTOCOL,
         sequence,
-        instance,
-        attempts,
+        instance: order.instance,
+        attempts: order.attempts,
     };
     if serde_json::to_vec(&command)?.len() > MAX_COMMAND_BYTES {
         return Err(StoreError::conflict(
             "worker command exceeds its supported size",
         ));
     }
-    Ok(Some(command))
+    Ok(Some((command, entry)))
+}
+
+fn observation_digest(observation: &Observation) -> Result<String> {
+    Ok(ContentDigest::of(&serde_json::to_vec(observation)?)
+        .hex()
+        .to_owned())
 }
 
 fn replayed(assigned: &Assignment, observation: &Observation, digest: &str) -> Result<bool> {

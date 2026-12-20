@@ -19,6 +19,7 @@ use capsid_host::StateRoot;
 use capsid_membership::{MemberLink, load_membership};
 use capsid_model::{
     CheckpointId, DesiredState, InstanceId, NodeId, ObservedState,
+    checkpoint::CheckpointRoute,
     cluster::{Role, WorkerSession},
     volume::Volume,
 };
@@ -252,8 +253,16 @@ impl Transfers {
             self.restored = Some(id);
             let leader = self.leader(session);
             self.restores.start(Some(instance), async move {
-                leader.fetch_checkpoint(instance, id).await
+                leader.fetch_checkpoint(id, leader.restores_lazily).await
             });
+            return Ok(());
+        }
+
+        // A sandbox wakes sooner than another one's copy is needed.
+        if let Some(id) = unfinished_copy(&self.root)? {
+            let leader = self.leader(session);
+            self.restores
+                .start(None, async move { leader.copy_checkpoint(id).await });
         }
         Ok(())
     }
@@ -307,12 +316,17 @@ impl Transfers {
             .collect();
         dataset::retain(&self.root, &attempts)?;
 
-        let restores = journal
-            .list_restore_sources()?
-            .into_iter()
-            .map(|(_, source)| source.checkpoint)
-            .collect();
-        checkpoints::sweep(&self.root, &restores)?;
+        // Without routes, nobody can tell which copies are still wanted.
+        if let Some(copies) = kept_copies(&self.root)? {
+            let restores = journal
+                .list_restore_sources()?
+                .into_iter()
+                .map(|(_, source)| source.checkpoint)
+                .chain(copies)
+                .collect();
+            checkpoints::sweep(&self.root, &restores)?;
+        }
+
         opened::sweep(&self.root)?;
         snapshot::sweep(&self.root)?;
         Ok(())
@@ -492,6 +506,30 @@ fn holder(root: &StateRoot, id: CheckpointId) -> Result<Option<NodeId>> {
     }))
 }
 
+// The routes of the checkpoints that this worker copies or has a copy of.
+fn copies(root: &StateRoot) -> Result<Option<Vec<CheckpointRoute>>> {
+    let here = load_membership(root, Role::Worker)?.certificate.member.node;
+    Ok(RouteTable::load(root)?.map(|table| {
+        table
+            .checkpoints
+            .into_iter()
+            .filter(|route| route.copy.as_ref().is_some_and(|copy| copy.node == here))
+            .collect()
+    }))
+}
+
+fn kept_copies(root: &StateRoot) -> Result<Option<Vec<CheckpointId>>> {
+    Ok(copies(root)?.map(|routes| routes.into_iter().map(|route| route.checkpoint).collect()))
+}
+
+fn unfinished_copy(root: &StateRoot) -> Result<Option<CheckpointId>> {
+    Ok(copies(root)?
+        .unwrap_or_default()
+        .into_iter()
+        .find(|route| route.copy.as_ref().is_some_and(|copy| !copy.whole))
+        .map(|route| route.checkpoint))
+}
+
 fn missing_checkpoints(root: &StateRoot) -> Result<Vec<(InstanceId, CheckpointId)>> {
     let journal = WorkerJournal::open(&root.worker_db())?;
     Ok(journal
@@ -632,9 +670,9 @@ impl Leader {
     // routes reach one, and otherwise, or when the holder fails, from an
     // export on the controllers, which the first ask requests and which is
     // asked for again until they hold it.
-    async fn fetch_checkpoint(&self, instance: InstanceId, id: CheckpointId) -> Result<()> {
+    async fn fetch_checkpoint(&self, id: CheckpointId, lazily: bool) -> Result<()> {
         if let Some(holder) = holder(&self.root, id)? {
-            match self.fetch_held_checkpoint(holder, id).await {
+            match self.fetch_held_checkpoint(holder, id, lazily).await {
                 Ok(()) => return Ok(()),
                 Err(error) => diagnostic::warning!(
                     "reading checkpoint {id} from worker {holder}: {}",
@@ -643,11 +681,30 @@ impl Leader {
             }
         }
 
-        let fetched = self.fetch_exported_checkpoint(instance, id).await;
+        let fetched = self.fetch_exported_checkpoint(id).await;
         self.unless_busy(fetched).await
     }
 
-    async fn fetch_held_checkpoint(&self, holder: NodeId, id: CheckpointId) -> Result<()> {
+    // Copies a checkpoint for a sandbox that may wake here, and tells the leader
+    // once all of it has arrived.
+    async fn copy_checkpoint(&self, id: CheckpointId) -> Result<()> {
+        if !checkpoints::present(&self.root, id) {
+            self.fetch_checkpoint(id, false).await?;
+        }
+
+        // The controllers may still wait for it from its holder.
+        if checkpoints::present(&self.root, id) {
+            self.upload(Subject::Copy { id }, Step::Finish).await?;
+        }
+        Ok(())
+    }
+
+    async fn fetch_held_checkpoint(
+        &self,
+        holder: NodeId,
+        id: CheckpointId,
+        lazily: bool,
+    ) -> Result<()> {
         let reads = Arc::new(AsyncMutex::new(HolderReads::new(
             self.root.clone(),
             holder,
@@ -657,22 +714,17 @@ impl Leader {
             let reads = Arc::clone(&reads);
             async move { reads.lock().await.read(part, offset).await }
         };
-        if self.restores_lazily {
+        if lazily {
             lazy::fetch(&self.root, id, read).await
         } else {
             checkpoints::fetch(&self.root, id, None, Retention::Sweep, read).await
         }
     }
 
-    async fn fetch_exported_checkpoint(
-        &self,
-        instance: InstanceId,
-        id: CheckpointId,
-    ) -> Result<()> {
+    async fn fetch_exported_checkpoint(&self, id: CheckpointId) -> Result<()> {
         checkpoints::fetch(&self.root, id, None, Retention::Sweep, |part, offset| {
             let request = Artifact::Checkpoint(CheckpointChunk {
                 session: self.session,
-                instance,
                 checkpoint: id,
                 part,
                 offset,

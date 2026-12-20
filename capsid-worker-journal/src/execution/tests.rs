@@ -22,6 +22,7 @@ fn record(state: State, export: Option<Export>) -> Checkpoint {
         manifest: None,
         restores: Vec::new(),
         export,
+        copy: None,
         in_place: false,
         idle: false,
         keep_running: false,

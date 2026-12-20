@@ -5,7 +5,8 @@ use capsid_core::{ErrorReport, diagnostic::Repeated};
 use capsid_error::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
-    AttemptId, DesiredState, Instance, InstanceId,
+    AttemptId, DesiredState, Instance, InstanceId, PublishedPort,
+    private_network::Sleeper,
     publication::{Admission, Tcp},
     worker::CleanupState,
 };
@@ -21,13 +22,18 @@ use tokio::sync::watch;
 // shares it with the loops that talk to the leader.
 #[derive(Clone, Default)]
 pub struct Sleepers {
-    asleep: watch::Sender<BTreeSet<InstanceId>>,
+    // With the ports of those that this worker has no command for, since they
+    // fell asleep on another one.
+    asleep: watch::Sender<BTreeMap<InstanceId, Vec<PublishedPort>>>,
     waiting: watch::Sender<BTreeMap<InstanceId, u32>>,
 }
 
 impl Sleepers {
-    pub fn replace(&self, asleep: BTreeSet<InstanceId>) {
-        self.asleep.send_replace(asleep);
+    pub fn replace(&self, asleep: impl IntoIterator<Item = Sleeper>) {
+        let asleep = asleep
+            .into_iter()
+            .map(|sleeper| (sleeper.instance, sleeper.arrived));
+        self.asleep.send_replace(asleep.collect());
     }
 
     pub fn waiting(&self) -> BTreeMap<InstanceId, u32> {
@@ -70,23 +76,34 @@ impl SleepingPorts {
         instances: &[Instance],
     ) {
         let asleep = self.sleepers.asleep.borrow().clone();
+        let running: BTreeSet<InstanceId> = instances
+            .iter()
+            .filter(|instance| instance.desired == DesiredState::Running)
+            .map(|instance| instance.id)
+            .collect();
         self.held
-            .retain(|id, _| instances.iter().any(|instance| instance.id == *id));
+            .retain(|id, _| running.contains(id) || asleep.contains_key(id));
         let mut failure = None;
         for instance in instances {
-            let polled = match instance.desired {
-                DesiredState::Running => self.hand_over(root, instance),
-                DesiredState::Stopped if asleep.contains(&instance.id) => {
-                    self.listen(journal, instance)
+            let polled = match (instance.desired, asleep.get(&instance.id)) {
+                (DesiredState::Running, _) => self.hand_over(root, instance),
+                (DesiredState::Stopped, Some(arrived)) if arrived.is_empty() => {
+                    self.take_over(journal, instance)
                 }
-                DesiredState::Stopped | DesiredState::Absent => {
-                    self.held.remove(&instance.id);
-                    Ok(())
-                }
+                _ => Ok(()),
             };
             if let Err(error) = polled {
                 let name = &instance.spec.name;
                 failure.get_or_insert_with(|| format!("{name}: {}", error.report()));
+            }
+        }
+
+        for (id, ports) in &asleep {
+            if !ports.is_empty()
+                && !running.contains(id)
+                && let Err(error) = self.listen(*id, ports)
+            {
+                failure.get_or_insert_with(|| format!("{id}: {}", error.report()));
             }
         }
 
@@ -95,34 +112,35 @@ impl SleepingPorts {
         self.report();
     }
 
-    fn listen(&mut self, journal: &WorkerJournal, instance: &Instance) -> Result<()> {
-        if let Some(held) = self.held.get_mut(&instance.id)
+    // Listens in place of the supervisor of a sandbox that fell asleep here,
+    // once that has ended; a capture that fails gives the ports back to it.
+    fn take_over(&mut self, journal: &WorkerJournal, instance: &Instance) -> Result<()> {
+        let ended = journal
+            .get(instance.attempt)?
+            .is_some_and(|record| record.cleanup != CleanupState::Pending);
+        if !ended || instance.publisher.is_some() || instance.spec.published_ports.is_empty() {
+            self.held.remove(&instance.id);
+            return Ok(());
+        }
+        self.listen(instance.id, &instance.spec.published_ports)
+    }
+
+    fn listen(&mut self, id: InstanceId, ports: &[PublishedPort]) -> Result<()> {
+        if let Some(held) = self.held.get_mut(&id)
             && held.ports.listening()
         {
             return held.ports.check();
         }
 
-        self.held.remove(&instance.id);
-        // A capture that fails gives the ports back to the supervisor.
-        let ended = journal
-            .get(instance.attempt)?
-            .is_some_and(|record| record.cleanup != CleanupState::Pending);
-        if !ended || instance.publisher.is_some() || instance.spec.published_ports.is_empty() {
-            return Ok(());
-        }
-
+        self.held.remove(&id);
         let routing = Routing::default();
-        let ports = TcpPorts::serve(
-            &instance.spec.published_ports,
-            &Tcp::default(),
-            routing.clone(),
-        )?;
+        let ports = TcpPorts::serve(ports, &Tcp::default(), routing.clone())?;
         ports.admit(&Admission {
             hold: true,
             ..Admission::default()
         });
         self.held.insert(
-            instance.id,
+            id,
             Held {
                 ports,
                 routing,

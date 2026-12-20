@@ -38,6 +38,7 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
             image_mib: 0,
             lifetime_ms: None,
             sleep_after_ms: None,
+            sleep_standby: false,
             runtime: Runtime::Firecracker,
             workspaces: Vec::new(),
             private_network: None,

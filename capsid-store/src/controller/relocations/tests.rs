@@ -1,428 +1,696 @@
+use std::time::Instant;
+
 use capsid_core::testing::Result;
 use capsid_model::{
-    DesiredState, InstanceSpec, NodeId, OperationKind, VolumeMount,
-    checkpoint::{self, Checkpoint},
+    CheckpointId, DesiredState, InstanceSpec, NodeId, OperationKind, SleepReason, Valid, VolumeId,
+    VolumeMount,
     drain::{self, DrainRequest},
     project,
+    relocation::VolumeMove,
     restart::Policy,
     time::UnixMillis,
-    volume,
+    volume::{self, Volume},
+    worker::CleanupState,
 };
 
 use crate::{
-    NewInstance, Placement,
+    Wake,
     controller::relocations::*,
     scope::Scope,
-    testing::{self, new_instance, spec},
+    testing::{
+        self, candidate, new_instance, small_spec, valid_name,
+        workers::{self, Workers},
+    },
 };
 
-fn running_on(store: &mut ControllerStore, node: NodeId, name: &str) -> Result<Instance> {
-    running(store, node, spec(name))
+const NOW: UnixMillis = UnixMillis::from_ms(1_800_000_000_000);
+
+fn to(node: Option<NodeId>) -> MoveRequest {
+    MoveRequest {
+        request_id: RequestId::new(),
+        node,
+        force: false,
+    }
 }
 
-fn running(store: &mut ControllerStore, node: NodeId, spec: InstanceSpec) -> Result<Instance> {
-    let spec = InstanceSpec {
-        argv: vec!["/app/session".into()],
-        restart: Policy::UnlessStopped,
-        ..spec
-    };
-    let instance = store
-        .create_instance(NewInstance {
-            placement: Placement::Worker(node),
-            ..new_instance(RequestId::new(), spec)
-        })?
-        .instance;
-    store.observe_instance(
-        instance.id,
-        instance.attempt,
-        ObservedState::Running {
-            application_ready: true,
-            readiness: None,
-            sidecars: Vec::new(),
-        },
-    )?;
-    Ok(store.find_instance(instance.id)?)
+// Two workers, and the steps that the controller's loop takes.
+struct Cluster {
+    store: ControllerStore,
+    workers: Workers,
+    from: NodeId,
+    to: NodeId,
 }
 
-fn captured(store: &mut ControllerStore, record: &Relocation) -> Result<Checkpoint> {
-    let id = record
-        .checkpoint
-        .ok_or("a checkpoint move has a checkpoint")?;
-    let mut checkpoint = store.find_checkpoint(id)?;
-    checkpoint.state = checkpoint::State::Captured;
-    store.observe_checkpoint(&checkpoint)?;
-    store.observe_instance(
-        checkpoint.instance,
-        checkpoint.source_attempt,
-        ObservedState::Stopped { outcome: None },
-    )?;
-    checkpoint.state = checkpoint::State::Ready;
-    store.observe_checkpoint(&checkpoint)?;
-    Ok(checkpoint)
-}
+impl Cluster {
+    fn create() -> Result<Self> {
+        Ok(Self {
+            store: testing::store()?,
+            workers: Workers::default(),
+            from: NodeId::new(),
+            to: NodeId::new(),
+        })
+    }
 
-fn replacement(
-    store: &mut ControllerStore,
-    record: &Relocation,
-    checkpoint: &Checkpoint,
-    node: NodeId,
-) -> Result<Instance> {
-    let source = store.find_instance(record.instance)?;
-    Ok(store
-        .create_instance(NewInstance {
-            placement: Placement::Worker(node),
-            ..new_instance(record.replacement_request, source.spec.clone())
-                .fork(checkpoint.id)
-                .replaces(source.id)
-        })?
-        .instance)
+    fn volume(&mut self, name: &str) -> Result<Volume> {
+        let volume = self.store.create_volume(
+            RequestId::new(),
+            Valid::create(volume::Spec {
+                runtime: Default::default(),
+                filesystem: volume::Filesystem::Ext4,
+                name: valid_name(name),
+                size_mib: 32,
+                uid: 0,
+                gid: 0,
+            })?,
+            self.from,
+        )?;
+        Workers::run_volumes(&mut self.store, self.from)?;
+        Ok(self.store.find_volume(volume.id)?)
+    }
+
+    fn running(&mut self, name: &str, volumes: &[VolumeId]) -> Result<Instance> {
+        let spec = InstanceSpec {
+            restart: Policy::UnlessStopped,
+            mounts: volumes
+                .iter()
+                .enumerate()
+                .map(|(index, volume)| VolumeMount {
+                    volume: *volume,
+                    target: format!("/data{index}"),
+                    read_only: false,
+                })
+                .collect(),
+            ..small_spec(name)
+        };
+        self.run(spec)
+    }
+
+    fn run(&mut self, spec: InstanceSpec) -> Result<Instance> {
+        let instance = self
+            .store
+            .create_instance(new_instance(RequestId::new(), spec).on(self.from))?
+            .instance;
+        self.workers.run(&mut self.store, self.from)?;
+        Ok(self.store.find_instance(instance.id)?)
+    }
+
+    fn asleep(&mut self, id: InstanceId, reason: SleepReason) -> Result<CheckpointId> {
+        let instance = self
+            .store
+            .sleep_instance(id, RequestId::new(), reason, NOW)?;
+        self.workers.run(&mut self.store, instance.worker)?;
+        Ok(instance.sleep.ok_or("awake")?.checkpoint)
+    }
+
+    // A move that has found its target, with what the sandbox takes along.
+    fn set_out(
+        &mut self,
+        id: InstanceId,
+        checkpoint: Option<CheckpointId>,
+        wake: bool,
+    ) -> Result<Relocation> {
+        let request = to(Some(self.to));
+        let record = self.store.create_relocation(id, &request, None)?;
+        self.depart(&record, checkpoint, wake)
+    }
+
+    fn depart(
+        &mut self,
+        record: &Relocation,
+        checkpoint: Option<CheckpointId>,
+        wake: bool,
+    ) -> Result<Relocation> {
+        let mounts = self.store.find_instance(record.instance)?.spec.mounts;
+        let next = Relocation {
+            node: Some(self.to),
+            checkpoint,
+            volumes: mounts
+                .iter()
+                .map(|mount| VolumeMove {
+                    from: mount.volume,
+                    request_id: RequestId::new(),
+                    to: None,
+                    restored: None,
+                })
+                .collect(),
+            wake,
+            state: State::Copying,
+            ..record.clone()
+        };
+        assert!(self.store.advance_relocation(record, &next)?);
+        Ok(next)
+    }
+
+    fn copied(&mut self, record: &Relocation) -> Result<Relocation> {
+        let record = self.store.copy_for_relocation(record)?;
+        Workers::run_volumes(&mut self.store, self.from)?;
+        Workers::run_volumes(&mut self.store, self.to)?;
+        Workers::run_copies(&mut self.store, self.to)?;
+        assert!(self.store.relocation_copied(&record)?);
+        Ok(record)
+    }
+
+    fn handed_over(&mut self, record: &Relocation) -> Result<Relocation> {
+        Ok(self
+            .store
+            .hand_over_relocation(record, &[candidate(self.to)])?)
+    }
+
+    // Removes what the workers were told to.
+    fn clean(&mut self, node: NodeId) -> Result {
+        self.workers.run(&mut self.store, node)?;
+        Workers::run_volumes(&mut self.store, node)
+    }
 }
 
 #[test]
-fn test_a_move_checkpoints_the_source_and_hands_its_name_to_the_replacement() -> Result {
-    let mut store = testing::store()?;
-    let (from, to) = (NodeId::new(), NodeId::new());
-    let source = running_on(&mut store, from, "session")?;
-    let request = MoveRequest {
-        request_id: RequestId::new(),
-        node: Some(to),
-        force: false,
-    };
-    let record = store.create_relocation("session", &request, None)?;
-    assert_eq!(store.create_relocation("session", &request, None)?, record);
+fn test_a_running_sandbox_moves_with_its_memory_and_keeps_its_identity() -> Result {
+    let mut c = Cluster::create()?;
+    let source = c.running("session", &[])?;
+    let request = to(Some(c.to));
+    let record = c.store.create_relocation("session", &request, None)?;
     assert_eq!(
-        store.find_instance("session")?.desired,
+        c.store.create_relocation("session", &request, None)?,
+        record
+    );
+    assert_eq!(record.state, State::Placing);
+    let other = to(None);
+    assert!(
+        c.store
+            .create_relocation("session", &other, None)
+            .is_err_and(|error| error.is_busy())
+    );
+    assert_eq!(
+        c.store.place_relocation(
+            &source,
+            record.node,
+            true,
+            &[candidate(c.from), candidate(c.to)]
+        )?,
+        c.to
+    );
+
+    let checkpoint = c.asleep(source.id, SleepReason::Moving)?;
+    let record = c.depart(&record, Some(checkpoint), true)?;
+    let record = c.store.copy_for_relocation(&record)?;
+    // Without volumes, it wakes there before all of its memory has arrived.
+    assert!(c.store.relocation_copied(&record)?);
+    let record = c.handed_over(&record)?;
+    assert_eq!(record.state, State::Landing);
+    let moved = c.store.find_instance("session")?;
+    assert_eq!((moved.id, moved.worker), (source.id, c.to));
+    assert_eq!(moved.desired, DesiredState::Running);
+    assert_eq!(moved.previous_attempt, None);
+
+    c.workers.run(&mut c.store, c.to)?;
+    let told = &c.workers.told[&(c.to, source.id)];
+    assert_eq!(told.attempts.len(), 1);
+    assert_eq!(
+        told.restore.as_ref().map(|restore| restore.checkpoint),
+        Some(checkpoint)
+    );
+
+    // The old worker keeps everything until the new one has all of it.
+    c.workers.run(&mut c.store, c.from)?;
+    assert_eq!(
+        c.workers.told[&(c.from, source.id)].instance.desired,
         DesiredState::Stopped
     );
+    assert_eq!(c.store.land_relocation(&record)?, None);
+    Workers::run_copies(&mut c.store, c.to)?;
+    let record = c.store.land_relocation(&record)?.ok_or("not landed")?;
+    assert_eq!(record.state, State::Moved);
+    assert_eq!(c.store.find_checkpoint(checkpoint)?.holder, c.to);
+    let back = to(Some(c.from));
+    let back = c.store.create_relocation("session", &back, None)?;
+    let moved = c.store.find_instance("session")?;
     assert!(
-        store
-            .create_relocation(
-                "session",
-                &MoveRequest {
-                    request_id: RequestId::new(),
-                    node: None,
-                    force: false,
-                },
-                None,
+        c.store
+            .place_relocation(&moved, back.node, true, &[candidate(c.from)])
+            .is_err_and(|error| error.is_busy())
+    );
+
+    c.clean(c.from)?;
+    let told = &c.workers.told[&(c.from, source.id)];
+    assert_eq!(told.instance.desired, DesiredState::Absent);
+    assert_eq!(told.checkpoints.len(), 1);
+    assert_eq!(c.store.departures(c.from)?, []);
+    assert_eq!(
+        c.store
+            .place_relocation(&moved, back.node, true, &[candidate(c.from)])?,
+        c.from
+    );
+    Ok(())
+}
+
+#[test]
+fn test_a_sleeping_sandbox_moves_asleep_with_its_volumes_and_wakes_there() -> Result {
+    let mut c = Cluster::create()?;
+    let volumes = [c.volume("one")?, c.volume("two")?];
+    let source = c.running("session", &[volumes[0].id, volumes[1].id])?;
+    let checkpoint = c.asleep(source.id, SleepReason::Requested)?;
+    let before = c.store.find_instance(source.id)?;
+    let record = c.set_out(source.id, Some(checkpoint), false)?;
+    let record = c.store.copy_for_relocation(&record)?;
+    assert!(!c.store.relocation_copied(&record)?);
+    // The copies have no names, and nothing else may use the originals.
+    assert_eq!(c.store.list_volumes()?.len(), 2);
+    assert_eq!(c.store.find_volume("one")?.id, volumes[0].id);
+    assert!(
+        c.store
+            .resolve_mounts(
+                Default::default(),
+                &[capsid_model::VolumeMountRequest {
+                    volume: "one".into(),
+                    target: "/data".into(),
+                    read_only: false,
+                }]
             )
-            .is_err()
+            .is_err_and(|error| error.is_busy())
     );
+    let record = c.copied(&record)?;
+    let record = c.handed_over(&record)?;
+    assert_eq!(record.state, State::Moved);
 
-    let checkpoint = captured(&mut store, &record)?;
-    let moved = replacement(&mut store, &record, &checkpoint, to)?;
-    assert_eq!(
-        replacement(&mut store, &record, &checkpoint, to)?.id,
-        moved.id
-    );
-    assert_eq!(store.find_instance("session")?.id, moved.id);
-    assert_eq!(store.find_instance(source.id)?.replaced_by, Some(moved.id));
-    // The replacement reads the checkpoint from its holder; nothing is
-    // exported.
-    assert_eq!(
-        store
-            .find_checkpoint(checkpoint.id.to_string().as_str())?
-            .export,
-        None
-    );
-    assert!(
-        store
-            .reclaim_relocated_name(&Relocation {
-                replacement: Some(moved.id),
-                ..record.clone()
-            })
-            .is_err()
-    );
+    let moved = c.store.find_instance(source.id)?;
+    assert_eq!(moved.worker, c.to);
+    assert_eq!(moved.sleep, before.sleep);
+    assert!(moved.asleep());
+    for (index, name) in ["one", "two"].into_iter().enumerate() {
+        let volume = c.store.find_volume(name)?;
+        assert_eq!(volume.worker, c.to);
+        assert_eq!(moved.spec.mounts[index].volume, volume.id);
+        assert_eq!(
+            c.store.find_volume(volumes[index].id)?.state,
+            volume::State::Deleting
+        );
+    }
+
+    // The new worker hears of it when it wakes.
+    c.workers.run(&mut c.store, c.to)?;
+    assert!(!c.workers.told.contains_key(&(c.to, source.id)));
+    c.clean(c.from)?;
+    assert_eq!(c.store.departures(c.from)?, []);
+    assert!(matches!(
+        c.store.wake_instance(source.id, NOW)?,
+        Wake::Waking(Some(_))
+    ));
+    c.workers.run(&mut c.store, c.to)?;
+    c.store.advance_sleep(NOW, Instant::now())?;
+    let woken = c.store.find_instance(source.id)?;
+    assert!(woken.serves_traffic() && woken.sleep.is_none());
     Ok(())
 }
 
 #[test]
-fn test_a_reverted_move_gives_the_source_its_name_back_after_the_replacement_is_removed() -> Result
-{
-    let mut store = testing::store()?;
-    let (from, to) = (NodeId::new(), NodeId::new());
-    let source = running_on(&mut store, from, "session")?;
-    let record = store.create_relocation(
-        "session",
-        &MoveRequest {
-            request_id: RequestId::new(),
-            node: None,
-            force: false,
-        },
-        None,
-    )?;
-    let checkpoint = captured(&mut store, &record)?;
-    let moved = replacement(&mut store, &record, &checkpoint, to)?;
-    let record = Relocation {
-        replacement: Some(moved.id),
-        ..record
+fn test_a_sandbox_that_moved_asleep_twice_leaves_nothing_on_the_way() -> Result {
+    let mut c = Cluster::create()?;
+    let volume = c.volume("data")?;
+    let source = c.running("session", &[volume.id])?;
+    let checkpoint = c.asleep(source.id, SleepReason::Requested)?;
+    let third = NodeId::new();
+    for next in [c.to, third] {
+        c.to = next;
+        let record = c.set_out(source.id, Some(checkpoint), false)?;
+        let record = c.copied(&record)?;
+        c.handed_over(&record)?;
+        c.clean(c.from)?;
+        assert_eq!(c.store.departures(c.from)?, []);
+        c.from = next;
+    }
+
+    assert_eq!(c.store.find_checkpoint(checkpoint)?.holder, third);
+    c.store.wake_instance(source.id, NOW)?;
+    c.workers.run(&mut c.store, third)?;
+    assert!(c.store.find_instance(source.id)?.serves_traffic());
+    Ok(())
+}
+
+#[test]
+fn test_a_sandbox_that_fails_on_its_new_worker_wakes_where_it_was() -> Result {
+    let mut c = Cluster::create()?;
+    let volume = c.volume("data")?;
+    let source = c.running("session", &[volume.id])?;
+    let checkpoint = c.asleep(source.id, SleepReason::Moving)?;
+    let record = c.set_out(source.id, Some(checkpoint), true)?;
+    let record = c.copied(&record)?;
+    let record = c.handed_over(&record)?;
+    let copy = c.store.find_volume("data")?;
+    assert_ne!(copy.id, volume.id);
+
+    let to = c.to;
+    let command = c.store.worker_command(to, None)?.ok_or("no command")?;
+    c.store.worker_command(to, Some(&command.receipt()?))?;
+    let failed = ObservedState::Failed {
+        stage: capsid_model::StartupStage::Application,
+        category: None,
+        reason: "no such CPU".into(),
     };
-    assert!(store.reclaim_relocated_name(&record).is_err());
-    store.request_operation(moved.id, RequestId::new(), OperationKind::Stop)?;
-    store.observe_instance(
-        moved.id,
-        moved.attempt,
-        ObservedState::Stopped { outcome: None },
+    c.workers.report(
+        &mut c.store,
+        to,
+        &command,
+        failed,
+        CleanupState::TerminationConfirmed,
     )?;
-    store.request_operation(moved.id, RequestId::new(), OperationKind::Remove)?;
-    store.observe_instance(moved.id, moved.attempt, ObservedState::Removed)?;
-    let back = store.reclaim_relocated_name(&record)?;
-    assert_eq!(back.id, source.id);
-    assert_eq!(store.find_instance("session")?.id, source.id);
+    let mut checkpoint = c.store.find_checkpoint(checkpoint)?;
+    checkpoint.state = checkpoint::State::Ready;
+    checkpoint.last_error = Some("no such CPU".into());
+    c.store.observe_checkpoint(&checkpoint)?;
+
+    let returning = Relocation {
+        state: State::Returning {
+            reason: "no such CPU".into(),
+        },
+        ..record.clone()
+    };
+    c.store.advance_relocation(&record, &returning)?;
+    let record = c
+        .store
+        .return_relocation(&returning, "no such CPU")?
+        .ok_or("still returning")?;
+    assert!(matches!(record.state, State::Failed { .. }));
+    let back = c.store.find_instance(source.id)?;
+    assert_eq!(back.worker, c.from);
+    assert_eq!(back.desired, DesiredState::Running);
+    assert_eq!(back.previous_attempt, Some(source.attempt));
+    assert_eq!(c.store.find_volume("data")?.id, volume.id);
+    assert_eq!(c.store.find_volume(copy.id)?.state, volume::State::Deleting);
+    c.workers.run(&mut c.store, c.from)?;
+    assert!(c.store.find_instance(source.id)?.serves_traffic());
+    assert_eq!(c.store.departures(to)?, [source.id]);
     Ok(())
 }
 
 #[test]
-fn test_a_drain_moves_a_standalone_sandbox_once() -> Result {
-    let mut store = testing::store()?;
-    let node = NodeId::new();
-    let source = running_on(&mut store, node, "session")?;
-    assert_eq!(store.drain_moves()?, []);
+fn test_a_copy_that_fails_leaves_the_sandbox_asleep_where_it_was() -> Result {
+    let mut c = Cluster::create()?;
+    let volume = c.volume("data")?;
+    let source = c.running("session", &[volume.id])?;
+    let checkpoint = c.asleep(source.id, SleepReason::Requested)?;
+    let record = c.set_out(source.id, Some(checkpoint), false)?;
+    let record = c.store.copy_for_relocation(&record)?;
+    let spare = record.volumes[0].to.ok_or("no spare")?;
+    c.store.observe_volume(
+        spare,
+        volume::State::Failed {
+            reason: "disk full".into(),
+        },
+    )?;
+    let error = c
+        .store
+        .relocation_copied(&record)
+        .err()
+        .ok_or("a failed copy passed")?;
+    assert!(error.to_string().contains("disk full"));
+    let record = c
+        .store
+        .return_relocation(&record, "disk full")?
+        .ok_or("still returning")?;
+    assert!(matches!(record.state, State::Failed { .. }));
+    let back = c.store.find_instance(source.id)?;
+    assert!(back.asleep() && back.worker == c.from);
+    assert_eq!(c.store.find_checkpoint(checkpoint)?.copy, None);
+    Workers::run_volumes(&mut c.store, c.to)?;
+    let volume = c.store.find_volume("data")?;
+    assert_eq!(volume.moving, None);
+    assert!(c.store.volume_movable(&volume, Some(source.id))?);
+    Ok(())
+}
+
+#[test]
+fn test_a_wake_during_a_move_waits_for_the_new_worker() -> Result {
+    let mut c = Cluster::create()?;
+    let volume = c.volume("data")?;
+    let source = c.running("session", &[volume.id])?;
+    let checkpoint = c.asleep(source.id, SleepReason::Requested)?;
+    let record = c.set_out(source.id, Some(checkpoint), false)?;
+    let record = c.copied(&record)?;
+    assert!(matches!(
+        c.store.wake_instance(source.id, NOW)?,
+        Wake::Waking(None)
+    ));
+    for action in [
+        OperationKind::Start,
+        OperationKind::Stop,
+        OperationKind::Remove,
+    ] {
+        assert!(
+            c.store
+                .request_operation(source.id, RequestId::new(), action)
+                .is_err_and(|error| error.is_busy())
+        );
+    }
+    assert!(c.store.discard_sleep(source.id).is_err());
+    assert!(
+        c.handed_over(&record).is_err(),
+        "the wake changed the record"
+    );
+
+    let record = c.store.find_relocation(record.id)?;
+    let record = c.handed_over(&record)?;
+    assert_eq!(record.state, State::Landing);
+    c.workers.run(&mut c.store, c.to)?;
+    assert!(c.store.find_instance(source.id)?.serves_traffic());
+    assert!(c.store.land_relocation(&record)?.is_some());
+    Ok(())
+}
+
+#[test]
+fn test_a_sandbox_that_cannot_keep_its_memory_starts_afresh_with_its_volume() -> Result {
+    let mut c = Cluster::create()?;
+    let volume = c.volume("data")?;
+    let source = c.running("session", &[volume.id])?;
+    let request = to(Some(c.to));
+    let record = c.store.create_relocation("session", &request, None)?;
+    c.store.stop_for_relocation(&record)?;
+    c.workers.run(&mut c.store, c.from)?;
+    let record = c.depart(&record, None, true)?;
+    let record = c.copied(&record)?;
+    let record = c.handed_over(&record)?;
+    c.workers.run(&mut c.store, c.to)?;
+    assert_eq!(c.workers.told[&(c.to, source.id)].restore, None);
+    assert!(c.store.land_relocation(&record)?.is_some());
+    let moved = c.store.find_instance("session")?;
+    assert_eq!(moved.id, source.id);
+    assert_eq!(moved.spec.mounts[0].volume, c.store.find_volume("data")?.id);
+    Ok(())
+}
+
+#[test]
+fn test_a_whole_copy_survives_the_loss_of_the_worker_it_came_from() -> Result {
+    let mut c = Cluster::create()?;
+    let volume = c.volume("data")?;
+    let source = c.running("session", &[volume.id])?;
+    let checkpoint = c.asleep(source.id, SleepReason::Requested)?;
+    let record = c.set_out(source.id, Some(checkpoint), false)?;
+    let record = c.copied(&record)?;
+    c.store.forget_worker(c.from, RequestId::new(), NOW)?;
+    assert!(c.store.relocation_copied(&record)?);
+    let record = c.handed_over(&record)?;
+    assert_eq!(record.state, State::Moved);
+    assert!(c.store.find_instance(source.id)?.asleep());
+    assert_eq!(c.store.departures(c.from)?, []);
+    assert_eq!(
+        c.store.find_volume(volume.id)?.state,
+        volume::State::Removed
+    );
+    assert_eq!(c.store.find_volume("data")?.state, volume::State::Ready);
+    Ok(())
+}
+
+#[test]
+fn test_a_drain_moves_the_running_first_and_each_sandbox_once() -> Result {
+    let mut c = Cluster::create()?;
+    let sleeper = c.running("sleeper", &[])?;
+    let awake = c.running("awake", &[])?;
+    c.asleep(sleeper.id, SleepReason::Requested)?;
+    assert_eq!(c.store.drain_moves()?, []);
     let drain = RequestId::new();
-    store.drain_node(
-        node,
+    c.store.drain_node(
+        c.from,
         DrainRequest {
             request_id: drain,
             timeout_ms: 60_000,
         },
-        UnixMillis::now(),
+        NOW,
     )?;
-    let moves = store.drain_moves()?;
-    assert_eq!(moves.len(), 1);
-    assert_eq!(moves[0].0, drain);
-    assert_eq!(moves[0].1.id, source.id);
+    let moves = c.store.drain_moves()?;
+    let order: Vec<_> = moves.iter().map(|(_, instance)| instance.id).collect();
+    assert_eq!(order, [awake.id, sleeper.id]);
 
-    let record = store.create_relocation(
-        source.id.to_string(),
-        &MoveRequest {
-            request_id: RequestId::new(),
-            node: None,
-            force: false,
+    let mut records = Vec::new();
+    for (cause, instance) in &moves {
+        assert_eq!(*cause, drain);
+        let request = to(None);
+        records.push(
+            c.store
+                .create_relocation(instance.id, &request, Some(drain))?,
+        );
+    }
+    assert_eq!(c.store.drain_moves()?, []);
+    assert!(!c.store.relocation_queued(&records[1])?);
+    c.depart(&records[0], None, true)?;
+    assert!(c.store.relocation_queued(&records[1])?);
+
+    // One that nobody could take stays for the operator.
+    let failed = Relocation {
+        state: State::Failed {
+            reason: "no worker".into(),
         },
-        Some(drain),
+        ..records[1].clone()
+    };
+    assert!(c.store.advance_relocation(&records[1], &failed)?);
+    assert_eq!(c.store.drain_moves()?, []);
+    let inspection = c.store.node_drain(c.from, NOW)?;
+    assert!(inspection.blockers.iter().any(
+        |blocker| matches!(blocker, drain::Blocker::Moving { instance } if *instance == awake.id)
+    ));
+    assert!(inspection.blockers.iter().any(
+        |blocker| matches!(blocker, drain::Blocker::Asleep { instance } if *instance == sleeper.id)
+    ));
+
+    assert!(c.store.relocation_wanted(&records[0])?);
+    c.store.resume_node(c.from, RequestId::new(), NOW)?;
+    assert!(!c.store.relocation_wanted(&records[0])?);
+    Ok(())
+}
+
+#[test]
+fn test_a_drain_waits_until_its_worker_removed_what_a_sandbox_left() -> Result {
+    let mut c = Cluster::create()?;
+    let volume = c.volume("data")?;
+    let source = c.running("session", &[volume.id])?;
+    let checkpoint = c.asleep(source.id, SleepReason::Requested)?;
+    c.store.drain_node(
+        c.from,
+        DrainRequest {
+            request_id: RequestId::new(),
+            timeout_ms: 60_000,
+        },
+        NOW,
     )?;
-    assert_eq!(store.drain_moves()?, []);
-    let checkpoint = captured(&mut store, &record)?;
-    replacement(&mut store, &record, &checkpoint, NodeId::new())?;
-    let inspection = store.node_drain(node, UnixMillis::now())?;
+    let record = c.set_out(source.id, Some(checkpoint), false)?;
+    let record = c.copied(&record)?;
+    c.handed_over(&record)?;
+    let inspection = c.store.node_drain(c.from, NOW)?;
     assert!(matches!(
         inspection.blockers[..],
-        [drain::Blocker::Moving { instance }] if instance == source.id
+        [
+            drain::Blocker::Moving { instance },
+            drain::Blocker::MovingVolume { .. }
+        ] if instance == source.id
     ));
-    let mut failed = record.clone();
-    failed.state = State::Failed {
-        reason: "no worker".into(),
-    };
-    assert!(store.advance_relocation(&record, &failed)?);
-    assert_eq!(store.drain_moves()?, []);
+    c.clean(c.from)?;
+    assert_eq!(
+        c.store.node_drain(c.from, NOW)?.phase,
+        drain::Phase::Drained
+    );
     Ok(())
 }
 
 #[test]
 fn test_a_pinned_sandbox_moves_only_to_a_named_worker() -> Result {
-    let mut store = testing::store()?;
-    let node = NodeId::new();
-    let mut pinned = spec("session");
-    pinned.placement.node = Some(node);
-    let source = running(&mut store, node, pinned)?;
-    store.drain_node(
-        node,
+    let mut c = Cluster::create()?;
+    let mut pinned = small_spec("session");
+    pinned.placement.node = Some(c.from);
+    let source = c.run(pinned)?;
+    c.store.drain_node(
+        c.from,
         DrainRequest {
             request_id: RequestId::new(),
             timeout_ms: 60_000,
         },
-        UnixMillis::now(),
+        NOW,
     )?;
-    assert_eq!(store.drain_moves()?, []);
-    let inspection = store.node_drain(node, UnixMillis::now())?;
+    assert_eq!(c.store.drain_moves()?, []);
+    let inspection = c.store.node_drain(c.from, NOW)?;
     assert_eq!(inspection.phase, drain::Phase::Blocked);
     assert!(matches!(
         inspection.blockers[..],
         [drain::Blocker::Pinned { instance }] if instance == source.id
     ));
 
-    let mut request = MoveRequest {
-        request_id: RequestId::new(),
-        node: None,
-        force: false,
-    };
+    let unnamed = to(None);
     assert!(matches!(
-        store.create_relocation(source.id.to_string(), &request, None),
+        c.store.create_relocation(source.id, &unnamed, None),
         Err(error) if error.to_string().contains("--node")
     ));
-    request.node = Some(NodeId::new());
-    store.create_relocation(source.id.to_string(), &request, None)?;
-    Ok(())
-}
-
-#[test]
-fn test_a_sandbox_with_a_volume_stops_and_moves_the_volume_with_it() -> Result {
-    let mut store = testing::store()?;
-    let (from, to) = (NodeId::new(), NodeId::new());
-    let volume = store.create_volume(
-        RequestId::new(),
-        capsid_model::Valid::create(volume::Spec {
-            runtime: Default::default(),
-            filesystem: volume::Filesystem::Ext4,
-            name: testing::valid_name("data"),
-            size_mib: 32,
-            uid: 0,
-            gid: 0,
-        })?,
-        from,
-    )?;
-    store.observe_volume(volume.id, volume::State::Ready)?;
-    let volume = store.find_volume(volume.id)?;
-    let spec = InstanceSpec {
-        argv: vec!["/app/session".into()],
-        restart: Policy::UnlessStopped,
-        mounts: vec![VolumeMount {
-            volume: volume.id,
-            target: "/data".into(),
-            read_only: false,
-        }],
-        ..spec("session")
-    };
-    let source = store
-        .create_instance(NewInstance {
-            placement: Placement::Worker(from),
-            ..new_instance(RequestId::new(), spec)
-        })?
-        .instance;
-    store.observe_instance(
-        source.id,
-        source.attempt,
-        ObservedState::Running {
-            application_ready: true,
-            readiness: None,
-            sidecars: Vec::new(),
-        },
-    )?;
-
-    let record = store.create_relocation(
-        "session",
-        &MoveRequest {
-            request_id: RequestId::new(),
-            node: Some(to),
-            force: false,
-        },
-        None,
-    )?;
-    assert_eq!(record.state, State::Stopping);
-    assert_eq!(record.checkpoint, None);
-    assert_eq!(record.volumes.len(), 1);
-    assert_eq!(record.volumes[0].from, volume.id);
     assert_eq!(
-        store.find_instance("session")?.desired,
-        DesiredState::Running
+        c.store
+            .place_relocation(&source, Some(c.to), true, &[candidate(c.to)])?,
+        c.to
     );
-    assert!(!store.volume_movable(&volume, Some(source.id))?);
-    assert!(!store.volume_movable(&volume, None)?);
-
-    store.request_operation(source.id, RequestId::new(), OperationKind::Stop)?;
-    store.observe_instance(
-        source.id,
-        source.attempt,
-        ObservedState::Stopped { outcome: None },
-    )?;
-    assert!(store.volume_movable(&volume, Some(source.id))?);
-    assert!(!store.volume_movable(&volume, None)?);
-    let request = MoveRequest {
-        request_id: record.volumes[0].request_id,
-        node: Some(to),
-        force: false,
-    };
-    let new = store.move_volume("data", &request, to, Some(source.id))?;
-    store.observe_volume(new.id, volume::State::Ready)?;
-
-    let mut spec = store.find_instance(source.id)?.spec;
-    spec.mounts[0].volume = new.id;
-    let moved = store
-        .create_instance(NewInstance {
-            placement: Placement::Worker(to),
-            ..new_instance(record.replacement_request, spec).replaces(source.id)
-        })?
-        .instance;
-    assert_eq!(store.find_instance("session")?.id, moved.id);
-    assert_eq!(moved.spec.mounts[0].volume, new.id);
+    let checkpoint = c.asleep(source.id, SleepReason::Requested)?;
+    let record = c.set_out(source.id, Some(checkpoint), false)?;
+    let record = c.copied(&record)?;
+    c.handed_over(&record)?;
+    let moved = c.store.find_instance(source.id)?;
+    assert_eq!(moved.spec.placement.node, Some(c.to));
     Ok(())
 }
 
 #[test]
-fn test_a_sandbox_with_volumes_on_a_lost_worker_recovers_through_one_cold_move() -> Result {
-    let mut store = testing::store()?;
-    let node = NodeId::new();
-    let data = store.create_volume(
-        RequestId::new(),
-        capsid_model::Valid::create(volume::Spec {
-            runtime: Default::default(),
-            filesystem: volume::Filesystem::Ext4,
-            name: testing::valid_name("data"),
-            size_mib: 32,
-            uid: 0,
-            gid: 0,
-        })?,
-        node,
-    )?;
-    store.observe_volume(data.id, volume::State::Ready)?;
-    let spec = InstanceSpec {
-        restart: Policy::UnlessStopped,
-        mounts: vec![VolumeMount {
-            volume: data.id,
-            target: "/data".into(),
-            read_only: false,
-        }],
-        ..spec("stateful")
-    };
-    let instance = store
-        .create_instance(NewInstance {
-            placement: Placement::Worker(node),
-            ..new_instance(RequestId::new(), spec)
-        })?
-        .instance;
-    assert_eq!(store.recovery_moves()?, []);
+fn test_a_sandbox_with_volumes_on_a_lost_worker_recovers_once_for_each_loss() -> Result {
+    let mut c = Cluster::create()?;
+    let volume = c.volume("data")?;
+    let source = c.running("stateful", &[volume.id])?;
+    assert_eq!(c.store.recovery_moves()?, []);
 
-    store.forget_worker(node, RequestId::new(), UnixMillis::from_ms(1))?;
-    let found = store.recovery_moves()?;
+    let loss = RequestId::new();
+    c.store
+        .forget_worker(c.from, loss, UnixMillis::from_ms(1))?;
+    let found = c.store.recovery_moves()?;
     assert_eq!(found.len(), 1);
-    assert_eq!(found[0].id, instance.id);
-    let record = store.create_relocation(
-        "stateful",
-        &MoveRequest {
-            request_id: RequestId::new(),
-            node: None,
-            force: false,
-        },
-        None,
-    )?;
-    assert_eq!(record.state, State::Stopping);
-    assert_eq!(record.checkpoint, None);
-    assert_eq!(record.volumes.len(), 1);
-    assert_eq!(store.recovery_moves()?, []);
+    assert_eq!((found[0].0, found[0].1.id), (loss, source.id));
+    let request = to(None);
+    c.store.create_relocation(source.id, &request, Some(loss))?;
+    assert_eq!(c.store.recovery_moves()?, []);
     Ok(())
 }
 
 #[test]
 fn test_a_move_passes_at_the_project_quota() -> Result {
-    let mut store = testing::store()?;
+    let mut c = Cluster::create()?;
     let team = testing::limited_project(
-        &mut store,
+        &mut c.store,
         "team-a",
         vec![
             (project::Limit::Instances, Some(1)),
             (project::Limit::SnapshotMib, Some(1)),
         ],
     )?;
-    store.set_scope(Scope::Project(team.id));
-    let (from, to) = (NodeId::new(), NodeId::new());
-    running_on(&mut store, from, "session")?;
-    let request = MoveRequest {
-        request_id: RequestId::new(),
-        node: Some(to),
-        force: false,
-    };
-    let record = store.create_relocation("session", &request, None)?;
-    let checkpoint = captured(&mut store, &record)?;
-    let moved = replacement(&mut store, &record, &checkpoint, to)?;
-    assert_eq!(store.find_instance("session")?.id, moved.id);
+    c.store.set_scope(Scope::Project(team.id));
+    let source = c.running("session", &[])?;
+    let checkpoint = c.asleep(source.id, SleepReason::Moving)?;
+    let record = c.set_out(source.id, Some(checkpoint), true)?;
+    let record = c.copied(&record)?;
+    c.handed_over(&record)?;
+    assert_eq!(c.store.find_instance("session")?.worker, c.to);
+    Ok(())
+}
+
+#[test]
+fn test_a_capture_restores_only_into_the_spec_that_moved() -> Result {
+    let mut c = Cluster::create()?;
+    let volume = c.volume("data")?;
+    let source = c.running("session", &[volume.id])?;
+    let checkpoint = c.asleep(source.id, SleepReason::Requested)?;
+    let record = c.set_out(source.id, Some(checkpoint), false)?;
+    let record = c.copied(&record)?;
+    c.handed_over(&record)?;
+    let moved = c.store.find_instance(source.id)?.spec;
+    assert_ne!(moved, source.spec);
+    assert!(moved.continues(&source.spec));
+    let mut other = moved.clone();
+    other.argv.push("more".into());
+    assert!(!other.continues(&source.spec));
+    assert_eq!(
+        c.store
+            .find_checkpoint(checkpoint)?
+            .manifest
+            .map(|manifest| manifest.compatibility),
+        Some(workers::compatibility())
+    );
     Ok(())
 }

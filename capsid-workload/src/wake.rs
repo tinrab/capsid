@@ -6,6 +6,7 @@ use capsid_model::{
     load::Wakes,
     workload::{Lifecycle, Workload},
 };
+use capsid_relocation::wake::wake_or_explain;
 
 use crate::publishers::{self, publishes};
 
@@ -29,7 +30,7 @@ fn wake_for_callers(context: &mut Context<'_>, instance: &Instance) -> Result<()
         commits.loads().calls_waiting(wakes, context.now) > 0
     };
     if called {
-        context.store.wake_or_explain(instance, context.wall)?;
+        wake_or_explain(context, instance)?;
     }
     Ok(())
 }
@@ -54,6 +55,7 @@ mod tests {
     use std::{collections::BTreeMap, process, time::Instant};
 
     use capsid_authority::Order;
+    use capsid_cluster_registry::testing::online_worker;
     use capsid_controller::{Core, testing};
     use capsid_core::{files, testing::Result, units::MINUTE_MS};
     use capsid_host::StateRoot;
@@ -63,14 +65,30 @@ mod tests {
         time::UnixMillis,
         versions,
     };
+    use capsid_placement::node::{Ingress, Report};
     use capsid_publication::{ConnectionMetrics, Snapshot};
-    use capsid_store::testing::{new_instance, sleepers, small_spec};
+    use capsid_store::testing::{candidate, new_instance, node, sleepers, small_spec};
 
     use super::*;
+
+    // The worker of the fixtures, which takes connections from outside.
+    fn online(root: &StateRoot, core: &Core) -> Result {
+        let ingress = Ingress::Direct {
+            version: versions::CLUSTER_PROTOCOL,
+            endpoint: "127.0.0.2:9000".parse()?,
+        };
+        let report = Report {
+            ingress: Some(ingress),
+            ..candidate(node()).report
+        };
+        online_worker(root, &core.store, report)?;
+        Ok(())
+    }
 
     // A core whose one service sleeps, with a published port.
     fn asleep(root: &StateRoot) -> Result<(Core, Workload, Instance)> {
         let mut core = testing::core(root)?;
+        online(root, &core)?;
         let spec = serde_json::from_value(serde_json::json!({
             "name": "web", "kind": "service", "image": "hello", "egress": "none",
             "sleep_after_ms": 10 * MINUTE_MS, "published_ports": ["127.0.0.1:18080:8080"],
@@ -116,6 +134,7 @@ mod tests {
     fn test_a_connection_held_for_a_plain_sandbox_wakes_it() -> Result {
         let root = tempfile::tempdir()?;
         let mut core = testing::core(&StateRoot::new(root.path()))?;
+        online(&core.root, &core)?;
         let spec = small_spec("box");
         let created = core
             .store

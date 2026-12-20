@@ -544,6 +544,50 @@ fn test_removed_execution_ownership_cannot_be_reused_by_a_new_command() -> Resul
 }
 
 #[test]
+fn test_an_instance_comes_back_to_a_worker_only_after_that_removed_it() -> Result {
+    let mut f = Fixture::create()?;
+    f.journal.accept_execution(&f.delivery)?;
+    let mut delivery = f.delivery.clone();
+    for _ in 0..2 {
+        let left = delivery.command.instance.clone();
+        let mut back = delivery.clone();
+        back.command.sequence = next(next(delivery.command.sequence)?)?;
+        back.command.instance.attempt = AttemptId::new();
+        back.command.attempts = vec![Attempt {
+            id: back.command.instance.attempt,
+            instance: left.id,
+            observed: left.observed.clone(),
+        }];
+
+        let mut removal = delivery.clone();
+        removal.command.sequence = next(delivery.command.sequence)?;
+        removal.command.instance.desired = DesiredState::Absent;
+        f.journal.accept_execution(&removal)?;
+        assert!(f.journal.accept_execution(&back).is_err());
+        f.journal
+            .observe_execution(left.id, left.attempt, ObservedState::Removed)?;
+        f.journal.put(&WorkerRecord {
+            instance: left.id,
+            attempt: left.attempt,
+            host_boot_id: "boot".into(),
+            supervisor: None,
+            observed: ObservedState::Removed,
+            cleanup: CleanupState::ResourcesRemoved,
+        })?;
+
+        // Its old attempt stays retired.
+        let mut old = back.clone();
+        old.command.instance.attempt = left.attempt;
+        old.command.attempts[0].id = left.attempt;
+        assert!(f.journal.accept_execution(&old).is_err());
+        f.journal.accept_execution(&back)?;
+        f.journal.check_execution_history()?;
+        delivery = back;
+    }
+    Ok(())
+}
+
+#[test]
 fn test_a_stopped_instance_takes_a_restored_volume_but_a_running_one_does_not() -> Result {
     let f = Fixture::create()?;
     let mut old = f.delivery.command.instance.clone();

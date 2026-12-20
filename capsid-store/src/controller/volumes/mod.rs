@@ -1,6 +1,7 @@
 mod backups;
 mod catalog;
 mod moves;
+pub(crate) mod spares;
 mod sync;
 
 pub use catalog::VolumeReferences;
@@ -9,15 +10,15 @@ pub(crate) use catalog::create_fork_volumes;
 use capsid_core::units::mib;
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    CheckpointId, NodeId, ProjectId, Runtime, VolumeId, VolumeMount, VolumeMountRequest,
+    CheckpointId, Name, NodeId, ProjectId, Runtime, VolumeId, VolumeMount, VolumeMountRequest,
     time::UnixMillis,
-    volume::{Source, State, Volume},
+    volume::{Purpose, Source, State, Volume},
 };
 use capsid_placement::reservation::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB};
 use rusqlite::{Connection, params};
 
 use crate::{
-    controller::events,
+    controller::{events, relocations},
     named::{self, Named},
     scope::{Scope, in_scope},
 };
@@ -91,6 +92,19 @@ fn resolve_filled_mounts(
             )));
         }
 
+        // The sandbox of a spare that nothing travels with is asleep, and loses
+        // its standby.
+        let leaving = volume
+            .moving
+            .as_ref()
+            .is_some_and(|moving| moving.purpose != Purpose::Spare);
+        if leaving || relocations::carries(connection, volume.id)? {
+            return Err(StoreError::busy(format!(
+                "volume {} is moving to another worker",
+                volume.spec.name
+            )));
+        }
+
         // The host's kernel mounts the disks of gVisor sandboxes, so none may come
         // from a VM, whose kernel writes what it likes to one.
         if volume.spec.runtime != runtime {
@@ -144,13 +158,22 @@ pub(crate) fn validate_placed_mounts(
     Ok(())
 }
 
+// A volume's name, unless another allocation has it or takes it over.
+fn held_name(volume: &Volume) -> Option<&Name> {
+    let given_up = volume
+        .moving
+        .as_ref()
+        .is_some_and(|moving| moving.purpose != Purpose::Spare);
+    (volume.state != State::Removed && !volume.spare && !given_up).then_some(&volume.spec.name)
+}
+
 fn insert_volume(connection: &Connection, volume: &Volume) -> Result<()> {
     records::execute(
         connection,
         INSERT_VOLUME,
         params![
             volume.id,
-            volume.spec.name,
+            held_name(volume),
             volume.worker,
             records::encode(volume)?
         ],
@@ -164,12 +187,10 @@ pub(crate) fn update_volume(connection: &Connection, volume: &Volume) -> Result<
         return Ok(());
     }
 
-    let name =
-        (volume.state != State::Removed && volume.moving.is_none()).then_some(&volume.spec.name);
     records::update(
         connection,
         UPDATE_VOLUME,
-        params![volume.id, name, records::encode(volume)?],
+        params![volume.id, held_name(volume), records::encode(volume)?],
         Resource::Volume,
         volume.id,
     )?;

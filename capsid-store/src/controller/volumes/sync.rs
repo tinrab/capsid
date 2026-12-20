@@ -84,18 +84,21 @@ impl ControllerStore {
             .into_iter()
             .filter(|i| i.worker == node && i.observed != ObservedState::Removed)
         {
-            resources.memory_mib = resources.memory_mib.saturating_add(
-                u64::from(instance.spec.resources.memory_mib)
-                    + overhead
-                    + if instance.spec.egress.public() {
-                        report
-                            .scheduling
-                            .as_ref()
-                            .map_or(128, |s| s.public_egress_mib)
-                    } else {
-                        0
-                    },
-            );
+            if !placement::ended(&tx, &instance)? {
+                resources.memory_mib = resources.memory_mib.saturating_add(
+                    u64::from(instance.spec.resources.memory_mib)
+                        + overhead
+                        + if instance.spec.egress.public() {
+                            report
+                                .scheduling
+                                .as_ref()
+                                .map_or(128, |s| s.public_egress_mib)
+                        } else {
+                            0
+                        },
+                );
+            }
+
             resources.disk_bytes = resources
                 .disk_bytes
                 .saturating_add(mib(u64::from(instance.spec.resources.writable_mib)));

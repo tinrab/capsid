@@ -346,6 +346,8 @@ class Sandbox:
         node: str | None = None,
         labels: Mapping[str, str] | None = None,
         lifetime: float | None = None,
+        sleep_after: float | None = None,
+        sleep_standby: bool = False,
         network: str | None = None,
         provide: Iterable[str] = (),
         allow: Iterable[str] = (),
@@ -356,7 +358,9 @@ class Sandbox:
         `secrets` maps environment names, and `secret_files` file names under
         /run/capsid/secrets, to secrets of the project by name (`NAME`, or
         `NAME@REVISION` to keep one revision). `lifetime` (seconds) stops the
-        sandbox even if this process dies. It runs on a worker that has every
+        sandbox even if this process dies. After `sleep_after` (seconds) idle
+        it sleeps until its next use, and with `sleep_standby` a second worker
+        keeps a copy of it meanwhile. It runs on a worker that has every
         label of `labels`, or on `node`. `gpu` takes kinds and a number, as in
         `"a100-40gb,a100-80gb:2"`, and `datasets` maps directories to datasets;
         with either, `runtime` is gVisor unless it says otherwise. `volumes`
@@ -397,6 +401,10 @@ class Sandbox:
             command += ["--label", f"{key}={value}"]
         if lifetime is not None:
             command += ["--lifetime", f"{max(1, int(lifetime))}s"]
+        if sleep_after is not None:
+            command += ["--sleep-after", f"{int(sleep_after)}s"]
+        if sleep_standby:
+            command.append("--sleep-standby")
         if network is not None:
             command += ["--network", network]
         command += [flag for port in provide for flag in ("--private-service", port)]
@@ -539,9 +547,9 @@ class Sandbox:
     def move(self, node: str | None = None) -> None:
         """Move this sandbox to another cluster worker, or to `node`.
 
-        It keeps its name, processes, memory, and files, and pauses while
-        the move runs; open connections are lost. The instance behind the
-        name changes, and with it the guest's machine ID.
+        It keeps its identity, processes, memory, files, and volumes, and
+        pauses while they travel; open connections are lost. One that sleeps
+        moves asleep.
         """
         command = ["move", self.name]
         if node is not None:

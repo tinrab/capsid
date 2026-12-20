@@ -19,6 +19,7 @@ use capsid_model::{
     volume::{PROVISIONER_MEMORY_MIB, Spec, Volume},
 };
 use capsid_protocol::reason;
+use capsid_transfer::{modified, set_modified};
 use rustix::{
     fs::{FallocateFlags, fallocate},
     process::Resource,
@@ -109,8 +110,10 @@ pub(crate) fn publish_import(root: &StateRoot, volume: &Volume) -> Result<()> {
     let mode = config.mode;
     let data = path.data();
     let file = fs::OpenOptions::new().write(true).open(&data)?;
+    // Allocating blocks counts as a write.
+    let written = modified(&data)?;
     fallocate(&file, FallocateFlags::empty(), 0, mib(volume.spec.size_mib))?;
-    file.sync_all()?;
+    set_modified(&file, written)?;
     if mode == RuntimeMode::Jailed {
         capsid_host::chown_nobody(&data)?;
     }

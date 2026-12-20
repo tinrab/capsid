@@ -2,9 +2,14 @@ pub mod capture;
 mod moves;
 pub mod restart;
 mod round;
+mod standby;
 mod volumes;
+pub mod wake;
 
 pub use crate::{
     round::{poll, sweep},
     volumes::volume_target,
 };
+
+#[cfg(test)]
+mod tests;

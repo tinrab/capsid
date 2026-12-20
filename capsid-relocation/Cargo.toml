@@ -30,5 +30,12 @@ capsid-transfer.workspace = true
 capsid-volume.workspace = true
 capsid-worker-journal.workspace = true
 
+[dev-dependencies]
+capsid-cluster-protocol.workspace = true
+capsid-cluster-registry = { workspace = true, features = ["testing"] }
+capsid-controller = { workspace = true, features = ["testing"] }
+capsid-store = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
+
 [lints]
 workspace = true

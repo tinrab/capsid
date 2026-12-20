@@ -18,7 +18,7 @@ use crate::{
     controller::{
         failure,
         instances::{self, get_intent, update_instance, update_intent},
-        placement,
+        placement, relocations,
         workloads::{
             budget, cleanup_request, created, manual_stop, progress, revision,
             rollout::{begin_rollout, insert_launch},
@@ -55,9 +55,9 @@ pub(crate) fn validate_count(count: u16, template: &Template) -> Result<()> {
         ));
     }
 
-    if count > 1 && template.sleep_after_ms.is_some() {
+    if count > 1 && template.sleeps() {
         return Err(StoreError::conflict(
-            "a service with sleep_after_ms has at most one replica",
+            "a service with sleep_after_ms or sleep_standby has at most one replica",
         ));
     }
     Ok(())
@@ -180,8 +180,9 @@ pub(crate) fn retire_unavailable(tx: &Connection, workload: &mut Workload) -> Re
         // A lost worker stopped its executions itself; nothing there can be
         // retained or waited for.
         let lost = failure::lost(tx, node)?;
-        let blocked = if lost && (!instance.spec.mounts.is_empty() || !definition.mounts.is_empty())
-        {
+        let blocked = if relocations::under_way(tx, instance.id)?.is_some() {
+            Some("worker unavailable: the replica moves to another worker")
+        } else if lost && (!instance.spec.mounts.is_empty() || !definition.mounts.is_empty()) {
             Some("worker lost: the replica comes back through a move that restores its volumes")
         } else if !instance.spec.mounts.is_empty() || !definition.mounts.is_empty() {
             Some("worker unavailable: local volumes remain pinned to their original node")

@@ -658,7 +658,7 @@ impl Services {
         // page server can serve the memory as it arrives.
         let restores_lazily = userfault::available(worker.mode == RuntimeMode::Jailed);
         let sleepers = worker.sleepers().clone();
-        sleepers.replace(asleep.into_iter().collect());
+        sleepers.replace(asleep);
         let worker = Enrolled::start(worker)?;
         let shares = Shares::open(root.clone())?;
         let delivery = Delivery::start(

@@ -61,6 +61,7 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
             image_mib: 0,
             lifetime_ms: None,
             sleep_after_ms: None,
+            sleep_standby: false,
             runtime: Runtime::Firecracker,
             workspaces: Vec::new(),
             private_network: None,

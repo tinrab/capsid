@@ -25,6 +25,7 @@ const PER_MILLE: u64 = 1000;
 
 const PERCENT: u64 = 100;
 
+#[derive(Debug, Clone)]
 pub struct Candidate {
     pub node: NodeId,
     pub report: Report,
@@ -61,6 +62,9 @@ pub struct Demand {
     // Volumes the first placement of a stateful replica creates on the worker.
     #[serde(default)]
     pub volumes_mib: u64,
+    // It sleeps, and takes no memory until it wakes.
+    #[serde(default)]
+    pub dormant: bool,
     #[serde(default)]
     pub priority: Priority,
     #[serde(default)]
@@ -82,6 +86,7 @@ impl From<&InstanceSpec> for Demand {
             gpu_kind: None,
             gpu_kinds: Kinds::ALL,
             volumes_mib: 0,
+            dormant: false,
             priority: spec.priority,
             preemptible: spec.preemptible,
         }
@@ -103,6 +108,7 @@ impl From<&Launch> for Demand {
             gpu_kind: None,
             gpu_kinds: Kinds::ALL,
             volumes_mib: 0,
+            dormant: false,
             priority: launch.priority,
             preemptible: launch.preemptible,
         }
@@ -119,6 +125,10 @@ fn versions(mounts: &[dataset::Mount]) -> BTreeMap<ContentDigest, u64> {
 
 impl Demand {
     fn memory_mib(&self, supervisor_mib: u64, network_mib: u64) -> u64 {
+        if self.dormant {
+            return 0;
+        }
+
         Footprint::from(self).memory_mib(supervisor_mib, network_mib)
     }
 }

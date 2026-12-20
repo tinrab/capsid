@@ -200,7 +200,7 @@ impl Request for Fork {
         }
 
         worker::validate_image(context.root, &template)?;
-        let candidates = restore_candidates(context.root, context.store, manifest, record.holder)?;
+        let candidates = restore_candidates(context.root, context.store, &record, manifest)?;
         if candidates.is_empty() {
             return Err(Error::busy("no online worker can restore this checkpoint"));
         }

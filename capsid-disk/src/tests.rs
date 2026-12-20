@@ -361,7 +361,7 @@ fn test_live_child_blocks_new_writers_and_removal_after_the_lease_handle_is_lost
 }
 
 #[test]
-fn test_removal_is_repeatable_and_prevents_delayed_launches() -> Result {
+fn test_removal_is_repeatable_and_prevents_launches_until_a_renewal() -> Result {
     let root = tempfile::tempdir()?;
     let state = StateRoot::new(root.path());
     let disk = Disk::Instance(InstanceId::new());
@@ -376,6 +376,8 @@ fn test_removal_is_repeatable_and_prevents_delayed_launches() -> Result {
         .ok_or_else(|| io::Error::other("removed disk was acquired"))?;
     assert_eq!(error.category(), Category::NotFound);
     drop(DiskLease::begin_removal(&state, disk)?);
+    DiskLease::renew(&state, disk)?;
+    DiskLease::acquire(&state, disk, AttemptId::new())?;
     Ok(())
 }
 

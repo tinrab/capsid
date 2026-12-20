@@ -1981,6 +1981,7 @@ version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-attempt",
  "capsid-checkpoint",
+ "capsid-cluster-protocol",
  "capsid-cluster-registry",
  "capsid-controller",
  "capsid-core",
@@ -1995,6 +1996,7 @@ dependencies = [
  "capsid-transfer",
  "capsid-volume",
  "capsid-worker-journal",
+ "tempfile",
 ]
 
 [[package]]
@@ -2224,6 +2226,7 @@ dependencies = [
  "capsid-protocol",
  "capsid-proxy",
  "capsid-publication",
+ "capsid-relocation",
  "capsid-store",
  "capsid-task",
  "rustix 1.1.5",

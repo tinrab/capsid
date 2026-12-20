@@ -1,10 +1,10 @@
 use capsid_controller::Context;
 use capsid_core::Category;
 use capsid_error::Result;
-use capsid_model::{Instance, RequestId, relocation::MoveRequest};
+use capsid_model::{RequestId, relocation::MoveRequest};
 use capsid_protocol::reason;
 
-use crate::{moves, volumes};
+use crate::{moves, standby, volumes};
 
 // Advances every move by a step.
 pub fn poll(context: &mut Context<'_>) -> Result<()> {
@@ -30,35 +30,16 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
     Ok(())
 }
 
-// Starts the moves that drains and lost workers ask for.
+// Starts the moves that drains and lost workers ask for, and looks after the
+// standbys.
 pub fn sweep(context: &mut Context<'_>) -> Result<()> {
     context.store.settle_lost_workers()?;
     volumes::poll(context)?;
-    let drains = context
-        .store
-        .drain_moves()?
-        .into_iter()
-        .map(|(drain, instance)| (Some(drain), instance));
-    // Checkpoints run one at a time; the next poll starts the next move.
-    start_moves(context, drains, true)?;
-    // A sandbox with volumes and a restart policy on a lost worker comes back
-    // through a move that restores its volumes; one try each.
-    let recoveries = context
-        .store
-        .recovery_moves()?
-        .into_iter()
-        .map(|instance| (None, instance));
-    start_moves(context, recoveries, false)
-}
-
-// Creates a move for each instance; a busy store skips the instance, or ends
-// the round when `stop_when_busy` is set.
-fn start_moves(
-    context: &mut Context<'_>,
-    instances: impl IntoIterator<Item = (Option<RequestId>, Instance)>,
-    stop_when_busy: bool,
-) -> Result<()> {
-    for (drain, instance) in instances {
+    let mut wanted = context.store.drain_moves()?;
+    // A sandbox with volumes on a lost worker comes back through a move that
+    // restores its volumes from backups; one try for each loss.
+    wanted.extend(context.store.recovery_moves()?);
+    for (cause, instance) in wanted {
         let request = MoveRequest {
             request_id: RequestId::new(),
             node: None,
@@ -66,14 +47,13 @@ fn start_moves(
         };
         match context
             .store
-            .create_relocation(instance.id, &request, drain)
+            .create_relocation(instance.id, &request, Some(cause))
         {
-            Err(error) if error.is_busy() && stop_when_busy => break,
             Err(error) if error.is_busy() => {}
             result => {
                 result?;
             }
         }
     }
-    Ok(())
+    standby::sweep(context)
 }

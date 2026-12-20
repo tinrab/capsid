@@ -1026,7 +1026,18 @@ pub struct Routes {
 
     // The sandboxes on the worker that sleep, whose published ports it holds
     // until they wake.
-    pub sleepers: Vec<InstanceId>,
+    pub sleepers: Vec<Sleeper>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sleeper {
+    pub instance: InstanceId,
+
+    // The ports of one that fell asleep on another worker, of which this
+    // worker knows nothing until it wakes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arrived: Vec<PublishedPort>,
 }
 
 impl Routes {

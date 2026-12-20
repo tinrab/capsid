@@ -26,12 +26,12 @@ use capsid_runtime::{
     },
     label,
 };
-use capsid_transfer::{MANIFEST, inspect_artifact, open_file};
+use capsid_transfer::{MANIFEST, inspect_artifact, modified, open_file};
 
 use crate::{
     keys,
     ledger::{self, Reservation},
-    manifest::{CaptureIntent, compatibility, modified, validate},
+    manifest::{CaptureIntent, compatibility, validate},
     opened,
 };
 

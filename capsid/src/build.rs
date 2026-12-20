@@ -119,6 +119,7 @@ pub(crate) async fn run(mut args: BuildArgs, client: &Client, output: Output) ->
         name: format!("build-{}", &request[..8]).parse()?,
         auto_remove: true,
         sleep_after_ms: None,
+        sleep_standby: false,
         launch,
     };
     let sandbox = create::start(client, run, output).await?;

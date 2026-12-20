@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, time::Instant};
+use std::{collections::BTreeMap, slice, time::Instant};
 
 use capsid_core::{Category, testing::Result, units::MINUTE_MS};
 use capsid_model::{
@@ -117,32 +117,22 @@ fn test_an_idle_capture_that_finds_the_sandbox_in_use_leaves_no_error() -> Resul
 }
 
 #[test]
-fn test_a_drain_wakes_what_sleeps_on_its_worker() -> Result {
+fn test_a_drain_leaves_what_sleeps_on_its_worker_asleep() -> Result {
     let mut store = testing::store()?;
     let (_, replica) = service(&mut store)?;
     let sandbox = running(&mut store, "agent")?;
-    for instance in [&replica, &sandbox] {
-        fall_asleep(&mut store, instance)?;
-    }
-    store.advance_sleep(NOW, Instant::now())?;
-    assert!(store.find_instance(replica.id)?.asleep());
-
+    fall_asleep(&mut store, &replica)?;
     let drain = DrainRequest {
         request_id: RequestId::new(),
         timeout_ms: MINUTE_MS,
     };
     store.drain_node(node(), drain, NOW)?;
+    fall_asleep(&mut store, &sandbox)?;
     store.advance_sleep(NOW, Instant::now())?;
-    for before in [replica, sandbox] {
-        let waking = store.find_instance(before.id)?;
-        assert!(!waking.asleep(), "{:?}", waking.sleep_error);
-        assert_ne!(waking.attempt, before.attempt);
-        // One that is awake stays so until it has moved.
-        assert!(
-            store
-                .sleep_instance(before.id, RequestId::new(), SleepReason::Requested, NOW)
-                .is_err()
-        );
+    let moves = store.drain_moves()?;
+    assert_eq!(moves.len(), 2);
+    for (_, instance) in moves {
+        assert!(instance.asleep());
     }
     Ok(())
 }
@@ -184,17 +174,15 @@ fn test_a_wake_over_the_quota_keeps_the_checkpoint() -> Result {
     };
     let first = create(&mut store, project, "first")?;
     observe_running(&mut store, &first)?;
-    let sleeping = fall_asleep(&mut store, &first)?;
-    let checkpoint = checkpoint_of(&sleeping)?;
+    let checkpoint = checkpoint_of(&fall_asleep(&mut store, &first)?)?;
     let second = create(&mut store, project, "second")?;
     assert!(matches!(
         store.wake_instance(first.id, NOW),
         Err(error) if error.category() == Category::QuotaExceeded
     ));
     assert_eq!(store.find_checkpoint(checkpoint)?.state, State::Ready);
-    store.wake_or_explain(&sleeping, NOW)?;
-    let refused = store.find_instance(first.id)?;
-    assert!(refused.asleep() && refused.sleep_error.is_some());
+    store.explain_sleep(first.id, Some("no quota".into()))?;
+    assert!(store.find_instance(first.id)?.asleep());
 
     store.request_operation(second.id, RequestId::new(), OperationKind::Stop)?;
     store.observe_instance(
@@ -202,7 +190,7 @@ fn test_a_wake_over_the_quota_keeps_the_checkpoint() -> Result {
         second.attempt,
         ObservedState::Stopped { outcome: None },
     )?;
-    store.wake_or_explain(&refused, NOW)?;
+    store.wake_instance(first.id, NOW)?;
     let waking = store.find_instance(first.id)?;
     assert!(!waking.asleep() && waking.sleep_error.is_none());
     Ok(())
@@ -297,13 +285,17 @@ fn test_a_plain_sandbox_that_sleeps_wakes_for_a_private_call() -> Result {
     let routes = store.private_routes(node())?;
     let held = Some(Wakes::Instance(database.id));
     assert_eq!(routes.calls[0].wakes, held);
-    assert_eq!(routes.sleepers, [] as [InstanceId; 0]);
+    assert_eq!(routes.sleepers, []);
 
     fall_asleep(&mut store, &database)?;
     let routes = store.private_routes(node())?;
     assert_eq!(routes.calls[0].backends, [] as [Endpoint; 0]);
     assert_eq!(routes.calls[0].wakes, held);
-    assert_eq!(routes.sleepers, [database.id]);
+    let sleeper = Sleeper {
+        instance: database.id,
+        arrived: Vec::new(),
+    };
+    assert_eq!(routes.sleepers, slice::from_ref(&sleeper));
     let view = store.private_service_view(caller.id, "db")?;
     assert_eq!((view.ready, view.wakes), (0, true));
 
@@ -311,7 +303,7 @@ fn test_a_plain_sandbox_that_sleeps_wakes_for_a_private_call() -> Result {
     store.wake_instance(database.id, NOW)?;
     let routes = store.private_routes(node())?;
     assert_eq!(routes.calls[0].wakes, held);
-    assert_eq!(routes.sleepers, [database.id]);
+    assert_eq!(routes.sleepers, [sleeper]);
     Ok(())
 }
 

@@ -27,9 +27,10 @@ const HOSTED: [(&str, &str); 2] = [
     ),
 ];
 
-// The tables whose rows belong to an instance and decide the next command its
-// worker gets, with the instance and worker of one row.
-const OWNED: [(&str, &str); 5] = [
+// The tables whose rows belong to an instance and decide the next command that
+// its worker, or one that it left, gets, with the instance and workers of one
+// row.
+const OWNED: [(&str, &str); 6] = [
     ("instances", INSTANCE_WORKER),
     (
         "attempt_history",
@@ -43,8 +44,13 @@ const OWNED: [(&str, &str); 5] = [
     ),
     (
         "checkpoints",
-        "SELECT id, worker FROM instances
-         WHERE id = (SELECT instance FROM checkpoints WHERE id = ?1)",
+        "SELECT i.id, i.worker FROM instances i JOIN checkpoints c ON c.instance = i.id
+         WHERE c.id = ?1
+         UNION SELECT instance, json_extract(record, '$.holder') FROM checkpoints WHERE id = ?1",
+    ),
+    (
+        "departures",
+        "SELECT instance, node FROM departures WHERE instance = ?1",
     ),
     (
         "pool_claims",
@@ -57,8 +63,9 @@ const OWNED: [(&str, &str); 5] = [
 ];
 
 // The tables that routes to services, between private networks, to durable
-// shards, and to ledgers come from.
-const ROUTED: [&str; 19] = [
+// shards, to ledgers, and to the holders of checkpoints come from.
+const ROUTED: [&str; 20] = [
+    "checkpoints",
     "durable_classes",
     "durable_shards",
     "ledgers",
@@ -219,7 +226,7 @@ pub(crate) fn publish(connection: &Connection, commits: &Commits, changeset: &[u
             let Some(key) = key(change)? else {
                 continue;
             };
-            if let Some((instance, node)) = records::row(connection, owner, [&key], owned)? {
+            for (instance, node) in records::rows(connection, owner, [&key], owned)? {
                 commits.instance_changed(node, instance);
             }
 

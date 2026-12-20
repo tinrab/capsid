@@ -1,0 +1,625 @@
+use std::slice;
+
+use capsid_core::Category;
+use capsid_database::{Result, StoreError};
+use capsid_model::{
+    CheckpointId, DesiredState, Instance, InstanceId, NodeId, ObservedState, OperationKind,
+    ProjectId, RequestId, VolumeId,
+    checkpoint::{self, Checkpoint},
+    drain::Mode,
+    relocation::{Relocation, State, VolumeMove},
+    restart::Origin,
+    time::UnixMillis,
+    volume,
+};
+use capsid_placement::{Candidate, node::Capability};
+use rusqlite::Connection;
+
+use crate::controller::{
+    ControllerStore, checkpoints,
+    dispatch::{departures, terminated},
+    drain, failure,
+    instances::{self, request_in_transaction, update_instance},
+    placement,
+    relocations::{find, update_relocation},
+    restarts::start_again,
+    sleep::{lifetime_ended, standby, wake_request},
+    volumes::{self, spares},
+    workloads::{self, moves},
+};
+
+pub(crate) const REMOVED: &str = "the sandbox was removed";
+
+// The volumes that travel as copies. Those restored from backups took the place
+// of the lost ones already.
+fn copied_volumes(record: &Relocation) -> Result<Vec<(VolumeId, VolumeId)>> {
+    record
+        .volumes
+        .iter()
+        .filter(|volume| volume.restored.is_none())
+        .map(|volume| {
+            let to = volume
+                .to
+                .ok_or_else(|| StoreError::conflict("a volume of the sandbox has no copy"))?;
+            Ok((volume.from, to))
+        })
+        .collect()
+}
+
+fn target(record: &Relocation) -> Result<NodeId> {
+    record
+        .node
+        .ok_or_else(|| StoreError::corrupt("a move past its placement names no worker"))
+}
+
+fn stopped(instance: &Instance) -> bool {
+    instance.desired == DesiredState::Stopped
+        && matches!(
+            instance.observed,
+            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
+        )
+}
+
+// The record, if nothing changed it since `expected` was read.
+fn unchanged(tx: &Connection, expected: &Relocation) -> Result<Relocation> {
+    let record = find(tx, expected.id)?;
+    if record != *expected {
+        return Err(StoreError::busy("the move advanced meanwhile"));
+    }
+    Ok(Relocation {
+        blocked: None,
+        ..record
+    })
+}
+
+// Puts `pairs` of volumes in each other's place, in the instance and in the
+// revisions of its service.
+fn change_over(
+    tx: &Connection,
+    record: &Relocation,
+    instance: &mut Instance,
+    back: bool,
+) -> Result<()> {
+    let mut copied = copied_volumes(record)?;
+    let mut all: Vec<_> = record
+        .volumes
+        .iter()
+        .filter_map(|volume| Some((volume.from, volume.to?)))
+        .collect();
+    if back {
+        for pair in copied.iter_mut().chain(&mut all) {
+            *pair = (pair.1, pair.0);
+        }
+    }
+
+    spares::swap(tx, instance, &copied)?;
+    if let Some(workload) = record.workload {
+        moves::remap_mounts(tx, workload, &all)?;
+    }
+    Ok(())
+}
+
+// The sandbox belongs to the target for good, and the worker it left removes
+// what it has.
+fn land(tx: &Connection, record: &mut Relocation) -> Result<()> {
+    let left = record
+        .checkpoint
+        .map(|id| checkpoints::land(tx, id))
+        .transpose()?;
+    departures::release(tx, record.instance, left.as_ref())?;
+    for (from, _) in copied_volumes(record)? {
+        spares::discard(tx, from)?;
+    }
+
+    record.state = State::Moved;
+    Ok(())
+}
+
+// Gives up the copies on the target worker.
+fn discard_copies(tx: &Connection, record: &Relocation) -> Result<()> {
+    for id in record
+        .volumes
+        .iter()
+        .flat_map(|volume| [Some(volume.from), volume.to])
+        .flatten()
+    {
+        spares::discard(tx, id)?;
+    }
+
+    if let Some(id) = record.checkpoint {
+        checkpoints::copy_to(tx, id, None)?;
+    }
+    Ok(())
+}
+
+// Starts the sandbox on the worker it is on now, from its memory if it brought
+// that along.
+fn start(
+    tx: &Connection,
+    home: Option<ProjectId>,
+    record: &Relocation,
+    instance: &Instance,
+    candidates: &[Candidate],
+) -> Result<()> {
+    let Some(checkpoint) = record.checkpoint else {
+        let request = RequestId::derived(record.request_id, "start");
+        return start_again(tx, instance, candidates, request, Origin::Rollout);
+    };
+    let checkpoint = checkpoints::find(tx, checkpoint)?;
+    placement::admit_restart(tx, instance, candidates)?;
+    placement::admit_node(tx, instance.worker)?;
+    let request = wake_request(&checkpoint);
+    checkpoints::restore_in(tx, home, checkpoint, request, Origin::Rollout)?;
+    Ok(())
+}
+
+// Runs the sandbox again where it was before the move.
+fn resume(
+    tx: &Connection,
+    home: Option<ProjectId>,
+    record: &Relocation,
+    instance: &Instance,
+) -> Result<()> {
+    if !record.wake
+        || lifetime_ended(instance, UnixMillis::now())
+        || failure::lost(tx, instance.worker)?
+    {
+        return Ok(());
+    }
+
+    let request = RequestId::derived(record.request_id, "return");
+    let resumable = checkpoints::resumable(tx, instance)?
+        .filter(|checkpoint| matches!(checkpoint.state, checkpoint::State::Ready));
+    match resumable {
+        Some(checkpoint) => {
+            checkpoints::restore_in(tx, home, checkpoint, request, Origin::Rollout)?;
+        }
+        None => {
+            request_in_transaction(
+                tx,
+                home,
+                instance.id,
+                request,
+                OperationKind::Start,
+                Origin::Rollout,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+impl ControllerStore {
+    // Whether the sandbox is on its way to another worker, so that nobody else
+    // may start, stop, or remove it.
+    pub fn check_still(&self, id: InstanceId) -> Result<()> {
+        if super::under_way(&self.connection, id)?.is_some() {
+            return Err(StoreError::busy(
+                "the sandbox is moving to another worker; try again once it has",
+            ));
+        }
+        Ok(())
+    }
+
+    // The move that is to take the sandbox away, or takes it already.
+    pub fn pending_relocation(&self, id: InstanceId) -> Result<Option<Relocation>> {
+        super::moving(&self.connection, id)
+    }
+
+    // The checkpoint that a sandbox at rest goes on from.
+    pub fn resumable_checkpoint(&self, instance: &Instance) -> Result<Option<Checkpoint>> {
+        if instance.desired != DesiredState::Stopped {
+            return Ok(None);
+        }
+        checkpoints::resumable(&self.connection, instance)
+    }
+
+    // Whether the drain or the loss that asked for a move still calls for it.
+    pub fn relocation_wanted(&self, record: &Relocation) -> Result<bool> {
+        let Some(cause) = record.cause else {
+            return Ok(true);
+        };
+        let drains = drain::policy(&self.connection, record.from)?.is_some_and(|policy| {
+            policy.request_id == cause && matches!(policy.mode, Mode::Draining { .. })
+        });
+        Ok(drains || failure::lost(&self.connection, record.from)?)
+    }
+
+    // Whether another sandbox leaves the same worker for the same reason. They go
+    // one at a time, so that each is away for as short as it can be, but one
+    // that somebody waits for doesn't queue.
+    pub fn relocation_queued(&self, record: &Relocation) -> Result<bool> {
+        Ok(record.cause.is_some()
+            && !record.wake
+            && self.list_active_relocations()?.iter().any(|other| {
+                other.from == record.from
+                    && other.cause == record.cause
+                    && other.state != State::Placing
+            }))
+    }
+
+    // The worker among `candidates` that a sandbox moves to, which is that of its
+    // standby if it can be. One that will run there needs its memory, and one
+    // that stays asleep only disk.
+    pub fn place_relocation(
+        &self,
+        instance: &Instance,
+        named: Option<NodeId>,
+        awake: bool,
+        candidates: &[Candidate],
+    ) -> Result<NodeId> {
+        let clearing = departures::clearing(&self.connection, instance.id)?;
+        let mut size_mib = 0;
+        for mount in &instance.spec.mounts {
+            size_mib += self.find_volume(mount.volume)?.spec.size_mib;
+        }
+
+        let standby = instance
+            .sleep
+            .as_ref()
+            .and_then(|sleep| sleep.standby.as_ref())
+            .map(|standby| standby.node);
+        let mut prepared = None;
+        let mut able = Vec::new();
+        let mut waiting = None;
+        for candidate in candidates {
+            let node = candidate.node;
+            if node == instance.worker
+                || named.is_some_and(|named| named != node)
+                || !candidate.report.has(Capability::Execution)
+                || size_mib > 0 && !candidate.report.has(Capability::Volumes)
+                || drain::draining(&self.connection, node)?.is_some()
+            {
+                continue;
+            }
+
+            if clearing.contains(&node) {
+                waiting = Some(StoreError::busy(format!(
+                    "worker {node} still removes what the sandbox left there"
+                )));
+                continue;
+            }
+
+            if standby == Some(node) {
+                prepared = Some(candidate);
+                continue;
+            }
+
+            if size_mib > 0
+                && let Err(error) = self.admit_volume(node, &candidate.report, size_mib)
+            {
+                waiting = Some(error);
+                continue;
+            }
+
+            able.push(candidate.clone());
+        }
+
+        // The volumes are there already.
+        if let Some(candidate) = prepared {
+            let candidates = slice::from_ref(candidate);
+            match placement::admit_move(&self.connection, instance, 0, awake, candidates) {
+                Err(error) if !error.is_infrastructure() => waiting = Some(error),
+                placed => return placed,
+            }
+        }
+
+        if !able.is_empty() {
+            return placement::admit_move(&self.connection, instance, size_mib, awake, &able);
+        }
+
+        Err(waiting.unwrap_or_else(|| match named {
+            Some(node) => StoreError::conflict(format!(
+                "worker {node} is not online or can't run this sandbox"
+            )),
+            None => StoreError::busy("no other online worker can run this sandbox now"),
+        }))
+    }
+
+    // Stops a sandbox that can't take its memory along.
+    pub fn stop_for_relocation(&mut self, record: &Relocation) -> Result<()> {
+        let tx = self.connection.write()?;
+        request_in_transaction(
+            &tx,
+            self.home,
+            record.instance,
+            RequestId::derived(record.request_id, "stop"),
+            OperationKind::Stop,
+            Origin::Rollout,
+        )?;
+        tx.commit()
+    }
+
+    // Has the target worker copy the checkpoint and the volumes.
+    pub fn copy_for_relocation(&mut self, expected: &Relocation) -> Result<Relocation> {
+        let node = target(expected)?;
+        // It may be of no more use since the last sweep.
+        self.advance_standby(
+            &instances::find(&self.connection, expected.instance)?,
+            UnixMillis::now(),
+        )?;
+        if let Some(record) = self.claim_standby(expected, node)? {
+            return Ok(record);
+        }
+
+        for volume in &expected.volumes {
+            let old = self.find_volume(volume.from)?;
+            if volume.to.is_some() || old.state != volume::State::Ready {
+                continue;
+            }
+
+            if old.moving.is_some() {
+                return Err(StoreError::busy(format!(
+                    "volume {} is still being copied elsewhere",
+                    old.spec.name
+                )));
+            }
+
+            if !self.volume_movable(&old, Some(expected.instance))? {
+                return Err(StoreError::conflict(format!(
+                    "something else uses volume {}",
+                    old.spec.name
+                )));
+            }
+        }
+
+        let tx = self.connection.write()?;
+        let mut record = unchanged(&tx, expected)?;
+        if let Some(id) = record.checkpoint {
+            checkpoints::copy_to(&tx, id, Some(node))?;
+        }
+
+        for volume in &mut record.volumes {
+            let old = volumes::find(&tx, volume.from)?;
+            if volume.to.is_none() && old.state == volume::State::Ready {
+                volume.to = Some(spares::prepare(&tx, old, volume.request_id, node)?.id);
+            }
+        }
+
+        update_relocation(&tx, &record)?;
+        tx.commit()?;
+        Ok(record)
+    }
+
+    // Goes on with the copies of the sandbox's standby if that is on the target
+    // worker, and gives them up if it isn't. Answers the record if there was one.
+    fn claim_standby(&mut self, expected: &Relocation, node: NodeId) -> Result<Option<Relocation>> {
+        let tx = self.connection.write()?;
+        let mut instance = instances::find(&tx, expected.instance)?;
+        let Some(sleep) = &mut instance.sleep else {
+            return Ok(None);
+        };
+        let Some(standby) = &sleep.standby else {
+            return Ok(None);
+        };
+        let mut record = unchanged(&tx, expected)?;
+        if standby.node == node {
+            record.volumes.clone_from(&standby.volumes);
+            sleep.standby = None;
+        } else {
+            standby::discard(&tx, &mut instance)?;
+        }
+
+        update_instance(&tx, &instance)?;
+        update_relocation(&tx, &record)?;
+        tx.commit()?;
+        Ok(Some(record))
+    }
+
+    // Whether the target has everything it needs to take the sandbox over. One
+    // without volumes that wakes there reads its memory while it runs.
+    pub fn relocation_copied(&self, record: &Relocation) -> Result<bool> {
+        let node = target(record)?;
+        if !self.volumes_copied(&record.volumes)? {
+            return Ok(false);
+        }
+
+        let Some(id) = record.checkpoint else {
+            return Ok(true);
+        };
+        Ok(self
+            .checkpoint_copied(id, node)?
+            .is_some_and(|whole| whole || record.wake && record.volumes.is_empty()))
+    }
+
+    // Whether the copies of volumes are there.
+    pub(crate) fn volumes_copied(&self, volumes: &[VolumeMove]) -> Result<bool> {
+        for volume in volumes {
+            let Some(to) = volume.to else {
+                return Ok(false);
+            };
+            match self.find_volume(to)?.state {
+                volume::State::Ready => {}
+                volume::State::Creating => return Ok(false),
+                volume::State::Failed { reason } => {
+                    return Err(StoreError::conflict(format!(
+                        "a volume was not copied: {reason}"
+                    )));
+                }
+                _ => return Err(StoreError::conflict("a copied volume was removed")),
+            }
+
+            // The old allocation says until when the controllers have their
+            // copy.
+            if volume.restored.is_none()
+                && self
+                    .find_volume(volume.from)?
+                    .moving
+                    .is_some_and(|moving| moving.to == to)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    // Whether `node` has all of a checkpoint, or `None` if it copies none.
+    pub(crate) fn checkpoint_copied(&self, id: CheckpointId, node: NodeId) -> Result<Option<bool>> {
+        let checkpoint = self.find_checkpoint(id)?;
+        if !matches!(checkpoint.state, checkpoint::State::Ready) {
+            return Err(StoreError::conflict("the sandbox's checkpoint is gone"));
+        }
+        Ok(checkpoint
+            .copy
+            .filter(|copy| copy.node == node)
+            .map(|copy| copy.whole))
+    }
+
+    // Gives the sandbox and its volumes to the target worker, in one
+    // transaction with its start there, or with its landing if it stays asleep.
+    pub fn hand_over_relocation(
+        &mut self,
+        expected: &Relocation,
+        candidates: &[Candidate],
+    ) -> Result<Relocation> {
+        let node = target(expected)?;
+        for (from, _) in copied_volumes(expected)? {
+            let old = self.find_volume(from)?;
+            if !self.volume_unshared(&old, Some(expected.instance))? {
+                return Err(StoreError::conflict(format!(
+                    "something else uses volume {} now",
+                    old.spec.name
+                )));
+            }
+        }
+
+        let tx = self.connection.write()?;
+        let mut record = unchanged(&tx, expected)?;
+        if let Some(workload) = workloads::owner(&tx, record.instance)? {
+            moves::check_bound(&workload, record.instance)?;
+        }
+
+        let mut instance = departures::hand_over(&tx, record.instance, node)?;
+        change_over(&tx, &record, &mut instance, false)?;
+        // A sandbox pinned to its old worker is pinned to the one it moves to.
+        if instance.spec.placement.node.is_some() {
+            instance.spec.placement.node = Some(node);
+        }
+
+        update_instance(&tx, &instance)?;
+        if record.wake {
+            start(&tx, self.home, &record, &instance, candidates).map_err(|error| {
+                if error.category() == Category::Busy {
+                    StoreError::conflict(format!("worker {node} can't start it any more: {error}"))
+                } else {
+                    error
+                }
+            })?;
+            record.state = State::Landing;
+        } else {
+            land(&tx, &mut record)?;
+        }
+
+        update_relocation(&tx, &record)?;
+        tx.commit()?;
+        Ok(record)
+    }
+
+    // Ends the move of a sandbox that runs on the target, once that has all of
+    // its memory. Answers whether it has.
+    pub fn land_relocation(&mut self, expected: &Relocation) -> Result<Option<Relocation>> {
+        if let Some(id) = expected.checkpoint {
+            let checkpoint = self.find_checkpoint(id)?;
+            if checkpoint.state.busy() || !checkpoint.copy.is_some_and(|copy| copy.whole) {
+                return Ok(None);
+            }
+        }
+
+        let tx = self.connection.write()?;
+        let mut record = unchanged(&tx, expected)?;
+        land(&tx, &mut record)?;
+        update_relocation(&tx, &record)?;
+        tx.commit()?;
+        Ok(Some(record))
+    }
+
+    // Brings a sandbox whose move failed back to where it was, and runs it there
+    // if it ran. Answers the ended move once that is done.
+    pub fn return_relocation(
+        &mut self,
+        expected: &Relocation,
+        reason: &str,
+    ) -> Result<Option<Relocation>> {
+        let tx = self.connection.write()?;
+        let mut record = unchanged(&tx, expected)?;
+        let mut instance = instances::find(&tx, record.instance)?;
+        if instance.desired == DesiredState::Running && instance.worker == record.from {
+            // It never stopped, or the capture that failed let it go on.
+            discard_copies(&tx, &record)?;
+            record.state = State::Failed {
+                reason: reason.to_owned(),
+            };
+            update_relocation(&tx, &record)?;
+            tx.commit()?;
+            return Ok(Some(record));
+        }
+
+        // The capture or the restore that failed settles first.
+        if let Some(id) = record.checkpoint
+            && checkpoints::find(&tx, id)?.state.busy()
+        {
+            return Ok(None);
+        }
+
+        if instance.desired == DesiredState::Running {
+            request_in_transaction(
+                &tx,
+                self.home,
+                instance.id,
+                RequestId::derived(record.request_id, "return-stop"),
+                OperationKind::Stop,
+                Origin::Rollout,
+            )?;
+            tx.commit()?;
+            return Ok(None);
+        }
+
+        if !stopped(&instance) || !terminated(&tx, &instance)? {
+            return Ok(None);
+        }
+
+        if instance.worker != record.from {
+            if departures::origin(&tx, instance.id)?.is_some() {
+                change_over(&tx, &record, &mut instance, true)?;
+                instance = departures::hand_back(&tx, instance.id)?;
+            } else if let Some(id) = whole_copy(&tx, &record)? {
+                // The worker it left is gone, and with it the way back.
+                checkpoints::land(&tx, id)?;
+            }
+        }
+
+        if instance.worker == record.from {
+            discard_copies(&tx, &record)?;
+            resume(&tx, self.home, &record, &instance)?;
+        }
+
+        record.state = State::Failed {
+            reason: reason.to_owned(),
+        };
+        update_relocation(&tx, &record)?;
+        tx.commit()?;
+        Ok(Some(record))
+    }
+
+    // Ends the move of a sandbox that was removed on the way.
+    pub fn abandon_relocation(&mut self, expected: &Relocation) -> Result<Relocation> {
+        let tx = self.connection.write()?;
+        let mut record = unchanged(&tx, expected)?;
+        discard_copies(&tx, &record)?;
+        departures::release(&tx, record.instance, None)?;
+        record.state = State::Failed {
+            reason: REMOVED.to_owned(),
+        };
+        update_relocation(&tx, &record)?;
+        tx.commit()?;
+        Ok(record)
+    }
+}
+
+// The checkpoint of a move, if the target has all of it.
+fn whole_copy(tx: &Connection, record: &Relocation) -> Result<Option<CheckpointId>> {
+    let Some(id) = record.checkpoint else {
+        return Ok(None);
+    };
+    let copy = checkpoints::find(tx, id)?.copy;
+    Ok(copy.is_some_and(|copy| copy.whole).then_some(id))
+}

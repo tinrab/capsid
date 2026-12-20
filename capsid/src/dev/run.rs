@@ -249,6 +249,7 @@ async fn once(client: &Client, found: &Found, args: &RunArgs, output: Output) ->
         name: run_name(found).parse()?,
         auto_remove: true,
         sleep_after_ms: None,
+        sleep_standby: false,
         launch: prepared.launch,
     };
     let (instance, code) = create::foreground(client, run, output).await?;

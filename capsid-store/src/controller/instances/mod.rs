@@ -112,7 +112,7 @@ const SERIAL_LOG: &str = "SELECT serial FROM completion_logs WHERE instance = ?1
 
 const DELETE_ATTEMPT_HISTORY_BY_INSTANCE: &str = "DELETE FROM attempt_history WHERE instance = ?1";
 
-const INSERT_ATTEMPT_HISTORY: &str =
+pub(crate) const INSERT_ATTEMPT_HISTORY: &str =
     "INSERT INTO attempt_history (id, instance, record) VALUES (?1, ?2, ?3)";
 
 const COPY_REQUEST_BY_REQUEST: &str =
@@ -497,6 +497,7 @@ impl ControllerStore {
         request: RequestId,
         action: OperationKind,
     ) -> Result<Operation> {
+        self.check_still(id)?;
         let tx = self.connection.write()?;
         let operation =
             request_in_transaction(&tx, self.home, id, request, action, Origin::Operator)?;
@@ -957,13 +958,18 @@ fn begin_attempt(
         previous.observed = trigger.clone();
     }
 
-    records::execute(
-        tx,
-        INSERT_ATTEMPT_HISTORY,
-        params![previous.id, id, records::encode(&previous)?],
-    )?;
-    if !restart::unallocated_admission(instance) {
-        instance.previous_attempt = Some(instance.attempt);
+    // The worker has no disk and no files of an attempt that ended elsewhere.
+    if instance.arrived {
+        instance.arrived = false;
+    } else {
+        records::execute(
+            tx,
+            INSERT_ATTEMPT_HISTORY,
+            params![previous.id, id, records::encode(&previous)?],
+        )?;
+        if !restart::unallocated_admission(instance) {
+            instance.previous_attempt = Some(instance.attempt);
+        }
     }
 
     instance.attempt = AttemptId::new();

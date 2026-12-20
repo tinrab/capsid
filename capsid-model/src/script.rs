@@ -763,6 +763,7 @@ impl HostSettings {
                 launch,
                 seed: None,
                 sleep_after_ms: None,
+                sleep_standby: false,
             },
         }
     }

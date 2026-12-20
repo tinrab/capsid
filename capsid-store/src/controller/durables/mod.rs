@@ -39,6 +39,7 @@ use crate::{
         ControllerStore, bundles, events, measures,
         placement::{self, NewVolumes},
         projects::{self, policy, quota},
+        relocations,
         runs::NewInstance,
     },
     named::{self, Named},
@@ -118,11 +119,6 @@ const HOLDER: &str = "
     SELECT EXISTS(
         SELECT 1 FROM durables
         WHERE project = ?1 AND state <> 'removed' AND json_extract(record, '$.instance_name') = ?2
-    )";
-
-const MOVING: &str = "
-    SELECT EXISTS(
-        SELECT 1 FROM relocations WHERE instance = ?1 AND state NOT IN ('moved', 'failed')
     )";
 
 const NAME_HELD: &str = "
@@ -775,10 +771,9 @@ impl ControllerStore {
         let Pass {
             now, candidates, ..
         } = *pass;
-        // A move or a drain replaces the instance under the same name; the
-        // sandbox follows once it is done.
+        // Nothing starts or stops the instance until it has moved.
         if let Some(moving) = durable.instance
-            && records::exists(&self.connection, MOVING, [moving])?
+            && relocations::under_way(&self.connection, moving)?.is_some()
         {
             return Ok(Some("its instance is moving to another worker".to_owned()));
         }
@@ -789,14 +784,18 @@ impl ControllerStore {
             (Some(current), previous) if previous != Some(current.id) => {
                 durable.instance = Some(current.id);
                 durable.generation += 1;
-                // A move or a restore after a lost worker brings the volume
-                // under a new ID.
-                if let Some(mount) = current.spec.mounts.first() {
-                    durable.volume = Some(mount.volume);
-                }
             }
             (None, Some(_)) => durable.instance = None,
             _ => {}
+        }
+
+        // A move or a restore after a lost worker brings the volume under a new
+        // ID.
+        if let Some(mount) = instance
+            .as_ref()
+            .and_then(|current| current.spec.mounts.first())
+        {
+            durable.volume = Some(mount.volume);
         }
 
         self.settle_checkpoint(durable, instance.as_ref())?;

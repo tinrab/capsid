@@ -111,7 +111,17 @@ struct Prepared<'a> {
     demand: Demand,
 }
 
-impl Subject<'_> {
+impl<'s> Subject<'s> {
+    fn again(instance: &'s Instance) -> Self {
+        Self {
+            project: instance.project,
+            request: None,
+            workload: instance.publisher,
+            restarting: Some(instance.id),
+            rules: &instance.spec.placement,
+        }
+    }
+
     fn prepare<'a>(
         &self,
         connection: &Connection,
@@ -503,13 +513,7 @@ pub(crate) fn admit_restart(
     let candidates = candidates
         .iter()
         .filter(|candidate| lost || candidate.node == instance.worker);
-    let subject = Subject {
-        project: instance.project,
-        request: None,
-        workload: instance.publisher,
-        restarting: Some(instance.id),
-        rules: &instance.spec.placement,
-    };
+    let subject = Subject::again(instance);
     let prepared = subject.prepare(
         connection,
         Demand::from(&instance.spec),
@@ -518,6 +522,45 @@ pub(crate) fn admit_restart(
     )?;
     let request = subject.request(&prepared.demand, &prepared.tolerate, &prepared.avoid);
     placement::score(&prepared.inputs, &request).map_err(StoreError::unplaced)
+}
+
+// The worker among `candidates`, none of them its own, that an instance moves
+// to with copies of its volumes, whatever worker it is pinned to. One that stays
+// asleep there needs only disk.
+pub(crate) fn admit_move(
+    connection: &Connection,
+    instance: &Instance,
+    volumes_mib: u64,
+    awake: bool,
+    candidates: &[Candidate],
+) -> Result<NodeId> {
+    let allowed = policy::placement(connection, instance.project, candidates, None)?;
+    let mut demand = Demand {
+        volumes_mib,
+        dormant: !awake,
+        ..Demand::from(&instance.spec)
+    };
+    if !awake {
+        demand.resources.vcpus = 0;
+        demand.resources.gpu = None;
+    }
+
+    let rules = Rules {
+        node: None,
+        ..instance.spec.placement.clone()
+    };
+    let subject = Subject {
+        rules: &rules,
+        ..Subject::again(instance)
+    };
+    let prepared = subject.prepare(connection, demand, &[], allowed)?;
+    let request = Request {
+        restarting: None,
+        ..subject.request(&prepared.demand, &prepared.tolerate, &prepared.avoid)
+    };
+    placement::score(&prepared.inputs, &request)
+        .map(|choice| choice.node)
+        .map_err(StoreError::unplaced)
 }
 
 // Where each new replica of a workload would go, in the order the scheduler
@@ -743,7 +786,7 @@ fn budgeted(
 
 // Whether the instance stays as it is until someone starts it again. Its
 // worker keeps its disk, and checks for room again when it starts.
-fn ended(connection: &Connection, instance: &Instance) -> Result<bool> {
+pub(crate) fn ended(connection: &Connection, instance: &Instance) -> Result<bool> {
     let stopped = matches!(
         instance.observed,
         ObservedState::Stopped { .. } | ObservedState::Failed { .. }

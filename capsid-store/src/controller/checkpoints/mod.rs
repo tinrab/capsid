@@ -8,7 +8,8 @@ use capsid_model::{
     OperationKind, OperationState, ProjectId, RequestId, Runtime,
     access::Principal,
     checkpoint::{
-        Checkpoint, CheckpointRoute, CreateRequest, Export, Fill, ReplicaOf, RestoreSource, State,
+        Checkpoint, CheckpointRoute, Copied, CreateRequest, Export, Fill, ReplicaOf, RestoreSource,
+        State,
     },
     dataset,
     restart::{Origin, Phase},
@@ -26,6 +27,7 @@ use crate::{
             update_operation,
         },
         projects::{path_to, quota},
+        sleep::standby,
         volumes, workloads, workspaces,
     },
     named::{self, Named},
@@ -57,11 +59,17 @@ const ALL: &str = "SELECT record FROM checkpoints ORDER BY rowid";
 
 const WORKER_WORK: &str = "
     SELECT record FROM checkpoints
-    WHERE instance = ?1 AND (
+    WHERE instance = ?1 AND json_extract(record, '$.holder') = ?2 AND (
         state IN ('creating', 'deleting')
-        OR (state = 'ready' AND json_extract(record, '$.export') = 'requested')
+        OR (state IN ('ready', 'restoring') AND json_extract(record, '$.export') = 'requested')
     )
     ORDER BY rowid";
+
+const HELD: &str = "
+    SELECT EXISTS(
+        SELECT 1 FROM checkpoints
+        WHERE instance = ?1 AND json_extract(record, '$.holder') = ?2 AND state <> 'deleted'
+    )";
 
 // An in-place checkpoint being deleted no longer holds its instance, which
 // it was only ever restored into, and a replica's checkpoint never restores
@@ -139,7 +147,7 @@ impl Named for Checkpoint {
     );
 }
 
-fn find(connection: &Connection, id: CheckpointId) -> Result<Checkpoint> {
+pub(crate) fn find(connection: &Connection, id: CheckpointId) -> Result<Checkpoint> {
     named::find_id::<Checkpoint>(connection, &id)
 }
 
@@ -406,13 +414,7 @@ fn find_forkable(
 }
 
 fn request_export(record: &mut Checkpoint) -> Result<()> {
-    if record.in_place {
-        return Err(StoreError::conflict(
-            "an idle checkpoint never leaves its worker",
-        ));
-    }
-
-    if !matches!(record.state, State::Ready) {
+    if !matches!(record.state, State::Ready | State::Restoring { .. }) {
         return Err(StoreError::conflict("checkpoint is not ready to export"));
     }
 
@@ -470,23 +472,31 @@ fn fills(connection: &Connection, record: &Checkpoint, fork: InstanceId) -> Resu
         .collect()
 }
 
-// The work a worker does for checkpoints of an instance it runs: capture
-// while creating, delete the files while deleting. The worker needs only
-// the identity and the state.
+// The work a worker does for the checkpoints it holds of an instance: capture
+// while creating, delete the files while deleting.
 pub(crate) fn worker_work(
     connection: &Connection,
     instance: InstanceId,
+    holder: NodeId,
 ) -> Result<Vec<Checkpoint>> {
-    let records: Vec<Checkpoint> = records::list(connection, WORKER_WORK, [instance])?;
-    Ok(records
-        .into_iter()
-        .map(|mut record| {
-            record.last_error = None;
-            record.manifest = None;
-            record.restores.clear();
-            record
-        })
-        .collect())
+    let records: Vec<Checkpoint> =
+        records::list(connection, WORKER_WORK, params![instance, holder])?;
+    Ok(records.into_iter().map(bare).collect())
+}
+
+// A checkpoint as its holder gets it, which needs only the identity and the
+// state.
+pub(crate) fn bare(mut record: Checkpoint) -> Checkpoint {
+    record.last_error = None;
+    record.manifest = None;
+    record.restores.clear();
+    record.copy = None;
+    record
+}
+
+// Whether a worker has files of any checkpoint of the instance.
+pub(crate) fn held(connection: &Connection, instance: InstanceId, holder: NodeId) -> Result<bool> {
+    records::exists(connection, HELD, params![instance, holder])
 }
 
 // Applies a worker's progress on that work to the accepted records.
@@ -563,7 +573,7 @@ fn check_replica(connection: &Connection, instance: &Instance) -> Result<()> {
 // What a capture is for, which decides what its checkpoint may become.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Use {
-    // An operator's or a move's.
+    // An operator's.
     Kept,
 
     // Its sandbox comes back from it, whoever uses the sandbox now.
@@ -571,6 +581,9 @@ pub(crate) enum Use {
 
     // The same, unless the sandbox is in use again by then.
     Idle,
+
+    // The same, to take the sandbox to another worker.
+    Move,
 }
 
 // Records a checkpoint of a running instance and the stop that captures it.
@@ -601,7 +614,10 @@ pub(crate) fn insert(
     // that only forks, which this one never does.
     let replica = match workloads::owner(tx, instance.id)? {
         Some(workload) if in_place => {
-            workloads::check_settled(&workload, instance)?;
+            if purpose != Use::Move {
+                workloads::check_settled(&workload, instance)?;
+            }
+
             check_replica(tx, instance)?;
             None
         }
@@ -649,6 +665,7 @@ pub(crate) fn insert(
         manifest: None,
         restores: Vec::new(),
         export: None,
+        copy: None,
         in_place,
         idle: purpose == Use::Idle,
         keep_running: request.keep_running,
@@ -704,9 +721,51 @@ pub(crate) fn operation_busy(connection: &Connection, instance: InstanceId) -> R
     records::exists(connection, OPERATION_BUSY, [instance])
 }
 
+// The checkpoint that an ended instance resumes from in its place, if it has
+// one.
+pub(crate) fn resumable(
+    connection: &Connection,
+    instance: &Instance,
+) -> Result<Option<Checkpoint>> {
+    let records: Vec<Checkpoint> = records::list(connection, IN_PLACE, [instance.id])?;
+    Ok(records.into_iter().find(|record| {
+        record.source_attempt == instance.attempt
+            && !matches!(record.state, State::Failed { .. } | State::Deleting)
+    }))
+}
+
+// Has `node` copy a checkpoint, or no worker.
+pub(crate) fn copy_to(tx: &Connection, id: CheckpointId, node: Option<NodeId>) -> Result<()> {
+    let mut record = find(tx, id)?;
+    if record.copy.as_ref().map(|copy| copy.node) != node {
+        record.copy = node.map(|node| Copied { node, whole: false });
+        update_checkpoint(tx, &record)?;
+    }
+    Ok(())
+}
+
+// Makes the worker with the whole copy the checkpoint's holder. Answers the
+// record as it was.
+pub(crate) fn land(tx: &Connection, id: CheckpointId) -> Result<Checkpoint> {
+    let left = find(tx, id)?;
+    let copy = left
+        .copy
+        .as_ref()
+        .filter(|copy| copy.whole)
+        .ok_or_else(|| StoreError::conflict("no worker has a whole copy of the checkpoint"))?;
+    update_checkpoint(
+        tx,
+        &Checkpoint {
+            holder: copy.node,
+            ..left.clone()
+        },
+    )?;
+    Ok(left)
+}
+
 // Discards the instance's in-place checkpoints once something other than a
-// restore changes what it would resume into: a move, or a volume restored
-// from a backup. A lost worker took their files with it.
+// restore changes what it would resume into, such as a volume restored from a
+// backup. A lost worker took their files with it.
 pub(crate) fn discard_in_place(tx: &Connection, instance: InstanceId, lost: bool) -> Result<()> {
     let records: Vec<Checkpoint> = records::list(tx, IN_PLACE, [instance])?;
     for mut record in records {
@@ -819,7 +878,8 @@ impl ControllerStore {
     }
 
     // The checkpoints that `node` holds and another worker restores, or that
-    // `node` restores from another holder, with the workers that read them.
+    // `node` restores or copies from another holder, with the workers that read
+    // them, and those that `node` has a copy of.
     pub fn checkpoint_routes(&self, node: NodeId) -> Result<Vec<CheckpointRoute>> {
         let workers: BTreeMap<AttemptId, NodeId> = instances::live(&self.connection, Scope::All)?
             .into_iter()
@@ -834,16 +894,35 @@ impl ControllerStore {
                     .restores
                     .iter()
                     .filter_map(|attempt| workers.get(attempt).copied())
+                    .chain(record.copy.as_ref().map(|copy| copy.node))
                     .filter(|reader| *reader != record.holder)
                     .collect();
                 (record.holder == node || readers.contains(&node)).then(|| CheckpointRoute {
                     checkpoint: record.id,
                     holder: record.holder,
                     readers: readers.into_iter().collect(),
+                    copy: record.copy,
                 })
             })
-            .filter(|route| !route.readers.is_empty())
+            .filter(|route| !route.readers.is_empty() || route.copy.is_some())
             .collect())
+    }
+
+    // The worker that copies a checkpoint has all of it.
+    pub fn finish_checkpoint_copy(&mut self, id: CheckpointId, node: NodeId) -> Result<()> {
+        let tx = self.connection.write()?;
+        let mut record = find(&tx, id)?;
+        let Some(copy) = record.copy.as_mut().filter(|copy| copy.node == node) else {
+            return Err(StoreError::conflict(
+                "the checkpoint is not copied to this worker",
+            ));
+        };
+        if !copy.whole {
+            copy.whole = true;
+            update_checkpoint(&tx, &record)?;
+            tx.commit()?;
+        }
+        Ok(())
     }
 
     pub fn checkpoint_busy(&self, instance: InstanceId) -> Result<bool> {
@@ -871,8 +950,6 @@ impl ControllerStore {
         }
 
         let tx = self.connection.write()?;
-        // A move's checkpoint replaces nothing the project keeps, so only an
-        // operator's checkpoint is held to the snapshot quota.
         quota::admit(
             &tx,
             self.home,
@@ -946,63 +1023,13 @@ impl ControllerStore {
         origin: Origin<'_>,
     ) -> Result<Checkpoint> {
         let tx = self.connection.write()?;
-        let (mut record, replayed) =
+        let (record, replayed) =
             mutation_target(&tx, self.scope, &target, request, MutationKind::Restore)?;
         if replayed {
             return Ok(record);
         }
 
-        if records::exists(&tx, OPERATION_EXISTS, [request])? {
-            return Err(StoreError::conflict(
-                "request ID belongs to an existing instance operation",
-            ));
-        }
-
-        if !matches!(record.state, State::Ready) {
-            return Err(StoreError::conflict("checkpoint is not ready for restore"));
-        }
-
-        if record.replica.is_some() {
-            return Err(StoreError::conflict(
-                "a replica's checkpoint only forks; its workload owns the replica",
-            ));
-        }
-
-        if operation_busy(&tx, record.instance)? {
-            return Err(StoreError::busy(
-                "another checkpoint operation of the instance is still in progress",
-            ));
-        }
-
-        if record.in_place
-            && instances::find(&tx, record.instance)?.attempt != record.source_attempt
-        {
-            return Err(StoreError::conflict(
-                "the sandbox ran again after its idle checkpoint",
-            ));
-        }
-
-        let operation = request_in_transaction(
-            &tx,
-            self.home,
-            record.instance,
-            request,
-            OperationKind::Start,
-            origin,
-        )?;
-        let instance = instances::find(&tx, record.instance)?;
-        if operation.instance != instance.id {
-            return Err(StoreError::conflict(
-                "restore operation belongs to another instance",
-            ));
-        }
-
-        record.restores.push(instance.attempt);
-        record.state = State::Restoring {
-            request_id: request,
-            attempt: instance.attempt,
-        };
-        update_checkpoint(&tx, &record)?;
+        let record = restore_in(&tx, self.home, record, request, origin)?;
         receipts::insert(
             &tx,
             self.scope,
@@ -1011,7 +1038,7 @@ impl ControllerStore {
             &Receipt::Restore {
                 selector: target.to_string(),
                 checkpoint: record.id,
-                attempt: instance.attempt,
+                attempt: instances::find(&tx, record.instance)?.attempt,
             },
         )?;
         tx.commit()?;
@@ -1062,8 +1089,21 @@ impl ControllerStore {
         target: impl Into<Target<CheckpointId>>,
     ) -> Result<Checkpoint> {
         let target = target.into();
+        if self.find_checkpoint(&target)?.in_place {
+            return Err(StoreError::conflict(
+                "a checkpoint that a sandbox sleeps in leaves its worker only with the sandbox",
+            ));
+        }
+        self.relay_checkpoint(target)
+    }
+
+    // The same for a worker that reads the checkpoint and can't reach its holder.
+    pub fn relay_checkpoint(
+        &mut self,
+        target: impl Into<Target<CheckpointId>>,
+    ) -> Result<Checkpoint> {
         let tx = self.connection.write()?;
-        let mut record: Checkpoint = named::find_named(&tx, self.scope, &target)?;
+        let mut record: Checkpoint = named::find_named(&tx, self.scope, target)?;
         if record.export.is_none() {
             request_export(&mut record)?;
             update_checkpoint(&tx, &record)?;
@@ -1092,6 +1132,78 @@ impl ControllerStore {
         tx.commit()?;
         Ok(())
     }
+}
+
+// Restores a checkpoint into its instance, whose last attempt has ended.
+pub(crate) fn restore_in(
+    tx: &Connection,
+    home: Option<ProjectId>,
+    mut record: Checkpoint,
+    request: RequestId,
+    origin: Origin<'_>,
+) -> Result<Checkpoint> {
+    if records::exists(tx, OPERATION_EXISTS, [request])? {
+        return Err(StoreError::conflict(
+            "request ID belongs to an existing instance operation",
+        ));
+    }
+
+    if !matches!(record.state, State::Ready) {
+        return Err(StoreError::conflict("checkpoint is not ready for restore"));
+    }
+
+    if record.replica.is_some() {
+        return Err(StoreError::conflict(
+            "a replica's checkpoint only forks; its workload owns the replica",
+        ));
+    }
+
+    if operation_busy(tx, record.instance)? {
+        return Err(StoreError::busy(
+            "another checkpoint operation of the instance is still in progress",
+        ));
+    }
+
+    if record.in_place && instances::find(tx, record.instance)?.attempt != record.source_attempt {
+        return Err(StoreError::conflict(
+            "the sandbox ran again after its idle checkpoint",
+        ));
+    }
+
+    // Once it may run here, its standby must not.
+    let mut resting = instances::find(tx, record.instance)?;
+    if resting
+        .sleep
+        .as_ref()
+        .is_some_and(|sleep| sleep.checkpoint == record.id && sleep.standby.is_some())
+    {
+        standby::discard(tx, &mut resting)?;
+        update_instance(tx, &resting)?;
+        record.copy = None;
+    }
+
+    let operation = request_in_transaction(
+        tx,
+        home,
+        record.instance,
+        request,
+        OperationKind::Start,
+        origin,
+    )?;
+    let instance = instances::find(tx, record.instance)?;
+    if operation.instance != instance.id {
+        return Err(StoreError::conflict(
+            "restore operation belongs to another instance",
+        ));
+    }
+
+    record.restores.push(instance.attempt);
+    record.state = State::Restoring {
+        request_id: request,
+        attempt: instance.attempt,
+    };
+    update_checkpoint(tx, &record)?;
+    Ok(record)
 }
 
 fn observe(tx: &Connection, record: &Checkpoint) -> Result<()> {

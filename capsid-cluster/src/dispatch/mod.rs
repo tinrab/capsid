@@ -231,7 +231,6 @@ pub(crate) struct VolumeChunk {
 #[serde(deny_unknown_fields)]
 pub(crate) struct CheckpointChunk {
     pub session: WorkerSession,
-    pub instance: InstanceId,
     pub checkpoint: CheckpointId,
     pub part: Part,
     pub offset: u64,
@@ -260,13 +259,15 @@ pub(crate) enum Progress {
 }
 
 // What a worker uploads: a checkpoint the controllers asked to export, or a
-// volume or backup it moves.
+// volume or backup it moves. Of a copy it made of a checkpoint it only says
+// that it is whole.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Subject {
     Checkpoint { id: CheckpointId },
     Volume { id: VolumeId },
     Backup { id: BackupId },
+    Copy { id: CheckpointId },
 }
 
 #[derive(Serialize, Deserialize)]

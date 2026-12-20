@@ -17,6 +17,13 @@ fn controller_attempts(root: &StateRoot) -> Result<HashMap<AttemptId, InstanceId
         .into_iter()
         .map(|attempt| (attempt.id, attempt.instance))
         .collect();
+    for (_, left) in controller.departures()? {
+        attempts.extend(
+            left.into_iter()
+                .map(|attempt| (attempt.id, attempt.instance)),
+        );
+    }
+
     for instance in instances {
         if let Some(previous) = attempts.insert(instance.attempt, instance.id)
             && previous != instance.id

@@ -184,6 +184,7 @@ impl Spec {
             name: self.name.clone(),
             auto_remove: false,
             sleep_after_ms: None,
+            sleep_standby: false,
             launch: Launch {
                 pull_policy: PullPolicy::Never,
                 argv: self.argv.clone(),

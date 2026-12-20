@@ -267,7 +267,7 @@ fn seeded(
 
     let mut instance = instance.fork(record.id).claimed(owners);
     instance.spec.mounts.clone_from(&manifest.spec.mounts);
-    let candidates = restore_candidates(context.root, context.store, manifest, record.holder)?;
+    let candidates = restore_candidates(context.root, context.store, &record, manifest)?;
     if candidates.is_empty() {
         return Err(Error::busy("no online worker can restore the seed"));
     }

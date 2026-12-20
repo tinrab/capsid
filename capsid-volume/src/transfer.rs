@@ -1,18 +1,23 @@
-use std::{fs, future::Future, os::unix::fs::PermissionsExt, path::Path};
+use std::{
+    fs::{self, File},
+    future::Future,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+};
 
 use capsid_core::{IgnoreNotFound, files, units::mib};
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, VolumeExportDir};
 use capsid_model::{
     AttemptId, VolumeId,
-    checkpoint::Artifact,
+    checkpoint::{Artifact, Modified},
     versions,
     volume::{Source, Volume},
 };
 use capsid_protocol::reason;
 use capsid_transfer::{
-    Part, Retention, StagingPurpose, Step, inspect_artifact, read_extent, read_manifest,
-    staging_path,
+    Part, Retention, StagingPurpose, Step, inspect_artifact, modified, read_extent, read_manifest,
+    set_modified, staging_path,
 };
 use serde::{Deserialize, Serialize};
 use tokio::task;
@@ -35,6 +40,8 @@ pub(crate) struct Manifest {
     attempt: AttemptId,
 
     data: Artifact,
+
+    modified: Modified,
 }
 
 impl Manifest {
@@ -45,6 +52,7 @@ impl Manifest {
             id: volume.id,
             attempt: volume.attempt,
             data: inspect_artifact(data)?,
+            modified: modified(data)?,
         })
     }
 }
@@ -151,7 +159,7 @@ where
             fs::remove_dir_all(&imported).ignore_not_found()?;
             Ok(())
         })?;
-        capsid_transfer::fetch(
+        let manifest = capsid_transfer::fetch(
             staging_path(&folder, StagingPurpose::Import),
             &imported,
             Retention::Keep,
@@ -160,8 +168,10 @@ where
         )
         .await?;
         task::block_in_place(|| -> Result<()> {
-            fs::set_permissions(imported.join(DATA), fs::Permissions::from_mode(0o600))?;
-            capsid_host::rename_durable(&imported.join(DATA), &data)?;
+            let copy = imported.join(DATA);
+            fs::set_permissions(&copy, fs::Permissions::from_mode(0o600))?;
+            set_modified(&File::options().write(true).open(&copy)?, manifest.modified)?;
+            capsid_host::rename_durable(&copy, &data)?;
             fs::remove_dir_all(&imported)?;
             Ok(())
         })?;

@@ -6,7 +6,7 @@ use capsid_model::{
     project::Usage,
     time::UnixMillis,
     volume::{
-        self, Export, Moving, Owner, Source, State, Volume,
+        self, Export, Moving, Owner, Purpose, Source, State, Volume,
         backup::{self, Backup, MAX_PER_VOLUME, Policy},
     },
 };
@@ -617,8 +617,8 @@ impl ControllerStore {
             }
         }
 
-        // A service that moves with its restored volume points its revision
-        // at the new allocation itself (`remap_service`).
+        // A service that moves with its restored volume points its revisions at
+        // the new allocation itself (`remap_mounts`).
         let service = match mounted_by {
             Some(id) => workloads::owner(&self.connection, id)?.map(|workload| workload.id),
             None => None,
@@ -674,7 +674,7 @@ fn restore_from(
     old.moving = Some(Moving {
         to: VolumeId::new(),
         export: Export::Ready,
-        restore: true,
+        purpose: Purpose::Restore,
     });
     old.move_error = None;
     update_volume(tx, &old)?;
@@ -699,7 +699,7 @@ fn restore_from(
     old.moving = Some(Moving {
         to: new.id,
         export: Export::Ready,
-        restore: true,
+        purpose: Purpose::Restore,
     });
     update_volume(tx, &old)?;
     Ok(new)

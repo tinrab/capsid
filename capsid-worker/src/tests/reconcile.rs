@@ -1,4 +1,8 @@
+use std::num::NonZeroU64;
+
 use capsid_host::StateRoot;
+use capsid_model::PolicyReference;
+use uuid::Uuid;
 
 use super::*;
 
@@ -371,6 +375,7 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
             image_mib: 0,
             lifetime_ms: None,
             sleep_after_ms: None,
+            sleep_standby: false,
             runtime: InstanceRuntime::Firecracker,
             workspaces: Vec::new(),
             private_network: None,
@@ -448,5 +453,42 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
         reopened.journal.get(instance.attempt)?.map(|r| r.cleanup),
         Some(CleanupState::ResourcesRemoved)
     );
+    Ok(())
+}
+
+#[test]
+fn test_removing_an_instance_that_arrived_asleep_settles_no_attempt_of_another_worker() -> Result {
+    let (_files, mut worker, mut controller, created, _) = uncreated_attempt(EgressPolicy::None)?;
+    let request = NewInstance::new(
+        RequestId::new(),
+        InstanceSpec {
+            name: valid_name("arrived"),
+            ..created.spec
+        },
+    );
+    let node = controller.session.node;
+    let arrived = controller
+        .store
+        .create_instance(request.on(node))?
+        .instance
+        .id;
+    let received = worker.journal.get_execution_receipt()?;
+    let mut command = controller
+        .store
+        .worker_command(node, received.as_ref())?
+        .ok_or("no command")?;
+    assert_eq!(command.instance.id, arrived);
+    command.instance.arrived = true;
+    command.instance.desired = DesiredState::Absent;
+    command.instance.spec.egress = EgressPolicy::Restricted(PolicyReference {
+        id: Uuid::new_v4(),
+        revision: NonZeroU64::MIN,
+    });
+    worker.journal.accept_execution(&Delivery {
+        session: controller.session,
+        command,
+    })?;
+    worker.reconcile()?;
+    assert_eq!(observed(&worker, arrived)?, ObservedState::Removed);
     Ok(())
 }

@@ -189,6 +189,16 @@ impl DiskLease {
         self.save(State::Available)
     }
 
+    // Lets a disk that was removed be made again, once nothing that used the old
+    // one can still start.
+    pub fn renew(root: &StateRoot, disk: Disk) -> Result<()> {
+        let mut lease = Self::locked(root, disk)?;
+        if matches!(lease.record.state, State::Removed) {
+            lease.save(State::Available)?;
+        }
+        Ok(())
+    }
+
     pub fn begin_removal(root: &StateRoot, disk: Disk) -> Result<Self> {
         let mut lease = Self::locked(root, disk)?;
         if !matches!(lease.record.state, State::Removed) {

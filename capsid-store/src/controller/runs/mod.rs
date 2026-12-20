@@ -580,6 +580,7 @@ impl Creator {
             id,
             attempt: AttemptId::new(),
             previous_attempt: None,
+            arrived: false,
             spec,
             creation_input: input,
             desired: DesiredState::Running,

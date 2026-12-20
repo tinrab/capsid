@@ -246,6 +246,13 @@ pub(crate) struct RunArgs {
     sleep_after: Option<Duration>,
 
     #[arg(
+        long,
+        conflicts_with = "auto_remove",
+        help = "Keep a copy of what the sandbox sleeps in on a second worker, where it wakes if its own can't be reached"
+    )]
+    sleep_standby: bool,
+
+    #[arg(
         long = "init",
         value_name = "COMMAND",
         help = "A shell command that runs to completion before the application; repeat for several, which run in order"
@@ -356,6 +363,7 @@ struct Settings {
     name: Name,
     auto_remove: bool,
     sleep_after_ms: Option<u64>,
+    sleep_standby: bool,
     argv: Vec<String>,
     environment: BTreeMap<String, String>,
     secrets: secrets::Delivery,
@@ -470,6 +478,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         },
         auto_remove: args.auto_remove,
         sleep_after_ms: args.sleep_after.map(millis),
+        sleep_standby: args.sleep_standby,
         argv: args.argv,
         environment,
         secrets,
@@ -545,6 +554,7 @@ fn run_spec(
         name: settings.name,
         auto_remove: settings.auto_remove,
         sleep_after_ms: settings.sleep_after_ms,
+        sleep_standby: settings.sleep_standby,
         launch: Launch {
             placement: settings.placement,
             image,
@@ -659,6 +669,7 @@ pub(crate) async fn with_sandbox<T>(
         name: format!("{prefix}-{}", &request[..8]).parse()?,
         auto_remove: true,
         sleep_after_ms: None,
+        sleep_standby: false,
         launch,
     };
     let sandbox = start(client, run, output).await?;

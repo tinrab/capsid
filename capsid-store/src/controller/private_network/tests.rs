@@ -553,6 +553,7 @@ fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_bl
         image_mib: 0,
         lifetime_ms: None,
         sleep_after_ms: None,
+        sleep_standby: false,
         runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: Some(Attachment {

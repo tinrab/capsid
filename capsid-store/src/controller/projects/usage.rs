@@ -232,7 +232,14 @@ pub(crate) fn usage_except(
     for checkpoint in records::list::<Checkpoint>(connection, CHECKPOINTS, [glob])? {
         match (&checkpoint.state, &checkpoint.manifest) {
             (checkpoint::State::Deleted | checkpoint::State::Failed { .. }, _) => {}
-            (_, Some(manifest)) => usage.snapshot_mib += manifest.size_bytes().div_ceil(MIB),
+            (_, Some(manifest)) => {
+                let copied = checkpoint
+                    .copy
+                    .as_ref()
+                    .is_some_and(|copy| copy.node != checkpoint.holder);
+                let places = if copied { 2 } else { 1 };
+                usage.snapshot_mib += places * manifest.size_bytes().div_ceil(MIB);
+            }
             (_, None) => {
                 if let Some(instance) = instances::get(connection, checkpoint.instance)? {
                     usage.add(&quota::capture_estimate(

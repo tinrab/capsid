@@ -1,14 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use capsid_core::units::MIB;
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     ChildBudget, DesiredState, Instance, InstanceId, InstanceSpec, Launch, ObservedState,
     ProjectId, RequestId, Resources, Runtime,
+    checkpoint::Checkpoint,
     gpu::Kind,
     profile::Terms,
     project::{Limit, Measure, Overrun, Project, Shortfall, Usage, queue_refusal},
     time::UnixMillis,
-    volume,
+    volume::{self, Volume},
 };
 use rusqlite::Connection;
 
@@ -84,6 +86,19 @@ pub(crate) fn capture_estimate(spec: &InstanceSpec, volumes: &[volume::Spec]) ->
             u64::from(spec.resources.memory_mib) + u64::from(spec.resources.writable_mib),
             |total, volume| total.saturating_add(volume.size_mib),
         ),
+        ..Usage::default()
+    }
+}
+
+// Copies on a second worker of the checkpoint that a sandbox sleeps in and of
+// its volumes.
+pub(crate) fn standby(record: &Checkpoint, volumes: &[Volume]) -> Usage {
+    Usage {
+        snapshot_mib: record
+            .manifest
+            .as_ref()
+            .map_or(0, |manifest| manifest.size_bytes().div_ceil(MIB)),
+        disk_mib: volumes.iter().map(|volume| volume.spec.size_mib).sum(),
         ..Usage::default()
     }
 }

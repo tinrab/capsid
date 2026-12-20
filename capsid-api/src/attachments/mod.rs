@@ -19,7 +19,9 @@ use capsid_client::Stream;
 use capsid_cluster_protocol::relay::Plan;
 use capsid_error::{Error, Result};
 use capsid_host::{net, net::hop};
-use capsid_model::{AttemptId, Instance, NodeId, ObservedState, api::DELEGATION_HEADER};
+use capsid_model::{
+    AttemptId, Instance, NodeId, ObservedState, WAKE_WAIT_MS, api::DELEGATION_HEADER,
+};
 use capsid_placement::node::NodeAddress;
 use capsid_protocol::{GuestAction, GuestResult};
 use hyper::upgrade::{self, OnUpgrade};
@@ -39,9 +41,9 @@ pub(crate) use crate::attachments::{
 
 pub(crate) const UPGRADE_TIMEOUT: Duration = Duration::from_secs(5);
 
-// How long a call waits for the sandbox it woke, and how often it looks.
-const WAKE_TIMEOUT: Duration = Duration::from_secs(120);
+const WAKE_TIMEOUT: Duration = Duration::from_millis(WAKE_WAIT_MS);
 
+// How often a call looks at the sandbox it woke.
 const WAKE_POLL: Duration = Duration::from_millis(100);
 
 impl ApiState {
@@ -246,7 +248,10 @@ fn not_awake(instance: &Instance) -> Error {
             reason: Some(reason),
             ..
         } => reason.to_string(),
-        _ => "it is still waking".to_owned(),
+        _ => instance
+            .sleep_error
+            .clone()
+            .unwrap_or_else(|| "it is still waking".to_owned()),
     };
     Error::busy(format!(
         "sandbox {} did not wake within {} seconds: {reason}",

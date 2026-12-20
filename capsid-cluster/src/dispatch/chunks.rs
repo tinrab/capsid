@@ -255,8 +255,8 @@ pub(crate) fn dataset_output(worker: Worker<'_>, request: &DatasetCheck) -> Resu
     })
 }
 
-// Serves a checkpoint exported to the controllers to a worker that
-// restores it. A worker asks here when it can't read the checkpoint from its
+// Serves a checkpoint exported to the controllers to a worker that restores or
+// copies it. A worker asks here when it can't read the checkpoint from its
 // holder, so the first ask exports it.
 fn checkpoint_chunk(
     root: &StateRoot,
@@ -264,18 +264,17 @@ fn checkpoint_chunk(
     node: NodeId,
     request: CheckpointChunk,
 ) -> Result<ArtifactSource> {
-    let instance = store.find_instance(request.instance)?;
-    let source = store.checkpoint_restore(instance.id, instance.attempt)?;
-    if instance.worker != node || source.map(|source| source.checkpoint) != Some(request.checkpoint)
-    {
-        return Err(Error::denied(
-            "checkpoint does not belong to an assigned worker restore",
-        ));
+    let reads = store
+        .checkpoint_routes(node)?
+        .iter()
+        .any(|route| route.checkpoint == request.checkpoint && route.readers.contains(&node));
+    if !reads {
+        return Err(Error::denied("this worker has no use for the checkpoint"));
     }
 
     let mut record = store.find_checkpoint(request.checkpoint)?;
     if record.export.is_none() {
-        record = store.export_checkpoint(record.id)?;
+        record = store.relay_checkpoint(record.id)?;
     }
 
     if record.export != Some(Export::Ready) || !checkpoints::present(root, record.id) {
@@ -338,6 +337,10 @@ pub(crate) fn upload(worker: Worker<'_>, request: &UploadCheck) -> Result<Upload
             Subject::Checkpoint { id } => receive_checkpoint(store, node, id, progress),
             Subject::Volume { id } => receive_volume(store, node, id, progress),
             Subject::Backup { id } => receive_backup(store, node, id, progress, now.wall),
+            Subject::Copy { id } => {
+                store.finish_checkpoint_copy(id, node)?;
+                Ok(UploadTarget::Finished)
+            }
         }
     })
 }
@@ -355,7 +358,7 @@ fn receive_checkpoint(
         ));
     }
 
-    if record.state != State::Ready {
+    if !matches!(record.state, State::Ready | State::Restoring { .. }) {
         return Err(Error::conflict("checkpoint is not ready to export"));
     }
 

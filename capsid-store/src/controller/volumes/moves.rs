@@ -2,7 +2,7 @@ use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, Runtime, VolumeId,
     relocation::MoveRequest,
-    volume::{Export, Moving, Source, State, Volume, remote::CAPACITY},
+    volume::{Export, Moving, Purpose, Source, State, Volume, remote::CAPACITY},
 };
 
 use crate::{
@@ -48,17 +48,24 @@ fn remap_mounts(connection: &rusqlite::Connection, old: VolumeId, new: VolumeId)
 }
 
 impl ControllerStore {
+    pub(crate) fn moving_volumes(&self) -> Result<Vec<Volume>> {
+        records::list(&self.connection, MOVING, [])
+    }
+
     // Whether a volume can move: ready on a worker, not moving, and named by
     // nothing that would follow its identifier, except the stopped sandbox
     // that moves with it.
     pub fn volume_movable(&self, volume: &Volume, mounted_by: Option<InstanceId>) -> Result<bool> {
-        if volume.state != State::Ready
-            || volume.moving.is_some()
-            || volume.spec.runtime == Runtime::Docker
-        {
-            return Ok(false);
-        }
+        Ok(volume.state == State::Ready
+            && volume.moving.is_none()
+            && !volume.spare
+            && volume.spec.runtime != Runtime::Docker
+            && self.volume_unshared(volume, mounted_by)?)
+    }
 
+    // Whether nothing refers to a volume but the stopped sandbox that moves
+    // with it, and that sandbox's service.
+    pub fn volume_unshared(&self, volume: &Volume, mounted_by: Option<InstanceId>) -> Result<bool> {
         // A moving service's replica mounts the volume, and the service's
         // revisions name it.
         let service = if let Some(id) = mounted_by {
@@ -158,6 +165,7 @@ impl ControllerStore {
             moving: None,
             move_error: None,
             owner: old.owner.clone(),
+            spare: false,
             backup: None,
             backups: None,
             id: VolumeId::new(),
@@ -169,7 +177,7 @@ impl ControllerStore {
         old.moving = Some(Moving {
             to: new.id,
             export: Export::Requested,
-            restore: false,
+            purpose: Purpose::Move,
         });
         old.move_error = None;
         update_volume(&tx, &old)?;
@@ -225,7 +233,7 @@ impl ControllerStore {
     pub fn advance_volume_moves(&mut self) -> Result<Vec<Volume>> {
         // Every controller tick calls this; a write transaction replicates
         // through the group, so it opens one only while a volume moves.
-        if records::list::<Volume>(&self.connection, MOVING, [])?.is_empty() {
+        if self.moving_volumes()?.is_empty() {
             return Ok(Vec::new());
         }
 
@@ -236,7 +244,20 @@ impl ControllerStore {
             let Some(target) = &old.moving else {
                 continue;
             };
-            let restore = target.restore;
+            let restore = match target.purpose {
+                Purpose::Move => false,
+                Purpose::Restore => true,
+                // What becomes of a filled spare is up to whoever asked for it.
+                Purpose::Spare => {
+                    if volumes::find(&tx, target.to)?.state != State::Creating {
+                        old.moving = None;
+                        update_volume(&tx, &old)?;
+                        finished.push(old);
+                    }
+
+                    continue;
+                }
+            };
             let mut new = volumes::find(&tx, target.to)?;
             match (&new.state, &old.state) {
                 (State::Ready, State::Ready) => {
