@@ -11,6 +11,7 @@ An append is answered once a majority of the replicas have synced it, and every 
 
 Each ledger has up to three replicas, on different workers.
 The sequencer runs on the first of them.
+A worker that other workers can't connect to, one started without `--ingress-endpoint` or libp2p, keeps no replicas, since sandboxes elsewhere couldn't call its sequencer.
 `capsid ledger inspect NAME` lists them under `replicas`, and the worker under `sequencer`.
 
 A replica keeps its copy under the worker's state directory, in `ledgers/ID/`:

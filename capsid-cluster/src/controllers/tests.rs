@@ -122,6 +122,7 @@ fn chain(store: &mut ControllerStore, digest: String) -> Result<Ledger> {
         online: true,
         silent_ms: 0,
         labels: Default::default(),
+        ingress: true,
     };
     store.assign_ledgers(UnixMillis::from_ms(1), &[contact])?;
     let assigned = ledger(store)?;

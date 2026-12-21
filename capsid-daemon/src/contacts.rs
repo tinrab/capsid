@@ -38,6 +38,10 @@ impl Contacts {
                     .as_ref()
                     .and_then(|report| report.scheduling.as_ref())
                     .map_or_default(|scheduling| scheduling.labels.clone()),
+                ingress: node
+                    .report
+                    .as_ref()
+                    .is_some_and(|report| report.ingress.is_some()),
             });
         }
 

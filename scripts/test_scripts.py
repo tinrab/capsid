@@ -784,6 +784,7 @@ def main():
             session.json("script", "rm", name)
         session.json("bucket", "rm", "assets")
         session.json("ledger", "rm", "journal")
+        session.json("ledger", "rm", "audit")
         session.command("route", "rm", "hello")
         session.wait(lambda: session.json("ps") == [], timeout=180)
         report.check(
@@ -875,6 +876,7 @@ def ledgered(report, session, script, deploy, known, fetch):
     """A script claims a ledger its `[ledgers]` table binds, appends under the
     claim, reads the entries back, and a read-only binding refuses a write."""
     session.command("ledger", "create", "journal")
+    session.command("ledger", "create", "audit")
     source = script(
         "ledgered",
         """export default {
@@ -898,17 +900,26 @@ def ledgered(report, session, script, deploy, known, fetch):
                 });
             },
         };""",
-        settings='[ledgers]\nJOURNAL = "journal"\nWATCHED = "journal:read"\n',
+        settings='[ledgers]\nJOURNAL = "journal"\nWATCHED = "audit:read"\n',
     )
     deploy(source)
     known("ledgered")
 
+    last = {}
+
     def answered():
         # The script host's worker calls the ledger once its route arrives.
         reply = fetch("ledgered", expected=None)
+        last["reply"] = reply.stdout + reply.stderr
         return reply.returncode == 0 and json.loads(reply.stdout)
 
-    reply = session.wait(answered, timeout=60, interval=1)
+    try:
+        reply = session.wait(answered, timeout=60, interval=1)
+    except TimeoutError:
+        print(f"the script last answered: {last.get('reply')}", file=sys.stderr)
+        logs = session.execute("script", "logs", "ledgered", expected=None)
+        print(f"its logs: {logs.stdout}{logs.stderr}", file=sys.stderr)
+        reply = None
     report.check(
         "a script claims a ledger it binds, appends, and reads the entries back",
         reply
@@ -1361,7 +1372,10 @@ def streams(report, session, script, deploy, known, edge, api_key):
     def ask(route, method, path="/", body=None):
         client = http.client.HTTPConnection("127.0.0.1", edge, timeout=120)
         headers = {"Host": route["host"], "Authorization": f"Bearer {api_key}"}
-        client.request(method, path, body=body, headers=headers)
+        # An answer that comes before the whole body was sent cuts the upload
+        # short; the answer says why.
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            client.request(method, path, body=body, headers=headers)
         response = client.getresponse()
         try:
             yield response

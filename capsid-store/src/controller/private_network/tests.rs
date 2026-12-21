@@ -1048,6 +1048,7 @@ fn test_a_holder_name_reaches_only_the_backend_holding_the_ledgers_claim() -> Re
             online: true,
             silent_ms: 0,
             labels: Default::default(),
+            ingress: true,
         }],
     )?;
     let missing = NetworkSpec {

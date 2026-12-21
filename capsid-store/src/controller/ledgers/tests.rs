@@ -53,6 +53,7 @@ fn contact(node: NodeId) -> WorkerContact {
         online: true,
         silent_ms: 0,
         labels: Labels::default(),
+        ingress: true,
     }
 }
 
@@ -73,6 +74,7 @@ fn silent(node: NodeId, silent_ms: u64) -> WorkerContact {
         online: false,
         silent_ms,
         labels: Labels::default(),
+        ingress: true,
     }
 }
 
@@ -155,6 +157,20 @@ fn test_a_ledger_gets_up_to_three_replicas_with_the_sequencer_first() -> Result 
         assert_eq!(store.find_ledger(ledger.to_string())?, settled);
     }
     let _ = ledger;
+    Ok(())
+}
+
+#[test]
+fn test_a_worker_that_only_reaches_its_controller_keeps_no_replicas() -> Result {
+    let mut store = testing::store()?;
+    create(&mut store, "tasks")?;
+    let nodes = workers(3);
+    let mut contacts = online(&nodes);
+    contacts[0].ingress = false;
+    store.assign_ledgers(now(), &contacts)?;
+    let assigned = store.find_ledger("tasks")?;
+    assert_eq!(assigned.replicas.len(), 2);
+    assert!(!assigned.replicas.contains(&nodes[0]));
     Ok(())
 }
 

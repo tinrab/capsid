@@ -213,6 +213,10 @@ pub struct WorkerContact {
 
     // Its labels, as it last reported them.
     pub labels: Labels,
+
+    // Other workers can connect to it, to call what it keeps; a worker that
+    // only reaches its controller keeps no replicas.
+    pub ingress: bool,
 }
 
 // Whether a worker is lost, or has been out of contact past its lease and a
@@ -269,7 +273,7 @@ impl Workers {
             let lost = failure::lost(connection, contact.node)?;
             let state = if !contact.online || lost {
                 Reach::Silent(contact.silent_ms)
-            } else if drain::draining(connection, contact.node)?.is_some() {
+            } else if !contact.ingress || drain::draining(connection, contact.node)?.is_some() {
                 Reach::Draining
             } else {
                 Reach::Live

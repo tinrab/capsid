@@ -289,6 +289,7 @@ fn test_objects_a_snapshot_keeps_cannot_change_until_no_snapshot_names_them() ->
             online: true,
             silent_ms: 0,
             labels: Default::default(),
+            ingress: true,
         }],
     )?;
     let ledger = store.find_ledger(ledger.id)?;

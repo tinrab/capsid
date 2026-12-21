@@ -61,7 +61,7 @@ impl Workers {
                 Reach::Silent(u64::MAX)
             } else if !contact.online || contact.silent_ms >= LEDGER_GONE_MS {
                 Reach::Silent(contact.silent_ms)
-            } else if drain::draining(connection, contact.node)?.is_some() {
+            } else if !contact.ingress || drain::draining(connection, contact.node)?.is_some() {
                 Reach::Draining
             } else {
                 Reach::Live

@@ -625,6 +625,7 @@ fn test_a_deploy_pins_the_ledgers_it_binds_and_its_hosts_get_their_routes() -> R
             online: true,
             silent_ms: 0,
             labels: Labels::default(),
+            ingress: true,
         })
         .collect();
     store.assign_ledgers(UnixMillis::from_ms(0), &keepers)?;

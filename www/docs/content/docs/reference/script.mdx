@@ -317,7 +317,7 @@ A version reaches only the buckets it binds, though every script of a project ru
 `[ledgers]` binds names in `env` to [ledgers](/docs/concepts/ledgers) of the script's project.
 `NAME:read` allows only `read`, `follow`, `tail`, `snapshot`, and `snapshots`.
 Each ledger must exist when the version deploys, and the version keeps the ledger's ID, so a ledger created again under the name isn't the one it binds.
-A ledger can't be removed while a version of a script binds it.
+A version binds each ledger under one name only, and a ledger can't be removed while a version of a script binds it.
 
 ```toml title="script.toml"
 [ledgers]
