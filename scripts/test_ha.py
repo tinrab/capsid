@@ -415,6 +415,9 @@ def main():
         current.wait(lambda: current.json("identity", "jwks")["keys"], 60)
         published = current.json("identity", "jwks")
         pause("workload_created")
+        # Every controller pauses at the seam, so the deploy goes to whichever
+        # leads now: a slow host may have elected another since the warm-up.
+        current = leader()
         current.command("deploy", "-d", definition("dispatch", COUNTER + "sleep 5"))
         old, current = fail_over("workload_created")
         assert current.json("identity", "jwks") == published

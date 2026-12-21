@@ -28,7 +28,10 @@ use capsid_core::ErrorReport;
 use capsid_guest::{Error, Result, boot, transport::Transport};
 use capsid_protocol::boot::{Network, Platform};
 use clap::{Parser, Subcommand};
-use nix::unistd::{getpid, sync};
+use nix::{
+    sys::resource::{Resource, getrlimit, setrlimit},
+    unistd::{getpid, sync},
+};
 
 use crate::{
     agent::Agent, control::Control, identity::ApplicationRoot, process::kill_all,
@@ -64,6 +67,7 @@ fn run() -> Result<()> {
         ));
     }
 
+    raise_file_limit()?;
     let boot = platform::boot()?;
     let transport = Transport::for_platform(boot.platform);
     let root = ApplicationRoot::open(platform::application_root())?;
@@ -95,6 +99,14 @@ fn hold() -> ! {
     loop {
         thread::park();
     }
+}
+
+// Each stream that the agent carries holds several descriptors, and the kernel
+// starts PID 1 with a soft limit too low for the streams it admits.
+fn raise_file_limit() -> Result<()> {
+    let (_, hard) = getrlimit(Resource::RLIMIT_NOFILE)?;
+    setrlimit(Resource::RLIMIT_NOFILE, hard, hard)?;
+    Ok(())
 }
 
 fn report(context: &str, result: Result<()>) -> ExitCode {

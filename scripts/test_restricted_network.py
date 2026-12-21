@@ -1666,7 +1666,7 @@ def main():
         # Docker bind-mounts state paths, so its daemon must see the state directory.
         with suite(
             args,
-            "capsid-rn-",
+            "crn",
             requires=None,
             scratch_dir="/var/tmp" if args.runtime == "docker" or jailed() else "/tmp",
         ) as report:

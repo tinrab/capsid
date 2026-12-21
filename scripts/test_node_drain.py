@@ -23,7 +23,7 @@ def main():
     args = parser.parse_args()
     with suite(
         args,
-        "capsid-drain-",
+        "cdrain",
         actual_separate_machine=False,
         scope="one Linux kernel; two actual worker agents, mTLS ingress and Firecracker; confined",
     ) as report:

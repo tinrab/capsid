@@ -16,12 +16,21 @@
   imports = [ (modulesPath + "/virtualisation/qemu-vm.nix") ];
 
   system.stateVersion = "26.05";
+  boot.supportedFilesystems = [ "xfs" ];
   networking.hostName = "capsid-test";
 
   virtualisation = {
     memorySize = 16384;
     cores = 8;
     diskSize = 40960;
+    # The suites keep their state in /var/tmp, on XFS, since a save of a
+    # sandbox copies its disks by reflink, which ext4 lacks.
+    emptyDiskImages = [ 40960 ];
+    fileSystems."/var/tmp" = {
+      device = "/dev/vdb";
+      fsType = "xfs";
+      autoFormat = true;
+    };
     graphics = false;
     # Firecracker inside the VM needs the host's VMX.
     qemu.options = [ "-cpu host,+invtsc,migratable=off" ];
@@ -86,6 +95,8 @@
     openssl
     python3
     uv
+    # The TypeScript SDK's suite and the scripts suite's typed example.
+    nodejs_24
   ];
 
   environment.variables = {
