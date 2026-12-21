@@ -510,6 +510,13 @@ impl WorkerCall for EdgeApiRequest {
         let controllers = registry.controller_nodes()?;
         registry.with_execution(peer, self.session, epoch, now, |_| {
             check_edge(&controllers, store, self.session.node)?;
+            if !self.names_host() {
+                return Err(Error::invalid(format!(
+                    "{} is not an origin of {}",
+                    self.origin, self.host
+                )));
+            }
+
             if !store.serves_api(&self.host)? {
                 return Err(Error::denied(format!(
                     "{} has no route to the API",

@@ -37,6 +37,7 @@ capsid-identity.workspace = true
 capsid-membership.workspace = true
 capsid-model.workspace = true
 capsid-nix.workspace = true
+capsid-oidc.workspace = true
 capsid-p2p.workspace = true
 capsid-placement.workspace = true
 capsid-protocol.workspace = true
@@ -64,6 +65,7 @@ tokio = { workspace = true, features = [
     "process",
 ] }
 tokio-util = { workspace = true, features = ["rt"] }
+url.workspace = true
 zeroize.workspace = true
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["server", "http1"] }

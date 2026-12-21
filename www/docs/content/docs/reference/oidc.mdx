@@ -23,6 +23,7 @@ A provider belongs to the selected project, or with `--cluster` to the cluster.
 | Email domains           | `--domain`, repeated   | Any                   | 32                                     |
 | Roots for a private CA  | `--ca-file`            | The platform's        | PEM, 64 KiB                            |
 | Session lifetime        | `--session-ttl`        | 12h                   | 5m to 7d                               |
+| Sign-in in a browser    | `--browser`            | Off                   |                                        |
 
 A project or the cluster has at most 16 providers.
 The controller seals the client secret under the keyring's root, and no command shows it; a sealed keyring makes sign-in through a provider with a secret answer `busy`.
@@ -34,14 +35,21 @@ The controller seals the client secret under the keyring's root, and no command 
 With `--url https://HOST`, the file names the cluster's [route to the API](/docs/reference/route#the-api) instead of the CA and the controllers.
 It holds no secret.
 
-`capsid login --url https://HOST --provider NAME` signs in through the route to the API without a sign-in file; `--provider-project` names the project of a project's provider.
+With `--browser`, people also sign in through the provider in a browser, at the cluster's [route to the API](/docs/reference/route#the-api); `capsid oidc set --no-browser` turns it off.
+Its application at the provider must list `https://HOST/oauth/callback` as a redirect URI, with the route's host and the edge's port if it isn't 443.
+[OAuth](/docs/reference/oauth) describes that sign-in.
+
+`capsid login --url https://HOST` signs in in a browser through the route to the API, without a sign-in file.
+With `--provider NAME` it signs in with a device code instead; `--provider-project` names the project of a project's provider.
 
 ## Discovery
 
 The controller reads `ISSUER/.well-known/openid-configuration` and refuses it unless:
 
 - its `issuer` is the configured issuer, character for character;
-- it names a `device_authorization_endpoint`.
+- it names a `device_authorization_endpoint`, an `authorization_endpoint`, or both.
+
+A sign-in with a device code needs the first, and one in a browser the second.
 
 It reads the keys at `jwks_uri` when it first needs one, and again when a token names a key ID it lacks, at most once a minute.
 

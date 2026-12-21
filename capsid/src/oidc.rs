@@ -70,7 +70,7 @@ struct Settings {
 #[derive(Subcommand)]
 enum Command {
     #[command(
-        about = "Adds an OpenID Connect provider that people sign in through with `capsid login`; it must offer the device authorization grant"
+        about = "Adds an OpenID Connect provider that people sign in through with `capsid login`; it must offer the device authorization grant, or with --browser an authorization endpoint"
     )]
     Create {
         name: Name,
@@ -86,6 +86,12 @@ enum Command {
             help = "A file holding the client secret, for a confidential client; it is sealed and never shown again"
         )]
         client_secret_file: Option<PathBuf>,
+
+        #[arg(
+            long,
+            help = "People also sign in through it in a browser, at the route to the API; its application lists https://HOST/oauth/callback as a redirect URI"
+        )]
+        browser: bool,
 
         #[command(flatten)]
         settings: Settings,
@@ -109,6 +115,16 @@ enum Command {
             help = "Trust only the platform's roots"
         )]
         no_ca_file: bool,
+
+        #[arg(long, help = "People also sign in through it in a browser")]
+        browser: bool,
+
+        #[arg(
+            long,
+            conflicts_with = "browser",
+            help = "People sign in through it only with a device code"
+        )]
+        no_browser: bool,
 
         #[command(flatten)]
         settings: Settings,
@@ -160,6 +176,7 @@ pub(crate) async fn run(args: OidcArgs, client: &Client, output: Output) -> Resu
             issuer,
             client_id,
             client_secret_file,
+            browser,
             settings,
         } => {
             let spec = ProviderSpec {
@@ -177,6 +194,7 @@ pub(crate) async fn run(args: OidcArgs, client: &Client, output: Output) -> Resu
                     .map(fs::read_to_string)
                     .transpose()?,
                 session_ttl_ms: settings.session_ttl.map(millis),
+                browser,
             };
             let provider: Provider = client.post(route::OIDC_PROVIDERS, &spec).await?;
             output.describe(&provider)?;
@@ -186,6 +204,8 @@ pub(crate) async fn run(args: OidcArgs, client: &Client, output: Output) -> Resu
             client_id,
             client_secret_file,
             no_ca_file,
+            browser,
+            no_browser,
             settings,
         } => {
             let roots = match (no_ca_file, settings.ca_file) {
@@ -201,6 +221,7 @@ pub(crate) async fn run(args: OidcArgs, client: &Client, output: Output) -> Resu
                 domains: (!settings.domains.is_empty()).then_some(settings.domains),
                 roots,
                 session_ttl_ms: settings.session_ttl.map(millis),
+                browser: (browser || no_browser).then_some(browser),
             };
             let provider: Provider = client.post(&route::oidc_provider(&target), &update).await?;
             output.describe(&provider)?;
@@ -248,7 +269,7 @@ pub(crate) async fn run(args: OidcArgs, client: &Client, output: Output) -> Resu
                 ),
             };
             file.sign_in = Some(SignIn {
-                provider: provider.name.to_string(),
+                provider: Some(provider.name.to_string()),
                 project: provider.project_name,
             });
             if let Some(path) = path {

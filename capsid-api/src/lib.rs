@@ -36,6 +36,7 @@ mod log_sinks;
 mod metrics;
 mod networks;
 mod nix_layers;
+mod oauth;
 mod oidc;
 mod pages;
 mod peer;

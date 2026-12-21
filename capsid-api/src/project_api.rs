@@ -98,11 +98,11 @@ impl ProjectApi for Forwarded {
         Box::pin(self.answer(caller, request))
     }
 
-    fn serve_edge(&self, stream: Attachment, client: IpAddr) -> Serving {
+    fn serve_edge(&self, stream: Attachment, client: IpAddr, origin: String) -> Serving {
         Box::pin(tls::serve_connection(
             stream,
             self.network.clone(),
-            PeerSocket::edge(client),
+            PeerSocket::edge(client, origin),
             self.stop.clone(),
         ))
     }

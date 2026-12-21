@@ -90,7 +90,7 @@ fn test_a_provider_keeps_its_secret_sealed_and_names_people_and_groups() -> Resu
     assert!(store.reaches_project(Some(with_group), project, NOW)?);
 
     let session = session(okta.id, project, NOW);
-    store.open_session(&session, "digest")?;
+    store.open_session(&session, "digest", None)?;
     store.remove_oidc("okta")?;
     assert_eq!(store.relationships_of(&platform, NOW)?, []);
     assert_eq!(

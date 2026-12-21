@@ -39,12 +39,15 @@ pub struct Server {
     pub address: String,
 }
 
-// The provider a person signs in through, and the project that names it,
-// absent for a provider of the cluster.
+// The provider a person signs in through with a device code, and the
+// project that names it, absent for a provider of the cluster. Without a
+// provider, the person signs in in a browser at the API's URL, through the
+// cluster's providers or the project's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SignIn {
-    pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
@@ -145,6 +148,16 @@ impl Credentials {
         if self.token.is_none() && self.sign_in.is_none() {
             return Err(Error::invalid(
                 "credentials hold neither a token nor a provider to sign in through",
+            ));
+        }
+
+        if self
+            .sign_in
+            .as_ref()
+            .is_some_and(|sign_in| sign_in.provider.is_none() && self.url.is_none())
+        {
+            return Err(Error::invalid(
+                "a sign-in in a browser needs the URL of the route to the API",
             ));
         }
         Ok(())

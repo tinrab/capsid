@@ -100,6 +100,8 @@ The edge gives the browser that follows it a cookie, a **pass**, and sends it on
 | From a page of another host | Reads only. Any method but `GET` and `HEAD`, and any WebSocket, gets a 403 unless its `Origin` is the route's |
 
 A browser without a pass gets a page with the `capsid open` command for the URL it asked for, so you can send a teammate the plain URL.
+When the cluster has a [route to the API](#the-api) and the edge serves HTTPS, the browser goes to the API's [sign-in](/docs/reference/oauth) instead, through the cluster's providers that allow sign-in in a browser.
+The sign-in comes back to the page with a link as `capsid open` makes, for a new session of the person.
 Other clients get the 401 that a missing key gives.
 
 An edge without TLS sets the cookie without `Secure`, which suits one machine and nothing else.

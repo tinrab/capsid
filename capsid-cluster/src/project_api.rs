@@ -24,9 +24,10 @@ pub type Serving = Pin<Box<dyn Future<Output = ()> + Send>>;
 pub trait ProjectApi: Send + Sync {
     fn serve(&self, caller: ApiCaller, request: ApiRequest) -> Answer<'_>;
 
-    // Serves a connection an edge opened for a client at `client` until it
-    // ends, as the network listener serves its own.
-    fn serve_edge(&self, stream: Attachment, client: IpAddr) -> Serving;
+    // Serves a connection an edge opened for a client at `client`, which
+    // reached it at `origin`, until it ends, as the network listener serves
+    // its own.
+    fn serve_edge(&self, stream: Attachment, client: IpAddr, origin: String) -> Serving;
 }
 
 // Who a forwarded request acts as, which the guest authority checked: a

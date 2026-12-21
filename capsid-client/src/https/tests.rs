@@ -234,7 +234,7 @@ fn test_a_sign_in_file_has_a_provider_in_place_of_a_token() -> Result {
     assert!(file.validate().is_err());
 
     file.sign_in = Some(SignIn {
-        provider: "corp".into(),
+        provider: Some("corp".into()),
         project: Some("shop".into()),
     });
     let path = directory.path().join("corp.json");

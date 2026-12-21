@@ -43,6 +43,12 @@ const REMOVE: &str = "DELETE FROM oidc_providers WHERE id = ?1";
 
 const OF_PROJECT: &str = "SELECT id FROM oidc_providers WHERE project = ?1";
 
+// The cluster's providers that take sign-in in a browser, then a project's.
+const BROWSER: &str = "
+    SELECT record FROM oidc_providers
+    WHERE (project IS NULL OR project IS ?1) AND json_extract(record, '$.browser') = 1
+    ORDER BY project IS NOT NULL, name";
+
 pub(crate) fn by_target(
     connection: &Connection,
     owner: Option<ProjectId>,
@@ -178,6 +184,10 @@ impl ControllerStore {
         remove(&tx, provider.id)?;
         tx.commit()?;
         Ok(provider)
+    }
+
+    pub fn browser_providers(&self, project: Option<ProjectId>) -> Result<Vec<Provider>> {
+        records::list(&self.connection, BROWSER, [project])
     }
 
     // The provider people sign in through, named in `project` or among the

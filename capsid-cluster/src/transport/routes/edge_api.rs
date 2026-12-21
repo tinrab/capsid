@@ -40,12 +40,12 @@ pub(crate) async fn serve(
         ));
     }
 
-    let client = call.client;
+    let (client, origin) = (call.client, call.origin.clone());
     submit(connection, peer, call).await?;
     let api = connection.api()?;
     tokio::spawn(async move {
         if let Ok(Ok(upgraded)) = time::timeout(UPGRADE_TIMEOUT, upgrade).await {
-            api.serve_edge(Box::new(TokioIo::new(upgraded)), client)
+            api.serve_edge(Box::new(TokioIo::new(upgraded)), client, origin)
                 .await;
         }
     });

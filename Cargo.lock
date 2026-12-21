@@ -687,6 +687,7 @@ dependencies = [
  "capsid-membership",
  "capsid-model",
  "capsid-nix",
+ "capsid-oidc",
  "capsid-p2p",
  "capsid-placement",
  "capsid-preparation",
@@ -712,6 +713,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "toml",
+ "url",
  "zeroize",
 ]
 
@@ -837,6 +839,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-util",
+ "url",
  "uuid",
  "zeroize",
 ]

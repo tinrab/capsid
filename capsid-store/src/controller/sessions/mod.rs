@@ -7,7 +7,7 @@ use capsid_model::{
 use rusqlite::{Connection, params};
 
 use crate::{
-    controller::{ControllerStore, tokens::same_digest},
+    controller::{ControllerStore, oauth, tokens::same_digest},
     scope::in_scope,
 };
 
@@ -19,7 +19,8 @@ const DIGEST: &str = "SELECT secret_sha256, record FROM sessions WHERE id = ?1";
 
 const BY_ID: &str = "SELECT record FROM sessions WHERE id = ?1";
 
-const UPDATE: &str = "UPDATE sessions SET record = ?2 WHERE id = ?1";
+const UPDATE: &str =
+    "UPDATE sessions SET record = ?2, secret_sha256 = IFNULL(?3, secret_sha256) WHERE id = ?1";
 
 // A person's sessions, the oldest first.
 const OF_PERSON: &str = "
@@ -39,28 +40,50 @@ const PRUNE: &str = "DELETE FROM sessions WHERE expires_at <= ?1";
 
 const REMOVE_PROVIDER: &str = "DELETE FROM sessions WHERE provider = ?1";
 
+// The refresh tokens of sessions that are gone.
+const PRUNE_REFRESH: &str =
+    "DELETE FROM oauth_refresh_tokens WHERE session NOT IN (SELECT id FROM sessions)";
+
 pub(crate) fn remove_provider(connection: &Connection, provider: OidcId) -> Result<()> {
     records::execute(connection, REMOVE_PROVIDER, [provider])?;
+    records::execute(connection, PRUNE_REFRESH, [])?;
     Ok(())
 }
 
-fn update(connection: &Connection, session: &Session) -> Result<()> {
+pub(crate) fn get(connection: &Connection, id: SessionId) -> Result<Option<Session>> {
+    records::get(connection, BY_ID, [id])
+}
+
+// Writes a session's record, and with `secret_sha256` the digest of its new
+// bearer.
+pub(crate) fn put(
+    connection: &Connection,
+    session: &Session,
+    secret_sha256: Option<&str>,
+) -> Result<()> {
     records::update(
         connection,
         UPDATE,
-        params![session.id, records::encode(session)?],
+        params![session.id, records::encode(session)?, secret_sha256],
         Resource::Session,
         session.id,
     )
 }
 
 impl ControllerStore {
-    // Opens a session, dropping expired ones, and revokes the person's
-    // oldest live sessions past the limit; returns those it revoked.
-    pub fn open_session(&mut self, session: &Session, secret_sha256: &str) -> Result<Vec<Session>> {
+    // Opens a session, with the refresh token of a client's grant, dropping
+    // expired ones, and revokes the person's oldest live sessions past the
+    // limit; returns those it revoked.
+    pub fn open_session(
+        &mut self,
+        session: &Session,
+        secret_sha256: &str,
+        refresh_sha256: Option<&str>,
+    ) -> Result<Vec<Session>> {
         let now = session.created_at;
         let tx = self.connection.write()?;
         records::execute(&tx, PRUNE, [now])?;
+        records::execute(&tx, PRUNE_REFRESH, [])?;
         records::execute(
             &tx,
             INSERT,
@@ -74,6 +97,10 @@ impl ControllerStore {
                 records::encode(session)?
             ],
         )?;
+        if let Some(refresh) = refresh_sha256 {
+            oauth::add_refresh(&tx, session.id, refresh)?;
+        }
+
         let live: Vec<Session> =
             records::list(&tx, OF_PERSON, params![session.provider, session.person])?
                 .into_iter()
@@ -82,7 +109,7 @@ impl ControllerStore {
         let mut revoked = Vec::new();
         for mut old in live.into_iter().rev().skip(MAX_SESSIONS_PER_PERSON) {
             old.revoked_at = Some(now);
-            update(&tx, &old)?;
+            put(&tx, &old, None)?;
             revoked.push(old);
         }
 
@@ -90,7 +117,8 @@ impl ControllerStore {
         Ok(revoked)
     }
 
-    // The session whose secret has this digest, if it is still usable.
+    // The session whose secret has this digest, if its access token still
+    // works.
     pub fn authenticate_session(
         &self,
         id: SessionId,
@@ -108,13 +136,12 @@ impl ControllerStore {
         }
 
         let session: Session = records::decode(&record)?;
-        Ok(session.usable(now).then_some(session))
+        Ok(session.accessible(now).then_some(session))
     }
 
     // A live session by ID, for the SSH gateway's certificates.
     pub fn live_session(&self, id: SessionId, now: UnixMillis) -> Result<Option<Session>> {
-        let session: Option<Session> = records::get(&self.connection, BY_ID, [id])?;
-        Ok(session.filter(|session| session.usable(now)))
+        Ok(get(&self.connection, id)?.filter(|session| session.usable(now)))
     }
 
     // The sessions of the projects in scope, with the cluster providers'
@@ -128,17 +155,16 @@ impl ControllerStore {
     }
 
     pub fn find_session(&self, id: SessionId) -> Result<Session> {
-        records::get(&self.connection, BY_ID, [id])?
-            .ok_or_else(|| StoreError::missing(Resource::Session, id))
+        get(&self.connection, id)?.ok_or_else(|| StoreError::missing(Resource::Session, id))
     }
 
     pub fn revoke_session(&mut self, id: SessionId, now: UnixMillis) -> Result<Session> {
         let tx = self.connection.write()?;
-        let mut session: Session = records::get(&tx, BY_ID, [id])?
-            .ok_or_else(|| StoreError::missing(Resource::Session, id))?;
+        let mut session =
+            get(&tx, id)?.ok_or_else(|| StoreError::missing(Resource::Session, id))?;
         if session.revoked_at.is_none() {
             session.revoked_at = Some(now);
-            update(&tx, &session)?;
+            put(&tx, &session, None)?;
         }
 
         tx.commit()?;

@@ -270,7 +270,7 @@ def main():
         ]
         assert entry["principal"]["kind"] == "person", entry
         assert entry["principal"]["name"] == "alice@acme.example", entry
-        assert entry["peer"].startswith("127.0.0.1:"), entry
+        assert entry["peer"] == "127.0.0.1", entry
         [listed] = alice.json("session", "ls")
         assert listed["id"] == opened["id"], listed
         everyone = {s["id"] for s in session.json(*shop, "session", "ls")}

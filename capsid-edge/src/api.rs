@@ -26,6 +26,7 @@ pub(crate) async fn answer(
     context: &Context,
     client: Client,
     host: &str,
+    origin: String,
     mut request: Request<Incoming>,
 ) -> Result<Response<ResponseBody>, Refusal> {
     let address = request::client_address(request.headers(), client);
@@ -52,7 +53,7 @@ pub(crate) async fn answer(
 
     let stream = context
         .upstream
-        .open_api(host.to_owned(), address)
+        .open_api(host.to_owned(), origin, address)
         .await
         .map_err(|error| {
             diagnostic::warning!("the API through the edge: {}", error.report());

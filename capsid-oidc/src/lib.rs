@@ -1,14 +1,18 @@
+mod document;
 mod error;
 mod token;
 
 use std::time::{Duration, Instant};
 
+use aws_lc_rs::{digest, rand};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::{Certificate, Client, Response, StatusCode, header::CONTENT_TYPE, redirect::Policy};
 use serde::{Deserialize, de::DeserializeOwned};
 use tokio::sync::Mutex;
 use url::{Url, form_urlencoded};
 use zeroize::Zeroizing;
 
+pub use document::{Document, fetch_document, is_document_url};
 pub use error::{Error, Result};
 pub use token::{Claims, Mapping, Person};
 
@@ -37,6 +41,11 @@ const MAX_CODE_LIFETIME: Duration = Duration::from_mins(30);
 const MAX_INTERVAL: Duration = Duration::from_secs(60);
 
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
+
+const CODE_GRANT: &str = "authorization_code";
+
+// Of the state, nonce, and PKCE verifier of a sign-in in a browser.
+const RANDOM_BYTES: usize = 32;
 
 const DISCOVERY: &str = ".well-known/openid-configuration";
 
@@ -69,6 +78,9 @@ struct Discovery {
     jwks_uri: String,
 
     #[serde(default)]
+    authorization_endpoint: Option<String>,
+
+    #[serde(default)]
     device_authorization_endpoint: Option<String>,
 }
 
@@ -87,9 +99,40 @@ pub struct Provider {
 
     discovery: Discovery,
 
-    device_endpoint: String,
-
     keys: Mutex<Keys>,
+}
+
+// What a controller keeps of a sign-in in a browser until the provider sends
+// the person back: the state it expects back, the nonce the ID token names,
+// and the PKCE verifier of the code.
+pub struct Browser {
+    pub state: String,
+
+    pub nonce: String,
+
+    pub verifier: Zeroizing<String>,
+}
+
+impl Browser {
+    pub fn create() -> Result<Self> {
+        Ok(Self {
+            state: random()?,
+            nonce: random()?,
+            verifier: Zeroizing::new(random()?),
+        })
+    }
+}
+
+// A random value in base64url, for states, nonces, and PKCE verifiers.
+pub fn random() -> Result<String> {
+    let mut bytes = [0; RANDOM_BYTES];
+    rand::fill(&mut bytes).map_err(|_| Error::busy("the system has no randomness to give"))?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
+
+// The S256 challenge of a PKCE verifier, RFC 7636.
+pub fn challenge(verifier: &str) -> String {
+    URL_SAFE_NO_PAD.encode(digest::digest(&digest::SHA256, verifier.as_bytes()))
 }
 
 // A device code the provider issued: the person enters `user_code` at
@@ -149,7 +192,8 @@ struct TokenError {
 
 impl Provider {
     // Reads the provider's discovery document; one whose issuer differs from
-    // the configured one, or that offers no device grant, is refused.
+    // the configured one, or that offers neither the device grant nor
+    // sign-in in a browser, is refused.
     pub async fn discover(settings: Settings) -> Result<Self> {
         let issuer = Url::parse(&settings.issuer)
             .map_err(|error| Error::invalid("the issuer is not a URL").with_source(error))?;
@@ -168,7 +212,7 @@ impl Provider {
 
         let http = builder.build().map_err(Error::Client)?;
         let location = format!("{}/{DISCOVERY}", settings.issuer.trim_end_matches('/'));
-        let mut discovery: Discovery = read(http.get(location).send().await).await?;
+        let discovery: Discovery = read(http.get(location).send().await).await?;
         if discovery.issuer != settings.issuer {
             return Err(Error::invalid(format!(
                 "the provider names its issuer {}, not {}",
@@ -176,17 +220,18 @@ impl Provider {
             )));
         }
 
-        let device_endpoint = discovery
-            .device_authorization_endpoint
-            .take()
-            .ok_or_else(|| {
-                Error::unsupported("the provider offers no device authorization grant")
-            })?;
+        if discovery.device_authorization_endpoint.is_none()
+            && discovery.authorization_endpoint.is_none()
+        {
+            return Err(Error::unsupported(
+                "the provider offers neither the device authorization grant nor an authorization endpoint",
+            ));
+        }
+
         Ok(Self {
             http,
             settings,
             discovery,
-            device_endpoint,
             keys: Mutex::new(Keys {
                 jwks: Jwks::default(),
                 fetched: None,
@@ -198,18 +243,30 @@ impl Provider {
         &self.settings
     }
 
-    // Asks the provider for a device code for a person to approve.
-    pub async fn start(&self) -> Result<DeviceCode> {
-        let scope = SCOPES
+    fn scope(&self) -> String {
+        SCOPES
             .iter()
             .copied()
             .chain(self.settings.scopes.iter().map(String::as_str))
             .collect::<Vec<_>>()
-            .join(" ");
-        let form = self.form(&[("scope", &scope)]);
+            .join(" ")
+    }
+
+    // Asks the provider for a device code for a person to approve.
+    pub async fn start(&self) -> Result<DeviceCode> {
+        let endpoint = self
+            .discovery
+            .device_authorization_endpoint
+            .as_deref()
+            .ok_or_else(|| {
+                Error::unsupported(
+                    "the provider offers no device authorization grant; sign in in a browser",
+                )
+            })?;
+        let form = self.form(&[("scope", &self.scope())]);
         let sent = self
             .http
-            .post(&self.device_endpoint)
+            .post(endpoint)
             .header(CONTENT_TYPE, FORM)
             .body(form)
             .send()
@@ -260,6 +317,73 @@ impl Provider {
                 reason()
             ))),
         }
+    }
+
+    // Where a browser goes to sign the person in, and comes back to
+    // `redirect_uri` with a code.
+    pub fn authorize(&self, redirect_uri: &str, browser: &Browser) -> Result<String> {
+        let endpoint = self
+            .discovery
+            .authorization_endpoint
+            .as_deref()
+            .ok_or_else(|| Error::unsupported("the provider offers no sign-in in a browser"))?;
+        let mut url = Url::parse(endpoint).map_err(|error| {
+            Error::invalid("the provider's authorization endpoint is not a URL").with_source(error)
+        })?;
+        url.query_pairs_mut()
+            .append_pair("response_type", "code")
+            .append_pair("client_id", &self.settings.client_id)
+            .append_pair("redirect_uri", redirect_uri)
+            .append_pair("scope", &self.scope())
+            .append_pair("state", &browser.state)
+            .append_pair("nonce", &browser.nonce)
+            .append_pair("code_challenge", &challenge(&browser.verifier))
+            .append_pair("code_challenge_method", "S256");
+        Ok(url.into())
+    }
+
+    // Exchanges the code the provider sent the browser back with for the
+    // claims of its ID token, which has to name the sign-in's nonce.
+    pub async fn redeem(
+        &self,
+        code: &str,
+        redirect_uri: &str,
+        browser: &Browser,
+        now: u64,
+    ) -> Result<Claims> {
+        let form = self.form(&[
+            ("grant_type", CODE_GRANT),
+            ("code", code),
+            ("redirect_uri", redirect_uri),
+            ("code_verifier", browser.verifier.as_str()),
+        ]);
+        let reply = self
+            .http
+            .post(&self.discovery.token_endpoint)
+            .header(CONTENT_TYPE, FORM)
+            .body(form)
+            .send()
+            .await
+            .map_err(Error::Request)?;
+        if reply.status() != StatusCode::OK {
+            let failed: TokenError = body(reply).await?;
+            return Err(Error::unauthenticated(format!(
+                "the provider refused the sign-in: {}",
+                failed.error_description.unwrap_or(failed.error)
+            )));
+        }
+
+        let reply: TokenReply = body(reply).await?;
+        let token = reply
+            .id_token
+            .ok_or_else(|| Error::unsupported("the provider sent no ID token"))?;
+        let claims = self.verify(&token, now).await?;
+        if claims.0.get("nonce").and_then(serde_json::Value::as_str) != Some(&browser.nonce) {
+            return Err(Error::unauthenticated(
+                "the ID token names another sign-in's nonce",
+            ));
+        }
+        Ok(claims)
     }
 
     // The claims of an ID token this provider issued to this client; a key

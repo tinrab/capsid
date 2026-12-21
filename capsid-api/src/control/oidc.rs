@@ -37,6 +37,7 @@ impl Request for Create {
             domains: spec.domains,
             roots: spec.roots,
             session_ttl_ms: spec.session_ttl_ms.unwrap_or(DEFAULT_SESSION_TTL_MS),
+            browser: spec.browser,
             created_at: context.wall,
             created_by: caller.principal,
         };

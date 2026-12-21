@@ -1,7 +1,7 @@
 use std::{
     io::Write as _,
     num::{NonZeroU16, NonZeroU32},
-    process::{ExitCode, Stdio},
+    process::ExitCode,
     time::Duration,
 };
 
@@ -19,9 +19,9 @@ use capsid_model::{
     time::UnixMillis,
 };
 use clap::{Args, Subcommand};
-use tokio::process;
 
 use crate::{
+    browser,
     cli::parse,
     output::{Output, Table},
 };
@@ -274,26 +274,10 @@ pub(crate) async fn open_url(
 ) -> Result<ExitCode> {
     let opened: Opened = client.post(route::ROUTE_PASSES, &OpenRoute { url }).await?;
     output.show(&opened, |out| writeln!(out, "{}", opened.url))?;
-    if !print && !browse(&opened.url).await {
+    if !print && !browser::open(&opened.url).await {
         eprintln!("no browser could be opened here; follow the link within a minute");
     }
     Ok(ExitCode::SUCCESS)
-}
-
-async fn browse(url: &str) -> bool {
-    let opener = if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    process::Command::new(opener)
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .await
-        .is_ok_and(|status| status.success())
 }
 
 #[derive(Subcommand)]

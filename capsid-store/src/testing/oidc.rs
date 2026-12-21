@@ -22,6 +22,7 @@ pub fn provider(project: Option<ProjectId>) -> Result<Provider> {
         domains: Vec::new(),
         roots: None,
         session_ttl_ms: DEFAULT_SESSION_TTL_MS,
+        browser: false,
         created_at: UnixMillis::from_ms(0),
         created_by: Principal::Root,
     })
@@ -40,5 +41,7 @@ pub fn session(provider: OidcId, project: ProjectId, at: UnixMillis) -> Session 
         expires_at: at.after(DEFAULT_SESSION_TTL_MS),
         revoked_at: None,
         peer: None,
+        grant: None,
+        access_expires_at: None,
     }
 }

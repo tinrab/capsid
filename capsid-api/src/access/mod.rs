@@ -6,7 +6,7 @@ use std::{
 
 use axum::{
     Router, body,
-    extract::{FromRequestParts, MatchedPath, RawPathParams, Request},
+    extract::{ConnectInfo, FromRequestParts, MatchedPath, RawPathParams, Request},
     http::{HeaderMap, Method, header, request::Parts},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -21,7 +21,7 @@ use capsid_model::{
 };
 
 use crate::{
-    ApiState,
+    ApiState, PeerSocket,
     tokens::{Authorize, Authorized, Caller},
 };
 
@@ -344,15 +344,29 @@ fn target(params: &RawPathParams) -> Option<String> {
     }
 }
 
+// What a request shows to be admitted: its headers, the caller a worker
+// forwarded it for, and the origin an edge reached the API at.
+struct Presented<'a> {
+    headers: &'a HeaderMap,
+
+    forwarded: Option<ApiCaller>,
+
+    origin: Option<String>,
+}
+
 async fn authorize(
     state: &ApiState,
     transport: Transport,
-    headers: &HeaderMap,
-    forwarded: Option<ApiCaller>,
+    presented: Presented<'_>,
     rule: Rule,
     target: Option<String>,
     list: bool,
 ) -> Result<Authorized> {
+    let Presented {
+        headers,
+        forwarded,
+        origin,
+    } = presented;
     let project = net::header(headers, PROJECT_HEADER, "project header")?;
     let forwarded = match transport {
         Transport::Forwarded => {
@@ -383,6 +397,7 @@ async fn authorize(
             project,
             rule,
             target,
+            origin,
             list,
         })
         .await
@@ -429,6 +444,11 @@ pub(crate) async fn authenticate(
     let list = parts.method == Method::GET;
     let headers = parts.headers.clone();
     let forwarded = parts.extensions.get::<ApiCaller>().copied();
+    let origin = parts
+        .extensions
+        .get::<ConnectInfo<PeerSocket>>()
+        .and_then(|ConnectInfo(peer)| peer.origin())
+        .map(str::to_owned);
     let admitted = async {
         let rule = rule?;
         // The daemon's internal routes exist only on the Unix socket; the
@@ -441,8 +461,12 @@ pub(crate) async fn authenticate(
             return Ok(None);
         }
 
-        let authorized =
-            authorize(&state, transport, &headers, forwarded, rule, target, list).await?;
+        let presented = Presented {
+            headers: &headers,
+            forwarded,
+            origin,
+        };
+        let authorized = authorize(&state, transport, presented, rule, target, list).await?;
         state.rates.admit(&authorized.caller)?;
         if matches!(rule, Rule::Act(check) if check.leader) && state.leadership.follows() {
             return Err(Error::not_leader(state.leadership.leader_address()));

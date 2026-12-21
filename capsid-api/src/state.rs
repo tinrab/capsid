@@ -29,11 +29,12 @@ use tokio::{net::UnixListener, sync::Semaphore, time};
 use crate::{activity, delegations, metrics, rates, sessions, sign_in, tokens::Caller, transfers};
 
 // The client's socket, or for a connection an edge opened, the client's
-// address, which has no socket here.
+// address, which has no socket here, and the origin it reached the edge at.
 #[derive(Clone)]
 pub(crate) struct PeerSocket {
     socket: Option<Arc<OwnedFd>>,
     client: Option<IpAddr>,
+    origin: Option<Arc<str>>,
 }
 
 impl PeerSocket {
@@ -41,14 +42,22 @@ impl PeerSocket {
         Self {
             socket: socket.as_fd().try_clone_to_owned().ok().map(Arc::new),
             client: None,
+            origin: None,
         }
     }
 
-    pub(crate) fn edge(client: IpAddr) -> Self {
+    pub(crate) fn edge(client: IpAddr, origin: String) -> Self {
         Self {
             socket: None,
             client: Some(client),
+            origin: Some(origin.into()),
         }
+    }
+
+    // Where the client reached the API, such as https://capsid.example, when
+    // it came through an edge.
+    pub(crate) fn origin(&self) -> Option<&str> {
+        self.origin.as_deref()
     }
 
     pub(crate) fn socket(&self) -> Option<Arc<OwnedFd>> {

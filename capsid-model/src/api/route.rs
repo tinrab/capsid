@@ -127,6 +127,19 @@ routes! {
         OIDC_PROVIDERS = "/v1/oidc-providers";
         SIGN_IN = "/v1/sign-in";
         SESSIONS = "/v1/sessions";
+        // OAuth at the route to the API: the metadata of RFC 8414 and RFC
+        // 9728, the steps of a sign-in in a browser, and the client's
+        // endpoints.
+        OAUTH_SERVER_METADATA = "/.well-known/oauth-authorization-server";
+        OAUTH_RESOURCE_METADATA = "/.well-known/oauth-protected-resource";
+        OAUTH_RESOURCE_PATH_METADATA = "/.well-known/oauth-protected-resource/{*path}";
+        OAUTH_AUTHORIZE = "/oauth/authorize";
+        OAUTH_PROVIDER = "/oauth/provider";
+        OAUTH_CALLBACK = "/oauth/callback";
+        OAUTH_CONSENT = "/oauth/consent";
+        OAUTH_TOKEN = "/oauth/token";
+        OAUTH_REVOKE = "/oauth/revoke";
+        OAUTH_REGISTER = "/oauth/register";
         CURRENT_SESSION_SSH_CERTIFICATE = "/v1/sessions/current/ssh-certificate";
         ACCESS = "/v1/access";
         ACCESS_REVOKE = "/v1/access/revoke";

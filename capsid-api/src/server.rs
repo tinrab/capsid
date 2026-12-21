@@ -35,7 +35,7 @@ use crate::{
     control::cluster::{ApiEndpoints, MemberNode},
     datasets, durables, edge, egress, events, faults, functions, grants, groups, health, hooks,
     identity, images, instances, issuers, keyring, kinds, kms, ledgers, log_sinks, metrics,
-    networks, nix_layers, oidc, pools, profiles, project_api, projects, registry_logins,
+    networks, nix_layers, oauth, oidc, pools, profiles, project_api, projects, registry_logins,
     relocations, scratch, scripts, secrets, sign_in, ssh, tls, top, usage, volumes, workloads,
     workspaces,
 };
@@ -216,6 +216,7 @@ pub(crate) fn routes() -> Routes {
         issuers::routes(),
         oidc::routes(),
         sign_in::routes(),
+        oauth::routes(),
         kms::routes(),
         authorities::routes(),
         hooks::routes(),

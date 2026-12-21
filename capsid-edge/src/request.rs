@@ -136,7 +136,7 @@ async fn handle(
     let route = table.find(&host, &path).ok_or(Refusal::NoRoute)?;
     *found = Some(route.id);
     if route.to == Destination::Api {
-        return api::answer(context, client, &host, request).await;
+        return api::answer(context, client, &host, origin.url(), request).await;
     }
 
     let now = UnixMillis::now();
@@ -149,7 +149,7 @@ async fn handle(
             if person.is_some() {
                 people::check_origin(&request, origin)?;
             } else if people::browses(&request) {
-                return Ok(people::sign_in(&request, origin));
+                return Ok(people::sign_in(&table, &request, origin));
             } else {
                 return Err(Refusal::Unauthorized);
             }

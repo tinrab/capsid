@@ -11,6 +11,7 @@ use capsid_model::{
         Verb,
     },
     api::ALL_PROJECTS,
+    oauth,
     oidc::Session,
     profile::Terms,
     project::Project,
@@ -131,10 +132,13 @@ pub(crate) fn new_secret() -> Result<String> {
 // token's own project, or `default`. A token selects only projects it holds a
 // role in or below, unless it holds one on the cluster. A token of a project
 // names projects by path from its own and selects its subtree with `*`.
+// A session that a person granted an OAuth client works only at the origin
+// of the resource it was granted for, when the request came through an edge.
 pub(crate) fn authenticate(
     store: &mut ControllerStore,
     bearer: Option<&Bearer>,
     selected: Option<&str>,
+    origin: Option<&str>,
     now: UnixMillis,
 ) -> Result<Caller> {
     let identity = match bearer {
@@ -163,6 +167,7 @@ pub(crate) fn authenticate(
         Some(Bearer::Session { id, secret }) => {
             let session = store
                 .authenticate_session(*id, &secret_digest(secret), now)?
+                .filter(|session| granted_at(session, origin))
                 .ok_or_else(Error::invalid_token)?;
             session_identity(session)
         }
@@ -357,6 +362,13 @@ fn admit(
 }
 
 // A person signed in through a provider, at home in the provider's project.
+fn granted_at(session: &Session, origin: Option<&str>) -> bool {
+    match (&session.grant, origin) {
+        (Some(grant), Some(origin)) => oauth::serves(origin, &grant.resource),
+        _ => true,
+    }
+}
+
 fn session_identity(session: Session) -> Identity {
     let groups = session
         .groups
@@ -482,6 +494,9 @@ pub(crate) struct Authorize {
 
     pub target: Option<String>,
 
+    // Where the client reached the API through an edge.
+    pub origin: Option<String>,
+
     // A GET of a collection, whose reply can be narrowed to some records.
     pub list: bool,
 }
@@ -498,7 +513,13 @@ impl Request for Authorize {
             Some(ApiCaller::Workload { workload, instance }) => {
                 authenticate_workload(store, workload, instance, selected, now)?
             }
-            None => authenticate(store, self.bearer.as_ref(), selected, now)?,
+            None => authenticate(
+                store,
+                self.bearer.as_ref(),
+                selected,
+                self.origin.as_deref(),
+                now,
+            )?,
         };
         store.set_scope(caller.scope);
         let mut visible = None;

@@ -27,6 +27,7 @@ pub(crate) mod ledgers;
 pub(crate) mod log_sinks;
 pub(crate) mod metrics;
 pub(crate) mod networks;
+pub(crate) mod oauth;
 pub(crate) mod oidc;
 pub(crate) mod pools;
 pub(crate) mod profiles;

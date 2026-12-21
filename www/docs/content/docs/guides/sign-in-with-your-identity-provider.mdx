@@ -79,6 +79,19 @@ capsid login --url https://capsid.acme.example --provider corp --provider-projec
 
 `capsid login` reads a sign-in file whatever its permissions, and refuses one that holds a token.
 
+## Sign in in a browser
+
+The cluster's providers can also sign people in in a browser, at the route to the API.
+For a provider of the cluster named `corp`, add `https://capsid.acme.example/oauth/callback` to the application's redirect URIs at the provider, then:
+
+```sh
+capsid oidc set corp --cluster --browser
+capsid login --url https://capsid.acme.example
+```
+
+The CLI opens the browser, or prints the link to open.
+Apps that act for people, such as MCP clients, sign them in the same way; [OAuth](/docs/reference/oauth) has the details.
+
 ## Sign in
 
 ```sh

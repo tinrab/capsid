@@ -87,7 +87,7 @@ struct Fake {
     tickets: Mutex<HashMap<(String, String), Entered>>,
     managed: watch::Sender<Arc<Managed>>,
     // The hosts and clients of the requests to the API.
-    apis: Mutex<Vec<(String, IpAddr)>>,
+    apis: Mutex<Vec<(String, String, IpAddr)>>,
 }
 
 impl Fake {
@@ -245,9 +245,9 @@ impl Upstream for Fake {
         })
     }
 
-    fn open_api(&self, host: String, client: IpAddr) -> Opening<'_> {
+    fn open_api(&self, host: String, origin: String, client: IpAddr) -> Opening<'_> {
         Box::pin(async move {
-            lock(&self.apis).push((host, client));
+            lock(&self.apis).push((host, origin, client));
             let (near, far) = io::duplex(1 << 16);
             tokio::spawn(async move {
                 let service = service_fn(|request| async { Ok::<_, hyper::Error>(api(request)) });
@@ -618,7 +618,11 @@ async fn test_the_api_gets_requests_as_the_client_wrote_them_but_never_delegates
     assert!(!answer.contains("attachment-route"), "{answer}");
     assert_eq!(
         *lock(&world.fake.apis),
-        [("api.example".to_owned(), IpAddr::from([127, 0, 0, 1]))]
+        [(
+            "api.example".to_owned(),
+            "http://api.example".to_owned(),
+            IpAddr::from([127, 0, 0, 1])
+        )]
     );
     Ok(())
 }

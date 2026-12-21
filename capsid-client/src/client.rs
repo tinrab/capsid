@@ -34,6 +34,7 @@ use tokio::{
     task, time,
 };
 use tokio_util::io::ReaderStream;
+use url::form_urlencoded;
 
 use crate::{
     Attachment, Delegate, Error, Result,
@@ -808,6 +809,26 @@ impl Client {
 
         let reply = self
             .send_buffered(Method::POST, &path, Bytes::copy_from_slice(value), headers)
+            .await?;
+        Ok(serde_json::from_slice(&reply.bytes)?)
+    }
+
+    // A POST of a form, such as a request to the OAuth token endpoint.
+    pub async fn post_form<R: DeserializeOwned>(
+        &self,
+        path: &str,
+        fields: &[(&str, &str)],
+    ) -> Result<R> {
+        let body = form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(fields)
+            .finish();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            CONTENT_TYPE,
+            HeaderValue::from_static("application/x-www-form-urlencoded"),
+        );
+        let reply = self
+            .send_buffered(Method::POST, path, Bytes::from(body), headers)
             .await?;
         Ok(serde_json::from_slice(&reply.bytes)?)
     }
