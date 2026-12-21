@@ -6,6 +6,9 @@ pub const LOOPBACK: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 7377);
 
 pub const PATH_PREFIX: &str = "/v1";
 
+// Where a sandbox reaches the project API, below `PATH_PREFIX`.
+pub const API_PATH: &str = "/api";
+
 pub const REQUEST_HEADER: &str = "x-capsid-request-id";
 
 // A ledger snapshot's index and digest, beside its bytes.

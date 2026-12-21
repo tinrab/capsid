@@ -35,8 +35,8 @@ use crate::{
     control::cluster::{ApiEndpoints, MemberNode},
     datasets, durables, edge, egress, events, functions, grants, groups, health, hooks, identity,
     images, instances, issuers, keyring, kinds, kms, ledgers, log_sinks, metrics, networks,
-    nix_layers, oidc, pools, profiles, projects, registry_logins, relocations, scratch, script_api,
-    scripts, secrets, sign_in, ssh, tls, top, usage, volumes, workloads, workspaces,
+    nix_layers, oidc, pools, profiles, project_api, projects, registry_logins, relocations,
+    scratch, scripts, secrets, sign_in, ssh, tls, top, usage, volumes, workloads, workspaces,
 };
 
 const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024;
@@ -97,10 +97,10 @@ pub async fn serve(
         sign_ins: Arc::default(),
         caller: None,
     };
-    let forwarded = router(state.clone(), Transport::Script);
+    let forwarded = router(state.clone(), Transport::Forwarded);
     state
         .cluster
-        .attach_api(Arc::new(script_api::Forwarded::new(forwarded)));
+        .attach_api(Arc::new(project_api::Forwarded::new(forwarded)));
     let network = {
         let app = router(state.clone(), Transport::Network);
         let (flag, state) = (config.api_listen, state.clone());

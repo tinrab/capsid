@@ -56,6 +56,7 @@ from capsid.ledger import (
     UnknownOutcome,
 )
 from capsid.objects import Objects, objects
+from capsid.operator import operator
 from capsid.remote import RemoteError
 from capsid.sandbox import Checkpoint, ExecError, Process, Sandbox, SandboxError
 from capsid.steps import receive, sleep, step
@@ -124,6 +125,7 @@ __all__ = [
     "lifecycle",
     "method",
     "objects",
+    "operator",
     "parameter",
     "receive",
     "result",

@@ -12,11 +12,10 @@ use axum::{
     response::{IntoResponse, Response},
     routing::MethodRouter,
 };
-use capsid_cluster::script_api::ScriptCaller;
+use capsid_cluster::project_api::ApiCaller;
 use capsid_error::{Error, Result};
 use capsid_host::net;
 use capsid_model::{
-    ScriptId,
     access::{Action, Bearer, ObjectKind, Verb},
     api::PROJECT_HEADER,
 };
@@ -27,15 +26,16 @@ use crate::{
 };
 
 // How a request reached the daemon: the owner of the Unix socket is root,
-// the network listener admits only tokens, and a script's request forwarded
-// by its worker acts as the script, which the request's extensions name.
+// the network listener admits only tokens, and a sandbox's request forwarded
+// by its worker acts as the script or the workload that the request's
+// extensions name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Transport {
     Unix,
 
     Network,
 
-    Script,
+    Forwarded,
 }
 
 // How a route's action is chosen from its method.
@@ -348,20 +348,20 @@ async fn authorize(
     state: &ApiState,
     transport: Transport,
     headers: &HeaderMap,
-    script: Option<ScriptId>,
+    forwarded: Option<ApiCaller>,
     rule: Rule,
     target: Option<String>,
     list: bool,
 ) -> Result<Authorized> {
     let project = net::header(headers, PROJECT_HEADER, "project header")?;
-    let script = match transport {
-        Transport::Script => {
-            Some(script.ok_or_else(|| Error::denied("a forwarded request names no script"))?)
+    let forwarded = match transport {
+        Transport::Forwarded => {
+            Some(forwarded.ok_or_else(|| Error::denied("a forwarded request names no caller"))?)
         }
         Transport::Unix | Transport::Network => None,
     };
-    // A script acts with its own roles, never a bearer it was handed.
-    let bearer = match script {
+    // A sandbox acts with its own roles, never a bearer it was handed.
+    let bearer = match forwarded {
         Some(_) => None,
         None => bearer(headers)?,
     };
@@ -379,7 +379,7 @@ async fn authorize(
         .controller
         .call(Authorize {
             bearer,
-            script,
+            forwarded,
             project,
             rule,
             target,
@@ -428,10 +428,7 @@ pub(crate) async fn authenticate(
         .and_then(|params| target(&params));
     let list = parts.method == Method::GET;
     let headers = parts.headers.clone();
-    let script = parts
-        .extensions
-        .get::<ScriptCaller>()
-        .map(|ScriptCaller(script)| *script);
+    let forwarded = parts.extensions.get::<ApiCaller>().copied();
     let admitted = async {
         let rule = rule?;
         // The daemon's internal routes exist only on the Unix socket; the
@@ -444,7 +441,8 @@ pub(crate) async fn authenticate(
             return Ok(None);
         }
 
-        let authorized = authorize(&state, transport, &headers, script, rule, target, list).await?;
+        let authorized =
+            authorize(&state, transport, &headers, forwarded, rule, target, list).await?;
         state.rates.admit(&authorized.caller)?;
         if matches!(rule, Rule::Act(check) if check.leader) && state.leadership.follows() {
             return Err(Error::not_leader(state.leadership.leader_address()));

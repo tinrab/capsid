@@ -29,7 +29,7 @@ use crate::{
     controllers::ControllerConnections,
     dispatch::Subject,
     egress_authority,
-    script_api::{ScriptApi, Slot},
+    project_api::{ProjectApi, Slot},
 };
 
 pub use crate::transport::service::Service;
@@ -158,7 +158,7 @@ impl Connection {
             .await
     }
 
-    fn api(&self) -> Result<Arc<dyn ScriptApi>> {
+    fn api(&self) -> Result<Arc<dyn ProjectApi>> {
         lock(&self.api)
             .clone()
             .ok_or_else(|| Error::busy("the project API is not serving"))

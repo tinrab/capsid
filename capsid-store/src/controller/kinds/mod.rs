@@ -8,7 +8,7 @@ use capsid_model::{
     event::{Detail, Event, Kind as EventKind},
     kind::{
         ApplyObject, CustomObject, Kind, KindSpec, MAX_FINALIZERS, MAX_KINDS, MAX_OBJECTS,
-        MAX_WORK_OBJECTS, PutFinalizer, PutStatus, RECONCILE_LEASE_MS, Work, WorkClaim,
+        MAX_WORK_OBJECTS, PutFinalizer, PutStatus, RECONCILE_LEASE_MS, Reconciler, Work, WorkClaim,
         validate_kind_name,
     },
     script::Delivery,
@@ -53,6 +53,9 @@ const KINDS_OF_SCRIPT: &str = "
 
 const LIVE_SCRIPT: &str = "
     SELECT EXISTS(SELECT 1 FROM scripts WHERE project = ?1 AND name = ?2 AND state <> 'removed')";
+
+const LIVE_WORKLOAD: &str = "
+    SELECT EXISTS(SELECT 1 FROM workloads WHERE project = ?1 AND name = ?2 AND state = 'active')";
 
 const OBJECT_IN: &str = "
     SELECT record FROM custom_objects WHERE project = ?1 AND kind = ?2 AND (name = ?3 OR id = ?3)";
@@ -252,8 +255,12 @@ impl ControllerStore {
         compile(&spec.schema)?;
         let project = self.project();
         let tx = self.connection.write()?;
-        if !records::exists(&tx, LIVE_SCRIPT, params![project, spec.script])? {
-            return Err(StoreError::missing(Resource::Script, spec.script.clone()));
+        let (live, resource, reconciler) = match spec.reconciler()? {
+            Reconciler::Script(name) => (LIVE_SCRIPT, Resource::Script, name),
+            Reconciler::Workload(name) => (LIVE_WORKLOAD, Resource::Workload, name),
+        };
+        if !records::exists(&tx, live, params![project, reconciler])? {
+            return Err(StoreError::missing(resource, reconciler));
         }
 
         let current: Option<Kind> = records::get(&tx, KIND_IN, params![project, name])?;
@@ -585,13 +592,13 @@ impl ControllerStore {
         Ok(changed)
     }
 
-    // The kind of the scope's project whose objects `script` reconciles.
-    pub fn reconciled_kind(&self, script: &str, name: &str) -> Result<Kind> {
+    // The kind of the scope's project whose objects `reconciler` reconciles.
+    pub fn reconciled_kind(&self, reconciler: Reconciler<'_>, name: &str) -> Result<Kind> {
         let kind: Kind = records::get(&self.connection, KIND_IN, params![self.project(), name])?
             .ok_or_else(|| StoreError::missing(Resource::Kind, name))?;
-        if kind.spec.script != script {
+        if kind.spec.reconciler()? != reconciler {
             return Err(StoreError::denied(format!(
-                "script {script} doesn't reconcile kind {name}"
+                "{reconciler} doesn't reconcile kind {name}"
             )));
         }
         Ok(kind)

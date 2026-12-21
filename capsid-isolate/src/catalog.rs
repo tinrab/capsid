@@ -979,7 +979,7 @@ impl Catalog {
     // lease and each `resync_every_ms`. Each object runs on its own, so a slow
     // handler holds up only its object, which runs once at a time.
     async fn reconcile_kind(self: Arc<Self>, name: &str, kind: &str) {
-        let path = format!("/scripts/{name}/kinds/{kind}/work");
+        let path = format!("/kinds/{kind}/work");
         let mut after = None;
         let mut more = false;
         let mut resync_at: Option<Instant> = None;
@@ -1045,7 +1045,7 @@ impl Catalog {
                 all,
                 wait_ms: millis(wait),
             };
-            let work: Work = match self.guest.post(&path, &claim).await {
+            let work: Work = match self.guest.post_as(&path, name, &claim).await {
                 Ok(work) => work,
                 Err(error) => {
                     diagnostic::warning!(
@@ -1123,7 +1123,7 @@ impl Catalog {
             Error::internal("reconcile returned an invalid outcome").with_source(error)
         })?;
 
-        let objects = format!("/scripts/{name}/kinds/{kind}/objects/{}", object.id);
+        let objects = format!("/kinds/{kind}/objects/{}", object.id);
         if let Some(status) = reconciled.status
             && status != object.status
         {
@@ -1133,7 +1133,7 @@ impl Catalog {
             };
             let _: CustomObject = self
                 .guest
-                .post(&format!("{objects}/status"), &request)
+                .post_as(&format!("{objects}/status"), name, &request)
                 .await?;
         }
 
@@ -1147,11 +1147,14 @@ impl Catalog {
             .into_iter()
             .filter(|name| object.finalizers.contains(name))
             .map(|name| (name, false));
-        for (name, held) in holds.chain(lets_go) {
-            let request = PutFinalizer { name, held };
+        for (finalizer, held) in holds.chain(lets_go) {
+            let request = PutFinalizer {
+                name: finalizer,
+                held,
+            };
             let _: CustomObject = self
                 .guest
-                .post(&format!("{objects}/finalizer"), &request)
+                .post_as(&format!("{objects}/finalizer"), name, &request)
                 .await?;
         }
         Ok(reconciled.after_ms.map(Duration::from_millis))

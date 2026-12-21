@@ -1,10 +1,10 @@
 ---
 title: Kinds
-description: Types of records that a project declares, with a script that makes the cluster match each one.
+description: Types of records that a project declares, with a script or a service that makes the cluster match each one.
 ---
 
 A **kind** is a type of record that you add to Capsid, such as `postgres` or `counter`.
-Its records are **objects**: each one has a `spec`, what someone wants, and a `status`, what a script reports back.
+Its records are **objects**: each one has a `spec`, what someone wants, and a `status`, what the kind's reconciler reports back.
 
 ```toml title="one.toml"
 kind = "postgres"
@@ -38,7 +38,11 @@ The script exports a `reconcile` handler, which Capsid calls with the whole obje
 The handler does what the spec asks for, writes the status, and can hold the object's removal until it has cleaned up.
 What it creates with the object as owner goes when the object goes.
 
+A kind can name a workload of the project instead of a script.
+Then the workload's sandboxes ask the guest API for the objects that changed, and one of them at a time reconciles them, with code in any language; the Python SDK has the loop as `capsid.operator`.
+
 ## Next
 
 - [Build an operator](/docs/guides/build-an-operator) declares a kind and reconciles its objects with a script.
+- [Run an operator in a sandbox](/docs/guides/run-an-operator-in-a-sandbox) reconciles them with a Python service.
 - The [reference](/docs/reference/kinds) lists the files, fields, limits, and routes.

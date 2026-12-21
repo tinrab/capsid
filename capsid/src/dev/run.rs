@@ -270,7 +270,7 @@ async fn once(client: &Client, found: &Found, args: &RunArgs, output: Output) ->
 // The instance that wrote a version, when a guest did.
 fn writer(version: &Version) -> Option<InstanceId> {
     match &version.created_by {
-        Some(Principal::Guest { instance }) => Some(*instance),
+        Some(Principal::Guest { instance, .. }) => Some(*instance),
         _ => None,
     }
 }

@@ -22,6 +22,9 @@ A kind's script reconciles the objects that a member granted only the kind
 applies in a project below: the schema refuses a bad spec, and the script
 writes a status, holds a finalizer, and starts sandboxes the object owns;
 removing the object waits for the script, and the sandboxes go with it.
+A service granted a role calls the project API from its sandbox through the
+guest API, and its grants go with it; a kind that names a workload is
+reconciled by that workload's sandbox through the Python SDK's `operator`.
 A script stores a 64 MiB upload in a bucket and serves it again through a route,
 without holding it whole, and `examples/scripts/assistant` sends what a Python
 method yields as server-sent events while the method runs, keeps the answer,
@@ -46,6 +49,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from uuid import uuid4
 
 from acceptance_arguments import LAYOUT, PYTHON_LAYOUT, suite_parser
 from acceptance_http import unused_port
@@ -397,6 +401,8 @@ def main():
 
         operator(report, session, script, deploy, known, fetch, args)
         counter(report, session, script, deploy, known, fetch, base)
+        workload_caller(report, session, base)
+        python_operator(report, session, base)
         streams(report, session, script, deploy, known, edge, api_key)
 
         refused = deploy(
@@ -1069,6 +1075,160 @@ def counter(report, session, script, deploy, known, fetch, base):
     session.command("kind", "rm", "counter")
     session.json("script", "rm", "counter")
     session.command("project", "rm", "default/tenant", expected=None)
+
+
+CALLER = """name = "api-caller"
+kind = "service"
+image = "python"
+egress = "none"
+argv = ["python3", "-c", "import time; time.sleep(3600)"]
+
+[resources]
+vcpus = 1
+memory_mib = 256
+writable_mib = 64
+"""
+
+# Sends one request to the project API through the guest API, and prints its
+# status and body.
+CALL = """
+import http.client, os, socket, sys
+
+class Guest(http.client.HTTPConnection):
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.connect("/run/capsid/capsid.sock")
+
+guest = Guest("guest") if os.path.exists("/run/capsid/capsid.sock") else (
+    http.client.HTTPConnection("127.0.0.1", 7377)
+)
+body = sys.argv[3] if len(sys.argv) > 3 else None
+guest.request(sys.argv[1], "/v1/api" + sys.argv[2], body=body,
+              headers={"content-type": "application/json"})
+response = guest.getresponse()
+print(response.status)
+print(response.read().decode())
+"""
+
+
+def workload_caller(report, session, base):
+    """A workload's sandboxes call the project API with the workload's roles."""
+    manifest = base / "api-caller.toml"
+    manifest.write_text(CALLER)
+    session.command("deploy", manifest, timeout=300)
+
+    def replica():
+        replicas = session.json("workload", "inspect", "api-caller")["replicas"]
+        instance = (replicas[0].get("instance") or {}) if replicas else {}
+        return (
+            instance.get("id")
+            if instance.get("observed", {}).get("kind") == "running"
+            else None
+        )
+
+    instance = session.wait(replica, timeout=300, interval=1)
+
+    def call(method, path, body=None):
+        argv = ["exec", instance, "--", "python3", "-c", CALL, method, path]
+        lines = session.command(*argv, *([body] if body else []), timeout=60).split(
+            "\n", 1
+        )
+        return int(lines[0]), lines[1] if len(lines) > 1 else ""
+
+    def create(path):
+        return call(
+            "POST", "/projects", json.dumps({"request_id": str(uuid4()), "path": path})
+        )
+
+    whoami = json.loads(call("GET", "/whoami")[1])
+    before = create("default/made-before")[0]
+    session.command("access", "grant", "admin", "--to", "workload/api-caller")
+    after = create("default/made-by-workload")[0]
+    report.check(
+        "a workload's sandbox calls the project API with only its workload's roles",
+        whoami["principal"]["kind"] == "guest"
+        and whoami["principal"].get("workload") is not None
+        and before == 403
+        and after in (200, 201),
+    )
+
+    session.command("workload", "rm", "api-caller", timeout=300)
+    grants = session.json("access", "ls")
+    report.check(
+        "a workload's grants go with the workload",
+        all(grant["subject"]["kind"] != "workload" for grant in grants),
+    )
+    session.command("project", "rm", "default/made-by-workload", expected=None)
+
+
+PYTHON_OPERATOR = """
+import sys
+
+sys.path.insert(0, "/opt/sdk")
+import capsid
+
+
+def reconcile(found, ctx):
+    if found["removing_since"] is not None:
+        ctx.release("counter")
+        return None
+    ctx.finalize("counter")
+    ctx.status({"ready": True, "observed_generation": found["generation"]})
+    return None
+
+
+capsid.operator("pycounter", reconcile)
+"""
+
+PYTHON_COUNTER_KIND = """name = "pycounter"
+workload = "counter-operator"
+
+[schema]
+type = "object"
+"""
+
+
+def python_operator(report, session, base):
+    """A kind that names a workload is reconciled by its sandbox in Python."""
+    sdk = session.json("bundle", "import", REPO / "sdk/python")["id"]
+    manifest = base / "counter-operator.toml"
+    manifest.write_text(
+        'name = "counter-operator"\nkind = "service"\nimage = "python"\n'
+        'egress = "none"\n'
+        f"argv = {json.dumps(['python3', '-u', '-c', PYTHON_OPERATOR])}\n\n"
+        "[resources]\nvcpus = 1\nmemory_mib = 256\nwritable_mib = 64\n\n"
+        f'[[bundles]]\nbundle = "{sdk}"\ntarget = "/opt/sdk"\n'
+    )
+    session.command("deploy", manifest, timeout=300)
+    kind = base / "pycounter.toml"
+    kind.write_text(PYTHON_COUNTER_KIND)
+    session.command("kind", "deploy", kind)
+    applied = base / "pycounter-one.toml"
+    applied.write_text('kind = "pycounter"\nname = "one"\n\n[spec]\n')
+    session.command("object", "apply", applied)
+
+    def reconciled():
+        found = session.json("object", "get", "pycounter", "one")
+        return found if found.get("status", {}).get("ready") else None
+
+    found = session.wait(reconciled, timeout=300, interval=1)
+    session.command("object", "rm", "pycounter", "one")
+    gone = session.wait(
+        lambda: (
+            session.execute(
+                "object", "get", "pycounter", "one", expected=None
+            ).returncode
+            != 0
+        ),
+        timeout=60,
+        interval=1,
+    )
+    report.check(
+        "a kind that names a workload is reconciled by its sandbox through the Python SDK",
+        found["finalizers"] == ["counter"] and gone,
+    )
+    session.command("kind", "rm", "pycounter")
+    session.command("workload", "rm", "counter-operator", timeout=300)
 
 
 KEEPER = """export default {

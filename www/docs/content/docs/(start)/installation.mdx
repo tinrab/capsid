@@ -225,6 +225,8 @@ capsid context use server
 
 [Access](/docs/concepts/access) explains what a token can do.
 
+Inside a sandbox, the `capsid` command needs no context: when you name none, it uses the sandbox's [guest API](/docs/reference/guest-api#the-project-api), with the roles granted to the sandbox's workload.
+
 To let people open shells in sandboxes with plain `ssh` and a certificate from their project's SSH authority, also add `--ssh-listen 203.0.113.10:2222`; [Connect to a sandbox over SSH](/docs/guides/connect-to-a-sandbox-over-ssh) shows the rest.
 
 ## Next

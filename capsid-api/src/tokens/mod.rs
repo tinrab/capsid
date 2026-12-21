@@ -1,10 +1,11 @@
 use std::collections::BTreeSet;
 
+use capsid_cluster::project_api::ApiCaller;
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_host::secret::random_hex;
 use capsid_model::{
-    ProjectId, ScriptId, SessionId,
+    InstanceId, ProjectId, ScriptId, SessionId, WorkloadId,
     access::{
         Action, Bearer, Object, ObjectKind, ObjectTarget, Principal, Subject, TOKEN_SECRET_BYTES,
         Verb,
@@ -191,6 +192,34 @@ pub(crate) fn authenticate_script(
         subject: Some(Subject::Script { id: script.id }),
         groups: Vec::new(),
         home: Some(script.project),
+        expires_at: None,
+    };
+    select(store, identity, selected, now)
+}
+
+// The caller a sandbox's forwarded request acts as: its workload, at home in
+// the workload's project, while the workload is one that may hold roles.
+pub(crate) fn authenticate_workload(
+    store: &mut ControllerStore,
+    workload: WorkloadId,
+    instance: InstanceId,
+    selected: Option<&str>,
+    now: UnixMillis,
+) -> Result<Caller> {
+    store.set_scope(Scope::All);
+    let found = store.find_instance(instance)?;
+    if store.acting_workload(&found)?.id != workload {
+        return Err(Error::invalid_token());
+    }
+
+    let identity = Identity {
+        principal: Principal::Guest {
+            instance,
+            workload: Some(workload),
+        },
+        subject: Some(Subject::Workload { id: workload }),
+        groups: Vec::new(),
+        home: Some(found.project),
         expires_at: None,
     };
     select(store, identity, selected, now)
@@ -443,8 +472,9 @@ pub(crate) struct Authorized {
 pub(crate) struct Authorize {
     pub bearer: Option<Bearer>,
 
-    // The script a forwarded request acts as, in place of a bearer.
-    pub script: Option<ScriptId>,
+    // The script or the workload a forwarded request acts as, in place of a
+    // bearer.
+    pub forwarded: Option<ApiCaller>,
 
     pub project: Option<String>,
 
@@ -463,8 +493,11 @@ impl Request for Authorize {
         let store = context.store;
         let now = context.wall;
         let selected = self.project.as_deref();
-        let mut caller = match self.script {
-            Some(script) => authenticate_script(store, script, selected, now)?,
+        let mut caller = match self.forwarded {
+            Some(ApiCaller::Script(script)) => authenticate_script(store, script, selected, now)?,
+            Some(ApiCaller::Workload { workload, instance }) => {
+                authenticate_workload(store, workload, instance, selected, now)?
+            }
             None => authenticate(store, self.bearer.as_ref(), selected, now)?,
         };
         store.set_scope(caller.scope);

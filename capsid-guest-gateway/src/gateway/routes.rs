@@ -40,9 +40,9 @@ use capsid_model::{
 use capsid_protocol::{
     ContentDigest, GuestAction, GuestResult,
     guest::{
-        DURABLES_PATH, PATH_PREFIX, REQUEST_HEADER, STORAGE_ALARM_PATH, STORAGE_ALARMS_PATH,
-        STORAGE_COMMITS_PATH, STORAGE_DATABASE_PATH, STORAGE_OBJECT_STATES_PATH,
-        STORAGE_OBJECTS_PATH, STORAGE_SEAT_PATH,
+        API_PATH, DURABLES_PATH, PATH_PREFIX, REQUEST_HEADER, STORAGE_ALARM_PATH,
+        STORAGE_ALARMS_PATH, STORAGE_COMMITS_PATH, STORAGE_DATABASE_PATH,
+        STORAGE_OBJECT_STATES_PATH, STORAGE_OBJECTS_PATH, STORAGE_SEAT_PATH,
     },
     identity::{
         CERTIFICATE_PATH, Certificate, CertificateRequest, IssueRequest, Issued, TOKEN_PATH, Token,
@@ -61,7 +61,7 @@ use tokio::{
 
 use crate::{
     Broker, CaOperation, ChildOperation, FunctionOperation, GuestOperation, GuestReply,
-    MAX_DECISION_WAIT, ScriptOperation,
+    KindOperation, MAX_DECISION_WAIT, ScriptOperation,
     children::{Child, ChildCommand, ChildLogs},
     gateway::{
         ATTACH_INTERVAL, Context, MAX_COMMAND_BYTES, MAX_DEFINITION_BYTES, UNKNOWN_ENDPOINT, api,
@@ -137,17 +137,14 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         )
         .route("/scripts/{name}/crons", post(script_cron))
         .route("/scripts/{name}/events", post(script_events))
-        .route("/scripts/{name}/kinds/{kind}/work", post(kind_work))
+        .route("/kinds/{kind}/work", post(kind_work))
+        .route("/kinds/{kind}/objects/{object}/status", post(object_status))
         .route(
-            "/scripts/{name}/kinds/{kind}/objects/{object}/status",
-            post(object_status),
-        )
-        .route(
-            "/scripts/{name}/kinds/{kind}/objects/{object}/finalizer",
+            "/kinds/{kind}/objects/{object}/finalizer",
             post(object_finalizer),
         )
         .route("/script-meters", post(script_meters))
-        .route("/api/{*path}", any(api::forward))
+        .route(&format!("{API_PATH}/{{*path}}"), any(api::forward))
         .route(STORAGE_COMMITS_PATH, post(storage::commit))
         .route(STORAGE_ALARMS_PATH, get(storage::alarms))
         .route(STORAGE_SEAT_PATH, get(storage::seat))
@@ -526,11 +523,12 @@ async fn script_events(
     Ok(Json(script(&context, operation).await?))
 }
 
-// The objects of a kind that the script reconciles, waiting while none
-// changed.
+// The objects of a kind that the caller reconciles, waiting while none
+// changed: a script host names the script it acts for, and any other sandbox
+// acts for its workload.
 async fn kind_work(
     State(context): State<Arc<Context>>,
-    Path((script, kind)): Path<(String, String)>,
+    Path(kind): Path<String>,
     body: Body,
 ) -> Reply<Work> {
     let claim: WorkClaim = json_body(body, MAX_COMMAND_BYTES, "invalid work claim").await?;
@@ -540,15 +538,14 @@ async fn kind_work(
         deadline,
         Duration::ZERO,
         |wait_ms| {
-            let operation = ScriptOperation::Work {
-                script: script.clone(),
+            let operation = KindOperation::Work {
                 kind: kind.clone(),
                 claim: WorkClaim {
                     wait_ms,
                     ..claim.clone()
                 },
             };
-            self::script::<Work>(context, operation)
+            ask::<Work>(context, GuestOperation::Kind(operation))
         },
         |work| !work.held || !work.objects.is_empty() || work.more,
     )
@@ -558,32 +555,30 @@ async fn kind_work(
 
 async fn object_status(
     State(context): State<Arc<Context>>,
-    Path((script, kind, object)): Path<(String, String, CustomObjectId)>,
+    Path((kind, object)): Path<(String, CustomObjectId)>,
     body: Body,
 ) -> Reply<CustomObject> {
     let status: PutStatus = json_body(body, MAX_STATUS_REQUEST_BYTES, "invalid status").await?;
-    let operation = ScriptOperation::Status {
-        script,
+    let operation = KindOperation::Status {
         kind,
         object,
         status,
     };
-    Ok(Json(self::script(&context, operation).await?))
+    Ok(Json(ask(&context, GuestOperation::Kind(operation)).await?))
 }
 
 async fn object_finalizer(
     State(context): State<Arc<Context>>,
-    Path((script, kind, object)): Path<(String, String, CustomObjectId)>,
+    Path((kind, object)): Path<(String, CustomObjectId)>,
     body: Body,
 ) -> Reply<CustomObject> {
     let finalizer: PutFinalizer = json_body(body, MAX_COMMAND_BYTES, "invalid finalizer").await?;
-    let operation = ScriptOperation::Finalizer {
-        script,
+    let operation = KindOperation::Finalizer {
         kind,
         object,
         finalizer,
     };
-    Ok(Json(self::script(&context, operation).await?))
+    Ok(Json(ask(&context, GuestOperation::Kind(operation)).await?))
 }
 
 async fn script_meters(State(context): State<Arc<Context>>, body: Body) -> Result<StatusCode> {

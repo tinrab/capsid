@@ -15,6 +15,7 @@ use capsid_model::{
     durable::SandboxCall,
     event::{self, DEFAULT_LIMIT, MAX_LIMIT},
     function::Next,
+    kind::Reconciler,
     kms,
     script::{self, Claimed, Script},
     time::UnixMillis,
@@ -29,7 +30,7 @@ use tokio::time::{self, Instant};
 
 use crate::{
     Broker, BucketOperation, CaOperation, FunctionOperation, GuestCall, GuestOperation, GuestReply,
-    Reach, ScriptOperation, children,
+    KindOperation, Reach, ScriptOperation, children,
 };
 
 // A sandbox that was asked to stop may still say how its calls ended, and
@@ -193,6 +194,11 @@ fn dispatch(
         GuestOperation::Function(operation) => function(root, store, caller, operation, now),
         GuestOperation::Brokers => brokers(store, instance, now).map(GuestReply::Brokers),
         GuestOperation::Script(operation) => script(store, keyring, instance, operation, now),
+        GuestOperation::Workload => store
+            .acting_workload(instance)
+            .map(|workload| GuestReply::Workload(workload.id))
+            .map_err(Error::from),
+        GuestOperation::Kind(operation) => kind(store, caller, operation, now),
         GuestOperation::Token(request) => token(store, keyring, instance, request, now),
         GuestOperation::Certificate(request) => certificate(store, keyring, instance, request, now),
         GuestOperation::Secrets(request) => store
@@ -464,7 +470,7 @@ where
             // or change an object of a kind.
             GuestOperation::Events(_)
             | GuestOperation::Service { .. }
-            | GuestOperation::Script(ScriptOperation::Work { .. }) => commits.changes(),
+            | GuestOperation::Kind(KindOperation::Work { .. }) => commits.changes(),
             _ => return decide().await,
         };
         let reply = decide().await?;
@@ -704,36 +710,35 @@ fn script(
             store.claim_script_events(script, instance.attempt, claim, now)?,
         ),
         ScriptOperation::Caller { script } => GuestReply::Script(store.acting_script(script)?.0.id),
-        ScriptOperation::Work {
-            script,
-            kind,
-            claim,
-        } => {
-            let kind = store.reconciled_kind(script, kind)?;
-            GuestReply::Work(store.kind_work(kind.id, instance.attempt, claim, now)?)
+    })
+}
+
+fn kind(
+    store: &mut ControllerStore,
+    caller: &Caller<'_>,
+    operation: &KindOperation,
+    now: UnixMillis,
+) -> Result<GuestReply> {
+    let workload;
+    let reconciler = if let Some((script, _)) = &caller.script {
+        Reconciler::Script(script.name.as_str())
+    } else {
+        workload = store.acting_workload(caller.instance)?;
+        Reconciler::Workload(&workload.name)
+    };
+    let kind = store.reconciled_kind(reconciler, operation.kind())?;
+    Ok(match operation {
+        KindOperation::Work { claim, .. } => {
+            GuestReply::Work(store.kind_work(kind.id, caller.instance.attempt, claim, now)?)
         }
-        ScriptOperation::Status {
-            script,
-            kind,
-            object,
-            status,
-        } => {
-            let kind = store.reconciled_kind(script, kind)?;
-            GuestReply::CustomObject(Box::new(
-                store.put_custom_object_status(kind.id, *object, status, now)?,
-            ))
-        }
-        ScriptOperation::Finalizer {
-            script,
-            kind,
-            object,
-            finalizer,
-        } => {
-            let kind = store.reconciled_kind(script, kind)?;
-            GuestReply::CustomObject(Box::new(
-                store.put_custom_object_finalizer(kind.id, *object, finalizer, now)?,
-            ))
-        }
+        KindOperation::Status { object, status, .. } => GuestReply::CustomObject(Box::new(
+            store.put_custom_object_status(kind.id, *object, status, now)?,
+        )),
+        KindOperation::Finalizer {
+            object, finalizer, ..
+        } => GuestReply::CustomObject(Box::new(
+            store.put_custom_object_finalizer(kind.id, *object, finalizer, now)?,
+        )),
     })
 }
 

@@ -969,6 +969,72 @@ class Sdk(unittest.TestCase):
         seen = [(next(changes)["change"]) for _ in range(3)]
         self.assertEqual(seen, ["created", "updated", "removed"])
 
+    def test_in_a_sandbox_api_calls_go_through_the_guest_api(self):
+        asked = []
+
+        def answer(method, path, body):
+            asked.append((method, path))
+            return 200, {"name": "main", "spec": {}}
+
+        guest = Server(self.directory / "guest.sock", answer)
+        try:
+            os.environ["CAPSID_SOCKET"] = str(self.directory / "guest.sock")
+            capsid.objects("postgres", cli=capsid.Cli()).get("main")
+            named = capsid.Cli(context="elsewhere")
+            self.assertFalse(named._in_sandbox(os.environ["CAPSID_SOCKET"]))
+        finally:
+            guest.shutdown()
+            guest.server_close()
+        self.assertEqual(asked, [("GET", "api/kinds/postgres/objects/main")])
+
+    def test_an_operator_reconciles_the_objects_of_its_kind(self):
+        counter = {
+            "id": "a",
+            "name": "one",
+            "spec": {"count": 3},
+            "revision": 4,
+            "finalizers": [],
+            "removing_since": None,
+        }
+        asked = []
+        written = []
+        stop = threading.Event()
+
+        def answer(method, path, body):
+            if path == "kinds/counter/work":
+                asked.append(body)
+                if len(asked) > 1:
+                    stop.wait(0.05)
+                objects = [counter] if len(asked) == 1 else []
+                work = {"held": True, "objects": objects, "next": 7, "more": False}
+                return 200, work | {"resync_every_ms": 600_000}
+            written.append((path, body))
+            if len(written) == 2:
+                stop.set()
+            return 200, counter
+
+        def reconcile(found, ctx):
+            ctx.finalize("counter")
+            ctx.status({"count": found["spec"]["count"]})
+
+        guest = Server(self.directory / "guest.sock", answer)
+        client = capsid.Client(str(self.directory / "guest.sock"))
+        try:
+            capsid.operator("counter", reconcile, client=client, stop=stop)
+        finally:
+            guest.shutdown()
+            guest.server_close()
+        objects = "kinds/counter/objects/a"
+        self.assertEqual(
+            written,
+            [
+                (f"{objects}/status", {"status": {"count": 3}, "if_revision": 4}),
+                (f"{objects}/finalizer", {"name": "counter", "held": True}),
+            ],
+        )
+        self.assertTrue(asked[0]["all"])
+        self.assertEqual(asked[1]["after"], 7)
+
     def test_failures_raise_the_class_of_their_category(self):
         with self.assertRaises(capsid.NotFound) as missing:
             self.cli.output("rm", "missing")

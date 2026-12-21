@@ -1,6 +1,6 @@
 use capsid_error::{Error, Result};
 use capsid_model::{
-    DurableClassId, FunctionId, NodeId, ProjectId, ScriptId,
+    DurableClassId, FunctionId, NodeId, ProjectId, ScriptId, WorkloadId,
     bucket::{Bucket, Listing, Object},
     ca,
     durable::SandboxCall,
@@ -50,6 +50,9 @@ pub enum GuestReply {
 
     // A script of the host's project, which acts with its own roles.
     Script(ScriptId),
+
+    // The workload of a sandbox, which acts with the workload's roles.
+    Workload(WorkloadId),
 
     Work(Work),
 

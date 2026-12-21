@@ -2,15 +2,16 @@ use capsid_cluster_protocol::{Call, Route};
 use capsid_model::{AttemptId, InstanceId, cluster::WorkerSession};
 use serde::{Deserialize, Serialize};
 
-// The largest request body a script sends to the project API, which is the
+// The largest request body a sandbox sends to the project API, which is the
 // API's own limit.
 pub const MAX_API_REQUEST_BYTES: usize = 64 * 1024;
 
-// The largest response body a script reads from the project API.
+// The largest response body a sandbox reads from the project API.
 pub const MAX_API_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
-// A script's request to the project API, which the leader serves with the
-// roles granted to the script.
+// A sandbox's request to the project API, which the leader serves with the
+// roles granted to the script its script host names, or else to its
+// workload.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApiRequest {
@@ -20,7 +21,8 @@ pub struct ApiRequest {
 
     pub attempt: AttemptId,
 
-    pub script: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
 
     pub method: String,
 
@@ -48,6 +50,6 @@ impl Call for ApiRequest {
     type Reply = ApiReply;
 
     fn route(&self) -> Route {
-        Route::ScriptApi
+        Route::ProjectApi
     }
 }

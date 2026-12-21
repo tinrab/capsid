@@ -38,6 +38,8 @@ from capsid.errors import Internal, NotFound, from_body
 SOCKET = "/run/capsid/capsid.sock"
 LOOPBACK = ("127.0.0.1", 7377)
 VERSION = "/v1"
+# The project API, which the guest API forwards as the sandbox's workload.
+API = "/v1/api"
 
 
 def _bytes(value: bytes | str) -> bytes:
@@ -61,11 +63,21 @@ class _UnixConnection(http.client.HTTPConnection):
 
 
 class Client:
-    """One connection target: the sandbox's local Capsid socket."""
+    """One connection target: the sandbox's local Capsid socket.
 
-    def __init__(self, socket_path: str | None = None, timeout: float = 45) -> None:
+    `prefix` is where the routes are: `API` reaches the project API through
+    the guest API.
+    """
+
+    def __init__(
+        self,
+        socket_path: str | None = None,
+        timeout: float = 45,
+        prefix: str = VERSION,
+    ) -> None:
         self.socket_path = socket_path or os.environ.get("CAPSID_SOCKET", SOCKET)
         self.timeout = timeout
+        self.prefix = prefix
         # A sandbox without the socket has the API on its loopback address.
         self._fallback = socket_path is None
 
@@ -102,7 +114,7 @@ class Client:
         raw: bytes | None = None,
     ) -> tuple[int, http.client.HTTPMessage, bytes]:
         """Send one request and return its status, headers, and body, whatever the status."""
-        target = VERSION + path
+        target = self.prefix + path
         if query:
             target += "?" + urllib.parse.urlencode(query)
         headers = dict(headers or {})
@@ -131,7 +143,7 @@ class Client:
     ) -> http.client.HTTPResponse:
         """Send one request and return its response to read the body from,
         or raise what `failure` makes of a rejection. Close it when done."""
-        target = VERSION + path
+        target = self.prefix + path
         if query:
             target += "?" + urllib.parse.urlencode(query)
         connection = self._connection()

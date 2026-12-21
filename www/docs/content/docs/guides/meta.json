@@ -59,6 +59,7 @@
     "---Platforms---",
     "build-a-platform",
     "build-an-operator",
+    "run-an-operator-in-a-sandbox",
     "check-deploys-with-a-hook"
   ]
 }

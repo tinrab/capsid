@@ -17,7 +17,7 @@ use capsid_model::{
     function::MAX_WAIT_MS,
     ledger,
 };
-use capsid_protocol::{ContentDigest, Hasher, copy};
+use capsid_protocol::{ContentDigest, Hasher, copy, guest};
 use futures_util::TryStreamExt;
 use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{
@@ -98,6 +98,12 @@ pub(crate) enum Endpoint {
     Ssh(Arc<ssh::Transport>),
 
     Https(Arc<https::Https>),
+
+    // The guest API of the sandbox the client runs in, which forwards each
+    // request under its API path to the project API as the sandbox's workload.
+    Guest {
+        socket: PathBuf,
+    },
 }
 
 #[derive(Clone)]
@@ -180,6 +186,10 @@ impl Client {
         ))
     }
 
+    pub fn guest(socket: PathBuf) -> Self {
+        Self::from_endpoint(Endpoint::Guest { socket }, None)
+    }
+
     // A client of a cluster's network API, which sends the credentials' token
     // and acts in its project.
     pub fn https(credentials: &Credentials) -> Result<Self> {
@@ -217,13 +227,7 @@ impl Client {
                 socket,
                 expected_pid,
             } => {
-                let stream = UnixStream::connect(socket).await.map_err(|error| {
-                    Error::failure(
-                        io_category(&error),
-                        format!("connect to {}", socket.display()),
-                    )
-                    .with_source(error)
-                })?;
+                let stream = unix(socket).await?;
                 if let Some(expected) = expected_pid {
                     let actual = stream
                         .peer_cred()?
@@ -245,6 +249,19 @@ impl Client {
             }
             Endpoint::Ssh(transport) => Ok(Box::new(transport.connect()?)),
             Endpoint::Https(https) => https.connect().await,
+            Endpoint::Guest { socket } => Ok(Box::new(unix(socket).await?)),
+        }
+    }
+
+    // Where a request goes: the guest API takes the API's routes under a
+    // prefix of its own.
+    pub(crate) fn uri(&self, path: &str) -> String {
+        match &self.endpoint {
+            Endpoint::Guest { .. } => {
+                let route = path.strip_prefix(guest::PATH_PREFIX).unwrap_or(path);
+                format!("{}{}{route}", guest::PATH_PREFIX, guest::API_PATH)
+            }
+            _ => path.to_owned(),
         }
     }
 
@@ -261,6 +278,12 @@ impl Client {
     }
 
     async fn attach_stream(&self, path: &str, kind: Upgrade) -> Result<Attachment> {
+        if let Endpoint::Guest { .. } = self.endpoint {
+            return Err(Error::unsupported(
+                "the guest API carries no attachments, so exec and TCP connections aren't reachable from a sandbox",
+            ));
+        }
+
         let deadline = match kind {
             Upgrade::Exec => ATTACH_TIMEOUT,
             Upgrade::Tcp { .. } => WAKE_TIMEOUT,
@@ -824,6 +847,16 @@ impl Client {
             .await?;
         Ok(())
     }
+}
+
+async fn unix(socket: &Path) -> Result<UnixStream> {
+    UnixStream::connect(socket).await.map_err(|error| {
+        Error::failure(
+            io_category(&error),
+            format!("connect to {}", socket.display()),
+        )
+        .with_source(error)
+    })
 }
 
 fn leader_node(reply: &Reply) -> Option<NodeId> {

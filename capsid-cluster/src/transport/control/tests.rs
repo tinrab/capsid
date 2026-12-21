@@ -26,7 +26,7 @@ use tokio_rustls::TlsConnector;
 use super::{Peer, bridge, serve};
 use crate::{
     controllers::ControllerConnections,
-    script_api::Slot,
+    project_api::Slot,
     testing::{authority, enrollment},
     transport::{Connection, Lead, Operations, listener::acceptor},
 };

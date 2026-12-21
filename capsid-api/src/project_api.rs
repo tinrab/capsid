@@ -5,7 +5,7 @@ use axum::{
     body::{self, Body},
     http::{self, header},
 };
-use capsid_cluster::script_api::{Answer, ScriptApi, ScriptCaller};
+use capsid_cluster::project_api::{Answer, ApiCaller, ProjectApi};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::api::{ApiReply, ApiRequest, MAX_API_RESPONSE_BYTES};
 use capsid_host::with_deadline;
@@ -29,7 +29,7 @@ impl Forwarded {
         Self { router }
     }
 
-    async fn answer(&self, caller: ScriptCaller, request: ApiRequest) -> Result<ApiReply> {
+    async fn answer(&self, caller: ApiCaller, request: ApiRequest) -> Result<ApiReply> {
         // The API's routes share the guest API's version prefix.
         let versioned = request
             .path
@@ -80,8 +80,8 @@ impl Forwarded {
     }
 }
 
-impl ScriptApi for Forwarded {
-    fn serve(&self, caller: ScriptCaller, request: ApiRequest) -> Answer<'_> {
+impl ProjectApi for Forwarded {
+    fn serve(&self, caller: ApiCaller, request: ApiRequest) -> Answer<'_> {
         Box::pin(self.answer(caller, request))
     }
 }

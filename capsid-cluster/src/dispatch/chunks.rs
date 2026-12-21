@@ -245,6 +245,7 @@ pub(crate) fn dataset_output(worker: Worker<'_>, request: &DatasetCheck) -> Resu
                 // how `capsid dev run --out` finds its runs' versions.
                 store.set_actor(Some(Principal::Guest {
                     instance: instance.id,
+                    workload: None,
                 }));
                 let published = store.publish_dataset(id, dataset.id, manifest, now.wall);
                 store.set_actor(None);

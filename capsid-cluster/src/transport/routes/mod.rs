@@ -1,7 +1,7 @@
 mod attachments;
 mod buckets;
 mod polls;
-mod scripts;
+mod project_api;
 mod transfers;
 mod workspaces;
 
@@ -150,7 +150,7 @@ pub(crate) async fn handle(
             json_reply(transfers::upload_dataset(request, peer, connection).await)
         }
         Route::BucketBlob => json_reply(buckets::blob(request, peer, connection).await),
-        Route::ScriptApi => json_reply(scripts::api(request, peer, connection).await),
+        Route::ProjectApi => json_reply(project_api::forward(request, peer, connection).await),
         Route::DirectAttachment => reply(direct(request, route, peer, connection).await, JSON),
         Route::ProxyRoutes | Route::ProxyOutbound => {
             worker_call::<RoutePoll>(request, route, peer, connection, "invalid proxy route poll")

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ApiKeyId, AuthorityId, InstanceId, NAME, NodeId, OidcId, ProjectId, RequestId, RouteId,
-    ScriptId, SessionId, TokenId, Validate,
+    ScriptId, SessionId, TokenId, Validate, WorkloadId,
     error::{Error, Result},
     time::UnixMillis,
 };
@@ -551,6 +551,7 @@ named_enum! {
     pub enum SubjectKind {
         Token = "token",
         Script = "script",
+        Workload = "workload",
         Ssh = "ssh",
         Person = "person",
         Group = "group",
@@ -558,9 +559,9 @@ named_enum! {
 }
 
 // Who a relationship grants a role to: a token, a script through
-// `env.CAPSID`, a principal of a project's SSH authority for the SSH
-// gateway, or a person or a group of an OpenID Connect provider, through the
-// sessions people sign in for.
+// `env.CAPSID`, a workload whose sandboxes call the project API, a principal
+// of a project's SSH authority for the SSH gateway, or a person or a group of
+// an OpenID Connect provider, through the sessions people sign in for.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Subject {
@@ -570,6 +571,10 @@ pub enum Subject {
 
     Script {
         id: ScriptId,
+    },
+
+    Workload {
+        id: WorkloadId,
     },
 
     Ssh {
@@ -593,6 +598,7 @@ impl Subject {
         match self {
             Self::Token { .. } => SubjectKind::Token,
             Self::Script { .. } => SubjectKind::Script,
+            Self::Workload { .. } => SubjectKind::Workload,
             Self::Ssh { .. } => SubjectKind::Ssh,
             Self::Person { .. } => SubjectKind::Person,
             Self::Group { .. } => SubjectKind::Group,
@@ -603,6 +609,7 @@ impl Subject {
         match self {
             Self::Token { id } => id.to_string(),
             Self::Script { id } => id.to_string(),
+            Self::Workload { id } => id.to_string(),
             Self::Ssh {
                 authority,
                 principal,
@@ -680,13 +687,13 @@ impl FromStr for SubjectTarget {
     fn from_str(value: &str) -> Result<Self> {
         let invalid = || {
             Error::invalid(format!(
-                "a subject is token/NAME, script/NAME, ssh/AUTHORITY/PRINCIPAL, person/PROVIDER/NAME, or group/PROVIDER/NAME: {value}"
+                "a subject is token/NAME, script/NAME, workload/NAME, ssh/AUTHORITY/PRINCIPAL, person/PROVIDER/NAME, or group/PROVIDER/NAME: {value}"
             ))
         };
         let (kind, name) = value.split_once('/').ok_or_else(invalid)?;
         let kind = SubjectKind::from_name(kind).ok_or_else(invalid)?;
         let complete = match kind {
-            SubjectKind::Token | SubjectKind::Script => !name.is_empty(),
+            SubjectKind::Token | SubjectKind::Script | SubjectKind::Workload => !name.is_empty(),
             SubjectKind::Ssh | SubjectKind::Person | SubjectKind::Group => name
                 .split_once('/')
                 .is_some_and(|(owner, name)| !owner.is_empty() && !name.is_empty()),
@@ -907,8 +914,12 @@ pub enum Principal {
         name: String,
     },
 
+    // A sandbox, and the workload it acts for when it calls the project API.
     Guest {
         instance: InstanceId,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workload: Option<WorkloadId>,
     },
 
     // A script through `env.CAPSID`.
@@ -949,7 +960,14 @@ impl fmt::Display for Principal {
         match self {
             Self::Root => formatter.write_str("root"),
             Self::Token { id, name } => write!(formatter, "token {name} ({id})"),
-            Self::Guest { instance } => write!(formatter, "instance {instance}"),
+            Self::Guest {
+                instance,
+                workload: None,
+            } => write!(formatter, "instance {instance}"),
+            Self::Guest {
+                instance,
+                workload: Some(workload),
+            } => write!(formatter, "instance {instance} of workload {workload}"),
             Self::Script { id, name } => write!(formatter, "script {name} ({id})"),
             Self::Ssh {
                 name, principal, ..

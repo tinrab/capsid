@@ -6,6 +6,8 @@ description: The functions and classes of the capsid Python package, for running
 The `capsid` package does three things: it runs Python functions in sandboxes, it controls single sandboxes, and it talks to the [guest API](/docs/reference/guest-api) from inside one.
 
 Outside a sandbox, it uses the `capsid` command, so that has to be installed and able to reach a daemon.
+Calls of functions, objects of kinds, and `Cli().events()` go over the daemon's API, through one `capsid api` process.
+Inside a sandbox, the same code reaches that API through the [guest API](/docs/reference/guest-api#the-project-api) instead, as the sandbox's workload with the [roles granted to it](/docs/reference/roles#workloads); the rest of the host calls still need the `capsid` command.
 
 ## Functions
 
@@ -460,6 +462,32 @@ Objects are dictionaries with the [fields](/docs/reference/kinds#an-objects-fiel
 Pass `cli=capsid.Cli(...)` to reach another daemon or project.
 Each event's `sequence` is the `after` that resumes past it.
 
+## Operators
+
+`capsid.operator(kind, reconcile)` reconciles the objects of a [kind](/docs/reference/kinds#a-workload-as-the-reconciler) that names the workload of the sandbox it runs in, until `stop`, a `threading.Event`, is set:
+
+```python
+import capsid
+
+
+def reconcile(counter, ctx):
+    if counter["removing_since"] is not None:
+        ctx.release("counter")
+        return None
+    ctx.finalize("counter")
+    ctx.status({"ready": True, "observed_generation": counter["generation"]})
+    return None
+
+
+capsid.operator("counter", reconcile)
+```
+
+`reconcile(object, ctx)` runs after the object changes, for every object when the sandbox takes the kind over and every `resync_every_ms`, and once at a time for each object, up to `workers` (8) objects at once.
+The object has the [fields](/docs/reference/kinds#an-objects-fields) of an object, with `status` and `removing_since` set to `None` and `finalizers` to `[]` when it has none.
+It returns `None`, or the seconds after which to run it again.
+`ctx.status(value)`, `ctx.finalize(name)`, and `ctx.release(name)` are written once it returns; if it raises, nothing is, and it runs again after a second, then twice as long each time up to five minutes.
+[Run an operator in a sandbox](/docs/guides/run-an-operator-in-a-sandbox) deploys one.
+
 ## Inside a sandbox
 
 These use the [guest API](/docs/reference/guest-api).
@@ -570,6 +598,8 @@ A `CertificateAuthority` issues from a [certificate authority](/docs/reference/c
 
 `Cli(binary, socket, context, credentials, project)` says which `capsid` program and which daemon to use.
 All arguments are optional, and you can pass it as `cli=` to `App` and `Sandbox`.
+Inside a sandbox, a `Cli` that names no socket, context, or credentials, with no `CAPSID_CREDENTIALS` set, sends its API calls to the guest API.
+`Cli().events(kinds, after, name)` returns the project's events kept now, oldest first.
 
 | Exception      | Raised when                                                                     |
 | -------------- | ------------------------------------------------------------------------------- |

@@ -54,6 +54,12 @@ pub enum GuestOperation {
     // What a script host serves; only a script host may ask.
     Script(ScriptOperation),
 
+    // The workload whose roles a sandbox's request to the project API acts
+    // with.
+    Workload,
+
+    Kind(KindOperation),
+
     // Credentials that name the calling attempt.
     Token(TokenRequest),
 
@@ -224,20 +230,21 @@ pub enum ScriptOperation {
     Caller {
         script: String,
     },
+}
 
-    // The objects of a kind of the host's project that the script reconciles,
-    // waiting while none changed.
+// A kind's reconciler at work on the kind of the caller's project that it
+// reconciles: the script a script host acts for, or the caller's workload.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum KindOperation {
+    // The objects that changed, waiting while none did.
     Work {
-        script: String,
-
         kind: String,
 
         claim: WorkClaim,
     },
 
     Status {
-        script: String,
-
         kind: String,
 
         object: CustomObjectId,
@@ -246,14 +253,22 @@ pub enum ScriptOperation {
     },
 
     Finalizer {
-        script: String,
-
         kind: String,
 
         object: CustomObjectId,
 
         finalizer: PutFinalizer,
     },
+}
+
+impl KindOperation {
+    pub fn kind(&self) -> &str {
+        match self {
+            Self::Work { kind, .. } | Self::Status { kind, .. } | Self::Finalizer { kind, .. } => {
+                kind
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -367,7 +382,7 @@ impl GuestOperation {
                 Duration::from_millis(query.wait_ms.unwrap_or(0)).min(MAX_DECISION_WAIT)
             }
             Self::Service { wait_ms, .. }
-            | Self::Script(ScriptOperation::Work {
+            | Self::Kind(KindOperation::Work {
                 claim: WorkClaim { wait_ms, .. },
                 ..
             })
