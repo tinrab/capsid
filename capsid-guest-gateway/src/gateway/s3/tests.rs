@@ -1,5 +1,5 @@
 use capsid_core::{len_u64, testing::Result};
-use capsid_model::bucket::DEFAULT_CONTENT_TYPE;
+use capsid_model::{ProjectId, bucket::DEFAULT_CONTENT_TYPE};
 
 use super::*;
 
@@ -47,6 +47,11 @@ fn multipart(parts: &[(u32, &[u8])]) -> Result<Multipart> {
             content_type: DEFAULT_CONTENT_TYPE.to_owned(),
             metadata: BTreeMap::new(),
             conditions: Conditions::default(),
+        },
+        admitted: Admitted {
+            project: ProjectId::DEFAULT,
+            most: 0,
+            holders: Vec::new(),
         },
         parts: parts
             .iter()

@@ -9,7 +9,7 @@ use capsid_model::{
 };
 use capsid_protocol::ContentDigest;
 use capsid_store::{
-    ControllerStore,
+    ControllerStore, WorkerContact,
     testing::{keyring, new_instance, node, spec, store},
 };
 
@@ -51,8 +51,21 @@ impl World {
         for name in ["reports", "logs", "hidden"] {
             store.create_bucket(RequestId::new(), &name.parse()?, now)?;
         }
-        store.put_object("reports", &write("a/b?c..d", b"report"), None, now)?;
-        store.put_object("hidden", &write("secret", b"secret"), None, now)?;
+        store.put_object(
+            "reports",
+            &write("a/b?c..d", b"report"),
+            &[node()],
+            None,
+            now,
+        )?;
+        store.put_object("hidden", &write("secret", b"secret"), &[node()], None, now)?;
+        store.place_blobs(&[WorkerContact {
+            node: node(),
+            online: true,
+            silent_ms: 0,
+            labels: Default::default(),
+            ingress: false,
+        }])?;
         let guest = store
             .create_instance(new_instance(
                 RequestId::new(),
@@ -123,6 +136,7 @@ fn test_a_guest_uses_only_the_buckets_its_launch_binds() -> Result {
     let put = BucketOperation::Put {
         request: None,
         write: write("entry", b"log"),
+        holders: vec![node()],
     };
     assert_eq!(world.refusal("logs", put)?, Category::PermissionDenied);
 
@@ -142,10 +156,11 @@ fn test_a_read_names_a_blob_of_the_bucket() -> Result {
         digest: Some(ContentDigest::of(content)),
         bytes: None,
     };
-    let GuestReply::Admitted { most, .. } = world.call("reports", admit(b"report"))? else {
+    let GuestReply::Admitted { most, holders, .. } = world.call("reports", admit(b"report"))?
+    else {
         return Err("expected an admission".into());
     };
-    assert_eq!(most, 0);
+    assert_eq!((most, holders), (0, vec![node()]));
     // The blob of another bucket of the project is not the guest's to read.
     assert_eq!(
         world.refusal("reports", admit(b"secret"))?,
@@ -162,10 +177,12 @@ fn test_a_read_names_a_blob_of_the_bucket() -> Result {
         world.refusal("logs", send.clone())?,
         Category::PermissionDenied
     );
-    let GuestReply::Admitted { most, .. } = world.call("reports", send)? else {
+    let GuestReply::Admitted { most, holders, .. } = world.call("reports", send)? else {
         return Err("expected an admission".into());
     };
+    // The writer's own worker takes the upload.
     assert!(most > 0);
+    assert_eq!(holders, vec![node()]);
     Ok(())
 }
 
@@ -177,6 +194,7 @@ fn test_conditions_and_copies_hold_for_guests() -> Result {
     let put = BucketOperation::Put {
         request: None,
         write: create_only,
+        holders: vec![node()],
     };
     assert_eq!(world.refusal("reports", put)?, Category::PreconditionFailed);
 

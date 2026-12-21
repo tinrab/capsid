@@ -26,7 +26,6 @@ use capsid_model::time::UnixMillis;
 use tokio::{sync::Semaphore, task};
 
 use crate::{
-    controllers::ControllerConnections,
     dispatch::Subject,
     egress_authority,
     project_api::{ProjectApi, Slot},
@@ -130,7 +129,6 @@ struct Connection {
     api: Slot,
     attachments: Arc<Broker>,
     keyring: Keyring,
-    controllers: Arc<ControllerConnections>,
     transport_peer: Option<control::Peer>,
     transport_protocol: Option<&'static str>,
     certificate: Option<Arc<Vec<u8>>>,

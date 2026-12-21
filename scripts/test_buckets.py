@@ -9,13 +9,17 @@ delimiter across pages, and checks the quota, the profile's ceiling on one
 object, and the bucket count. Sandboxes then write through the Python SDK and
 read through a read-only binding, and boto3 runs inside a sandbox against the
 S3 form of the guest API: a multipart upload, ranged reads, listing, a copy,
-a conditional put, and `DeleteObjects`. A bucket that a retained sandbox binds
-is not removed, and a project purge removes its buckets.
+a conditional put, and `DeleteObjects`. Litestream replicates a SQLite
+database to a bucket from one sandbox and restores it in another. A bucket
+that a retained sandbox binds is not removed, and a project purge removes its
+buckets.
 
-With `--cluster`, three controllers form one group. An object put through the
-leader reads back through a follower, then through a new leader after the old
-one stops. An object put while one controller is down reaches it once it is
-back.
+With `--cluster`, three controllers form one group, each with its own worker,
+and four more workers join. An object put through the leader lands on three
+of the seven workers, and reads back through a follower. A boto3
+multipart upload in a sandbox starts before the leader stops and completes
+after, and the object reads back through the new leader. When the workers
+that hold an object are lost, the object still reads, and others get copies.
 
 Requires `runsc` for the sandboxes.
 """
@@ -29,11 +33,12 @@ import subprocess
 from acceptance_arguments import PYTHON_LAYOUT, suite_parser
 from acceptance_suite import REPO, suite
 from cli_session import CliSession
-from cluster_fixture import free_endpoint
+from cluster_fixture import Cluster, free_endpoint
 from host_prerequisites import runsc
 
 MIB = 1024 * 1024
 
+# boto3, and Litestream in `bin/`.
 S3_CLIENTS = REPO / "fixtures/s3-clients"
 
 # A sandbox reaches the guest API here; the S3 form is at its root.
@@ -59,13 +64,18 @@ except capsid.CapsidError as error:
 print(json.dumps({"data": data, "refused": refused}))
 """
 
-BOTO3 = """
-import json, boto3
+CLIENT = """
+import json, sys, boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 s3 = boto3.client("s3", endpoint_url="ENDPOINT", region_name="us-east-1",
                   aws_access_key_id="any", aws_secret_access_key="any",
                   config=Config(s3={"addressing_style": "path"}))
+""".replace("ENDPOINT", ENDPOINT)
+
+BOTO3 = (
+    CLIENT
+    + """
 data = bytes(range(256)) * (20 * 4096)
 open("/tmp/big", "wb").write(data)
 s3.upload_file("/tmp/big", "reports", "s3/big.bin")
@@ -99,7 +109,94 @@ names = [bucket["Name"] for bucket in s3.list_buckets()["Buckets"]]
 print(json.dumps({"prefixes": prefixes, "conditional": conditional, "gone": gone,
                   "deleted": len(deleted.get("Deleted", [])), "buckets": names,
                   "etag": head["ETag"]}))
+"""
+)
+
+# Litestream replicates a SQLite database to the bucket through the S3 form.
+LITESTREAM_CONFIG = """
+import os, shutil
+shutil.copy("/packages/bin/litestream", "/tmp/litestream")
+os.chmod("/tmp/litestream", 0o755)
+open("/tmp/litestream.yml", "w").write('''
+dbs:
+  - path: /tmp/app.db
+    replica:
+      type: s3
+      bucket: reports
+      path: litestream/app
+      endpoint: ENDPOINT
+      region: us-east-1
+      force-path-style: true
+      access-key-id: any
+      secret-access-key: any
+''')
 """.replace("ENDPOINT", ENDPOINT)
+
+LITESTREAM_REPLICATE = (
+    CLIENT
+    + LITESTREAM_CONFIG
+    + """
+import sqlite3, subprocess, time
+db = sqlite3.connect("/tmp/app.db")
+db.execute("PRAGMA journal_mode=WAL")
+db.execute("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)")
+db.executemany("INSERT INTO notes (body) VALUES (?)", [(f"first {n}",) for n in range(100)])
+db.commit()
+log = open("/tmp/litestream.log", "w")
+replicate = subprocess.Popen(["/tmp/litestream", "replicate", "-config", "/tmp/litestream.yml"],
+                             stdout=log, stderr=subprocess.STDOUT)
+deadline = time.time() + 60
+while not s3.list_objects_v2(Bucket="reports", Prefix="litestream/app/").get("KeyCount"):
+    assert time.time() < deadline and replicate.poll() is None, open("/tmp/litestream.log").read()
+    time.sleep(0.5)
+db.executemany("INSERT INTO notes (body) VALUES (?)", [(f"later {n}",) for n in range(100)])
+db.commit()
+time.sleep(5)
+replicate.terminate()
+replicate.wait(30)
+listed = s3.list_objects_v2(Bucket="reports", Prefix="litestream/app/")
+print(json.dumps({"objects": listed["KeyCount"], "log": open("/tmp/litestream.log").read()[-2000:]}))
+"""
+)
+
+LITESTREAM_RESTORE = (
+    LITESTREAM_CONFIG
+    + """
+import json, sqlite3, subprocess
+subprocess.run(["/tmp/litestream", "restore", "-config", "/tmp/litestream.yml",
+                "-o", "/tmp/restored.db", "/tmp/app.db"], check=True)
+rows = sqlite3.connect("/tmp/restored.db").execute("SELECT COUNT(*) FROM notes").fetchone()[0]
+print(json.dumps({"rows": rows}))
+"""
+)
+
+# A multipart upload in two steps, so the leader can change between them.
+MULTIPART = bytes(range(256)) * (6 * 4096)
+
+MULTIPART_START = (
+    CLIENT
+    + """
+data = bytes(range(256)) * (6 * 4096)
+upload = s3.create_multipart_upload(Bucket="shared", Key="multi")["UploadId"]
+part = s3.upload_part(Bucket="shared", Key="multi", UploadId=upload, PartNumber=1,
+                      Body=data[:5 * 1024 * 1024])
+print(json.dumps({"upload": upload, "etag": part["ETag"]}))
+"""
+)
+
+MULTIPART_FINISH = (
+    CLIENT
+    + """
+data = bytes(range(256)) * (6 * 4096)
+upload, first = sys.argv[1], sys.argv[2]
+part = s3.upload_part(Bucket="shared", Key="multi", UploadId=upload, PartNumber=2,
+                      Body=data[5 * 1024 * 1024:])
+s3.complete_multipart_upload(Bucket="shared", Key="multi", UploadId=upload,
+    MultipartUpload={"Parts": [{"PartNumber": 1, "ETag": first},
+                               {"PartNumber": 2, "ETag": part["ETag"]}]})
+print(json.dumps({"done": True}))
+"""
+)
 
 
 def digest(data):
@@ -129,8 +226,9 @@ def fails(session, *argv, input=None):
     return result.stderr
 
 
-def blob(session, project, data):
-    return session.root / "buckets" / project / "blobs" / digest(data)
+def blob(node, project, data):
+    """Where `node`, a session or a worker, keeps the blob of `data`."""
+    return node.root / "buckets" / project / "blobs" / digest(data)
 
 
 def objects_and_cli(report, session, root):
@@ -144,10 +242,24 @@ def objects_and_cli(report, session, root):
 
     small = os.urandom(MIB)
     (root / "small").write_bytes(small)
-    put = session.json(
-        "bucket", "put", "reports", "data/small", root / "small",
-        "--content-type", "application/x-test", "--meta", "run=7",
-    )  # fmt: skip
+    # The first put waits for the host's worker, which holds the bytes.
+    put = session.wait(
+        lambda: session.json(
+            "bucket",
+            "put",
+            "reports",
+            "data/small",
+            root / "small",
+            "--content-type",
+            "application/x-test",
+            "--meta",
+            "run=7",
+        ),  # fmt: skip
+        60,
+        0.5,
+        description="a worker that holds the bytes of objects",
+        ignored=(AssertionError,),
+    )
     report.check(
         "a put from a file names the object by its SHA-256",
         put["digest"] == f"sha256:{digest(small)}" and put["bytes"] == MIB,
@@ -156,7 +268,7 @@ def objects_and_cli(report, session, root):
     inode = stored.stat().st_ino
     again = session.json("bucket", "put", "reports", "data/again", root / "small")
     report.check(
-        "a put of bytes the controller holds sends nothing again",
+        "a put of bytes a worker holds sends nothing again",
         again["digest"] == put["digest"] and stored.stat().st_ino == inode,
     )
 
@@ -215,6 +327,8 @@ def objects_and_cli(report, session, root):
         and replaced["bytes"] == len("replaced")
         and "If-Match" in stale,
     )
+    # An ETag that differs from the object's in its last digit.
+    wrong = etag[:-2] + ("1" if etag[-2] == "0" else "0") + '"'
     refused = fails(
         session,
         "bucket",
@@ -222,7 +336,7 @@ def objects_and_cli(report, session, root):
         "reports",
         "data/copy",
         "--if-match",
-        etag[:-2] + '0"',
+        wrong,
     )
     session.command("bucket", "delete", "reports", "data/copy", "--if-match", etag)
     missing = fails(session, "bucket", "head", "reports", "data/copy")
@@ -273,8 +387,8 @@ def objects_and_cli(report, session, root):
     return project
 
 
-def sandboxes(report, session, root, args):
-    """Sandboxes write and read through the SDK and through boto3."""
+def python_and_packages(session, root, args):
+    """The gVisor Python image and the dataset of boto3 and the SDK."""
     session.command(
         "image", "import", "--runtime", "gvisor", args.python_layout.resolve(),
         "--name", "python", timeout=600,
@@ -284,6 +398,11 @@ def sandboxes(report, session, root, args):
     shutil.copytree(REPO / "sdk/python/capsid", packages / "capsid")
     session.command("dataset", "create", "packages")
     session.command("dataset", "put", "packages", packages, timeout=300)
+
+
+def sandboxes(report, session, root, args):
+    """Sandboxes write and read through the SDK and through boto3."""
+    python_and_packages(session, root, args)
 
     def python(script, *binding, expected=0):
         return session.execute(
@@ -313,6 +432,14 @@ def sandboxes(report, session, root, args):
         and tools["gone"]
         and tools["deleted"] == 2
         and tools["buckets"] == ["reports"],
+    )
+
+    replicated = json.loads(python(LITESTREAM_REPLICATE, "--bucket", "reports").stdout)
+    restored = json.loads(python(LITESTREAM_RESTORE, "--bucket", "reports").stdout)
+    report["litestream"] = replicated
+    report.check(
+        "Litestream replicates a database to a bucket, and another sandbox restores it",
+        replicated["objects"] > 0 and restored == {"rows": 200},
     )
 
     session.command("bucket", "create", "held")
@@ -354,7 +481,7 @@ def single(args):
 
 
 def cluster(args):
-    with suite(args, "capsid-bkc-", requires=None) as report:
+    with suite(args, "capsid-bkc-", requires=runsc) as report:
         root = report.root
         seal = root / "seal.key"
         subprocess.run(
@@ -363,6 +490,8 @@ def cluster(args):
             check=True,
             timeout=10,
         )
+        # Each controller keeps its own worker, without an ingress, through
+        # which its API reaches the workers that hold blobs.
         controllers = []
         for index in range(3):
             state = root / f"c{index}"
@@ -375,7 +504,6 @@ def cluster(args):
                 logs,
                 args.assets,
                 daemon_args=(("--seal-file", seal) if index == 0 else ()),
-                worker=False,
             )
             controller.address = free_endpoint()
             controller.api = free_endpoint()
@@ -431,36 +559,92 @@ def cluster(args):
         first.wait(
             lambda: len(first.json("cluster", "controllers")["voters"]) == 3, 120
         )
+        cluster = Cluster(report, first, 4, cpus=None)
+        for index in range(4):
+            cluster.join(index)
+        # The last worker runs the sandbox of the multipart upload.
+        for index in range(4):
+            cluster.start(index, ["pool=s3"] if index == 3 else ())
+
         current = leader()
         current.command("bucket", "create", "shared")
         project = current.json("bucket", "inspect", "shared")["bucket"]["project"]
         data = os.urandom(3 * MIB)
         raw(current, "bucket", "put", "shared", "one", "-", input=data)
-        holders = [c for c in controllers if blob(c, project, data).is_file()]
-        report.check(
-            "a write returns once a majority holds its bytes", len(holders) >= 2
+        # The controllers' own workers hold blobs too: other hosts reach them
+        # through their controller's address.
+        nodes = [*controllers, *cluster.workers]
+
+        def holding(alive):
+            return [n for n in nodes if alive(n) and blob(n, project, data).is_file()]
+
+        def three():
+            found = holding(lambda _: True)
+            return found if len(found) == 3 else None
+
+        holders = current.wait(
+            three,
+            30,
+            description="three workers that hold the object",
         )
+        report.check("a write lands on three workers", len(holders) == 3)
 
         follower = next(c for c in controllers if c is not current)
         read = raw(follower, "bucket", "get", "shared", "one", "-").stdout
         report.check("a follower reads an object put through the leader", read == data)
 
+        python_and_packages(current, root, args)
+        current.command(
+            "run", "-d", "--name", "uploader", "--runtime", "gvisor",
+            "--label", "pool=s3", "--memory-mib", "512", "--writable-mib", "256",
+            "--dataset", "packages=/packages", "--env", "PYTHONPATH=/packages",
+            "--bucket", "shared", "python", "--", "sleep", "3600", timeout=600,
+        )  # fmt: skip
+
+        def uploader(session, script, *argv):
+            output = session.command(
+                "exec", "uploader", "--", "python3", "-c", script, *argv, timeout=300
+            )
+            return json.loads(output.strip().splitlines()[-1])
+
+        started = uploader(current, MULTIPART_START)
         current.stop_daemon()
         successor = leader()
+        finished = uploader(
+            successor, MULTIPART_FINISH, started["upload"], started["etag"]
+        )
+        read = raw(successor, "bucket", "get", "shared", "multi", "-").stdout
+        report.check(
+            "a multipart upload started before a leader change completes after it",
+            finished == {"done": True} and read == MULTIPART,
+        )
         read = raw(successor, "bucket", "get", "shared", "one", "-").stdout
         report.check(
             "a new leader reads the object after the old one stops", read == data
         )
 
-        later = os.urandom(MIB)
-        raw(successor, "bucket", "put", "shared", "later", "-", input=later)
-        current.start()
-        current.wait(lambda: blob(current, project, later).is_file(), 60)
-        read = raw(current, "bucket", "get", "shared", "later", "-").stdout
+        # The old leader's worker stopped with it; at least one of the three
+        # holders is gone once a worker that holds the object is killed too.
+        killed = [w for w in cluster.workers if w in holders]
+        for worker in killed:
+            cluster.kill(cluster.workers.index(worker))
+        report.check("a holder is lost", bool(killed) or current in holders)
+        read = raw(successor, "bucket", "get", "shared", "one", "-").stdout
         report.check(
-            "a controller that was down gets the objects written meanwhile",
-            read == later,
+            "an object reads after the workers that hold it are lost", read == data
         )
+
+        def alive(node):
+            if node in controllers:
+                return running(node)
+            return node.daemon is not None and node.daemon.poll() is None
+
+        successor.wait(
+            lambda: len(holding(alive)) >= 3,
+            300,
+            description="three running workers that hold the object",
+        )
+        report.check("workers that didn't hold the object get copies of it")
         report.succeed()
 
 

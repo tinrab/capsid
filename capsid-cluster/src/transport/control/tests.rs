@@ -25,7 +25,6 @@ use tokio_rustls::TlsConnector;
 
 use super::{Peer, bridge, serve};
 use crate::{
-    controllers::ControllerConnections,
     project_api::Slot,
     testing::{authority, enrollment},
     transport::{Connection, Lead, Operations, listener::acceptor},
@@ -64,7 +63,6 @@ fn fixture() -> Result<(tempfile::TempDir, Connection, Certificate, String)> {
         lead: Arc::new(lead),
         uploads: Arc::default(),
         clients: Arc::default(),
-        controllers: Arc::new(ControllerConnections::new(&directory)),
         refusal: None,
         root: Arc::new(directory),
         authority: controller,

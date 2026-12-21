@@ -460,6 +460,7 @@ fn bucket_operation(
             GuestReply::Admitted {
                 project: bucket.project,
                 most: 0,
+                holders: store.blob_sources(bucket.project, digest)?,
             }
         }
         BucketOperation::Admit { digest, bytes, .. } => {
@@ -467,11 +468,20 @@ fn bucket_operation(
             GuestReply::Admitted {
                 project: bucket.project,
                 most,
+                holders: store.blob_holders(
+                    bucket.project,
+                    digest.as_ref(),
+                    Some(instance.worker),
+                )?,
             }
         }
-        BucketOperation::Put { request, write } => {
-            GuestReply::Object(Box::new(store.put_object(bucket.id, write, *request, now)?))
-        }
+        BucketOperation::Put {
+            request,
+            write,
+            holders,
+        } => GuestReply::Object(Box::new(
+            store.put_object(bucket.id, write, holders, *request, now)?,
+        )),
         BucketOperation::Copy { request, copy } => {
             bound(store, instance, &copy.source_bucket, Access::Read)?;
             GuestReply::Object(Box::new(store.copy_object(bucket.id, copy, *request, now)?))

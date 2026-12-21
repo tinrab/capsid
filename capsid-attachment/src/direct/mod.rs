@@ -8,8 +8,8 @@ use std::{
 
 use capsid_client::Attachment;
 use capsid_cluster_protocol::{
-    Call, DURABLE_ALPN, EDGE_ALPN, INGRESS_ALPN, PRIVATE_SERVICE_ALPN, REQUEST_TIMEOUT, Route,
-    relay::Plan,
+    BLOB_ALPN, CHECKPOINT_ALPN, Call, DURABLE_ALPN, EDGE_ALPN, INGRESS_ALPN, LEDGER_ALPN,
+    PRIVATE_SERVICE_ALPN, REPLICA_ALPN, REQUEST_TIMEOUT, Route, SEGMENT_ALPN, relay::Plan,
 };
 use capsid_core::sync;
 use capsid_error::{Error, Result};
@@ -37,11 +37,16 @@ pub const ALPN: &[u8] = b"capsid-attachment-v3";
 
 // What a worker serves to others. A controller and a relay pass these on to it
 // without reading them.
-pub const WORKER_PROTOCOLS: [&[u8]; 5] = [
+pub const WORKER_PROTOCOLS: [&[u8]; 10] = [
     ALPN,
     PRIVATE_SERVICE_ALPN,
     EDGE_ALPN,
     DURABLE_ALPN,
+    REPLICA_ALPN,
+    SEGMENT_ALPN,
+    LEDGER_ALPN,
+    CHECKPOINT_ALPN,
+    BLOB_ALPN,
     INGRESS_ALPN,
 ];
 

@@ -1,6 +1,6 @@
 ---
 title: Buckets
-description: Named objects that the CLI, sandboxes, scripts, and S3 tools put and get, kept on every controller, with conditional writes for coordination between agents.
+description: Named objects that the CLI, sandboxes, scripts, and S3 tools put and get, kept on three workers, with conditional writes for coordination between agents.
 ---
 
 A bucket holds objects: files under a key, each with a content type and metadata.
@@ -81,16 +81,19 @@ The [script reference](/docs/reference/script#buckets) lists them.
 
 ## Where the bytes are
 
-The controllers keep every object.
-A put goes through the leading controller and is acknowledged once a majority of the controllers hold its bytes, so losing one of three loses no object that was written.
-The others copy it within seconds, and a controller that was down copies what it missed when it's back.
+The controllers keep the rows that name objects, and three workers keep the bytes of each one.
+Workers that other hosts can reach hold them: those started with an `--ingress-endpoint`, and those beside a controller, which passes connections on to its worker.
+A put from a sandbox puts its own worker first.
+A put is acknowledged once two of the three hold the bytes, so losing one worker loses no object that was written.
+When the leader hasn't heard from a holder for a minute, another worker copies the bytes from the ones that are left.
+A controller reaches the holders through the worker on its own host, so a controller started with `--no-worker` doesn't serve bucket requests; send them to one that runs a worker.
 
 Equal objects of one project are stored once, in all its buckets.
 Bytes that no object names are deleted after a day.
 
 ## Limits
 
-A project has at most 100,000 objects, and an object at most 2 KiB of metadata.
+A project has at most 1,000,000 objects, and an object at most 2 KiB of metadata.
 The cluster has at most 4,096 buckets, and a project other than `default` at most an eighth of them unless its quota says otherwise.
 The [profile](/docs/reference/profiles) of a project bounds one object with the `object_mib` ceiling, at most 1 TiB, and its quota bounds the number of buckets and what they hold together with `--buckets` and `--bucket-size`.
 Writes and stored size are [metered](/docs/concepts/usage-and-events#what-is-counted) as `bucket_writes` and `bucket_mib_seconds`; reads are not.

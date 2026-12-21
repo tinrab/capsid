@@ -28,6 +28,7 @@ use tokio::{net::UnixStream, sync::watch};
 
 use crate::{
     GuestCall, GuestOperation, GuestReply, Streams,
+    blobs::Holders,
     calls::GuestCallRequest,
     durables::Owners,
     gateway::s3::Multiparts,
@@ -65,6 +66,16 @@ const GVISOR_PROCESS_DEPTH: usize = 5;
 
 const UNKNOWN_ENDPOINT: &str = "unknown local Capsid endpoint";
 
+// The other workers that a guest's calls reach: the owners of durable shards,
+// the replicas of ledgers, and the holders of blobs.
+pub struct Peers {
+    pub owners: Arc<dyn Owners>,
+
+    pub ledgers: Arc<dyn LedgerCalls>,
+
+    pub holders: Arc<dyn Holders>,
+}
+
 pub struct Service {
     handle: InstanceFeed,
     session: watch::Sender<Option<WorkerSession>>,
@@ -78,9 +89,13 @@ impl Service {
         link: MemberLink,
         streams: Streams,
         shards: Shards,
-        owners: Arc<dyn Owners>,
-        ledgers: Arc<dyn LedgerCalls>,
+        peers: Peers,
     ) -> Self {
+        let Peers {
+            owners,
+            ledgers,
+            holders,
+        } = peers;
         let (session, current) = watch::channel(None);
         let gateway = Gateway {
             root: root.clone(),
@@ -90,6 +105,7 @@ impl Service {
             shards,
             owners,
             ledgers,
+            holders,
             multiparts: Multiparts::default(),
         };
         let (handle, task) = listen(root, mode, Arc::new(gateway), HOST_CONNECTIONS);
@@ -125,7 +141,9 @@ struct Gateway {
     shards: Shards,
     owners: Arc<dyn Owners>,
     ledgers: Arc<dyn LedgerCalls>,
-    // The S3 multipart uploads in progress, whose parts are on the leader.
+    // The workers that hold the bytes of buckets' objects.
+    holders: Arc<dyn Holders>,
+    // The S3 multipart uploads in progress, whose parts are on their holders.
     multiparts: Multiparts,
 }
 

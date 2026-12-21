@@ -410,6 +410,7 @@ impl World {
                 metadata: Default::default(),
                 conditions: Default::default(),
             },
+            &[],
             None,
             UnixMillis::now(),
         )?;

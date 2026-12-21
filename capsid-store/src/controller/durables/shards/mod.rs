@@ -121,12 +121,6 @@ const STORAGE_CLASS_EXISTS: &str = "
                 OR json_extract(record, '$.spec.storage_mib') IS NOT NULL))";
 
 // Whether a worker runs an instance that may call durables.
-const NODE_CALLS: &str = "
-    SELECT EXISTS(
-        SELECT 1 FROM instances
-        WHERE state <> 'removed' AND json_extract(record, '$.worker') = ?1
-            AND json_array_length(record, '$.spec.durables') > 0)";
-
 // The projects with an instance on a worker that may call durables.
 const NODE_CALLER_PROJECTS: &str = "
     SELECT DISTINCT project FROM instances
@@ -700,11 +694,6 @@ fn rebalancing(
 }
 
 impl ControllerStore {
-    // Whether `node` runs an instance whose spec lists durable classes.
-    pub fn calls_durables(&self, node: NodeId) -> Result<bool> {
-        records::exists(&self.connection, NODE_CALLS, [node])
-    }
-
     pub fn list_durable_shards(&self, target: &str) -> Result<Vec<Shard>> {
         let class: DurableClass =
             named::find_named(&self.connection, self.scope, Target::parse(target))?;

@@ -1,16 +1,17 @@
-use std::{io::SeekFrom, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use axum::{
     Json,
-    body::{self, Body},
+    body::{self, Body, Bytes},
     extract::{Path, Query},
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
-use capsid_artifact::blob::Blobs;
-use capsid_core::units::MIB;
+use capsid_cluster_protocol::CHUNK_BYTES;
+use capsid_core::{len_u64, units::MIB};
 use capsid_error::{Error, Result};
+use capsid_guest_gateway::blobs::{self, BlobReply, BlobStep, HolderRequest};
 use capsid_host::net;
 use capsid_model::{
     access::ObjectKind,
@@ -20,12 +21,7 @@ use capsid_model::{
         METADATA_HEADER_PREFIX, Object, PIECE_BYTES, Piece, PutRequest, Range, Read, RemoveRequest,
     },
 };
-use tokio::{
-    fs::File,
-    io::{AsyncReadExt, AsyncSeekExt},
-    task,
-};
-use tokio_util::io::ReaderStream;
+use futures_util::stream;
 
 use crate::{
     ApiState,
@@ -67,21 +63,25 @@ async fn remove(
         .await
 }
 
-// Adds a piece of a blob to this controller and answers how much of it is
-// here; an empty piece only asks.
+// Adds a piece of a blob to the first worker that is to hold it and answers
+// how much of it is there; an empty piece only asks.
 async fn receive(
     state: ApiState,
     Path(target): Path<String>,
     Query(piece): Query<Piece>,
     body: Body,
 ) -> Result<Json<u64>> {
-    let bucket = state
+    let (bucket, holders) = state
         .call(control::Admit {
             target,
             digest: piece.digest.clone(),
             bytes: piece.bytes,
         })
         .await?;
+    let first = holders
+        .first()
+        .copied()
+        .ok_or_else(|| Error::busy("no worker can hold the bytes of objects yet"))?;
     capsid_host::with_deadline(PIECE_TIMEOUT, "bucket upload", async move {
         let data = body::to_bytes(body, to_usize(PIECE_BYTES, "bucket piece limit")?)
             .await
@@ -92,20 +92,38 @@ async fn receive(
                 ))
                 .with_source(error)
             })?;
-        let permit = state.session(&state.uploads, "bucket upload")?;
-        let blobs = Blobs::of(&state.root, bucket.project);
-        let held = task::spawn_blocking(move || {
-            let _permit = permit;
-            blobs.receive(&piece, &data)
-        })
-        .await??;
+        let _permit = state.session(&state.uploads, "bucket upload")?;
+        let holders = state.cluster.blob_holders();
+        let mut held = piece.offset;
+        // A holder takes at most a chunk at a time.
+        let mut pieces: Vec<&[u8]> = data.chunks(CHUNK_BYTES).collect();
+        if pieces.is_empty() {
+            pieces.push(&[]);
+        }
+
+        for data in pieces {
+            let request = HolderRequest {
+                project: bucket.project,
+                most: piece.bytes,
+                step: BlobStep::Receive {
+                    digest: piece.digest.clone(),
+                    bytes: piece.bytes,
+                    offset: held,
+                    data: data.to_vec(),
+                },
+            };
+            let BlobReply::Held(now) = holders.step(first, request).await? else {
+                return Err(blobs::unexpected());
+            };
+            held = now;
+        }
         Ok(Json(held))
     })
     .await?
 }
 
-// Writes an object once a majority of controllers holds its blob, which was
-// sent to this one.
+// Writes an object once a majority of the workers that are to hold its blob
+// hold it, the first of which took its pieces.
 async fn put_object(
     state: ApiState,
     Path(target): Path<String>,
@@ -113,22 +131,27 @@ async fn put_object(
 ) -> Result<Json<Object>> {
     let PutRequest { request_id, write } = request;
     write.validate()?;
-    let bucket = state
+    let (bucket, chosen) = state
         .call(control::Admit {
             target: target.clone(),
             digest: write.digest.clone(),
             bytes: write.bytes,
         })
         .await?;
-    state
-        .cluster
-        .replicate_blob(bucket.project, &write.digest, write.bytes)
-        .await?;
+    let holders = blobs::spread(
+        state.cluster.blob_holders().as_ref(),
+        bucket.project,
+        &chosen,
+        &write.digest,
+        write.bytes,
+    )
+    .await?;
     state
         .reply(control::Put {
             target,
             request_id,
             write,
+            holders,
         })
         .await
 }
@@ -171,7 +194,7 @@ async fn get_object(
     Query(query): Query<KeyQuery>,
     headers: HeaderMap,
 ) -> Result<Response> {
-    let (bucket, object) = state
+    let (bucket, object, sources) = state
         .call(control::Head {
             target,
             key: query.key,
@@ -190,12 +213,6 @@ async fn get_object(
         Some(range) => range.within(object.bytes)?,
         None => (0, object.bytes),
     };
-    state
-        .cluster
-        .obtain_blob(bucket.project, &object.digest, object.bytes)
-        .await?;
-    let mut file = File::open(Blobs::of(&state.root, bucket.project).path(&object.digest)).await?;
-    file.seek(SeekFrom::Start(start)).await?;
     answer.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
     let status = if range.is_some() {
         let end = start + length.saturating_sub(1);
@@ -205,7 +222,31 @@ async fn get_object(
     } else {
         StatusCode::OK
     };
-    let body = Body::from_stream(ReaderStream::new(file.take(length)));
+    let holders = state.cluster.blob_holders();
+    let (project, digest, end) = (bucket.project, object.digest.clone(), start + length);
+    let pieces = stream::try_unfold(start, move |offset| {
+        let (holders, sources, digest) = (Arc::clone(&holders), sources.clone(), digest.clone());
+        async move {
+            if offset >= end {
+                return Ok(None);
+            }
+
+            let mut data =
+                blobs::read(holders.as_ref(), project, &sources, &digest, offset).await?;
+            if data.is_empty() {
+                return Err(Error::internal("an object ended before its size"));
+            }
+
+            // A length past `usize` is past the piece too.
+            if let Ok(wanted) = usize::try_from(end - offset) {
+                data.truncate(wanted);
+            }
+
+            let next = offset + len_u64(data.len());
+            Ok::<_, Error>(Some((Bytes::from(data), next)))
+        }
+    });
+    let body = Body::from_stream(pieces);
     Ok((status, answer, body).into_response())
 }
 
@@ -214,7 +255,7 @@ async fn head_object(
     Path(target): Path<String>,
     Query(query): Query<KeyQuery>,
 ) -> Result<Json<Object>> {
-    let (_, object) = state
+    let (_, object, _) = state
         .call(control::Head {
             target,
             key: query.key,

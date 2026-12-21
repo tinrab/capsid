@@ -73,8 +73,8 @@ pub(crate) struct RouteTable {
 
 impl RouteTable {
     // The controller's side: the routes of `node`, keeping only backends on
-    // workers that serve private connections, and the ingress of only those
-    // workers, so that another worker's move does not change this table.
+    // workers that serve private connections, and the ingress of every worker
+    // others reach, since any of them may hold a blob of a bucket.
     pub(crate) fn compile(store: &ControllerStore, nodes: &[Node], node: NodeId) -> Result<Self> {
         // A new leader's first tables keep the backends on workers that are
         // still on their way to it.
@@ -163,10 +163,9 @@ impl RouteTable {
         }
 
         // An instance here that calls durables reaches the sandbox of a key
-        // on any worker.
-        if store.calls_durables(node)? {
-            ingress.extend(workers);
-        }
+        // on any worker, and a write or a read of a bucket's object, or a
+        // copy of its blob, reaches the blob's holders on any worker.
+        ingress.extend(workers);
         Ok(Self {
             routes,
             ingress,

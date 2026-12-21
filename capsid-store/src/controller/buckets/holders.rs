@@ -1,0 +1,300 @@
+// Where the blobs of buckets are: on up to `HOLDERS` workers each. The leader
+// picks a write's holders from the workers it last saw live, and records them
+// once a majority of them hold the blob. A blob whose live holders fall short
+// gets a new one, which copies it from the others; a holder that is gone is
+// forgotten once enough live ones hold the blob; and the rows of a blob that
+// no object names go, so its holders delete their copies.
+
+use std::collections::BTreeSet;
+
+use capsid_core::len_u64;
+use capsid_database::{Result, StoreError, records};
+use capsid_model::{
+    NodeId, ProjectId,
+    bucket::{BLOB_GONE_MS, BlobCopy, HOLDERS, HeldBlob},
+};
+use capsid_protocol::ContentDigest;
+use rusqlite::{Connection, params};
+use uuid::Uuid;
+
+use crate::controller::{ControllerStore, WorkerContact};
+
+const WORKERS: &str = "SELECT node FROM blob_workers ORDER BY node";
+
+const CLEAR_WORKERS: &str = "DELETE FROM blob_workers";
+
+const PUT_WORKER: &str = "INSERT INTO blob_workers (node) VALUES (?1)";
+
+const HELD_BY: &str = "
+    SELECT node FROM blob_holders
+    WHERE project = ?1 AND digest = ?2 AND held = 1
+    ORDER BY node";
+
+const ROWS_OF: &str = "SELECT node FROM blob_holders WHERE project = ?1 AND digest = ?2";
+
+const PUT_HELD: &str = "
+    INSERT INTO blob_holders (project, digest, node, bytes, held) VALUES (?1, ?2, ?3, ?4, 1)
+    ON CONFLICT(project, digest, node) DO UPDATE SET held = 1";
+
+const PUT_WANTED: &str = "
+    INSERT OR IGNORE INTO blob_holders (project, digest, node, bytes, held)
+    VALUES (?1, ?2, ?3, ?4, 0)";
+
+const MARK_HELD: &str =
+    "UPDATE blob_holders SET held = 1 WHERE project = ?1 AND digest = ?2 AND node = ?3";
+
+const COPIES: &str = "
+    SELECT project, digest, bytes FROM blob_holders
+    WHERE node = ?1 AND held = 0
+    ORDER BY project, digest
+    LIMIT ?2";
+
+const KEEPS: &str = "
+    SELECT EXISTS(SELECT 1 FROM blob_holders WHERE project = ?1 AND digest = ?2 AND node = ?3)";
+
+const FORGET_UNNAMED: &str = "
+    DELETE FROM blob_holders
+    WHERE NOT EXISTS (
+        SELECT 1 FROM bucket_objects o
+        WHERE o.project = blob_holders.project AND o.digest = blob_holders.digest)";
+
+// Blobs with fewer than `?2` rows on the live workers `?1`, a JSON list.
+const SHORT: &str = "
+    SELECT project, digest, MAX(bytes) FROM blob_holders
+    GROUP BY project, digest
+    HAVING SUM(node IN (SELECT value FROM json_each(?1))) < ?2
+    LIMIT ?3";
+
+// Blobs that `?2` live workers hold, with rows on workers that aren't live.
+const SETTLED: &str = "
+    SELECT project, digest FROM blob_holders
+    GROUP BY project, digest
+    HAVING SUM(held = 1 AND node IN (SELECT value FROM json_each(?1))) >= ?2
+        AND SUM(node NOT IN (SELECT value FROM json_each(?1))) > 0
+    LIMIT ?3";
+
+const FORGET_GONE: &str = "
+    DELETE FROM blob_holders
+    WHERE project = ?1 AND digest = ?2 AND node NOT IN (SELECT value FROM json_each(?3))";
+
+// The most copies one worker's routes carry, and the most blobs one pass
+// repairs or settles.
+const BATCH: u32 = 64;
+
+fn workers(connection: &Connection) -> Result<Vec<NodeId>> {
+    records::values(connection, WORKERS, [])
+}
+
+// The order in which workers take a new blob: by a hash of each with `seed`,
+// so the same blob goes to the same workers while they stay.
+fn ranked(seed: &str, workers: &[NodeId]) -> Vec<NodeId> {
+    let mut ranked: Vec<(String, NodeId)> = workers
+        .iter()
+        .map(|node| {
+            let score = ContentDigest::of(format!("{seed}/{node}").as_bytes());
+            (score.hex().to_owned(), *node)
+        })
+        .collect();
+    ranked.sort();
+    ranked.into_iter().map(|(_, node)| node).collect()
+}
+
+fn held_by(
+    connection: &Connection,
+    project: ProjectId,
+    digest: &ContentDigest,
+) -> Result<Vec<NodeId>> {
+    records::values(connection, HELD_BY, params![project, digest])
+}
+
+// Records that `holders` hold a blob, as a write commits it.
+pub(crate) fn record(
+    connection: &Connection,
+    project: ProjectId,
+    digest: &ContentDigest,
+    bytes: u64,
+    holders: &[NodeId],
+) -> Result<()> {
+    for node in holders {
+        records::execute(connection, PUT_HELD, params![project, digest, node, bytes])?;
+    }
+    Ok(())
+}
+
+fn json(nodes: &[NodeId]) -> Result<String> {
+    Ok(serde_json::to_string(nodes)?)
+}
+
+impl ControllerStore {
+    // The workers a write sends a blob to, the first of which takes its
+    // bytes: those that already hold the blob, then others by a hash of it,
+    // with the writer's own worker first for a new upload.
+    pub fn blob_holders(
+        &self,
+        project: ProjectId,
+        digest: Option<&ContentDigest>,
+        writer: Option<NodeId>,
+    ) -> Result<Vec<NodeId>> {
+        let live = workers(&self.connection)?;
+        if live.is_empty() {
+            return Err(StoreError::busy(
+                "no worker can hold the bytes of objects yet",
+            ));
+        }
+
+        let mut holders = Vec::new();
+        let seed = if let Some(digest) = digest {
+            for node in held_by(&self.connection, project, digest)? {
+                if live.contains(&node) {
+                    holders.push(node);
+                }
+            }
+            format!("{project}/{digest}")
+        } else {
+            if let Some(writer) = writer.filter(|writer| live.contains(writer)) {
+                holders.push(writer);
+            }
+            Uuid::new_v4().to_string()
+        };
+        for node in ranked(&seed, &live) {
+            if holders.len() >= HOLDERS {
+                break;
+            }
+
+            if !holders.contains(&node) {
+                holders.push(node);
+            }
+        }
+        Ok(holders)
+    }
+
+    // The workers that hold a blob, the live ones first, for a read.
+    pub fn blob_sources(&self, project: ProjectId, digest: &ContentDigest) -> Result<Vec<NodeId>> {
+        let live = workers(&self.connection)?;
+        let mut held = held_by(&self.connection, project, digest)?;
+        held.sort_by_key(|node| !live.contains(node));
+        Ok(held)
+    }
+
+    // The blobs that the leader asks `node` to copy, with where from.
+    pub fn blob_copies(&self, node: NodeId) -> Result<Vec<BlobCopy>> {
+        let wanted: Vec<(ProjectId, ContentDigest, u64)> =
+            records::rows(&self.connection, COPIES, params![node, BATCH], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?;
+        wanted
+            .into_iter()
+            .map(|(project, digest, bytes)| {
+                let sources = held_by(&self.connection, project, &digest)?;
+                Ok(BlobCopy {
+                    project,
+                    digest,
+                    bytes,
+                    sources,
+                })
+            })
+            .collect()
+    }
+
+    // Records the copies that `node` finished.
+    pub fn blobs_copied(&mut self, node: NodeId, copied: &[HeldBlob]) -> Result<()> {
+        if copied.is_empty() {
+            return Ok(());
+        }
+
+        let tx = self.connection.write()?;
+        for blob in copied {
+            records::execute(&tx, MARK_HELD, params![blob.project, blob.digest, node])?;
+        }
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    // Which of the blobs on `node` it keeps; it deletes the others.
+    pub fn blobs_kept(&self, node: NodeId, blobs: &[HeldBlob]) -> Result<Vec<bool>> {
+        blobs
+            .iter()
+            .map(|blob| {
+                records::exists(
+                    &self.connection,
+                    KEEPS,
+                    params![blob.project, blob.digest, node],
+                )
+            })
+            .collect()
+    }
+
+    // Follows the workers: those that take new blobs, the blobs that need
+    // another holder, the holders that are gone, and the blobs no object
+    // names any more.
+    pub fn place_blobs(&mut self, contacts: &[WorkerContact]) -> Result<()> {
+        // A worker that others can't reach holds blobs only on a host where
+        // no worker can be reached, such as a single one.
+        let reachable = contacts.iter().any(|contact| contact.ingress);
+        let candidates: Vec<NodeId> = contacts
+            .iter()
+            .filter(|contact| contact.online && (contact.ingress || !reachable))
+            .map(|contact| contact.node)
+            .collect();
+        let live: Vec<NodeId> = contacts
+            .iter()
+            .filter(|contact| contact.silent_ms < BLOB_GONE_MS && (contact.ingress || !reachable))
+            .map(|contact| contact.node)
+            .collect();
+        let target = len_u64(HOLDERS.min(live.len()));
+        let live_json = json(&live)?;
+
+        let tx = self.connection.write()?;
+        if workers(&tx)? != candidates {
+            records::execute(&tx, CLEAR_WORKERS, [])?;
+            for node in &candidates {
+                records::execute(&tx, PUT_WORKER, [node])?;
+            }
+        }
+
+        records::execute(&tx, FORGET_UNNAMED, [])?;
+        // With no worker live, nothing is copied and no holder forgotten.
+        if live.is_empty() {
+            tx.commit()?;
+            return Ok(());
+        }
+
+        let short: Vec<(ProjectId, ContentDigest, u64)> =
+            records::rows(&tx, SHORT, params![live_json, target, BATCH], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?;
+        for (project, digest, bytes) in short {
+            let rows: BTreeSet<NodeId> = records::values(&tx, ROWS_OF, params![project, digest])?
+                .into_iter()
+                .collect();
+            let sources = held_by(&tx, project, &digest)?;
+            if !sources.iter().any(|node| live.contains(node)) {
+                continue;
+            }
+
+            let mut placed = rows.iter().filter(|node| live.contains(node)).count();
+            for node in ranked(&format!("{project}/{digest}"), &candidates) {
+                if placed >= HOLDERS {
+                    break;
+                }
+
+                if !rows.contains(&node) {
+                    records::execute(&tx, PUT_WANTED, params![project, digest, node, bytes])?;
+                    placed += 1;
+                }
+            }
+        }
+
+        let settled: Vec<(ProjectId, ContentDigest)> =
+            records::rows(&tx, SETTLED, params![live_json, target, BATCH], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+        for (project, digest) in settled {
+            records::execute(&tx, FORGET_GONE, params![project, digest, live_json])?;
+        }
+
+        tx.commit()?;
+        Ok(())
+    }
+}

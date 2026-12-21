@@ -74,7 +74,10 @@ pub enum GuestReply {
 
     Service(ServiceView),
 
-    Next { function: FunctionId, next: Next },
+    Next {
+        function: FunctionId,
+        next: Next,
+    },
 
     Submitted(Submitted),
 
@@ -96,9 +99,13 @@ pub enum GuestReply {
 
     Buckets(Vec<Bucket>),
 
-    // The project of a bucket the instance may use, and the most one of its
-    // objects may hold.
-    Admitted { project: ProjectId, most: u64 },
+    // The project of a bucket the instance may use, the most one of its
+    // objects may hold, and the workers that hold the blob or are to.
+    Admitted {
+        project: ProjectId,
+        most: u64,
+        holders: Vec<NodeId>,
+    },
 
     Object(Box<Object>),
 

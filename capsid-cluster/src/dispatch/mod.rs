@@ -44,6 +44,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) use chunks::{ArtifactSource, UploadTarget};
 
 use crate::{
+    blobs::BlobsRequest,
     edge::{
         Share,
         calls::{self, Decision, RouteCallRequest},
@@ -489,6 +490,26 @@ impl WorkerCall for EnterRequest {
         registry.with_execution(peer, self.session, epoch, now, |_| {
             check_edge(&controllers, store, self.session.node)?;
             Ok(store.enter(&keyring.root()?, &self.host, ticket.hex(), now.wall)?)
+        })
+    }
+}
+
+impl WorkerCall for BlobsRequest {
+    type Reply = Vec<bool>;
+
+    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<Vec<bool>> {
+        let Worker {
+            registry,
+            store,
+            peer,
+            epoch,
+            now,
+            ..
+        } = worker;
+        let node = self.session.node;
+        registry.with_execution(peer, self.session, epoch, now, |_| {
+            store.blobs_copied(node, &self.copied)?;
+            Ok(store.blobs_kept(node, &self.asked)?)
         })
     }
 }

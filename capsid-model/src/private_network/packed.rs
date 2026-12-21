@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     DurableClassId, InstanceId, LedgerId, ServiceId,
+    bucket::BlobCopy,
     error::{Error, Result},
     fault::CallFault,
     load::Wakes,
@@ -51,6 +52,9 @@ pub(crate) struct Packed {
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     faults: Vec<CallFault>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    blob_copies: Vec<BlobCopy>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,6 +179,7 @@ impl From<Routes> for Packed {
             held_ledgers: routes.held_ledgers,
             sleepers: routes.sleepers,
             faults: routes.faults,
+            blob_copies: routes.blob_copies,
         }
     }
 }
@@ -232,6 +237,7 @@ impl TryFrom<Packed> for Routes {
             held_ledgers: packed.held_ledgers,
             sleepers: packed.sleepers,
             faults: packed.faults,
+            blob_copies: packed.blob_copies,
         })
     }
 }
@@ -351,6 +357,12 @@ mod tests {
                 and: [InstanceId::new()].into(),
                 delay_ms: None,
             }],
+            blob_copies: vec![BlobCopy {
+                project: ProjectId::DEFAULT,
+                digest: capsid_protocol::ContentDigest::of(b"blob"),
+                bytes: 4,
+                sources: vec![NodeId::new()],
+            }],
         };
         // One backend admits fewer, and keeps a list of its own.
         routes.serves[0].callers.truncate(1);
@@ -383,6 +395,7 @@ mod tests {
             held_ledgers: Vec::new(),
             sleepers: Vec::new(),
             faults: Vec::new(),
+            blob_copies: Vec::new(),
         });
         packed.backends.clear();
         let bytes = serde_json::to_vec(&packed)?;

@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::BTreeSet,
     fs::{self, File, FileTimes},
     io::{self, ErrorKind, Read, Seek, SeekFrom, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -27,7 +27,7 @@ const PARTIAL: &str = "partial";
 // that reused it, or an upload still going on, touched it within the day.
 pub const GRACE: Duration = Duration::from_hours(24);
 
-// The blobs of one project on a controller, and those on their way in.
+// The blobs of one project on a worker, and those on their way in.
 pub struct Blobs {
     directory: BucketsDir,
 }
@@ -123,9 +123,7 @@ impl Blobs {
             && capsid_host::available_disk_bytes(&self.directory)?
                 < MIN_FREE_BYTES.saturating_add(added)
         {
-            return Err(Error::storage_full(
-                "the controller has no room for the object",
-            ));
+            return Err(Error::storage_full("the worker has no room for the object"));
         }
         Ok(())
     }
@@ -268,7 +266,7 @@ impl Blobs {
 
 fn absent(digest: &ContentDigest, error: io::Error) -> Error {
     if error.kind() == ErrorKind::NotFound {
-        Error::not_found(format!("blob {digest} is not on this controller"))
+        Error::not_found(format!("blob {digest} is not on this worker"))
     } else {
         error.into()
     }
@@ -277,7 +275,7 @@ fn absent(digest: &ContentDigest, error: io::Error) -> Error {
 fn lost_upload(upload: UploadId, error: io::Error) -> Error {
     if error.kind() == ErrorKind::NotFound {
         Error::not_found(format!(
-            "upload {upload} is not on this controller; start it again"
+            "upload {upload} is not on this worker; start it again"
         ))
     } else {
         error.into()
@@ -290,7 +288,7 @@ fn publish(path: &Path, stored: &Path) -> Result<()> {
     Ok(capsid_host::rename_durable(path, stored)?)
 }
 
-// The projects that have blobs on this controller.
+// The projects that have blobs on this worker.
 fn projects(root: &StateRoot) -> Result<Vec<ProjectId>> {
     let Some(entries) = fs::read_dir(root.buckets()).ignore_not_found()? else {
         return Ok(Vec::new());
@@ -308,12 +306,39 @@ fn projects(root: &StateRoot) -> Result<Vec<ProjectId>> {
     Ok(projects)
 }
 
-// Removes what nothing names once it is older than `grace`: blobs, the
-// pieces of copies, and uploads that were given up. A blob is checked and
-// removed under its lock, which a write that reuses it takes to touch it.
+// The blobs here that are older than `grace`, which the sweep asks the
+// leader about.
+pub fn stale(root: &StateRoot, grace: Duration) -> Result<Vec<(ProjectId, ContentDigest)>> {
+    let before = SystemTime::now() - grace;
+    let mut stale = Vec::new();
+    for project in projects(root)? {
+        let blobs = Blobs::of(root, project);
+        let Some(entries) = fs::read_dir(blobs.directory.blobs()).ignore_not_found()? else {
+            continue;
+        };
+        for entry in entries {
+            let entry = entry?;
+            let Some(digest) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| ContentDigest::from_hex(name).ok())
+            else {
+                continue;
+            };
+            if entry.metadata()?.modified()? < before {
+                stale.push((project, digest));
+            }
+        }
+    }
+    Ok(stale)
+}
+
+// Removes the blobs in `dropped`, the pieces of copies, and uploads that were
+// given up, once each is older than `grace`. A blob is checked and removed
+// under its lock, which a write that reuses it takes to touch it.
 pub fn sweep(
     root: &StateRoot,
-    named: &BTreeMap<(ProjectId, ContentDigest), u64>,
+    dropped: &BTreeSet<(ProjectId, ContentDigest)>,
     grace: Duration,
 ) -> Result<()> {
     let before = SystemTime::now() - grace;
@@ -329,7 +354,7 @@ pub fn sweep(
                     .file_name()
                     .to_str()
                     .and_then(|name| ContentDigest::from_hex(name).ok());
-                if digest.is_some_and(|digest| named.contains_key(&(project, digest))) {
+                if digest.is_some_and(|digest| !dropped.contains(&(project, digest))) {
                     continue;
                 }
 

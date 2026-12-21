@@ -1,6 +1,6 @@
 // Buckets from inside a sandbox: named objects that the project's sandboxes
 // share. An object never changes; a put replaces it whole, and is
-// acknowledged once a majority of the controllers hold its bytes.
+// acknowledged once two of the three workers that keep its bytes hold them.
 
 import { randomUUID } from 'node:crypto';
 

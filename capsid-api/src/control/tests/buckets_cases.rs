@@ -31,6 +31,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
             metadata: Default::default(),
             conditions: Default::default(),
         },
+        holders: Vec::new(),
     };
     cases.hidden(&[route::BUCKET_OBJECTS], dispatch(put, core));
     let head = buckets::Head {

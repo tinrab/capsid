@@ -6,7 +6,7 @@ use capsid_egress::{
 };
 use capsid_model::{
     AttemptId, CallId, CheckpointId, CustomObjectId, FunctionId, InstanceId, LedgerId, Name,
-    RequestId, VolumeId,
+    NodeId, RequestId, VolumeId,
     bucket::{Access, Conditions, CopyObject, ListQuery, Write},
     ca::SignRequest,
     event,
@@ -175,12 +175,15 @@ pub enum BucketOperation {
         bytes: Option<u64>,
     },
 
-    // Records an object whose blob a majority of controllers hold.
+    // Records an object whose blob a majority of its holders hold.
     Put {
         #[serde(default)]
         request: Option<RequestId>,
 
         write: Write,
+
+        // The workers that hold its blob.
+        holders: Vec<NodeId>,
     },
 
     Copy {

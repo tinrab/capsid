@@ -750,8 +750,8 @@ impl Client {
         self.post_bytes(path, bytes).await
     }
 
-    // Writes an object of `bytes` whose pieces the controller holds; the
-    // answer waits until a majority of controllers hold them too.
+    // Writes an object of `bytes` whose pieces its first holder has; the
+    // answer waits until a majority of its holders have them.
     pub async fn put_object<T: DeserializeOwned>(
         &self,
         path: &str,

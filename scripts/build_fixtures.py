@@ -178,6 +178,8 @@ def fixtures():
 
     def s3_clients(staging):
         staging.mkdir(parents=True)
+        (staging / "bin").mkdir()
+        shutil.copy(os.environ["CAPSID_LITESTREAM"], staging / "bin/litestream")
         run(
             [
                 "uv",
@@ -265,7 +267,10 @@ def fixtures():
         Fixture(
             "s3-clients",
             FIXTURES / "s3-clients",
-            lambda: {"requirement": S3_CLIENTS},
+            lambda: {
+                "requirement": S3_CLIENTS,
+                "litestream": os.environ["CAPSID_LITESTREAM"],
+            },
             s3_clients,
         ),
         Fixture(

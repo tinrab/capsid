@@ -785,6 +785,19 @@ CREATE TABLE IF NOT EXISTS bucket_objects (
     PRIMARY KEY(bucket, object_key)
 );
 CREATE INDEX IF NOT EXISTS bucket_objects_project ON bucket_objects(project, digest);
+-- The workers that hold each blob of a project's buckets, or that the leader
+-- asked to copy one (`held` 0).
+CREATE TABLE IF NOT EXISTS blob_holders (
+    project TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    node TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    held INTEGER NOT NULL,
+    PRIMARY KEY(project, digest, node)
+);
+CREATE INDEX IF NOT EXISTS blob_holders_node ON blob_holders(node, held);
+-- The workers that new blobs go to, as the leader last saw them.
+CREATE TABLE IF NOT EXISTS blob_workers (node TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS ledger_objects (
     ledger TEXT NOT NULL,
     snapshot INTEGER NOT NULL,

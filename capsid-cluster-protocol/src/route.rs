@@ -29,7 +29,6 @@ pub enum Route {
     Raft,
     JoinController,
     ControllerArtifact,
-    ControllerBlob,
     ControllerKeyring,
     EnrollHost,
     Enroll,
@@ -46,7 +45,7 @@ pub enum Route {
     Artifact,
     Upload,
     DatasetUpload,
-    BucketBlob,
+    Blobs,
     ProjectApi,
     Egress,
     EgressCredential,
@@ -116,11 +115,10 @@ const fn by_role(role: Role, worker: &'static str, proxy: &'static str) -> &'sta
 }
 
 impl Route {
-    const ALL: [Self; 42] = [
+    const ALL: [Self; 41] = [
         Self::Raft,
         Self::JoinController,
         Self::ControllerArtifact,
-        Self::ControllerBlob,
         Self::ControllerKeyring,
         Self::EnrollHost,
         Self::Enroll,
@@ -141,7 +139,7 @@ impl Route {
         Self::Artifact,
         Self::Upload,
         Self::DatasetUpload,
-        Self::BucketBlob,
+        Self::Blobs,
         Self::ProjectApi,
         Self::Egress,
         Self::EgressCredential,
@@ -173,9 +171,6 @@ impl Route {
             Self::Raft => controller("/controller/v1/raft", Control),
             Self::JoinController => controller("/cluster/v1/join-controller", Control),
             Self::ControllerArtifact => controller("/controller/v1/artifact", Bulk),
-            // Asks a controller to hold a blob of a bucket before its object is
-            // written.
-            Self::ControllerBlob => controller("/controller/v1/blob", Bulk),
             Self::ControllerKeyring => controller("/controller/v1/keyring", Control),
             Self::EnrollHost => leader("/controller/v1/enroll-host"),
             Self::Enroll => leader("/cluster/v1/enroll"),
@@ -212,11 +207,11 @@ impl Route {
                 request_limit: UPLOAD_BODY_LIMIT,
                 ..post("/worker/v1/dataset-upload", Leader, Bulk, BODY_LIMIT)
             },
-            // A piece of a bucket object in base64, in either direction.
-            Self::BucketBlob => Attributes {
-                request_limit: UPLOAD_BODY_LIMIT,
-                response_limit: UPLOAD_BODY_LIMIT,
-                ..post("/worker/v1/bucket-blob", Leader, Bulk, BODY_LIMIT)
+            // The blobs of buckets a worker copied, and those it asks whether
+            // to keep.
+            Self::Blobs => Attributes {
+                response_limit: EXECUTION_BODY_LIMIT,
+                ..post("/worker/v1/blobs", Leader, Control, EXECUTION_BODY_LIMIT)
             },
             // A sandbox's or a script's request to the project API, with its
             // body in base64.

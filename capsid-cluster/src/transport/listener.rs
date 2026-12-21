@@ -192,7 +192,6 @@ impl Listener {
                 api,
                 attachments,
                 keyring,
-                controllers: connections,
                 transport_peer: None,
                 transport_protocol: None,
                 certificate: None,

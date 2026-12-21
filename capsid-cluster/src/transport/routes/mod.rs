@@ -1,5 +1,4 @@
 mod attachments;
-mod buckets;
 mod polls;
 mod project_api;
 mod transfers;
@@ -43,6 +42,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use zeroize::Zeroizing;
 
 use crate::{
+    blobs::BlobsRequest,
     controllers::{self, artifacts, keyring},
     dispatch::{Caller, DirectCall, ImageRequest, WorkerCall, WorkerReport, WorkerRequest},
     edge::{
@@ -107,7 +107,6 @@ pub(crate) async fn handle(
         Route::JoinController => json_reply(join(request, connection).await),
         Route::Raft => reply(raft(request, connection).await, JSON),
         Route::ControllerArtifact => reply(controller_artifact(request, connection).await, JSON),
-        Route::ControllerBlob => json_reply(buckets::hold(request, connection).await),
         Route::ControllerKeyring => reply(controller_keyring(request, connection).await, JSON),
         Route::EnrollHost => reply(enroll_host(request, connection).await, JSON),
         Route::Enroll => reply(enroll(request, connection).await, JSON),
@@ -160,7 +159,10 @@ pub(crate) async fn handle(
         Route::DatasetUpload => {
             json_reply(transfers::upload_dataset(request, peer, connection).await)
         }
-        Route::BucketBlob => json_reply(buckets::blob(request, peer, connection).await),
+        Route::Blobs => {
+            worker_call::<BlobsRequest>(request, route, peer, connection, "invalid blobs request")
+                .await
+        }
         Route::ProjectApi => json_reply(project_api::forward(request, peer, connection).await),
         Route::DirectAttachment => reply(direct(request, route, peer, connection).await, JSON),
         Route::ProxyRoutes | Route::ProxyOutbound => {

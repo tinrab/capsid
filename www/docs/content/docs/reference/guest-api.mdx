@@ -184,7 +184,7 @@ A key travels as the `key` query parameter, because it may contain `/`, `?`, and
 | Request                                 | Does                                                                                                       |
 | --------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | `GET /v1/buckets`                       | Lists the sandbox's buckets                                                                                |
-| `PUT /v1/buckets/NAME/objects?key=K`    | Writes the body as the object and returns it, once a majority of controllers hold its bytes                |
+| `PUT /v1/buckets/NAME/objects?key=K`    | Writes the body as the object and returns it, once two of the three workers that keep it hold its bytes    |
 | `GET /v1/buckets/NAME/objects?key=K`    | Returns the object's bytes. Takes `range`, `if-match`, and `if-none-match`                                 |
 | `DELETE /v1/buckets/NAME/objects?key=K` | Deletes the object and returns it, or `null`. Takes `if_match` in the query or `if-match`                  |
 | `GET /v1/buckets/NAME/head?key=K`       | Returns the object without its bytes                                                                       |

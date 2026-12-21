@@ -259,6 +259,11 @@ ROOT = [
         "test_restricted_network.py",
         ["--vm", "--broker", "--workloads", "--scripts"],
     ),
+    ("ledgers-cluster-jailed", "jailed", "test_ledgers.py", ["--cluster"]),
+    ("stateful-cluster-jailed", "jailed", "test_stateful_cluster.py", []),
+    ("example-databases-jailed", "jailed", "test_examples.py", ["databases"]),
+    ("faults-jailed", "jailed", "test_faults.py", []),
+    ("buckets-cluster-jailed", "jailed", "test_buckets.py", ["--cluster"]),
 ]
 
 

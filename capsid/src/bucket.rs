@@ -340,7 +340,7 @@ fn source(file: PathBuf) -> Result<(File, ContentDigest, u64)> {
     Ok((source, digest, bytes))
 }
 
-// Sends the pieces that its controller lacks, then writes the object.
+// Sends the pieces that the object's first holder lacks, then writes the object.
 async fn put(
     client: &Client,
     bucket: &Selector,
@@ -352,7 +352,7 @@ async fn put(
     let blobs = route::bucket_blobs(bucket);
     let mut offset = 0;
     let mut piece = Vec::new();
-    // The first, empty piece asks how much the controller holds.
+    // The first, empty piece asks how much the first holder has.
     loop {
         let target = format!(
             "{blobs}?digest={}&bytes={bytes}&offset={offset}",
