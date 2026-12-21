@@ -122,7 +122,7 @@ def ssh(person, gateway, login, command, config):
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
-    with suite(args, "capsid-sign-in-") as report:
+    with suite(args, "capsid-si-") as report:
         if shutil.which("ssh") is None or shutil.which("ssh-keygen") is None:
             raise Blocked("OpenSSH's ssh and ssh-keygen are not on PATH")
         if shutil.which("openssl") is None:
