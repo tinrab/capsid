@@ -410,9 +410,7 @@ def cluster(
     # The image reaches the other worker first, so that only the checkpoint
     # is still arriving when the fork starts there; on a slow host the copy
     # could otherwise finish while the image does.
-    warm = capsid.Sandbox.create(image, node=nodes[1], cli=cli)
-    warm.stop()
-    warm.remove()
+    capsid.Sandbox.create(image, node=nodes[1], cli=cli).remove()
     started = time.monotonic()
     [away] = box.fork(1, node=nodes[1])
     report["cluster_away_fork_seconds"] = round(time.monotonic() - started, 3)

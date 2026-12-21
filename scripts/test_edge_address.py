@@ -1055,7 +1055,6 @@ def main():
                 *("--capsid", args.capsid, "--assets", args.assets),
                 *("--report-dir", args.report_dir),
             ],
-            # Real root keeps its user namespace, so only the network is private.
             map_root=not jailed(),
         )
         return subprocess.run(argv, env=env).returncode
