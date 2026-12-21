@@ -7,7 +7,7 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@capsid/script": "workspace:*",
+    "@capsidjs/script": "workspace:*",
     "typescript": "^7.0.2"
   }
 }

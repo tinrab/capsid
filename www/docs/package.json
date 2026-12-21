@@ -1,5 +1,5 @@
 {
-  "name": "@capsid/docs",
+  "name": "@capsidjs/docs",
   "private": true,
   "type": "module",
   "sideEffects": false,

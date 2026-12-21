@@ -61,7 +61,7 @@ check:
 build *args:
     cargo build --workspace --locked "$@"
 
-# Build the TypeScript packages and publish them to npm under @capsid; needs `npm login` with rights to the scope.
+# Build the TypeScript packages and publish them to npm under @capsidjs; needs `npm login` with rights to the scope.
 [positional-arguments]
 publish-npm *args:
     pnpm install --frozen-lockfile

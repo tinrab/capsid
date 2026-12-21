@@ -1,4 +1,4 @@
-import type { CapsidEnv, Script } from "@capsid/script";
+import type { CapsidEnv, Script } from "@capsidjs/script";
 
 interface Env extends CapsidEnv {
   GREETING: string;

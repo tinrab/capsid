@@ -186,10 +186,10 @@ with capsid.Sandbox.create(IMAGE) as box:
 `fork` makes a checkpoint that keeps the original running, starts the copies, and removes the checkpoint.
 `box.checkpoint()` keeps the sandbox running too; `box.checkpoint(keep_running=False)` stops it.
 
-The same with [`@capsid/sdk`](/docs/reference/typescript-sdk), which names each copy:
+The same with [`@capsidjs/sdk`](/docs/reference/typescript-sdk), which names each copy:
 
 ```ts
-import { Client } from '@capsid/sdk';
+import { Client } from '@capsidjs/sdk';
 
 const client = await Client.connect();
 const box = await client.createSandbox('docker.io/library/python:3.13-slim');

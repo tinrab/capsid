@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 
-import { CallError, Client, NotFound, PreconditionFailed } from '@capsid/sdk';
+import { CallError, Client, NotFound, PreconditionFailed } from '@capsidjs/sdk';
 
 import { FakeDaemon } from '../src/index.ts';
 

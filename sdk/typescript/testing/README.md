@@ -1,10 +1,10 @@
-# @capsid/testing
+# @capsidjs/testing
 
-A fake [Capsid](https://capsid.rabzelj.com) daemon on a Unix socket that answers the routes `@capsid/sdk` calls from memory, for tests that shouldn't start VMs.
+A fake [Capsid](https://capsid.rabzelj.com) daemon on a Unix socket that answers the routes `@capsidjs/sdk` calls from memory, for tests that shouldn't start VMs.
 
 ```ts
-import { Client } from '@capsid/sdk';
-import { FakeDaemon } from '@capsid/testing';
+import { Client } from '@capsidjs/sdk';
+import { FakeDaemon } from '@capsidjs/testing';
 
 const daemon = await FakeDaemon.start();
 const client = await Client.connect({ socket: daemon.socket });

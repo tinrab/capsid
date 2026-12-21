@@ -1,15 +1,15 @@
 ---
 title: TypeScript SDK
-description: The @capsid/sdk, @capsid/testing, and @capsid/script packages, for driving sandboxes, functions, and objects from Node and for writing scripts in TypeScript.
+description: The @capsidjs/sdk, @capsidjs/testing, and @capsidjs/script packages, for driving sandboxes, functions, and objects from Node and for writing scripts in TypeScript.
 ---
 
-Three packages under `@capsid` cover TypeScript:
+Three packages under `@capsidjs` cover TypeScript:
 
 | Package           | For                                                                                                     |
 | ----------------- | ------------------------------------------------------------------------------------------------------- |
-| `@capsid/sdk`     | A client of the daemon's HTTP API, and `@capsid/sdk/guest` for programs inside a sandbox                |
-| `@capsid/testing` | A fake daemon on a Unix socket that answers the routes the SDK calls from memory, for tests             |
-| `@capsid/script`  | The types of a [script](/docs/reference/script)'s handlers, `env`, and `ctx`, for scripts in TypeScript |
+| `@capsidjs/sdk`     | A client of the daemon's HTTP API, and `@capsidjs/sdk/guest` for programs inside a sandbox                |
+| `@capsidjs/testing` | A fake daemon on a Unix socket that answers the routes the SDK calls from memory, for tests             |
+| `@capsidjs/script`  | The types of a [script](/docs/reference/script)'s handlers, `env`, and `ctx`, for scripts in TypeScript |
 
 Each is ESM only, has no runtime dependencies, and needs Node 22.18 or later.
 The request and reply types come from the Rust model, so a field that the API adds appears in the SDK's types with the release that adds it.
@@ -17,7 +17,7 @@ The request and reply types come from the Rust model, so a field that the API ad
 ## Connecting
 
 ```ts
-import { Client } from '@capsid/sdk';
+import { Client } from '@capsidjs/sdk';
 
 const client = await Client.connect();
 console.log((await client.whoami()).principal);
@@ -145,10 +145,10 @@ The names are those of the [Python SDK](/docs/reference/python-sdk#connection-an
 
 ## Inside a sandbox
 
-`@capsid/sdk/guest` has the [guest API](/docs/reference/guest-api) of the sandbox the program runs in, as `capsid.guest` does in Python: `identity`, `token`, `certificate`, `result`, `brokers`, `events`, `lifecycle`, `hold`, `service` and `follow`, `spawn` and `children` with their `Child`, and `operator`.
+`@capsidjs/sdk/guest` has the [guest API](/docs/reference/guest-api) of the sandbox the program runs in, as `capsid.guest` does in Python: `identity`, `token`, `certificate`, `result`, `brokers`, `events`, `lifecycle`, `hold`, `service` and `follow`, `spawn` and `children` with their `Child`, and `operator`.
 
 ```ts
-import { operator } from '@capsid/sdk/guest';
+import { operator } from '@capsidjs/sdk/guest';
 
 await operator('counter', async (object, ctx) => {
   ctx.status({ seen: object.spec });
@@ -162,8 +162,8 @@ await operator('counter', async (object, ctx) => {
 ## Testing
 
 ```ts
-import { Client } from '@capsid/sdk';
-import { FakeDaemon } from '@capsid/testing';
+import { Client } from '@capsidjs/sdk';
+import { FakeDaemon } from '@capsidjs/testing';
 
 const daemon = await FakeDaemon.start({ functions: { add: (args) => args[0] + args[1] } });
 const client = await Client.connect({ socket: daemon.socket });
@@ -181,7 +181,7 @@ Objects, events, tokens, and grants are kept as given, with no reconciler and no
 ## Scripts in TypeScript
 
 ```ts
-import type { CapsidEnv, Script } from '@capsid/script';
+import type { CapsidEnv, Script } from '@capsidjs/script';
 
 interface Env extends CapsidEnv {
   GREETING: string;
@@ -194,7 +194,7 @@ export default {
 } satisfies Script<Env>;
 ```
 
-`@capsid/script` has only types: `Script`, the handlers, `ExecutionContext` and `ReconcileContext`, `CustomObject`, the bindings `Bucket`, `KmsKey`, `CertificateAuthority`, `RemoteFunction`, `DurableNamespace`, `ProjectApi`, and `Sandboxes`, and, for durable classes, `DurableObject`, `DurableContext`, and `Storage`.
+`@capsidjs/script` has only types: `Script`, the handlers, `ExecutionContext` and `ReconcileContext`, `CustomObject`, the bindings `Bucket`, `KmsKey`, `CertificateAuthority`, `RemoteFunction`, `DurableNamespace`, `ProjectApi`, and `Sandboxes`, and, for durable classes, `DurableObject`, `DurableContext`, and `Storage`.
 Compile the script with `tsc` and deploy the output, naming it in `main` and `modules`:
 
 ```toml title="script.toml"

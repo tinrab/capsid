@@ -1,7 +1,7 @@
 # Capsid docs
 
 The Capsid documentation site, built with [Fumadocs](https://fumadocs.dev) on TanStack Start and served from a Cloudflare Worker at https://capsid.rabzelj.com.
-It is the `@capsid/docs` package of the pnpm and Turborepo workspace at the repository's root.
+It is the `@capsidjs/docs` package of the pnpm and Turborepo workspace at the repository's root.
 Install from the root, then run the commands below from `www/docs`:
 
 ```sh

@@ -181,7 +181,7 @@ importers:
 
   examples/scripts/typed:
     devDependencies:
-      '@capsid/script':
+      '@capsidjs/script':
         specifier: workspace:*
         version: link:../../../sdk/typescript/script
       typescript:
@@ -220,7 +220,7 @@ importers:
 
   sdk/typescript/testing:
     devDependencies:
-      '@capsid/sdk':
+      '@capsidjs/sdk':
         specifier: workspace:*
         version: link:../sdk
       '@types/node':

@@ -15,7 +15,7 @@ fetch follows the host's egress policy, that a cron slot runs on one host
 only, that logs carry one record per invocation, that a request in flight
 keeps its version, that a secret stays out of logs and inspection, and
 that a script reads and writes a bucket that its `[buckets]` table binds.
-A script written in TypeScript against `@capsid/script` deploys once `tsc`
+A script written in TypeScript against `@capsidjs/script` deploys once `tsc`
 compiles it. A script calls the project API through `env.CAPSID` with only the roles
 granted to it, starts a job sandbox within its `[sandboxes]` budget and reads
 its output, and its `event` handler receives the project's instance events.
@@ -871,7 +871,7 @@ def typed(report, deploy, known, fetch, base):
     """A script written in TypeScript deploys once `tsc` compiles it."""
     copy = base / "typed"
     shutil.copytree(TYPED, copy, ignore=shutil.ignore_patterns("node_modules", "dist"))
-    # It compiles in place, where `@capsid/script` resolves, into the copy.
+    # It compiles in place, where `@capsidjs/script` resolves, into the copy.
     compiler = TYPED / "node_modules/.bin/tsc"
     built = subprocess.run(
         [compiler, "-p", TYPED, "--outDir", copy / "dist"],

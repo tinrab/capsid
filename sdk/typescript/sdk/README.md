@@ -1,10 +1,10 @@
-# @capsid/sdk
+# @capsidjs/sdk
 
 Drive [Capsid](https://capsid.rabzelj.com) from Node: sandboxes with commands, files, interactive sessions, checkpoints, and forks; functions; objects of custom kinds; events; projects, tokens, and grants.
-`@capsid/sdk/guest` is the guest API for programs inside a sandbox.
+`@capsidjs/sdk/guest` is the guest API for programs inside a sandbox.
 
 ```ts
-import { Client } from '@capsid/sdk';
+import { Client } from '@capsidjs/sdk';
 
 const client = await Client.connect();
 const sandbox = await client.createSandbox('python:3.13-slim');
