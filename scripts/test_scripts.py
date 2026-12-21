@@ -14,7 +14,8 @@ that CPU and memory limits stop an invocation and the next one runs, that
 fetch follows the host's egress policy, that a cron slot runs on one host
 only, that logs carry one record per invocation, that a request in flight
 keeps its version, that a secret stays out of logs and inspection, and
-that a script reads and writes a bucket that its `[buckets]` table binds.
+that a script reads and writes a bucket that its `[buckets]` table binds,
+and claims, appends to, and reads a ledger that its `[ledgers]` table binds.
 A script written in TypeScript against `@capsidjs/script` deploys once `tsc`
 compiles it. A script calls the project API through `env.CAPSID` with only the roles
 granted to it, starts a job sandbox within its `[sandboxes]` budget and reads
@@ -401,6 +402,7 @@ def main():
             written.stdout == "hello" and kept.returncode != 0,
         )
 
+        ledgered(report, session, script, deploy, known, fetch)
         typed(report, deploy, known, fetch, base)
         operator(report, session, script, deploy, known, fetch, args)
         counter(report, session, script, deploy, known, fetch, base)
@@ -777,9 +779,11 @@ def main():
             "packaged",
             "stored",
             "typed",
+            "ledgered",
         ):
             session.json("script", "rm", name)
         session.json("bucket", "rm", "assets")
+        session.json("ledger", "rm", "journal")
         session.command("route", "rm", "hello")
         session.wait(lambda: session.json("ps") == [], timeout=180)
         report.check(
@@ -865,6 +869,58 @@ events = ["instance"]
 [buckets]
 FILES = "assets"
 """
+
+
+def ledgered(report, session, script, deploy, known, fetch):
+    """A script claims a ledger its `[ledgers]` table binds, appends under the
+    claim, reads the entries back, and a read-only binding refuses a write."""
+    session.command("ledger", "create", "journal")
+    source = script(
+        "ledgered",
+        """export default {
+            async fetch(request, env) {
+                const { epoch } = await env.JOURNAL.claim();
+                const appended = await env.JOURNAL.append(["one", "two"], { epoch });
+                const page = await env.JOURNAL.read({ from: appended.start });
+                const tail = await env.JOURNAL.tail({ linearizable: true });
+                let refused = "";
+                try {
+                    await env.WATCHED.append("three");
+                } catch (error) {
+                    refused = String(error);
+                }
+                await env.JOURNAL.release({ epoch });
+                return Response.json({
+                    entries: page.entries.map((entry) => new TextDecoder().decode(entry.data)),
+                    epoch: page.entries[0].epoch === epoch,
+                    tail: tail.next === appended.end + 1,
+                    refused: refused !== "",
+                });
+            },
+        };""",
+        settings='[ledgers]\nJOURNAL = "journal"\nWATCHED = "journal:read"\n',
+    )
+    deploy(source)
+    known("ledgered")
+
+    def answered():
+        # The script host's worker calls the ledger once its route arrives.
+        reply = fetch("ledgered", expected=None)
+        return reply.returncode == 0 and json.loads(reply.stdout)
+
+    reply = session.wait(answered, timeout=60, interval=1)
+    report.check(
+        "a script claims a ledger it binds, appends, and reads the entries back",
+        reply
+        == {"entries": ["one", "two"], "epoch": True, "tail": True, "refused": True},
+    )
+    read = session.command("--json", "ledger", "read", "journal")
+    kinds = [json.loads(line)["kind"] for line in read.splitlines() if line.strip()]
+    kept = session.execute("ledger", "rm", "journal", expected=None)
+    report.check(
+        "the entries are the ledger's, and the binding keeps the ledger",
+        kinds[-4:] == ["claim", "data", "data", "release"] and kept.returncode != 0,
+    )
 
 
 def typed(report, deploy, known, fetch, base):

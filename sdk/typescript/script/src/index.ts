@@ -157,6 +157,99 @@ export interface KmsKey {
   publicKey(): Promise<{ publicKey: string; version: number }>;
 }
 
+// Who wrote an entry: the operator, or an attempt of a sandbox.
+export type Writer = { kind: 'operator' } | { kind: 'attempt'; instance: string; attempt: string };
+
+export interface LedgerEntry {
+  index: number;
+  generation: number;
+  epoch: number;
+  kind: 'data' | 'claim' | 'release';
+  writer: Writer;
+  request: string;
+  committed_ms: number;
+  size_bytes: number;
+  data: Uint8Array;
+}
+
+export interface SnapshotRef {
+  index: number;
+  size_bytes: number;
+  digest: string;
+  epoch: number;
+  holder?: Writer;
+  objects?: boolean;
+}
+
+// A bucket object a snapshot names, at the ETag it had.
+export interface SnapshotObject {
+  bucket: string;
+  key: string;
+  etag: string;
+}
+
+export interface LedgerPage {
+  next: number;
+  tail: number;
+  // Set when the read started below the trim point.
+  snapshot: SnapshotRef | null;
+  entries: LedgerEntry[];
+}
+
+export interface Appended {
+  start: number;
+  end: number;
+  tail: number;
+  epoch: number;
+}
+
+export interface LedgerTail {
+  first: number;
+  next: number;
+  epoch: number;
+  holder?: { writer: Writer; state: 'running' | 'stopped' | 'unknown' };
+  snapshot?: SnapshotRef;
+}
+
+// A ledger that `[ledgers]` binds. The binding keeps no epoch, since every
+// invocation shares it: a write under a claim names the epoch the claim
+// answered.
+export interface Ledger {
+  append(
+    entries: Data | Data[],
+    options?: { epoch?: number; expectNext?: number; requestId?: string },
+  ): Promise<Appended>;
+  read(options?: { from?: number; limit?: number; wait?: number }): Promise<LedgerPage>;
+  follow(from?: number): AsyncIterable<LedgerEntry | { snapshot: SnapshotRef }>;
+  tail(options?: { linearizable?: boolean }): Promise<LedgerTail>;
+  claim(options?: {
+    expectNext?: number;
+    requestId?: string;
+  }): Promise<{ epoch: number; index: number }>;
+  release(options: {
+    epoch: number;
+    requestId?: string;
+  }): Promise<{ epoch: number; index: number }>;
+  trim(
+    through: number,
+    options?: { epoch?: number; requestId?: string },
+  ): Promise<{ first: number }>;
+  putSnapshot(
+    index: number,
+    data: Data,
+    options?: { epoch?: number; requestId?: string },
+  ): Promise<SnapshotRef>;
+  putSnapshotObjects(
+    index: number,
+    objects: SnapshotObject[],
+    options?: { epoch?: number; requestId?: string },
+  ): Promise<SnapshotRef>;
+  snapshot(
+    index?: number | 'latest',
+  ): Promise<{ index: number; digest: string; objects: boolean; data: Uint8Array }>;
+  snapshots(): Promise<SnapshotRef[]>;
+}
+
 // A certificate authority that `[ca]` binds.
 export interface CertificateAuthority {
   issue(options: { names?: string[]; csr?: string; lifetimeSeconds?: number }): Promise<{

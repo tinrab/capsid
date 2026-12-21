@@ -122,6 +122,11 @@ pub enum GuestOperation {
         wait_ms: u64,
     },
 
+    // The ledger the acting script binds as `name`, pinned to its ID.
+    ScriptLedger {
+        name: String,
+    },
+
     // Keeps the bucket objects that the snapshot of a ledger the caller binds
     // to append names, before the snapshot goes to the sequencer.
     KeepSnapshotObjects {

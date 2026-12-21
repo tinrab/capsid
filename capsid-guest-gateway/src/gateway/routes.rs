@@ -1091,11 +1091,20 @@ async fn exec_status(
     command_result(&context, &name, query.replica, request, status, deadline).await
 }
 
-// The ledger a sandbox binds as `name`, if the binding gives `access`.
-fn ledger(context: &Context, name: &str, access: Access) -> Result<Ledger> {
-    let binding = binding(context, name)?;
+// The ledger a sandbox binds as `name`, or the script a script host's
+// request acts for, if the binding gives `access`.
+async fn ledger(context: &Context, name: &str, access: Access) -> Result<Ledger> {
+    let binding = match context.script.get() {
+        Some(_) => {
+            let operation = GuestOperation::ScriptLedger {
+                name: name.to_owned(),
+            };
+            ask::<Binding>(context, operation).await?
+        }
+        None => binding(context, name)?.clone(),
+    };
     if access == Access::Append && binding.access != Access::Append {
-        return Err(Error::denied("this sandbox binds the ledger read-only"));
+        return Err(Error::denied("the ledger is bound read-only"));
     }
 
     let instance = &context.attempt.instance;
@@ -1118,7 +1127,7 @@ async fn append(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Response> {
-    let ledger = ledger(&context, &name, Access::Append)?;
+    let ledger = ledger(&context, &name, Access::Append).await?;
     let request = request_id(&headers)?;
     Ok(ledger
         .append(request, parameters(query)?, &headers, body)
@@ -1130,7 +1139,8 @@ async fn read(
     Path(name): Path<String>,
     query: Parameters<ReadQuery>,
 ) -> Result<Response> {
-    Ok(ledger(&context, &name, Access::Read)?
+    Ok(ledger(&context, &name, Access::Read)
+        .await?
         .read(parameters(query)?)
         .await)
 }
@@ -1140,7 +1150,8 @@ async fn tail(
     Path(name): Path<String>,
     query: Parameters<TailQuery>,
 ) -> Result<Response> {
-    Ok(ledger(&context, &name, Access::Read)?
+    Ok(ledger(&context, &name, Access::Read)
+        .await?
         .tail(parameters(query)?)
         .await)
 }
@@ -1151,7 +1162,7 @@ async fn claim(
     query: Parameters<ClaimQuery>,
     headers: HeaderMap,
 ) -> Result<Response> {
-    let ledger = ledger(&context, &name, Access::Append)?;
+    let ledger = ledger(&context, &name, Access::Append).await?;
     Ok(ledger
         .claim(request_id(&headers)?, parameters(query)?)
         .await)
@@ -1163,7 +1174,7 @@ async fn release(
     query: Parameters<EpochQuery>,
     headers: HeaderMap,
 ) -> Result<Response> {
-    let ledger = ledger(&context, &name, Access::Append)?;
+    let ledger = ledger(&context, &name, Access::Append).await?;
     Ok(ledger
         .release(request_id(&headers)?, parameters(query)?)
         .await)
@@ -1175,7 +1186,7 @@ async fn trim(
     query: Parameters<TrimQuery>,
     headers: HeaderMap,
 ) -> Result<Response> {
-    let ledger = ledger(&context, &name, Access::Append)?;
+    let ledger = ledger(&context, &name, Access::Append).await?;
     Ok(ledger.trim(request_id(&headers)?, parameters(query)?).await)
 }
 
@@ -1186,7 +1197,7 @@ async fn put_snapshot(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Response> {
-    let ledger = ledger(&context, &name, Access::Append)?;
+    let ledger = ledger(&context, &name, Access::Append).await?;
     let (body, objects) = snapshot_objects(&headers, body).await?;
     let kept = objects.is_some();
     if let Some(objects) = objects {
@@ -1207,7 +1218,10 @@ async fn snapshots(
     State(context): State<Arc<Context>>,
     Path(name): Path<String>,
 ) -> Result<Response> {
-    Ok(ledger(&context, &name, Access::Read)?.snapshots().await)
+    Ok(ledger(&context, &name, Access::Read)
+        .await?
+        .snapshots()
+        .await)
 }
 
 async fn get_snapshot(
@@ -1215,7 +1229,8 @@ async fn get_snapshot(
     Path((name, index)): Path<(String, String)>,
 ) -> Result<Response> {
     let index = snapshot_index(&index)?;
-    Ok(ledger(&context, &name, Access::Read)?
+    Ok(ledger(&context, &name, Access::Read)
+        .await?
         .get_snapshot(index)
         .await)
 }

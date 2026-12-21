@@ -85,7 +85,12 @@ const BINDINGS: &str = "
             JOIN workloads w ON w.id = r.workload,
             json_each(r.record, '$.spec.ledgers')
             WHERE w.project = ?3 AND w.name IS NOT NULL
-                AND json_extract(json_each.value, '$.name') = ?2)";
+                AND json_extract(json_each.value, '$.name') = ?2)
+        + (SELECT COUNT(*) FROM script_versions v
+            JOIN scripts s ON s.id = v.script,
+            json_each(v.record, '$.spec.ledgers')
+            WHERE s.removed_at IS NULL
+                AND json_extract(json_each.value, '$.ledger') = ?1)";
 
 impl Named for Ledger {
     type Id = LedgerId;

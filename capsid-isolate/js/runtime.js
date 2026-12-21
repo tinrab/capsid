@@ -1761,6 +1761,138 @@
     Object.entries(guest.kms).map(([binding, name]) => [binding, kmsBinding(binding, name)]),
   );
 
+  // Entries travel as frames: each one's length as a big-endian u32, then
+  // its bytes.
+  const toFrames = (parts) => {
+    const bytes = parts.map((part) =>
+      typeof part === "string" ? encodeText(part) : viewBytes(part),
+    );
+    const framed = new Uint8Array(bytes.reduce((sum, part) => sum + 4 + part.length, 0));
+    const view = new DataView(framed.buffer);
+    let offset = 0;
+    for (const part of bytes) {
+      view.setUint32(offset, part.length);
+      framed.set(part, offset + 4);
+      offset += 4 + part.length;
+    }
+    return framed;
+  };
+
+  const fromFrames = (framed) => {
+    const view = new DataView(framed.buffer, framed.byteOffset, framed.byteLength);
+    const parts = [];
+    for (let offset = 0; offset < framed.length;) {
+      const length = view.getUint32(offset);
+      parts.push(framed.slice(offset + 4, offset + 4 + length));
+      offset += 4 + length;
+    }
+    return parts;
+  };
+
+  // A ledger of the project. The binding keeps no epoch, since every
+  // invocation shares it: a write under a claim names the epoch the claim
+  // answered.
+  const ledgerBinding = (binding) => {
+    const what = `ledger ${binding}`;
+    const path = (route) => `/ledgers/${encodeURIComponent(binding)}${route}`;
+    const write = async (route, params, options = {}) => {
+      const headers = { [REQUEST_HEADER]: options.requestId ?? randomUUID() };
+      if (options.contentType) headers["content-type"] = options.contentType;
+      const response = await guestCall(options.method ?? "POST", path(route) + query(params), {
+        headers,
+        body: options.body,
+      });
+      if (!response.ok) throw await failureOf(response, what);
+      return response.json();
+    };
+    const read = async ({ from = 1, limit, wait } = {}) => {
+      const waitMs = wait === undefined ? undefined : Math.round(wait * 1000);
+      const response = await guestCall(
+        "GET",
+        path("/entries") + query({ from, limit, wait_ms: waitMs }),
+      );
+      if (!response.ok) throw await failureOf(response, what);
+      const [head, ...bodies] = fromFrames(new Uint8Array(await response.arrayBuffer()));
+      const page = JSON.parse(ops.decode(head, false));
+      return {
+        next: page.next,
+        tail: page.tail,
+        snapshot: page.snapshot ?? null,
+        entries: page.entries.map((header, index) => ({ ...header, data: bodies[index] })),
+      };
+    };
+    return Object.freeze({
+      append: (entries, { epoch, expectNext, requestId } = {}) =>
+        write(
+          "/entries",
+          { epoch, expect_next: expectNext },
+          {
+            requestId,
+            contentType: guest.entriesType,
+            body: toFrames(Array.isArray(entries) ? entries : [entries]),
+          },
+        ),
+      read,
+      // The entries from `from` on as they are appended; where they were
+      // trimmed, the snapshot that holds them comes first.
+      follow: async function* (from = 1) {
+        let next = from;
+        for (;;) {
+          const page = await read({ from: next, wait: 30 });
+          if (page.snapshot && page.snapshot.index >= next) yield { snapshot: page.snapshot };
+          yield* page.entries;
+          next = page.next;
+        }
+      },
+      tail: ({ linearizable } = {}) =>
+        guestJson("GET", path("/tail") + query({ linearizable }), undefined, what),
+      claim: ({ expectNext, requestId } = {}) =>
+        write("/claim", { expect_next: expectNext }, { requestId }),
+      release: ({ epoch, requestId }) => write("/release", { epoch }, { requestId }),
+      trim: (through, { epoch, requestId } = {}) =>
+        write("/trim", { through, epoch }, { requestId }),
+      putSnapshot: (index, data, { epoch, requestId } = {}) =>
+        write(
+          `/snapshots/${index}`,
+          { epoch },
+          {
+            method: "PUT",
+            requestId,
+            contentType: "application/octet-stream",
+            body: typeof data === "string" ? encodeText(data) : viewBytes(data),
+          },
+        ),
+      putSnapshotObjects: (index, objects, { epoch, requestId } = {}) =>
+        write(
+          `/snapshots/${index}`,
+          { epoch },
+          {
+            method: "PUT",
+            requestId,
+            contentType: guest.snapshotObjectsType,
+            body: JSON.stringify(objects),
+          },
+        ),
+      snapshot: async (index = "latest") => {
+        const response = await guestCall("GET", path(`/snapshots/${index}`));
+        if (!response.ok) throw await failureOf(response, what);
+        return {
+          index: Number(response.headers.get(guest.snapshotIndexHeader)),
+          digest: response.headers.get(guest.snapshotDigestHeader),
+          objects: (response.headers.get("content-type") ?? "").startsWith(
+            guest.snapshotObjectsType,
+          ),
+          data: new Uint8Array(await response.arrayBuffer()),
+        };
+      },
+      snapshots: () => guestJson("GET", path("/snapshots"), undefined, what),
+    });
+  };
+
+  const ledgerBindings = Object.fromEntries(
+    guest.ledgers.map((binding) => [binding, ledgerBinding(binding)]),
+  );
+
   // A function of the project, called with JSON arguments; its JSON result
   // comes back as a value.
   const functionBinding = (binding, name) => {
@@ -1932,6 +2064,7 @@
     ...functionBindings,
     ...kmsBindings,
     ...caBindings,
+    ...ledgerBindings,
     [guest.api]: api,
     ...(guest.sandboxes ? { [guest.sandboxes]: sandboxes(guest.sandboxes) } : {}),
   });

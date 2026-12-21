@@ -7,7 +7,7 @@ use capsid_model::{
     event,
     function::{Answer, KeptPart, Next, Part, Payload, Receipt, Slept, StreamPage, Submitted},
     kind::{CustomObject, Work},
-    kms,
+    kms, ledger,
     private_network::ServiceView,
     script::{Claimed, EventLease, HostView, LoadedVersion},
 };
@@ -114,6 +114,9 @@ pub enum GuestReply {
 
     Signed(ca::Signed),
 
+    // A ledger the acting script binds.
+    Ledger(ledger::Binding),
+
     Done,
 }
 
@@ -192,6 +195,7 @@ replies! {
     Issued(issued) => Issued = issued;
     Bundle(bundle) => ca::Bundle = bundle;
     Signed(signed) => ca::Signed = signed;
+    Ledger(binding) => ledger::Binding = binding;
 }
 
 impl TryFrom<GuestReply> for Next {

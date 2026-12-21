@@ -5,9 +5,14 @@ use capsid_model::{
     bucket::METADATA_HEADER_PREFIX,
     durable::METHOD_HEADER,
     kind::OWNER_HEADER,
+    ledger::SNAPSHOT_OBJECTS_TYPE,
     script::{API_BINDING, LoadedVersion, SANDBOXES_BINDING},
 };
-use capsid_protocol::{guest::REQUEST_HEADER, network::BROKER_URL};
+use capsid_protocol::{
+    entries,
+    guest::{REQUEST_HEADER, SNAPSHOT_DIGEST_HEADER, SNAPSHOT_INDEX_HEADER},
+    network::BROKER_URL,
+};
 use hyper::body::Bytes;
 use serde::Serialize;
 use v8::json;
@@ -45,6 +50,16 @@ struct DurableBindings<'a> {
 #[serde(rename_all = "camelCase")]
 struct GuestBindings<'a> {
     buckets: Vec<&'a str>,
+
+    ledgers: Vec<&'a str>,
+
+    entries_type: &'a str,
+
+    snapshot_objects_type: &'a str,
+
+    snapshot_index_header: &'a str,
+
+    snapshot_digest_header: &'a str,
 
     functions: BTreeMap<&'a str, &'a str>,
 
@@ -357,6 +372,11 @@ fn runtime<'s>(
     })?;
     let guest = serde_json::to_string(&GuestBindings {
         buckets: version.buckets.keys().map(String::as_str).collect(),
+        ledgers: version.ledgers.keys().map(String::as_str).collect(),
+        entries_type: entries::CONTENT_TYPE,
+        snapshot_objects_type: SNAPSHOT_OBJECTS_TYPE,
+        snapshot_index_header: SNAPSHOT_INDEX_HEADER,
+        snapshot_digest_header: SNAPSHOT_DIGEST_HEADER,
         functions: version
             .functions
             .iter()

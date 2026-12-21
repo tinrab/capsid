@@ -7,6 +7,23 @@ import { Internal, NotFound } from '../errors.ts';
 import type { CustomObject } from '../generated/api.ts';
 import { type Request, Transport, guestTarget } from '../transport.ts';
 
+export { Bucket, buckets, type BucketObject, type Listing } from './bucket.ts';
+export {
+  Ledger,
+  UnknownOutcome,
+  ENTRIES,
+  SNAPSHOT_OBJECTS,
+  decodeFrames,
+  encodeFrames,
+  type Appended,
+  type Entry,
+  type Page,
+  type Snapshot,
+  type SnapshotObject,
+  type SnapshotRef,
+  type Tail,
+  type Writer,
+} from './ledger.ts';
 export { operator, type Reconcile, type ReconcileContext } from './operator.ts';
 
 let shared: Transport | undefined;

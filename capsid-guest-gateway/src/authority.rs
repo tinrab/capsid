@@ -157,13 +157,26 @@ impl Caller<'_> {
         }
     }
 
+    fn script_ledger(&self, name: &str) -> Result<ledger::Binding> {
+        let Some((script, spec)) = &self.script else {
+            return Err(Error::denied(
+                "only a script binds ledgers by its own names",
+            ));
+        };
+        spec.ledgers.get(name).cloned().ok_or_else(|| {
+            Error::not_found(format!("script {} binds no ledger {name}", script.name))
+        })
+    }
+
     // Refuses unless the caller binds `ledger` to append.
     fn appends_to(&self, ledger: LedgerId) -> Result<()> {
-        if self.script.is_none()
-            && self.instance.spec.ledgers.iter().any(|binding| {
-                binding.ledger == Some(ledger) && binding.access == ledger::Access::Append
-            })
-        {
+        let bindings: Vec<&ledger::Binding> = match &self.script {
+            Some((_, spec)) => spec.ledgers.values().collect(),
+            None => self.instance.spec.ledgers.iter().collect(),
+        };
+        if bindings.iter().any(|binding| {
+            binding.ledger == Some(ledger) && binding.access == ledger::Access::Append
+        }) {
             return Ok(());
         }
         Err(Error::denied(format!(
@@ -241,6 +254,7 @@ fn dispatch(
         GuestOperation::Kms { name, operation } => {
             kms(store, keyring, caller, name, operation).map(GuestReply::Kms)
         }
+        GuestOperation::ScriptLedger { name } => caller.script_ledger(name).map(GuestReply::Ledger),
         GuestOperation::KeepSnapshotObjects {
             ledger,
             index,

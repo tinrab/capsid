@@ -71,6 +71,7 @@ fn version(modules: Vec<Module>, limits: Limits) -> Result<Arc<LoadedVersion>> {
         kms: BTreeMap::new(),
         ca: BTreeMap::new(),
         functions: BTreeMap::new(),
+        ledgers: BTreeMap::new(),
         sandboxes: false,
         events: BTreeSet::new(),
         limits,
