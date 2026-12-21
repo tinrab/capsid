@@ -2,7 +2,7 @@ use std::{
     collections::BTreeMap,
     future, io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, atomic::AtomicBool},
+    sync::{Arc, Mutex},
 };
 
 use capsid_database::{AuthorityEpoch, Result, StoreError, schema, sql::Transactions};
@@ -27,7 +27,9 @@ pub(crate) struct Replica {
     pub(crate) epoch: AuthorityEpoch,
     pub(crate) paths: BTreeMap<Database, PathBuf>,
     pub(crate) writers: BTreeMap<Database, Mutex<()>>,
-    pub(crate) poisoned: Arc<AtomicBool>,
+    // Set once a write may or may not have been accepted, after which this
+    // replica's databases can't be trusted until the process starts again.
+    pub(crate) poisoned: watch::Sender<bool>,
 
     pub(crate) commits: Arc<Commits>,
     _ephemeral: Option<tempfile::TempDir>,
@@ -81,6 +83,18 @@ impl Authority {
         self.0.group.stop();
     }
 
+    pub fn is_poisoned(&self) -> bool {
+        *self.0.poisoned.borrow()
+    }
+
+    // Returns once a write went without an answer, after which only a restart,
+    // which applies the committed log again, makes the databases usable.
+    pub async fn poisoned(&self) {
+        let mut poisoned = self.0.poisoned.subscribe();
+        // The sender lives as long as the replica that this holds.
+        let _ = poisoned.wait_for(|poisoned| *poisoned).await;
+    }
+
     pub async fn serve_raft(&self, request: Request) -> Response {
         capsid_raft::serve(&self.0.group.raft, request).await
     }
@@ -98,9 +112,11 @@ impl Replica {
     }
 
     pub(crate) fn leader(&self) -> bool {
-        self.group
-            .claimed_term(self.member)
-            .is_some_and(|term| self.group.confirm(term))
+        !*self.poisoned.borrow()
+            && self
+                .group
+                .claimed_term(self.member)
+                .is_some_and(|term| self.group.confirm(term))
     }
 
     pub(crate) fn settle(&self) -> Result<()> {
@@ -247,7 +263,7 @@ fn start(
             .map(|database| (*database, Mutex::new(())))
             .collect(),
         paths,
-        poisoned: Arc::new(AtomicBool::new(false)),
+        poisoned: watch::Sender::new(false),
         commits: Arc::default(),
         _ephemeral: ephemeral,
     })

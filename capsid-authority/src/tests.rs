@@ -3,6 +3,7 @@ use std::{
     os::unix::process::ExitStatusExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
@@ -108,6 +109,29 @@ fn test_unaccepted_writes_are_rejected_and_rolled_back_savepoints_stay_absent() 
     tx.commit()?;
     drop(store);
     fs::remove_file(&path)?;
+    assert_eq!(rows(&probe(&path)?)?, 1);
+    Ok(())
+}
+
+#[test]
+fn test_a_poisoned_replica_neither_leads_nor_reads_until_it_starts_again() -> Result {
+    let root = tempfile::tempdir()?;
+    let path = StateRoot::new(root.path()).controller_db();
+    let mut store = probe(&path)?;
+    let tx = store.write()?;
+    tx.execute("INSERT INTO probe VALUES (1, 'committed')", [])?;
+    tx.commit()?;
+    let authority = Authority(Arc::clone(&store.replica));
+    assert!(authority.leadership().is_leader());
+
+    store.replica.poisoned.send_replace(true);
+    assert!(authority.is_poisoned());
+    assert!(!authority.leadership().is_leader());
+    assert!(rows(&store).is_err());
+    assert!(store.write().is_err());
+
+    drop(store);
+    drop(authority);
     assert_eq!(rows(&probe(&path)?)?, 1);
     Ok(())
 }

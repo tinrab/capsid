@@ -202,9 +202,9 @@ impl ReplicatedConnection {
         let projection = schema::connect(&replica.paths[&database])?;
         let permit = Arc::new(AtomicBool::new(false));
         let allowed = Arc::clone(&permit);
-        let failed = Arc::clone(&replica.poisoned);
+        let failed = replica.poisoned.subscribe();
         projection.authorizer(Some(move |context: AuthContext<'_>| {
-            if failed.load(Ordering::Relaxed)
+            if *failed.borrow()
                 || (!allowed.load(Ordering::Relaxed)
                     && matches!(
                         context.action,
@@ -376,7 +376,7 @@ impl Transaction<'_> {
             // The change may or may not have been accepted. No caller,
             // reconciliation loop, or helper may read possibly stale intent;
             // restart re-applies the committed log.
-            replica.poisoned.store(true, Ordering::Relaxed);
+            replica.poisoned.send_replace(true);
             projection.flush_prepared_statement_cache();
         }
         outcome

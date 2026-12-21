@@ -98,10 +98,13 @@ Wants=network-online.target
 [Service]
 ExecStart=/usr/local/bin/capsid daemon --guest-assets /opt/capsid/guest/builder.json --seal-file /etc/capsid/seal.key
 Restart=on-failure
+RestartSec=5s
 
 [Install]
 WantedBy=multi-user.target
 ```
+
+Keep `Restart=on-failure`: a controller that loses the others in the middle of a write [exits on purpose](/docs/architecture/replication#if-a-commit-has-no-answer), and a restart brings its database up to date.
 
 `capsid up` starts it and waits until it's ready:
 
@@ -153,6 +156,7 @@ Make the seal file with `capsid keyring keygen --output ~/.config/capsid/seal.ke
 [Service]
 ExecStart=/usr/local/bin/capsid daemon --state-dir %h/.local/share/capsid --socket %t/capsid/api.sock --guest-assets /opt/capsid/guest/builder.json --seal-file %h/.config/capsid/seal.key
 Restart=on-failure
+RestartSec=5s
 
 [Install]
 WantedBy=default.target

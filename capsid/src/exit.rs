@@ -5,6 +5,10 @@ use std::{
 
 use capsid_protocol::ExitOutcome;
 
+// `EX_TEMPFAIL` of sysexits.h: the daemon stopped for a reason that a restart
+// clears.
+pub(crate) const TEMPORARY_FAILURE: u8 = 75;
+
 pub(crate) const NO_OUTCOME: u8 = 125;
 
 pub(crate) const INTERRUPTED: u8 = 130;
