@@ -48,6 +48,7 @@ fn exclusive_storage(volumes: usize, mut workspaces: impl Iterator<Item = Access
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ChildBudget {
     pub max: u16,
@@ -82,6 +83,7 @@ impl Validate for ChildBudget {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum PullPolicy {
         #[default]
         Missing = "missing",
@@ -97,6 +99,7 @@ fn validate_image(image: &str) -> Result<()> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Launch {
     pub image: String,
@@ -436,6 +439,7 @@ fn validate_lifetime(lifetime_ms: Option<u64>) -> Result<()> {
 
 // The flattened launch takes its own fields; what is left over is unknown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RunSpec {
     pub name: Name,
@@ -589,6 +593,7 @@ pub fn process_defaults(defaults: &ImageDefaults) -> Result<ProcessSettings> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct InstanceSpec {
     pub name: Name,
@@ -850,6 +855,7 @@ impl Validate for InstanceSpec {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct NamedCreation {
     pub run: RunSpec,

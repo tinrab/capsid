@@ -8,3 +8,6 @@
 /.artifacts/
 /fixtures/
 /wip/
+node_modules
+.turbo
+.alchemy

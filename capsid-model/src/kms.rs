@@ -34,6 +34,7 @@ const MAX_BINDINGS: usize = 16;
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum KeyType {
         Aes256Gcm = "aes256-gcm",
         EcdsaP256 = "ecdsa-p256",
@@ -55,6 +56,7 @@ impl KeyType {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Access {
         // Only what reveals nothing: encrypt, data keys, rewrap, verify, and
         // the public key.
@@ -65,6 +67,7 @@ named_enum! {
 
 // A key that an instance's launch or a script may use.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
     pub name: Name,
@@ -115,6 +118,7 @@ impl Binding {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct KeySpec {
     pub name: Name,
@@ -143,6 +147,7 @@ fn validate_rotation(every_ms: Option<u64>) -> Result<()> {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct KeyUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -173,6 +178,7 @@ impl Validate for KeyUpdate {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct KmsKey {
     pub id: KmsKeyId,
@@ -211,10 +217,12 @@ impl KmsKey {
 // One use of a key. A `context` is bound into a ciphertext, and decrypting
 // needs the same one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
     Encrypt {
         #[serde(with = "capsid_core::encoding")]
+        #[cfg_attr(feature = "schema", schemars(with = "String"))]
         plaintext: Vec<u8>,
 
         #[serde(
@@ -222,6 +230,7 @@ pub enum Operation {
             with = "capsid_core::encoding",
             skip_serializing_if = "Vec::is_empty"
         )]
+        #[cfg_attr(feature = "schema", schemars(with = "String"))]
         context: Vec<u8>,
     },
 
@@ -233,6 +242,7 @@ pub enum Operation {
             with = "capsid_core::encoding",
             skip_serializing_if = "Vec::is_empty"
         )]
+        #[cfg_attr(feature = "schema", schemars(with = "String"))]
         context: Vec<u8>,
     },
 
@@ -246,6 +256,7 @@ pub enum Operation {
             with = "capsid_core::encoding",
             skip_serializing_if = "Vec::is_empty"
         )]
+        #[cfg_attr(feature = "schema", schemars(with = "String"))]
         context: Vec<u8>,
     },
 
@@ -256,16 +267,19 @@ pub enum Operation {
             with = "capsid_core::encoding",
             skip_serializing_if = "Vec::is_empty"
         )]
+        #[cfg_attr(feature = "schema", schemars(with = "String"))]
         context: Vec<u8>,
     },
 
     Sign {
         #[serde(with = "capsid_core::encoding")]
+        #[cfg_attr(feature = "schema", schemars(with = "String"))]
         message: Vec<u8>,
     },
 
     Verify {
         #[serde(with = "capsid_core::encoding")]
+        #[cfg_attr(feature = "schema", schemars(with = "String"))]
         message: Vec<u8>,
 
         signature: String,
@@ -351,6 +365,7 @@ impl Validate for Operation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Answer {
     Ciphertext {
@@ -359,11 +374,13 @@ pub enum Answer {
 
     Plaintext {
         #[serde(with = "capsid_core::encoding")]
+        #[cfg_attr(feature = "schema", schemars(with = "String"))]
         plaintext: Vec<u8>,
     },
 
     DataKey {
         #[serde(with = "capsid_core::encoding")]
+        #[cfg_attr(feature = "schema", schemars(with = "String"))]
         plaintext: Vec<u8>,
 
         ciphertext: String,

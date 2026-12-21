@@ -19,6 +19,7 @@ pub const MAX_KEEP: u16 = 32;
 pub const FREEZE_MS: u64 = 30_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum State {
     Creating,
@@ -28,6 +29,7 @@ pub enum State {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum StateKind {
         Creating = "creating",
         Ready = "ready",
@@ -48,6 +50,7 @@ impl State {
 // A copy of a volume's data on the controllers, from which any worker can
 // create a volume.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Backup {
     // Who asked for it; `None` for what the controller creates on its own.
@@ -81,6 +84,7 @@ pub struct Backup {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CreateRequest {
     pub request_id: RequestId,
@@ -91,6 +95,7 @@ pub struct CreateRequest {
 
 // Backups on a cron schedule, of which the newest `keep` stay.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
     pub schedule: String,
@@ -117,6 +122,7 @@ impl Validate for Policy {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PolicyRequest {
     pub request_id: RequestId,
@@ -125,6 +131,7 @@ pub struct PolicyRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RestoreRequest {
     pub request_id: RequestId,

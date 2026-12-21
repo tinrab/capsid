@@ -30,6 +30,7 @@ const GATEWAY: &str = "gateway";
 
 // An address that several edges serve.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SharedAddress {
     pub id: SharedAddressId,
@@ -45,6 +46,7 @@ pub struct SharedAddress {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(try_from = "WrittenSpec", into = "WrittenSpec")]
 pub struct AddressSpec {
     pub address: IpAddr,
@@ -65,6 +67,7 @@ pub enum Sharing {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct WrittenSpec {
     address: IpAddr,
@@ -144,6 +147,7 @@ fn shareable(address: IpAddr) -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Bgp {
     pub asn: NonZeroU32,
@@ -152,6 +156,7 @@ pub struct Bgp {
 
     // The address alone if it names no prefix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<String>"))]
     pub announce: Option<IpNet>,
 
     // How long a router keeps the route of an edge it no longer hears.
@@ -218,6 +223,7 @@ impl Bgp {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Peer {
     pub address: PeerAddress,
@@ -260,6 +266,7 @@ impl Peer {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(try_from = "String", into = "String")]
 pub enum PeerAddress {
     // The host's default gateway at the time.
@@ -310,6 +317,7 @@ impl TryFrom<String> for PeerAddress {
 
 // A tag on the announced route, whose meaning the provider defines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(try_from = "String", into = "String")]
 pub enum Community {
     Standard(u16, u16),
@@ -364,6 +372,7 @@ impl TryFrom<String> for Community {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Floating {
     // The VRRP group, which no other group on the network may use.
@@ -420,6 +429,7 @@ impl fmt::Debug for BgpPassword {
 
 // Replaces the whole record, its password included.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PutAddress {
     pub spec: AddressSpec,
@@ -442,6 +452,7 @@ impl Validate for PutAddress {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum AddressState {
         // Clients reach this edge at the address.
         Announced = "announced",
@@ -456,6 +467,7 @@ named_enum! {
 
 // What an edge says of one address.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AddressStatus {
     pub state: AddressState,
@@ -473,6 +485,7 @@ pub struct AddressStatus {
     // The edge's own addresses, at which another on the same link passes
     // packets on to it.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    #[cfg_attr(feature = "schema", schemars(with = "BTreeSet<String>"))]
     pub links: BTreeSet<IpNet>,
 
     // The other edges that this one finds on a common link.
@@ -515,6 +528,7 @@ impl AddressStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct BgpSession {
     pub peer: IpAddr,
@@ -527,6 +541,7 @@ pub struct BgpSession {
 pub type AddressReport = BTreeMap<SharedAddressId, AddressStatus>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AddressInspection {
     pub address: SharedAddress,

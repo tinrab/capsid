@@ -89,6 +89,7 @@ impl fmt::Display for Reconciler<'_> {
 
 // What a project declares about a kind.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct KindSpec {
     // The script or the workload of the kind's project that reconciles its
@@ -151,6 +152,7 @@ impl Validate for KindSpec {
 
 // A kind as `capsid kind deploy` reads it from a file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct KindFile {
     pub name: String,
@@ -182,6 +184,7 @@ impl KindFile {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Kind {
     pub id: KindId,
@@ -201,6 +204,7 @@ pub struct Kind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PutKind {
     pub spec: KindSpec,
@@ -208,6 +212,7 @@ pub struct PutKind {
 
 // A record of a kind that a project declared.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CustomObject {
     pub id: CustomObjectId,
@@ -271,6 +276,7 @@ pub fn kind_of_access_id(id: &str) -> Option<&str> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ApplyObject {
     pub request_id: RequestId,
@@ -288,6 +294,7 @@ impl Validate for ApplyObject {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RemoveObject {
     // Drops the finalizers of an object whose reconciler is gone.
@@ -297,6 +304,7 @@ pub struct RemoveObject {
 
 // An object as `capsid object apply` reads it from a file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ObjectFile {
     pub kind: String,
@@ -308,6 +316,7 @@ pub struct ObjectFile {
 
 // A record that an object owns, which goes once the object is gone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Owned {
     Workload(WorkloadId),
@@ -319,6 +328,7 @@ pub enum Owned {
 
 // A reconciler's ask for the objects to bring about.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WorkClaim {
     // The sequence through which the reconciler took the last answer.
@@ -334,6 +344,7 @@ pub struct WorkClaim {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Work {
     // Whether the asker reconciles the kind; another one does if not.
@@ -352,6 +363,7 @@ pub struct Work {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PutStatus {
     pub status: Value,
@@ -367,6 +379,7 @@ impl Validate for PutStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PutFinalizer {
     pub name: String,

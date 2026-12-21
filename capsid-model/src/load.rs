@@ -9,6 +9,7 @@ use crate::{
 
 // Whoever accepts connections for a service counts them, and nobody else does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Reporter {
     // The published ports on the leader's host.
@@ -33,6 +34,7 @@ impl fmt::Display for Reporter {
 // What one reporter holds for one service right now. These are totals, so a
 // lost report is made good by the next one.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Load {
     // The route these counts belong to.
@@ -49,6 +51,7 @@ pub struct Load {
 
 // What a caller waits for: a replica of a workload, or one sandbox that sleeps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(try_from = "String", into = "String")]
 pub enum Wakes {
     Workload(WorkloadId),
@@ -95,6 +98,7 @@ impl From<Wakes> for String {
 // The private calls that a worker knows of. Each is counted once: by the
 // caller's worker while it waits, then by the worker of the replica it reached.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Calls {
     // With the connections to the published ports of sandboxes that sleep.
@@ -107,6 +111,7 @@ pub struct Calls {
 
 // What an attempt used of its worker lately.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Usage {
     // Thousandths of one CPU.

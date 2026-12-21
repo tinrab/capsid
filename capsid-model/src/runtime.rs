@@ -11,6 +11,7 @@ named_enum! {
     #[derive(
         Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
     )]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Runtime {
         #[default]
         Firecracker = "firecracker",
@@ -120,6 +121,7 @@ fn validate_host(demand: &Demand<'_>) -> Result<()> {
 // the daemon is root, or with what an ordinary user may use otherwise.
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum RuntimeMode {
         Jailed = "jailed",
         Confined = "confined",
@@ -148,6 +150,7 @@ const DEFAULT_SHM_MIB: u32 = 64;
 const GPU_SHM_MIB: u32 = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub struct Resources {
     pub vcpus: u8,

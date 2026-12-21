@@ -19,6 +19,7 @@ pub const RESUME_TIMEOUT: Duration = Duration::from_secs(30);
 // it, which a snapshot of the VM cuts. The side that opened it connects again,
 // and each side sends what the other one hasn't taken yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Open {
     pub version: u32,

@@ -5,6 +5,7 @@ use crate::{AttemptId, InstanceId, NodeId, RequestId, VolumeId, time::UnixMillis
 pub const GRACE_MS: u64 = 30_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
     Suspected,
@@ -13,6 +14,7 @@ pub enum Phase {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Loss {
     pub node: NodeId,
 
@@ -28,6 +30,7 @@ pub struct Loss {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Retirement {
     pub node: NodeId,
 
@@ -35,6 +38,7 @@ pub struct Retirement {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Uncertainty {
     pub attempt: AttemptId,
 
@@ -46,6 +50,7 @@ pub const WORKER_LOST: &str = "worker lost: the operator declared its host gone"
 // A worker the operator declared gone for good. Its executions count as
 // terminated, its volumes as lost, and it never rejoins with this identity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LostWorker {
     pub node: NodeId,

@@ -13,6 +13,7 @@ categories = ["encoding", "virtualization"]
 include.workspace = true
 
 [features]
+schema = ["dep:schemars", "capsid-core/schema"]
 sql = ["capsid-core/sql"]
 
 [dependencies]
@@ -20,6 +21,7 @@ capsid-core.workspace = true
 base64.workspace = true
 capsid-oci-spec.workspace = true
 percent-encoding.workspace = true
+schemars = { workspace = true, optional = true, features = ["uuid1"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

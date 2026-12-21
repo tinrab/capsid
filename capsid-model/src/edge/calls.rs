@@ -10,6 +10,7 @@ use crate::{
 // checks that the route leads to the function, and shows a caller only the
 // calls that it made.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RouteCall {
     pub route: RouteId,
@@ -22,6 +23,7 @@ pub struct RouteCall {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Step {
     KeepPart(Part),
@@ -41,6 +43,7 @@ pub enum Step {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Reply {
     Done,

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::{AttemptId, CheckpointId};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Prepare {
@@ -30,6 +31,7 @@ pub enum Action {
         // Random bytes from the host, which the guest mixes into its kernel's
         // pool, so a restore doesn't go on from its capture's random state.
         #[serde(with = "encoding")]
+        #[cfg_attr(feature = "schema", schemars(with = "String"))]
         entropy: Vec<u8>,
     },
 
@@ -47,6 +49,7 @@ pub enum Action {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
     Preparing,
@@ -59,6 +62,7 @@ pub enum Phase {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Status {
     pub version: u32,

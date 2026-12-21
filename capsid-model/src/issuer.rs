@@ -34,12 +34,14 @@ const POSTGRES_PORT: u16 = 5432;
 
 // How an issuer creates a credential for each attempt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum IssuerSpec {
     Postgres(PostgresIssuer),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PostgresIssuer {
     // A secret of the project whose value is the URL of a role with
@@ -142,6 +144,7 @@ impl Validate for IssuerSpec {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Issuer {
     pub id: IssuerId,
@@ -154,6 +157,7 @@ pub struct Issuer {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PutIssuer {
     pub spec: IssuerSpec,
@@ -164,6 +168,7 @@ pub fn validate_issuer_name(name: &str) -> Result<()> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct IssuerInspection {
     pub issuer: Issuer,
@@ -178,6 +183,7 @@ pub struct IssuerInspection {
 
 // A user an issuer creates for one attempt and binding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Credential {
     pub id: CredentialId,
@@ -231,6 +237,7 @@ impl Credential {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum CredentialState {
         // Created in the store; the user may not exist yet.
         Issuing = "issuing",

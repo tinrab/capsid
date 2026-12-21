@@ -29,6 +29,7 @@ pub const MAX_COVERED_NAMES: usize = 1024;
 
 // The cluster's account with an ACME CA, as the operator sets it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AcmeSpec {
     // The directory URL, such as https://acme-v02.api.letsencrypt.org/directory.
@@ -51,6 +52,7 @@ pub struct AcmeSpec {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
     pub key_id: String,
@@ -124,6 +126,7 @@ impl Validate for AcmeSpec {
 
 // The account as the API shows it, without its keys.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AcmeAccount {
     pub directory: String,
@@ -146,6 +149,7 @@ pub struct AcmeAccount {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum CertificateState {
         // Never issued yet.
         Pending = "pending",
@@ -169,6 +173,7 @@ pub struct RenewalWindow {
 
 // The certificate of one host that edges serve.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Certificate {
     pub host: String,
@@ -197,6 +202,7 @@ pub struct Certificate {
 
 // What an edge tells the leader about its TLS.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct EdgeTls {
     // It takes certificates from the leader.
@@ -219,6 +225,7 @@ impl EdgeTls {
 
 // A certificate and its key, as the leader hands them to an edge.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct IssuedCertificate {
     // The chain in PEM, leaf first.
@@ -226,6 +233,7 @@ pub struct IssuedCertificate {
 
     // The private key in PKCS#8.
     #[serde(with = "capsid_core::encoding")]
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub key: Vec<u8>,
 }
 

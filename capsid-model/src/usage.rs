@@ -25,6 +25,7 @@ named_enum! {
     // What the controller measures, in thousandths of the unit, since a sample
     // covers each resource for a whole number of milliseconds.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Meter {
         // Allocated vCPUs while an attempt holds them on its worker, with its
         // children's budget.
@@ -85,6 +86,7 @@ pub fn hour_of(at: UnixMillis) -> UnixMillis {
 // What has a price or a budget of its own: a meter, or the seconds of one kind
 // of GPU, written `gpu_seconds.h100-80gb`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(try_from = "String", into = "String")]
 pub struct Item {
     pub meter: Meter,
@@ -144,6 +146,7 @@ impl fmt::Display for Item {
 
 // When an attempt held its worker's resources, by the worker's clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Span {
     pub from: UnixMillis,
@@ -155,6 +158,7 @@ pub struct Span {
 // What one owner used of one item in one hour. `owner` is `kind/id` and stays
 // fixed; `name` is `kind/name` as the owner was last called.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Bucket {
     // The hour it is billed in.
@@ -184,6 +188,7 @@ pub struct Bucket {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Grouping {
         #[default]
         Meter = "meter",
@@ -203,6 +208,7 @@ named_enum! {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub struct Query {
     pub from: Option<UnixMillis>,
@@ -218,6 +224,7 @@ pub struct Query {
 // A meter's total over the queried hours, for one group when the query groups
 // by something else.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Total {
     pub project: ProjectId,
@@ -238,6 +245,7 @@ pub struct Total {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub struct ExportQuery {
     // The last hour a previous export returned.
@@ -248,6 +256,7 @@ pub struct ExportQuery {
 // an exporter that stores `next` and passes it as `after` reads each bucket
 // once.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Export {
     pub buckets: Vec<Bucket>,

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::reason;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ImageDefaults {
     pub entrypoint: Vec<String>,
@@ -57,6 +58,7 @@ impl ImageDefaults {
 
 capsid_core::named_enum! {
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum FailureCategory {
         #[default]
         Unclassified = "unclassified",
@@ -111,6 +113,7 @@ impl From<Category> for FailureCategory {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, thiserror::Error)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 #[error("[{}] {}", .category.as_str(), .reason)]
 pub struct ImageFailure {

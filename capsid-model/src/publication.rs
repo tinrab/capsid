@@ -30,6 +30,7 @@ const MAX_IDLE_MS: u64 = 5 * MINUTE_MS;
 // What everyone who accepts connections for a service does with one that has
 // no replica to go to.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Admission {
     // Of the autoscale policy that this follows.
@@ -43,6 +44,7 @@ pub struct Admission {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub struct Tcp {
     pub max_connections: u32,
@@ -105,6 +107,7 @@ impl Validate for Tcp {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct PublicationTarget {
     pub revision: RevisionId,
 
@@ -114,6 +117,7 @@ pub struct PublicationTarget {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Publication {
     pub sampled_at: Option<UnixMillis>,
@@ -139,6 +143,7 @@ pub const SPLIT_PERCENT: RangeInclusive<u8> = 1..=99;
 // The share of new connections and requests an update's revision takes while
 // its canaries wait for promotion; the other backends share the rest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Split {
     pub revision: RevisionId,
@@ -205,6 +210,7 @@ pub fn ordered<T>(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Route {
     pub version: u32,

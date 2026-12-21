@@ -13,12 +13,14 @@ categories = ["development-tools"]
 include.workspace = true
 
 [features]
+schema = ["dep:schemars"]
 sql = ["dep:rusqlite"]
 
 [dependencies]
 base64.workspace = true
 rusqlite = { workspace = true, optional = true }
 rustix = { workspace = true, features = ["fs", "param", "process"] }
+schemars = { workspace = true, optional = true }
 serde.workspace = true
 uuid = { workspace = true, features = ["v4", "serde"] }
 

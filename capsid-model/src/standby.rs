@@ -41,6 +41,7 @@ named_enum! {
     // When a second worker keeps a copy of a sandbox, from which it goes on if
     // its own worker is gone.
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Standby {
         #[default]
         None = "none",
@@ -83,6 +84,7 @@ pub fn validate_every(every_ms: u64) -> Result<()> {
 
 // The saves of a sandbox that has a standby while it runs.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Saves {
     // The newest one that a second worker has all of, from which the sandbox
@@ -118,6 +120,7 @@ pub struct Saves {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Save {
     pub checkpoint: CheckpointId,

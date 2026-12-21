@@ -14,6 +14,8 @@ macro_rules! string_newtype {
         $(#[$meta])*
         $vis struct $name(::std::string::String);
 
+        $crate::schema_string!($name);
+
         impl $name {
             $vis fn as_str(&self) -> &str {
                 &self.0

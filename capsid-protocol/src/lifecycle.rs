@@ -21,6 +21,7 @@ const MAX_NAME_BYTES: usize = 63;
 // the application's environment, user, and working directory where it names
 // none of its own.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct InitStep {
     pub name: String,
@@ -66,6 +67,7 @@ impl InitStep {
 // A process that runs beside the application for as long as the attempt
 // does; the agent starts it again when it exits.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Sidecar {
     pub name: String,
@@ -106,6 +108,7 @@ impl Sidecar {
 
 // What holds the application back once the launch is accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
     Init,
@@ -115,6 +118,7 @@ pub enum Phase {
 
 // What the host learns about a sidecar on each status poll.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SidecarStatus {
     pub name: String,

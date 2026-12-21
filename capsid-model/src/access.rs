@@ -26,6 +26,7 @@ named_enum! {
     // The kinds of objects that actions name, and that relationships bind
     // roles on. Some kinds, such as `access` and `activity`, only name actions.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum ObjectKind {
         Cluster = "cluster",
         Project = "project",
@@ -114,6 +115,7 @@ impl ObjectKind {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Verb {
         Read = "read",
         Write = "write",
@@ -167,6 +169,7 @@ impl FromStr for Action {
 
 // Actions a role grants: `kind.verb`, `kind.*`, `*.verb`, or `*`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(try_from = "String", into = "String")]
 pub struct ActionPattern {
     pub kind: Option<ObjectKind>,
@@ -308,6 +311,7 @@ pub const CLUSTER_ADMIN: &str = "cluster-admin";
 // A named set of actions. A relationship grants a role on an object, and the
 // role's actions then apply to the object and everything inside it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Role {
     pub name: String,
@@ -418,6 +422,7 @@ impl Role {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PutRoleRequest {
     pub name: String,
@@ -439,6 +444,7 @@ impl Validate for PutRoleRequest {
 
 // One object: the cluster, a project, or a record in a project.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Object {
     pub kind: ObjectKind,
@@ -481,6 +487,7 @@ impl fmt::Display for Object {
 // project, `project/NAME`, or `KIND/NAME` for a record in the selected
 // project, where NAME may also be an ID.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ObjectTarget {
     pub kind: ObjectKind,
@@ -548,6 +555,7 @@ impl FromStr for ObjectTarget {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum SubjectKind {
         Token = "token",
         Script = "script",
@@ -563,6 +571,7 @@ named_enum! {
 // of a project's SSH authority for the SSH gateway, or a person or a group of
 // an OpenID Connect provider, through the sessions people sign in for.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Subject {
     Token {
@@ -630,6 +639,7 @@ impl fmt::Display for Subject {
 // `object#role@subject`: the subject holds the role's actions on the object
 // and on everything inside it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Relationship {
     pub object: Object,
@@ -668,6 +678,7 @@ impl Relationship {
 // or `person/PROVIDER/NAME` and `group/PROVIDER/NAME` with the provider by
 // name or ID.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SubjectTarget {
     pub kind: SubjectKind,
@@ -710,6 +721,7 @@ impl FromStr for SubjectTarget {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct GrantRequest {
     pub request_id: RequestId,
@@ -740,6 +752,7 @@ impl Validate for GrantRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RevokeRequest {
     pub role: String,
@@ -753,6 +766,7 @@ pub struct RevokeRequest {
 // the caller's own project; the caller's own project, or the cluster for root
 // and cluster tokens, when absent.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct OwnerQuery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -761,6 +775,7 @@ pub struct OwnerQuery {
 
 // Relationships on one object, or held by one subject.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AccessQuery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -835,6 +850,7 @@ fn parts(rest: &str) -> Option<(&str, String)> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Token {
     pub id: TokenId,
@@ -866,6 +882,7 @@ impl Token {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CreateTokenRequest {
     pub request_id: RequestId,
@@ -897,6 +914,7 @@ impl Validate for CreateTokenRequest {
 
 // A created token with its secret; the daemon returns it once.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Created {
     pub token: Token,
@@ -905,6 +923,7 @@ pub struct Created {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Principal {
     Root,
@@ -984,6 +1003,7 @@ impl fmt::Display for Principal {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Whoami {
     pub principal: Principal,
@@ -1010,6 +1030,7 @@ pub struct Whoami {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ApiEndpoint {
     pub node: NodeId,

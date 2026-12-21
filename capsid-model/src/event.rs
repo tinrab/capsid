@@ -25,6 +25,8 @@ pub const MAX_LIMIT: u32 = 1_000;
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    #[cfg_attr(feature = "schema", schemars(rename = "EventKind"))]
     pub enum Kind {
         Instance = "instance",
         Workload = "workload",
@@ -75,6 +77,7 @@ impl Kind {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Change {
         Created = "created",
         Updated = "updated",
@@ -84,6 +87,7 @@ named_enum! {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Phase {
         Preparing = "preparing",
         Starting = "starting",
@@ -98,6 +102,7 @@ named_enum! {
 
 // What changed in a record besides its state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Detail {
     Worker {
@@ -409,6 +414,7 @@ impl fmt::Display for Detail {
 
 // One change to a record, in commit order across the cluster.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Event {
     #[serde(default)]
@@ -438,6 +444,7 @@ pub struct Event {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Query {
     // The `next` of the previous page; absent to start from the oldest kept
@@ -477,6 +484,7 @@ impl Query {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Page {
     pub events: Vec<Event>,

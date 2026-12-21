@@ -71,6 +71,7 @@ impl FromStr for Address {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct OpenRoute {
     pub url: String,
@@ -78,6 +79,7 @@ pub struct OpenRoute {
 
 // A link that lets in whoever follows it first.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Opened {
     pub url: String,
@@ -87,6 +89,7 @@ pub struct Opened {
 
 // What the leader gives an edge for a ticket.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Entered {
     // The signed claims, which the browser keeps.
@@ -101,6 +104,7 @@ pub struct Entered {
 // What a pass says: who may use the routes for people that a project has on one
 // host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct PassClaims {
     pub jti: PassId,
 

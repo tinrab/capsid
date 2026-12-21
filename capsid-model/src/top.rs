@@ -7,6 +7,7 @@ use crate::{NodeId, ProjectId, load::Usage, placement::Kind};
 
 // What runs on the cluster now, as far as the caller may see it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Top {
     pub workers: Vec<Worker>,
@@ -15,6 +16,7 @@ pub struct Top {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Worker {
     pub node: NodeId,
@@ -37,6 +39,7 @@ pub struct Worker {
 // Sandboxes that belong together: the replicas of a service, the jobs of a
 // group, the members of a pool, or the sandboxes of a function.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Group {
     pub project: ProjectId,
@@ -62,6 +65,7 @@ pub struct Group {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Calls {
     pub queued: u64,
@@ -71,6 +75,7 @@ pub struct Calls {
 
 // What sandboxes were given, and what they used of it lately.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Held {
     pub starting: usize,
@@ -89,6 +94,7 @@ pub struct Held {
 
 // GPUs that sandboxes have, and what they did with them, added up.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Gpus {
     pub count: u32,

@@ -25,21 +25,22 @@ Run Python through `uv`; the justfile does this for every script.
 
 ## Commands
 
-| Task                                                            | Command                                                        |
-| --------------------------------------------------------------- | -------------------------------------------------------------- |
-| Format Rust and Python                                          | `just format` (`just format-check` only checks)                |
-| Type-check every target and feature                             | `just check`                                                   |
-| Formatting, links, Ruff, no-slop, then Clippy with denied lints | `just lint` (`--fix`, `--package <crate>`)                     |
-| Workspace tests and doctests, then host-only Python tests       | `just test` (a filter runs only matching Rust tests)           |
-| Build the binaries                                              | `just build`                                                   |
-| Run the CLI from the checkout                                   | `just run <args>`, such as `just run doctor`                   |
-| An acceptance suite                                             | `just test-cli --report-dir <dir>`                             |
-| Every acceptance suite, after building fixtures                 | `just test-all <report-dir>` (`--only <suite or group>`)       |
-| Build the root-capable test VM, then drive it                   | `just vm-build`, `just vm up`, `just vm run <recipe>`          |
-| Repository syntax rules                                         | `cargo xtask no-slop` (`--fix`, `--fix-dry-run`, `-p <crate>`) |
+| Task                                                                                                      | Command                                                                         |
+| --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| Format Rust and Python                                                                                    | `just format` (`just format-check` only checks)                                 |
+| Type-check every target and feature                                                                       | `just check`                                                                    |
+| Formatting, links, Ruff, no-slop, the API schema, the TypeScript workspace, then Clippy with denied lints | `just lint` (`--fix`, `--package <crate>`)                                      |
+| Workspace tests and doctests, host-only Python tests, then the TypeScript tests                           | `just test` (a filter runs only matching Rust tests)                            |
+| Build the binaries                                                                                        | `just build`                                                                    |
+| Run the CLI from the checkout                                                                             | `just run <args>`, such as `just run doctor`                                    |
+| An acceptance suite                                                                                       | `just test-cli --report-dir <dir>`                                              |
+| Every acceptance suite, after building fixtures                                                           | `just test-all <report-dir>` (`--only <suite or group>`)                        |
+| Build the root-capable test VM, then drive it                                                             | `just vm-build`, `just vm up`, `just vm run <recipe>`                           |
+| Repository syntax rules                                                                                   | `cargo xtask no-slop` (`--fix`, `--fix-dry-run`, `-p <crate>`)                  |
+| The API's JSON Schema for the TypeScript SDK                                                              | `cargo xtask api-schema` (`--check`), then `pnpm --filter @capsid/sdk generate` |
 
 - `just --list` describes every recipe; the acceptance suites live in `scripts/test_*.py`.
-- `just lint` runs `scripts/dev.py` first, which checks formatting, the local links in every Markdown file (`scripts/check_docs.py`), and Ruff, then `cargo xtask no-slop`, then Clippy.
+- `just lint` runs `scripts/dev.py` first, which checks formatting, the local links in every Markdown file (`scripts/check_docs.py`), and Ruff, then `cargo xtask no-slop`, then `cargo xtask api-schema --check`; when `pnpm` is on the path, it checks that the TypeScript SDK's generated types match the schema and runs the workspace's lint, typecheck, and format check; Clippy comes last.
 - Acceptance suites start real VMs: they need KVM and the fixtures that `just fixtures` builds in `fixtures/`, which is gitignored.
   A fixture rebuilds when its inputs change, such as the guest agent; `just test-all` runs it first.
   The suites that need root run in the test VM with `just vm run test-all /results/all --root`.
@@ -71,7 +72,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 ### Shared definitions
 
 - `capsid-core`: what every crate shares, the guest programs included: the `named_enum!`, `uuid_id!`, `string_newtype!`, `sql_text!`, `checked_conversions!`, and `failure_constructors!` macros, `Category` and the `Failure` error with its chain walk, locks that survive poisoning, polling, throttles, request rates, atomic files, `/proc` readers, length-prefixed frames, range checks, `Scratch` directories, diagnostics, error reports, and unit constants.
-  It depends only on std, serde, uuid, base64, and rustix, with rusqlite behind its `sql` feature.
+  It depends only on std, serde, uuid, base64, and rustix, with rusqlite behind its `sql` feature and schemars behind its `schema` feature.
 - `capsid-protocol`: versioned, size-bounded messages between the host and the guest, with the IDs they carry, vsock ports, the frame codec, and SHA-256 content digests.
   Its `fs` module has the operations of `capsid fs` on one file at a time, which travel as a copy action, with their limits and replies.
 - `capsid-model`: the instance specs, lifecycle types, API request and reply types, API route table, time types, and IDs that the CLI, the host, and manifests share, with their validation; it re-exports the IDs from `capsid-protocol`.
@@ -223,12 +224,16 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `examples/`: manifests and images for services, jobs, the ledger examples, the crawler swarm, a chat model, a batch of embeddings, and a provider with customers.
 - `scripts/`: fixture builders, the suite runner, and the acceptance suites with their shared modules.
 - `nix/`: the test VM.
-- `www`: a pnpm and Turborepo workspace for the websites; run `pnpm` commands from it.
+- `sdk/python`: the Python SDK, the `capsid` package.
+- `sdk/typescript`: the TypeScript packages published under `@capsid`: `sdk`, the client of the HTTP API with `@capsid/sdk/guest` for programs in a sandbox, whose types `scripts/generate.ts` writes from `schema/api.json`; `testing`, a fake daemon on a Unix socket that the SDK's tests run against; and `script`, the types of a script's handlers, `env`, and `ctx`.
+  They are ESM with no runtime dependencies, built with `tsc` and tested with `node --test`.
+- The root is a pnpm and Turborepo workspace of `www/docs`, the packages in `sdk/typescript`, and `examples/scripts/typed`; run `pnpm install`, `pnpm build`, `pnpm lint`, `pnpm typecheck`, and `pnpm test` from the root.
+  Node and pnpm come from the host.
   `www/docs` is the documentation site, built with Fumadocs on TanStack Start; its pages are MDX files in `www/docs/content/docs`, and `pnpm lint` (Oxlint), `pnpm format` (Oxfmt), and `pnpm typecheck` check it.
   It has tabs for getting started and concepts, guides, reference, and architecture; `www/docs/README.md` says what belongs in each and how to write it.
   When a change alters a command, a manifest field, a limit, or how a part works, update its pages in the same change.
   `pnpm deploy:production` deploys it with Alchemy to a Cloudflare Worker at `capsid.rabzelj.com`, as `www/docs/README.md` describes.
-- `xtask`: the `no-slop` checker; it is a workspace member but not a default member, so plain cargo commands skip it.
+- `xtask`: the `no-slop` checker, and `api-schema`, which writes the JSON Schema of the API types that `capsid-model` and `capsid-protocol` derive behind their `schema` feature; it is a workspace member but not a default member, so plain cargo commands skip it.
 - Dependency versions are declared only in the root `[workspace.dependencies]`, and members use `x.workspace = true`; lints also live at the root.
   `xtask` declares the dependencies only it uses itself.
 

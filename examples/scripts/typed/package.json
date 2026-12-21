@@ -1,0 +1,13 @@
+{
+  "name": "capsid-example-typed-script",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@capsid/script": "workspace:*",
+    "typescript": "^7.0.2"
+  }
+}

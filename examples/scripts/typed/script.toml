@@ -1,0 +1,6 @@
+name = "typed"
+main = "dist/index.js"
+modules = ["dist/index.js"]
+
+[vars]
+GREETING = "Hello"

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::{error::Result, time::UnixMillis};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Concurrency {
     #[default]
@@ -30,6 +31,7 @@ impl Concurrency {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct State {
     pub last_slot: UnixMillis,

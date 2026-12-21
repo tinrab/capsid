@@ -38,6 +38,7 @@ const MIN_MAX_LIFETIME_MS: u64 = HOUR_MS;
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Kind {
         Tls = "tls",
         Ssh = "ssh",
@@ -73,6 +74,7 @@ impl Kind {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Access {
         // Only the bundle of roots, to verify what the authority issued.
         Trust = "trust",
@@ -82,6 +84,7 @@ named_enum! {
 
 // An authority that an instance's launch or a script may use.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
     pub name: Name,
@@ -168,6 +171,7 @@ fn validate_lifetimes(kind: Kind, default_ms: u64, max_ms: u64) -> Result<()> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AuthoritySpec {
     pub name: Name,
@@ -260,6 +264,7 @@ fn validate_principals(principals: &[String]) -> Result<()> {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AuthorityUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -276,6 +281,7 @@ pub struct AuthorityUpdate {
 // as an `authorized_keys` line, which doesn't expire. A root that a rotation
 // replaced stays trusted until the last leaf it could have signed expires.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Root {
     pub number: u32,
@@ -301,6 +307,7 @@ impl Root {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Authority {
     pub id: AuthorityId,
@@ -451,6 +458,7 @@ pub enum CertificateKind {
 // A public key to certify, as an `authorized_keys` line: a user's with the
 // principals it logs in as, or a host's with its DNS names.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SignRequest {
     pub public_key: String,
@@ -463,6 +471,7 @@ pub struct SignRequest {
 
 // An SSH certificate as a line for `<key>-cert.pub`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Signed {
     pub certificate: String,
@@ -473,6 +482,7 @@ pub struct Signed {
 // The roots that verify an authority's certificates: PEM for TLS, and
 // `authorized_keys` lines for SSH.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Bundle {
     pub bundle: String,

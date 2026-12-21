@@ -179,7 +179,64 @@ importers:
         specifier: ^2.11.13
         version: 2.11.14
 
-  docs:
+  examples/scripts/typed:
+    devDependencies:
+      '@capsid/script':
+        specifier: workspace:*
+        version: link:../../../sdk/typescript/script
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+
+  sdk/typescript/script:
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.6
+        version: 26.6.11
+      oxfmt:
+        specifier: ^0.81.0
+        version: 0.81.0
+      oxlint:
+        specifier: ^1.96.0
+        version: 1.96.0
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+
+  sdk/typescript/sdk:
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.6
+        version: 26.6.11
+      oxfmt:
+        specifier: ^0.81.0
+        version: 0.81.0
+      oxlint:
+        specifier: ^1.96.0
+        version: 1.96.0
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+
+  sdk/typescript/testing:
+    devDependencies:
+      '@capsid/sdk':
+        specifier: workspace:*
+        version: link:../sdk
+      '@types/node':
+        specifier: ^26.6.6
+        version: 26.6.11
+      oxfmt:
+        specifier: ^0.81.0
+        version: 0.81.0
+      oxlint:
+        specifier: ^1.96.0
+        version: 1.96.0
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+
+  www/docs:
     dependencies:
       '@tanstack/react-router':
         specifier: 1.170.46

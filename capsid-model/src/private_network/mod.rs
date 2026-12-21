@@ -59,6 +59,7 @@ impl DnsLabel {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(try_from = "String", into = "String")]
 pub struct ServicePort {
     pub service: DnsLabel,
@@ -118,6 +119,7 @@ impl ServicePort {
 // Who may call a backend, by name in the network's project: the replicas of a
 // workload, or one instance.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(try_from = "String", into = "String")]
 pub enum Caller {
     Workload(Name),
@@ -163,6 +165,7 @@ impl From<Caller> for String {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Attachment {
     pub network: NetworkId,
@@ -258,6 +261,7 @@ pub const MAX_IMPORTS: usize = 16;
 pub const MAX_NETWORKS: u64 = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct NetworkSpec {
     pub name: DnsLabel,
@@ -283,6 +287,7 @@ pub struct NetworkSpec {
 // A service of a network above, `NETWORK/SERVICE`, which a network below
 // imports under the service's name.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(try_from = "String", into = "String")]
 pub struct Import {
     pub network: DnsLabel,
@@ -325,6 +330,7 @@ impl From<Import> for String {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ServiceAddresses {
     pub address: Ipv4Addr,
@@ -487,6 +493,7 @@ impl FromStr for OrdinalNames {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Service {
     pub id: ServiceId,
@@ -507,6 +514,7 @@ pub struct Service {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ServiceSource {
     pub network: NetworkId,
@@ -518,6 +526,7 @@ pub struct ServiceSource {
 // backends it may reach are ready, without naming them. `version` changes
 // whenever that ready set does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ServiceView {
     pub name: DnsLabel,
@@ -540,6 +549,7 @@ pub struct ServiceView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct OrdinalView {
     pub ordinal: u16,
@@ -582,6 +592,7 @@ impl Service {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Network {
     pub id: NetworkId,
@@ -598,6 +609,7 @@ pub struct Network {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Inspection {
     pub network: Network,
 
@@ -605,6 +617,7 @@ pub struct Inspection {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Member {
     pub instance: InstanceId,
 
@@ -631,6 +644,7 @@ pub struct Member {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Denial {
     CallerInactive,
@@ -650,6 +664,7 @@ pub enum Denial {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ConnectionStatus {
     pub destination: ServicePort,
 
@@ -693,6 +708,7 @@ impl Network {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CreateRequest {
     pub request_id: RequestId,
@@ -701,6 +717,7 @@ pub struct CreateRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ShareRequest {
     pub service: DnsLabel,
@@ -744,6 +761,7 @@ pub fn active(instance: &Instance) -> bool {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ConnectRequest {
     pub instance: InstanceId,
@@ -757,6 +775,7 @@ pub struct ConnectRequest {
 
 // One attempt of an instance on a worker, as a route names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Endpoint {
     pub instance: InstanceId,
@@ -788,6 +807,7 @@ pub struct CallRoute {
 // The backends on an update's new revision, and the share of connections
 // they take until the update is promoted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Canary {
     pub percent: u8,
@@ -816,6 +836,7 @@ pub struct ServeRoute {
 // How the replicas of a shard fence writers that no longer hold what they
 // write.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Fencing {
     // A script class: the shard's owner writes every object of the shard,
@@ -834,6 +855,7 @@ pub enum Fencing {
 // replica of, or writes to for a sandbox that runs there: who may commit to
 // it and read from it, and at which generation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DurableRoute {
     pub class: DurableClassId,
@@ -900,6 +922,7 @@ impl DurableRoute {
 // sandbox that binds it: who sequences it at which generation, and the
 // limits its sequencer checks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LedgerRoute {
     pub ledger: LedgerId,
@@ -965,6 +988,7 @@ impl LedgerRoute {
 // The sandbox of a durable key that runs on the worker, at the key's
 // generation, which its storage and requests check.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Seat {
     pub class: DurableClassId,
@@ -1001,6 +1025,7 @@ pub struct Seat {
 // Both ends of a connection decide from their own copy. It also carries the
 // durable shards the worker owns or keeps.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(into = "Packed", try_from = "Packed")]
 pub struct Routes {
     pub calls: Vec<CallRoute>,
@@ -1030,6 +1055,7 @@ pub struct Routes {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Sleeper {
     pub instance: InstanceId,

@@ -129,6 +129,7 @@ fn default_ready_timeout_ms() -> u64 {
 // What one durable may do at a time under its project's ceilings; the
 // script host and the worker enforce them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
     pub waiting: u64,
@@ -152,6 +153,7 @@ impl Default for Limits {
 // key each, or by a class that a script exports, whose objects run in the
 // project's script hosts. One flat file holds the fields of both backings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ClassSpec {
     pub name: Name,
@@ -252,6 +254,7 @@ pub enum Backing<'a> {
 // What an idle sandbox does. A checkpointed one resumes with its memory on the
 // next request; when a capture or a restore fails, it stops or boots instead.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Idle {
     #[default]
@@ -481,6 +484,7 @@ fn validate_export(export: &str) -> Result<()> {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum ClassState {
         Active = "active",
         Removed = "removed",
@@ -488,6 +492,7 @@ named_enum! {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DurableClass {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -527,6 +532,7 @@ pub struct DurableClass {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum State {
         // Waiting for its volume, then its first run.
         Creating = "creating",
@@ -540,6 +546,7 @@ named_enum! {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Durable {
     pub id: DurableId,
@@ -622,6 +629,7 @@ pub struct Durable {
 // workers that keep their storage, and, for a script class, the script host
 // attempt that serves them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Shard {
     pub class: DurableClassId,
@@ -664,6 +672,7 @@ pub struct Shard {
 named_enum! {
     // Why a shard got a new owner.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum MoveReason {
         // It had none.
         Assign = "assign",
@@ -683,6 +692,7 @@ named_enum! {
 // report again with the same sequence number until the controller takes it,
 // and the controller counts each sequence number of a worker once.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ShardReport {
     pub sequence: u64,
@@ -700,6 +710,7 @@ pub struct ShardReport {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ShardUse {
     pub class: DurableClassId,
@@ -720,6 +731,7 @@ pub struct ShardUse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ClassTimes {
     pub class: DurableClassId,
@@ -728,6 +740,7 @@ pub struct ClassTimes {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct KeySize {
     pub class: DurableClassId,
@@ -761,6 +774,7 @@ impl Validate for ShardReport {
 // replicas its route names, so that the leader may forget the replicas
 // before them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Settled {
     pub class: DurableClassId,
@@ -774,6 +788,7 @@ pub struct Settled {
 // the worker of the shard's owner, which checks that its owner still holds
 // the shard at `generation`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ObjectCall {
     pub class: DurableClassId,
@@ -789,6 +804,7 @@ pub struct ObjectCall {
 // to the worker that runs the sandbox, which checks that the sandbox is still
 // the key's at `generation`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SandboxCall {
     pub class: DurableClassId,
@@ -802,6 +818,7 @@ pub struct SandboxCall {
 // the requests that reached each, and whether a connection to it is open,
 // so that the leader keeps it up without a commit for every request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Activity {
     pub class: DurableClassId,
@@ -819,6 +836,7 @@ pub struct Activity {
 // The alarm a sandbox's storage holds after a commit or a read, as its
 // worker saw it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct KeyAlarm {
     pub class: DurableClassId,
@@ -857,6 +875,7 @@ pub fn parse_target(value: &str) -> Result<(&str, &str)> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ClassRequest {
     pub request_id: RequestId,
@@ -868,6 +887,7 @@ pub struct ClassRequest {
 // stops its sandbox, or the storage of a script durable's key, which starts
 // again empty.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum Removed {
     Sandbox(Box<Durable>),
@@ -876,6 +896,7 @@ pub enum Removed {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct StoredKey {
     pub class: DurableClassId,
@@ -885,6 +906,7 @@ pub struct StoredKey {
 
 // A sandbox with its instance, when it has one.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Inspection {
     pub durable: Durable,
@@ -903,6 +925,7 @@ impl Inspection {
 
 // One object of a script class, as the host that owns its shard sees it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ObjectState {
     pub class: DurableClassId,
@@ -934,6 +957,7 @@ pub struct ObjectState {
 
 // What the worker of a shard's owner keeps of one object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct StoredState {
     pub bytes: u64,
@@ -949,6 +973,7 @@ pub struct StoredState {
 // What `capsid durable inspect` shows: a sandbox durable and its instance,
 // or the object of a script durable.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum Inspected {
     Sandbox(Box<Inspection>),

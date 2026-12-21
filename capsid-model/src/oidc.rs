@@ -44,6 +44,7 @@ const MAX_ROOTS_BYTES: u64 = 64 * KIB;
 
 // An OpenID Connect provider that people sign in through.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Provider {
     pub id: OidcId,
@@ -87,6 +88,7 @@ pub struct Provider {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ProviderSpec {
     pub name: Name,
@@ -147,6 +149,7 @@ impl Validate for ProviderSpec {
 // What `capsid oidc set` changes; a list replaces the old one, and an empty
 // groups claim removes it.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ProviderUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -321,6 +324,7 @@ fn validate_settings(
 
 // A person signed in through a provider, as the bearer of a session acts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Session {
     pub id: SessionId,
@@ -359,6 +363,7 @@ impl Session {
 // A sign-in through the provider of that name in `project`, or among the
 // cluster's providers when the project is absent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SignInRequest {
     pub provider: String,
@@ -369,6 +374,7 @@ pub struct SignInRequest {
 
 // One line of a sign-in's streamed reply.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SignInLine {
     // What the person enters at the provider, and until when.
@@ -399,6 +405,7 @@ pub enum SignInLine {
 
 // A key for the session's SSH certificate, as an OpenSSH public key line.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SshCertificateRequest {
     pub public_key: String,

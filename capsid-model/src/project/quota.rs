@@ -24,6 +24,7 @@ use super::MAX_PROJECTS;
 // The limits a profile or a restriction sets; `Project::terms` says what an
 // unset one means.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub struct Quota {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -135,6 +136,7 @@ pub const MAX_BUDGETS: usize = 16;
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Period {
         Day = "day",
         Month = "month",
@@ -173,6 +175,7 @@ impl Period {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Overrun {
         // New work is refused; what runs keeps running.
         #[default]
@@ -185,6 +188,7 @@ named_enum! {
 // What a budget counts: one item, or what everything costs at the prices that
 // apply to the project.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(try_from = "String", into = "String")]
 pub enum Measure {
     Cost,
@@ -317,6 +321,7 @@ impl fmt::Display for Measure {
 // `MEASURE=AMOUNT/PERIOD[:stop]`, such as `vcpu_seconds=36000/day:stop` or
 // `cost=500/month`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Budget {
     pub measure: Measure,
@@ -381,6 +386,7 @@ impl fmt::Display for Budget {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Limit {
         Vcpus = "vcpus",
         MemoryMib = "memory_mib",
@@ -644,6 +650,7 @@ impl Quota {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Usage {
     pub vcpus: u64,
@@ -796,6 +803,7 @@ impl Usage {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Shortfall {
     pub limit: Limit,
 

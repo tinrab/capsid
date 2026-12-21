@@ -65,6 +65,7 @@ fn default_ready_timeout_ms() -> u64 {
 named_enum! {
     // What a claim does when no member is ready.
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum OnEmpty {
         // Starts a member for the claim, which waits for it.
         #[default]
@@ -76,6 +77,7 @@ named_enum! {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Spec {
     pub name: Name,
@@ -83,7 +85,7 @@ pub struct Spec {
     // A prepared image; a pool never pulls.
     pub image: String,
 
-    #[serde(default = "one")]
+    #[serde(default = "one::<u16>")]
     pub ready: u16,
 
     // The most members that wait when `buffer_percent` asks for more than
@@ -203,6 +205,7 @@ impl Spec {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DeployRequest {
     pub request_id: RequestId,
@@ -217,6 +220,7 @@ pub struct DeployRequest {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum State {
         Active = "active",
         Paused = "paused",
@@ -226,6 +230,7 @@ named_enum! {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Pool {
     // Who asked for it; `None` for what the controller creates on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -258,6 +263,7 @@ pub struct Pool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Change {
     Pause,
@@ -270,6 +276,7 @@ pub enum Change {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ChangeRequest {
     pub request_id: RequestId,
@@ -278,6 +285,7 @@ pub struct ChangeRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MemberState {
     Starting,
@@ -292,6 +300,7 @@ pub enum MemberState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Member {
     pub pool: PoolId,
 
@@ -309,6 +318,7 @@ pub struct Member {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Selection {
     pub member: RequestId,
 
@@ -319,6 +329,7 @@ pub struct Selection {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum End {
         Released = "released",
         Expired = "expired",
@@ -332,6 +343,7 @@ named_enum! {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ClaimState {
     Waiting,
@@ -367,6 +379,7 @@ pub enum ClaimState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ClaimRequest {
     pub request_id: RequestId,
@@ -411,6 +424,7 @@ impl Validate for ClaimRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RenewRequest {
     // The lease's new length from now on; its old length without one.
@@ -419,6 +433,7 @@ pub struct RenewRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Claim {
     pub id: LeaseId,
 
@@ -465,6 +480,7 @@ impl Claim {
 // Asks a worker to hold a member for a claim and to stop it once the lease
 // ends. The lease starts when the worker records it, and again for each renewal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Arm {
     pub lease: LeaseId,
@@ -492,6 +508,7 @@ impl Arm {
 // What a worker recorded for the first claim that it was asked to hold an
 // attempt for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Lease {
     pub lease: LeaseId,
@@ -504,6 +521,7 @@ pub struct Lease {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LeaseState {
     // The sandbox takes on the claim's settings, and waits for this.
@@ -518,6 +536,7 @@ pub enum LeaseState {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Counts {
     pub total: u32,
 
@@ -537,6 +556,7 @@ pub struct Counts {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct WorkerMembers {
     pub starting: u32,
 
@@ -548,6 +568,7 @@ pub struct WorkerMembers {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct MemberInspection {
     pub member: Member,
 
@@ -557,6 +578,7 @@ pub struct MemberInspection {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Inspection {
     pub pool: Pool,
 

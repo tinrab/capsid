@@ -27,6 +27,7 @@ const MAX_URL_BYTES: usize = 2048;
 // Where workers send the logs of a project and of those below it, as OTLP over
 // HTTP with JSON.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Sink {
     pub url: String,
@@ -81,6 +82,7 @@ impl Validate for Sink {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SetSink {
     // Without one, the logs go where a project above sends them, if it does.
@@ -89,6 +91,7 @@ pub struct SetSink {
 
 // The sink that applies to a project.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SinkStatus {
     // The project's own.
@@ -101,6 +104,7 @@ pub struct SinkStatus {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum LogStream {
     #[default]
@@ -127,12 +131,14 @@ impl LogStream {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct RetainedLog {
     pub start: u64,
 
     pub end: u64,
 
     #[serde(with = "capsid_core::encoding")]
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub bytes: Vec<u8>,
 }
 

@@ -124,6 +124,8 @@ macro_rules! named_enum {
             $other(::std::string::String),
         }
 
+        $crate::schema_string!($name);
+
         impl $name {
             $vis fn as_str(&self) -> &str {
                 match self {

@@ -14,6 +14,7 @@ pub const BUDGET_REASON: &str = "disruption budget";
 // How many replicas of a workload voluntary disruptions may take down: drain
 // moves, preemption, and rollouts that stop a replica before replacing it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Budget {
     MinReady(u16),
@@ -54,6 +55,7 @@ impl fmt::Display for Budget {
 
 // What a workload's budget allows now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Allowance {
     pub budget: Budget,

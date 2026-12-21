@@ -23,6 +23,7 @@ const MAX_ISSUER_BYTES: usize = 512;
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum KeyKind {
         Token = "token",
         Certificate = "certificate",
@@ -34,6 +35,7 @@ capsid_core::sql_text!(KeyKind);
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum KeyState {
         // Published, not yet signing.
         Next = "next",
@@ -47,6 +49,7 @@ named_enum! {
 capsid_core::sql_text!(KeyState);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub trust_domain: String,
@@ -151,6 +154,7 @@ fn validate_issuer(issuer: &str) -> Result<()> {
 
 // A change to the settings; a field left out keeps its value.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SettingsUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -191,6 +195,7 @@ impl SettingsUpdate {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Key {
     pub id: Uuid,
@@ -209,6 +214,7 @@ pub struct Key {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Status {
     pub settings: Settings,
@@ -217,6 +223,7 @@ pub struct Status {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RotateRequest {
     // Both kinds when none is named.
@@ -231,6 +238,7 @@ pub struct RotateRequest {
 
 // A P-256 public key in JWK form (RFC 7517, RFC 7518 section 6.2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Jwk {
     pub kty: String,
 
@@ -249,6 +257,7 @@ pub struct Jwk {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Jwks {
     pub keys: Vec<Jwk>,
 }
@@ -256,6 +265,7 @@ pub struct Jwks {
 // The OpenID provider metadata a verifier reads (OpenID Connect Discovery
 // 1.0, section 3), with only what verifying a token needs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Discovery {
     pub issuer: String,
 
@@ -281,6 +291,7 @@ impl Discovery {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Claims {
     pub iss: String,
 
@@ -302,6 +313,7 @@ pub struct Claims {
 
 // The attempt a credential names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct AttemptClaims {
     pub project: ProjectId,
 

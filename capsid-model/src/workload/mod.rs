@@ -56,6 +56,7 @@ pub const REPLICA_ENVIRONMENT: &str = "CAPSID_REPLICA";
 pub const REPLICA_ORDINAL_ENVIRONMENT: &str = "CAPSID_REPLICA_ORDINAL";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct DesiredSelection {
     pub revision: RevisionId,
 
@@ -67,6 +68,7 @@ pub struct DesiredSelection {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ScaleRequest {
     pub request_id: RequestId,
@@ -75,6 +77,7 @@ pub struct ScaleRequest {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Service,
@@ -86,6 +89,7 @@ pub enum Kind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Spec {
     #[serde(default, skip_serializing_if = "is_default")]
     pub failover: FailoverPolicy,
@@ -96,7 +100,7 @@ pub struct Spec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disruption: Option<Budget>,
 
-    #[serde(default = "one")]
+    #[serde(default = "one::<u16>")]
     pub replicas: u16,
 
     #[serde(flatten)]
@@ -104,6 +108,7 @@ pub struct Spec {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum FailoverPolicy {
     #[default]
@@ -114,6 +119,7 @@ pub enum FailoverPolicy {
 
 // The flattened launch takes its own fields; what is left over is unknown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Template {
     pub name: String,
@@ -163,6 +169,7 @@ pub struct Template {
 // How the replicas of a stateful workload start and stop. Ordered starts
 // ordinal N once N - 1 is ready, and stops and updates the highest first.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Ordering {
     #[default]
@@ -497,6 +504,7 @@ impl Validate for Template {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RemoveRequest {
     pub request_id: RequestId,
@@ -508,6 +516,7 @@ pub struct RemoveRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DeployRequest {
     pub request_id: RequestId,
@@ -519,6 +528,7 @@ pub struct DeployRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum State {
     Pending,
@@ -552,6 +562,7 @@ pub enum State {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum StateKind {
         Pending = "pending",
         Bound = "bound",
@@ -576,6 +587,7 @@ impl State {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RetirementPhase {
     Withdrawing,
@@ -584,6 +596,7 @@ pub enum RetirementPhase {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Workload {
     // Who asked for it; `None` for what the controller creates on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -592,10 +605,10 @@ pub struct Workload {
     #[serde(default, skip_serializing_if = "is_default")]
     pub failover: FailoverPolicy,
 
-    #[serde(default = "one")]
+    #[serde(default = "one::<u64>")]
     pub generation: u64,
 
-    #[serde(default = "one")]
+    #[serde(default = "one::<u64>")]
     pub template_generation: u64,
 
     #[serde(default)]
@@ -647,6 +660,7 @@ pub struct Workload {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     #[serde(tag = "kind")]
     pub enum Lifecycle {
         Active = "active",
@@ -656,11 +670,12 @@ named_enum! {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Replica {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<Retirement>,
 
-    #[serde(default = "one")]
+    #[serde(default = "one::<u64>")]
     pub generation: u64,
 
     pub id: ReplicaId,
@@ -748,6 +763,7 @@ impl Workload {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Revision {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workspaces: Vec<WorkspaceMount>,

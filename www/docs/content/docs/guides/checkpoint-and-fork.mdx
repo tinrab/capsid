@@ -166,7 +166,7 @@ The projects below can then fork the checkpoint and name it as a seed, by its na
 A caller who can see the checkpoint's project needs `checkpoint.write` on the checkpoint; anyone else needs it in the project the fork starts in.
 Forks in a project below are restored with the checkpoint's key like any other, and `--with none` stops new ones.
 
-## From Python
+## From Python or TypeScript
 
 ```python
 import capsid
@@ -185,6 +185,26 @@ with capsid.Sandbox.create(IMAGE) as box:
 
 `fork` makes a checkpoint that keeps the original running, starts the copies, and removes the checkpoint.
 `box.checkpoint()` keeps the sandbox running too; `box.checkpoint(keep_running=False)` stops it.
+
+The same with [`@capsid/sdk`](/docs/reference/typescript-sdk), which names each copy:
+
+```ts
+import { Client } from '@capsid/sdk';
+
+const client = await Client.connect();
+const box = await client.createSandbox('docker.io/library/python:3.13-slim');
+await box.fs.write('/root/plan', 'start here\n');
+const copies = await box.fork(['plan-0', 'plan-1']);
+for (const [number, copy] of copies.entries()) {
+  await copy.exec(['sh', '-c', `echo idea ${number} >> /root/plan`]);
+}
+for (const copy of copies) {
+  console.log((await copy.fs.read('/root/plan')).toString());
+  await copy.remove();
+}
+await box.remove();
+client.close();
+```
 
 ## Good to know
 

@@ -119,13 +119,14 @@ fn sold_size(memory_mib: u64) -> u64 {
 
 // The GPUs that an instance asks for. They are all of one kind.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Request {
     // In the order of preference; any kind when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<Kind>,
 
-    #[serde(default = "one", skip_serializing_if = "is_one")]
+    #[serde(default = "one::<u8>", skip_serializing_if = "is_one")]
     pub count: u8,
 
     // The least memory that each GPU has.
@@ -209,6 +210,7 @@ impl Validate for Request {
 
 // Some of all kinds of GPU, written `all`, `none`, or kinds with commas.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Kinds {
     Only(BTreeSet<Kind>),
@@ -304,6 +306,7 @@ impl FromStr for Limit {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Vendor {
         Nvidia = "nvidia",
     }
@@ -311,6 +314,7 @@ named_enum! {
 
 // Whether a GPU takes new work, as its worker last saw it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum State {
     Ready,
@@ -327,6 +331,7 @@ pub enum State {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum StateKind {
         Ready = "ready",
         Unhealthy = "unhealthy",
@@ -357,6 +362,7 @@ impl State {
 
 // What a GPU did when the driver was last asked.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Use {
     // How much of the time it ran something.
@@ -372,6 +378,7 @@ pub struct Use {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Gpu {
     pub uuid: String,
@@ -411,6 +418,7 @@ impl Gpu {
 
 // Takes a GPU out of service for a reason, or puts it back without one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Withdrawal {
     pub uuid: String,

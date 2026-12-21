@@ -77,6 +77,7 @@ impl FromStr for OnChange {
 // revision and `NAME@3` keeps revision 3; `:restart` or `:SIGHUP` after it
 // says what a new revision does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(try_from = "String", into = "String")]
 pub struct SecretBinding {
     pub secret: String,
@@ -161,6 +162,7 @@ impl From<SecretBinding> for String {
 // The secrets an attempt asks the guest agent to deliver: environment
 // variables set before the process starts, and files under `DIRECTORY`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Delivery {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -236,6 +238,7 @@ pub fn validate_environment_value(value: &[u8]) -> Result<()> {
 // A revision of one secret. A selector can come to name another secret, such as
 // the project's own in place of one shared from above, at the same revision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct HeldSecret {
     pub id: Uuid,
@@ -246,6 +249,7 @@ pub struct HeldSecret {
 // Asks for the attempt's bound secrets that differ from those in `known`,
 // keyed by selector; with `wait_ms`, the host holds the call until one does.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SecretsRequest {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -256,17 +260,20 @@ pub struct SecretsRequest {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SecretValues {
     pub values: BTreeMap<String, SecretValue>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SecretValue {
     pub held: HeldSecret,
 
     #[serde(with = "capsid_core::encoding")]
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub value: Vec<u8>,
 }
 
