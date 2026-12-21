@@ -51,6 +51,7 @@ capsid_core::uuid_id!(
     SharedAddressId,
     KindId,
     CustomObjectId,
+    VolumeKeyId,
 );
 
 #[cfg(feature = "sql")]
@@ -102,6 +103,7 @@ capsid_core::sql_text!(
     SharedAddressId,
     KindId,
     CustomObjectId,
+    VolumeKeyId,
 );
 
 impl ProjectId {

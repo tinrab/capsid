@@ -6,7 +6,10 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use capsid_attempt::SupervisorConfig;
+use capsid_attempt::{
+    SupervisorConfig,
+    keys::{self as handed, Sealed},
+};
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
 use capsid_host::{
@@ -74,7 +77,7 @@ pub fn release_inputs(root: &StateRoot, config: &SupervisorConfig) -> Result<()>
         fs::remove_file(path).ignore_not_found()?;
     }
 
-    keys::discard(root, config.attempt)?;
+    handed::discard(root, config.attempt)?;
 
     if vm.try_exists()? {
         if stage.try_exists()? {
@@ -148,7 +151,7 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
         root,
         &config.runtime.firecracker()?.firecracker,
     )?;
-    let key = keys::handed_over(root, config.attempt, restore.checkpoint)?;
+    let key = handed::handed_over(root, config.attempt, Sealed::Checkpoint(restore.checkpoint))?;
     let lock = opened::lock(root, restore.checkpoint)?;
     // Forks, and every restore once a copy exists, map one opened copy, so
     // their VMs share the pages none of them wrote. Any other restore starts
@@ -194,7 +197,7 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
         &vm.join(RESTORE_PRIVATE),
         &root.instance(config.instance).private_disk(),
     )?;
-    keys::forget(root, config.attempt, restore.checkpoint)?;
+    handed::forget(root, config.attempt, Sealed::Checkpoint(restore.checkpoint))?;
     Ok(memory)
 }
 

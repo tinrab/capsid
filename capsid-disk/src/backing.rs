@@ -7,12 +7,8 @@ use std::{
 
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_model::volume::Filesystem;
+use capsid_protocol::volume::Format;
 use rustix::fs::{FallocateFlags, fallocate};
-use uuid::Uuid;
-
-// The inode ratio of a quota volume whose caller sets none.
-const QUOTA_BYTES_PER_INODE: u32 = 16_384;
 
 // Creates a private backing file with its whole size physically allocated.
 pub fn allocate(path: &Path, bytes: u64) -> Result<File> {
@@ -58,56 +54,22 @@ pub fn allocated_bytes(paths: &[PathBuf]) -> Result<u64> {
 }
 
 pub struct Ext4<'a> {
-    pub filesystem: Filesystem,
-
-    pub uid: u32,
-
-    pub gid: u32,
-
-    pub uuid: Option<Uuid>,
+    pub format: Format,
 
     pub source: Option<&'a Path>,
-
-    // One inode for this many bytes, for a disk of many small files; mke2fs
-    // picks by the disk's size when not set.
-    pub bytes_per_inode: Option<u32>,
 }
 
 impl Ext4<'_> {
     pub fn root() -> Self {
         Self {
-            filesystem: Filesystem::Ext4,
-            uid: 0,
-            gid: 0,
-            uuid: None,
+            format: Format::root(),
             source: None,
-            bytes_per_inode: None,
         }
     }
 
     pub fn mkfs(&self, path: &Path) -> Command {
-        let mut extended = format!(
-            "root_owner={}:{},lazy_itable_init=0,lazy_journal_init=0,nodiscard",
-            self.uid, self.gid
-        );
         let mut command = Command::new("mkfs.ext4");
-        command.args(["-q", "-F"]);
-        if let Some(uuid) = self.uuid {
-            command.arg("-U").arg(uuid.to_string());
-        }
-
-        let quota = self.filesystem == Filesystem::Ext4Quota;
-        if quota {
-            extended.push_str(",quotatype=usrquota");
-            command.args(["-O", "quota", "-m", "10"]);
-        }
-
-        let default_ratio = quota.then_some(QUOTA_BYTES_PER_INODE);
-        if let Some(ratio) = self.bytes_per_inode.or(default_ratio) {
-            command.arg("-i").arg(ratio.to_string());
-        }
-
-        command.arg("-E").arg(extended);
+        command.args(self.format.arguments());
         if let Some(source) = self.source {
             command.arg("-d").arg(source);
         }

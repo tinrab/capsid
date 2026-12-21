@@ -2,8 +2,10 @@ use std::{
     collections::BTreeMap,
     ffi::{CString, c_int},
     fs,
+    io::Read,
     os::{fd::OwnedFd, unix::fs::FileTypeExt},
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::{Arc, Mutex},
     thread,
     time::Duration,
@@ -13,7 +15,7 @@ use capsid_core::{files, poll_until, sync::lock};
 use capsid_guest::{Error, Result, files::fd_path};
 use capsid_protocol::{
     boot::Platform,
-    volume::{Layout, Lower},
+    volume::{Encryption, Layout, Lower, Mount},
 };
 use rustix::{
     fs::{Mode, OFlags, fchmod, open, syncfs},
@@ -22,7 +24,7 @@ use rustix::{
     mount::{MountFlags, UnmountFlags, mount, mount_bind, unmount},
 };
 
-use crate::platform;
+use crate::{crypt, platform};
 
 const UNMOUNT_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -37,6 +39,14 @@ const LOWER_ROOT: &str = "/run/datasets";
 // Below the agent's data root: each overlay's upper and work directories.
 const OVERLAYS: &str = "overlays";
 
+// The static mke2fs and its settings on the runtime disk.
+const MKE2FS: &str = "/sbin/mke2fs";
+
+// The start of a drive, which holds only zeros until the agent formats it:
+// the host allocates a volume without writing it, and after formatting the
+// same bytes are ciphertext.
+const BLANK_BYTES: usize = 4096;
+
 const FIFREEZE: Opcode = opcode::read_write::<c_int>(b'X', 119);
 
 const FITHAW: Opcode = opcode::read_write::<c_int>(b'X', 120);
@@ -44,6 +54,8 @@ const FITHAW: Opcode = opcode::read_write::<c_int>(b'X', 120);
 pub(crate) struct Mounted {
     pub layout: Layout,
     roots: Vec<fs::File>,
+    // The dm-crypt mappings under the volumes, removed once they unmount.
+    mappings: Vec<String>,
     // Frozen devices and the freeze each belongs to, so a deadline thaws
     // only the freeze that set it.
     frozen: Arc<Mutex<BTreeMap<u8, u64>>>,
@@ -62,6 +74,7 @@ pub(crate) fn configure(layout: Layout) -> Result<Mounted> {
     )?;
     let mut mounted = Vec::<PathBuf>::new();
     let mut roots = Vec::new();
+    let mut mappings = Vec::new();
     let result = (|| {
         for binding in &layout.mounts {
             let target = directory(&root, &binding.target)?;
@@ -70,13 +83,11 @@ pub(crate) fn configure(layout: Layout) -> Result<Mounted> {
                 flags |= MountFlags::RDONLY;
             }
 
-            mount(
-                drive(binding.device)?.as_str(),
-                fd_path(&target),
-                "ext4",
-                flags,
-                None,
-            )?;
+            let source = match &binding.encryption {
+                Some(encryption) => open_encrypted(binding, encryption, &mut mappings)?,
+                None => PathBuf::from(drive(binding.device)?),
+            };
+            mount(&source, fd_path(&target), "ext4", flags, None)?;
             let visible = visible(&binding.target);
             mounted.push(visible.clone());
             roots.push(fs::File::from(open(
@@ -145,14 +156,61 @@ pub(crate) fn configure(layout: Layout) -> Result<Mounted> {
         for target in mounted.into_iter().rev() {
             let _ = unmount(&target, UnmountFlags::empty());
         }
+
+        for name in mappings {
+            let _ = crypt::unmap(&name);
+        }
         return Err(error);
     }
     Ok(Mounted {
         layout,
         roots,
+        mappings,
         frozen: Arc::default(),
         freezes: 0,
     })
+}
+
+// Maps the volume's drive through dm-crypt and returns the device that holds
+// its plaintext, formatted the first time the drive is blank.
+fn open_encrypted(
+    binding: &Mount,
+    encryption: &Encryption,
+    mappings: &mut Vec<String>,
+) -> Result<PathBuf> {
+    let drive = PathBuf::from(drive(binding.device)?);
+    let blank = blank(&drive)?;
+    let name = format!("capsid-volume-{}", binding.device);
+    let mapping = crypt::map(&drive, &name, &encryption.key, binding.read_only)?;
+    mappings.push(mapping.name);
+    if blank {
+        if binding.read_only {
+            return Err(Error::invalid(
+                "a volume mounted read-only was never written",
+            ));
+        }
+
+        let status = Command::new(MKE2FS)
+            .args(["-t", "ext4"])
+            .args(encryption.format.arguments())
+            .arg(&mapping.device)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .status()?;
+        if !status.success() {
+            return Err(Error::internal(format!(
+                "formatting the volume on drive {} failed with {status}",
+                binding.device
+            )));
+        }
+    }
+    Ok(mapping.device)
+}
+
+fn blank(drive: &Path) -> Result<bool> {
+    let mut start = vec![0; BLANK_BYTES];
+    fs::File::open(drive)?.read_exact(&mut start)?;
+    Ok(start.iter().all(|byte| *byte == 0))
 }
 
 fn drive(device: u8) -> Result<String> {
@@ -277,6 +335,10 @@ impl Mounted {
             if unmounted.is_none() {
                 return Err(unmount_failure(&target, Errno::BUSY));
             }
+        }
+
+        while let Some(name) = self.mappings.pop() {
+            crypt::unmap(&name)?;
         }
         Ok(())
     }

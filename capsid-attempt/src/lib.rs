@@ -1,4 +1,5 @@
 mod channel;
+pub mod keys;
 pub mod lease;
 pub mod logs;
 pub mod network;

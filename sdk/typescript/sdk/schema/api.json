@@ -5325,7 +5325,8 @@
         "fetching_bundle",
         "fetching_dataset",
         "preparation_unavailable",
-        "checkpoint_key"
+        "checkpoint_key",
+        "volume_key"
       ],
       "type": "string"
     },

@@ -73,6 +73,8 @@ CREATE TABLE IF NOT EXISTS volumes (
     state TEXT NOT NULL,
     record TEXT NOT NULL,
     removed_at INTEGER,
+    -- The key that encrypts the volume's data, once it has one.
+    key TEXT,
     UNIQUE(project, name)
 );
 CREATE INDEX IF NOT EXISTS volumes_removed ON volumes(removed_at) WHERE removed_at IS NOT NULL;
@@ -85,6 +87,7 @@ CREATE TABLE IF NOT EXISTS volume_backups (
     volume TEXT NOT NULL,
     state TEXT NOT NULL,
     record TEXT NOT NULL,
+    key TEXT,
     UNIQUE(project, name)
 );
 CREATE INDEX IF NOT EXISTS volume_backups_project ON volume_backups(project);
@@ -503,6 +506,21 @@ CREATE TABLE IF NOT EXISTS checkpoint_keys (
     envelope BLOB NOT NULL
 );
 CREATE INDEX IF NOT EXISTS checkpoint_keys_project ON checkpoint_keys(project, generation);
+-- The data keys of volumes, which the volumes, backups, and checkpoints that
+-- hold a copy of the same ciphertext name.
+CREATE TABLE IF NOT EXISTS volume_keys (
+    id TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    generation INTEGER NOT NULL CHECK(generation >= 0),
+    envelope BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS volume_keys_project ON volume_keys(project, generation);
+CREATE TABLE IF NOT EXISTS checkpoint_volume_keys (
+    checkpoint TEXT NOT NULL,
+    mount INTEGER NOT NULL,
+    key TEXT NOT NULL,
+    PRIMARY KEY(checkpoint, mount)
+);
 CREATE TABLE IF NOT EXISTS managed_secrets (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,

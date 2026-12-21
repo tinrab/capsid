@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_checkpoint::keys::{KeyRequest, Keys, Lookup};
+use capsid_attempt::keys::{KeyRequest, Keys, Lookup, Sealed};
 use capsid_core::{ErrorReport, sync::lock};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::{GuestCall, GuestOperation, GuestReply, calls::GuestCallRequest};
@@ -24,7 +24,7 @@ enum Asked {
     Refused { reason: String, at: Instant },
 }
 
-// Asks the leader for checkpoint keys on the agent's runtime and keeps each
+// Asks the leader for the keys of checkpoints and volumes on the agent's runtime and keeps each
 // answer until the worker's next lookup takes it.
 pub(crate) struct LeaderKeys {
     link: MemberLink,
@@ -98,15 +98,15 @@ async fn ask(
             instance: request.instance,
             attempt: request.attempt,
             script: None,
-            operation: GuestOperation::CheckpointKey(request.checkpoint),
+            operation: match request.sealed {
+                Sealed::Checkpoint(checkpoint) => GuestOperation::CheckpointKey(checkpoint),
+                Sealed::Volume(volume) => GuestOperation::VolumeKey(volume),
+            },
         },
     };
-    let reply =
-        capsid_host::with_deadline(ASK_TIMEOUT, "checkpoint key", link.call(&call)).await??;
-    let GuestReply::CheckpointKey(key) = reply else {
-        return Err(Error::invalid(
-            "unexpected reply to a checkpoint key request",
-        ));
+    let reply = capsid_host::with_deadline(ASK_TIMEOUT, "key", link.call(&call)).await??;
+    let GuestReply::Key(key) = reply else {
+        return Err(Error::invalid("unexpected reply to a key request"));
     };
     Ok(SealingKey::from_bytes(&key)?)
 }

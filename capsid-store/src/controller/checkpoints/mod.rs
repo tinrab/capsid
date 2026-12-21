@@ -29,7 +29,8 @@ use crate::{
         projects::{path_to, quota},
         saves,
         sleep::standby,
-        volumes, workloads, workspaces,
+        volumes::{self, keys as volume_keys},
+        workloads, workspaces,
     },
     named::{self, Named},
     receipts::{self, RequestKind},
@@ -707,6 +708,16 @@ pub(crate) fn insert(
             records::encode(&record)?
         ],
     )?;
+    if !purpose.in_place() {
+        let mounted: Vec<_> = instance
+            .spec
+            .mounts
+            .iter()
+            .map(|mount| mount.volume)
+            .collect();
+        volume_keys::keep_for_checkpoint(tx, record.id, &mounted)?;
+    }
+
     receipts::insert(
         tx,
         Scope::Project(instance.project),

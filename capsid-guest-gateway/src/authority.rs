@@ -33,8 +33,9 @@ use crate::{
     KindOperation, Reach, ScriptOperation, children,
 };
 
-// A sandbox that was asked to stop may still say how its calls ended, and
-// its worker may still seal the checkpoint that stops it.
+// A sandbox that was asked to stop may still say how its calls ended, its
+// worker may still seal the checkpoint that stops it, and a management VM
+// may still open its volumes.
 fn after_stop(operation: &GuestOperation) -> bool {
     matches!(
         operation,
@@ -43,6 +44,7 @@ fn after_stop(operation: &GuestOperation) -> bool {
                 | FunctionOperation::KeepPart { function: None, .. }
                 | FunctionOperation::RecordStep { .. }
         ) | GuestOperation::CheckpointKey(_)
+            | GuestOperation::VolumeKey(_)
     )
 }
 
@@ -225,9 +227,15 @@ fn dispatch(
         GuestOperation::Kms { name, operation } => {
             kms(store, keyring, caller, name, operation).map(GuestReply::Kms)
         }
-        GuestOperation::CheckpointKey(checkpoint) => Ok(GuestReply::CheckpointKey(
+        GuestOperation::CheckpointKey(checkpoint) => Ok(GuestReply::Key(
             store
                 .checkpoint_key(keyring, instance.attempt, *checkpoint)?
+                .expose()
+                .to_vec(),
+        )),
+        GuestOperation::VolumeKey(volume) => Ok(GuestReply::Key(
+            store
+                .volume_key(keyring, instance.worker, instance.id, *volume)?
                 .expose()
                 .to_vec(),
         )),

@@ -580,3 +580,33 @@ fn test_a_key_directory_keeps_private_keys_and_refuses_a_shared_directory() -> t
     assert!(directory.read("host.key").is_err());
     Ok(())
 }
+
+#[test]
+fn test_a_volume_cipher_key_is_fixed_by_its_data_key() -> testing::Result {
+    let key = SealingKey::from_bytes(&[7; KEY_BYTES])?;
+    let cipher = key.volume_cipher_key()?;
+    assert_eq!(*cipher, *key.volume_cipher_key()?);
+    assert_ne!(*cipher, *SealingKey::random()?.volume_cipher_key()?);
+    assert_ne!(cipher[..KEY_BYTES], cipher[KEY_BYTES..]);
+    Ok(())
+}
+
+#[test]
+fn test_a_volume_key_opens_only_for_its_volume() -> testing::Result {
+    let project = SealingKey::random()?;
+    let key = SealingKey::random()?;
+    let context = |volume| Context::volume_key(Uuid::from_u128(1), Uuid::from_u128(2), volume, 1);
+    let envelope = project.seal_key(context(Uuid::from_u128(3))?, &key)?;
+    assert_eq!(
+        project
+            .open_key(context(Uuid::from_u128(3))?, &envelope)?
+            .expose(),
+        key.expose()
+    );
+    assert!(
+        project
+            .open_key(context(Uuid::from_u128(4))?, &envelope)
+            .is_err()
+    );
+    Ok(())
+}

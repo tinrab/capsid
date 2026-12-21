@@ -1,15 +1,24 @@
-use capsid_attempt::SupervisorConfig;
+use std::time::Duration;
+
+use capsid_attempt::{
+    SupervisorConfig,
+    keys::{self, Sealed},
+};
 use capsid_bundle as bundle;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
-use capsid_model::dataset;
+use capsid_model::{AttemptId, VolumeId, dataset};
 use capsid_protocol::{
     GuestAction, GuestResult, GuestState,
-    volume::{Bind, Layout, Lower, Mount, Overlay, hidden_lower, hidden_output},
+    volume::{Bind, Encryption, Layout, Lower, Mount, Overlay, hidden_lower, hidden_output},
 };
 use capsid_runtime::{Channel, RuntimeConfig, label};
 
 use crate::conversion::to_u8;
+
+// The agent formats a new volume before it mounts it, which takes as long as
+// the host's formatting of any other disk.
+const MOUNT_TIMEOUT: Duration = Duration::from_secs(180);
 
 // Bundles arrive before launch, so the application starts with its code.
 pub(crate) fn stage_bundles(
@@ -45,9 +54,13 @@ pub(crate) fn stage_bundles(
     Ok(())
 }
 
-pub(crate) fn configure_volumes(channel: &Channel, config: &SupervisorConfig) -> Result<()> {
+pub(crate) fn configure_volumes(
+    channel: &Channel,
+    config: &SupervisorConfig,
+    state: &StateRoot,
+) -> Result<()> {
     let layout = match &config.runtime {
-        RuntimeConfig::Firecracker(_) => vm_layout(config)?,
+        RuntimeConfig::Firecracker(_) => vm_layout(config, state)?,
         RuntimeConfig::Gvisor(_) => container_layout(&config.spec.datasets),
         // Docker mounts volumes and datasets itself, and the host runtime has
         // none.
@@ -57,10 +70,11 @@ pub(crate) fn configure_volumes(channel: &Channel, config: &SupervisorConfig) ->
         return Ok(());
     }
 
-    match channel.request(
+    match channel.request_timeout(
         config.attempt,
         label::VOLUME_MOUNTS,
         GuestAction::MountVolumes { layout },
+        MOUNT_TIMEOUT,
     )? {
         GuestResult::State {
             state: GuestState::Ready,
@@ -74,7 +88,7 @@ pub(crate) fn configure_volumes(channel: &Channel, config: &SupervisorConfig) ->
 
 // The drives follow the boot order: volumes, then the versions it reads. A
 // writable version is an overlay on its drive; a new version is a directory.
-fn vm_layout(config: &SupervisorConfig) -> Result<Layout> {
+fn vm_layout(config: &SupervisorConfig, state: &StateRoot) -> Result<Layout> {
     let mut layout = Layout::default();
     let mut device = 0;
     for mount in &config.spec.mounts {
@@ -82,6 +96,7 @@ fn vm_layout(config: &SupervisorConfig) -> Result<Layout> {
             device: to_u8(device, "guest drive index")?,
             target: mount.target.clone(),
             read_only: mount.read_only,
+            encryption: Some(encryption(state, config.attempt, mount.volume)?),
         });
         device += 1;
     }
@@ -104,10 +119,21 @@ fn vm_layout(config: &SupervisorConfig) -> Result<Layout> {
                 device: drive,
                 target: mount.target.clone(),
                 read_only: true,
+                encryption: None,
             });
         }
     }
     Ok(layout)
+}
+
+// A VM's volume is encrypted under a key that the worker handed over, made
+// from the volume's key.
+fn encryption(state: &StateRoot, attempt: AttemptId, volume: VolumeId) -> Result<Encryption> {
+    let key = keys::handed_over(state, attempt, Sealed::Volume(volume))?;
+    Ok(Encryption {
+        key: key.volume_cipher_key()?.to_vec(),
+        format: capsid_volume::filesystem(state, volume)?,
+    })
 }
 
 // gVisor binds volumes and datasets itself. A writable version and a new one

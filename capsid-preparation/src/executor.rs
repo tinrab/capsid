@@ -35,7 +35,9 @@ use capsid_protocol::{
     },
     console,
     image::{FailureCategory, ImageFailure},
-    ports, read_frame, write_frame,
+    ports, read_frame,
+    volume::Format,
+    write_frame,
 };
 use capsid_runtime::{
     Artifact, Channel, DeadlineStream, Firecracker,
@@ -333,8 +335,11 @@ fn stage_vm(
         // as the copy of nixpkgs in docker.io/nixos/nix, which run out of
         // inodes at mke2fs's ratio for a disk this size.
         Ext4 {
-            bytes_per_inode: Some(WORK_BYTES_PER_INODE),
-            ..Ext4::root()
+            format: Format {
+                bytes_per_inode: Some(WORK_BYTES_PER_INODE),
+                ..Format::root()
+            },
+            source: None,
         },
     )?;
     disk::allocate(&vm.join(APPLICATION_DISK), mib(disks.output_mib))?;

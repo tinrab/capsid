@@ -63,6 +63,10 @@ pub struct Status {
     // an older project key.
     pub checkpoint_keys_to_rewrap: u64,
 
+    // Volume keys stored plain, from before the keyring, or sealed under an
+    // older project key.
+    pub volume_keys_to_rewrap: u64,
+
     // Versions of KMS keys sealed under an older project key.
     pub kms_versions_to_rewrap: u64,
 

@@ -85,7 +85,7 @@ pub use ids::{
     IssuerId, JobGroupId, JobRunId, KindId, KmsKeyId, LeaseId, LeaseToken, LedgerId, NetworkId,
     NodeId, OidcId, OperationId, PassId, PoolId, PreparationId, ProjectId, RelocationId, ReplicaId,
     ReporterEpoch, ReporterId, RevisionId, RouteId, ScriptId, ServiceId, SessionId,
-    SharedAddressId, TicketId, TokenId, TransferId, UploadId, VolumeId, WorkloadId,
+    SharedAddressId, TicketId, TokenId, TransferId, UploadId, VolumeId, VolumeKeyId, WorkloadId,
 };
 pub use instance::{
     Attempt, Completion, DesiredState, Instance, ObservedKind, ObservedState, PendingReason, Sleep,

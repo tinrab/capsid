@@ -29,9 +29,12 @@ use crate::{
     scope::{Requester, in_scope},
 };
 
+// A backup holds the volume's ciphertext, so it names the volume's key.
 const INSERT_BACKUP: &str = "
-    INSERT INTO volume_backups (id, name, volume, state, record, project)
-    VALUES (?1, ?2, ?3, json_extract(?4, '$.state.kind'), ?4, json_extract(?4, '$.project'))";
+    INSERT INTO volume_backups (id, name, volume, state, record, project, key)
+    VALUES (
+        ?1, ?2, ?3, json_extract(?4, '$.state.kind'), ?4, json_extract(?4, '$.project'),
+        (SELECT key FROM volumes WHERE id = ?3))";
 
 const UPDATE_BACKUP: &str =
     "UPDATE volume_backups SET state = json_extract(?2, '$.state.kind'), record = ?2 WHERE id = ?1";

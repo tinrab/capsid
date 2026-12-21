@@ -545,6 +545,17 @@ impl Controller {
             return Ok(ControlFlow::Continue(()));
         }
 
+        if !self.root.attempt(id).launch_intent().try_exists()?
+            && !worker.hand_over_volume_keys(
+                job.instance,
+                job.source_attempt,
+                &job.config.spec,
+                id,
+            )?
+        {
+            return Ok(ControlFlow::Continue(()));
+        }
+
         // Persist the launch marker before the external launcher. Stop
         // recovery can safely retry only the unclaimed bootstrap.
         self.root.attempt(id).write_launch_intent()?;

@@ -21,8 +21,8 @@ const TMPFS_MAGIC: u64 = 0x0102_1994;
 
 // The host's directory of keys that must never reach a disk: a tmpfs that
 // a host boot empties, private to the daemon's user, one for each state
-// root. The worker hands a supervisor a checkpoint's key here, and the host
-// key of setup snapshots lives here.
+// root. The worker hands a supervisor the key of a checkpoint or a volume
+// here, and the host key of setup snapshots lives here.
 #[derive(Debug, Clone)]
 pub struct KeyDirectory(PathBuf);
 

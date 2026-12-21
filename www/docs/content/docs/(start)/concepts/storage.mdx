@@ -32,6 +32,7 @@ One instance uses it at a time.
 
 A volume is for one runtime, `firecracker` unless you create it with `--runtime`.
 An instance with another runtime can't mount it.
+A Firecracker volume is encrypted inside the VM, so the host, its backups, and its copies hold only ciphertext; a VM that mounts one waits to start while the [keyring](/docs/guides/pass-secrets#change-the-encryption-keys) is sealed.
 
 A volume is on one host, and the instance has to run there.
 `capsid volume move` takes it to another worker, if nothing uses it.

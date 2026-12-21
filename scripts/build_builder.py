@@ -315,17 +315,32 @@ def main():
         (tree / "etc/mke2fs.conf").chmod(0o644)
         make_disk(staging / "builder.ext4", tree, size_mib=96)
         runtime = staging / "application-runtime"
-        for name in ("bin", "sbin", "dev", "proc", "sys", "run", "tmp", "app", "state"):
+        for name in (
+            "bin",
+            "sbin",
+            "dev",
+            "proc",
+            "sys",
+            "run",
+            "tmp",
+            "app",
+            "state",
+            "etc",
+        ):
             (runtime / name).mkdir(parents=True)
             (runtime / name).chmod(0o755)
         for source, name in [
             (sources["busybox"], "bin/busybox"),
             (sources["agent"], "sbin/capsid-agent"),
+            (sources["mke2fs"], "sbin/mke2fs"),
             (sources["runtime_init"], "init"),
         ]:
             shutil.copyfile(source, runtime / name)
             (runtime / name).chmod(0o755)
         (runtime / "bin/sh").symlink_to("busybox")
+        # The agent formats encrypted volumes with the same settings.
+        shutil.copyfile(TRUSTED_DISK_CONFIG, runtime / "etc/mke2fs.conf")
+        (runtime / "etc/mke2fs.conf").chmod(0o644)
         # Every guest can mount workspaces: the agent offers them when it finds
         # `/sbin/workspace-sshfs`.
         for source in sshfs_closure(sshfs):

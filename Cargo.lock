@@ -755,6 +755,7 @@ dependencies = [
  "socket2",
  "tar",
  "tempfile",
+ "zeroize",
 ]
 
 [[package]]
@@ -1258,10 +1259,10 @@ dependencies = [
  "capsid-fault",
  "capsid-host",
  "capsid-model",
+ "capsid-protocol",
  "rustix 1.1.5",
  "serde",
  "tempfile",
- "uuid",
 ]
 
 [[package]]
@@ -2095,6 +2096,7 @@ dependencies = [
  "capsid-store",
  "capsid-task",
  "capsid-transfer",
+ "capsid-volume",
  "rustix 1.1.5",
  "serde",
  "serde_json",

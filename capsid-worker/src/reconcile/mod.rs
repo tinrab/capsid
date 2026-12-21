@@ -8,11 +8,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_attempt::{ProcessState, Snapshot};
-use capsid_checkpoint::{
-    keys::{self, KeyRequest, Lookup},
-    transfer::{self as checkpoints, lazy},
+use capsid_attempt::{
+    ProcessState, Snapshot,
+    keys::{self, KeyRequest, Lookup, Sealed},
 };
+use capsid_checkpoint::transfer::{self as checkpoints, lazy};
 use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic};
 use capsid_dataset as dataset;
 use capsid_disk as disk;
@@ -497,17 +497,18 @@ impl Worker {
 
             // A lookup hands a key out once, so one that waits for admission
             // keeps the key it was handed.
+            let sealed = Sealed::Checkpoint(source.checkpoint);
             if !directory.launch_intent().exists()
-                && !keys::is_handed_over(&self.root, instance.attempt, source.checkpoint)?
+                && !keys::is_handed_over(&self.root, instance.attempt, sealed)?
             {
                 let request = KeyRequest {
                     instance: instance.id,
                     attempt: instance.attempt,
-                    checkpoint: source.checkpoint,
+                    sealed,
                 };
-                match self.checkpoint_keys.lookup(request) {
+                match self.keys.lookup(request) {
                     Lookup::Ready(key) => {
-                        keys::hand_over(&self.root, instance.attempt, source.checkpoint, &key)?;
+                        keys::hand_over(&self.root, instance.attempt, sealed, &key)?;
                     }
                     Lookup::Waiting | Lookup::Refused(_) => {
                         return self.wait(instance, PendingReason::CheckpointKey);
@@ -528,6 +529,19 @@ impl Worker {
                 Ok(_) => self.simulate(instance),
                 Err(error) => self.admission_failed(instance, &error),
             };
+        }
+
+        // A booted VM opens its volumes with their keys; a restored one keeps
+        // them open.
+        if restore.is_none()
+            && !self.hand_over_volume_keys(
+                instance.id,
+                instance.attempt,
+                &instance.spec,
+                instance.attempt,
+            )?
+        {
+            return self.wait(instance, PendingReason::VolumeKey);
         }
 
         let filled: Vec<_> = restore

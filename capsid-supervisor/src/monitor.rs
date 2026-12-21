@@ -6,9 +6,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_attempt::{ProcessState, Snapshot, StopIntent};
+use capsid_attempt::{ProcessState, Snapshot, StopIntent, keys};
 use capsid_checkpoint::{
-    self as checkpoint, CaptureDone, CaptureFailure, CaptureIntent, Gate, Staged, keys,
+    self as checkpoint, CaptureDone, CaptureFailure, CaptureIntent, Gate, Staged,
     ledger::Reservation,
 };
 use capsid_core::{ErrorReport, IgnoreNotFound, thread::JoinExt as _};
@@ -725,7 +725,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             return Ok(ControlFlow::Break(()));
         }
 
-        if let Err(error) = configure_volumes(&self.channel, config)
+        if let Err(error) = configure_volumes(&self.channel, config, self.attempt.state)
             .and_then(|()| stage_bundles(&self.channel, config, self.attempt.state))
         {
             return self.kill(ObservedState::Failed {
