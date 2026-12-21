@@ -103,6 +103,7 @@ The fork ends with a release, so the first sandbox to write to it claims it, and
 ## Where the entries are
 
 In a cluster, a ledger's entries are on up to three workers, and an append is answered once two of them have written it to disk.
+The workers keep them encrypted, under a key of the ledger's own that only the leader hands out.
 If a worker is lost, the ledger moves to the others about 6 seconds after the worker's last heartbeat, and every answered append is still there.
 An append that was in flight when the worker went may or may not be in; the SDK and the CLI retry it with the same request ID, and the ledger applies it once.
 On a single host, the entries have one copy.

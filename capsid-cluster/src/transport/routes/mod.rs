@@ -51,6 +51,7 @@ use crate::{
         passes::EnterRequest,
     },
     egress_authority::{self, EgressCall, Reply as EgressReply, SecretBody},
+    keys::LedgerKeyRequest,
     log_export::LogSinksRequest,
     transport::{Connection, require_peer},
 };
@@ -116,6 +117,16 @@ pub(crate) async fn handle(
         Route::EdgePass => {
             worker_call::<EnterRequest>(request, route, peer, connection, "invalid ticket request")
                 .await
+        }
+        Route::LedgerKey => {
+            worker_call::<LedgerKeyRequest>(
+                request,
+                route,
+                peer,
+                connection,
+                "invalid ledger key request",
+            )
+            .await
         }
         Route::LogSinks => {
             worker_call::<LogSinksRequest>(

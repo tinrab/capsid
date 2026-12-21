@@ -195,6 +195,7 @@ where
         if !delay.is_zero() {
             time::sleep(delay).await;
         }
+
         to.write_all(&buffer[..read]).await?;
     }
 }

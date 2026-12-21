@@ -515,6 +515,15 @@ CREATE TABLE IF NOT EXISTS volume_keys (
     envelope BLOB NOT NULL
 );
 CREATE INDEX IF NOT EXISTS volume_keys_project ON volume_keys(project, generation);
+-- The data key of each ledger, which its replicas encrypt it with on their
+-- workers' disks.
+CREATE TABLE IF NOT EXISTS ledger_keys (
+    ledger TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    generation INTEGER NOT NULL CHECK(generation >= 0),
+    envelope BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ledger_keys_project ON ledger_keys(project, generation);
 CREATE TABLE IF NOT EXISTS checkpoint_volume_keys (
     checkpoint TEXT NOT NULL,
     mount INTEGER NOT NULL,

@@ -17,6 +17,7 @@ ledger once, in the order it was acknowledged, and the old epoch stays fenced.
 """
 
 import json
+import secrets
 import subprocess
 import threading
 import time
@@ -576,6 +577,27 @@ def cluster_suite(args):
             all(indexes[data] == told for data, told, _ in writer.acknowledged),
         )
         check_fork(report, session, ledger, entries, newer["epoch"], output)
+        marker = f"plain-{secrets.token_hex(8)}"
+        session.command("ledger", "append", "events", marker, "--epoch", newer["epoch"])
+        files = [
+            path
+            for worker in cluster.workers
+            for path in (worker.root / "ledgers" / first["id"]).rglob("*")
+            if path.is_file()
+        ]
+        found = [
+            str(path.relative_to(root))
+            for path in files
+            if marker.encode() in path.read_bytes()
+            or b"state through" in path.read_bytes()
+        ]
+        report["plain_files"] = found
+        report.check(
+            "no worker's files of the ledger hold an entry's or a snapshot's bytes",
+            any(path.parent.name == "chunks" for path in files)
+            and any(path.parent.name == "snapshots" for path in files)
+            and not found,
+        )
         ledger("rm", "events")
         report.succeed()
 

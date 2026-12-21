@@ -16,12 +16,26 @@ A worker that other workers can't connect to, one started without `--ingress-end
 
 A replica keeps its copy under the worker's state directory, in `ledgers/ID/`:
 
-- `chunks/`: append-only files of up to 8 MiB, each a run of records with a length, a CRC32 checksum, the entry's index, and the generation that wrote it.
+- `chunks/`: append-only files of up to 8 MiB, each a run of records with a length, a CRC32 checksum, the entry's index, the generation that wrote it, and the entry's bytes, encrypted.
 - `state.json`: the newest generation the replica accepted, its log generation, its commit index, and its trim point.
-- `snapshots/`: the snapshots the ledger keeps, one file each, as the bytes the application stored; `state.json` lists them, oldest first.
+- `snapshots/`: the snapshots the ledger keeps, one file each, encrypted; `state.json` lists them, oldest first.
 
 On open, a replica reads its last chunk and cuts a torn or damaged tail at the first record whose checksum fails.
 An entry it answered for was synced before it answered, so a cut only removes what no one was told about.
+
+### Encryption
+
+Each ledger has a data key of its own, which the leader makes on the first ask and keeps in the controller's database, encrypted by the project's key.
+A worker asks for it when it opens a replica, and the leader gives it only to a worker that keeps one; the worker holds it in memory, never on disk.
+While the keyring is sealed, a worker that restarts can't open its replicas: no sequencer starts there and its replicas take no appends until the keyring is unsealed.
+
+The worker derives two keys from it with HKDF-SHA256.
+Each entry is sealed with AES-256-GCM-SIV, its nonce made of the entry's index and generation and both bound into the tag, so an entry read at another position fails.
+GCM-SIV keeps the contents hidden even if one position were ever written twice, where GCM would give the key away.
+A snapshot is encrypted with AES-256-CTR from a random counter block at the start of its file, so a part at any offset decrypts on its own; the digest that a snapshot is checked against covers its plaintext.
+
+The checksum covers the stored bytes, so a torn tail is found without the key.
+Replicas send each other plaintext, inside the TLS connection between workers, and each encrypts what it stores; the 16-byte tag of each entry counts toward the ledger's size.
 
 Each entry's bytes start with a stamp, which holds the entry's kind, epoch, writer, request ID, and commit time, and then the application's data.
 The segment log itself never reads the stamp; the [ledger layer](#the-ledger-on-top) does.

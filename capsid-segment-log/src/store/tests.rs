@@ -21,7 +21,7 @@ fn position(index: u64, generation: u64) -> Position {
 }
 
 fn open(directory: &Path, generation: u64) -> Result<SegmentStore> {
-    let mut store = SegmentStore::open(directory)?;
+    let mut store = SegmentStore::open(directory, fixed_cipher()?)?;
     store.accept(generation)?;
     Ok(store)
 }
@@ -49,7 +49,7 @@ fn test_appends_survive_a_reopen_and_read_back_in_order() -> Result {
     store.save()?;
     drop(store);
 
-    let store = SegmentStore::open(directory.path())?;
+    let store = SegmentStore::open(directory.path(), fixed_cipher()?)?;
     assert_eq!(store.last(), Some(position(5, 1)));
     assert_eq!(store.state().committed, 4);
     assert_eq!(store.state().log_generation, 1);
@@ -67,10 +67,10 @@ fn test_a_torn_tail_is_cut_at_every_byte_of_the_last_record() -> Result {
     drop(store);
 
     let whole = fs::read(&chunk)?;
-    let last_start = whole.len() - (RECORD_HEADER_BYTES + entry(3, 1).data.len());
+    let last_start = whole.len() - (RECORD_HEADER_BYTES + entry(3, 1).data.len() + ENTRY_OVERHEAD);
     for cut in last_start..whole.len() {
         fs::write(&chunk, &whole[..cut])?;
-        let store = SegmentStore::open(directory.path())?;
+        let store = SegmentStore::open(directory.path(), fixed_cipher()?)?;
         assert_eq!(store.last(), Some(position(2, 1)), "cut at {cut}");
         assert_eq!(fs::metadata(&chunk)?.len(), u64::try_from(last_start)?);
     }
@@ -81,7 +81,7 @@ fn test_a_torn_tail_is_cut_at_every_byte_of_the_last_record() -> Result {
         *byte ^= 0xff;
     }
     fs::write(&chunk, &damaged)?;
-    let store = SegmentStore::open(directory.path())?;
+    let store = SegmentStore::open(directory.path(), fixed_cipher()?)?;
     assert_eq!(store.last(), Some(position(2, 1)));
     Ok(())
 }
@@ -101,7 +101,7 @@ fn test_an_append_of_a_newer_generation_drops_a_divergent_suffix() -> Result {
     assert_eq!(indexes(&store)?, vec![(1, 1), (2, 1), (3, 2)]);
     assert_eq!(store.state().log_generation, 2);
     drop(store);
-    let store = SegmentStore::open(directory.path())?;
+    let store = SegmentStore::open(directory.path(), fixed_cipher()?)?;
     assert_eq!(indexes(&store)?, vec![(1, 1), (2, 1), (3, 2)]);
     Ok(())
 }
@@ -133,7 +133,7 @@ fn test_a_cut_interrupted_by_a_crash_is_finished_on_open() -> Result {
     store.save()?;
     drop(store);
 
-    let store = SegmentStore::open(directory.path())?;
+    let store = SegmentStore::open(directory.path(), fixed_cipher()?)?;
     assert_eq!(indexes(&store)?, vec![(1, 1), (2, 1)]);
     assert_eq!(store.state().truncate_after, None);
     Ok(())
@@ -241,7 +241,7 @@ fn test_kept_snapshots_hold_back_the_trim_and_the_oldest_goes_first() -> Result 
     assert_eq!(kept, [20]);
     assert!(!store.snapshot_path(6).exists());
     drop(store);
-    let store = SegmentStore::open(directory.path())?;
+    let store = SegmentStore::open(directory.path(), fixed_cipher()?)?;
     assert_eq!(store.snapshots().len(), 1);
     Ok(())
 }
@@ -270,7 +270,7 @@ fn test_a_trim_stops_at_the_snapshot_and_keeps_later_entries() -> Result {
         Appended::Through(7)
     );
     drop(store);
-    let store = SegmentStore::open(directory.path())?;
+    let store = SegmentStore::open(directory.path(), fixed_cipher()?)?;
     assert_eq!(store.first(), 4);
     assert_eq!(store.last(), Some(position(7, 1)));
     assert_eq!(store.snapshot().map(|snapshot| snapshot.index), Some(3));
@@ -306,7 +306,7 @@ fn test_a_replica_behind_a_snapshot_starts_its_log_after_it() -> Result {
     );
     assert_eq!(store.state().log_generation, 2);
     drop(store);
-    let store = SegmentStore::open(directory.path())?;
+    let store = SegmentStore::open(directory.path(), fixed_cipher()?)?;
     assert_eq!(indexes(&store)?, vec![(11, 2)]);
     Ok(())
 }
@@ -352,7 +352,7 @@ fn test_records_roll_over_into_new_chunks_and_trim_drops_whole_ones() -> Result 
     store.trim(6)?;
     assert!(store.chunks()?.len() < chunks.len());
     drop(store);
-    let store = SegmentStore::open(directory.path())?;
+    let store = SegmentStore::open(directory.path(), fixed_cipher()?)?;
     assert_eq!(store.first(), 7);
     assert_eq!(store.last(), Some(position(8, 1)));
     assert_eq!(
@@ -384,5 +384,43 @@ fn test_a_partial_copy_keeps_the_old_log_generation_until_it_reaches_the_end() -
         Appended::Through(6)
     );
     assert_eq!(store.state().log_generation, 3);
+    Ok(())
+}
+
+#[test]
+fn test_entries_and_snapshots_are_stored_encrypted_and_read_plain() -> Result {
+    let directory = tempfile::tempdir()?;
+    let mut store = open(directory.path(), 1)?;
+    store.append(1, None, &entries(1..=3, 1), 3, 0)?;
+    let snapshot = put_snapshot(&mut store, 1, 2)?;
+    let plain = format!("state through {}", snapshot.index).into_bytes();
+    assert_eq!(store.read_snapshot_part(2, 0)?, plain);
+    assert_eq!(store.read_snapshot_part(2, 6)?, plain[6..]);
+    drop(store);
+
+    let mut stored = Vec::new();
+    for chunk in fs::read_dir(directory.path().join(CHUNKS))? {
+        stored.extend(fs::read(chunk?.path())?);
+    }
+    stored.extend(fs::read(
+        directory
+            .path()
+            .join(SNAPSHOTS)
+            .join(format!("{:020}.bin", 2)),
+    )?);
+    for needle in [&b"entry 1 of 1"[..], b"entry 3 of 1", b"state through"] {
+        assert!(!stored.windows(needle.len()).any(|window| window == needle));
+    }
+
+    let store = SegmentStore::open(directory.path(), fixed_cipher()?)?;
+    assert_eq!(store.read(1, 3, usize::MAX, u64::MAX)?, entries(1..=3, 1));
+
+    // Another key opens the log, since checksums cover what is stored, but
+    // reads none of it.
+    let other = LedgerCipher::create(&SealingKey::random()?)?;
+    let store = SegmentStore::open(directory.path(), other)?;
+    assert_eq!(store.last(), Some(position(3, 1)));
+    assert!(store.read(1, 1, usize::MAX, u64::MAX).is_err());
+    assert_ne!(store.read_snapshot_part(2, 0)?, plain);
     Ok(())
 }

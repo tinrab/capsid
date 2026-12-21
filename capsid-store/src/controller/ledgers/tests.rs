@@ -5,6 +5,8 @@ use capsid_core::{
     testing::Result,
     units::{KIB, MIB},
 };
+use capsid_database::records;
+use capsid_host::secret::Keyring;
 use capsid_model::{
     InstanceSpec, LedgerId, NodeId, RequestId, Runtime, Standby,
     cluster::Labels,
@@ -698,5 +700,55 @@ fn test_a_fork_copies_its_sources_limits_and_copies_until_finished() -> Result {
     drop(tx);
     let again = store.fork_ledger(RequestId::new(), source.id, &name, 7);
     assert!(matches!(again, Err(ref error) if error.category() == Category::Conflict));
+    Ok(())
+}
+
+#[test]
+fn test_a_ledger_key_goes_only_to_its_keepers_and_is_sealed_once_a_keyring_exists() -> Result {
+    let mut store = testing::store()?;
+    let ledger = create(&mut store, "tasks")?.id;
+    let nodes = workers(4);
+    store.assign_ledgers(now(), &online(&nodes))?;
+    let keeper = store.find_ledger("tasks")?.replicas[0];
+    let stranger = nodes
+        .iter()
+        .copied()
+        .find(|node| {
+            !store
+                .find_ledger("tasks")
+                .is_ok_and(|found| found.keeps(*node))
+        })
+        .ok_or("every worker keeps the ledger")?;
+
+    let none = Keyring::default();
+    let key = store.ledger_key(&none, keeper, ledger)?;
+    assert_eq!(
+        store.ledger_key(&none, keeper, ledger)?.expose(),
+        key.expose()
+    );
+    assert!(matches!(
+        store.ledger_key(&none, stranger, ledger),
+        Err(ref error) if error.category() == Category::PermissionDenied
+    ));
+    // Without a keyring it is kept plain until one exists.
+    assert_eq!(store.keyring_status(&none)?.ledger_keys_to_rewrap, 1);
+
+    let unsealed = testing::keyring(&mut store)?;
+    store.rewrap_keyring(&unsealed.root()?)?;
+    assert_eq!(store.keyring_status(&unsealed)?.ledger_keys_to_rewrap, 0);
+    assert_eq!(
+        store.ledger_key(&unsealed, keeper, ledger)?.expose(),
+        key.expose()
+    );
+    assert!(
+        store
+            .ledger_key(&Keyring::default(), keeper, ledger)
+            .is_err()
+    );
+
+    store.remove_ledger("tasks", RequestId::new())?;
+    assert!(store.ledger_key(&unsealed, keeper, ledger).is_err());
+    let left: u64 = records::count(&store.connection, "SELECT COUNT(*) FROM ledger_keys", [])?;
+    assert_eq!(left, 0);
     Ok(())
 }

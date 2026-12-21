@@ -29,7 +29,7 @@ use tokio::{
 use super::*;
 use crate::{
     mutation::{self, Mutation},
-    store::{SegmentStore, SnapshotMeta},
+    store::{SegmentStore, SnapshotMeta, fixed_cipher},
 };
 
 const LOG: &str = "test/log";
@@ -509,7 +509,10 @@ fn bring_up(world: &Shared, node: NodeId) -> Result {
     if worker.up {
         return Ok(());
     }
-    worker.store = Arc::new(Mutex::new(SegmentStore::open(&worker.directory)?));
+    worker.store = Arc::new(Mutex::new(SegmentStore::open(
+        &worker.directory,
+        fixed_cipher()?,
+    )?));
     worker.up = true;
     worker.routed = leader.sequencer.map(|sequencer| Routed {
         generation: leader.generation,
@@ -588,7 +591,7 @@ async fn run_seed(seed: u64) -> Result<Stats> {
             node_id(index),
             Worker {
                 directory: path.clone(),
-                store: Arc::new(Mutex::new(SegmentStore::open(&path)?)),
+                store: Arc::new(Mutex::new(SegmentStore::open(&path, fixed_cipher()?)?)),
                 routed: None,
                 up: true,
                 sequencer: None,

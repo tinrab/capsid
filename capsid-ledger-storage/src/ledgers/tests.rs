@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, fmt::Debug, sync::Mutex};
 
 use capsid_core::{Category, testing::Result};
+use capsid_host::secret::SealingKey;
 use capsid_model::{
     AttemptId, InstanceId, RequestId,
     ledger::{
@@ -11,6 +12,7 @@ use capsid_segment_log::Sending;
 use tokio::time::Instant;
 
 use super::*;
+use crate::keys::{Asking, LedgerKeys};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -46,6 +48,19 @@ impl Peers for Link {
                 .serve(self.from, Request::decode(&request.encode()?)?)
                 .await?;
             Reply::decode(&reply.encode()?)
+        })
+    }
+}
+
+// The leader's keys as every worker gets them: one per ledger.
+struct Keys;
+
+impl LedgerKeys for Keys {
+    fn key(&self, ledger: LedgerId) -> Asking<'_> {
+        Box::pin(async move {
+            Ok(SealingKey::from_bytes(
+                ledger.as_uuid().as_bytes().repeat(2).as_slice(),
+            )?)
         })
     }
 }
@@ -86,6 +101,7 @@ impl Fixture {
                     from: *node,
                     network: Arc::clone(&network),
                 }),
+                Arc::new(Keys),
             );
             lock(&network.workers).insert(*node, ledgers);
             roots.push(root);
@@ -543,6 +559,7 @@ async fn test_a_restarted_worker_keeps_its_entries_and_a_removed_ledger_is_delet
             from: node,
             network: Arc::clone(&fixture.network),
         }),
+        Arc::new(Keys),
     );
     lock(&fixture.network.workers).insert(node, restarted);
     let mut again = fixture.route.clone();

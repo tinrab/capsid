@@ -9,7 +9,7 @@ use capsid_durable_storage::Shards;
 use capsid_error::{self as error, Error};
 use capsid_host::{StateRoot, net, testing::free_address};
 use capsid_identity::{ControlTransport, MemberInfo};
-use capsid_ledger_storage::Ledgers;
+use capsid_ledger_storage::{Ledgers, NoLedgerKeys};
 use capsid_membership::{
     p2p::{self, PeerTraffic, install_peer_profile},
     peers,
@@ -723,6 +723,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
                             ledgers: Ledgers::new(
                                 destination.clone(),
                                 Arc::new(SegmentPeers::new(destination.clone())),
+                                Arc::new(NoLedgerKeys),
                             ),
                         }),
                         Some(origin),

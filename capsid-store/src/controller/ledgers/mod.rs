@@ -1,3 +1,4 @@
+pub(crate) mod keys;
 mod objects;
 mod reports;
 mod routes;
@@ -31,6 +32,8 @@ use crate::{
     receipts::{self, RequestKind},
     scope::{Scope, in_scope},
 };
+
+const FORGET_KEY: &str = "DELETE FROM ledger_keys WHERE ledger = ?1";
 
 const NAME_TAKEN: &str = "SELECT EXISTS(SELECT 1 FROM ledgers WHERE name = ?1 AND project = ?2)";
 
@@ -396,6 +399,7 @@ impl ControllerStore {
         }
 
         objects::forget(&tx, ledger.id)?;
+        records::execute(&tx, FORGET_KEY, [ledger.id])?;
         ledger.state = State::Removed;
         ledger.sequencer = None;
         ledger.replicas.clear();

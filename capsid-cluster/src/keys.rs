@@ -5,12 +5,15 @@ use std::{
 };
 
 use capsid_attempt::keys::{KeyRequest, Keys, Lookup, Sealed};
+use capsid_cluster_protocol::{Call, Route};
 use capsid_core::{ErrorReport, sync::lock};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::{GuestCall, GuestOperation, GuestReply, calls::GuestCallRequest};
 use capsid_host::secret::SealingKey;
+use capsid_ledger_storage::{Asking, LedgerKeys};
 use capsid_membership::MemberLink;
-use capsid_model::cluster::WorkerSession;
+use capsid_model::{LedgerId, cluster::WorkerSession};
+use serde::{Deserialize, Serialize};
 use tokio::{runtime::Handle, sync::watch};
 
 const ASK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -109,4 +112,50 @@ async fn ask(
         return Err(Error::invalid("unexpected reply to a key request"));
     };
     Ok(SealingKey::from_bytes(&key)?)
+}
+
+// Asks for the data key of a ledger the worker keeps.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LedgerKeyRequest {
+    pub session: WorkerSession,
+
+    pub ledger: LedgerId,
+}
+
+impl Call for LedgerKeyRequest {
+    type Reply = Vec<u8>;
+
+    fn route(&self) -> Route {
+        Route::LedgerKey
+    }
+}
+
+// Asks the leader for the key of a ledger each time the worker opens its
+// replica; the open replica keeps the key.
+pub(crate) struct LeaderLedgerKeys {
+    link: MemberLink,
+
+    session: watch::Receiver<Option<WorkerSession>>,
+}
+
+impl LeaderLedgerKeys {
+    pub(crate) fn new(link: MemberLink, session: watch::Receiver<Option<WorkerSession>>) -> Self {
+        Self { link, session }
+    }
+}
+
+impl LedgerKeys for LeaderLedgerKeys {
+    fn key(&self, ledger: LedgerId) -> Asking<'_> {
+        let session = *self.session.borrow();
+        Box::pin(async move {
+            let session = session
+                .ok_or_else(|| Error::busy("the worker has no connection to a controller"))?;
+            let request = LedgerKeyRequest { session, ledger };
+            let key =
+                capsid_host::with_deadline(ASK_TIMEOUT, "ledger key", self.link.call(&request))
+                    .await??;
+            Ok(SealingKey::from_bytes(&key)?)
+        })
+    }
 }

@@ -50,7 +50,7 @@ use crate::{
     edge::{Replicas, Shares, addresses::Announcer},
     enrolled::Enrolled,
     ingress_server,
-    keys::LeaderKeys,
+    keys::{LeaderKeys, LeaderLedgerKeys},
     ledgers::{LedgerClient, SegmentPeers},
     log_export,
     private_calls::CallCounter,
@@ -617,7 +617,12 @@ impl Services {
             workspace::Service::start(root.clone(), mode, workspaces::connector(root.clone()));
         let streams = Streams::default();
         let shards = Shards::new(root.clone(), Arc::new(ReplicaPeers::new(root.clone())));
-        let ledgers = Ledgers::new(root.clone(), Arc::new(SegmentPeers::new(root.clone())));
+        let session = watch::Sender::new(None);
+        let ledgers = Ledgers::new(
+            root.clone(),
+            Arc::new(SegmentPeers::new(root.clone())),
+            Arc::new(LeaderLedgerKeys::new(link.clone(), session.subscribe())),
+        );
         // A worker that has routes is enrolled; one beside a controller
         // enrolls after its services start.
         let asleep = if let Some(table) = private_services::RouteTable::load(&root)? {
@@ -646,7 +651,6 @@ impl Services {
             )),
             Arc::new(LedgerClient::new(root.clone(), ledgers.clone())),
         );
-        let session = watch::Sender::new(None);
         let keys = LeaderKeys::new(link.clone(), session.subscribe(), Handle::current());
         let worker = Worker::open(WorkerConfig {
             keys: Arc::new(keys),

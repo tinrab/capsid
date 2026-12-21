@@ -39,7 +39,7 @@ use capsid_model::{
     time::UnixMillis,
 };
 use capsid_protocol::{ContentDigest, Hasher};
-use capsid_segment_log::{SegmentStore, Sequencer, SnapshotMeta, read_part};
+use capsid_segment_log::{SegmentStore, Sequencer, SnapshotMeta};
 use serde::{Deserialize, Serialize};
 use tokio::{
     sync::Mutex as AsyncMutex,
@@ -1066,7 +1066,7 @@ impl Sequencing {
                 None => store.snapshot(),
             }
             .ok_or_else(|| Error::not_found("the ledger holds no such snapshot"))?;
-            let data = read_part(&store.snapshot_path(snapshot.index), offset)?;
+            let data = store.read_snapshot_part(snapshot.index, offset)?;
             Ok((
                 Answer::SnapshotPart {
                     snapshot: reference(snapshot),

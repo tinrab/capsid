@@ -63,7 +63,7 @@ use tokio::{
 use crate::mutation::{Mutation, mutated};
 use crate::{
     protocol::{Claimed, MAX_MESSAGE_DATA_BYTES, Reply, Request},
-    replica::{self, Routed, read_part},
+    replica::{self, Routed},
     store::{Entry, Position, SegmentStore, SnapshotMeta},
 };
 
@@ -971,10 +971,9 @@ impl Sequencer {
     // Sends this worker's snapshot to `node` in parts.
     async fn install(&self, node: NodeId, snapshot: &SnapshotMeta) -> Result<()> {
         let route = &self.inner.route;
-        let path = lock(&self.inner.store).snapshot_path(snapshot.index);
         let mut offset = 0;
         loop {
-            let data = read_part(&path, offset)?;
+            let data = lock(&self.inner.store).read_snapshot_part(snapshot.index, offset)?;
             let size = len_u64(data.len());
             let last = offset + size >= snapshot.size_bytes;
             let reply = self

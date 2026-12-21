@@ -50,6 +50,7 @@ use crate::{
         passes::EnterRequest,
     },
     egress_authority::{self, EgressCall},
+    keys::LedgerKeyRequest,
     log_export::{self, LogSinks, LogSinksRequest},
     private_services::RouteTable,
     workspaces::{self, WorkspaceDataRequest},
@@ -488,6 +489,27 @@ impl WorkerCall for EnterRequest {
         registry.with_execution(peer, self.session, epoch, now, |_| {
             check_edge(&controllers, store, self.session.node)?;
             Ok(store.enter(&keyring.root()?, &self.host, ticket.hex(), now.wall)?)
+        })
+    }
+}
+
+impl WorkerCall for LedgerKeyRequest {
+    type Reply = Vec<u8>;
+
+    fn execute(self, worker: Worker<'_>, keyring: &Keyring) -> Result<Vec<u8>> {
+        let Worker {
+            registry,
+            store,
+            peer,
+            epoch,
+            now,
+            ..
+        } = worker;
+        registry.with_execution(peer, self.session, epoch, now, |_| {
+            Ok(store
+                .ledger_key(keyring, self.session.node, self.ledger)?
+                .expose()
+                .to_vec())
         })
     }
 }
