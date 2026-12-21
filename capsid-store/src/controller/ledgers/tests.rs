@@ -33,6 +33,7 @@ fn spec(name: &str) -> Spec {
         name: valid_name(name),
         max_mib: None,
         spread: None,
+        keep_snapshots: None,
     }
 }
 
@@ -409,7 +410,7 @@ fn test_routes_name_keepers_and_the_workers_of_bound_sandboxes() -> Result {
             epoch: 1,
             holder: Some(holder),
             stored_bytes: 100,
-            snapshot: None,
+            snapshots: Vec::new(),
             appends: 3,
             append_bytes: 30,
         }],
@@ -530,7 +531,7 @@ fn test_reports_meter_appends_and_fill_the_quota_and_ceilings_reach_routes() -> 
             epoch: 0,
             holder: None,
             stored_bytes,
-            snapshot: None,
+            snapshots: Vec::new(),
             appends: 4,
             append_bytes: 2 * MIB,
         }],

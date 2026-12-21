@@ -102,6 +102,7 @@ impl Fixture {
             batch_bytes: 1 << 20,
             append_rate: DEFAULT_APPEND_RATE,
             snapshot_bytes: 1 << 28,
+            keep_snapshots: 2,
             storage_full: false,
             spent: None,
             holder: None,
@@ -426,6 +427,7 @@ async fn test_a_snapshot_then_a_trim_then_a_read_from_below_it() -> Result {
         index: 3,
         offset,
         last,
+        objects: false,
     };
     let (answer, _) = fixture.call(part(0, false), vec![b"sum=".to_vec()]).await?;
     assert_eq!(answer, Answer::Part { offset: 4 });
@@ -461,6 +463,65 @@ async fn test_a_snapshot_then_a_trim_then_a_read_from_below_it() -> Result {
         .await?;
     assert!(matches!(answer, Answer::SnapshotPart { offset: 0, .. }));
     assert_eq!(bodies, vec![b"sum=6".to_vec()]);
+
+    // A second snapshot, of objects, is kept beside the first, which still
+    // holds back the trim; a third drops the first.
+    for (index, value) in [(4, "objects"), (5, "newest")] {
+        if index == 5 {
+            fixture.append(Writer::Operator, None, &["5"]).await?;
+        }
+
+        let (answer, _) = fixture
+            .call(
+                Call::PutSnapshot {
+                    writer: Writer::Operator,
+                    request: RequestId::new(),
+                    epoch: None,
+                    index,
+                    offset: 0,
+                    last: true,
+                    objects: index == 4,
+                },
+                vec![value.as_bytes().to_vec()],
+            )
+            .await?;
+        assert!(matches!(answer, Answer::Snapshot(_)));
+        if index == 4 {
+            let (trimmed, _) = fixture
+                .call(
+                    Call::Trim {
+                        writer: Writer::Operator,
+                        request: RequestId::new(),
+                        epoch: None,
+                        through: 4,
+                    },
+                    Vec::new(),
+                )
+                .await?;
+            assert_eq!(trimmed, Answer::Trimmed(Trimmed { first: 4 }));
+            let (answer, bodies) = fixture
+                .call(
+                    Call::GetSnapshot {
+                        index: Some(3),
+                        offset: 0,
+                    },
+                    Vec::new(),
+                )
+                .await?;
+            assert!(matches!(answer, Answer::SnapshotPart { .. }));
+            assert_eq!(bodies, vec![b"sum=6".to_vec()]);
+        }
+    }
+
+    let (answer, _) = fixture.call(Call::Snapshots, Vec::new()).await?;
+    let Answer::Snapshots { snapshots } = answer else {
+        return Err("the snapshots were not listed".into());
+    };
+    let kept: Vec<(u64, bool)> = snapshots
+        .iter()
+        .map(|snapshot| (snapshot.index, snapshot.objects))
+        .collect();
+    assert_eq!(kept, [(4, true), (5, false)]);
     Ok(())
 }
 

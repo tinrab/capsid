@@ -44,6 +44,17 @@ pub const DEFAULT_SNAPSHOT_MIB: u32 = 256;
 
 pub const MAX_SNAPSHOT_MIB: u32 = 4096;
 
+// The snapshots a ledger keeps, with the entries since the oldest of them.
+pub const DEFAULT_KEEP_SNAPSHOTS: u16 = 1;
+
+pub const MAX_KEEP_SNAPSHOTS: u16 = 16;
+
+// A snapshot of bucket objects: a JSON list of `SnapshotObject`s that the
+// ledger keeps from being overwritten or deleted while it keeps the snapshot.
+pub const SNAPSHOT_OBJECTS_TYPE: &str = "application/x-capsid-snapshot-objects";
+
+pub const MAX_SNAPSHOT_OBJECTS: usize = 10_000;
+
 // One page of a read: entries, and bytes of entries.
 pub const MAX_PAGE_ENTRIES: usize = 1000;
 
@@ -153,10 +164,22 @@ pub struct Spec {
     // of it first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spread: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_snapshots: Option<u16>,
 }
 
 impl Validate for Spec {
     fn validate(&self) -> Result<()> {
+        if self
+            .keep_snapshots
+            .is_some_and(|keep| !(1..=MAX_KEEP_SNAPSHOTS).contains(&keep))
+        {
+            return Err(Error::invalid(format!(
+                "a ledger keeps 1 to {MAX_KEEP_SNAPSHOTS} snapshots"
+            )));
+        }
+
         if self
             .max_mib
             .is_some_and(|mib| !(1..=MAX_MAX_MIB).contains(&mib))
@@ -214,6 +237,53 @@ pub struct SnapshotRef {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holder: Option<Writer>,
+
+    // The snapshot is a JSON list of `SnapshotObject`s.
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    pub objects: bool,
+}
+
+// A bucket object that a snapshot names, at the ETag it had.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SnapshotObject {
+    pub bucket: Name,
+
+    pub key: String,
+
+    pub etag: String,
+}
+
+impl SnapshotObject {
+    // Reads and checks a snapshot's list of objects.
+    pub fn parse_list(body: &[u8]) -> Result<Vec<Self>> {
+        let objects: Vec<Self> = serde_json::from_slice(body).map_err(|error| {
+            Error::invalid(format!("a snapshot of objects is a JSON list: {error}"))
+        })?;
+        if objects.is_empty() || objects.len() > MAX_SNAPSHOT_OBJECTS {
+            return Err(Error::invalid(format!(
+                "a snapshot names 1 to {MAX_SNAPSHOT_OBJECTS} objects"
+            )));
+        }
+
+        let mut seen = BTreeSet::new();
+        for object in &objects {
+            if object.key.is_empty() || object.etag.is_empty() {
+                return Err(Error::invalid(
+                    "each object of a snapshot names its bucket, key, and etag",
+                ));
+            }
+
+            if !seen.insert((&object.bucket, &object.key)) {
+                return Err(Error::invalid(format!(
+                    "a snapshot names object {}/{} twice",
+                    object.bucket, object.key
+                )));
+            }
+        }
+        Ok(objects)
+    }
 }
 
 // What the sequencer of a ledger last told the controller.
@@ -255,6 +325,8 @@ pub struct Ledger {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spread: Option<String>,
 
+    pub keep_snapshots: u16,
+
     pub state: State,
 
     pub generation: u64,
@@ -271,8 +343,9 @@ pub struct Ledger {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub segments: Vec<Segment>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub snapshot: Option<SnapshotRef>,
+    // The snapshots kept, oldest first, as the sequencer last reported.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub snapshots: Vec<SnapshotRef>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported: Option<Reported>,
@@ -534,6 +607,9 @@ pub enum Call {
         offset: u64,
 
         last: bool,
+
+        #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+        objects: bool,
     },
 
     // The snapshot at `index`, or the latest, from `offset`.
@@ -543,6 +619,9 @@ pub enum Call {
 
         offset: u64,
     },
+
+    // The snapshots kept, oldest first.
+    Snapshots,
 
     Trim {
         writer: Writer,
@@ -560,7 +639,7 @@ impl Call {
     pub fn writes(&self) -> bool {
         !matches!(
             self,
-            Self::Read { .. } | Self::Tail { .. } | Self::GetSnapshot { .. }
+            Self::Read { .. } | Self::Tail { .. } | Self::GetSnapshot { .. } | Self::Snapshots
         )
     }
 }
@@ -585,6 +664,8 @@ pub enum Answer {
 
     // The bytes from `offset` follow as one body.
     SnapshotPart { snapshot: SnapshotRef, offset: u64 },
+
+    Snapshots { snapshots: Vec<SnapshotRef> },
 
     Trimmed(Trimmed),
 }
@@ -622,9 +703,9 @@ pub struct LedgerUse {
 
     pub stored_bytes: u64,
 
-    // The latest snapshot a majority of the replicas hold.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub snapshot: Option<SnapshotRef>,
+    // The snapshots the sequencer's replica keeps, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub snapshots: Vec<SnapshotRef>,
 
     #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub appends: u64,
@@ -659,12 +740,41 @@ mod tests {
             name: valid_name("orders"),
             max_mib,
             spread: spread.map(str::to_owned),
+            keep_snapshots: None,
         };
         assert!(spec(None, None).validate().is_ok());
         assert!(spec(Some(MAX_MAX_MIB), Some("zone")).validate().is_ok());
         assert!(spec(Some(0), None).validate().is_err());
         assert!(spec(Some(MAX_MAX_MIB + 1), None).validate().is_err());
         assert!(spec(None, Some("not a key")).validate().is_err());
+        for (keep, valid) in [
+            (1, true),
+            (MAX_KEEP_SNAPSHOTS, true),
+            (0, false),
+            (17, false),
+        ] {
+            let kept = Spec {
+                keep_snapshots: Some(keep),
+                ..spec(None, None)
+            };
+            assert_eq!(kept.validate().is_ok(), valid, "{keep}");
+        }
+    }
+
+    #[test]
+    fn test_a_snapshot_of_objects_names_each_object_once() -> Result {
+        let list = br#"[{"bucket":"pages","key":"a/1","etag":"\"ab\""},{"bucket":"pages","key":"a/2","etag":"cd"}]"#;
+        assert_eq!(SnapshotObject::parse_list(list)?.len(), 2);
+        for bad in [
+            &b"[]"[..],
+            b"{}",
+            br#"[{"bucket":"pages","key":"","etag":"ab"}]"#,
+            br#"[{"bucket":"pages","key":"a","etag":"ab"},{"bucket":"pages","key":"a","etag":"cd"}]"#,
+            br#"[{"bucket":"pages","key":"a","etag":"ab","size":1}]"#,
+        ] {
+            assert!(SnapshotObject::parse_list(bad).is_err());
+        }
+        Ok(())
     }
 
     #[test]

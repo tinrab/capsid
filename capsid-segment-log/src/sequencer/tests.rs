@@ -472,6 +472,9 @@ fn move_log(world: &Shared) {
             sequencer,
             replicas,
             previous,
+            // Each other generation keeps two snapshots, so a new sequencer
+            // meets a replica that kept another count.
+            keep_snapshots: if old.generation.is_multiple_of(2) { 1 } else { 2 },
         }
     };
     reroute(world);
@@ -775,6 +778,7 @@ fn test_messages_round_trip() -> Result {
             log: LOG.to_owned(),
             generation: 3,
             snapshot: snapshot.clone(),
+            keep: 2,
             offset: 0,
             data: b"abc".to_vec(),
             last: true,

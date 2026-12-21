@@ -82,11 +82,13 @@ pub enum Request {
         generation: u64,
     },
 
-    // Take part of a snapshot at `offset`; the last part finishes it.
+    // Take part of a snapshot at `offset`; the last part finishes it, and
+    // the replica keeps the newest `keep` snapshots.
     Install {
         log: String,
         generation: u64,
         snapshot: SnapshotMeta,
+        keep: u16,
         offset: u64,
         data: Vec<u8>,
         last: bool,
@@ -186,6 +188,7 @@ enum RequestHeader {
         log: String,
         generation: u64,
         snapshot: SnapshotMeta,
+        keep: u16,
         offset: u64,
         last: bool,
     },
@@ -373,6 +376,7 @@ impl Request {
                 log,
                 generation,
                 snapshot,
+                keep,
                 offset,
                 data,
                 last,
@@ -381,6 +385,7 @@ impl Request {
                     log: log.clone(),
                     generation: *generation,
                     snapshot: snapshot.clone(),
+                    keep: *keep,
                     offset: *offset,
                     last: *last,
                 },
@@ -447,12 +452,14 @@ impl Request {
                 log,
                 generation,
                 snapshot,
+                keep,
                 offset,
                 last,
             } => Self::Install {
                 log,
                 generation,
                 snapshot,
+                keep,
                 offset,
                 data: body.to_vec(),
                 last,

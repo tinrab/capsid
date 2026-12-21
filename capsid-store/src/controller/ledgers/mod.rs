@@ -1,3 +1,4 @@
+mod objects;
 mod reports;
 mod routes;
 mod segments;
@@ -8,14 +9,19 @@ use capsid_core::units::MIB;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     LedgerId, ProjectId, RequestId, Valid,
-    ledger::{Binding, DEFAULT_MAX_MIB, Ledger, Spec, State, Writer},
+    ledger::{Binding, DEFAULT_KEEP_SNAPSHOTS, DEFAULT_MAX_MIB, Ledger, Spec, State, Writer},
     project::Limit,
     time::UnixMillis,
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
-pub(crate) use self::{reports::owner, routes::ledger_routes, segments::forget};
+pub(crate) use self::{
+    objects::{check_bucket_unkept, check_unkept},
+    reports::owner,
+    routes::ledger_routes,
+    segments::forget,
+};
 use crate::{
     controller::{
         ControllerStore, measures,
@@ -198,13 +204,14 @@ impl ControllerStore {
             name: spec.name.clone(),
             max_mib: admitted.max_mib.unwrap_or(DEFAULT_MAX_MIB),
             spread: spec.spread.clone(),
+            keep_snapshots: spec.keep_snapshots.unwrap_or(DEFAULT_KEEP_SNAPSHOTS),
             state: State::Active,
             generation: 0,
             sequencer: None,
             replicas: Vec::new(),
             previous: Vec::new(),
             segments: Vec::new(),
-            snapshot: None,
+            snapshots: Vec::new(),
             reported: None,
             waiting: Some("the leader has not yet chosen its workers".to_owned()),
             moved_at: UnixMillis::from_ms(0),
@@ -270,6 +277,7 @@ impl ControllerStore {
             ));
         }
 
+        objects::forget(&tx, ledger.id)?;
         ledger.state = State::Removed;
         ledger.sequencer = None;
         ledger.replicas.clear();

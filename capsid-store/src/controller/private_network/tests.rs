@@ -1017,7 +1017,7 @@ fn report_holder(
                 attempt: holder.attempt,
             }),
             stored_bytes: 0,
-            snapshot: None,
+            snapshots: Vec::new(),
             appends: 0,
             append_bytes: 0,
         }],
@@ -1036,6 +1036,7 @@ fn test_a_holder_name_reaches_only_the_backend_holding_the_ledgers_claim() -> Re
                 name: valid_name("orders"),
                 max_mib: None,
                 spread: None,
+                keep_snapshots: None,
             })?,
         )?
         .id;

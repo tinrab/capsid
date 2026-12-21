@@ -143,13 +143,14 @@ fn chain(store: &mut ControllerStore, digest: String) -> Result<Ledger> {
             epoch: 1,
             holder: Some(Writer::Operator),
             stored_bytes: 64,
-            snapshot: Some(SnapshotRef {
+            snapshots: vec![SnapshotRef {
                 index: 3,
                 size_bytes: 10,
                 digest,
                 epoch: 1,
                 holder: Some(Writer::Operator),
-            }),
+                objects: false,
+            }],
             appends: 4,
             append_bytes: 40,
         }],
@@ -165,6 +166,7 @@ fn create(store: &mut ControllerStore) -> Result {
             name: valid_name("tasks"),
             max_mib: None,
             spread: None,
+            keep_snapshots: None,
         })?,
     )?;
     Ok(())
@@ -187,7 +189,7 @@ async fn test_three_controllers_keep_a_ledgers_chain_after_the_leader_stops() ->
     let expected = chain(a.store_mut()?, "sha256:00".to_owned())?;
     assert_eq!(expected.segments.len(), 1);
     assert_eq!(
-        expected.snapshot.as_ref().map(|snapshot| snapshot.index),
+        expected.snapshots.last().map(|snapshot| snapshot.index),
         Some(3)
     );
     for follower in [&b, &c] {

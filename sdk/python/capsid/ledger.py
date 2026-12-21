@@ -33,6 +33,10 @@ REQUEST_HEADER = "x-capsid-request-id"
 SNAPSHOT_INDEX_HEADER = "x-capsid-snapshot-index"
 SNAPSHOT_DIGEST_HEADER = "x-capsid-snapshot-digest"
 
+# A snapshot that is a JSON list of bucket objects, which the ledger keeps
+# from being overwritten or deleted while it keeps the snapshot.
+SNAPSHOT_OBJECTS = "application/x-capsid-snapshot-objects"
+
 # How long a write is sent again under its request ID after a 503, a 504, or
 # a dropped connection; the ledger recognizes a retry for 60 s.
 RETRY_FOR = 30.0
@@ -61,6 +65,7 @@ class SnapshotRef:
     digest: str
     epoch: int
     holder: dict[str, Any] | None = None
+    objects: bool = False
 
 
 @dataclass(frozen=True)
@@ -104,6 +109,7 @@ class Snapshot:
     index: int
     digest: str
     data: bytes
+    objects: bool = False
 
 
 def encode_frames(frames: list[bytes]) -> bytes:
@@ -133,6 +139,7 @@ def _snapshot(value: dict[str, Any] | None) -> SnapshotRef | None:
         digest=value["digest"],
         epoch=value["epoch"],
         holder=value.get("holder"),
+        objects=value.get("objects", False),
     )
 
 
@@ -308,6 +315,31 @@ class Ledger:
         )
         return _snapshot(reply)
 
+    def put_snapshot_objects(
+        self,
+        index: int,
+        objects: list[dict[str, str]],
+        request_id: str | None = None,
+    ) -> SnapshotRef:
+        """Store a list of bucket objects, each a `bucket`, `key`, and `etag`,
+        as the snapshot at `index`.
+
+        Each object must have that ETag now, and can't be overwritten or
+        deleted while the ledger keeps the snapshot.
+        """
+        query = _query(epoch=self.epoch)
+        path = f"/snapshots/{index}"
+        data = json.dumps(objects).encode()
+        reply = self._write("PUT", path, query, data, SNAPSHOT_OBJECTS, request_id)
+        return _snapshot(reply)
+
+    def snapshots(self) -> list[SnapshotRef]:
+        """The snapshots the ledger keeps, oldest first."""
+        status, _, data = self.client.request("GET", self._path("/snapshots"))
+        if not 200 <= status < 300:
+            raise from_body(data, status)
+        return [_snapshot(value) for value in json.loads(data)]
+
     def snapshot(self, index: int | str = "latest") -> Snapshot:
         """The bytes of the snapshot at `index`, or the latest."""
         status, headers, data = self.client.request(
@@ -319,11 +351,13 @@ class Ledger:
             index=int(headers[SNAPSHOT_INDEX_HEADER]),
             digest=headers[SNAPSHOT_DIGEST_HEADER],
             data=data,
+            objects=headers.get("content-type", "").startswith(SNAPSHOT_OBJECTS),
         )
 
     def trim(self, through: int, request_id: str | None = None) -> int:
         """Drop the entries through `through`, at most the latest snapshot's
-        index, and return the first index kept."""
+        index, and return the first index kept, which is after the oldest
+        snapshot the ledger keeps."""
         query = _query(through=through, epoch=self.epoch)
         reply = self._write("POST", "/trim", query, b"", ENTRIES, request_id)
         return reply["first"]

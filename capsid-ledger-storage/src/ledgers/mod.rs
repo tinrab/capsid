@@ -216,6 +216,7 @@ impl Ledgers {
             sequencer: route.sequencer,
             replicas: route.replicas.clone(),
             previous: route.previous.clone(),
+            keep_snapshots: route.keep_snapshots,
         };
         let (sequencer, end) =
             Sequencer::start(segment, node, store, Arc::clone(&self.0.peers)).await?;
@@ -376,7 +377,7 @@ fn writer(call: &Call) -> Option<Writer> {
         | Call::Release { writer, .. }
         | Call::PutSnapshot { writer, .. }
         | Call::Trim { writer, .. } => Some(*writer),
-        Call::Read { .. } | Call::Tail { .. } | Call::GetSnapshot { .. } => None,
+        Call::Read { .. } | Call::Tail { .. } | Call::GetSnapshot { .. } | Call::Snapshots => None,
     }
 }
 

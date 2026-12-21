@@ -59,7 +59,7 @@ pub(crate) fn describe(store: &SegmentStore) -> Claimed {
         last: store.last(),
         committed: state.committed,
         base: state.base,
-        snapshot: state.snapshot.clone(),
+        snapshot: store.snapshot().cloned(),
     }
 }
 
@@ -110,6 +110,7 @@ pub fn serve(
         Request::Confirm { .. } => Reply::Confirmed,
         Request::Install {
             snapshot,
+            keep,
             offset,
             data,
             last,
@@ -117,12 +118,12 @@ pub fn serve(
         } => {
             store.write_snapshot_part(*offset, data)?;
             if *last {
-                store.finish_snapshot(snapshot)?;
+                store.finish_snapshot(snapshot, usize::from(*keep))?;
             }
             Reply::Installed
         }
-        Request::FetchSnapshot { index, offset, .. } => match store.snapshot() {
-            Some(snapshot) if snapshot.index == *index => {
+        Request::FetchSnapshot { index, offset, .. } => match store.find_snapshot(*index) {
+            Some(snapshot) => {
                 let snapshot = snapshot.clone();
                 let data = read_part(&store.snapshot_path(*index), *offset)?;
                 Reply::Snapshot {

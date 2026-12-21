@@ -319,6 +319,7 @@ mod tests {
                 batch_bytes: 1 << 20,
                 append_rate: 200,
                 snapshot_bytes: 1 << 28,
+                keep_snapshots: 3,
                 storage_full: false,
                 spent: Some("the budget is used up".to_owned()),
                 holder: None,

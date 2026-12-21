@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{
-        ControllerStore, measures,
+        ControllerStore, ledgers, measures,
         metering::{self, Owner},
         projects::{quota, terms_for},
     },
@@ -156,7 +156,11 @@ fn owner(bucket: &Bucket) -> Owner {
     )
 }
 
-fn object(connection: &Connection, bucket: BucketId, key: &str) -> Result<Option<Object>> {
+pub(crate) fn object(
+    connection: &Connection,
+    bucket: BucketId,
+    key: &str,
+) -> Result<Option<Object>> {
     records::get(connection, OBJECT, params![bucket, key])
 }
 
@@ -458,6 +462,8 @@ impl ControllerStore {
             ));
         }
 
+        ledgers::check_bucket_unkept(&tx, &bucket)?;
+
         records::execute(&tx, DELETE_OBJECTS, [bucket.id])?;
         records::execute(&tx, DELETE, [bucket.id])?;
         receipts::insert(
@@ -514,6 +520,10 @@ impl ControllerStore {
             return Err(error.into());
         }
 
+        if current.is_some() {
+            ledgers::check_unkept(&tx, &bucket, &write.key)?;
+        }
+
         admit(
             &tx,
             self.home,
@@ -564,6 +574,10 @@ impl ControllerStore {
             return Err(error.into());
         }
 
+        if current.is_some() {
+            ledgers::check_unkept(&tx, &bucket, &copy.key)?;
+        }
+
         admit(
             &tx,
             self.home,
@@ -607,6 +621,7 @@ impl ControllerStore {
         let current = object(&tx, bucket.id, key)?;
         conditions.admit_write(current.as_ref())?;
         if current.is_some() {
+            ledgers::check_unkept(&tx, &bucket, key)?;
             records::execute(&tx, DELETE_OBJECT, params![bucket.id, key])?;
             tx.commit()?;
         }

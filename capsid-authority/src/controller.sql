@@ -776,6 +776,16 @@ CREATE TABLE IF NOT EXISTS bucket_objects (
     PRIMARY KEY(bucket, object_key)
 );
 CREATE INDEX IF NOT EXISTS bucket_objects_project ON bucket_objects(project, digest);
+CREATE TABLE IF NOT EXISTS ledger_objects (
+    ledger TEXT NOT NULL,
+    snapshot INTEGER NOT NULL,
+    bucket TEXT NOT NULL,
+    object_key TEXT NOT NULL,
+    etag TEXT NOT NULL,
+    kept_at INTEGER NOT NULL,
+    PRIMARY KEY(ledger, snapshot, bucket, object_key)
+);
+CREATE INDEX IF NOT EXISTS ledger_objects_object ON ledger_objects(bucket, object_key);
 CREATE TABLE IF NOT EXISTS ledgers (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,

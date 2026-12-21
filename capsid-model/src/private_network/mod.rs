@@ -1045,6 +1045,8 @@ pub struct LedgerRoute {
 
     pub snapshot_bytes: u64,
 
+    pub keep_snapshots: u16,
+
     // The ledgers of the project, or of a level above it, hold as much as
     // that level's `ledger_mib` quota, so appends and claims are refused.
     #[serde(default, skip_serializing_if = "capsid_core::is_default")]

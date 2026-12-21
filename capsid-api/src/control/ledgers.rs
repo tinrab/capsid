@@ -1,8 +1,8 @@
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
-    RequestId, Valid,
-    ledger::{self, Ledger},
+    LedgerId, RequestId, Valid,
+    ledger::{self, Ledger, SnapshotObject},
 };
 
 pub(crate) struct Create {
@@ -60,5 +60,26 @@ impl Request for Remove {
 
     fn run(self, context: Context<'_>) -> Result<Ledger> {
         Ok(context.store.remove_ledger(&self.target, self.request_id)?)
+    }
+}
+
+pub(crate) struct KeepObjects {
+    pub ledger: LedgerId,
+
+    pub index: u64,
+
+    pub objects: Vec<SnapshotObject>,
+}
+
+impl Request for KeepObjects {
+    type Reply = ();
+
+    fn run(self, context: Context<'_>) -> Result<()> {
+        Ok(context.store.keep_snapshot_objects(
+            self.ledger,
+            self.index,
+            &self.objects,
+            context.wall,
+        )?)
     }
 }

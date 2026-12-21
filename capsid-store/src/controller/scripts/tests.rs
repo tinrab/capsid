@@ -510,6 +510,7 @@ fn test_one_host_delivers_a_scripts_events_from_the_newest_and_moves_their_curso
             name: testing::valid_name("results"),
             max_mib: None,
             spread: None,
+            keep_snapshots: None,
         })?,
     )?;
     testing::children::parent(&mut store, None)?;

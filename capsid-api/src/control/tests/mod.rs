@@ -411,6 +411,7 @@ impl World {
                 name: valid_name("tasks"),
                 max_mib: None,
                 spread: None,
+                keep_snapshots: None,
             })?,
         )?;
         let entry =

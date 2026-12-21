@@ -2,7 +2,10 @@ use std::path::Path;
 
 use capsid_core::len_u64;
 use capsid_host::with_deadline;
-use capsid_model::{RequestId, ledger::SnapshotRef};
+use capsid_model::{
+    RequestId,
+    ledger::{SNAPSHOT_OBJECTS_TYPE, SnapshotRef},
+};
 use capsid_protocol::{
     ContentDigest, Hasher, entries,
     guest::{REQUEST_HEADER, SNAPSHOT_DIGEST_HEADER, SNAPSHOT_INDEX_HEADER},
@@ -71,6 +74,7 @@ impl Client {
         path: &str,
         request: RequestId,
         file: &Path,
+        objects: bool,
     ) -> Result<SnapshotRef> {
         let file = File::open(file).await?;
         let length = file.metadata().await?.len();
@@ -82,7 +86,14 @@ impl Client {
                 path,
                 body,
                 length,
-                headers(request, OCTET_STREAM)?,
+                headers(
+                    request,
+                    if objects {
+                        SNAPSHOT_OBJECTS_TYPE
+                    } else {
+                        OCTET_STREAM
+                    },
+                )?,
                 None,
             )
             .await;

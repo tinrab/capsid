@@ -120,6 +120,9 @@ pub struct SegmentRoute {
     pub replicas: Vec<NodeId>,
 
     pub previous: Vec<NodeId>,
+
+    // The snapshots each replica keeps.
+    pub keep_snapshots: u16,
 }
 
 impl SegmentRoute {
@@ -568,6 +571,7 @@ impl Sequencer {
             log: self.inner.route.log.clone(),
             generation: self.inner.route.generation,
             snapshot: snapshot.clone(),
+            keep: self.inner.route.keep_snapshots,
             offset: snapshot.size_bytes,
             data: Vec::new(),
             last: true,
@@ -889,6 +893,7 @@ impl Sequencer {
                 log: route.log.clone(),
                 generation: route.generation,
                 snapshot: snapshot.clone(),
+                keep: route.keep_snapshots,
                 offset,
                 data,
                 last,
@@ -924,6 +929,7 @@ impl Sequencer {
                         log: route.log.clone(),
                         generation: route.generation,
                         snapshot: snapshot.clone(),
+                        keep: route.keep_snapshots,
                         offset,
                         data,
                         last,

@@ -1,6 +1,7 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read as _, Seek as _, SeekFrom, Write as _},
+    mem,
     path::{Path, PathBuf},
 };
 
@@ -96,8 +97,9 @@ pub struct State {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<Position>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub snapshot: Option<SnapshotMeta>,
+    // The snapshots kept, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub snapshots: Vec<SnapshotMeta>,
 
     // Set before a divergent suffix is cut; the cut is finished on open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -127,7 +129,7 @@ pub enum Appended {
 }
 
 // One replica's copy of one log: append-only chunk files of checksummed
-// records, `state.json`, and the latest snapshot.
+// records, `state.json`, and the newest snapshots.
 //
 // Crash safety:
 // - An append writes its records to the last chunk and syncs it before it
@@ -228,9 +230,10 @@ impl SegmentStore {
         entries
             + self
                 .state
-                .snapshot
-                .as_ref()
-                .map_or(0, |snapshot| snapshot.size_bytes)
+                .snapshots
+                .iter()
+                .map(|snapshot| snapshot.size_bytes)
+                .sum::<u64>()
     }
 
     // Raises the accepted generation, as a claim does.
@@ -366,8 +369,21 @@ impl SegmentStore {
         Ok(entries)
     }
 
+    // The newest snapshot.
     pub fn snapshot(&self) -> Option<&SnapshotMeta> {
-        self.state.snapshot.as_ref()
+        self.state.snapshots.last()
+    }
+
+    // The snapshots kept, oldest first.
+    pub fn snapshots(&self) -> &[SnapshotMeta] {
+        &self.state.snapshots
+    }
+
+    pub fn find_snapshot(&self, index: u64) -> Option<&SnapshotMeta> {
+        self.state
+            .snapshots
+            .iter()
+            .find(|snapshot| snapshot.index == index)
     }
 
     pub fn snapshot_path(&self, index: u64) -> PathBuf {
@@ -397,9 +413,9 @@ impl SegmentStore {
     }
 
     // Takes the snapshot whose parts were written, once its size and digest
-    // check, as the latest. A replica whose log doesn't hold the snapshot's
-    // position starts its log after it.
-    pub fn finish_snapshot(&mut self, meta: &SnapshotMeta) -> Result<()> {
+    // check, as the newest, and keeps the newest `keep`. A replica whose log
+    // doesn't hold the snapshot's position starts its log after it.
+    pub fn finish_snapshot(&mut self, meta: &SnapshotMeta, keep: usize) -> Result<()> {
         let partial = self.directory.join(PARTIAL_SNAPSHOT);
         let file = File::open(&partial)?;
         file.sync_all()?;
@@ -418,24 +434,30 @@ impl SegmentStore {
         }
 
         capsid_host::rename_durable(&partial, &self.snapshot_path(meta.index))?;
-        self.keep_snapshot(meta)
+        self.keep_snapshot(meta, keep)
     }
 
     fn holds_snapshot(&self, index: u64) -> bool {
-        self.state
-            .snapshot
-            .as_ref()
-            .is_some_and(|held| held.index >= index)
+        self.snapshot().is_some_and(|held| held.index >= index)
     }
 
-    // Takes a snapshot whose file is already in `snapshots/`.
-    pub(crate) fn keep_snapshot(&mut self, meta: &SnapshotMeta) -> Result<()> {
+    // Takes a snapshot whose file is already in `snapshots/` as the newest,
+    // and drops the oldest beyond `keep`. A snapshot the log doesn't reach
+    // is kept alone, since the entries after the older ones are gone.
+    pub(crate) fn keep_snapshot(&mut self, meta: &SnapshotMeta, keep: usize) -> Result<()> {
         if self.holds_snapshot(meta.index) {
             return Ok(());
         }
 
-        let previous = self.state.snapshot.replace(meta.clone());
         let covered = self.generation_at(meta.index) == Some(meta.generation);
+        let mut dropped = if covered {
+            Vec::new()
+        } else {
+            mem::take(&mut self.state.snapshots)
+        };
+        self.state.snapshots.push(meta.clone());
+        let beyond = self.state.snapshots.len().saturating_sub(keep.max(1));
+        dropped.extend(self.state.snapshots.drain(..beyond));
         if covered {
             self.save()?;
         } else {
@@ -457,22 +479,23 @@ impl SegmentStore {
             capsid_host::sync_directory(self.directory.join(CHUNKS))?;
         }
 
-        if let Some(previous) = previous
-            && previous.index != meta.index
-        {
-            fs::remove_file(self.snapshot_path(previous.index)).ignore_not_found()?;
+        for old in dropped {
+            if old.index != meta.index {
+                fs::remove_file(self.snapshot_path(old.index)).ignore_not_found()?;
+            }
         }
         Ok(())
     }
 
-    // Drops the entries through `through`, or through the latest snapshot if
-    // that is older, and the chunks that hold only those. Answers the first
-    // index kept.
+    // Drops the entries through `through`, or through the oldest snapshot
+    // kept if that is older, so every index from that snapshot on can be
+    // rebuilt, and the chunks that hold only those. Answers the first index
+    // kept.
     pub fn trim(&mut self, through: u64) -> Result<u64> {
         let limit = self
             .state
-            .snapshot
-            .as_ref()
+            .snapshots
+            .first()
             .map_or(0, |snapshot| snapshot.index);
         #[cfg(test)]
         let limit = if mutated(Mutation::TrimPastSnapshot) {

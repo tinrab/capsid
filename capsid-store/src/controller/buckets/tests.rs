@@ -1,16 +1,17 @@
 use std::collections::BTreeMap;
 
-use capsid_core::{Category, testing::Result};
+use capsid_core::{Category, testing::Result, units::MINUTE_MS};
 use capsid_model::{
-    ProjectId, RequestId,
+    NodeId, ProjectId, RequestId, Valid,
     bucket::{DEFAULT_CONTENT_TYPE, NoneMatch},
+    ledger::{self, Ledger, LedgerReport, LedgerUse, SnapshotObject, SnapshotRef},
     project::Limit,
     time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
 
 use super::*;
-use crate::testing;
+use crate::{WorkerContact, testing};
 
 const NOW: UnixMillis = UnixMillis::from_ms(1_000);
 
@@ -226,5 +227,139 @@ fn test_bindings_pin_the_bucket_and_block_its_removal() -> Result {
     store.create_instance(testing::new_instance(RequestId::new(), spec))?;
     let refused = store.remove_bucket(bucket.id, RequestId::new());
     assert_eq!(refusal(refused), Some(Category::Conflict));
+    Ok(())
+}
+
+// Reports `snapshots` as those `ledger` keeps, from its sequencer, at `now`.
+fn report_snapshots(
+    store: &mut ControllerStore,
+    ledger: &Ledger,
+    sequence: u64,
+    snapshots: &[u64],
+    now: UnixMillis,
+) -> Result {
+    let report = LedgerReport {
+        sequence,
+        ledgers: vec![LedgerUse {
+            ledger: ledger.id,
+            generation: ledger.generation,
+            first: 1,
+            next: 10,
+            epoch: 0,
+            holder: None,
+            stored_bytes: 0,
+            snapshots: snapshots
+                .iter()
+                .map(|index| SnapshotRef {
+                    index: *index,
+                    size_bytes: 10,
+                    digest: ContentDigest::of(b"list").to_string(),
+                    epoch: 0,
+                    holder: None,
+                    objects: true,
+                })
+                .collect(),
+            appends: 0,
+            append_bytes: 0,
+        }],
+    };
+    let node = ledger.sequencer.ok_or("the ledger has no sequencer")?;
+    store.report_ledgers(node, &report, now)?;
+    Ok(())
+}
+
+#[test]
+fn test_objects_a_snapshot_keeps_cannot_change_until_no_snapshot_names_them() -> Result {
+    let (mut store, bucket) = store_with_bucket("pages")?;
+    let written = store.put_object(bucket.id, &write("page/1", "one", 3), None, NOW)?;
+    store.put_object(bucket.id, &write("page/2", "two", 3), None, NOW)?;
+    let ledger = store.create_ledger(
+        RequestId::new(),
+        Valid::create(ledger::Spec {
+            name: "pages".parse()?,
+            max_mib: None,
+            spread: None,
+            keep_snapshots: Some(2),
+        })?,
+    )?;
+    store.assign_ledgers(
+        NOW,
+        &[WorkerContact {
+            node: NodeId::new(),
+            online: true,
+            silent_ms: 0,
+            labels: Default::default(),
+        }],
+    )?;
+    let ledger = store.find_ledger(ledger.id)?;
+    let object = |key: &str, etag: String| SnapshotObject {
+        bucket: "pages".parse().unwrap_or_else(|_| unreachable!()),
+        key: key.to_owned(),
+        etag,
+    };
+
+    // A missing object, or one with another ETag, is refused and keeps
+    // nothing.
+    let refused = store.keep_snapshot_objects(
+        ledger.id,
+        3,
+        &[
+            object("page/1", written.etag()),
+            object("page/9", written.etag()),
+        ],
+        NOW,
+    );
+    assert_eq!(refusal(refused), Some(Category::NotFound));
+    let refused =
+        store.keep_snapshot_objects(ledger.id, 3, &[object("page/2", written.etag())], NOW);
+    assert_eq!(refusal(refused), Some(Category::Conflict));
+    store.delete_object(bucket.id, "page/1", &Conditions::default())?;
+    store.put_object(bucket.id, &write("page/1", "one", 3), None, NOW)?;
+
+    store.keep_snapshot_objects(ledger.id, 3, &[object("page/1", written.etag())], NOW)?;
+    let overwrite = store.put_object(bucket.id, &write("page/1", "new", 3), None, NOW);
+    assert_eq!(refusal(overwrite), Some(Category::Conflict));
+    let delete = store.delete_object(bucket.id, "page/1", &Conditions::default());
+    assert_eq!(refusal(delete), Some(Category::Conflict));
+    let remove = store.remove_bucket(bucket.id, RequestId::new());
+    assert_eq!(refusal(remove), Some(Category::Conflict));
+    // Another key, and a new key, stay writable.
+    store.put_object(bucket.id, &write("page/2", "new", 3), None, NOW)?;
+    store.put_object(bucket.id, &write("page/3", "new", 3), None, NOW)?;
+
+    // A report that doesn't list the snapshot yet keeps it until its
+    // upload's grace has passed; one that lists it keeps it after that.
+    let later = UnixMillis::from_ms(NOW.as_ms() + 20 * MINUTE_MS);
+    report_snapshots(&mut store, &ledger, 1, &[], NOW)?;
+    assert!(
+        store
+            .delete_object(bucket.id, "page/1", &Conditions::default())
+            .is_err()
+    );
+    report_snapshots(&mut store, &ledger, 2, &[3], later)?;
+    assert!(
+        store
+            .delete_object(bucket.id, "page/1", &Conditions::default())
+            .is_err()
+    );
+
+    // Once newer snapshots push it out, the object is free.
+    report_snapshots(&mut store, &ledger, 3, &[5, 7], later)?;
+    store.put_object(bucket.id, &write("page/1", "new", 3), None, NOW)?;
+
+    // Removing the ledger frees what it kept.
+    store
+        .keep_snapshot_objects(ledger.id, 9, &[object("page/3", written.etag())], NOW)
+        .err()
+        .ok_or("page/3 has another ETag")?;
+    let kept = store.find_object(bucket.id, "page/3")?;
+    store.keep_snapshot_objects(ledger.id, 9, &[object("page/3", kept.etag())], NOW)?;
+    assert!(
+        store
+            .delete_object(bucket.id, "page/3", &Conditions::default())
+            .is_err()
+    );
+    store.remove_ledger(ledger.id, RequestId::new())?;
+    store.delete_object(bucket.id, "page/3", &Conditions::default())?;
     Ok(())
 }

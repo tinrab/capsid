@@ -13,7 +13,7 @@ use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::ledgers::{
     AppendQuery, Calling, ClaimQuery, EpochQuery, Ledger as Calls, LedgerCalls, ReadQuery,
-    TailQuery, TrimQuery, snapshot_index,
+    TailQuery, TrimQuery, snapshot_index, snapshot_objects,
 };
 use capsid_host::net;
 use capsid_model::{
@@ -189,9 +189,25 @@ async fn put_snapshot(
     body: Body,
 ) -> Result<Response> {
     let ledger = ledger(&state, target).await?;
+    let (body, objects) = snapshot_objects(&headers, body).await?;
+    let kept = objects.is_some();
+    if let Some(objects) = objects {
+        state
+            .call(control::KeepObjects {
+                ledger: ledger.ledger,
+                index,
+                objects,
+            })
+            .await?;
+    }
+
     Ok(ledger
-        .put_snapshot(request_id(&headers)?, index, query, body)
+        .put_snapshot(request_id(&headers)?, index, query, kept, body)
         .await)
+}
+
+async fn snapshots(state: ApiState, Path(target): Path<String>) -> Result<Response> {
+    Ok(ledger(&state, target).await?.snapshots().await)
 }
 
 async fn get_snapshot(
@@ -228,6 +244,11 @@ pub(crate) fn routes() -> Routes {
             post(release),
         )
         .route(route::LEDGER_TRIM, record(ObjectKind::Ledger), post(trim))
+        .route(
+            route::LEDGER_SNAPSHOTS,
+            record(ObjectKind::Ledger),
+            get(snapshots),
+        )
         .route(
             route::LEDGER_SNAPSHOT,
             record(ObjectKind::Ledger),

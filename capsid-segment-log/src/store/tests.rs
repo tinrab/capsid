@@ -184,6 +184,15 @@ fn test_entries_already_held_are_skipped() -> Result {
 }
 
 fn put_snapshot(store: &mut SegmentStore, generation: u64, index: u64) -> Result<SnapshotMeta> {
+    keep_snapshot(store, generation, index, 1)
+}
+
+fn keep_snapshot(
+    store: &mut SegmentStore,
+    generation: u64,
+    index: u64,
+    keep: usize,
+) -> Result<SnapshotMeta> {
     let data = format!("state through {index}").into_bytes();
     let meta = SnapshotMeta {
         index,
@@ -193,8 +202,48 @@ fn put_snapshot(store: &mut SegmentStore, generation: u64, index: u64) -> Result
         meta: serde_json::Value::Null,
     };
     store.write_snapshot_part(0, &data)?;
-    store.finish_snapshot(&meta)?;
+    store.finish_snapshot(&meta, keep)?;
     Ok(meta)
+}
+
+#[test]
+fn test_kept_snapshots_hold_back_the_trim_and_the_oldest_goes_first() -> Result {
+    let directory = tempfile::tempdir()?;
+    let mut store = open(directory.path(), 1)?;
+    store.append(1, None, &entries(1..=9, 1), 9, 0)?;
+    for index in [2, 4, 6] {
+        keep_snapshot(&mut store, 1, index, 2)?;
+    }
+
+    let kept: Vec<u64> = store.snapshots().iter().map(|meta| meta.index).collect();
+    assert_eq!(kept, [4, 6]);
+    assert!(!store.snapshot_path(2).exists());
+    assert!(store.find_snapshot(4).is_some());
+    assert_eq!(store.snapshot().map(|meta| meta.index), Some(6));
+    // A trim stops at the oldest kept snapshot, so every index from it on
+    // can be rebuilt.
+    assert_eq!(store.trim(6)?, 5);
+    assert!(store.stored_bytes() > 0);
+
+    // A snapshot past the log is kept alone.
+    store.accept(2)?;
+    let data = b"state through 20".to_vec();
+    let far = SnapshotMeta {
+        index: 20,
+        generation: 1,
+        size_bytes: len_u64(data.len()),
+        digest: ContentDigest::of(&data),
+        meta: serde_json::Value::Null,
+    };
+    store.write_snapshot_part(0, &data)?;
+    store.finish_snapshot(&far, 2)?;
+    let kept: Vec<u64> = store.snapshots().iter().map(|meta| meta.index).collect();
+    assert_eq!(kept, [20]);
+    assert!(!store.snapshot_path(6).exists());
+    drop(store);
+    let store = SegmentStore::open(directory.path())?;
+    assert_eq!(store.snapshots().len(), 1);
+    Ok(())
 }
 
 #[test]
@@ -246,7 +295,7 @@ fn test_a_replica_behind_a_snapshot_starts_its_log_after_it() -> Result {
     };
     store.write_snapshot_part(0, &data[..5])?;
     store.write_snapshot_part(5, &data[5..])?;
-    store.finish_snapshot(&meta)?;
+    store.finish_snapshot(&meta, 1)?;
     assert_eq!(store.first(), 11);
     assert_eq!(store.last(), Some(position(10, 1)));
     // It takes generation 2 as its log generation with the next append.
@@ -275,7 +324,7 @@ fn test_a_snapshot_with_the_wrong_digest_is_refused() -> Result {
         meta: serde_json::Value::Null,
     };
     store.write_snapshot_part(0, b"abd")?;
-    assert!(store.finish_snapshot(&meta).is_err());
+    assert!(store.finish_snapshot(&meta, 1).is_err());
     assert!(store.snapshot().is_none());
     Ok(())
 }

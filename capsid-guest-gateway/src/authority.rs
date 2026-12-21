@@ -8,7 +8,7 @@ use capsid_database::target::Target;
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{
-    DURABLE_KEY, DesiredState, FunctionId, Instance, Name, NodeId, Valid, Validate as _,
+    DURABLE_KEY, DesiredState, FunctionId, Instance, LedgerId, Name, NodeId, Valid, Validate as _,
     access::{Action, Object, Subject, Verb},
     bucket::{Access, Bucket},
     ca::{self, CertificateKind},
@@ -16,7 +16,7 @@ use capsid_model::{
     event::{self, DEFAULT_LIMIT, MAX_LIMIT},
     function::Next,
     kind::Reconciler,
-    kms,
+    kms, ledger,
     script::{self, Claimed, Script},
     time::UnixMillis,
 };
@@ -157,6 +157,20 @@ impl Caller<'_> {
         }
     }
 
+    // Refuses unless the caller binds `ledger` to append.
+    fn appends_to(&self, ledger: LedgerId) -> Result<()> {
+        if self.script.is_none()
+            && self.instance.spec.ledgers.iter().any(|binding| {
+                binding.ledger == Some(ledger) && binding.access == ledger::Access::Append
+            })
+        {
+            return Ok(());
+        }
+        Err(Error::denied(format!(
+            "the caller doesn't bind ledger {ledger} to append"
+        )))
+    }
+
     fn events(&self) -> &BTreeSet<event::Kind> {
         match &self.script {
             Some((_, spec)) => &spec.events,
@@ -226,6 +240,15 @@ fn dispatch(
         GuestOperation::Ca { name, operation } => ca(store, keyring, caller, name, operation, now),
         GuestOperation::Kms { name, operation } => {
             kms(store, keyring, caller, name, operation).map(GuestReply::Kms)
+        }
+        GuestOperation::KeepSnapshotObjects {
+            ledger,
+            index,
+            objects,
+        } => {
+            caller.appends_to(*ledger)?;
+            store.keep_snapshot_objects(*ledger, *index, objects, now)?;
+            Ok(GuestReply::Done)
         }
         GuestOperation::CheckpointKey(checkpoint) => Ok(GuestReply::Key(
             store

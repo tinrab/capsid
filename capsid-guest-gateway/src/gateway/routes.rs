@@ -69,7 +69,7 @@ use crate::{
     },
     ledgers::{
         AppendQuery, ClaimQuery, EpochQuery, Ledger, ReadQuery, TailQuery, TrimQuery,
-        snapshot_index,
+        snapshot_index, snapshot_objects,
     },
 };
 
@@ -214,6 +214,7 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         .route("/ledgers/{name}/claim", post(claim))
         .route("/ledgers/{name}/release", post(release))
         .route("/ledgers/{name}/trim", post(trim))
+        .route("/ledgers/{name}/snapshots", get(snapshots))
         .route(
             "/ledgers/{name}/snapshots/{index}",
             put(put_snapshot).get(get_snapshot),
@@ -1186,9 +1187,27 @@ async fn put_snapshot(
     body: Body,
 ) -> Result<Response> {
     let ledger = ledger(&context, &name, Access::Append)?;
+    let (body, objects) = snapshot_objects(&headers, body).await?;
+    let kept = objects.is_some();
+    if let Some(objects) = objects {
+        let operation = GuestOperation::KeepSnapshotObjects {
+            ledger: ledger.ledger,
+            index,
+            objects,
+        };
+        let () = authority(&context, operation).await?.try_into()?;
+    }
+
     Ok(ledger
-        .put_snapshot(request_id(&headers)?, index, parameters(query)?, body)
+        .put_snapshot(request_id(&headers)?, index, parameters(query)?, kept, body)
         .await)
+}
+
+async fn snapshots(
+    State(context): State<Arc<Context>>,
+    Path(name): Path<String>,
+) -> Result<Response> {
+    Ok(ledger(&context, &name, Access::Read)?.snapshots().await)
 }
 
 async fn get_snapshot(

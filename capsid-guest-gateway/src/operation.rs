@@ -5,8 +5,8 @@ use capsid_egress::{
     grants::{Allowance, Usage},
 };
 use capsid_model::{
-    AttemptId, CallId, CheckpointId, CustomObjectId, FunctionId, InstanceId, Name, RequestId,
-    VolumeId,
+    AttemptId, CallId, CheckpointId, CustomObjectId, FunctionId, InstanceId, LedgerId, Name,
+    RequestId, VolumeId,
     bucket::{Access, Conditions, CopyObject, ListQuery, Write},
     ca::SignRequest,
     event,
@@ -16,6 +16,7 @@ use capsid_model::{
     },
     kind::{PutFinalizer, PutStatus, WorkClaim},
     kms,
+    ledger::SnapshotObject,
     logs::LogStream,
     script::{CronClaim, EventClaim, MeterReport, Validation},
     workload::Spec,
@@ -119,6 +120,16 @@ pub enum GuestOperation {
 
         #[serde(default)]
         wait_ms: u64,
+    },
+
+    // Keeps the bucket objects that the snapshot of a ledger the caller binds
+    // to append names, before the snapshot goes to the sequencer.
+    KeepSnapshotObjects {
+        ledger: LedgerId,
+
+        index: u64,
+
+        objects: Vec<SnapshotObject>,
     },
 
     // The key of a checkpoint that the attempt captures or restores. The

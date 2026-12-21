@@ -97,6 +97,7 @@ fn snapshot(size_bytes: u64) -> SnapshotRef {
         digest: "sha256:00".to_owned(),
         epoch: 0,
         holder: None,
+        objects: false,
     }
 }
 
@@ -210,6 +211,7 @@ async fn test_snapshots_stream_in_parts() -> Result {
             RequestId::new(),
             4,
             EpochQuery::default(),
+            false,
             Body::from(vec![7; size]),
         )
         .await;

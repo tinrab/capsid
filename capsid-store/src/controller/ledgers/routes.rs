@@ -81,6 +81,7 @@ fn route(
         batch_bytes: limit(Ceiling::LedgerBatchKib) * KIB,
         append_rate: to_u32(limit(Ceiling::LedgerAppendRate), "ledger append rate")?,
         snapshot_bytes: limit(Ceiling::LedgerSnapshotMib) * MIB,
+        keep_snapshots: ledger.keep_snapshots,
         storage_full: storage_full(connection, ledger.project)?,
         spent,
         holder: holder(connection, ledger)?,
