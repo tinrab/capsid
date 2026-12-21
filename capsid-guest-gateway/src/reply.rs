@@ -66,7 +66,8 @@ pub enum GuestReply {
 
     Credentials(CredentialValues),
 
-    CheckpointKey(Vec<u8>),
+    // The key of a checkpoint or a volume.
+    Key(Vec<u8>),
 
     Events(event::Page),
 
@@ -171,7 +172,7 @@ replies! {
     Certificate(certificate) => Certificate = *certificate;
     Secrets(secrets) => SecretValues = secrets;
     Credentials(credentials) => CredentialValues = credentials;
-    CheckpointKey(key) => Vec<u8> = key;
+    Key(key) => Vec<u8> = key;
     Events(page) => event::Page = page;
     Service(view) => ServiceView = view;
     Submitted(submitted) => Submitted = submitted;

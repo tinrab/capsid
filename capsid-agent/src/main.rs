@@ -5,6 +5,7 @@ mod control;
 mod conversion;
 mod copy;
 mod credentials;
+mod crypt;
 mod forwarding;
 mod guest;
 mod identity;

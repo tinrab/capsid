@@ -89,8 +89,12 @@
             scripts/config --set-str LOCALVERSION "-capsid"
             scripts/config --set-str SYSTEM_TRUSTED_KEYS ""
             scripts/config --set-str SYSTEM_REVOCATION_KEYS ""
+            # Volumes are encrypted in the guest with dm-crypt.
+            scripts/config --enable MD --enable BLK_DEV_DM --enable DM_CRYPT
             make olddefconfig
             grep -qx CONFIG_QFMT_V2=y .config
+            grep -qx CONFIG_DM_CRYPT=y .config
+            grep -qx CONFIG_CRYPTO_XTS=y .config
             runHook postConfigure
           '';
           buildPhase = ''

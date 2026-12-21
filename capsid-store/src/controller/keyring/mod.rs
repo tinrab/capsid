@@ -1,7 +1,7 @@
 use capsid_database::{Result, StoreError, records};
 use capsid_host::secret::{self, Context, Keyring, SealingKey, Share};
 use capsid_model::{
-    CheckpointId, ProjectId,
+    CheckpointId, ProjectId, VolumeKeyId,
     keyring::{Seal, SealKind, Status, Term},
     time::UnixMillis,
 };
@@ -13,12 +13,13 @@ use crate::{
         ControllerStore, authorities,
         checkpoints::keys::{self as checkpoint_keys, StoredKey},
         kms,
+        volumes::keys::{self as volume_keys, StoredKey as StoredVolumeKey},
     },
     conversion::to_u8,
 };
 
-// The most project keys, secret values, checkpoint keys, KMS key versions,
-// and authority root keys one pass rewraps of each, so that no pass holds the controller database for
+// The most project keys, secret values, checkpoint and volume keys, KMS key
+// versions, and authority root keys one pass rewraps of each, so that no pass holds the controller database for
 // long after a rotation.
 const REWRAP_BATCH: u32 = 64;
 
@@ -68,6 +69,7 @@ const REWRAP_PENDING: &str = "
             WHERE t.number < (SELECT MAX(number) FROM keyring_terms)
                 AND NOT EXISTS (SELECT 1 FROM project_keys k WHERE k.term = t.number))
         OR EXISTS(SELECT 1 FROM checkpoint_keys WHERE generation = 0)
+        OR EXISTS(SELECT 1 FROM volume_keys WHERE generation = 0)
         OR EXISTS(SELECT 1 FROM project_keys k
             WHERE k.generation < (SELECT MAX(generation) FROM project_keys newer
                 WHERE newer.project = k.project))";
@@ -109,6 +111,9 @@ const DROP_PROJECT_KEYS: &str = "
             SELECT 1 FROM checkpoint_keys c
             WHERE c.project = project_keys.project AND c.generation = project_keys.generation)
         AND NOT EXISTS (
+            SELECT 1 FROM volume_keys v
+            WHERE v.project = project_keys.project AND v.generation = project_keys.generation)
+        AND NOT EXISTS (
             SELECT 1 FROM kms_key_versions v
             WHERE v.project = project_keys.project AND v.generation = project_keys.generation)
         AND NOT EXISTS (
@@ -127,6 +132,19 @@ const COUNT_STALE_CHECKPOINT_KEYS: &str = "
     SELECT COUNT(*) FROM checkpoint_keys c
     WHERE generation < COALESCE(
         (SELECT MAX(generation) FROM project_keys k WHERE k.project = c.project), 1)";
+
+// Volume keys stored plain or under an older project key, as checkpoint keys
+// are.
+const STALE_VOLUME_KEYS: &str = "
+    SELECT id, project, generation, envelope FROM volume_keys v
+    WHERE generation < COALESCE(
+        (SELECT MAX(generation) FROM project_keys k WHERE k.project = v.project), 1)
+    LIMIT ?1";
+
+const COUNT_STALE_VOLUME_KEYS: &str = "
+    SELECT COUNT(*) FROM volume_keys v
+    WHERE generation < COALESCE(
+        (SELECT MAX(generation) FROM project_keys k WHERE k.project = v.project), 1)";
 
 const DROP_TERMS: &str = "
     DELETE FROM keyring_terms
@@ -302,6 +320,7 @@ impl ControllerStore {
             terms,
             values_to_rewrap: records::count(&tx, COUNT_STALE_VALUES, [])?,
             checkpoint_keys_to_rewrap: records::count(&tx, COUNT_STALE_CHECKPOINT_KEYS, [])?,
+            volume_keys_to_rewrap: records::count(&tx, COUNT_STALE_VOLUME_KEYS, [])?,
             kms_versions_to_rewrap: records::count(&tx, kms::COUNT_STALE, [])?,
             authority_keys_to_rewrap: records::count(&tx, authorities::COUNT_STALE, [])?,
         })
@@ -520,6 +539,26 @@ impl ControllerStore {
                 &envelope,
             )?;
             checkpoint_keys::seal(&tx, root, authority, checkpoint, project, &key)?;
+            moved += 1;
+        }
+
+        let keys: Vec<(VolumeKeyId, ProjectId, u64, Vec<u8>)> =
+            records::rows(&tx, STALE_VOLUME_KEYS, [REWRAP_BATCH], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?;
+        for (id, project, generation, envelope) in keys {
+            let key = volume_keys::open(
+                &tx,
+                Some(root),
+                authority,
+                StoredVolumeKey {
+                    id,
+                    project,
+                    generation,
+                },
+                &envelope,
+            )?;
+            volume_keys::store(&tx, Some(root), authority, id, project, &key)?;
             moved += 1;
         }
 

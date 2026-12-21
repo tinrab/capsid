@@ -45,12 +45,12 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     attachments::worker::{Attachments, Handles},
-    checkpoint_keys::LeaderKeys,
     delivery::{Delivery, Routed, TransferOptions},
     durables::ShardOwners,
     edge::{Replicas, Shares, addresses::Announcer},
     enrolled::Enrolled,
     ingress_server,
+    keys::LeaderKeys,
     ledgers::{LedgerClient, SegmentPeers},
     log_export,
     private_calls::CallCounter,
@@ -649,7 +649,7 @@ impl Services {
         let session = watch::Sender::new(None);
         let keys = LeaderKeys::new(link.clone(), session.subscribe(), Handle::current());
         let worker = Worker::open(WorkerConfig {
-            checkpoint_keys: Arc::new(keys),
+            keys: Arc::new(keys),
             workspace_gateway: Some(workspace_gateway.handle()),
             guest_gateway: Some(guest_gateway.handle()),
             private_socket: reach.ingress().then(|| root.private_socket()),

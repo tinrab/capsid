@@ -94,6 +94,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   It writes and renews the workload identity files and the certificates of project authorities that a launch asks for.
   In a durable sandbox with storage it answers `/v1/storage/sql`, `/v1/storage/kv`, and `/v1/alarm` itself from the key's database, and delivers the key's alarm through its worker.
   Its attachments stay open through the capture of a VM and close in a restored one.
+  In a VM it opens each volume's drive through dm-crypt, with the four device-mapper ioctls in `crypt`, and formats a drive it finds blank.
   It tells the supervisor whether the guest is busy, a command running, a program that holds it awake, or a TCP connection from outside that the agent carries, for a sandbox that may sleep.
   Its copy service runs `capsid fs` operations as the copy owner, with no copy slot or receipt, since each operation is safe to repeat.
 - `capsid-builder`: the guest program that unpacks OCI images; the host never runs filesystem tools on image content.
@@ -141,7 +142,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   Its `sleep` module puts a sandbox idle for its `sleep_after_ms` to sleep in an in-place checkpoint, wakes it with one restore however many calls ask, and ends the sleep once the restore settles; `sleep::standby` keeps the copies of it on a second worker.
   Its `saves` module takes the saves of sandboxes with `standby = "always"`, names the attempts whose leases a heartbeat renews, and in `takeover` hands a sandbox whose worker is gone to the one that has its save.
   Its `relocations` module hands an instance to another worker under its own ID, with the copies of its volumes from `volumes::spares`, and `dispatch::departures` keeps what the worker it left still has to remove.
-  Its `checkpoints::keys` keeps each checkpoint's data key, sealed by its project's key, which the leader gives only to the worker that captures or restores the checkpoint.
+  Its `checkpoints::keys` keeps each checkpoint's data key, sealed by its project's key, which the leader gives only to the worker that captures or restores the checkpoint; `volumes::keys` keeps the keys of Firecracker volumes the same way, named by the volumes, backups, and checkpoints that hold their ciphertext, and gives one only to the worker that holds the volume for an instance there that mounts it.
   Its `authorities` module keeps projects' certificate authorities, with the newest root's key sealed by the project's key, and issues their certificates.
   Its `kms` module keeps the versions of KMS keys, each sealed by its project's key, rotates them on their period, and runs each operation for the API and the guest gateway.
   Its `certificates` module keeps the ACME account and the certificates of route hosts, with their keys sealed under the keyring's root, and plans what to order, renew, or check.
@@ -154,6 +155,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 ### Node runtime
 
 - `capsid-attempt`: the records of one instance attempt that the worker and the VM supervisor share: `SupervisorConfig`, `ProcessState` with recorded child processes, `Snapshot`, stop intents, network options, private network context, the attempt's logs, and `local_channel`, which opens a checked guest channel.
+  Its `keys` module has the keys of checkpoints and volumes that the worker gets from the leader through the `Keys` trait, implemented in `capsid-cluster`, and hands to the supervisor in the `KeyDirectory`.
   Its `lease` module has the file in which a worker tells its supervisors how long the attempts with a standby may run on.
 - `capsid-artifact`: the content-addressed artifact cache and the prepared images stored in it, and in `blob` the blobs of buckets on a controller: pieces under a digest, uploads under an ID, joins of parts, and the sweep.
 - `capsid-bundle`: code bundles, stored as canonical tars and staged into guests before launch.
@@ -169,9 +171,9 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-checkpoint`: capturing and restoring Firecracker VM state, the ledger of checkpoint storage on a host, and moving checkpoints between hosts.
   In `opened` it keeps one plaintext copy of a checkpoint on a host that its forks and later restores hard-link, counted by its links and swept when idle; in `pages` the page server, a thread of the supervisor that fills a restore's memory from the sealed file through Firecracker's `Uffd` backend, the pieces the guest touches first, and zeros where the balloon took back a page it had placed; and in `transfer::lazy` the copy from a checkpoint's holder that a restore starts from before the memory has arrived.
   Its `gate` module pauses and resumes the VM for captures, restores, and the lease, in a thread of its own for the lease.
-  The supervisor seals a capture and opens a restore with the checkpoint's key, which the worker gets from the leader through the `keys::Keys` trait, implemented in `capsid-cluster`, and hands over in the `KeyDirectory`; the same module keeps the host key that seals snapshots after a setup.
+  The supervisor seals a capture and opens a restore with the checkpoint's key, which the worker hands over through `capsid_attempt::keys`; its `keys` module keeps the host key that seals snapshots after a setup.
 - `capsid-transfer`: resumable extent transfers of artifact files between hosts, with their staging, the `Manifest` trait and generic folder fetch, upload, and receive, digest checks, and the sweep of fetched copies; checkpoints and volumes build on it.
-- `capsid-volume`: named volumes: provisioning, backups, moves between hosts, and the volume controller.
+- `capsid-volume`: named volumes: provisioning, which leaves a Firecracker volume for its guest to format inside the encryption, backups, moves between hosts, and the volume controller.
 - `capsid-supervisor`: the VM supervisor process that boots one attempt, monitors it, and in `snapshot` captures and restores snapshots of booted guests and of functions after their setup.
 - `capsid-preparation`: the guest asset bundle, registry pulls, the builder VM that turns pulled layers into disks, the images that come from the assets (the script host's and the build image), and cache pruning.
 

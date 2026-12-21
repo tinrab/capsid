@@ -5,6 +5,7 @@ use std::{
 
 use capsid_attempt::{ProcessState, SupervisorConfig};
 use capsid_error::{Error, Result};
+use capsid_host::StateRoot;
 use capsid_model::{ObservedState, StartupStage, time::UnixMillis};
 use capsid_protocol::{GuestAction, GuestResult, GuestState, reason};
 use capsid_runtime::{Channel, Process, label};
@@ -72,7 +73,7 @@ pub(crate) fn supervise(
         }
 
         if stopping.is_none() && !ready {
-            ready = enable_file_management(&channel, config)?;
+            ready = enable_file_management(&channel, config, attempt.state)?;
             if ready {
                 attempt.status.observe(ObservedState::Running {
                     application_ready: false,
@@ -97,7 +98,11 @@ pub(crate) fn supervise(
     }
 }
 
-fn enable_file_management(channel: &Channel, config: &SupervisorConfig) -> Result<bool> {
+fn enable_file_management(
+    channel: &Channel,
+    config: &SupervisorConfig,
+    state: &StateRoot,
+) -> Result<bool> {
     let hello = channel.request(config.attempt, label::MANAGEMENT_HELLO, GuestAction::Hello);
     if !matches!(
         hello,
@@ -108,7 +113,7 @@ fn enable_file_management(channel: &Channel, config: &SupervisorConfig) -> Resul
         return Ok(false);
     }
 
-    configure_volumes(channel, config)?;
+    configure_volumes(channel, config, state)?;
     match channel.request(
         config.attempt,
         label::MANAGEMENT_ENABLE,

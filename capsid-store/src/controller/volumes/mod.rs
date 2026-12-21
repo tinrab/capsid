@@ -1,5 +1,6 @@
 mod backups;
 mod catalog;
+pub(crate) mod keys;
 mod moves;
 pub(crate) mod spares;
 mod sync;
@@ -27,8 +28,9 @@ const PENDING_RECORDS_ON_WORKER: &str =
     "SELECT record FROM volumes WHERE worker = ?1 AND state IN ('creating', 'deleting')";
 
 const INSERT_VOLUME: &str = "
-    INSERT INTO volumes (id, name, worker, state, record, project)
-    VALUES (?1, ?2, ?3, json_extract(?4, '$.state.kind'), ?4, json_extract(?4, '$.project'))";
+    INSERT INTO volumes (id, name, worker, state, record, project, key)
+    VALUES (
+        ?1, ?2, ?3, json_extract(?4, '$.state.kind'), ?4, json_extract(?4, '$.project'), ?5)";
 
 const UPDATE_VOLUME: &str = "UPDATE volumes SET name = ?2, state = json_extract(?3, '$.state.kind'), record = ?3 WHERE id = ?1";
 
@@ -175,7 +177,8 @@ fn insert_volume(connection: &Connection, volume: &Volume) -> Result<()> {
             volume.id,
             held_name(volume),
             volume.worker,
-            records::encode(volume)?
+            records::encode(volume)?,
+            keys::inherited(connection, volume)?
         ],
     )?;
     events::record(connection, None, volume, UnixMillis::now())

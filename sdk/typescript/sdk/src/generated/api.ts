@@ -1108,7 +1108,7 @@ export type PayloadOutcome = {
   kind: "cancelled";
 };
 
-export type PendingReason = "cpu_capacity" | "memory_capacity" | "gpu_capacity" | "gpu_unusable" | "disk_capacity" | "reservations_unavailable" | "resource_capacity" | "authority_unavailable" | "fetching_image" | "fetching_bundle" | "fetching_dataset" | "preparation_unavailable" | "checkpoint_key";
+export type PendingReason = "cpu_capacity" | "memory_capacity" | "gpu_capacity" | "gpu_unusable" | "disk_capacity" | "reservations_unavailable" | "resource_capacity" | "authority_unavailable" | "fetching_image" | "fetching_bundle" | "fetching_dataset" | "preparation_unavailable" | "checkpoint_key" | "volume_key";
 
 export type Period = "day" | "month";
 

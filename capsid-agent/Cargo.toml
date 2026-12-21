@@ -45,6 +45,7 @@ serde.workspace = true
 serde_json.workspace = true
 socket2.workspace = true
 tar.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -6,6 +6,7 @@ use capsid_egress::{
 };
 use capsid_model::{
     AttemptId, CallId, CheckpointId, CustomObjectId, FunctionId, InstanceId, Name, RequestId,
+    VolumeId,
     bucket::{Access, Conditions, CopyObject, ListQuery, Write},
     ca::SignRequest,
     event,
@@ -123,6 +124,10 @@ pub enum GuestOperation {
     // The key of a checkpoint that the attempt captures or restores. The
     // worker asks for it; no guest route does.
     CheckpointKey(CheckpointId),
+
+    // The key of a volume that the instance mounts, which the worker holds.
+    // The worker asks for it; no guest route does.
+    VolumeKey(VolumeId),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

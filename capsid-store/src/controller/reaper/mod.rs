@@ -4,7 +4,7 @@ use capsid_model::time::UnixMillis;
 use rusqlite::{Connection, params};
 
 use crate::{
-    controller::{ControllerStore, access},
+    controller::{ControllerStore, access, volumes::keys as volume_keys},
     receipts,
 };
 
@@ -158,7 +158,10 @@ const KINDS: [Kind; 19] = [
     },
     Kind {
         expired: "SELECT id FROM checkpoints WHERE removed_at <= ?1 LIMIT ?2",
-        children: &["DELETE FROM checkpoint_keys WHERE checkpoint = ?1"],
+        children: &[
+            "DELETE FROM checkpoint_keys WHERE checkpoint = ?1",
+            "DELETE FROM checkpoint_volume_keys WHERE checkpoint = ?1",
+        ],
         parent: "DELETE FROM checkpoints WHERE id = ?1",
     },
     // A backup outlives its volume, and finding it needs the volume's row.
@@ -293,6 +296,8 @@ impl ControllerStore {
         for kind in &KINDS {
             reaped += reap(&tx, kind, horizon)?;
         }
+
+        reaped += len_u64(records::execute(&tx, volume_keys::SWEEP, [])?);
 
         receipts::prune(&tx, now)?;
         access::prune(&tx, now)?;

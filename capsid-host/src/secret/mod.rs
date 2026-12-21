@@ -19,6 +19,7 @@ use std::{
 
 use aws_lc_rs::{
     aead::{AES_256_GCM, Aad, Nonce, RandomizedNonceKey},
+    hkdf::{HKDF_SHA256, KeyType, Salt},
     rand,
 };
 use capsid_core::len_u64;
@@ -53,6 +54,13 @@ const TAG_BYTES: usize = 16;
 pub(crate) const ENVELOPE_OVERHEAD: usize = HEADER.len() + NONCE_BYTES + TAG_BYTES;
 pub(crate) const KEY_BYTES: usize = 32;
 
+// The key of dm-crypt's AES-XTS with AES-256: two keys of 256 bits.
+pub const VOLUME_CIPHER_BYTES: usize = 64;
+
+// What sets a volume's cipher key apart from other keys that HKDF could
+// expand from the same data key.
+const VOLUME_CIPHER_INFO: &[u8] = b"capsid volume aes-xts-plain64";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Purpose {
     Root = 1,
@@ -74,6 +82,7 @@ enum Purpose {
     OidcClientSecret = 17,
     SignInSshKey = 18,
     BgpPassword = 19,
+    VolumeKey = 20,
 }
 
 // What a sealed envelope is for, bound into its authentication: an envelope
@@ -307,6 +316,26 @@ impl Context {
         )
     }
 
+    // The data key of one volume, sealed by its project's data key of
+    // `generation`.
+    pub fn volume_key(
+        authority: Uuid,
+        project: Uuid,
+        volume: Uuid,
+        generation: u64,
+    ) -> Result<Self> {
+        nonzero(generation)?;
+        identity(project)?;
+        identity(volume)?;
+        Self::create(
+            Purpose::VolumeKey,
+            authority,
+            project,
+            volume,
+            [generation, 0],
+        )
+    }
+
     // The envelope `index` of the map of a sealed file, the file numbered
     // `file` of the artifact `artifact`, whose plaintext is `length` bytes.
     // The artifact's key is its own, so no cluster is bound.
@@ -503,6 +532,27 @@ impl SealingKey {
 
     pub fn open_key(&self, context: Context, envelope: &[u8]) -> Result<Self> {
         Self::from_bytes(self.open(context, envelope)?.expose())
+    }
+
+    // The 512-bit key that dm-crypt encrypts a volume with, expanded from
+    // this one, the volume's data key, with HKDF-SHA256.
+    pub fn volume_cipher_key(&self) -> Result<Zeroizing<[u8; VOLUME_CIPHER_BYTES]>> {
+        let mut key = Zeroizing::new([0; VOLUME_CIPHER_BYTES]);
+        // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
+        Salt::new(HKDF_SHA256, &[])
+            .extract(self.0.as_ref())
+            .expand(&[VOLUME_CIPHER_INFO], CipherLength)
+            .and_then(|okm| okm.fill(key.as_mut()))
+            .map_err(|_| Error::internal("volume key expansion failed"))?;
+        Ok(key)
+    }
+}
+
+struct CipherLength;
+
+impl KeyType for CipherLength {
+    fn len(&self) -> usize {
+        VOLUME_CIPHER_BYTES
     }
 }
 

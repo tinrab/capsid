@@ -140,12 +140,23 @@ A key made for a sandbox is generated on the leader and sent to the guest agent 
 An SSH authority's key has no name constraints, since OpenSSH has none.
 Its limits are checked when it signs: a user certificate only for principals in the authority's list, and a host certificate only for names under its domains.
 A host certificate signs only a key the sandbox sent, so the sandbox's host key never leaves it.
+
+## Volumes
+
+A Firecracker volume is encrypted with dm-crypt inside its VM, as [storage](/docs/architecture/storage) describes, so a stolen worker disk, a backup on the controllers, or a copy on another worker holds only ciphertext.
+Each volume's key is encrypted by its project's key, and rotating or purging the project's key moves or deletes volume keys too.
+
+The leader gives a volume's key only to the worker that holds the volume, for an instance there that mounts it, and only while the keyring is unsealed; a VM with volumes waits to boot while the keyring is sealed.
+A cluster without a keyring keeps volume keys unencrypted in the controller's database until a keyring exists.
+
+The cipher is AES-XTS, which has no integrity check: a host that changes a volume's file corrupts what the guest reads, and the guest doesn't find out until the filesystem does.
+
 A user certificate lives at most a day, and a host certificate as long, since OpenSSH can't revoke either without a list each server keeps.
 
 ## What Capsid doesn't do
 
-- **Encrypt disks.**
-  Private disks of running sandboxes, volumes, and volume backups are plain files, as are gVisor snapshots taken after a setup.
+- **Encrypt every disk.**
+  Private disks of running sandboxes, gVisor and Docker volumes and their backups are plain files, as are gVisor snapshots taken after a setup.
   Use disk encryption on the hosts.
 - **Check image signatures.**
   Capsid checks that an image's contents match its digest, not who built it.

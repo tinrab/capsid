@@ -14,11 +14,11 @@ use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::{StateRoot, VolumeDir};
 use capsid_model::{
-    AttemptId, ProcessIdentity, RuntimeMode, Validate, VolumeId,
+    AttemptId, ProcessIdentity, Runtime, RuntimeMode, Validate, VolumeId,
     time::BootId,
-    volume::{PROVISIONER_MEMORY_MIB, Spec, Volume},
+    volume::{Filesystem, PROVISIONER_MEMORY_MIB, Spec, Volume},
 };
-use capsid_protocol::reason;
+use capsid_protocol::{reason, volume::Format};
 use capsid_transfer::{modified, set_modified};
 use rustix::{
     fs::{FallocateFlags, fallocate},
@@ -177,6 +177,23 @@ pub fn run_provisioner(root: &StateRoot, id: VolumeId) -> Result<()> {
     result
 }
 
+// The filesystem of the volume `id`, which the agent formats on its drive
+// for the supervisor that reads it here.
+pub fn filesystem(root: &StateRoot, id: VolumeId) -> Result<Format> {
+    let config: Config = capsid_host::read_json(&root.volume(id).config())?;
+    Ok(format_of(id, &config.spec))
+}
+
+fn format_of(id: VolumeId, spec: &Spec) -> Format {
+    Format {
+        uid: spec.uid,
+        gid: spec.gid,
+        uuid: Some(id.as_uuid()),
+        quota: spec.filesystem == Filesystem::Ext4Quota,
+        bytes_per_inode: None,
+    }
+}
+
 fn finished(path: &VolumeDir) -> Result<bool> {
     Ok(path.ready().try_exists()? || path.failed().try_exists()?)
 }
@@ -232,8 +249,13 @@ fn format(
     let capacity = mib(config.spec.size_mib);
     let file = disk::allocate(stage, capacity)?;
     fault::point(root, "volume_allocated", config.attempt)?;
-    run_formatter(config, claims, stage)?;
-    disk::reserve(&file, capacity, "volume backing")?;
+    // A VM's agent formats its volume inside the encryption, the first time
+    // it finds the drive blank.
+    if config.spec.runtime != Runtime::Firecracker {
+        run_formatter(config, claims, stage)?;
+        disk::reserve(&file, capacity, "volume backing")?;
+    }
+
     let metadata = file.metadata()?;
     Ok(Publication {
         id: config.id,
@@ -245,14 +267,9 @@ fn format(
 }
 
 fn run_formatter(config: &Config, claims: &mut DiskClaims, stage: &Path) -> Result<()> {
-    let spec = &config.spec;
     let mut command = Ext4 {
-        filesystem: spec.filesystem,
-        uid: spec.uid,
-        gid: spec.gid,
-        uuid: Some(config.id.as_uuid()),
+        format: format_of(config.id, &config.spec),
         source: None,
-        bytes_per_inode: None,
     }
     .mkfs(stage);
     command

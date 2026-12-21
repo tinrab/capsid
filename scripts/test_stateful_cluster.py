@@ -9,6 +9,7 @@ to the other worker under the same ordinal, and the data comes along.
 import json
 import os
 import traceback
+import uuid
 
 from acceptance_arguments import suite_parser
 from acceptance_http import unused_port
@@ -104,7 +105,11 @@ def main():
         report.check("each_replica_and_its_volume_are_placed_together_and_spread")
 
         drained = next(o for o, i in live.items() if i["worker"] == nodes[0])
-        shell(live[drained], "echo kept > /data/marker; /bin/busybox sync")
+        probe = f"capsid-plaintext-probe-{uuid.uuid4()}"
+        shell(
+            live[drained],
+            f"echo kept > /data/marker; echo {probe} > /data/probe; /bin/busybox sync",
+        )
         old = volume(drained)
         session.json("cluster", "drain", nodes[0], "--timeout", "300s", "-d")
 
@@ -120,13 +125,19 @@ def main():
         assert new["id"] != old["id"] and new["worker"] == nodes[1]
         assert new["owner"] == old["owner"]
         assert {i["worker"] for i in live.values()} == {nodes[1]}
+        # The moved copy is the same ciphertext under the same key.
+        moved_disk = cluster.workers[1].root / "volumes" / new["id"] / "data.ext4"
+        assert probe.encode() not in moved_disk.read_bytes()
+        assert probe in shell(live[drained], "/bin/busybox cat /data/probe")
         session.wait(
             lambda: (
                 session.json("cluster", "drain-status", nodes[0])["phase"] == "drained"
             ),
             timeout=120,
         )
-        report.check("a_drain_moves_the_replica_with_its_volume_and_keeps_its_ordinal")
+        report.check(
+            "a_drain_moves_the_replica_with_its_volume_as_ciphertext_and_keeps_its_ordinal"
+        )
 
         session.command("workload", "rm", "db", "--volumes", timeout=300)
         session.wait(

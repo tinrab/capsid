@@ -101,6 +101,11 @@ pub enum PendingReason {
         "the worker is waiting for the checkpoint's key, which the leader gives only while the keyring is unsealed"
     )]
     CheckpointKey,
+
+    #[error(
+        "the worker is waiting for a volume's key, which the leader gives only while the keyring is unsealed"
+    )]
+    VolumeKey,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

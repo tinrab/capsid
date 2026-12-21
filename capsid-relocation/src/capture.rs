@@ -1,11 +1,10 @@
 use std::fs;
 
-use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig};
-use capsid_checkpoint::{
-    CaptureDone, CaptureFailure, CaptureIntent,
-    keys::{self, KeyRequest, Keys, Lookup},
-    opened, verify_manifest,
+use capsid_attempt::{
+    ProcessState, Snapshot, SupervisorConfig,
+    keys::{self, KeyRequest, Keys, Lookup, Sealed},
 };
+use capsid_checkpoint::{CaptureDone, CaptureFailure, CaptureIntent, opened, verify_manifest};
 use capsid_controller::Context;
 use capsid_core::{ErrorReport, IgnoreNotFound};
 use capsid_error::{Error, Result};
@@ -238,10 +237,12 @@ fn capture(root: &StateRoot, keys: &dyn Keys, record: &mut Checkpoint) -> Result
         let request = KeyRequest {
             instance: record.instance,
             attempt: record.source_attempt,
-            checkpoint: record.id,
+            sealed: Sealed::Checkpoint(record.id),
         };
         match keys.lookup(request) {
-            Lookup::Ready(key) => keys::hand_over(root, record.source_attempt, record.id, &key)?,
+            Lookup::Ready(key) => {
+                keys::hand_over(root, record.source_attempt, request.sealed, &key)?;
+            }
             Lookup::Waiting => return Ok(()),
             Lookup::Refused(reason) => {
                 record.last_error = Some(reason::truncate(&format!(

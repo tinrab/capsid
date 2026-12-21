@@ -5,7 +5,10 @@ use std::{
 };
 
 use capsid_artifact::image::PreparedImage;
-use capsid_attempt::SupervisorConfig;
+use capsid_attempt::{
+    SupervisorConfig,
+    keys::{self as handed, Sealed},
+};
 use capsid_core::{
     files,
     units::{GIB, MIB, mib},
@@ -155,7 +158,7 @@ pub fn stage(
         return Err(Error::conflict("checkpoint capture storage already exists"));
     }
 
-    let key = keys::handed_over(root, config.attempt, intent.id)?;
+    let key = handed::handed_over(root, config.attempt, Sealed::Checkpoint(intent.id))?;
     let sources = inspect_sources(root, config)?;
     files::private_directory(&destination)?;
     let stage = create_stage(config, vm)?;
@@ -275,7 +278,7 @@ impl Staged {
         }
 
         capsid_host::sync_directory(&stage)?;
-        keys::forget(root, config.attempt, intent.id)
+        handed::forget(root, config.attempt, Sealed::Checkpoint(intent.id))
     }
 }
 

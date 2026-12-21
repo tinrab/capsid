@@ -174,6 +174,22 @@ def main():
             "empty_volume_is_mounted_before_launch_and_shares_one_owner_receipt_with_the_private_disk"
         )
 
+        # The guest formats the volume inside dm-crypt, so the host's file
+        # holds neither the marker nor ext4's zeroed first kilobyte.
+        probe = f"capsid-plaintext-probe-{uuid.uuid4()}"
+        session.command(
+            "exec",
+            "writer",
+            "--",
+            "sh",
+            "-c",
+            f"echo {probe} > /data/probe; /bin/busybox sync",
+        )
+        assert probe.encode() not in backing.read_bytes()
+        with backing.open("rb") as disk:
+            assert any(disk.read(4096))
+        report.check("the_host_holds_only_the_ciphertext_of_a_vm_volume")
+
         for mode in ("rw", "ro"):
             name = f"competing-{mode}"
             failed = run(
@@ -349,15 +365,32 @@ def main():
 
         create("kept")
         run("writer", ["volume=kept,target=/data"])
-        session.command("exec", "writer", "--", "sh", "-c", "echo first > /data/marker")
+        session.command(
+            "exec",
+            "writer",
+            "--",
+            "sh",
+            "-c",
+            f"echo first > /data/marker; echo {probe} > /data/probe",
+        )
         backup = session.json("volume", "backup", "create", "kept", "--name", "kept-1")
         assert backup["state"] == {"kind": "ready"}, backup
         assert [item["id"] for item in info("kept")["backups"]] == [backup["id"]]
+        stored = [
+            path
+            for path in (root / "volume-backups" / backup["id"]).rglob("*")
+            if path.is_file()
+        ]
+        assert stored and all(
+            probe.encode() not in path.read_bytes() for path in stored
+        )
         # The guest thawed the volume: it takes writes after the copy.
         session.command(
             "exec", "writer", "--", "sh", "-c", "echo second > /data/marker"
         )
-        report.check("a_backup_of_a_volume_a_running_guest_writes_freezes_it_briefly")
+        report.check(
+            "a_backup_of_a_volume_a_running_guest_writes_freezes_it_briefly_and_holds_ciphertext"
+        )
 
         copy = session.json(
             "volume", "create", "copy", "--from-backup", "kept-1", timeout=200

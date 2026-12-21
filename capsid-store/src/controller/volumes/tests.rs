@@ -2,9 +2,10 @@ use std::num::NonZeroU64;
 
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
-use capsid_host::StateRoot;
+use capsid_database::records;
+use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{
-    ClusterId, RequestId, Valid,
+    ClusterId, ProjectId, RequestId, Runtime, Valid,
     cluster::WorkerSession,
     relocation,
     time::UnixMillis,
@@ -19,7 +20,7 @@ use capsid_worker_journal::WorkerJournal;
 use crate::{
     ControllerStore,
     controller::{reaper::REMOVED_RETENTION_MS, volumes::*},
-    testing::{enrolled_journal, node, valid_name},
+    testing::{enrolled_journal, keyring, new_instance, node, spec, valid_name},
 };
 
 struct Fixture {
@@ -495,5 +496,143 @@ fn test_a_worker_forgets_a_removed_volume_once_the_controller_deletes_it() -> Re
     assert_eq!(reaped.volumes, []);
     f.worker.accept_volumes(f.session, &reaped)?;
     assert_eq!(f.worker.list_worker_volumes()?, []);
+    Ok(())
+}
+
+fn named_key(
+    store: &ControllerStore,
+    sql: &str,
+    id: impl rusqlite::ToSql,
+) -> Result<Option<String>> {
+    Ok(records::value::<Option<String>>(&store.connection, sql, [id])?.flatten())
+}
+
+#[test]
+fn test_a_volume_key_is_made_once_and_every_copy_of_the_data_names_it() -> Result {
+    let mut f = Fixture::create()?;
+    ready(&mut f)?;
+    let none = Keyring::default();
+    let volume = f.source.find_volume("data")?;
+    let key = f.source.key_of(&none, &volume)?;
+    assert_eq!(f.source.key_of(&none, &volume)?.expose(), key.expose());
+    // Without a keyring it is kept plain until one exists.
+    assert_eq!(f.source.keyring_status(&none)?.volume_keys_to_rewrap, 1);
+
+    let taken = f.source.create_backup(
+        "data",
+        &backup::CreateRequest {
+            request_id: RequestId::new(),
+            name: Some("nightly".into()),
+        },
+        UnixMillis::from_ms(1),
+    )?;
+    let named = named_key(
+        &f.source,
+        "SELECT key FROM volumes WHERE id = ?1",
+        volume.id,
+    )?;
+    assert!(named.is_some());
+    assert_eq!(
+        named_key(
+            &f.source,
+            "SELECT key FROM volume_backups WHERE id = ?1",
+            taken.id
+        )?,
+        named
+    );
+    f.source.finish_backup(taken.id, UnixMillis::from_ms(2))?;
+    let copy = f.source.create_volume_with(
+        RequestId::new(),
+        Valid::create(Spec {
+            name: valid_name("copy"),
+            ..f.volume.spec.clone()
+        })?,
+        f.session.node,
+        Some(taken.id),
+        None,
+    )?;
+    assert_eq!(f.source.key_of(&none, &copy)?.expose(), key.expose());
+
+    let target = NodeId::new();
+    let moved = f.source.move_volume(
+        "data",
+        &relocation::MoveRequest {
+            request_id: RequestId::new(),
+            node: Some(target),
+            force: false,
+        },
+        target,
+        None,
+    )?;
+    assert_eq!(f.source.key_of(&none, &moved)?.expose(), key.expose());
+    assert_eq!(f.source.keyring_status(&none)?.volume_keys_to_rewrap, 1);
+    Ok(())
+}
+
+#[test]
+fn test_a_volume_key_is_sealed_once_a_keyring_exists_and_swept_when_nothing_names_it() -> Result {
+    let mut f = Fixture::create()?;
+    let volume = f.source.find_volume("data")?;
+    let key = f.source.key_of(&Keyring::default(), &volume)?;
+    let unsealed = keyring(&mut f.source)?;
+    assert_eq!(f.source.keyring_status(&unsealed)?.volume_keys_to_rewrap, 1);
+    f.source.rewrap_keyring(&unsealed.root()?)?;
+    assert_eq!(f.source.keyring_status(&unsealed)?.volume_keys_to_rewrap, 0);
+    assert_eq!(f.source.key_of(&unsealed, &volume)?.expose(), key.expose());
+    assert!(f.source.key_of(&Keyring::default(), &volume).is_err());
+
+    let tx = f.source.connection.write()?;
+    records::execute(
+        &tx,
+        "UPDATE volumes SET key = NULL WHERE id = ?1",
+        [volume.id],
+    )?;
+    assert_eq!(records::execute(&tx, keys::SWEEP, [])?, 1);
+    tx.commit()?;
+    Ok(())
+}
+
+#[test]
+fn test_only_a_firecracker_volume_has_a_key_and_only_a_mounting_instance_gets_it() -> Result {
+    let mut f = Fixture::create()?;
+    let none = Keyring::default();
+    let instance = f
+        .source
+        .create_instance(new_instance(RequestId::new(), spec("other")))?
+        .instance;
+    assert!(
+        f.source
+            .volume_key(&none, f.session.node, instance.id, f.volume.id)
+            .is_err()
+    );
+    let gvisor = f.source.create_volume(
+        RequestId::new(),
+        Valid::create(Spec {
+            name: valid_name("plain"),
+            runtime: Runtime::Gvisor,
+            ..f.volume.spec.clone()
+        })?,
+        f.session.node,
+    )?;
+    assert!(f.source.key_of(&none, &gvisor).is_err());
+    Ok(())
+}
+
+#[test]
+fn test_a_copy_in_another_project_gets_a_key_of_its_own_with_the_same_bytes() -> Result {
+    let mut f = Fixture::create()?;
+    let none = Keyring::default();
+    let volume = f.source.find_volume("data")?;
+    let key = f.source.key_of(&none, &volume)?;
+    let mut copy = volume.clone();
+    copy.id = VolumeId::new();
+    copy.project = ProjectId::new();
+    copy.source = Some(Source::Volume { id: volume.id });
+    copy.spec.name = valid_name("elsewhere");
+    insert_volume(&f.source.connection, &copy)?;
+    let before = named_key(&f.source, "SELECT key FROM volumes WHERE id = ?1", copy.id)?;
+    assert_eq!(f.source.key_of(&none, &copy)?.expose(), key.expose());
+    let after = named_key(&f.source, "SELECT key FROM volumes WHERE id = ?1", copy.id)?;
+    assert!(before.is_some() && after.is_some() && before != after);
     Ok(())
 }

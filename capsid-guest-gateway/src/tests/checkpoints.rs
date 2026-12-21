@@ -20,7 +20,7 @@ fn ask(instance: &Instance, checkpoint: CheckpointId) -> GuestCall {
 }
 
 fn key(reply: GuestReply) -> Vec<u8> {
-    let GuestReply::CheckpointKey(key) = reply else {
+    let GuestReply::Key(key) = reply else {
         unreachable!()
     };
     key

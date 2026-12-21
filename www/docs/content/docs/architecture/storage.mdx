@@ -30,6 +30,25 @@ With gVisor and Docker there's no guest kernel that could do it, so the host mou
 A program that is root in a VM can write anything to its disk, also a filesystem made to attack the kernel that mounts it.
 That's why a volume belongs to the runtime it was created for, and the host never mounts one that a VM has written to.
 
+## Encrypted volumes
+
+A Firecracker volume is encrypted inside the VM, so its file on the host, its backups, and its copies on other hosts hold only ciphertext.
+
+Each volume has a 256-bit key that the leader keeps in the controller's database, encrypted by the project's key.
+Before a VM boots, its worker asks the leader for the key of each volume the VM mounts, and the leader gives it only to the worker that holds the volume and runs the instance.
+The worker leaves the key in `/dev/shm` for the VM's supervisor, which derives a 512-bit AES-XTS key from it with HKDF-SHA256 and sends it to the guest agent with the mount.
+The agent maps the drive through dm-crypt, with `aes-xts-plain64`, and mounts the device that holds the plaintext.
+
+The host creates a volume without formatting it.
+The first time the agent finds the start of the drive blank, it formats the plaintext device with `mke2fs`, with the same options the host uses for other disks.
+
+A backup, a move, or a new volume made from either is a copy of the ciphertext, so the copy names the same key.
+A copy in another project gets its own row, which that project's key encrypts.
+A sandbox restored from a checkpoint keeps its volumes mapped from the memory it was captured with, so a restore needs no volume key.
+
+The encryption hides the data but doesn't detect changes to it: XTS has no integrity check, so someone who can write the file on the host can corrupt the plaintext without the guest noticing at once.
+gVisor and Docker volumes are not encrypted, since the host mounts them.
+
 ## One writer at a time
 
 Two VMs writing to the same ext4 disk would destroy it.

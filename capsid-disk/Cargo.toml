@@ -19,9 +19,9 @@ capsid-error.workspace = true
 capsid-fault.workspace = true
 capsid-host.workspace = true
 capsid-model.workspace = true
+capsid-protocol.workspace = true
 rustix = { workspace = true, features = ["fs", "process"] }
 serde.workspace = true
-uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

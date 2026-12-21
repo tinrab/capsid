@@ -22,19 +22,19 @@ use std::{
     time::Instant,
 };
 
-use capsid_attempt::network::NetworkOptions;
-use capsid_checkpoint::{
-    self as checkpoint,
-    keys::{Keys, NoKeys, ensure_host_key},
-    ledger,
+use capsid_attempt::{
+    keys::{self, KeyRequest, Keys, Lookup, NoKeys, Sealed},
+    network::NetworkOptions,
 };
+use capsid_checkpoint::{self as checkpoint, keys::ensure_host_key, ledger};
 use capsid_core::{files, len_u64, procfs, units::GIB};
 use capsid_egress_authority::Source;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::{StateRoot, StorageOptions};
 use capsid_model::{
-    AttemptId, InstanceId, Runtime, RuntimeMode, checkpoint::Compatibility, time::BootId,
+    AttemptId, InstanceId, InstanceSpec, Runtime, RuntimeMode, checkpoint::Compatibility,
+    time::BootId,
 };
 use capsid_network::{self as network, Budget, protection};
 use capsid_placement::{
@@ -103,9 +103,9 @@ pub struct WorkerConfig {
     // The budget to share with the controller on this host.
     pub budget: Option<HostBudget>,
 
-    // Where the keys of the checkpoints this worker captures and restores
-    // come from.
-    pub checkpoint_keys: Arc<dyn Keys>,
+    // Where the keys of the checkpoints this worker captures and restores,
+    // and of the volumes it mounts, come from.
+    pub keys: Arc<dyn Keys>,
 }
 
 impl WorkerConfig {
@@ -117,7 +117,7 @@ impl WorkerConfig {
             private_socket: None,
             egress: None,
             budget: None,
-            checkpoint_keys: Arc::new(NoKeys),
+            keys: Arc::new(NoKeys),
         }
     }
 }
@@ -128,7 +128,7 @@ pub struct Worker {
     private_socket: Option<PathBuf>,
     egress: Option<Source>,
     budget: HostBudget,
-    checkpoint_keys: Arc<dyn Keys>,
+    keys: Arc<dyn Keys>,
     pub root: StateRoot,
     pub mode: RuntimeMode,
     pub drivers: Drivers,
@@ -163,8 +163,42 @@ const SIMULATED_CAPACITY: Capacity = Capacity {
 };
 
 impl Worker {
-    pub fn checkpoint_keys(&self) -> &dyn Keys {
-        &*self.checkpoint_keys
+    pub fn keys(&self) -> &dyn Keys {
+        &*self.keys
+    }
+
+    // Hands the supervisor of `attempt` the key of each volume that `spec`'s
+    // VM mounts, asking as the instance's current attempt, `asking`; false
+    // while a key is still on its way from the leader.
+    pub(crate) fn hand_over_volume_keys(
+        &self,
+        instance: InstanceId,
+        asking: AttemptId,
+        spec: &InstanceSpec,
+        attempt: AttemptId,
+    ) -> Result<bool> {
+        if spec.runtime != Runtime::Firecracker {
+            return Ok(true);
+        }
+
+        let mut ready = true;
+        for mount in &spec.mounts {
+            let sealed = Sealed::Volume(mount.volume);
+            if keys::is_handed_over(&self.root, attempt, sealed)? {
+                continue;
+            }
+
+            let request = KeyRequest {
+                instance,
+                attempt: asking,
+                sealed,
+            };
+            match self.keys.lookup(request) {
+                Lookup::Ready(key) => keys::hand_over(&self.root, attempt, sealed, &key)?,
+                Lookup::Waiting | Lookup::Refused(_) => ready = false,
+            }
+        }
+        Ok(ready)
     }
 
     pub fn sleepers(&self) -> &Sleepers {
@@ -285,7 +319,7 @@ impl Worker {
             private_socket,
             egress,
             budget,
-            checkpoint_keys,
+            keys,
         } = config;
         network.validate()?;
         if mode == RuntimeMode::Jailed && !process::geteuid().is_root() {
@@ -324,7 +358,7 @@ impl Worker {
             private_socket,
             egress,
             budget,
-            checkpoint_keys,
+            keys,
             workspace_gateway,
             guest_gateway,
             root,

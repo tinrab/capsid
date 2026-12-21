@@ -11,7 +11,7 @@ use capsid_error::{Error, Result};
 
 pub use controller::{Controller, reservation, reservations, reserves_resources};
 pub use fill::{fill, overwrite};
-pub use provision::run_provisioner;
+pub use provision::{filesystem, run_provisioner};
 use rustix::fs;
 
 use crate::conversion::to_u64;

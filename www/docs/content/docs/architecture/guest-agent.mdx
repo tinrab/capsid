@@ -7,6 +7,7 @@ Every instance has a small Capsid program inside it, the guest agent.
 It's the first process to start, PID 1, and your application is its child.
 
 The agent mounts the disks, starts your program with the right user and environment, runs init steps and sidecars, checks readiness, and collects output.
+In a VM it opens each volume through dm-crypt with the key the supervisor sends, and formats a volume it finds blank; [storage](/docs/architecture/storage#encrypted-volumes) has the details.
 It also does the guest's half of `capsid exec`, `capsid cp`, and published ports.
 
 It's the same program in a VM, in a container, and in the host runtime.
