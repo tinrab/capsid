@@ -377,6 +377,7 @@ impl World {
                 name: "app".parse()?,
                 services: vec!["db:5432".parse()?],
                 ordinals: Default::default(),
+                holders: Default::default(),
                 addresses: Default::default(),
                 imports: Default::default(),
             })?,

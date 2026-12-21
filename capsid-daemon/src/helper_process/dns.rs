@@ -65,12 +65,19 @@ pub(crate) fn run_dns(root: &StateRoot, attempt: AttemptId) -> Result<()> {
                     "--host-record={},{}",
                     service.name, service.address
                 ));
-                // Service names are labels, so `ORDINAL.SERVICE` names no
-                // other service.
+                // Service names are labels, so `ORDINAL.SERVICE` and
+                // `holder.SERVICE` name no other service.
                 for (ordinal, address) in service.ordinals.iter().enumerate() {
                     command.arg(format!(
                         "--host-record={ordinal}.{},{address}",
                         service.name
+                    ));
+                }
+
+                if let Some(holder) = &service.holder {
+                    command.arg(format!(
+                        "--host-record=holder.{},{}",
+                        service.name, holder.address
                     ));
                 }
 

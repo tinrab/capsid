@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use capsid_core::{
-    Category,
+    Category, len_u64,
     testing::Result,
     units::{KIB, MIB},
 };
@@ -11,7 +11,8 @@ use capsid_model::{
     drain::{Blocker, DrainRequest},
     event::{Detail, Kind},
     ledger::{
-        Access, LEDGER_GONE_MS, LedgerReport, LedgerSettled, LedgerUse, SegmentReason, Writer,
+        Access, LEDGER_GONE_MS, LedgerReport, LedgerSettled, LedgerUse, MAX_LEDGERS, REPLICAS,
+        SegmentReason, Writer,
     },
     private_network::LedgerRoute,
     profile::{Ceiling, LimitsUpdate},
@@ -587,5 +588,43 @@ fn test_reports_meter_appends_and_fill_the_quota_and_ceilings_reach_routes() -> 
             .as_deref()
             .is_some_and(|reason| reason.contains("ledger_appends"))
     );
+    Ok(())
+}
+
+// The rows go in as one transaction; creating each through its request
+// would only test the requests again.
+#[test]
+fn test_the_cluster_holds_max_ledgers_spread_over_its_workers() -> Result {
+    let mut store = testing::store()?;
+    let first = create(&mut store, "shard-0")?;
+    let tx = store.connection.write()?;
+    for number in 1..MAX_LEDGERS {
+        let ledger = Ledger {
+            id: LedgerId::new(),
+            name: valid_name(format!("shard-{number}")),
+            ..first.clone()
+        };
+        insert(&tx, &ledger)?;
+    }
+
+    tx.commit()?;
+    let refused = store.create_ledger(RequestId::new(), Valid::create(spec("one-more"))?);
+    assert!(matches!(
+        refused,
+        Err(ref error) if error.category() == Category::QuotaExceeded
+    ));
+    let nodes = workers(5);
+    store.assign_ledgers(now(), &online(&nodes))?;
+    let ledgers = store.list_ledgers()?;
+    assert_eq!(len_u64(ledgers.len()), MAX_LEDGERS);
+    assert!(
+        ledgers
+            .iter()
+            .all(|ledger| ledger.replicas.len() == REPLICAS)
+    );
+    let tx = store.connection.write()?;
+    let (routes, held) = ledger_routes(&tx, nodes[0])?;
+    assert_eq!(held, Vec::<LedgerId>::new());
+    assert!(len_u64(routes.len()) > MAX_LEDGERS / len_u64(nodes.len()));
     Ok(())
 }

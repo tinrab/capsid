@@ -283,7 +283,9 @@ class Service:
 
     `wakes` is true when none is ready but a call waits for one to wake.
     `ordinals` lists each ordinal name's `address` and whether its replica is
-    `ready`. No backend is named.
+    `ready`. `holder`, for a service with a holder name, has the name's
+    `address`, whether a ready backend holds the ledger's claim, and that
+    backend's `ordinal` if it is a replica. No backend is named otherwise.
     """
 
     def __init__(self, view: Mapping[str, Any], client: Client | None = None) -> None:
@@ -293,6 +295,7 @@ class Service:
         self.ready: int = view["ready"]
         self.wakes: bool = view.get("wakes", False)
         self.ordinals: list[dict[str, Any]] = list(view.get("ordinals", []))
+        self.holder: dict[str, Any] | None = view.get("holder")
         self.version: str = view["version"]
         self._client = client
 

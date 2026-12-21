@@ -16,7 +16,7 @@ use crate::{
 pub const MAX_BINDINGS: usize = 16;
 
 // Ledgers in the whole cluster.
-pub const MAX_LEDGERS: u64 = 256;
+pub const MAX_LEDGERS: u64 = 4096;
 
 // The workers that keep a ledger's entries.
 pub const REPLICAS: usize = 3;

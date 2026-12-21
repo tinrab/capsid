@@ -770,6 +770,7 @@ async fn ensure_network(
             name: NETWORK.parse()?,
             services: provided.to_vec(),
             ordinals: BTreeMap::new(),
+            holders: Default::default(),
             addresses: BTreeMap::new(),
             imports: imports.to_vec(),
         },

@@ -7,13 +7,14 @@ use std::{
 
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    DesiredState, EgressPolicy, Instance, InstanceId, NetworkId, NodeId, ObservedState, ProjectId,
-    RequestId, RevisionId, ServiceId, Valid,
+    DesiredState, EgressPolicy, Instance, InstanceId, LedgerId, NetworkId, NodeId, ObservedState,
+    ProjectId, RequestId, RevisionId, ServiceId, Valid,
+    ledger::{Ledger, Writer},
     load::Wakes,
     private_network::{
         self, Addressed, Attachment, CallRoute, Canary, ConnectionStatus, Denial, DnsLabel,
-        Endpoint, Identity, Inspection, Member, Network, NetworkSpec, OrdinalView, Routes,
-        ServeRoute, Service, ServicePort, ServiceSource, ServiceView,
+        Endpoint, HolderView, Identity, Inspection, Member, Network, NetworkSpec, OrdinalView,
+        Routes, ServeRoute, Service, ServiceHolder, ServicePort, ServiceSource, ServiceView,
     },
     project::Limit,
     publication::Split,
@@ -157,6 +158,9 @@ fn canary(backends: &[&Party]) -> Option<Canary> {
     })
 }
 
+// The writer holding each ledger's claim.
+type Holders = BTreeMap<LedgerId, Writer>;
+
 // An instance attached to a private network, with what it may do there. Every
 // decision about a private connection goes through these checks, whether the
 // controller makes it or compiles it into a worker's routes.
@@ -215,11 +219,19 @@ impl Party {
         })
     }
 
-    // Whether a connection to `addressed` may reach this backend.
-    fn addressed(&self, addressed: Addressed) -> bool {
+    // Whether a connection to `addressed` may reach this backend, given the
+    // writer holding each ledger's claim.
+    fn addressed(&self, addressed: Addressed, holders: &Holders) -> bool {
         match addressed {
             Addressed::Service => true,
             Addressed::Ordinal(ordinal) => self.role.ordinal == Some(ordinal),
+            Addressed::Holder(ledger) => {
+                holders.get(&ledger)
+                    == Some(&Writer::Attempt {
+                        instance: self.instance.id,
+                        attempt: self.instance.attempt,
+                    })
+            }
         }
     }
 
@@ -273,10 +285,12 @@ struct Wakeable {
 }
 
 impl Wakeable {
+    // A holder name wakes nothing: the holder is a replica that runs.
     fn addressed(&self, addressed: Addressed) -> bool {
         match addressed {
             Addressed::Service => true,
             Addressed::Ordinal(ordinal) => self.sleeping.contains(&ordinal),
+            Addressed::Holder(_) => false,
         }
     }
 
@@ -549,6 +563,7 @@ impl ControllerStore {
 
         let networks = self.networks()?;
         let parties = self.parties()?;
+        let holders = ledgers::holders(&self.connection)?;
         let ready: Vec<&Party> = parties
             .iter()
             .filter(|backend| {
@@ -567,11 +582,23 @@ impl ControllerStore {
                 Addressed::Ordinal(ordinal) => Some(OrdinalView {
                     ordinal,
                     address,
-                    ready: ready.iter().any(|backend| backend.addressed(addressed)),
+                    ready: ready
+                        .iter()
+                        .any(|backend| backend.addressed(addressed, &holders)),
                 }),
-                Addressed::Service => None,
+                Addressed::Service | Addressed::Holder(_) => None,
             })
             .collect();
+        let holding = service.holder.and_then(|holder| {
+            ready
+                .iter()
+                .find(|backend| backend.addressed(Addressed::Holder(holder.ledger), &holders))
+        });
+        let holder = service.holder.map(|holder| HolderView {
+            address: holder.address,
+            ready: holding.is_some(),
+            ordinal: holding.and_then(|backend| backend.role.ordinal),
+        });
         let wakes = ready.is_empty()
             && self.wakeable(&parties)?.iter().any(|service| {
                 bindings.iter().any(|binding| {
@@ -584,6 +611,10 @@ impl ControllerStore {
             .map(|backend| backend.instance.id.to_string())
             .collect();
         instances.sort_unstable();
+        if let Some(holding) = holding {
+            instances.push(format!("holder={}", holding.instance.id));
+        }
+
         let version = ContentDigest::of(instances.join(",").as_bytes()).to_string();
         Ok(ServiceView {
             name: service.name.clone(),
@@ -592,6 +623,7 @@ impl ControllerStore {
             ready: to_u16(ready.len(), "ready service instances")?,
             wakes,
             ordinals,
+            holder,
             version,
         })
     }
@@ -634,6 +666,7 @@ impl ControllerStore {
         let parties = self.parties()?;
         let networks = self.networks()?;
         let wakeable = self.wakeable(&parties)?;
+        let holders = ledgers::holders(&self.connection)?;
         let local = |party: &&Party| party.instance.worker == node;
         let mut routes = Routes::default();
         for caller in parties.iter().filter(local).filter(|p| p.calling()) {
@@ -657,7 +690,7 @@ impl ControllerStore {
                             .filter(|backend| {
                                 backend.serving()
                                     && backend.provides(serving.network, binding)
-                                    && backend.addressed(addressed)
+                                    && backend.addressed(addressed, &holders)
                                     && serving.admits(backend, caller)
                             })
                             .collect()
@@ -794,7 +827,11 @@ impl ControllerStore {
             project,
             id: NetworkId::new(),
             name: spec.name.clone(),
-            services: allocate_services(&spec, &imported(&tx, project, &spec)?)?,
+            services: allocate_services(
+                &spec,
+                &imported(&tx, project, &spec)?,
+                &holder_ledgers(&tx, project, &spec)?,
+            )?,
             shared: BTreeSet::new(),
         };
         records::execute(
@@ -918,6 +955,24 @@ struct Imported {
     ports: Vec<NonZeroU16>,
 
     ordinals: usize,
+
+    holder: Option<LedgerId>,
+}
+
+// The ledger each holder name of `spec` follows, in the network's project.
+fn holder_ledgers(
+    connection: &Connection,
+    project: ProjectId,
+    spec: &NetworkSpec,
+) -> Result<BTreeMap<DnsLabel, LedgerId>> {
+    spec.holders
+        .iter()
+        .map(|(service, name)| {
+            let ledger: Ledger =
+                named::find_named(connection, Scope::Project(project), name.as_str())?;
+            Ok((service.clone(), ledger.id))
+        })
+        .collect()
 }
 
 // The services `spec` imports, each from the nearest network of its name in
@@ -957,6 +1012,7 @@ fn imported(
                     },
                     ports: service.ports.clone(),
                     ordinals: service.ordinals.len(),
+                    holder: service.holder.map(|holder| holder.ledger),
                 });
             }
             Err(StoreError::missing(
@@ -968,11 +1024,15 @@ fn imported(
 }
 
 // Gives each declared and imported service its ports, an address, and one
-// for each of its ordinal names: the addresses the spec names, then the
-// lowest numbers no other service of the network holds. The numbers are
-// unique only within the network, since a guest reaches only its own
-// network's services.
-fn allocate_services(spec: &NetworkSpec, imported: &[Imported]) -> Result<Vec<Service>> {
+// for each of its ordinal names and its holder name: the addresses the spec
+// names, then the lowest numbers no other service of the network holds. The
+// numbers are unique only within the network, since a guest reaches only its
+// own network's services.
+fn allocate_services(
+    spec: &NetworkSpec,
+    imported: &[Imported],
+    holders: &BTreeMap<DnsLabel, LedgerId>,
+) -> Result<Vec<Service>> {
     let mut declared = BTreeMap::<_, Vec<_>>::new();
     for port in &spec.services {
         declared
@@ -984,7 +1044,11 @@ fn allocate_services(spec: &NetworkSpec, imported: &[Imported]) -> Result<Vec<Se
     let mut taken: BTreeSet<Ipv4Addr> = spec
         .addresses
         .values()
-        .flat_map(|addresses| iter::once(addresses.address).chain(addresses.ordinals.clone()))
+        .flat_map(|addresses| {
+            iter::once(addresses.address)
+                .chain(addresses.ordinals.clone())
+                .chain(addresses.holder)
+        })
         .collect();
     let mut next = 1;
     let mut allocate = || loop {
@@ -999,19 +1063,22 @@ fn allocate_services(spec: &NetworkSpec, imported: &[Imported]) -> Result<Vec<Se
 
     let declared = declared.into_iter().map(|(name, ports)| {
         let count = usize::from(spec.ordinals.get(&name).copied().unwrap_or(0));
-        (name, ports, count, None)
+        let holder = holders.get(&name).copied();
+        (name, ports, count, holder, None)
     });
     let imported = imported.iter().map(|imported| {
         (
             imported.source.import.service.clone(),
             imported.ports.clone(),
             imported.ordinals,
+            imported.holder,
             Some(imported.source.clone()),
         )
     });
     let mut services = Vec::new();
-    for (name, mut ports, count, source) in declared.chain(imported) {
-        let (address, ordinals) = match spec.addresses.get(&name) {
+    for (name, mut ports, count, ledger, source) in declared.chain(imported) {
+        let named = spec.addresses.get(&name);
+        let (address, ordinals) = match named {
             Some(addresses) if addresses.ordinals.len() != count => {
                 return Err(StoreError::conflict(format!(
                     "service {name} has {count} ordinal names, not {}",
@@ -1025,6 +1092,14 @@ fn allocate_services(spec: &NetworkSpec, imported: &[Imported]) -> Result<Vec<Se
                 (address, ordinals)
             }
         };
+        let holder = match (ledger, named.and_then(|addresses| addresses.holder)) {
+            (Some(ledger), Some(address)) => Some(ServiceHolder { address, ledger }),
+            (Some(ledger), None) => Some(ServiceHolder {
+                address: allocate()?,
+                ledger,
+            }),
+            (None, _) => None,
+        };
         ports.sort();
         services.push(Service {
             id: ServiceId::new(),
@@ -1032,6 +1107,7 @@ fn allocate_services(spec: &NetworkSpec, imported: &[Imported]) -> Result<Vec<Se
             ports,
             address,
             ordinals,
+            holder,
             source,
         });
     }

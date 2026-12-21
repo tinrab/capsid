@@ -2,11 +2,13 @@ mod reports;
 mod routes;
 mod segments;
 
+use std::collections::BTreeMap;
+
 use capsid_core::units::MIB;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     LedgerId, ProjectId, RequestId, Valid,
-    ledger::{Binding, DEFAULT_MAX_MIB, Ledger, Spec, State},
+    ledger::{Binding, DEFAULT_MAX_MIB, Ledger, Spec, State, Writer},
     project::Limit,
     time::UnixMillis,
 };
@@ -315,6 +317,15 @@ pub(crate) fn pin(
         binding.ledger = Some(ledger.id);
     }
     Ok(())
+}
+
+// The writer holding each active ledger's claim, as its sequencer last
+// reported.
+pub(crate) fn holders(connection: &Connection) -> Result<BTreeMap<LedgerId, Writer>> {
+    Ok(active(connection)?
+        .into_iter()
+        .filter_map(|ledger| Some((ledger.id, ledger.reported?.holder?)))
+        .collect())
 }
 
 pub(crate) fn check(

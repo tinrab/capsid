@@ -25,18 +25,18 @@ Run Python through `uv`; the justfile does this for every script.
 
 ## Commands
 
-| Task                                                                                                      | Command                                                                         |
-| --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| Format Rust and Python                                                                                    | `just format` (`just format-check` only checks)                                 |
-| Type-check every target and feature                                                                       | `just check`                                                                    |
-| Formatting, links, Ruff, no-slop, the API schema, the TypeScript workspace, then Clippy with denied lints | `just lint` (`--fix`, `--package <crate>`)                                      |
-| Workspace tests and doctests, host-only Python tests, then the TypeScript tests                           | `just test` (a filter runs only matching Rust tests)                            |
-| Build the binaries                                                                                        | `just build`                                                                    |
-| Run the CLI from the checkout                                                                             | `just run <args>`, such as `just run doctor`                                    |
-| An acceptance suite                                                                                       | `just test-cli --report-dir <dir>`                                              |
-| Every acceptance suite, after building fixtures                                                           | `just test-all <report-dir>` (`--only <suite or group>`)                        |
-| Build the root-capable test VM, then drive it                                                             | `just vm-build`, `just vm up`, `just vm run <recipe>`                           |
-| Repository syntax rules                                                                                   | `cargo xtask no-slop` (`--fix`, `--fix-dry-run`, `-p <crate>`)                  |
+| Task                                                                                                      | Command                                                                           |
+| --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Format Rust and Python                                                                                    | `just format` (`just format-check` only checks)                                   |
+| Type-check every target and feature                                                                       | `just check`                                                                      |
+| Formatting, links, Ruff, no-slop, the API schema, the TypeScript workspace, then Clippy with denied lints | `just lint` (`--fix`, `--package <crate>`)                                        |
+| Workspace tests and doctests, host-only Python tests, then the TypeScript tests                           | `just test` (a filter runs only matching Rust tests)                              |
+| Build the binaries                                                                                        | `just build`                                                                      |
+| Run the CLI from the checkout                                                                             | `just run <args>`, such as `just run doctor`                                      |
+| An acceptance suite                                                                                       | `just test-cli --report-dir <dir>`                                                |
+| Every acceptance suite, after building fixtures                                                           | `just test-all <report-dir>` (`--only <suite or group>`)                          |
+| Build the root-capable test VM, then drive it                                                             | `just vm-build`, `just vm up`, `just vm run <recipe>`                             |
+| Repository syntax rules                                                                                   | `cargo xtask no-slop` (`--fix`, `--fix-dry-run`, `-p <crate>`)                    |
 | The API's JSON Schema for the TypeScript SDK                                                              | `cargo xtask api-schema` (`--check`), then `pnpm --filter @capsidjs/sdk generate` |
 
 - `just --list` describes every recipe; the acceptance suites live in `scripts/test_*.py`.

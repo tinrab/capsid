@@ -131,6 +131,7 @@ fn network(store: &mut ControllerStore, name: &str) -> Result<Network> {
             name: name.parse()?,
             services: vec!["db:5432".parse()?],
             ordinals: Default::default(),
+            holders: Default::default(),
             addresses: Default::default(),
             imports: Default::default(),
         })?,

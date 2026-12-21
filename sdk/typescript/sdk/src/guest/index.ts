@@ -137,7 +137,10 @@ export interface Service {
   ports: number[];
   ready: number;
   wakes?: boolean;
-  ordinals?: { name: string; address: string; ready: boolean }[];
+  ordinals?: { ordinal: number; address: string; ready: boolean }[];
+  // The holder name's address, and whether a ready backend holds the
+  // ledger's claim, with its ordinal if it is a replica.
+  holder?: { address: string; ready: boolean; ordinal?: number };
   version: string;
 }
 

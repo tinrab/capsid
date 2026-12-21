@@ -6,6 +6,7 @@ use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, InstanceId, InstanceSpec, Name, NamedCreation, OperationKind, Runtime, Standby,
     StartupStage,
+    ledger::{self, LedgerReport, LedgerUse},
     private_network::ConnectRequest,
     project::CreateRequest,
     time::UnixMillis,
@@ -13,6 +14,7 @@ use capsid_model::{
 };
 
 use crate::{
+    WorkerContact,
     controller::private_network::*,
     testing::{self, new_instance, valid_name},
 };
@@ -310,6 +312,7 @@ fn spec() -> Result<NetworkSpec> {
         name: "app".parse()?,
         services: vec!["db:5432".parse()?],
         ordinals: Default::default(),
+        holders: Default::default(),
         addresses: Default::default(),
         imports: Default::default(),
     })
@@ -990,4 +993,134 @@ fn project(store: &mut ControllerStore, path: &str) -> Result<ProjectId> {
             UnixMillis::now(),
         )?
         .id)
+}
+
+// Reports `holder` as the writer holding `ledger`'s claim, from its sequencer.
+fn report_holder(
+    store: &mut ControllerStore,
+    ledger: LedgerId,
+    holder: &Instance,
+    sequence: u64,
+) -> Result {
+    let found = store.find_ledger(ledger.to_string())?;
+    let sequencer = found.sequencer.ok_or("no sequencer")?;
+    let report = LedgerReport {
+        sequence,
+        ledgers: vec![LedgerUse {
+            ledger,
+            generation: found.generation,
+            first: 1,
+            next: 2,
+            epoch: sequence,
+            holder: Some(Writer::Attempt {
+                instance: holder.id,
+                attempt: holder.attempt,
+            }),
+            stored_bytes: 0,
+            snapshot: None,
+            appends: 0,
+            append_bytes: 0,
+        }],
+    };
+    store.report_ledgers(sequencer, &report, UnixMillis::now())?;
+    Ok(())
+}
+
+#[test]
+fn test_a_holder_name_reaches_only_the_backend_holding_the_ledgers_claim() -> Result {
+    let mut store = testing::store()?;
+    let ledger = store
+        .create_ledger(
+            RequestId::new(),
+            Valid::create(ledger::Spec {
+                name: valid_name("orders"),
+                max_mib: None,
+                spread: None,
+            })?,
+        )?
+        .id;
+    let keeper = NodeId::new();
+    store.assign_ledgers(
+        UnixMillis::now(),
+        &[WorkerContact {
+            node: keeper,
+            online: true,
+            silent_ms: 0,
+            labels: Default::default(),
+        }],
+    )?;
+    let missing = NetworkSpec {
+        holders: [("db".parse()?, "absent".parse()?)].into(),
+        ..spec()?
+    };
+    assert!(
+        store
+            .create_private_network(RequestId::new(), Valid::create(missing)?)
+            .is_err()
+    );
+    let network = store.create_private_network(
+        RequestId::new(),
+        Valid::create(NetworkSpec {
+            holders: [("db".parse()?, "orders".parse()?)].into(),
+            ..spec()?
+        })?,
+    )?;
+    let service = &network.services[0];
+    let holder = service.holder.ok_or("the service has no holder name")?;
+    assert_eq!(holder.ledger, ledger);
+    assert_ne!(holder.address, service.address);
+
+    let caller = store
+        .create_instance(new_instance(
+            RequestId::new(),
+            attached(
+                network.id,
+                "caller",
+                serde_json::json!({"allow":["db:5432"]}),
+            )?,
+        ))?
+        .instance;
+    let running = ObservedState::Running {
+        readiness: None,
+        application_ready: true,
+        sidecars: Vec::new(),
+    };
+    let mut providers = Vec::new();
+    for name in ["first", "second"] {
+        let backend = store
+            .create_instance(new_instance(
+                RequestId::new(),
+                attached(network.id, name, serde_json::json!({"provide":["db:5432"]}))?,
+            ))?
+            .instance;
+        store.observe_instance(backend.id, backend.attempt, running.clone())?;
+        providers.push(backend);
+    }
+    let request = ConnectRequest {
+        instance: caller.id,
+        attempt: caller.attempt,
+        address: holder.address,
+        port: 5432.try_into()?,
+    };
+
+    // No claim, no holder.
+    assert_eq!(backends(&store, &request)?, Vec::<InstanceId>::new());
+    let unheld = store.private_service_view(caller.id, "db")?;
+    let view = unheld.holder.clone().ok_or("the view has no holder")?;
+    assert_eq!(view.address, holder.address);
+    assert!(!view.ready);
+
+    report_holder(&mut store, ledger, &providers[1], 1)?;
+    assert_eq!(backends(&store, &request)?, [providers[1].id]);
+    let held = store.private_service_view(caller.id, "db")?;
+    assert!(held.holder.as_ref().is_some_and(|view| view.ready));
+    assert_ne!(held.version, unheld.version);
+
+    report_holder(&mut store, ledger, &providers[0], 2)?;
+    assert_eq!(backends(&store, &request)?, [providers[0].id]);
+    assert_ne!(
+        store.private_service_view(caller.id, "db")?.version,
+        held.version
+    );
+    Ok(())
 }

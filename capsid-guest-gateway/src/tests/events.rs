@@ -120,6 +120,7 @@ fn view(name: &DnsLabel, version: &str) -> GuestReply {
         ready: 1,
         wakes: false,
         ordinals: Vec::new(),
+        holder: None,
         version: version.into(),
     })
 }
