@@ -405,7 +405,7 @@ async fn handle(context: Arc<Context>, target: &Target, request: Request) -> Res
         .transpose()?;
     match (method, upload) {
         (Method::GET | Method::HEAD, None) => {
-            buckets::read(context, bucket, key, &headers, METADATA_PREFIX).await
+            buckets::read(&context, bucket, key, &headers, METADATA_PREFIX).await
         }
         (Method::PUT, Some(_)) if headers.contains_key(COPY_SOURCE) => {
             Err(unsupported("UploadPartCopy"))
@@ -795,11 +795,7 @@ async fn complete_multipart(
         holders,
         ..buckets::admit(context, bucket, Access::Write, None, Some(total)).await?
     };
-    let first = admitted
-        .holders
-        .first()
-        .copied()
-        .ok_or_else(|| Error::busy("no worker can hold the bytes of objects yet"))?;
+    let first = admitted.first()?;
     let join = BlobStep::Join {
         upload: UploadId::new(),
         parts: parts.into_iter().map(|(digest, _)| digest).collect(),

@@ -1,15 +1,15 @@
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use axum::{
     Json,
-    body::{self, Body, Bytes},
+    body::{self, Body},
     extract::{Path, Query},
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
 use capsid_cluster_protocol::CHUNK_BYTES;
-use capsid_core::{len_u64, units::MIB};
+use capsid_core::units::MIB;
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::blobs::{self, BlobReply, BlobStep, HolderRequest};
 use capsid_host::net;
@@ -18,10 +18,10 @@ use capsid_model::{
     api::route,
     bucket::{
         Bucket, Conditions, CopyRequest, CreateRequest, Inspection, KeyQuery, ListQuery, Listing,
-        METADATA_HEADER_PREFIX, Object, PIECE_BYTES, Piece, PutRequest, Range, Read, RemoveRequest,
+        METADATA_HEADER_PREFIX, NO_HOLDERS, Object, PIECE_BYTES, Piece, PutRequest, Range, Read,
+        RemoveRequest,
     },
 };
-use futures_util::stream;
 
 use crate::{
     ApiState,
@@ -81,7 +81,7 @@ async fn receive(
     let first = holders
         .first()
         .copied()
-        .ok_or_else(|| Error::busy("no worker can hold the bytes of objects yet"))?;
+        .ok_or_else(|| Error::busy(NO_HOLDERS))?;
     capsid_host::with_deadline(PIECE_TIMEOUT, "bucket upload", async move {
         let data = body::to_bytes(body, to_usize(PIECE_BYTES, "bucket piece limit")?)
             .await
@@ -222,31 +222,14 @@ async fn get_object(
     } else {
         StatusCode::OK
     };
-    let holders = state.cluster.blob_holders();
-    let (project, digest, end) = (bucket.project, object.digest.clone(), start + length);
-    let pieces = stream::try_unfold(start, move |offset| {
-        let (holders, sources, digest) = (Arc::clone(&holders), sources.clone(), digest.clone());
-        async move {
-            if offset >= end {
-                return Ok(None);
-            }
-
-            let mut data =
-                blobs::read(holders.as_ref(), project, &sources, &digest, offset).await?;
-            if data.is_empty() {
-                return Err(Error::internal("an object ended before its size"));
-            }
-
-            // A length past `usize` is past the piece too.
-            if let Ok(wanted) = usize::try_from(end - offset) {
-                data.truncate(wanted);
-            }
-
-            let next = offset + len_u64(data.len());
-            Ok::<_, Error>(Some((Bytes::from(data), next)))
-        }
-    });
-    let body = Body::from_stream(pieces);
+    let body = blobs::body(
+        state.cluster.blob_holders(),
+        bucket.project,
+        sources,
+        object.digest.clone(),
+        start,
+        start + length,
+    );
     Ok((status, answer, body).into_response())
 }
 

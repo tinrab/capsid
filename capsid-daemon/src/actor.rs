@@ -16,7 +16,7 @@ use capsid_error::Result;
 use capsid_guest_gateway::children;
 use capsid_host::StateRoot;
 use capsid_job::{self as job, group, runs};
-use capsid_model::{NodeId, WorkloadId, bucket::HeldBlob, cluster::Labels};
+use capsid_model::{NodeId, WorkloadId, cluster::Labels};
 use capsid_preparation::pull::{self, AcquisitionAdmission as _};
 use capsid_relocation::{self as relocation, capture, restart};
 use capsid_store::{Requester, Scope, WorkerContact};
@@ -387,16 +387,10 @@ fn sweep_local_blobs(context: &Context<'_>) -> Result<()> {
         return Ok(());
     }
 
-    let node = local_node(context.root)?;
     let stale = blob::stale(context.root, blob::GRACE)?;
-    let asked: Vec<HeldBlob> = stale
-        .iter()
-        .map(|(project, digest)| HeldBlob {
-            project: *project,
-            digest: digest.clone(),
-        })
-        .collect();
-    let kept = context.store.blobs_kept(node, &asked)?;
+    let kept = context
+        .store
+        .blobs_kept(local_node(context.root)?, &stale)?;
     let dropped = stale
         .into_iter()
         .zip(kept)

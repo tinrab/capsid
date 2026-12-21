@@ -120,7 +120,6 @@ const STORAGE_CLASS_EXISTS: &str = "
             AND (json_extract(record, '$.spec.script') IS NOT NULL
                 OR json_extract(record, '$.spec.storage_mib') IS NOT NULL))";
 
-// Whether a worker runs an instance that may call durables.
 // The projects with an instance on a worker that may call durables.
 const NODE_CALLER_PROJECTS: &str = "
     SELECT DISTINCT project FROM instances

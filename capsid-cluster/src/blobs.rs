@@ -24,7 +24,7 @@ use capsid_model::{
     bucket::{BlobCopy, HeldBlob, Piece},
     cluster::{Role, WorkerSession},
 };
-use capsid_protocol::{ContentDigest, forwarding, reason};
+use capsid_protocol::{ContentDigest, reason};
 use capsid_worker_journal::WorkerJournal;
 use serde::{Deserialize, Serialize};
 use tokio::{
@@ -44,6 +44,9 @@ const IDLE_TIMEOUT: Duration = Duration::from_mins(1);
 
 // How long a hold copies before it answers, so a spread asks again.
 const SLICE: Duration = Duration::from_secs(5);
+
+// How long a step on another worker may take, a hold's slice among it.
+const STEP_TIMEOUT: Duration = Duration::from_secs(30);
 
 // How often a worker looks for copies to make.
 const INTERVAL: Duration = Duration::from_secs(2);
@@ -149,8 +152,7 @@ impl BlobHolders {
         })?;
         let mut stream = private_services::connect_peer(&self.root, holder, BLOB_ALPN).await?;
         let message = serde_json::to_vec(request)?;
-        // A hold copies for `SLICE` before it answers, within the deadline.
-        let reply = capsid_host::with_deadline(forwarding::CONNECT_TIMEOUT, "blob step", async {
+        let reply = capsid_host::with_deadline(STEP_TIMEOUT, "blob step", async {
             write_message(&mut stream, &message).await?;
             read_message(&mut stream).await
         })
@@ -176,7 +178,7 @@ impl Holders for BlobHolders {
 
 // Copies a blob from `from` until it is here or `slice` passes, and answers
 // whether it is here.
-async fn copy(
+async fn copy_from(
     holders: &BlobHolders,
     project: ProjectId,
     digest: &ContentDigest,
@@ -290,7 +292,8 @@ async fn serve(holders: &BlobHolders, request: HolderRequest) -> Result<BlobRepl
                 let digest = digest.clone();
                 blocking(root, project, move |blobs| blobs.touch(&digest)).await?
             };
-            let held = touched || copy(holders, project, &digest, bytes, from, Some(SLICE)).await?;
+            let held =
+                touched || copy_from(holders, project, &digest, bytes, from, Some(SLICE)).await?;
             Ok(BlobReply::Holding(held))
         }
         BlobStep::Read { digest, offset } => blocking(root, project, move |blobs| {
@@ -389,13 +392,20 @@ impl Keeper {
         })
         .await??
         .unwrap_or_default();
+        // A copy that fails leaves the others to go on, and the pass reports
+        // the first failure once it has told the leader of those it made.
         let mut copied = Vec::new();
+        let mut failure = None;
         for wanted in &copies {
-            if self.copy(wanted).await? {
-                copied.push(HeldBlob {
+            match self.copy(wanted).await {
+                Ok(true) => copied.push(HeldBlob {
                     project: wanted.project,
                     digest: wanted.digest.clone(),
-                });
+                }),
+                Ok(false) => {}
+                Err(error) => {
+                    failure.get_or_insert(error);
+                }
             }
         }
 
@@ -412,14 +422,14 @@ impl Keeper {
         if sweep {
             self.sweep(session).await?;
         }
-        Ok(())
+        failure.map_or(Ok(()), Err)
     }
 
     // Copies a blob from the first of its sources that has it.
     async fn copy(&self, wanted: &BlobCopy) -> Result<bool> {
         let mut failure = None;
         for source in &wanted.sources {
-            match copy(
+            match copy_from(
                 &self.holders,
                 wanted.project,
                 &wanted.digest,
@@ -444,19 +454,12 @@ impl Keeper {
         let stale = task::spawn_blocking(move || blob::stale(&root, blob::GRACE)).await??;
         let mut dropped = BTreeSet::new();
         for batch in stale.chunks(MAX_ASKED) {
-            let asked: Vec<HeldBlob> = batch
-                .iter()
-                .map(|(project, digest)| HeldBlob {
-                    project: *project,
-                    digest: digest.clone(),
-                })
-                .collect();
             let kept = self
                 .link
                 .call(&BlobsRequest {
                     session,
                     copied: Vec::new(),
-                    asked,
+                    asked: batch.to_vec(),
                 })
                 .await?;
             for (blob, kept) in batch.iter().zip(kept) {

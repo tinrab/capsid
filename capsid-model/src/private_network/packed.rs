@@ -245,6 +245,7 @@ impl TryFrom<Packed> for Routes {
 #[cfg(test)]
 mod tests {
     use capsid_core::testing::Result;
+    use capsid_protocol::ContentDigest;
 
     use super::*;
     use crate::{
@@ -359,7 +360,7 @@ mod tests {
             }],
             blob_copies: vec![BlobCopy {
                 project: ProjectId::DEFAULT,
-                digest: capsid_protocol::ContentDigest::of(b"blob"),
+                digest: ContentDigest::of(b"blob"),
                 bytes: 4,
                 sources: vec![NodeId::new()],
             }],

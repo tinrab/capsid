@@ -51,6 +51,8 @@ pub const METADATA_HEADER_PREFIX: &str = "x-capsid-meta-";
 // The most workers that hold one blob.
 pub const HOLDERS: usize = 3;
 
+pub const NO_HOLDERS: &str = "no worker can hold the bytes of objects yet";
+
 // A holder that the leader hasn't heard from for this long no longer counts,
 // and the blobs it held get another.
 pub const BLOB_GONE_MS: u64 = 60 * SECOND_MS;

@@ -1,8 +1,8 @@
-use std::{collections::BTreeMap, mem, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, mem, sync::Arc};
 
 use axum::{
     Json,
-    body::{Body, Bytes},
+    body::Body,
     extract::{Path, State},
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
@@ -10,33 +10,26 @@ use axum::{
 use capsid_cluster_protocol::CHUNK_BYTES;
 use capsid_core::len_u64;
 use capsid_error::{Error, Result};
-use capsid_host::{net, with_deadline};
+use capsid_host::net;
 use capsid_model::{
     Name, NodeId, ProjectId, RequestId, UploadId,
     bucket::{
         self, Access, Bucket, Conditions, CopyRequest, DEFAULT_CONTENT_TYPE, KeyQuery, ListQuery,
-        Listing, METADATA_HEADER_PREFIX, Object, Range, Read, Write,
+        Listing, METADATA_HEADER_PREFIX, NO_HOLDERS, Object, Range, Read, Write,
     },
 };
 use capsid_protocol::{ContentDigest, guest::REQUEST_HEADER};
-use futures_util::{StreamExt, stream};
-use tokio::time::{self, Instant};
+use futures_util::StreamExt;
 
 use crate::{
     BucketOperation, GuestOperation, GuestReply,
     blobs::{self, BlobReply, BlobStep, HolderRequest},
     gateway::{
-        AUTHORITY_TIMEOUT, Context, authority,
+        Context, authority,
         routes::{Parameters, json_body, parameters},
     },
     reply::unexpected,
 };
-
-// A read waits this long for a holder that answers busy.
-const READ_TIMEOUT: Duration = Duration::from_secs(600);
-
-// How long a busy read waits to try again.
-const RETRY_INTERVAL: Duration = Duration::from_millis(500);
 
 // A copy names its source and target in JSON.
 const MAX_COPY_BYTES: usize = 16 * 1024;
@@ -159,11 +152,11 @@ pub(crate) struct Admitted {
 }
 
 impl Admitted {
-    fn first(&self) -> Result<NodeId> {
+    pub(crate) fn first(&self) -> Result<NodeId> {
         self.holders
             .first()
             .copied()
-            .ok_or_else(|| Error::busy("no worker can hold the bytes of objects yet"))
+            .ok_or_else(|| Error::busy(NO_HOLDERS))
     }
 }
 
@@ -209,12 +202,7 @@ pub(crate) async fn step(
         most: admitted.most,
         step,
     };
-    with_deadline(
-        AUTHORITY_TIMEOUT,
-        "bucket blob",
-        context.gateway.holders.step(holder, request),
-    )
-    .await?
+    context.gateway.holders.step(holder, request).await
 }
 
 // A blob that an upload left on the first of its holders.
@@ -368,59 +356,6 @@ pub(crate) async fn write(
     commit(context, bucket, description, uploaded, request).await
 }
 
-async fn piece(
-    context: &Context,
-    admitted: &Admitted,
-    digest: &ContentDigest,
-    offset: u64,
-) -> Result<Vec<u8>> {
-    let deadline = Instant::now() + READ_TIMEOUT;
-    loop {
-        let holders = context.gateway.holders.as_ref();
-        match blobs::read(holders, admitted.project, &admitted.holders, digest, offset).await {
-            Ok(data) => return Ok(data),
-            Err(error) if error.is_busy() && Instant::now() < deadline => {
-                time::sleep(RETRY_INTERVAL).await;
-            }
-            Err(error) => return Err(error),
-        }
-    }
-}
-
-// The bytes of an object from `start`, `length` of them, read from its
-// holders as the body is sent.
-fn stream(
-    context: Arc<Context>,
-    admitted: Admitted,
-    object: &Object,
-    start: u64,
-    length: u64,
-) -> Body {
-    let (digest, end) = (object.digest.clone(), start + length);
-    let pieces = stream::try_unfold(start, move |offset| {
-        let (context, admitted, digest) = (Arc::clone(&context), admitted.clone(), digest.clone());
-        async move {
-            if offset >= end {
-                return Ok(None);
-            }
-
-            let mut data = piece(&context, &admitted, &digest, offset).await?;
-            if data.is_empty() {
-                return Err(Error::internal("an object ended before its size"));
-            }
-
-            // A length past `usize` is past the piece too.
-            if let Ok(wanted) = usize::try_from(end - offset) {
-                data.truncate(wanted);
-            }
-
-            let next = offset + len_u64(data.len());
-            Ok::<_, Error>(Some((Bytes::from(data), next)))
-        }
-    });
-    Body::from_stream(pieces)
-}
-
 // The headers that describe an object, its metadata under `prefix`.
 fn described(object: &Object, prefix: &str) -> Result<HeaderMap> {
     let mut headers = HeaderMap::new();
@@ -442,13 +377,13 @@ fn described(object: &Object, prefix: &str) -> Result<HeaderMap> {
 // An object's bytes, or the range the request names, with the headers that
 // describe it.
 pub(crate) async fn read(
-    context: Arc<Context>,
+    context: &Context,
     bucket: Name,
     key: &str,
     headers: &HeaderMap,
     prefix: &str,
 ) -> Result<Response> {
-    let object = head(&context, &bucket, key).await?;
+    let object = head(context, &bucket, key).await?;
     let mut answer = described(&object, prefix)?;
     if conditions(headers)?.admit_read(&object)? == Read::NotModified {
         return Ok((StatusCode::NOT_MODIFIED, answer).into_response());
@@ -468,15 +403,16 @@ pub(crate) async fn read(
     } else {
         StatusCode::OK
     };
-    let admitted = admit(
-        &context,
-        &bucket,
-        Access::Read,
-        Some(object.digest.clone()),
-        None,
-    )
-    .await?;
-    let body = stream(context, admitted, &object, start, length);
+    let digest = object.digest.clone();
+    let admitted = admit(context, &bucket, Access::Read, Some(digest.clone()), None).await?;
+    let body = blobs::body(
+        Arc::clone(&context.gateway.holders),
+        admitted.project,
+        admitted.holders,
+        digest,
+        start,
+        start + length,
+    );
     Ok((status, answer, body).into_response())
 }
 
@@ -493,7 +429,7 @@ pub(crate) async fn get_object(
     let query = parameters(query)?;
     let bucket = name(&bucket)?;
     read(
-        context,
+        &context,
         bucket,
         &query.key,
         &headers,

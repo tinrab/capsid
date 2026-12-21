@@ -12,7 +12,7 @@ use capsid_error::{Error, Result};
 use capsid_host::{BucketsDir, StateRoot};
 use capsid_model::{
     ProjectId, UploadId,
-    bucket::{MAX_UPLOADS, Piece},
+    bucket::{HeldBlob, MAX_UPLOADS, Piece},
 };
 use capsid_protocol::ContentDigest;
 
@@ -308,7 +308,7 @@ fn projects(root: &StateRoot) -> Result<Vec<ProjectId>> {
 
 // The blobs here that are older than `grace`, which the sweep asks the
 // leader about.
-pub fn stale(root: &StateRoot, grace: Duration) -> Result<Vec<(ProjectId, ContentDigest)>> {
+pub fn stale(root: &StateRoot, grace: Duration) -> Result<Vec<HeldBlob>> {
     let before = SystemTime::now() - grace;
     let mut stale = Vec::new();
     for project in projects(root)? {
@@ -326,7 +326,7 @@ pub fn stale(root: &StateRoot, grace: Duration) -> Result<Vec<(ProjectId, Conten
                 continue;
             };
             if entry.metadata()?.modified()? < before {
-                stale.push((project, digest));
+                stale.push(HeldBlob { project, digest });
             }
         }
     }
@@ -336,11 +336,7 @@ pub fn stale(root: &StateRoot, grace: Duration) -> Result<Vec<(ProjectId, Conten
 // Removes the blobs in `dropped`, the pieces of copies, and uploads that were
 // given up, once each is older than `grace`. A blob is checked and removed
 // under its lock, which a write that reuses it takes to touch it.
-pub fn sweep(
-    root: &StateRoot,
-    dropped: &BTreeSet<(ProjectId, ContentDigest)>,
-    grace: Duration,
-) -> Result<()> {
+pub fn sweep(root: &StateRoot, dropped: &BTreeSet<HeldBlob>, grace: Duration) -> Result<()> {
     let before = SystemTime::now() - grace;
     for project in projects(root)? {
         let blobs = Blobs::of(root, project);
@@ -354,7 +350,7 @@ pub fn sweep(
                     .file_name()
                     .to_str()
                     .and_then(|name| ContentDigest::from_hex(name).ok());
-                if digest.is_some_and(|digest| !dropped.contains(&(project, digest))) {
+                if digest.is_some_and(|digest| !dropped.contains(&HeldBlob { project, digest })) {
                     continue;
                 }
 

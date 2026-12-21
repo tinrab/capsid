@@ -107,14 +107,20 @@ fn test_the_sweep_drops_only_stale_blobs_the_leader_named() -> Result {
     assert_eq!(stale(&root, GRACE)?, Vec::new());
     let mut old = stale(&root, Duration::ZERO)?;
     old.sort();
-    let mut expected = vec![
-        (ProjectId::DEFAULT, held[0].clone()),
-        (ProjectId::DEFAULT, held[1].clone()),
-    ];
+    let mut expected: Vec<HeldBlob> = held
+        .iter()
+        .map(|digest| HeldBlob {
+            project: ProjectId::DEFAULT,
+            digest: digest.clone(),
+        })
+        .collect();
     expected.sort();
     assert_eq!(old, expected);
 
-    let dropped = BTreeSet::from([(ProjectId::DEFAULT, held[1].clone())]);
+    let dropped = BTreeSet::from([HeldBlob {
+        project: ProjectId::DEFAULT,
+        digest: held[1].clone(),
+    }]);
     sweep(&root, &dropped, GRACE)?;
     assert!(blobs.holds(&held[1]));
     sweep(&root, &dropped, Duration::ZERO)?;

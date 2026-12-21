@@ -3,11 +3,17 @@
 // a blob over its holders and a read finds one that serves it. The leader
 // picks the holders and admits the bucket's access before any step is sent.
 
-use std::{future::Future, pin::Pin, time::Duration};
+use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
+use axum::body::{Body, Bytes};
+use capsid_core::len_u64;
 use capsid_error::{Error, Result};
-use capsid_model::{NodeId, ProjectId, UploadId, bucket};
+use capsid_model::{
+    NodeId, ProjectId, UploadId,
+    bucket::{self, NO_HOLDERS},
+};
 use capsid_protocol::ContentDigest;
+use futures_util::stream;
 use serde::{Deserialize, Serialize};
 use tokio::time::{self, Instant};
 
@@ -126,7 +132,7 @@ pub async fn spread(
     bytes: u64,
 ) -> Result<Vec<NodeId>> {
     let Some((first, others)) = chosen.split_first() else {
-        return Err(Error::busy("no worker can hold the bytes of objects yet"));
+        return Err(Error::busy(NO_HOLDERS));
     };
     let deadline = Instant::now() + bucket::majority_wait(bytes);
     let mut holding = vec![*first];
@@ -192,4 +198,38 @@ pub async fn read(
         }
     }
     Err(failure.unwrap_or_else(|| Error::busy(format!("no worker holds blob {digest}"))))
+}
+
+// The bytes of a blob from `start` to `end`, each piece read from the first
+// of `sources` that serves it as the body is sent.
+pub fn body(
+    holders: Arc<dyn Holders>,
+    project: ProjectId,
+    sources: Vec<NodeId>,
+    digest: ContentDigest,
+    start: u64,
+    end: u64,
+) -> Body {
+    let pieces = stream::try_unfold(start, move |offset| {
+        let (holders, sources, digest) = (Arc::clone(&holders), sources.clone(), digest.clone());
+        async move {
+            if offset >= end {
+                return Ok(None);
+            }
+
+            let mut data = read(holders.as_ref(), project, &sources, &digest, offset).await?;
+            if data.is_empty() {
+                return Err(Error::internal("an object ended before its size"));
+            }
+
+            // A length past `usize` is past the piece too.
+            if let Ok(wanted) = usize::try_from(end - offset) {
+                data.truncate(wanted);
+            }
+
+            let next = offset + len_u64(data.len());
+            Ok::<_, Error>(Some((Bytes::from(data), next)))
+        }
+    });
+    Body::from_stream(pieces)
 }

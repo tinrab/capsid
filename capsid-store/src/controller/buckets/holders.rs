@@ -11,7 +11,7 @@ use capsid_core::len_u64;
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     NodeId, ProjectId,
-    bucket::{BLOB_GONE_MS, BlobCopy, HOLDERS, HeldBlob},
+    bucket::{BLOB_GONE_MS, BlobCopy, HOLDERS, HeldBlob, NO_HOLDERS},
 };
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
@@ -137,9 +137,7 @@ impl ControllerStore {
     ) -> Result<Vec<NodeId>> {
         let live = workers(&self.connection)?;
         if live.is_empty() {
-            return Err(StoreError::busy(
-                "no worker can hold the bytes of objects yet",
-            ));
+            return Err(StoreError::busy(NO_HOLDERS));
         }
 
         let mut holders = Vec::new();
