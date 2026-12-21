@@ -17,6 +17,7 @@ mod durables;
 mod edge;
 mod egress;
 mod events;
+mod faults;
 mod functions;
 mod grants;
 mod groups;

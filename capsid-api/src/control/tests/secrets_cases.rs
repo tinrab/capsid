@@ -324,6 +324,8 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
             route::LEDGER_RELEASE,
             route::LEDGER_TRIM,
             route::LEDGER_SNAPSHOT,
+            route::LEDGER_SNAPSHOTS,
+            route::LEDGER_FORK,
         ],
         dispatch(ledgers::Get { target: tasks() }, &mut world.core),
     );
@@ -336,6 +338,29 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
             },
             &mut world.core,
         ),
+    );
+    cases.empty(&[route::FAULTS], dispatch(faults::List, &mut world.core))?;
+    // A fault in another project can't name the instance it would reach.
+    cases.hidden(
+        &[route::FAULTS],
+        dispatch(
+            faults::Create {
+                request_id: RequestId::new(),
+                spec: serde_json::from_value(json!({
+                    "kind": "pause", "instance": "app", "duration_ms": 1_000,
+                }))?,
+            },
+            &mut world.core,
+        ),
+    );
+    let fault = || world.fault.id.to_string();
+    cases.hidden(
+        &[route::FAULT],
+        dispatch(faults::Inspect { target: fault() }, &mut world.core),
+    );
+    cases.hidden(
+        &[route::FAULT_REMOVE],
+        dispatch(faults::Remove { target: fault() }, &mut world.core),
     );
     cases.empty(
         &[route::EGRESS],

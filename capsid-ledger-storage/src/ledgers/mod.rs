@@ -11,7 +11,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 
@@ -20,12 +20,13 @@ use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
     LedgerId, NodeId,
+    fault::ReplicaFault,
     ledger::{Answer, Call, LedgerReport, LedgerSettled, Writer},
     private_network::{LedgerRoute, Routes},
     time::UnixMillis,
 };
 use capsid_segment_log::{
-    Peers, Reply, Request, Routed, SegmentRoute, SegmentStore, Sequencer, serve,
+    Peers, Reply, Request, Routed, SegmentRoute, SegmentStore, Sending, Sequencer, serve,
 };
 use tokio::{task, time};
 
@@ -76,6 +77,48 @@ struct Inner {
 
 #[derive(Clone)]
 pub struct Ledgers(Arc<Inner>);
+
+// The peers of one ledger's sequencer, through what the faults in its route do
+// to the sends to some replicas. It holds the routes weakly, since they hold
+// the sequencer.
+struct FaultedPeers {
+    peers: Arc<dyn Peers>,
+
+    inner: Weak<Inner>,
+
+    ledger: LedgerId,
+}
+
+impl FaultedPeers {
+    fn fault(&self, node: NodeId) -> Option<ReplicaFault> {
+        let inner = self.inner.upgrade()?;
+        let state = lock(&inner.state);
+        let now = UnixMillis::now();
+        state
+            .routes
+            .get(&self.ledger)?
+            .faults
+            .iter()
+            .find(|fault| fault.node == node && !fault.ends_at.reached_by(now))
+            .cloned()
+    }
+}
+
+impl Peers for FaultedPeers {
+    fn send(&self, node: NodeId, request: Request) -> Sending<'_> {
+        let fault = self.fault(node);
+        Box::pin(async move {
+            match fault.map(|fault| fault.delay_ms) {
+                Some(None) => Err(Error::busy("a fault keeps the sequencer from the replica")),
+                Some(Some(ms)) => {
+                    time::sleep(Duration::from_millis(ms.into())).await;
+                    self.peers.send(node, request).await
+                }
+                None => self.peers.send(node, request).await,
+            }
+        })
+    }
+}
 
 impl Ledgers {
     pub fn new(root: StateRoot, peers: Arc<dyn Peers>) -> Self {
@@ -218,8 +261,12 @@ impl Ledgers {
             previous: route.previous.clone(),
             keep_snapshots: route.keep_snapshots,
         };
-        let (sequencer, end) =
-            Sequencer::start(segment, node, store, Arc::clone(&self.0.peers)).await?;
+        let peers = Arc::new(FaultedPeers {
+            peers: Arc::clone(&self.0.peers),
+            inner: Arc::downgrade(&self.0),
+            ledger: route.ledger,
+        });
+        let (sequencer, end) = Sequencer::start(segment, node, store, peers).await?;
         let current = self.route_of(route.ledger).unwrap_or_else(|| route.clone());
         match Sequencing::open(
             route.ledger,

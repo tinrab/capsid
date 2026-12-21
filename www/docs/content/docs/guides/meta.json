@@ -25,6 +25,7 @@
     "keep-state-per-key",
     "build-a-database-on-a-ledger",
     "branch-a-database",
+    "test-a-database-under-faults",
     "share-files-with-a-bucket",
     "---Services and jobs---",
     "deploy-a-web-service",

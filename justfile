@@ -77,7 +77,7 @@ test *args:
     set -euo pipefail
     cargo test --workspace --all-features --locked "$@"
     if [ $# -eq 0 ]; then
-        for name in scratch acceptance_process ledger_client replica bucket_client sdk; do
+        for name in scratch acceptance_process ledger_client replica history bucket_client sdk; do
             {{ python }} "scripts/test_$name.py"
         done
         if command -v pnpm >/dev/null; then
@@ -289,6 +289,11 @@ test-actions *args:
 [positional-arguments]
 test-stateful-cluster *args:
     {{ python }} scripts/test_stateful_cluster.py "$@"
+
+# The kv store of examples/databases under partitions, delays, pauses, kills, clock steps, and ledger faults, with its history checked.
+[positional-arguments]
+test-faults *args:
+    {{ python }} scripts/test_faults.py "$@"
 
 # Placement on three workers: spread, taints, preferences, avoid, preemption, and a drain under the rules.
 [positional-arguments]

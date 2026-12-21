@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     DurableClassId, InstanceId, LedgerId, ServiceId,
     error::{Error, Result},
+    fault::CallFault,
     load::Wakes,
     private_network::{
         CallRoute, Canary, DurableRoute, Endpoint, HttpRule, Identity, LedgerRoute, Routes, Seat,
@@ -47,6 +48,9 @@ pub(crate) struct Packed {
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sleepers: Vec<Sleeper>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    faults: Vec<CallFault>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,6 +174,7 @@ impl From<Routes> for Packed {
             ledgers: routes.ledgers,
             held_ledgers: routes.held_ledgers,
             sleepers: routes.sleepers,
+            faults: routes.faults,
         }
     }
 }
@@ -226,6 +231,7 @@ impl TryFrom<Packed> for Routes {
             ledgers: packed.ledgers,
             held_ledgers: packed.held_ledgers,
             sleepers: packed.sleepers,
+            faults: packed.faults,
         })
     }
 }
@@ -236,8 +242,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        AttemptId, NodeId, ProjectId, durable::Limits, private_network::Fencing,
-        workload::MAX_REPLICAS,
+        AttemptId, FaultId, NodeId, ProjectId, durable::Limits, fault::ReplicaFault,
+        private_network::Fencing, time::UnixMillis, workload::MAX_REPLICAS,
     };
 
     fn endpoints(count: u16) -> Vec<Endpoint> {
@@ -326,11 +332,24 @@ mod tests {
                 settled: true,
                 call_only: false,
                 copying: true,
+                faults: vec![ReplicaFault {
+                    fault: FaultId::new(),
+                    ends_at: UnixMillis::from_ms(5_000),
+                    node: backends[0].node,
+                    delay_ms: Some(100),
+                }],
             }],
             held_ledgers: vec![LedgerId::new()],
             sleepers: vec![Sleeper {
                 instance: InstanceId::new(),
                 arrived: vec![],
+            }],
+            faults: vec![CallFault {
+                fault: FaultId::new(),
+                ends_at: UnixMillis::from_ms(5_000),
+                between: [backends[0].instance].into(),
+                and: [InstanceId::new()].into(),
+                delay_ms: None,
             }],
         };
         // One backend admits fewer, and keeps a list of its own.
@@ -363,6 +382,7 @@ mod tests {
             ledgers: Vec::new(),
             held_ledgers: Vec::new(),
             sleepers: Vec::new(),
+            faults: Vec::new(),
         });
         packed.backends.clear();
         let bytes = serde_json::to_vec(&packed)?;

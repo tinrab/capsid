@@ -297,6 +297,7 @@ impl Actor {
             );
             report("durable shards", assign_shards(&mut context, contacts));
             report("ledger segments", assign_ledgers(&mut context, contacts));
+            report("faults", end_faults(&mut context));
             report(
                 "sleeping sandboxes",
                 context.store.advance_sleep(context.wall, context.now),
@@ -352,6 +353,14 @@ fn assign_ledgers(context: &mut Context<'_>, contacts: &mut Contacts) -> Result<
     };
     let contacts = contacts.observe(&nodes, context.now);
     Ok(context.store.assign_ledgers(context.wall, &contacts)?)
+}
+
+// Ends the faults whose time ran out, or whose instance or ledger is gone.
+fn end_faults(context: &mut Context<'_>) -> Result<()> {
+    for fault in context.store.end_faults(context.wall)? {
+        diagnostic::info!("fault {} of project {} ended", fault.id, fault.project);
+    }
+    Ok(())
 }
 
 // Starts, stops, and replaces durable sandboxes, and starts elsewhere those

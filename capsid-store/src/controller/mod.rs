@@ -17,6 +17,7 @@ mod edge;
 mod egress;
 mod events;
 mod failure;
+mod faults;
 mod functions;
 mod gpus;
 mod identity;

@@ -20,7 +20,7 @@ pub(crate) use self::{
     objects::{check_bucket_unkept, check_unkept},
     reports::owner,
     routes::ledger_routes,
-    segments::forget,
+    segments::{forget, settled},
 };
 use crate::{
     controller::{
@@ -181,7 +181,11 @@ fn storage_full(connection: &Connection, project: ProjectId) -> Result<bool> {
     Ok(false)
 }
 
-fn save(connection: &Connection, ledger: &Ledger) -> Result<()> {
+pub(crate) fn get(connection: &Connection, id: LedgerId) -> Result<Option<Ledger>> {
+    records::get(connection, LEDGER_BY_ID, [id])
+}
+
+pub(crate) fn save(connection: &Connection, ledger: &Ledger) -> Result<()> {
     records::update(
         connection,
         UPDATE_LEDGER,

@@ -64,6 +64,9 @@ named_enum! {
         // A project's certificate authorities; `act` issues or signs.
         Ca = "ca",
         Egress = "egress",
+        // Faults injected into a project's instances, calls, volumes, and
+        // ledgers to test what runs there.
+        Fault = "fault",
         Token = "token",
         // A project's or the cluster's OpenID Connect providers.
         Oidc = "oidc",
@@ -265,7 +268,7 @@ pub const MAX_ROLES: u64 = 64;
 pub const MAX_ROLE_ACTIONS: usize = 64;
 
 // The kinds a project role reaches, each with every verb.
-const PROJECT_KINDS: [ObjectKind; 25] = [
+const PROJECT_KINDS: [ObjectKind; 26] = [
     ObjectKind::Instance,
     ObjectKind::Workload,
     ObjectKind::JobGroup,
@@ -291,6 +294,7 @@ const PROJECT_KINDS: [ObjectKind; 25] = [
     ObjectKind::Kms,
     ObjectKind::Ca,
     ObjectKind::Egress,
+    ObjectKind::Fault,
 ];
 
 // Calls functions and durables, and reads the results of its own calls.

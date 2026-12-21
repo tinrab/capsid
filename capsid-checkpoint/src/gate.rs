@@ -83,12 +83,15 @@ struct State {
     // The attempt's lease ran out, so the VM stays paused until it is renewed.
     lapsed: bool,
 
+    // A fault pauses the VM until it ends.
+    faulted: bool,
+
     closed: bool,
 }
 
-// What pauses and resumes the VM: captures, which need it to stand still, and
-// the lease of an attempt that another worker may take over. The VM runs only
-// while neither holds it.
+// What pauses and resumes the VM: captures, which need it to stand still, the
+// lease of an attempt that another worker may take over, and faults. The VM
+// runs only while none of them holds it.
 pub struct Gate {
     vmm: Box<dyn Vmm>,
     lease: Option<Box<dyn Lease>>,
@@ -137,6 +140,32 @@ impl Gate {
         lock(&self.state).lapsed
     }
 
+    pub fn faulted(&self) -> bool {
+        lock(&self.state).faulted
+    }
+
+    // Pauses the VM for a fault.
+    pub fn fault(&self) -> Result<()> {
+        let mut state = lock(&self.state);
+        if !state.faulted && !state.held && !state.lapsed {
+            self.vmm.pause(Some(PAUSE_TIMEOUT))?;
+        }
+
+        state.faulted = true;
+        Ok(())
+    }
+
+    // Resumes the VM a fault paused, unless something else holds it.
+    pub fn unfault(&self) -> Result<()> {
+        let mut state = lock(&self.state);
+        if state.faulted && !state.held && !state.lapsed {
+            self.vmm.resume()?;
+        }
+
+        state.faulted = false;
+        Ok(())
+    }
+
     // Waits while the attempt has no lease, in which its guest answers nothing,
     // and answers whether the lease is still followed.
     pub(crate) fn wait(&self) -> bool {
@@ -152,21 +181,20 @@ impl Gate {
         // A pause that failed may still have stopped the VM, so a release
         // resumes it either way.
         state.held = true;
-        if !state.lapsed {
+        if !state.lapsed && !state.faulted {
             self.vmm.pause(None)?;
         }
         Ok(())
     }
 
-    // Lets the VM run again, unless its lease has run out meanwhile.
+    // Lets the VM run again, unless its lease has run out meanwhile or a
+    // fault pauses it.
     pub(crate) fn release(&self) -> Result<()> {
         let mut state = lock(&self.state);
         if state.held {
-            if self.allows(Duration::ZERO)? {
+            state.lapsed = !self.allows(Duration::ZERO)?;
+            if !state.lapsed && !state.faulted {
                 self.vmm.resume()?;
-                state.lapsed = false;
-            } else {
-                state.lapsed = true;
             }
 
             state.held = false;
@@ -189,7 +217,7 @@ impl Gate {
         let mut state = lock(&self.state);
         let left = lease.left()?;
         if left.is_zero() && !state.lapsed {
-            if !state.held {
+            if !state.held && !state.faulted {
                 self.vmm.pause(Some(PAUSE_TIMEOUT))?;
             }
 
@@ -198,7 +226,7 @@ impl Gate {
                 "the sandbox is paused, since its worker has not reached a controller"
             );
         } else if !left.is_zero() && state.lapsed {
-            if !state.held {
+            if !state.held && !state.faulted {
                 self.vmm.resume()?;
             }
 
@@ -416,6 +444,34 @@ mod tests {
         fixture.gate.start()?;
         assert!(fixture.gate.lapsed());
         assert_eq!(fixture.lease(RENEWED)?, Vm::Running);
+        Ok(())
+    }
+
+    #[test]
+    fn test_a_fault_keeps_the_vm_paused_through_a_capture_and_a_lease() -> Result {
+        let fixture = Fixture::new(false);
+        fixture.gate.fault()?;
+        assert!(fixture.gate.faulted());
+        assert_eq!(fixture.vm(), Vm::Paused);
+        fixture.gate.hold()?;
+        fixture.gate.release()?;
+        assert_eq!(fixture.vm(), Vm::Paused);
+        assert_eq!(fixture.lease(Duration::ZERO)?, Vm::Paused);
+        assert_eq!(fixture.lease(RENEWED)?, Vm::Paused);
+        fixture.gate.unfault()?;
+        assert_eq!(fixture.vm(), Vm::Running);
+        Ok(())
+    }
+
+    #[test]
+    fn test_a_fault_that_ends_under_a_capture_leaves_the_vm_to_it() -> Result {
+        let fixture = Fixture::new(false);
+        fixture.gate.hold()?;
+        fixture.gate.fault()?;
+        fixture.gate.unfault()?;
+        assert_eq!(fixture.vm(), Vm::Paused);
+        fixture.gate.release()?;
+        assert_eq!(fixture.vm(), Vm::Running);
         Ok(())
     }
 

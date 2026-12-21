@@ -111,6 +111,7 @@ impl Fixture {
             settled: false,
             call_only: false,
             copying: false,
+            faults: Vec::new(),
         };
         Ok(Self {
             _directory: directory,
@@ -704,6 +705,66 @@ async fn test_a_fork_starts_from_a_snapshot_and_takes_only_its_copy_until_done()
     assert_eq!(
         category(fixture.call(import(0, true), vec![b"x".to_vec()]).await),
         Some(Category::Conflict)
+    );
+    Ok(())
+}
+
+// Fails every send, after it names the worker it went to.
+struct Recorder;
+
+impl Peers for Recorder {
+    fn send(&self, _node: NodeId, _request: Request) -> Sending<'_> {
+        Box::pin(async { Err(Error::not_found("the recorder only answers this")) })
+    }
+}
+
+#[tokio::test]
+async fn test_a_replica_fault_keeps_sends_from_its_worker_until_it_ends() -> Result {
+    let fixture = Fixture::create(3)?;
+    let (cut, other) = (fixture.nodes[1], fixture.nodes[2]);
+    let ledgers = fixture.ledgers(fixture.nodes[0])?;
+    let faulted = |ends_at| LedgerRoute {
+        faults: vec![ReplicaFault {
+            fault: capsid_model::FaultId::new(),
+            ends_at,
+            node: cut,
+            delay_ms: None,
+        }],
+        ..fixture.route.clone()
+    };
+    let peers = FaultedPeers {
+        peers: Arc::new(Recorder),
+        inner: Arc::downgrade(&ledgers.0),
+        ledger: fixture.ledger,
+    };
+    let request = || Request::Fetch {
+        log: log_name(fixture.ledger),
+        generation: 1,
+        from: 1,
+    };
+    let category = |sent: Result<Reply, Error>| sent.err().map(|error| error.category());
+
+    let routes = |route: LedgerRoute| Routes {
+        ledgers: vec![route],
+        ..Routes::default()
+    };
+    ledgers.route(
+        fixture.nodes[0],
+        &routes(faulted(UnixMillis::now().after(60_000))),
+    )?;
+    assert_eq!(
+        category(peers.send(cut, request()).await),
+        Some(Category::Busy)
+    );
+    assert_eq!(
+        category(peers.send(other, request()).await),
+        Some(Category::NotFound)
+    );
+
+    ledgers.route(fixture.nodes[0], &routes(faulted(UnixMillis::from_ms(0))))?;
+    assert_eq!(
+        category(peers.send(cut, request()).await),
+        Some(Category::NotFound)
     );
     Ok(())
 }

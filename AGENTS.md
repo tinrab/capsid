@@ -139,6 +139,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   Its `edge` module keeps routes and API keys and compiles the edges' table; `edge::passes` keeps the tickets and passes of people who open a route, and `edge::addresses` the addresses that edges share, with their BGP passwords sealed under the keyring's root.
   Its `buckets` module keeps the objects of buckets as rows, with their conditions, listings, and the blobs they name.
   Its `children` module keeps the sandboxes that a sandbox or a script started, by `Parent`.
+  Its `faults` module keeps the faults a project injects: it marks an instance's for its worker, gives workers the partitions and delays of private calls and the faults of ledger replicas in their routes, moves a ledger for `ledger-move`, and ends each at its time.
   Its `sleep` module puts a sandbox idle for its `sleep_after_ms` to sleep in an in-place checkpoint, wakes it with one restore however many calls ask, and ends the sleep once the restore settles; `sleep::standby` keeps the copies of it on a second worker.
   Its `saves` module takes the saves of sandboxes with `standby = "always"`, names the attempts whose leases a heartbeat renews, and in `takeover` hands a sandbox whose worker is gone to the one that has its save.
   Its `relocations` module hands an instance to another worker under its own ID, with the copies of its volumes from `volumes::spares`, and `dispatch::departures` keeps what the worker it left still has to remove.

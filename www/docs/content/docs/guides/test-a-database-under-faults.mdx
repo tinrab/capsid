@@ -1,0 +1,82 @@
+---
+title: Test a database under faults
+description: Partition, slow, pause, kill, and skew the replicas of a store on a ledger while clients use it, then check that the history of what the clients saw is linearizable.
+---
+
+In this guide, you break the `kv` store from [Build a database on a ledger](/docs/guides/build-a-database-on-a-ledger) in the ways a cluster breaks, one at a time, while clients write and read it.
+At the end, you check the clients' history with `scripts/history.py`: every read must return the value of the latest write before it, in some order that fits when each operation ran.
+The same steps run as the `test-faults` acceptance suite, `scripts/test_faults.py`, on a controller with three workers.
+
+## Start the store and the clients
+
+Deploy `kv` as the database guide does, and keep the instance of each replica in a variable:
+
+```sh
+read K0 K1 K2 < <(capsid --json workload inspect kv \
+    | jq -r '[.replicas[].instance.id] | join(" ")')
+```
+
+A client writes a key through any replica, and reads it with `fresh`, which waits until the replica has applied everything the ledger held when the read began:
+
+```sh
+capsid exec $K0 -- wget -qO- --method=PUT --body-data=one http://localhost:8080/a
+capsid exec $K1 -- wget -qO- 'http://localhost:8080/a?fresh'
+```
+
+A read with `index` only promises a client its own writes; `fresh` promises every write acknowledged before the read began, which is what the check needs.
+Record each operation as one line of JSON, with the times it started and ended on one clock:
+
+```json
+{"key": "a", "kind": "write", "value": "one", "start": 12.0, "end": 12.4}
+{"key": "a", "kind": "read", "value": "one", "start": 12.6, "end": 12.9}
+```
+
+A write that failed or timed out may still have gone in, so record it with `"end": null`.
+Leave out a read that failed.
+
+## Inject faults
+
+Each fault lasts until its `--for` runs out, a minute by default, or until you remove it with `capsid fault rm ID`.
+Run one at a time and watch what the clients see:
+
+```sh
+# Cut replica 0 off from the other two; its forwarded writes get 503.
+capsid fault partition --between workload/kv/0 --and workload/kv/1 workload/kv/2 --for 20s
+
+# Hold each piece of the calls between them for a second.
+capsid fault delay --between workload/kv/0 --and workload/kv/1 workload/kv/2 --by 1s --for 20s
+
+# Pause the holder's VM: writes wait, and the replica isn't ready.
+capsid fault pause workload/kv/1 --for 20s
+
+# Kill the holder: another replica claims the ledger, and the killed one restarts.
+capsid fault kill workload/kv/1
+
+# Step a replica's clock an hour ahead, and back after 20 seconds.
+capsid fault clock workload/kv/2 --by 1h --for 20s
+
+# Give the ledger another sequencer.
+capsid fault ledger-move kv
+
+# Stop the sequencer sending to one replica; the other two are a majority.
+capsid fault ledger-replica kv --node NODE --for 20s
+```
+
+`capsid ledger inspect kv` names the sequencer and the workers of the replicas for `ledger-replica`.
+`capsid fault ls` shows each fault's state, and `capsid events --kind fault` when each started and ended; the [faults reference](/docs/reference/faults) lists every kind and limit.
+
+## Check the history
+
+```sh
+python scripts/history.py history.jsonl
+```
+
+```txt
+3 of 3 keys are linearizable
+```
+
+The checker looks at each key on its own and exits 1 with the keys whose history no order explains.
+It searches every order, so keep a history to a few hundred operations a key.
+
+`kv` keeps its data in memory and in the ledger, so none of these faults loses an acknowledged write: the ledger acknowledges an entry only once a majority of its replicas have it.
+A store that also writes to a volume has one more risk, which these faults don't reach: a kill loses what the guest hadn't flushed to its disk.

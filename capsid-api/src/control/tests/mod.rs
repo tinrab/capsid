@@ -51,7 +51,7 @@ use capsid_model::{
     dataset::{Dataset, Entry, Manifest},
     durable::{ClassRequest, ClassSpec},
     edge::{ApiKey, Hosts, KeyGrant, RouteSpec},
-    function,
+    fault, function,
     image::{ImportRequest, Preparation, pull::PullRequest},
     issuer::{IssuerSpec, PostgresIssuer},
     job::{RetryRequest, group},
@@ -89,10 +89,10 @@ use crate::{
     access::Rule,
     control::{
         access, authorities, buckets, bundles, checkpoints, commits, datasets, durables, egress,
-        events, functions, groups, hooks, images, instances, issuers, kinds, kms as kms_keys,
-        ledgers, log_sinks, networks, oidc as oidc_providers, pools, profiles, projects,
-        registry_logins, relocations, scripts, secrets, tokens, top, usage, volumes, workloads,
-        workspaces,
+        events, faults, functions, groups, hooks, images, instances, issuers, kinds,
+        kms as kms_keys, ledgers, log_sinks, networks, oidc as oidc_providers, pools, profiles,
+        projects, registry_logins, relocations, scripts, secrets, tokens, top, usage, volumes,
+        workloads, workspaces,
     },
     server,
     testing::{caller, root},
@@ -293,6 +293,7 @@ struct World {
     backup: backup::Backup,
     network: Network,
     ledger: ledger::Ledger,
+    fault: fault::Fault,
     reports: bucket::Bucket,
     dataset: Dataset,
     entry: EgressEntry,
@@ -353,6 +354,13 @@ impl World {
                 readiness: None,
                 sidecars: Vec::new(),
             },
+        )?;
+        let fault = core.store.create_fault(
+            RequestId::new(),
+            Valid::create(serde_json::from_value(json!({
+                "kind": "kill", "instance": "app", "duration_ms": 60_000,
+            }))?)?,
+            UnixMillis::now(),
         )?;
         let instance = core.store.find_instance(created.instance.id)?;
         let data_request = RequestId::new();
@@ -701,6 +709,7 @@ impl World {
             backup,
             network,
             ledger,
+            fault,
             reports,
             dataset,
             entry,
@@ -741,6 +750,7 @@ impl World {
         assert!(self.core.store.find_backup(self.backup.id).is_ok());
         assert!(self.core.store.find_private_network("app").is_ok());
         assert!(self.core.store.find_ledger("tasks").is_ok());
+        assert!(self.core.store.find_fault(self.fault.id)?.active());
         assert_eq!(self.core.store.inspect_bucket("reports")?.objects, 1);
         let weights = self.core.store.inspect_dataset("weights")?;
         assert!(!weights.dataset.shared && weights.versions.is_empty());

@@ -1,11 +1,12 @@
 use std::{
-    collections::BTreeMap, fs, io, iter, os::unix::net::UnixStream as StdUnixStream, time::Duration,
+    collections::BTreeMap, fs, future, io, iter, os::unix::net::UnixStream as StdUnixStream,
+    sync::Mutex, time::Duration,
 };
 
 use capsid_attempt::private_network;
 use capsid_client::Stream;
 use capsid_cluster_protocol::{EXECUTION_BODY_LIMIT, PRIVATE_SERVICE_ALPN, sessions::Node};
-use capsid_core::{IgnoreNotFound, len_u64};
+use capsid_core::{IgnoreNotFound, len_u64, sync::lock};
 use capsid_error::{Error, Result};
 use capsid_host::{
     ServiceTask, StateRoot,
@@ -17,8 +18,10 @@ use capsid_model::{
     AttemptId, InstanceId, NodeId, ServiceId,
     checkpoint::CheckpointRoute,
     cluster::Role,
+    fault::CallFault,
     private_network::{CallRoute, ConnectRequest, Endpoint, Fencing, HOLD_TIMEOUT, Routes},
     publication,
+    time::UnixMillis,
 };
 use capsid_placement::node::{Capability, Ingress};
 use capsid_protocol::{
@@ -284,7 +287,7 @@ async fn outgoing(root: &StateRoot, calls: &CallCounter, mut stream: UnixStream)
     }
 
     private_network::verify_source(root, &instance, &source)?;
-    let mut remote = tokio::select! {
+    let (mut remote, backend) = tokio::select! {
         reached = reach(root, calls, &member, &source) => reached?,
         () = closed(&stream) => return Ok(()),
     };
@@ -293,7 +296,62 @@ async fn outgoing(root: &StateRoot, calls: &CallCounter, mut stream: UnixStream)
         &forwarding::Response::new(source.attempt, true),
     )
     .await?;
-    Ok(net::relay(&mut stream, &mut remote).await?)
+    // The caller's worker holds the pieces of a delayed call, also of one
+    // opened before the delay began; both workers cut one that a partition
+    // comes between.
+    let held = Mutex::new(None);
+    let hold = || {
+        let now = UnixMillis::now();
+        lock(&held)
+            .as_ref()
+            .filter(|fault: &&CallFault| !fault.ends_at.reached_by(now))
+            .and_then(|fault| fault.delay_ms)
+            .map_or(Duration::ZERO, |ms| Duration::from_millis(ms.into()))
+    };
+    tokio::select! {
+        relayed = net::relay_held(&mut stream, &mut remote, hold) => Ok(relayed?),
+        () = follow(root, calls, source.instance, backend, &held) => Ok(()),
+    }
+}
+
+// The fault that comes between `caller` and `backend` now, if one does.
+fn fault(table: &RouteTable, caller: InstanceId, backend: InstanceId) -> Option<&CallFault> {
+    let now = UnixMillis::now();
+    table
+        .routes
+        .faults
+        .iter()
+        .find(|fault| fault.covers(caller, backend, now))
+}
+
+fn partition(table: &RouteTable, caller: InstanceId, backend: InstanceId) -> bool {
+    fault(table, caller, backend).is_some_and(|fault| fault.delay_ms.is_none())
+}
+
+// Follows the routes while a call lasts: keeps `held` at the fault between
+// `caller` and `backend`, and ends once a partition comes between them.
+async fn follow(
+    root: &StateRoot,
+    calls: &CallCounter,
+    caller: InstanceId,
+    backend: InstanceId,
+    held: &Mutex<Option<CallFault>>,
+) {
+    let mut routed = calls.watch_routes();
+    loop {
+        if let Ok(table) = RouteTable::require(root) {
+            let found = fault(&table, caller, backend).cloned();
+            if found.as_ref().is_some_and(|fault| fault.delay_ms.is_none()) {
+                return;
+            }
+
+            *lock(held) = found;
+        }
+
+        if routed.changed().await.is_err() {
+            return future::pending().await;
+        }
+    }
 }
 
 // Connects to a backend. If there is none and the service can be woken, the
@@ -303,7 +361,7 @@ async fn reach(
     calls: &CallCounter,
     member: &Membership,
     source: &ConnectRequest,
-) -> Result<impl Stream + use<>> {
+) -> Result<(impl Stream + use<>, InstanceId)> {
     let deadline = Instant::now() + HOLD_TIMEOUT;
     let mut waiting = None;
     let mut tried: Option<Vec<Endpoint>> = None;
@@ -366,7 +424,7 @@ async fn connect(
     table: &RouteTable,
     route: &CallRoute,
     source: &ConnectRequest,
-) -> Result<impl Stream + use<>> {
+) -> Result<(impl Stream + use<>, InstanceId)> {
     let canary = route.canary.as_ref();
     let backends = publication::ordered(
         route.backends.clone(),
@@ -382,6 +440,13 @@ async fn connect(
     };
     let mut failure = None;
     for backend in backends {
+        if partition(table, source.instance, backend.instance) {
+            failure.get_or_insert_with(|| {
+                Error::busy("a fault partitions the caller from the service")
+            });
+            continue;
+        }
+
         let Some(ingress) = table.ingress.get(&backend.node).copied() else {
             continue;
         };
@@ -398,7 +463,7 @@ async fn connect(
         )
         .await;
         match attempt {
-            Ok(Ok(remote)) => return Ok(remote),
+            Ok(Ok(remote)) => return Ok((remote, backend.instance)),
             Ok(Err(error)) => failure = Some(error),
             Err(error) => failure = Some(error.into()),
         }
@@ -468,6 +533,12 @@ where
         ));
     }
 
+    if partition(&table, caller.instance, call.backend) {
+        return Err(Error::busy(
+            "a fault partitions the caller from the service",
+        ));
+    }
+
     // A port with HTTP rules checks each request here, on the backend's
     // worker, so a caller's worker cannot skip them.
     let policy = if route.http.is_empty() {
@@ -485,12 +556,24 @@ where
     };
     let node = member.certificate.member.node;
     let attempt = call.attempt;
-    let guest = task::spawn_blocking(move || guest(&root, node, &call)).await??;
-    let mut guest = UnixStream::from_std(guest)?;
+    let backend = call.backend;
+    let opened = {
+        let root = root.clone();
+        task::spawn_blocking(move || guest(&root, node, &call)).await??
+    };
+    let mut guest = UnixStream::from_std(opened)?;
     write_frame(&mut stream, &forwarding::Response::new(attempt, true)).await?;
-    match policy {
-        Some(policy) => Ok(net::serve_rules_framed(stream, guest, policy).await?),
-        None => Ok(net::relay(&mut stream, &mut guest).await?),
+    let relay = async {
+        match policy {
+            Some(policy) => Ok(net::serve_rules_framed(stream, guest, policy).await?),
+            None => Ok(net::relay(&mut stream, &mut guest).await?),
+        }
+    };
+    // The backend's worker only cuts a partitioned call.
+    let held = Mutex::new(None);
+    tokio::select! {
+        relayed = relay => relayed,
+        () = follow(&root, &calls, caller.instance, backend, &held) => Ok(()),
     }
 }
 

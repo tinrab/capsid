@@ -34,6 +34,10 @@ A volume is for one runtime, `firecracker` unless you create it with `--runtime`
 An instance with another runtime can't mount it.
 A Firecracker volume is encrypted inside the VM, so the host, its backups, and its copies hold only ciphertext; a VM that mounts one waits to start while the [keyring](/docs/guides/pass-secrets#change-the-encryption-keys) is sealed.
 
+A Firecracker VM's writes to its disks go through the host's page cache, and a flush in the guest waits until they reach the host's disk.
+So when a VM is killed, as `capsid fault kill` does, what its kernel had already written to a disk survives even without a flush; only what was still in the guest's own cache is lost.
+A crash test on Capsid finds a missing `fsync` only for data the guest hadn't written out yet, and the host's own crash isn't one it can run.
+
 A volume is on one host, and the instance has to run there.
 `capsid volume move` takes it to another worker, if nothing uses it.
 `capsid move` takes an instance together with its volumes.

@@ -43,6 +43,7 @@ The other replicas write the same pages into their copies, so every copy is the 
 
 A write answers with its entry's index.
 A read that passes the index back waits until the replica it reaches has applied that entry, so a client reads its own writes from any replica.
+A `kv` read with `fresh` instead waits until the replica has applied everything the ledger held when the read began, so it sees every client's acknowledged writes; [Test a database under faults](/docs/guides/test-a-database-under-faults) checks that this holds while replicas break.
 
 ## Reach the holder
 

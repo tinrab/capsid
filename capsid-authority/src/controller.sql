@@ -796,6 +796,12 @@ CREATE TABLE IF NOT EXISTS ledgers (
 );
 CREATE INDEX IF NOT EXISTS ledgers_removed ON ledgers(removed_at) WHERE removed_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ledgers_project ON ledgers(project);
+CREATE TABLE IF NOT EXISTS faults (
+    id TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    record TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS faults_project ON faults(project);
 CREATE TABLE IF NOT EXISTS publication_routes (workload TEXT PRIMARY KEY, record TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS guest_children (
     workload TEXT PRIMARY KEY,

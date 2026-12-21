@@ -475,6 +475,8 @@ named_enum! {
         Replace = "replace",
         // The operator forgot the sequencer's worker.
         Forget = "forget",
+        // A fault moved it.
+        Fault = "fault",
     }
 }
 

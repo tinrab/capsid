@@ -6,10 +6,13 @@
 // write to it through the private network's holder name, `holder.kv`. A
 // write answers with its entry's index, and a read that passes it back waits
 // until the replica has applied it, so a client reads its own writes from
-// any replica.
+// any replica. A read with `fresh` waits until the replica has applied every
+// entry the ledger held when it asked, so it sees every write acknowledged
+// before it began.
 //
 //   PUT /KEY             stores the body; answers the index
 //   GET /KEY?index=N     the value, once the replica applied entry N
+//   GET /KEY?fresh       the value, once the replica caught up with the ledger
 //   GET /?index=N        every key and value
 //   GET /role            holder or follower
 //   POST /crash          ends the process at once
@@ -124,8 +127,8 @@ async function put(request: http.IncomingMessage, response: http.ServerResponse,
   }
 }
 
-async function get(response: http.ServerResponse, key: string, index: number) {
-  await replica.waitFor(index);
+async function get(response: http.ServerResponse, key: string, index: number, fresh: boolean) {
+  await (fresh ? replica.barrier() : replica.waitFor(index));
   if (key === "") {
     return reply(response, 200, JSON.stringify(Object.fromEntries(memory.items)));
   }
@@ -151,7 +154,8 @@ http
         return put(request, response, key);
       }
       if (request.method === "GET") {
-        return get(response, key, Number(url.searchParams.get("index") ?? "0"));
+        const index = Number(url.searchParams.get("index") ?? "0");
+        return get(response, key, index, url.searchParams.has("fresh"));
       }
       return reply(response, 405);
     };

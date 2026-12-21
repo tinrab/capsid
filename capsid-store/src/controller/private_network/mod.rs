@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{
-        ControllerStore, durables, ledgers,
+        ControllerStore, durables, faults, ledgers,
         projects::{path_ids, quota},
     },
     conversion::to_u16,
@@ -770,6 +770,12 @@ impl ControllerStore {
             durables::durable_routes(&self.connection, node)?;
         routes.sleepers = self.sleeping_publishers(node)?;
         (routes.ledgers, routes.held_ledgers) = ledgers::ledger_routes(&self.connection, node)?;
+        let here: BTreeSet<InstanceId> = parties
+            .iter()
+            .filter(local)
+            .map(|party| party.instance.id)
+            .collect();
+        routes.faults = faults::call_faults(&self.connection, &here)?;
         Ok(routes)
     }
 

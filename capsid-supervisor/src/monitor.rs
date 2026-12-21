@@ -11,14 +11,15 @@ use capsid_checkpoint::{
     self as checkpoint, CaptureDone, CaptureFailure, CaptureIntent, Gate, Staged,
     ledger::Reservation,
 };
-use capsid_core::{ErrorReport, IgnoreNotFound, thread::JoinExt as _};
+use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, thread::JoinExt as _};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::secret::LaunchEnvironment;
 use capsid_model::{
-    ObservedState, StartupStage,
+    FaultId, ObservedState, StartupStage,
     checkpoint::Purpose,
     dataset::Mount,
+    fault::{InstanceAction, InstanceFault},
     logs::{LogStream, RetainedLog},
     time::UnixMillis,
     versions,
@@ -26,7 +27,7 @@ use capsid_model::{
 };
 use capsid_network::NetworkLease;
 use capsid_protocol::{
-    GuestAction, GuestResult, GuestState,
+    ExitOutcome, GuestAction, GuestResult, GuestState,
     lifecycle::{MAX_STOP_GRACE_MS, Phase},
     reason,
 };
@@ -96,6 +97,16 @@ impl Deadlines {
     }
 }
 
+// The signal a killed application's outcome names.
+const SIGKILL: i32 = 9;
+
+// A fault applied to the attempt, and what undoes it.
+#[derive(Clone, Copy)]
+struct Faulted {
+    fault: FaultId,
+    action: InstanceAction,
+}
+
 // A capture that is sealed while its sandbox goes on.
 struct Sealing {
     intent: CaptureIntent,
@@ -127,6 +138,8 @@ pub(crate) struct Monitor<'a, 'b> {
     activity_checked: Instant,
     // The guest heard of the stop that waits for its answer.
     handover_told: bool,
+    // The fault applied to the attempt, which ends when its file goes.
+    faulted: Option<Faulted>,
     gate: &'a Gate,
     sealing: Option<Sealing>,
 }
@@ -176,6 +189,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             channel_checked: Instant::now(),
             activity_checked: Instant::now(),
             handover_told: false,
+            faulted: None,
             gate,
             sealing: None,
         }
@@ -227,7 +241,11 @@ impl<'a, 'b> Monitor<'a, 'b> {
     }
 
     fn poll(&mut self) -> Result<ControlFlow<()>> {
-        if self.gate.lapsed() {
+        if self.follow_fault()?.is_break() {
+            return Ok(ControlFlow::Break(()));
+        }
+
+        if self.gate.lapsed() || self.gate.faulted() {
             return self.paused();
         }
 
@@ -399,6 +417,76 @@ impl<'a, 'b> Monitor<'a, 'b> {
             deadline_ms: handover.deadline.as_ms(),
         };
         self.handover_told = self.request(limit, label::STOPPING, action).is_ok();
+        Ok(())
+    }
+
+    // Applies the fault that the worker wrote for the attempt, once, and
+    // undoes one that ended; a fault past its end applies no longer, even if
+    // the worker can't remove its file.
+    fn follow_fault(&mut self) -> Result<ControlFlow<()>> {
+        let wanted =
+            capsid_host::read_json_optional::<InstanceFault>(&self.attempt.directory.fault())?
+                .filter(|fault| !fault.ends_at.reached_by(UnixMillis::now()));
+        if let Some(faulted) = self.faulted
+            && wanted
+                .as_ref()
+                .is_none_or(|wanted| wanted.fault != faulted.fault)
+        {
+            self.undo_fault(faulted.action)?;
+            self.faulted = None;
+        }
+
+        let Some(wanted) = wanted.filter(|_| self.faulted.is_none()) else {
+            return Ok(ControlFlow::Continue(()));
+        };
+        match wanted.action {
+            InstanceAction::Pause => self.gate.fault()?,
+            InstanceAction::Kill { attempt } => {
+                if attempt == self.attempt.id() {
+                    return self.kill(ObservedState::Stopped {
+                        outcome: Some(ExitOutcome::Signal(SIGKILL)),
+                    });
+                }
+            }
+            // A guest that doesn't answer yet hears it on a later poll.
+            InstanceAction::Clock { offset_ms } => {
+                if !matches!(self.observed(), ObservedState::Running { .. })
+                    || self
+                        .request(
+                            None,
+                            label::STEP_CLOCK,
+                            GuestAction::StepClock { offset_ms },
+                        )
+                        .is_err()
+                {
+                    return Ok(ControlFlow::Continue(()));
+                }
+            }
+        }
+
+        self.faulted = Some(Faulted {
+            fault: wanted.fault,
+            action: wanted.action,
+        });
+        Ok(ControlFlow::Continue(()))
+    }
+
+    fn undo_fault(&self, action: InstanceAction) -> Result<()> {
+        match action {
+            InstanceAction::Pause => self.gate.unfault()?,
+            InstanceAction::Kill { .. } => {}
+            InstanceAction::Clock { offset_ms } => {
+                let back = GuestAction::StepClock {
+                    offset_ms: -offset_ms,
+                };
+                if let Err(error) = self.request(None, label::STEP_CLOCK, back) {
+                    diagnostic::warning!(
+                        "the guest's clock was not stepped back after a fault: {}",
+                        error.report()
+                    );
+                }
+            }
+        }
         Ok(())
     }
 

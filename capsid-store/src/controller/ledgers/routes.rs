@@ -12,7 +12,7 @@ use rusqlite::Connection;
 
 use crate::{
     controller::{
-        instances,
+        faults, instances,
         ledgers::{active, segments::settled, storage_full},
         metering::{self, prices},
         projects::{self, quota},
@@ -109,6 +109,7 @@ fn route(
         settled: settled(ledger),
         call_only,
         copying: ledger.fork.is_some(),
+        faults: faults::replica_faults(connection, ledger.id)?,
     })
 }
 

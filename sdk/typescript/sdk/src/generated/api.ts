@@ -516,7 +516,7 @@ export type Event = {
   state: string;
 };
 
-export type EventKind = "instance" | "workload" | "job_run" | "run" | "volume" | "durable" | "durable_shard" | "ledger_segment" | "job_group" | "function" | "pool" | "route" | "gpu" | "budget" | "admission" | "object";
+export type EventKind = "instance" | "workload" | "job_run" | "run" | "volume" | "durable" | "durable_shard" | "ledger_segment" | "job_group" | "function" | "pool" | "route" | "gpu" | "budget" | "admission" | "object" | "fault";
 
 export type ExecOverrides = {
   environment?: Record<string, string>;
@@ -569,6 +569,8 @@ export type FailureBody = {
   failure: Category;
   reason: string;
 };
+
+export type FaultId = string;
 
 export type Filesystem = "ext4" | "ext4_quota";
 
@@ -800,6 +802,7 @@ export type Instance = {
   created_by?: Principal | null;
   creation_input?: NamedCreation | null;
   desired: DesiredState;
+  fault?: InstanceFault | null;
   gpu_kind?: string | null;
   handover?: Handover | null;
   id: InstanceId;
@@ -821,6 +824,22 @@ export type Instance = {
   spec: InstanceSpec;
   startup_workspaces?: RequiredMount[];
   worker: NodeId;
+};
+
+export type InstanceAction = {
+  kind: "pause";
+} | {
+  attempt: AttemptId;
+  kind: "kill";
+} | {
+  kind: "clock";
+  offset_ms: number;
+};
+
+export type InstanceFault = {
+  action: InstanceAction;
+  ends_at: number;
+  fault: FaultId;
 };
 
 export type InstanceId = string;
@@ -999,7 +1018,7 @@ export type Object = {
   kind: ObjectKind;
 };
 
-export type ObjectKind = "cluster" | "project" | "instance" | "workload" | "job_group" | "pool" | "function" | "durable" | "script" | "hook" | "kind" | "object" | "volume" | "backup" | "checkpoint" | "image" | "artifact" | "bundle" | "network" | "route" | "api_key" | "ledger" | "bucket" | "dataset" | "workspace" | "secret" | "kms" | "ca" | "egress" | "token" | "oidc" | "session" | "access" | "role" | "activity" | "usage" | "metrics" | "profile" | "restriction";
+export type ObjectKind = "cluster" | "project" | "instance" | "workload" | "job_group" | "pool" | "function" | "durable" | "script" | "hook" | "kind" | "object" | "volume" | "backup" | "checkpoint" | "image" | "artifact" | "bundle" | "network" | "route" | "api_key" | "ledger" | "bucket" | "dataset" | "workspace" | "secret" | "kms" | "ca" | "egress" | "fault" | "token" | "oidc" | "session" | "access" | "role" | "activity" | "usage" | "metrics" | "profile" | "restriction";
 
 export type ObjectTarget = {
   kind: ObjectKind;
@@ -1626,7 +1645,7 @@ export type ScriptId = string;
 
 export type SecretBinding = string;
 
-export type SegmentReason = "assign" | "failover" | "drain" | "replace" | "forget";
+export type SegmentReason = "assign" | "failover" | "drain" | "replace" | "forget" | "fault";
 
 export type Selected = number | string;
 

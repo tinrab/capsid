@@ -154,6 +154,11 @@ pub enum GuestAction {
 
     // Lets an application go on that stopped itself after its setup.
     Continue,
+
+    // Steps the wall clock, for a fault.
+    StepClock {
+        offset_ms: i64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

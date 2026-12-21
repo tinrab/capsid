@@ -1,5 +1,6 @@
 mod actions;
 mod checkpoint;
+mod clock;
 
 use std::{
     collections::BTreeMap,
@@ -540,6 +541,10 @@ impl Agent {
             }
             GuestAction::AckExit => self.acknowledge_exit(),
             GuestAction::Continue => self.continue_application(),
+            GuestAction::StepClock { offset_ms } => {
+                clock::step(offset_ms)?;
+                Ok(self.state_result())
+            }
         }
     }
 

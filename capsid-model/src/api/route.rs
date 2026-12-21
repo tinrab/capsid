@@ -90,6 +90,7 @@ routes! {
         REGISTRY_LOGINS = "/v1/registry-logins";
         REGISTRY_LOGOUT = "/v1/registry-logins/remove";
         LEDGERS = "/v1/ledgers";
+        FAULTS = "/v1/faults";
         BUCKETS = "/v1/buckets";
         DATASETS = "/v1/datasets";
         EGRESS = "/v1/egress";
@@ -331,6 +332,8 @@ routes! {
         DATASET_FILES, dataset_files = "/v1/datasets/{target}/files" (target);
         DATASET_VERSIONS, dataset_versions = "/v1/datasets/{target}/versions" (target);
 
+        FAULT, fault = "/v1/faults/{target}" (target);
+        FAULT_REMOVE, fault_remove = "/v1/faults/{target}/remove" (target);
         LEDGER, ledger = "/v1/ledgers/{target}" (target);
         LEDGER_REMOVE, ledger_remove = "/v1/ledgers/{target}/remove" (target);
         LEDGER_ENTRIES, ledger_entries = "/v1/ledgers/{target}/entries" (target);

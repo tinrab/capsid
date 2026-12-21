@@ -19,6 +19,7 @@ use crate::{
     NodeId, ObservedState, ProjectId, PublishedPort, RequestId, ServiceId, StartupStage, Validate,
     durable,
     error::{Error, Result},
+    fault::{CallFault, ReplicaFault},
     ledger,
     load::Wakes,
     name::NameRule,
@@ -1074,6 +1075,10 @@ pub struct LedgerRoute {
     // The ledger is a fork that the API still copies.
     #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub copying: bool,
+
+    // What the sequencer does to sends to some replicas, for faults.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub faults: Vec<ReplicaFault>,
 }
 
 impl LedgerRoute {
@@ -1149,6 +1154,9 @@ pub struct Routes {
     // The sandboxes on the worker that sleep, whose published ports it holds
     // until they wake.
     pub sleepers: Vec<Sleeper>,
+
+    // The faults that partition or delay calls to or from its instances.
+    pub faults: Vec<CallFault>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

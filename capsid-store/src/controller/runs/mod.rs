@@ -595,6 +595,7 @@ impl Creator {
             sleep_error: None,
             lifetime_ends,
             handover: None,
+            fault: None,
         };
         let operation = record_creation(tx, request, &mut instance, fork, intent)?;
         Ok(Outcome::Created(Creation {

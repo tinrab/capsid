@@ -52,6 +52,7 @@ capsid_core::uuid_id!(
     KindId,
     CustomObjectId,
     VolumeKeyId,
+    FaultId,
 );
 
 #[cfg(feature = "sql")]
@@ -104,6 +105,7 @@ capsid_core::sql_text!(
     KindId,
     CustomObjectId,
     VolumeKeyId,
+    FaultId,
 );
 
 impl ProjectId {
