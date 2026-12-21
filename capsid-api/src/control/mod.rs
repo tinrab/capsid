@@ -20,6 +20,7 @@ pub(crate) mod images;
 pub(crate) mod instances;
 pub(crate) mod issuers;
 pub(crate) mod keyring;
+pub(crate) mod kinds;
 pub(crate) mod kms;
 pub(crate) mod ledgers;
 pub(crate) mod log_sinks;

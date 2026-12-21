@@ -221,6 +221,8 @@ named_enum! {
         PrivateNetwork = "private network",
         PrivateService = "private service",
         Hook = "hook",
+        Kind = "kind",
+        CustomObject = "object of a kind",
         EgressGrant = "network grant",
         EgressRevision = "network policy revision",
         ManagementIntent = "management intent",

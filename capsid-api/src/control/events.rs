@@ -1,8 +1,8 @@
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
-    access::{Action, ObjectKind, Verb},
-    event::{DEFAULT_LIMIT, Kind, MAX_LIMIT, Page, Query},
+    access::{Action, Verb},
+    event::{DEFAULT_LIMIT, MAX_LIMIT, Page, Query},
 };
 use capsid_store::EventFilter;
 
@@ -22,7 +22,7 @@ impl Request for List {
     fn run(self, context: Context<'_>) -> Result<Page> {
         let mut kinds = Vec::new();
         for kind in self.query.kinds()? {
-            let read = Action::new(object_kind(kind), Verb::Read);
+            let read = Action::new(kind.object_kind(), Verb::Read);
             if self.caller.holds_here(context.store, read, context.wall)? {
                 kinds.push(kind);
             }
@@ -36,23 +36,6 @@ impl Request for List {
             limit: self.query.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT),
         };
         Ok(context.store.list_events(&filter)?)
-    }
-}
-
-fn object_kind(kind: Kind) -> ObjectKind {
-    match kind {
-        Kind::Instance | Kind::Run => ObjectKind::Instance,
-        Kind::Workload | Kind::JobRun => ObjectKind::Workload,
-        Kind::Volume => ObjectKind::Volume,
-        Kind::Durable | Kind::DurableShard => ObjectKind::Durable,
-        Kind::LedgerSegment => ObjectKind::Ledger,
-        Kind::JobGroup => ObjectKind::JobGroup,
-        Kind::Function => ObjectKind::Function,
-        Kind::Pool => ObjectKind::Pool,
-        Kind::Route => ObjectKind::Route,
-        Kind::Gpu => ObjectKind::Cluster,
-        Kind::Budget => ObjectKind::Usage,
-        Kind::Admission => ObjectKind::Hook,
     }
 }
 

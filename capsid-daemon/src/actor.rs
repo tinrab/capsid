@@ -237,6 +237,10 @@ impl Actor {
                 children::reap(context.store, context.wall),
             );
             report(
+                "records of removed objects",
+                context.store.remove_owned_by_gone(context.wall),
+            );
+            report(
                 "worker availability",
                 workload::observe_workers(&mut context),
             );

@@ -271,6 +271,9 @@ struct Definition {
     events: BTreeSet<event::Kind>,
 
     #[serde(default)]
+    events_below: bool,
+
+    #[serde(default)]
     limits: LimitRequest,
 
     #[serde(default)]
@@ -481,6 +484,7 @@ fn read(path: &Path, request_id: RequestId) -> Result<DeployRequest> {
         functions: definition.functions,
         sandboxes: definition.sandboxes,
         events: definition.events,
+        events_below: definition.events_below,
         limits: definition.limits,
         crons: definition.crons,
     };

@@ -159,6 +159,11 @@ pub struct Spec {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub events: BTreeSet<event::Kind>,
 
+    // Whether the script also reads those events from the projects below its
+    // own, of the kinds its roles let it read.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub events_below: bool,
+
     // Values left out get the project's defaults when the version is created.
     #[serde(default, skip_serializing_if = "LimitRequest::is_empty")]
     pub limits: LimitRequest,
@@ -362,6 +367,12 @@ impl Validate for Spec {
             return Err(Error::invalid(format!(
                 "a script has at most {MAX_BINDINGS} vars, secrets, and bindings"
             )));
+        }
+
+        if self.events_below && self.events.is_empty() {
+            return Err(Error::invalid(
+                "events_below reads the events a script declares, and it declares none",
+            ));
         }
 
         let mut seen = BTreeSet::from([API_BINDING, SANDBOXES_BINDING]);
@@ -805,6 +816,10 @@ pub struct HostScript {
     // The kinds of events the active version's `event` handler takes.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub events: BTreeSet<event::Kind>,
+
+    // The kinds of the project whose objects the script reconciles.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub kinds: BTreeSet<String>,
 
     // Versions waiting for a script host to load them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

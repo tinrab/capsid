@@ -155,6 +155,43 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     );
     cases.empty(&[route::ISSUERS], dispatch(issuers::List, &mut world.core))?;
     cases.empty(&[route::HOOKS], dispatch(hooks::List, &mut world.core))?;
+    // A kind is seen only along its project's path.
+    cases.empty(&[route::KINDS], dispatch(kinds::List, &mut world.core))?;
+    let postgres = || "postgres".to_owned();
+    cases.hidden(
+        &[route::KIND],
+        dispatch(kinds::Get { name: postgres() }, &mut world.core),
+    );
+    cases.hidden(
+        &[route::KIND_REMOVE],
+        dispatch(kinds::Remove { name: postgres() }, &mut world.core),
+    );
+    cases.hidden(
+        &[route::KIND_OBJECTS],
+        dispatch(kinds::ListObjects { kind: postgres() }, &mut world.core),
+    );
+    cases.hidden(
+        &[route::KIND_OBJECT],
+        dispatch(
+            kinds::GetObject {
+                kind: postgres(),
+                name: "main".into(),
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::KIND_OBJECT_REMOVE],
+        dispatch(
+            kinds::RemoveObject {
+                kind: postgres(),
+                name: "main".into(),
+                force: false,
+                caller: world.caller.clone(),
+            },
+            &mut world.core,
+        ),
+    );
     cases.hidden(
         &[route::HOOK_REMOVE],
         dispatch(

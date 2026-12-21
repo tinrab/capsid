@@ -9,7 +9,7 @@ use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BucketId, Name, ProjectId, RequestId,
+    BucketId, CustomObjectId, Name, ProjectId, RequestId,
     access::Principal,
     error::{Error, Result},
     name::NameRule,
@@ -489,6 +489,10 @@ pub struct Inspection {
     pub objects: u64,
 
     pub bytes: u64,
+
+    // The object of a kind that owns it, which it goes with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<CustomObjectId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

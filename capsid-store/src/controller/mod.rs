@@ -27,6 +27,7 @@ mod job_groups;
 mod jobs;
 mod kept_logs;
 mod keyring;
+mod kinds;
 mod kms;
 mod ledgers;
 mod log_sinks;

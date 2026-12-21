@@ -71,6 +71,13 @@ pub(crate) enum Param {
 
     // A checkpoint of the project, or one that a project above shares with it.
     Forkable,
+
+    // An object of a kind, named `KIND/NAME`, checked on its kind when the
+    // write creates it.
+    CustomObject,
+
+    // A kind's objects, reached through the kind the project may use.
+    KindObjects,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,6 +164,14 @@ pub(crate) const fn callable_function() -> Entry {
 // project that the request acts in, unless the caller can see its own.
 pub(crate) const fn forkable_checkpoint() -> Entry {
     on(ObjectKind::Checkpoint, Some(Param::Forkable))
+}
+
+pub(crate) const fn custom_object() -> Entry {
+    on(ObjectKind::Object, Some(Param::CustomObject))
+}
+
+pub(crate) const fn kind_objects() -> Entry {
+    on(ObjectKind::Object, Some(Param::KindObjects))
 }
 
 // A function call, checked on its function.
@@ -314,12 +329,19 @@ fn bearer(headers: &HeaderMap) -> Result<Option<Bearer>> {
         .map_err(|_| Error::invalid_token())
 }
 
-// The record a route names: its `{target}` or `{name}` parameter.
+// The record a route names: its `{target}` or `{name}` parameter, after its
+// `{kind}` for an object of a kind.
 fn target(params: &RawPathParams) -> Option<String> {
-    params
-        .iter()
-        .find(|(name, _)| matches!(*name, "target" | "name"))
-        .map(|(_, value)| value.to_owned())
+    let value = |names: &[&str]| {
+        params
+            .iter()
+            .find(|(name, _)| names.contains(name))
+            .map(|(_, value)| value.to_owned())
+    };
+    match (value(&["kind"]), value(&["target", "name"])) {
+        (Some(kind), Some(name)) => Some(format!("{kind}/{name}")),
+        (kind, name) => name.or(kind),
+    }
 }
 
 async fn authorize(

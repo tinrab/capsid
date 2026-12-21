@@ -39,8 +39,8 @@ pub(crate) enum Command {
         #[arg(
             long = "on",
             value_delimiter = ',',
-            default_value = "deploy,create,run,function,pool",
-            help = "The requests the hook sees, separated by commas: deploy, create, run, and the deploys of a function or a pool"
+            default_value = "deploy,create,run,function,pool,object",
+            help = "The requests the hook sees, separated by commas: deploy, create, run, the deploys of a function or a pool, and the objects of kinds"
         )]
         operations: Vec<Operation>,
 

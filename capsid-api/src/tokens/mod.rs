@@ -505,6 +505,11 @@ impl Request for Authorize {
                         Param::Call => store.resolve_call(target)?,
                         Param::Callable => store.resolve_callable(target)?,
                         Param::Forkable => store.resolve_forkable(target)?,
+                        Param::CustomObject => store.resolve_custom_object(target)?,
+                        Param::KindObjects => store.resolve_object(&ObjectTarget {
+                            kind: ObjectKind::Kind,
+                            name: Some(target.clone()),
+                        })?,
                     };
                     caller.require(store, check.action, &resolved.object, resolved.project, now)?;
                 }

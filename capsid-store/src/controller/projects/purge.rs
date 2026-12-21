@@ -3,7 +3,7 @@ use std::{fmt::Display, num::NonZeroU64};
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     BackupId, BucketId, CheckpointId, DatasetId, DesiredState, DurableClassId, DurableId,
-    FunctionId, Instance, JobGroupId, LedgerId, NetworkId, ObservedState, OperationKind,
+    FunctionId, Instance, JobGroupId, KindId, LedgerId, NetworkId, ObservedState, OperationKind,
     PolicyReference, PoolId, ProjectId, RequestId, RouteId, ScriptId, VolumeId, WorkloadId,
     WorkspaceId,
     pool::{Change, ChangeRequest},
@@ -31,6 +31,8 @@ const DURABLE_CLASSES: &str = "
     SELECT id FROM durable_classes c
     WHERE project = ?1 AND state <> 'removed'
         AND NOT EXISTS (SELECT 1 FROM durables d WHERE d.class = c.id AND d.state <> 'removed')";
+
+const KINDS: &str = "SELECT id FROM kinds WHERE project = ?1";
 
 const SCRIPTS: &str = "SELECT id FROM scripts WHERE project = ?1 AND state <> 'removed'";
 
@@ -147,6 +149,13 @@ impl ControllerStore {
                 format_args!("durable class {class}"),
                 self.remove_durable_class(&class.to_string()),
             );
+        }
+
+        // A kind's script lets its objects go before the kind and the script
+        // go, so objects come first.
+        refusals.note("objects", self.remove_project_objects(id, now));
+        for kind in ids::<KindId>(&self.connection, KINDS, id)? {
+            refusals.note(format_args!("kind {kind}"), self.remove_kind_by_id(kind));
         }
 
         for script in ids::<ScriptId>(&self.connection, SCRIPTS, id)? {

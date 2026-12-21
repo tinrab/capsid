@@ -7,8 +7,8 @@ use capsid_core::{is_default, named_enum};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, BackupId, CheckpointId, InstanceId, Name, NodeId, ProjectId, RequestId, Runtime,
-    Validate, VolumeId, WorkloadId, WorkspaceId,
+    AttemptId, BackupId, CheckpointId, CustomObjectId, InstanceId, Name, NodeId, ProjectId,
+    RequestId, Runtime, Validate, VolumeId, WorkloadId, WorkspaceId,
     access::Principal,
     error::{Error, Result},
     project::parse_mib,
@@ -56,6 +56,10 @@ pub struct Inspection {
     // The backup this volume was filled from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restored_from: Option<backup::Backup>,
+
+    // The object of a kind that owns it, which it goes with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<CustomObjectId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,6 +1,7 @@
 use axum::{
     Json,
     extract::{Path, Query},
+    http::HeaderMap,
     routing::{get, post},
 };
 use capsid_error::Result;
@@ -20,12 +21,19 @@ use crate::{
     ApiState,
     access::{Routes, collection, record},
     control::volumes as control,
+    kinds,
 };
 
-async fn create(state: ApiState, Json(request): Json<CreateRequest>) -> Result<Json<Volume>> {
+async fn create(
+    state: ApiState,
+    headers: HeaderMap,
+    Json(request): Json<CreateRequest>,
+) -> Result<Json<Volume>> {
+    let owner = kinds::owner(&state, &headers)?;
     state
         .call_worker(|| control::Create {
             request: request.clone(),
+            owner,
         })
         .await
         .map(Json)

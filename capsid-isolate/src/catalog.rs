@@ -5,12 +5,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::{ErrorReport, diagnostic, len_u64, sync::lock};
+use capsid_core::{Category, ErrorReport, diagnostic, len_u64, millis, sync::lock};
 use capsid_model::{
-    DURABLE_KEY, DurableClassId,
+    CustomObjectId, DURABLE_KEY, DurableClassId,
     durable::{ObjectState, StoredState, shard_of},
     event,
     job::schedule::Schedule,
+    kind::{CustomObject, MAX_WORK_WAIT_MS, PutFinalizer, PutStatus, Work, WorkClaim},
     script::{
         Claimed, CronClaim, EventClaim, EventLease, HostClass, HostScript, HostView, LoadedVersion,
         OwnedShard, Validation,
@@ -22,8 +23,11 @@ use capsid_protocol::{
     durable::{AlarmQuery, ObjectQuery, StoredAlarm, alarms_path, object_state_path},
 };
 use hyper::StatusCode;
+use serde::Deserialize;
+use serde_json::Value;
 use tokio::{
     sync::{Notify, mpsc, oneshot},
+    task::JoinSet,
     time,
 };
 
@@ -58,6 +62,12 @@ const EVENT_ATTEMPTS: u32 = 5;
 
 const EVENT_RETRY: Duration = Duration::from_secs(1);
 
+// The wait before `reconcile` runs again for an object whose handler threw,
+// which doubles with each failure up to the longest.
+const RECONCILE_RETRY: Duration = Duration::from_secs(1);
+
+const MAX_RECONCILE_RETRY: Duration = Duration::from_mins(5);
+
 // The project's scripts as this host last read them, and the versions it
 // loaded.
 pub(crate) struct Catalog {
@@ -88,6 +98,9 @@ pub(crate) struct Catalog {
 
     // The scripts whose events this host tries to deliver.
     delivering: Mutex<HashSet<String>>,
+
+    // The kinds this host tries to reconcile, by script and kind.
+    reconciling: Mutex<HashSet<(String, String)>>,
 
     // Wakes the refresh loop early, after this host reported a version.
     changed: Notify,
@@ -144,6 +157,7 @@ impl Catalog {
             validating: Mutex::new(HashSet::new()),
             claims: Mutex::new(HashMap::new()),
             delivering: Mutex::new(HashSet::new()),
+            reconciling: Mutex::new(HashSet::new()),
             changed: Notify::new(),
             sockets,
             schedule: Mutex::new(AlarmSchedule::default()),
@@ -207,6 +221,7 @@ impl Catalog {
                     self.validate();
                     self.schedule();
                     self.deliver();
+                    self.reconcile();
                     self.list_alarms();
                 }
                 Err(error) => diagnostic::warning!(
@@ -926,6 +941,222 @@ impl Catalog {
         }
     }
 
+    // Starts reconciling each kind that a script's active version reconciles;
+    // only the host that holds a kind's lease reconciles it.
+    fn reconcile(self: &Arc<Self>) {
+        for script in self.scripts().iter() {
+            if script.active.is_none() {
+                continue;
+            }
+
+            for kind in &script.kinds {
+                let key = (script.name.to_string(), kind.clone());
+                if !lock(&self.reconciling).insert(key.clone()) {
+                    continue;
+                }
+
+                let catalog = Arc::clone(self);
+                tokio::spawn(async move {
+                    Arc::clone(&catalog).reconcile_kind(&key.0, &key.1).await;
+                    lock(&catalog.reconciling).remove(&key);
+                });
+            }
+        }
+    }
+
+    // The active version of the script while it reconciles the kind.
+    fn reconciler(&self, name: &str, kind: &str) -> Option<ContentDigest> {
+        self.scripts()
+            .iter()
+            .find(|script| script.name.as_str() == name && script.kinds.contains(kind))
+            .and_then(|script| script.active.clone())
+    }
+
+    // Brings about a kind's objects while the script reconciles it: asks for
+    // the objects that changed, waiting while none did, starts `reconcile` for
+    // each of them and for each one due again, and acknowledges the answer
+    // with the next ask. Every object comes again when the host takes the
+    // lease and each `resync_every_ms`. Each object runs on its own, so a slow
+    // handler holds up only its object, which runs once at a time.
+    async fn reconcile_kind(self: Arc<Self>, name: &str, kind: &str) {
+        let path = format!("/scripts/{name}/kinds/{kind}/work");
+        let mut after = None;
+        let mut more = false;
+        let mut resync_at: Option<Instant> = None;
+        let mut due: HashMap<CustomObjectId, Retry> = HashMap::new();
+        let mut running: JoinSet<(Retry, Result<Option<Duration>>)> = JoinSet::new();
+        let mut busy: HashSet<CustomObjectId> = HashSet::new();
+        loop {
+            while let Some(finished) = running.try_join_next() {
+                let Ok((retry, ran)) = finished else {
+                    continue;
+                };
+                busy.remove(&retry.object.id);
+                let now = Instant::now();
+                let id = retry.object.id;
+                match ran {
+                    Ok(None) => {}
+                    // A newer copy of the object that came meanwhile runs
+                    // instead of a wait the old one asked for.
+                    Ok(Some(again)) => {
+                        due.entry(id)
+                            .or_insert_with(|| Retry::now(retry.object, now + again));
+                    }
+                    // The object went while its handler ran.
+                    Err(error) if error.category() == Category::NotFound => {}
+                    Err(error) => {
+                        diagnostic::warning!(
+                            "capsid-isolate: reconciling {kind}/{} failed: {}",
+                            retry.object.name,
+                            error.report()
+                        );
+                        due.entry(id).or_insert_with(|| retry.failed(now));
+                    }
+                }
+            }
+
+            let Some(active) = self.reconciler(name, kind) else {
+                return;
+            };
+            if self.refused().is_some() {
+                time::sleep(DELIVERY_POLL).await;
+                continue;
+            }
+
+            let now = Instant::now();
+            let all = resync_at.is_none_or(|at| at <= now);
+            // A handler that ends may have changed an object or asked to run
+            // again soon, so the ask waits no more than a retry while one runs.
+            let longest = if busy.is_empty() {
+                Duration::from_millis(MAX_WORK_WAIT_MS)
+            } else {
+                RECONCILE_RETRY
+            };
+            let wait = if more {
+                Duration::ZERO
+            } else {
+                due.iter()
+                    .filter(|(id, _)| !busy.contains(id))
+                    .map(|(_, retry)| retry.at.saturating_duration_since(now))
+                    .fold(longest, Duration::min)
+            };
+            let claim = WorkClaim {
+                after,
+                all,
+                wait_ms: millis(wait),
+            };
+            let work: Work = match self.guest.post(&path, &claim).await {
+                Ok(work) => work,
+                Err(error) => {
+                    diagnostic::warning!(
+                        "capsid-isolate: asking for the objects of kind {kind} failed: {}",
+                        error.report()
+                    );
+                    time::sleep(DELIVERY_POLL).await;
+                    continue;
+                }
+            };
+            if !work.held {
+                after = None;
+                resync_at = None;
+                due.clear();
+                running.abort_all();
+                busy.clear();
+                time::sleep(DELIVERY_POLL).await;
+                continue;
+            }
+
+            if all {
+                resync_at = Some(Instant::now() + Duration::from_millis(work.resync_every_ms));
+            }
+
+            after = Some(work.next);
+            more = work.more;
+            let now = Instant::now();
+            for object in work.objects {
+                due.insert(object.id, Retry::now(object, now));
+            }
+
+            let ready: Vec<Retry> = due
+                .extract_if(|id, retry| retry.at <= now && !busy.contains(id))
+                .map(|(_, retry)| retry)
+                .collect();
+            for retry in ready {
+                busy.insert(retry.object.id);
+                let catalog = Arc::clone(&self);
+                let (name, kind, active) = (name.to_owned(), kind.to_owned(), active.clone());
+                running.spawn(async move {
+                    let ran = catalog
+                        .run_reconcile(&name, &kind, &active, &retry.object)
+                        .await;
+                    (retry, ran)
+                });
+            }
+        }
+    }
+
+    // Runs `reconcile` for one object and writes back the status and
+    // finalizers it asked for; when to run it again, if it asked.
+    async fn run_reconcile(
+        &self,
+        name: &str,
+        kind: &str,
+        active: &ContentDigest,
+        object: &CustomObject,
+    ) -> Result<Option<Duration>> {
+        let version = self.version(active.clone()).await?;
+        let (reply, answer) = oneshot::channel();
+        self.pool.submit(Job::Invoke {
+            version,
+            event: Event::Reconcile(Box::new(object.clone())),
+            reply,
+        })?;
+        // no-slop-allow: no-discarded-error -- the pool drops the reply only as it stops
+        let answer = answer.await.map_err(|_| stopped())?;
+        let response = answer.into_reply(name).map_err(|(status, message)| {
+            Error::failure(Category::from_status(status.as_u16()), message)
+        })?;
+        let body = response.body.collect().await.map_err(|error| {
+            Error::internal("reading what reconcile returned failed").with_source(error)
+        })?;
+        let reconciled: Reconciled = serde_json::from_slice(&body).map_err(|error| {
+            Error::internal("reconcile returned an invalid outcome").with_source(error)
+        })?;
+
+        let objects = format!("/scripts/{name}/kinds/{kind}/objects/{}", object.id);
+        if let Some(status) = reconciled.status
+            && status != object.status
+        {
+            let request = PutStatus {
+                status,
+                if_revision: Some(object.revision),
+            };
+            let _: CustomObject = self
+                .guest
+                .post(&format!("{objects}/status"), &request)
+                .await?;
+        }
+
+        let holds = reconciled
+            .finalize
+            .into_iter()
+            .filter(|name| !object.finalizers.contains(name))
+            .map(|name| (name, true));
+        let lets_go = reconciled
+            .release
+            .into_iter()
+            .filter(|name| object.finalizers.contains(name))
+            .map(|name| (name, false));
+        for (name, held) in holds.chain(lets_go) {
+            let request = PutFinalizer { name, held };
+            let _: CustomObject = self
+                .guest
+                .post(&format!("{objects}/finalizer"), &request)
+                .await?;
+        }
+        Ok(reconciled.after_ms.map(Duration::from_millis))
+    }
+
     // Runs the `event` handler once; whether it returned.
     async fn run_event(&self, active: &ContentDigest, event: event::Event) -> bool {
         let Ok(version) = self.version(active.clone()).await else {
@@ -966,6 +1197,54 @@ impl Catalog {
         })?;
         let _ = answer.await;
         Ok(())
+    }
+}
+
+// What a `reconcile` handler asked for.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reconciled {
+    #[serde(default)]
+    status: Option<Value>,
+
+    #[serde(default)]
+    finalize: Vec<String>,
+
+    #[serde(default)]
+    release: Vec<String>,
+
+    #[serde(default)]
+    after_ms: Option<u64>,
+}
+
+// An object of a kind that `reconcile` runs for at `at`, with how many times
+// in a row its handler threw.
+struct Retry {
+    object: CustomObject,
+
+    at: Instant,
+
+    failures: u32,
+}
+
+impl Retry {
+    fn now(object: CustomObject, at: Instant) -> Self {
+        Self {
+            object,
+            at,
+            failures: 0,
+        }
+    }
+
+    fn failed(self, now: Instant) -> Self {
+        let wait = RECONCILE_RETRY
+            .saturating_mul(1 << self.failures.min(16))
+            .min(MAX_RECONCILE_RETRY);
+        Self {
+            at: now + wait,
+            failures: self.failures + 1,
+            ..self
+        }
     }
 }
 

@@ -58,6 +58,7 @@
     "watch-a-cluster",
     "---Platforms---",
     "build-a-platform",
+    "build-an-operator",
     "check-deploys-with-a-hook"
   ]
 }

@@ -29,6 +29,7 @@ mod instance;
 pub mod issuer;
 pub mod job;
 pub mod keyring;
+pub mod kind;
 pub mod kms;
 pub mod ledger;
 pub mod load;
@@ -80,11 +81,11 @@ pub use egress::{EgressPolicy, EgressSelector, PolicyReference};
 pub use error::{Error, Result};
 pub use ids::{
     AgentId, AgentTag, ApiKeyId, AuthorityId, BackupId, BucketId, CallId, ClusterId, CredentialId,
-    DatasetId, DiskStagingId, DurableId, EgressGrantId, FunctionId, HookId, IssuerId, JobGroupId,
-    JobRunId, KmsKeyId, LeaseId, LeaseToken, LedgerId, NetworkId, NodeId, OidcId, OperationId,
-    PassId, PoolId, PreparationId, ProjectId, RelocationId, ReplicaId, ReporterEpoch, ReporterId,
-    RevisionId, RouteId, ScriptId, ServiceId, SessionId, SharedAddressId, TicketId, TokenId,
-    TransferId, UploadId, VolumeId, WorkloadId,
+    CustomObjectId, DatasetId, DiskStagingId, DurableId, EgressGrantId, FunctionId, HookId,
+    IssuerId, JobGroupId, JobRunId, KindId, KmsKeyId, LeaseId, LeaseToken, LedgerId, NetworkId,
+    NodeId, OidcId, OperationId, PassId, PoolId, PreparationId, ProjectId, RelocationId, ReplicaId,
+    ReporterEpoch, ReporterId, RevisionId, RouteId, ScriptId, ServiceId, SessionId,
+    SharedAddressId, TicketId, TokenId, TransferId, UploadId, VolumeId, WorkloadId,
 };
 pub use instance::{
     Attempt, Completion, DesiredState, Instance, ObservedKind, ObservedState, PendingReason, Sleep,

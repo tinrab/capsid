@@ -433,6 +433,33 @@ A `Checkpoint` has `fork(n=1)`, `restore()` to take the original back to that po
 Forks start beside the checkpoint, where they share its memory; `fork` and `Sandbox.fork` take `spread=True` to place them on any worker that can restore it, or `node` to name one.
 A checkpoint's `fork` takes `network` to put the forks of a sandbox on a private network in its place on another network; without it they only call its services.
 
+## Objects of kinds
+
+`capsid.objects(kind)` reads and writes the objects of a [kind](/docs/reference/kinds) in the project the `Cli` selects, through the daemon's API:
+
+```python
+import capsid
+
+databases = capsid.objects("postgres")
+databases.apply("main", {"version": "17"})
+print(databases.get("main").get("status"))
+for event in databases.watch():
+    print(event["name"], event["change"])
+```
+
+| Method                                         | Does                                                                               |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `apply(name, spec, if_revision=, request_id=)` | Creates the object or changes its spec, and returns it                             |
+| `get(name)`                                    | Returns the object                                                                 |
+| `list()`                                       | Returns the kind's objects                                                         |
+| `remove(name, force=False)`                    | Starts removing the object and returns it; `force` drops its finalizers            |
+| `watch(after=None)`                            | Yields the `object` events of the kind's objects, oldest first, and waits for more |
+
+Objects are dictionaries with the [fields](/docs/reference/kinds#an-objects-fields) the API returns.
+`apply` with an `if_revision` the object isn't at raises `Conflict`, and `get` of an object that doesn't exist raises `NotFound`.
+Pass `cli=capsid.Cli(...)` to reach another daemon or project.
+Each event's `sequence` is the `after` that resumes past it.
+
 ## Inside a sandbox
 
 These use the [guest API](/docs/reference/guest-api).

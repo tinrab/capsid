@@ -55,6 +55,7 @@ from capsid.ledger import (
     Tail,
     UnknownOutcome,
 )
+from capsid.objects import Objects, objects
 from capsid.remote import RemoteError
 from capsid.sandbox import Checkpoint, ExecError, Process, Sandbox, SandboxError
 from capsid.steps import receive, sleep, step
@@ -96,6 +97,7 @@ __all__ = [
     "KmsKey",
     "Ledger",
     "LedgerReplica",
+    "Objects",
     "Page",
     "PreconditionFailed",
     "Process",
@@ -121,6 +123,7 @@ __all__ = [
     "identity",
     "lifecycle",
     "method",
+    "objects",
     "parameter",
     "receive",
     "result",

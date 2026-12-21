@@ -31,6 +31,7 @@ mod instance;
 mod issuer;
 mod job_group;
 mod keyring;
+mod kind;
 mod kms;
 mod ledger;
 mod limits;

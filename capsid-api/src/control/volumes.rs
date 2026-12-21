@@ -3,6 +3,7 @@ use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
     NodeId, RequestId, Runtime, Valid,
+    kind::Owned,
     relocation::MoveRequest,
     volume::{
         CreateRequest, Inspection, Source, State, Volume,
@@ -12,8 +13,12 @@ use capsid_model::{
 use capsid_placement::node::Capability;
 use capsid_relocation as relocation;
 
+use crate::control::kinds::Owner;
+
 pub(crate) struct Create {
     pub request: CreateRequest,
+
+    pub owner: Option<Owner>,
 }
 
 impl Request for Create {
@@ -25,48 +30,54 @@ impl Request for Create {
         Some(self.request.request_id)
     }
 
-    fn run(self, context: Context<'_>) -> Result<Volume> {
-        let request = self.request;
-        let mut spec = request.spec;
-        let backup = match &request.backup {
-            Some(target) => {
-                let backup = context.store.find_backup(target.as_str())?;
-                let name = spec.name;
-                spec = backup.spec.clone();
-                spec.name = name;
-                Some(backup.id)
-            }
-            None => None,
-        };
-        let spec = Valid::create(spec)?;
-        let policy = request.backups.map(Valid::create).transpose()?;
-        if let Some(volume) =
-            context
-                .store
-                .replay_create_volume(request.request_id, &spec, request.worker)?
-        {
-            return Ok(volume);
-        }
-
-        if policy.is_some() && spec.runtime == Runtime::Docker {
-            return Err(Error::invalid(
-                "backups cover Firecracker volumes; Docker manages its own volumes",
-            ));
-        }
-
-        let worker = if let Some(node) = request.worker {
-            admit_on(&context, node, spec.size_mib)?
-        } else {
-            let candidates = placement::placement_candidates(context.root, context.store)?;
-            let project = context.store.project();
-            context
-                .store
-                .place_volume(project, &spec, &candidates, None)?
-        };
-        Ok(context
-            .store
-            .create_volume_with(request.request_id, spec, worker, backup, policy)?)
+    fn run(self, mut context: Context<'_>) -> Result<Volume> {
+        Owner::check(self.owner, context.store)?;
+        let volume = create(&mut context, self.request)?;
+        Owner::own(self.owner, context.store, Owned::Volume(volume.id))?;
+        Ok(volume)
     }
+}
+
+fn create(context: &mut Context<'_>, request: CreateRequest) -> Result<Volume> {
+    let mut spec = request.spec;
+    let backup = match &request.backup {
+        Some(target) => {
+            let backup = context.store.find_backup(target.as_str())?;
+            let name = spec.name;
+            spec = backup.spec.clone();
+            spec.name = name;
+            Some(backup.id)
+        }
+        None => None,
+    };
+    let spec = Valid::create(spec)?;
+    let policy = request.backups.map(Valid::create).transpose()?;
+    if let Some(volume) =
+        context
+            .store
+            .replay_create_volume(request.request_id, &spec, request.worker)?
+    {
+        return Ok(volume);
+    }
+
+    if policy.is_some() && spec.runtime == Runtime::Docker {
+        return Err(Error::invalid(
+            "backups cover Firecracker volumes; Docker manages its own volumes",
+        ));
+    }
+
+    let worker = if let Some(node) = request.worker {
+        admit_on(context, node, spec.size_mib)?
+    } else {
+        let candidates = placement::placement_candidates(context.root, context.store)?;
+        let project = context.store.project();
+        context
+            .store
+            .place_volume(project, &spec, &candidates, None)?
+    };
+    Ok(context
+        .store
+        .create_volume_with(request.request_id, spec, worker, backup, policy)?)
 }
 
 pub(crate) struct List;
@@ -99,6 +110,7 @@ impl Request for Get {
             _ => None,
         };
         Ok(Inspection {
+            owner: context.store.owner_of(Owned::Volume(volume.id))?,
             backups: context.store.list_backups(Some(volume.id))?,
             restored_from,
             workspaces: context.store.list_volume_workspaces(volume.id)?,

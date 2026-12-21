@@ -525,6 +525,30 @@ CREATE TABLE IF NOT EXISTS admission_hooks (
     record TEXT NOT NULL,
     UNIQUE(project, name)
 );
+CREATE TABLE IF NOT EXISTS kinds (
+    id TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    name TEXT NOT NULL,
+    record TEXT NOT NULL,
+    UNIQUE(project, name)
+);
+CREATE TABLE IF NOT EXISTS custom_objects (
+    id TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    record TEXT NOT NULL,
+    UNIQUE(project, kind, name)
+);
+CREATE INDEX IF NOT EXISTS custom_objects_by_kind ON custom_objects(kind);
+CREATE TABLE IF NOT EXISTS owned (
+    resource TEXT NOT NULL,
+    id TEXT NOT NULL,
+    project TEXT NOT NULL,
+    object TEXT NOT NULL,
+    PRIMARY KEY(resource, id)
+);
+CREATE INDEX IF NOT EXISTS owned_by_object ON owned(object);
 CREATE TABLE IF NOT EXISTS issuers (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,

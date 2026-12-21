@@ -36,7 +36,9 @@ const ACTIVE_CHILDREN: &str = "
 
 const PARENT: &str = "SELECT parent FROM guest_children WHERE workload = ?1";
 
-const CHILD: &str = "SELECT workload FROM guest_children WHERE parent = ?1 AND name = ?2";
+const CHILD: &str = "
+    SELECT c.workload FROM guest_children c JOIN workloads w ON w.id = c.workload
+    WHERE c.parent = ?1 AND c.name = ?2 AND w.state <> 'removed'";
 
 const INSERT_CHILD: &str = "
     INSERT INTO guest_children (workload, parent, name) VALUES (?1, ?2, ?3)

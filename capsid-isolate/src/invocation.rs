@@ -4,7 +4,9 @@ use std::{
 };
 
 use capsid_core::{ErrorReport as _, millis};
-use capsid_model::{durable::Limits, event, script::LoadedVersion, time::UnixMillis};
+use capsid_model::{
+    durable::Limits, event, kind::CustomObject, script::LoadedVersion, time::UnixMillis,
+};
 use capsid_protocol::{ContentDigest, DurableClassId};
 use hyper::StatusCode;
 use serde::Serialize;
@@ -55,6 +57,9 @@ pub(crate) enum Event {
 
     // One of the project's events, of a kind the script declares.
     Delivered(Box<event::Event>),
+
+    // An object of a kind the script reconciles, as it is now.
+    Reconcile(Box<CustomObject>),
 }
 
 // What an object is asked to do: answer a request, run its alarm, take an
@@ -239,6 +244,11 @@ impl Event {
             Self::Delivered(event) => (
                 "event",
                 serde_json::to_string(&event).unwrap_or_default(),
+                None,
+            ),
+            Self::Reconcile(object) => (
+                "reconcile",
+                serde_json::to_string(&object).unwrap_or_default(),
                 None,
             ),
         }

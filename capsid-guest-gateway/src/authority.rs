@@ -9,6 +9,7 @@ use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{
     DURABLE_KEY, DesiredState, FunctionId, Instance, Name, NodeId, Valid, Validate as _,
+    access::{Action, Object, Subject, Verb},
     bucket::{Access, Bucket},
     ca::{self, CertificateKind},
     durable::SandboxCall,
@@ -22,7 +23,7 @@ use capsid_protocol::{
     identity::{CertificateRequest, IssueRequest, TokenRequest},
     network::PROXY_ADDRESS,
 };
-use capsid_store::{ControllerStore, EventFilter, Parent, Readable, Scope};
+use capsid_store::{ControllerStore, EventFilter, Holder, Parent, Readable, Scope};
 use capsid_workload::functions::{self, Step};
 use tokio::time::{self, Instant};
 
@@ -202,7 +203,7 @@ fn dispatch(
             .deliver_credentials(keyring, instance, now)
             .map(GuestReply::Credentials)
             .map_err(Error::from),
-        GuestOperation::Events(query) => events(store, caller, query).map(GuestReply::Events),
+        GuestOperation::Events(query) => events(store, caller, query, now).map(GuestReply::Events),
         GuestOperation::Service { name, .. } => store
             .private_service_view(instance.id, name)
             .map(GuestReply::Service)
@@ -459,8 +460,11 @@ where
                 Some(function) => commits.calls(function),
                 None => commits.changes(),
             },
-            // Any commit may add an event or change which backends are ready.
-            GuestOperation::Events(_) | GuestOperation::Service { .. } => commits.changes(),
+            // Any commit may add an event, change which backends are ready,
+            // or change an object of a kind.
+            GuestOperation::Events(_)
+            | GuestOperation::Service { .. }
+            | GuestOperation::Script(ScriptOperation::Work { .. }) => commits.changes(),
             _ => return decide().await,
         };
         let reply = decide().await?;
@@ -483,6 +487,7 @@ where
             GuestReply::Secrets(secrets) => secrets.values.is_empty(),
             GuestReply::Credentials(credentials) => credentials.pending.is_some(),
             GuestReply::Events(page) => page.events.is_empty(),
+            GuestReply::Work(work) => work.held && work.objects.is_empty() && !work.more,
             GuestReply::Service(view) => match &call.operation {
                 GuestOperation::Service { after, .. } => after.as_ref() == Some(&view.version),
                 _ => false,
@@ -699,29 +704,84 @@ fn script(
             store.claim_script_events(script, instance.attempt, claim, now)?,
         ),
         ScriptOperation::Caller { script } => GuestReply::Script(store.acting_script(script)?.0.id),
+        ScriptOperation::Work {
+            script,
+            kind,
+            claim,
+        } => {
+            let kind = store.reconciled_kind(script, kind)?;
+            GuestReply::Work(store.kind_work(kind.id, instance.attempt, claim, now)?)
+        }
+        ScriptOperation::Status {
+            script,
+            kind,
+            object,
+            status,
+        } => {
+            let kind = store.reconciled_kind(script, kind)?;
+            GuestReply::CustomObject(Box::new(
+                store.put_custom_object_status(kind.id, *object, status, now)?,
+            ))
+        }
+        ScriptOperation::Finalizer {
+            script,
+            kind,
+            object,
+            finalizer,
+        } => {
+            let kind = store.reconciled_kind(script, kind)?;
+            GuestReply::CustomObject(Box::new(
+                store.put_custom_object_finalizer(kind.id, *object, finalizer, now)?,
+            ))
+        }
     })
 }
 
 // The events of the instance's own project, narrowed to the kinds its spec,
-// or the acting script, declares; a guest that declares none reads none.
+// or the acting script, declares; a guest that declares none reads none. A
+// script with `events_below` reads the projects below too, of the kinds its
+// roles in its own project let it read.
 fn events(
     store: &ControllerStore,
     caller: &Caller<'_>,
     query: &event::Query,
+    now: UnixMillis,
 ) -> Result<event::Page> {
     let declared = caller.events();
     if declared.is_empty() {
         return Err(Error::denied("this caller declares no events to read"));
     }
 
+    let project = caller.instance.project;
+    let below = match &caller.script {
+        Some((script, spec)) if spec.events_below => Some(Subject::Script { id: script.id }),
+        _ => None,
+    };
+    let mut kinds = Vec::new();
+    for kind in query.kinds()? {
+        if !declared.contains(&kind) {
+            continue;
+        }
+
+        if let Some(subject) = &below {
+            let read = Action::new(kind.object_kind(), Verb::Read);
+            let scope = Object::project(project);
+            if !store.holds(Some(Holder::of(subject)), read, &scope, Some(project), now)? {
+                continue;
+            }
+        }
+
+        kinds.push(kind);
+    }
+
     let filter = EventFilter {
-        scope: Scope::Project(caller.instance.project),
+        scope: if below.is_some() {
+            Scope::Subtree(project)
+        } else {
+            Scope::Project(project)
+        },
         after: query.after,
-        kinds: query
-            .kinds()?
-            .into_iter()
-            .filter(|kind| declared.contains(kind))
-            .collect(),
+        kinds,
         name: query.name.clone(),
         limit: query.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT),
     };

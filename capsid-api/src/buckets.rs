@@ -32,12 +32,18 @@ use crate::{
     access::{Routes, collection, record},
     control::buckets as control,
     conversion::to_usize,
+    kinds,
 };
 
 const PIECE_TIMEOUT: Duration = Duration::from_secs(120);
 
-async fn create(state: ApiState, Json(request): Json<CreateRequest>) -> Result<Json<Bucket>> {
-    state.reply(control::Create { request }).await
+async fn create(
+    state: ApiState,
+    headers: HeaderMap,
+    Json(request): Json<CreateRequest>,
+) -> Result<Json<Bucket>> {
+    let owner = kinds::owner(&state, &headers)?;
+    state.reply(control::Create { request, owner }).await
 }
 
 async fn list(state: ApiState) -> Result<Json<Vec<Bucket>>> {

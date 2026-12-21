@@ -9,6 +9,7 @@ use capsid_model::{
         Object, Write,
     },
     cluster::Labels,
+    kind::Owned,
     profile::Ceiling,
     project::{Limit, Usage},
     time::UnixMillis,
@@ -418,6 +419,7 @@ impl ControllerStore {
                 Ok((row.get::<_, u64>(0)?, row.get::<_, u64>(1)?))
             })?;
         Ok(Inspection {
+            owner: self.owner_of(Owned::Bucket(bucket.id))?,
             bucket,
             objects,
             bytes,

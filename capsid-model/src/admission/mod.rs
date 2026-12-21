@@ -36,6 +36,8 @@ named_enum! {
         Run = "run",
         Function = "function",
         Pool = "pool",
+        // An object of a kind that a project declared.
+        Object = "object",
     }
 }
 

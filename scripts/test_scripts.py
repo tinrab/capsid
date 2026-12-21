@@ -18,6 +18,10 @@ that a script reads and writes a bucket that its `[buckets]` table binds.
 A script calls the project API through `env.CAPSID` with only the roles
 granted to it, starts a job sandbox within its `[sandboxes]` budget and reads
 its output, and its `event` handler receives the project's instance events.
+A kind's script reconciles the objects that a member granted only the kind
+applies in a project below: the schema refuses a bad spec, and the script
+writes a status, holds a finalizer, and starts sandboxes the object owns;
+removing the object waits for the script, and the sandboxes go with it.
 A script stores a 64 MiB upload in a bucket and serves it again through a route,
 without holding it whole, and `examples/scripts/assistant` sends what a Python
 method yields as server-sent events while the method runs, keeps the answer,
@@ -68,6 +72,7 @@ def main():
         root.mkdir(mode=0o700)
         key = base / "seal.key"
         edge = unused_port()
+        api = f"127.0.0.1:{unused_port()}"
         registry = RegistryFixture(LAYOUT)
         report.defer(registry.close)
         session = CliSession(
@@ -80,6 +85,8 @@ def main():
                 key,
                 "--edge",
                 f"127.0.0.1:{edge}",
+                "--api-listen",
+                api,
                 "--registry-http-loopback",
                 registry.authority,
             ],
@@ -389,6 +396,7 @@ def main():
         )
 
         operator(report, session, script, deploy, known, fetch, args)
+        counter(report, session, script, deploy, known, fetch, base)
         streams(report, session, script, deploy, known, edge, api_key)
 
         refused = deploy(
@@ -921,6 +929,146 @@ def operator(report, session, script, deploy, known, fetch, args):
     for name in ("operator", "watcher"):
         session.json("script", "rm", name)
     session.command("project", "rm", "default/acme", expected=None)
+
+
+COUNTER = """export default {
+    async reconcile(object, env, ctx) {
+        const job = (name) => ({
+            name,
+            kind: "job",
+            image: "python",
+            egress: "none",
+            argv: ["python3", "-c", `print(${object.spec.count})`],
+            resources: { vcpus: 1, memory_mib: 256, writable_mib: 64 },
+        });
+        const exists = async (name) => {
+            try {
+                await env.SANDBOXES.get(name);
+                return true;
+            } catch {
+                return false;
+            }
+        };
+        // The script removes one sandbox itself; the other goes with the
+        // object, as the sandbox the object owns.
+        const counted = `counter-${object.name}`;
+        const kept = `${counted}-kept`;
+        if (object.removing_since !== null) {
+            if (await exists(counted)) {
+                await env.SANDBOXES.remove(counted);
+                return { after_ms: 1000 };
+            }
+            ctx.release("counter");
+            return;
+        }
+        ctx.finalize("counter");
+        for (const name of [counted, kept]) {
+            if (!(await exists(name))) {
+                await env.SANDBOXES.create(name, job(name), { owner: object.id });
+            }
+        }
+        ctx.status({ ready: true, observed_generation: object.generation });
+    },
+    async fetch(request, env) {
+        return Response.json((await env.SANDBOXES.list()).map((child) => child.name));
+    },
+};
+"""
+
+COUNTER_SETTINGS = """
+[sandboxes]
+max = 2
+vcpus = 2
+memory_mib = 512
+images = ["python"]
+"""
+
+COUNTER_KIND = """name = "counter"
+script = "counter"
+
+[schema]
+type = "object"
+required = ["count"]
+properties.count = { type = "integer", minimum = 0 }
+"""
+
+
+def counter(report, session, script, deploy, known, fetch, base):
+    """A kind's script reconciles the objects that members below apply."""
+    deploy(script("counter", COUNTER, settings=COUNTER_SETTINGS))
+    known("counter")
+    kind = base / "counter.toml"
+    kind.write_text(COUNTER_KIND)
+    session.command("kind", "deploy", kind)
+    session.command("project", "create", "default/tenant")
+    session.command(
+        "role", "create", "counter-writer",
+        "--action", "object.read", "--action", "object.write",
+    )  # fmt: skip
+    credentials = base / "counter-writer.json"
+    session.command(
+        "token", "create", "counter-writer", "--role", "counter-writer",
+        "--on", "kind/counter", "--credentials", credentials,
+    )  # fmt: skip
+    member = session.with_credentials(credentials)
+    session.wait(
+        lambda: member.execute("whoami", expected=None).returncode == 0, timeout=30
+    )
+    below = ("--project", "default/tenant")
+
+    def apply(name, count):
+        path = base / f"{name}.toml"
+        path.write_text(
+            f'kind = "counter"\nname = "{name}"\n\n[spec]\ncount = {count}\n'
+        )
+        return member.execute(*below, "object", "apply", path, expected=None)
+
+    bad = apply("bad", '"three"')
+    applied = apply("one", 3)
+    declared = member.execute("kind", "deploy", kind, expected=None)
+    report.check(
+        "a member granted a kind applies its objects below, and its schema refuses bad ones",
+        applied.returncode == 0
+        and bad.returncode != 0
+        and "count" in bad.stderr
+        and declared.returncode != 0,
+    )
+
+    def sandboxes():
+        return json.loads(fetch("counter").stdout)
+
+    def reconciled():
+        found = member.json(*below, "object", "get", "counter", "one")
+        return found if found.get("status", {}).get("ready") else None
+
+    found = session.wait(reconciled, timeout=300, interval=1)
+    report.check(
+        "the kind's script reconciles the object with a status, a finalizer, and sandboxes",
+        found["status"]["observed_generation"] == found["generation"]
+        and found["finalizers"] == ["counter"]
+        and sorted(sandboxes()) == ["counter-one", "counter-one-kept"],
+    )
+
+    member.command(*below, "object", "rm", "counter", "one")
+    held = member.json(*below, "object", "get", "counter", "one")
+    gone = session.wait(
+        lambda: (
+            member.execute(
+                *below, "object", "get", "counter", "one", expected=None
+            ).returncode
+            != 0
+        ),
+        timeout=300,
+        interval=1,
+    )
+    swept = session.wait(lambda: sandboxes() == [], timeout=120, interval=1)
+    report.check(
+        "an object waits for its script to let it go, and what it owned goes with it",
+        held.get("removing_since") is not None and gone and swept,
+    )
+    session.command("kind", "rm", "counter")
+    session.json("script", "rm", "counter")
+    session.command("project", "rm", "default/tenant", expected=None)
 
 
 KEEPER = """export default {

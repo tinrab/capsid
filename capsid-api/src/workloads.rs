@@ -29,13 +29,16 @@ use crate::{
     admission,
     control::workloads as control,
     instances::exec_outcome,
+    kinds,
     pages::{Listed, PageQuery},
 };
 
 async fn deploy(
     state: ApiState,
+    headers: HeaderMap,
     Json(mut request): Json<DeployRequest>,
 ) -> Result<Json<Inspection>> {
+    let owner = kinds::owner(&state, &headers)?;
     let name = request.spec.template.name.clone();
     request.spec = admission::admit(
         &state,
@@ -45,7 +48,7 @@ async fn deploy(
         request.spec,
     )
     .await?;
-    state.reply(control::Deploy { request }).await
+    state.reply(control::Deploy { request, owner }).await
 }
 
 // A plan meets the hooks a deploy would, and records nothing.

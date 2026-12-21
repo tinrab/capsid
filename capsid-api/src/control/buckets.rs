@@ -6,11 +6,16 @@ use capsid_model::{
         Bucket, Conditions, CopyObject, CreateRequest, Inspection, ListQuery, Listing, Object,
         Write,
     },
+    kind::Owned,
 };
 use capsid_protocol::ContentDigest;
 
+use crate::control::kinds::Owner;
+
 pub(crate) struct Create {
     pub request: CreateRequest,
+
+    pub owner: Option<Owner>,
 }
 
 impl Request for Create {
@@ -22,9 +27,12 @@ impl Request for Create {
 
     fn run(self, context: Context<'_>) -> Result<Bucket> {
         let CreateRequest { request_id, name } = self.request;
-        Ok(context
+        Owner::check(self.owner, context.store)?;
+        let bucket = context
             .store
-            .create_bucket(request_id, &name, context.wall)?)
+            .create_bucket(request_id, &name, context.wall)?;
+        Owner::own(self.owner, context.store, Owned::Bucket(bucket.id))?;
+        Ok(bucket)
     }
 }
 

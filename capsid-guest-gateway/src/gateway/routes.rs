@@ -15,13 +15,16 @@ use capsid_core::{files, millis};
 use capsid_error::{Error, Result};
 use capsid_host::net;
 use capsid_model::{
-    AttemptId, CallId, ChildBudget, EgressPolicy, FunctionId, InstanceId, Name, NodeId, RequestId,
-    Resources, Validate, ca,
+    AttemptId, CallId, ChildBudget, CustomObjectId, EgressPolicy, FunctionId, InstanceId, Name,
+    NodeId, RequestId, Resources, Validate, ca,
     event::{Page as EventPage, Query as EventQuery},
     function::{
         Answer, AnswersRequest, CancelRequest, KeptPart, Next, Part, PartRequest, Payload, Receipt,
         ReceiveRequest, Report, SendRequest, SleepRequest, Slept, StepName, StreamPage, StreamPart,
         StreamRequest, SubmitRequest, Submitted, Verdict, Written,
+    },
+    kind::{
+        CustomObject, MAX_WORK_WAIT_MS, OWNER_HEADER, PutFinalizer, PutStatus, Work, WorkClaim,
     },
     kms,
     ledger::{Access, Binding, Writer},
@@ -74,6 +77,9 @@ const OUTPUT_TIMEOUT: Duration = Duration::from_secs(5);
 
 // The inputs of a batch or one result, in base64 with their IDs.
 const MAX_CALLS_BYTES: usize = 2 * 1024 * 1024 - 64 * 1024;
+
+// The largest status, with room for the rest of its request.
+const MAX_STATUS_REQUEST_BYTES: usize = 2 * MAX_COMMAND_BYTES;
 
 pub(crate) type Parameters<T> = Result<Query<T>, QueryRejection>;
 
@@ -131,6 +137,15 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         )
         .route("/scripts/{name}/crons", post(script_cron))
         .route("/scripts/{name}/events", post(script_events))
+        .route("/scripts/{name}/kinds/{kind}/work", post(kind_work))
+        .route(
+            "/scripts/{name}/kinds/{kind}/objects/{object}/status",
+            post(object_status),
+        )
+        .route(
+            "/scripts/{name}/kinds/{kind}/objects/{object}/finalizer",
+            post(object_finalizer),
+        )
         .route("/script-meters", post(script_meters))
         .route("/api/{*path}", any(api::forward))
         .route(STORAGE_COMMITS_PATH, post(storage::commit))
@@ -511,6 +526,66 @@ async fn script_events(
     Ok(Json(script(&context, operation).await?))
 }
 
+// The objects of a kind that the script reconciles, waiting while none
+// changed.
+async fn kind_work(
+    State(context): State<Arc<Context>>,
+    Path((script, kind)): Path<(String, String)>,
+    body: Body,
+) -> Reply<Work> {
+    let claim: WorkClaim = json_body(body, MAX_COMMAND_BYTES, "invalid work claim").await?;
+    let deadline = deadline(Some(claim.wait_ms.min(MAX_WORK_WAIT_MS)), Duration::ZERO);
+    let context = &*context;
+    let work = long_poll(
+        deadline,
+        Duration::ZERO,
+        |wait_ms| {
+            let operation = ScriptOperation::Work {
+                script: script.clone(),
+                kind: kind.clone(),
+                claim: WorkClaim {
+                    wait_ms,
+                    ..claim.clone()
+                },
+            };
+            self::script::<Work>(context, operation)
+        },
+        |work| !work.held || !work.objects.is_empty() || work.more,
+    )
+    .await?;
+    Ok(Json(work))
+}
+
+async fn object_status(
+    State(context): State<Arc<Context>>,
+    Path((script, kind, object)): Path<(String, String, CustomObjectId)>,
+    body: Body,
+) -> Reply<CustomObject> {
+    let status: PutStatus = json_body(body, MAX_STATUS_REQUEST_BYTES, "invalid status").await?;
+    let operation = ScriptOperation::Status {
+        script,
+        kind,
+        object,
+        status,
+    };
+    Ok(Json(self::script(&context, operation).await?))
+}
+
+async fn object_finalizer(
+    State(context): State<Arc<Context>>,
+    Path((script, kind, object)): Path<(String, String, CustomObjectId)>,
+    body: Body,
+) -> Reply<CustomObject> {
+    let finalizer: PutFinalizer = json_body(body, MAX_COMMAND_BYTES, "invalid finalizer").await?;
+    let operation = ScriptOperation::Finalizer {
+        script,
+        kind,
+        object,
+        finalizer,
+    };
+    Ok(Json(self::script(&context, operation).await?))
+}
+
 async fn script_meters(State(context): State<Arc<Context>>, body: Body) -> Result<StatusCode> {
     let report: MeterReport =
         json_body(body, MAX_COMMAND_BYTES, "invalid script meter report").await?;
@@ -880,10 +955,12 @@ async fn spawn_child(
     body: Body,
 ) -> Reply<Child> {
     let request = request_id(&headers)?;
+    let owner = net::header(&headers, OWNER_HEADER, "owner object ID")?;
     let spec: Spec = json_body(body, MAX_DEFINITION_BYTES, "invalid child definition").await?;
     let operation = ChildOperation::Spawn {
         request,
         spec: Box::new(spec),
+        owner,
     };
     described(&context, operation).await.map(Json)
 }

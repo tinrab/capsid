@@ -4,6 +4,7 @@ use capsid_core::{ErrorReport, units::mib};
 use capsid_model::{
     bucket::METADATA_HEADER_PREFIX,
     durable::METHOD_HEADER,
+    kind::OWNER_HEADER,
     script::{API_BINDING, LoadedVersion, SANDBOXES_BINDING},
 };
 use capsid_protocol::{guest::REQUEST_HEADER, network::BROKER_URL};
@@ -58,6 +59,8 @@ struct GuestBindings<'a> {
     metadata_prefix: &'a str,
 
     request_header: &'a str,
+
+    owner_header: &'a str,
 }
 
 // What an event brings besides its fields: nothing, bytes, or a body to read
@@ -373,6 +376,7 @@ fn runtime<'s>(
         api: API_BINDING,
         metadata_prefix: METADATA_HEADER_PREFIX,
         request_header: REQUEST_HEADER,
+        owner_header: OWNER_HEADER,
     })?;
     let (Some(values), Some(durables), Some(guest)) = (
         v8::String::new(tc, &values),

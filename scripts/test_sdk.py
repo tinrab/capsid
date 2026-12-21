@@ -441,6 +441,9 @@ class Daemon:
         self.classes = {}
         self.removed_classes = []
         self.durable_port = None
+        # Objects of kinds by kind and name, and what changed them, in order.
+        self.objects = {}
+        self.object_changes = []
         # The files of sandboxes, by path, for the `fs` route.
         self.files = {}
         self.modes = {}
@@ -557,6 +560,10 @@ class Daemon:
                 self.refusals -= 1
                 return 503, {"failure": "busy", "reason": "no controller leads"}
         parts = path.split("/")
+        if parts[0] == "kinds":
+            return self.custom_object(method, parts, body)
+        if parts[0].startswith("events"):
+            return self.object_events(parts[0])
         if parts[0] == "instances" and parts[-1] == "fs":
             return self.file_operation(body["operation"])
         if parts[0] == "durable-classes":
@@ -655,6 +662,51 @@ class Daemon:
             if self.calls[call]["outcome"] is None:
                 self.calls[call]["outcome"] = outcome
                 self.changed.notify_all()
+
+    def custom_object(self, method, parts, body):
+        """The objects of one kind, with an event for each change."""
+        kind, name = parts[1], parts[3] if len(parts) > 3 else None
+        if name is None:
+            return 200, [
+                record
+                for (owner, _), record in sorted(self.objects.items())
+                if owner == kind
+            ]
+        current = self.objects.get((kind, name))
+        if method == "GET":
+            return (200, current) if current else missing("object")
+        if parts[-1] == "remove":
+            if current is None:
+                return missing("object")
+            del self.objects[(kind, name)]
+            self.object_changes.append((kind, name, "removed"))
+            return 200, current
+        if body.get("if_revision") not in (None, (current or {}).get("revision")):
+            return 409, {"failure": "conflict", "reason": "someone wrote first"}
+        revision = (current or {}).get("revision", 0) + 1
+        record = {
+            "kind_name": kind,
+            "name": name,
+            "spec": body["spec"],
+            "revision": revision,
+        }
+        self.objects[(kind, name)] = record
+        self.object_changes.append((kind, name, "updated" if current else "created"))
+        return 200, record
+
+    def object_events(self, target):
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(target).query)
+        after = int(query.get("after", ["0"])[0])
+        events = [
+            {"sequence": sequence, "name": f"{kind}/{name}", "change": change}
+            for sequence, (kind, name, change) in enumerate(self.object_changes, 1)
+            if sequence > after
+        ]
+        return 200, {
+            "events": events,
+            "next": len(self.object_changes),
+            "truncated": False,
+        }
 
     def answers(self, body):
         with self.changed:
@@ -899,6 +951,23 @@ class Sdk(unittest.TestCase):
     def commands(self):
         lines = (self.state / "calls.jsonl").read_text().splitlines()
         return [json.loads(line) for line in lines]
+
+    def test_objects_of_a_kind_are_applied_read_and_watched(self):
+        databases = capsid.objects("postgres")
+        created = databases.apply("main", {"version": "16"})
+        self.assertEqual(created["revision"], 1)
+        databases.apply("main", {"version": "17"}, if_revision=1)
+        with self.assertRaises(capsid.Conflict):
+            databases.apply("main", {"version": "16"}, if_revision=1)
+        capsid.objects("cache").apply("main", {})
+        self.assertEqual(databases.get("main")["spec"], {"version": "17"})
+        self.assertEqual([record["name"] for record in databases.list()], ["main"])
+        databases.remove("main")
+        with self.assertRaises(capsid.NotFound):
+            databases.get("main")
+        changes = databases.watch()
+        seen = [(next(changes)["change"]) for _ in range(3)]
+        self.assertEqual(seen, ["created", "updated", "removed"])
 
     def test_failures_raise_the_class_of_their_category(self):
         with self.assertRaises(capsid.NotFound) as missing:
