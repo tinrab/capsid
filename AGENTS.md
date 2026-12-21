@@ -223,11 +223,11 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 ### Other directories
 
 - `guest/`: guest-side scripts and probes that the fixtures install.
-- `examples/`: manifests and images for services, jobs, the ledger examples, the crawler swarm, a chat model, a batch of embeddings, and a provider with customers.
+- `examples/`: manifests and images for services, jobs, the ledger examples, the databases on ledgers, the crawler swarm, a chat model, a batch of embeddings, and a provider with customers.
 - `scripts/`: fixture builders, the suite runner, and the acceptance suites with their shared modules.
 - `nix/`: the test VM.
 - `sdk/python`: the Python SDK, the `capsid` package.
-- `sdk/typescript`: the TypeScript packages published under `@capsidjs`: `sdk`, the client of the HTTP API with `@capsidjs/sdk/guest` for programs in a sandbox, whose types `scripts/generate.ts` writes from `schema/api.json`; `testing`, a fake daemon on a Unix socket that the SDK's tests run against; and `script`, the types of a script's handlers, `env`, and `ctx`.
+- `sdk/typescript`: the TypeScript packages published under `@capsidjs`: `sdk`, the client of the HTTP API with `@capsidjs/sdk/guest` for programs in a sandbox, whose types `scripts/generate.ts` writes from `schema/api.json`; `testing`, a fake daemon on a Unix socket that the SDK's tests run against, and ledgers kept in memory for the tests of a `Replica`; and `script`, the types of a script's handlers, `env`, and `ctx`.
   They are ESM with no runtime dependencies, built with `tsc` and tested with `node --test`.
 - The root is a pnpm and Turborepo workspace of `www/docs`, the packages in `sdk/typescript`, and `examples/scripts/typed`; run `pnpm install`, `pnpm build`, `pnpm lint`, `pnpm typecheck`, and `pnpm test` from the root.
   Node and pnpm come from the host.

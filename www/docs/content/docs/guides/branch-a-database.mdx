@@ -1,0 +1,60 @@
+---
+title: Branch a database
+description: Copy a ledger-backed database at an index with capsid ledger fork, and serve the copy with a second workload beside the first.
+---
+
+A database built on a [ledger](/docs/concepts/ledgers) is the ledger's entries and snapshots.
+A fork of the ledger is a copy of the database at an index, which a second workload can serve while the first goes on.
+This guide branches the `sql` service of [Build a database on a ledger](/docs/guides/build-a-database-on-a-ledger).
+
+## Fork the ledger
+
+Pick the index to copy, such as one a write answered with, or the tail:
+
+```sh
+capsid ledger tail sql
+capsid ledger fork sql sql-preview --at 120
+```
+
+The fork holds every entry and kept snapshot of `sql` through index 120, at the same indexes, then a release.
+It is a new ledger: writes to one don't reach the other.
+
+The index can't be below the oldest snapshot the ledger keeps, since the entries before it are gone.
+A ledger created with `--keep-snapshots 8` keeps eight, so you can branch further back.
+
+## Serve the copy
+
+Add a service for the copy to the network, then deploy a second workload whose replicas bind the fork:
+
+```sh
+capsid network create preview --service sql:8080 --ordinals sql=1 --holder sql=sql-preview
+```
+
+```toml title="sql-preview.toml"
+name = "sql-preview"
+kind = "service"
+image = "database-examples"
+replicas = 1
+argv = ["python", "/app/sql.py"]
+ledgers = [{ name = "sql-preview", access = "append" }]
+
+[environment]
+SQL_LEDGER = "sql-preview"
+
+[private_network]
+network = "PREVIEW-NETWORK-ID"
+provide = ["sql:8080"]
+allow = ["sql:8080"]
+```
+
+`SQL_LEDGER` tells `sql.py` which ledger to follow.
+The replica starts on an empty disk, restores the fork's snapshot, and applies the entries after it.
+The fork ends with a release, so the replica's first claim succeeds, and its writes go into `sql-preview` from index 122 on.
+
+## Remove the branch
+
+```sh
+capsid workload rm sql-preview
+capsid ledger rm sql-preview
+capsid network rm preview
+```

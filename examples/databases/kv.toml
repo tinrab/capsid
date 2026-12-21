@@ -1,0 +1,36 @@
+# A key-value store with three replicas that keep their data in memory and
+# follow the `kv` ledger; kv.ts describes how a write reaches the holder.
+#
+# capsid ledger create kv
+# capsid network create store --service kv:8080 --ordinals kv=3 --holder kv=kv \
+#     --service sql:8080 --ordinals sql=3 --holder sql=sql
+# capsid deploy kv.toml          # with the network's ID below
+# capsid exec INSTANCE -- wget -qO- --method=PUT --body-data=hello http://kv:8080/greeting
+name = "kv"
+kind = "service"
+image = "database-examples"
+replicas = 3
+restart = "on_failure"
+egress = "none"
+argv = ["node", "--experimental-strip-types", "/app/kv.ts"]
+ledgers = [{ name = "kv", access = "append" }]
+
+[resources]
+vcpus = 1
+memory_mib = 256
+writable_mib = 64
+
+[readiness]
+kind = "http"
+port = 8080
+path = "/health"
+
+# A replica that stops hands its claim over first, and the holder stops last.
+[disruption]
+handover_ms = 30000
+ledger = "kv"
+
+[private_network]
+network = "00000000-0000-0000-0000-000000000000"
+provide = ["kv:8080"]
+allow = ["kv:8080"]

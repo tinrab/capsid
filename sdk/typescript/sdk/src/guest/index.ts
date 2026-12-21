@@ -25,6 +25,14 @@ export {
   type Writer,
 } from './ledger.ts';
 export { operator, type Reconcile, type ReconcileContext } from './operator.ts';
+export {
+  NotHolder,
+  Replica,
+  ReplicaWriter,
+  type Holder,
+  type ReplicaOptions,
+  type State,
+} from './replica.ts';
 
 let shared: Transport | undefined;
 

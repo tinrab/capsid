@@ -77,7 +77,7 @@ test *args:
     set -euo pipefail
     cargo test --workspace --all-features --locked "$@"
     if [ $# -eq 0 ]; then
-        for name in scratch acceptance_process ledger_client bucket_client sdk; do
+        for name in scratch acceptance_process ledger_client replica bucket_client sdk; do
             {{ python }} "scripts/test_$name.py"
         done
         if command -v pnpm >/dev/null; then
@@ -308,6 +308,11 @@ test-scale *args:
 # Build the guest protocol examples as an OCI layout archive with Docker buildx.
 build-ledger-image output:
     docker buildx build --build-context sdk=sdk/python --output type=oci,dest={{ output }} examples/ledgers
+
+# Build the database examples, with both SDKs, as an OCI layout archive with Docker buildx.
+build-database-image output:
+    pnpm --filter @capsidjs/sdk build
+    docker buildx build --build-context python=sdk/python --build-context typescript=sdk/typescript/sdk --output type=oci,dest={{ output }} examples/databases
 
 # Build the headless-browser crawler example as an OCI layout archive with Docker buildx.
 build-crawler-image output:

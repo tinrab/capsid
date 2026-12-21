@@ -134,7 +134,7 @@ export class Ledger {
 
   epoch: number | undefined;
 
-  private readonly transport: Transport;
+  readonly transport: Transport;
 
   constructor(name: string, transport?: Transport) {
     this.name = name;

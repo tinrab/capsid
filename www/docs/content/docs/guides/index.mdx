@@ -21,7 +21,8 @@ You need a host with a running daemon, so start with [Installation](/docs/instal
 - [Let idle sandboxes sleep](/docs/guides/let-idle-sandboxes-sleep): so that a sandbox waiting between commands gives its memory back.
 - [Let an agent start its own sandboxes](/docs/guides/start-sandboxes-from-an-agent): within a budget you set.
 - [Keep state per key](/docs/guides/keep-state-per-key): a sandbox for each user or chat room, on only when it's used.
-- [Build a replicated store on a ledger](/docs/guides/build-a-replicated-store-on-a-ledger): three replicas that apply one ledger to SQLite, with failover.
+- [Build a database on a ledger](/docs/guides/build-a-database-on-a-ledger): a key-value store kept in memory and a SQL service copied page by page, each with three replicas that follow one ledger.
+- [Branch a database](/docs/guides/branch-a-database): copy a ledger-backed database at an index and serve the copy.
 - [Share files with a bucket](/docs/guides/share-files-with-a-bucket): a swarm of sandboxes that claim work and leave reports in one bucket.
 
 ## Services and jobs

@@ -31,8 +31,8 @@ for entry in events.follow():
 | Files that one instance writes                                                             | A [volume](/docs/concepts/storage)   |
 | Several sandboxes that must agree on an order of events, or a store you replicate yourself | A ledger                             |
 
-A ledger is the shared log underneath something you build: a queue of tasks that workers take in turn, the history an agent resumes from, or a key-value store whose replicas each apply the same entries to their own database.
-[`examples/ledgers`](https://github.com/tinrab/capsid/tree/main/examples/ledgers) has all three.
+A ledger is the shared log underneath something you build: a queue of tasks that workers take in turn, the history an agent resumes from, or a database whose replicas each apply the same entries.
+[`examples/ledgers`](https://github.com/tinrab/capsid/tree/main/examples/ledgers) has the queue and the history, and [`examples/databases`](https://github.com/tinrab/capsid/tree/main/examples/databases) two databases.
 
 ## One writer at a time
 
@@ -50,6 +50,16 @@ A claim with `expect_next` succeeds only if the ledger ends where you expect, so
 
 Callers often need to reach the holder, since only it takes writes.
 A private network's [holder name](/docs/guides/connect-services#reach-the-replica-that-writes), such as `holder.kv`, leads to whichever replica holds the ledger's claim.
+
+A sandbox that went back in time can still think it holds a claim.
+After `restored`, `forked`, or `woke` in its [lifecycle events](/docs/reference/guest-api#sleep-and-wake), a holder checks `tail` before it writes again: a fork is a new instance, and a restored or woken sandbox may have lost the claim while it was away.
+The ledger refuses its writes either way, since they name the old epoch.
+
+## Replicas
+
+The SDKs' `Replica` does what every store on a ledger needs: it follows the ledger into a state, claims the ledger when no one holds it, releases the claim when the sandbox is told `stopping`, checks its claim after the events above, and stores snapshots.
+The state is any object with four methods, `applied`, `apply`, `snapshot`, and `restore`, so the same replica works over SQLite, a map in memory, or anything with an atomic write.
+Python's `SQLiteState` is one, which copies a SQLite file page by page.
 
 ## Snapshots
 
@@ -118,6 +128,6 @@ A program in a sandbox can use `Ledger` from [`@capsidjs/sdk/guest`](/docs/refer
 
 ## Next
 
-- [Build a replicated store on a ledger](/docs/guides/build-a-replicated-store-on-a-ledger) runs a key-value store whose three replicas follow one ledger.
+- [Build a database on a ledger](/docs/guides/build-a-database-on-a-ledger) runs two stores whose replicas follow one ledger each, and [Branch a database](/docs/guides/branch-a-database) copies one at an index.
 - The [guest API](/docs/reference/guest-api#ledgers) and the [Python SDK](/docs/reference/python-sdk#ledgers) have every request and method.
 - [The segment log](/docs/architecture/segment-log) explains how a ledger stays correct when workers fail.

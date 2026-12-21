@@ -1,0 +1,177 @@
+---
+title: Build a database on a ledger
+description: Run two stores whose replicas follow one Capsid ledger each, a key-value store in TypeScript kept in memory and a SQL service in Python copied page by page, with one writer at a time, handover, and snapshots.
+---
+
+In this guide, you run two stores, each as a service with three replicas that follow one [ledger](/docs/concepts/ledgers):
+
+- `kv`, a key-value store in TypeScript that keeps its data only in memory;
+- `sql`, an HTTP SQL service in Python whose replicas each hold a copy of one SQLite file.
+
+The programs are `examples/databases/kv.ts` and `examples/databases/sql.py` in the repository.
+Both use the SDKs' `Replica`, which does the parts every replicated store needs: it follows the ledger, claims it when no one holds it, hands the claim over before a stop, and stores snapshots.
+Run the commands from a checkout.
+
+## How a replica works
+
+One replica at a time holds the ledger's claim and appends; the others apply what it appends.
+A replica gives `Replica` a state with four methods:
+
+| Method              | `kv` keeps                        | `sql` keeps                               |
+| ------------------- | --------------------------------- | ----------------------------------------- |
+| `applied()`         | the index in memory, 0 at a start | the index in a file beside the database   |
+| `apply(entries)`    | each key and value                | each entry's pages, written into the file |
+| `snapshot()`        | the map as JSON                   | the database file                         |
+| `restore(snapshot)` | the map from the JSON             | the file, replaced                        |
+
+A state that returns 0 from `applied()` after a start, as `kv`'s does, starts from the latest snapshot and the entries after it, so `kv` needs no volume.
+`sql` uses `SQLiteState` from the Python SDK, so `sql.py` writes no state of its own:
+
+```python title="sql.py"
+state = capsid.SQLiteState(os.path.join(DATA, "app.sqlite"))
+replica = capsid.Replica(capsid.Ledger("sql"), state).start()
+
+with state.transaction(replica) as write:
+    for sql, parameters in request["statements"]:
+        write.execute(sql, parameters)
+return self.reply(200, {"index": write.index})
+```
+
+The holder runs the transaction, reads the pages it changed from SQLite's write-ahead log, and appends them as one entry.
+The transaction counts only once the ledger acknowledges the entry; if the append fails, the file goes back to what the ledger held.
+The other replicas write the same pages into their copies, so every copy is the same file, whatever `random()` or the time returned on the holder.
+
+A write answers with its entry's index.
+A read that passes the index back waits until the replica it reaches has applied that entry, so a client reads its own writes from any replica.
+
+## Reach the holder
+
+Only the holder takes writes.
+A replica that gets a write and doesn't hold the claim gets `NotHolder`, and forwards the write to `holder.kv` or `holder.sql`, a [holder name](/docs/guides/connect-services#reach-the-replica-that-writes) that leads to whichever replica holds the claim.
+
+Create the ledgers and a private network with both services and their holder names:
+
+```sh
+capsid ledger create kv
+capsid ledger create sql
+capsid network create store \
+    --service kv:8080 --ordinals kv=3 --holder kv=kv \
+    --service sql:8080 --ordinals sql=3 --holder sql=sql
+```
+
+Put the network's ID, from `capsid network ls`, in `[private_network]` of `examples/databases/kv.toml` and `sql.toml`.
+
+## Build the image and deploy
+
+The image has Python, Node.js, both SDKs, and the two programs:
+
+```sh
+pnpm --filter @capsidjs/sdk build
+docker buildx build --build-context python=sdk/python \
+    --build-context typescript=sdk/typescript/sdk \
+    --output type=oci,dest=databases.tar examples/databases
+capsid image import --name database-examples databases.tar
+capsid deploy examples/databases/kv.toml
+capsid deploy examples/databases/sql.toml
+```
+
+The manifests give each replica its ledger, the network, and a handover:
+
+```toml title="sql.toml"
+name = "sql"
+kind = "service"
+image = "database-examples"
+replicas = 3
+restart = "on_failure"
+argv = ["python", "/app/sql.py"]
+ledgers = [{ name = "sql", access = "append" }]
+
+[disruption]
+handover_ms = 30000
+ledger = "sql"
+
+[private_network]
+network = "NETWORK-ID"
+provide = ["sql:8080"]
+allow = ["sql:8080"]
+```
+
+A replica is ready once it has applied every entry acknowledged before it started.
+
+## Write and read
+
+Keep the instance of each `sql` replica in a variable:
+
+```sh
+read S0 S1 S2 < <(capsid --json workload inspect sql \
+    | jq -r '[.replicas[].instance.id] | join(" ")')
+```
+
+Write through one replica and read through another, passing the index back:
+
+```sh
+capsid exec $S1 -- wget -qO- --post-data \
+    '{"statements": [["CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)", []], ["INSERT INTO t VALUES (?, ?)", ["greeting", "hello"]]]}' \
+    http://localhost:8080/exec      # {"index": 2}
+capsid exec $S2 -- wget -qO- --post-data \
+    '{"sql": "SELECT v FROM t WHERE k = ?", "parameters": ["greeting"], "index": 2}' \
+    http://localhost:8080/query     # {"rows": [["hello"]], "index": 2}
+```
+
+`capsid ledger tail sql` shows which replica holds the claim, and `GET /role` on each replica says `holder` or `follower`.
+
+## Crash the holder
+
+```sh
+capsid exec $S0 -- wget -qO- --post-data '' http://localhost:8080/crash
+```
+
+Capsid starts the process again in a new attempt.
+The claim belongs to the old attempt, which has stopped, so the other replicas see the holder is gone and claim the ledger with `expect_next` set to the `next` they read; the ledger accepts only the first.
+A replica that comes back after a crash, or that wakes, is restored, or is forked, checks its claim again before it writes.
+
+## Stop a replica
+
+A replica that stops hands over first.
+`[disruption] handover_ms` has Capsid tell each replica `stopping` before a scale-down, an update, a drain, or a move, and wait up to that long for its answer.
+The replica releases its claim, if it holds it, and answers; the stop goes on right away.
+`ledger = "sql"` stops the replica that holds the claim after the others, so a rolling update moves the claim once.
+
+```sh
+capsid scale sql --replicas 2
+```
+
+## Snapshots
+
+Every 1,000 entries, the holder stores a snapshot and trims the ledger to the oldest snapshot it keeps.
+Set `SQL_SNAPSHOT_EVERY` or `KV_SNAPSHOT_EVERY` in the manifest's `[environment]` to change that.
+A replica that starts on an empty disk, on any worker, restores the snapshot and applies the entries after it.
+
+## Test without Capsid
+
+`capsid.testing.FakeLedgers` in Python and `FakeLedgers` in `@capsidjs/testing` keep ledgers in memory.
+With a seed, they answer 503 and 504, take the claim away, and trim to a snapshot, the same way each time for the same seed, which a test can't make Capsid do on demand:
+
+```python
+ledgers = capsid.testing.FakeLedgers(["sql"], seed=7)
+state = capsid.SQLiteState("a.sqlite")
+replica = capsid.Replica(capsid.Ledger("sql", client=ledgers.client("a")), state).start()
+```
+
+## What the examples leave out
+
+- A transaction in `sql` changes at most what fits in one append, 1 MiB of pages after compression.
+- A write that gets 504 may still have landed; the client should read before it writes again.
+- Reads on a replica wait for the index they pass; without one, a replica may be behind the holder.
+
+## Clean up
+
+```sh
+capsid workload rm kv
+capsid workload rm sql
+capsid ledger rm kv
+capsid ledger rm sql
+capsid network rm store
+```
+
+[Branch a database](/docs/guides/branch-a-database) copies `sql` at an index and serves the copy, and the [Python SDK](/docs/reference/python-sdk#ledgers) has every method of `Replica` and `SQLiteState`.

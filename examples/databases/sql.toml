@@ -1,0 +1,33 @@
+# An HTTP SQL service with three replicas, each a copy of one SQLite database
+# that follows the `sql` ledger page by page; sql.py describes the API.
+#
+# capsid ledger create sql
+# capsid deploy sql.toml         # with the network of kv.toml's ID below
+name = "sql"
+kind = "service"
+image = "database-examples"
+replicas = 3
+restart = "on_failure"
+egress = "none"
+argv = ["python", "/app/sql.py"]
+ledgers = [{ name = "sql", access = "append" }]
+
+[resources]
+vcpus = 1
+memory_mib = 256
+writable_mib = 256
+
+[readiness]
+kind = "http"
+port = 8080
+path = "/health"
+
+# A replica that stops hands its claim over first, and the holder stops last.
+[disruption]
+handover_ms = 30000
+ledger = "sql"
+
+[private_network]
+network = "00000000-0000-0000-0000-000000000000"
+provide = ["sql:8080"]
+allow = ["sql:8080"]

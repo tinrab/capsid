@@ -49,7 +49,6 @@ from capsid.ledger import (
     Appended,
     Entry,
     Ledger,
-    LedgerReplica,
     Page,
     Snapshot,
     SnapshotRef,
@@ -59,7 +58,9 @@ from capsid.ledger import (
 from capsid.objects import Objects, objects
 from capsid.operator import operator
 from capsid.remote import RemoteError
+from capsid.replica import NotHolder, Replica, ReplicaWriter, State
 from capsid.sandbox import Checkpoint, ExecError, Process, Sandbox, SandboxError
+from capsid.sqlite_state import SQLiteState
 from capsid.steps import receive, sleep, step
 
 __all__ = [
@@ -98,17 +99,21 @@ __all__ = [
     "Issued",
     "KmsKey",
     "Ledger",
-    "LedgerReplica",
+    "NotHolder",
     "Objects",
     "Page",
     "PreconditionFailed",
     "Process",
     "RemoteError",
+    "Replica",
+    "ReplicaWriter",
+    "SQLiteState",
     "Sandbox",
     "SandboxError",
     "Snapshot",
     "SnapshotRef",
     "Service",
+    "State",
     "Storage",
     "Tail",
     "UnknownOutcome",

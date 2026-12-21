@@ -538,18 +538,49 @@ Then it raises `UnknownOutcome`: the write may or may not be in the ledger.
 Pass your own `request_id` to retry from another process, such as a restarted sandbox, within 60 seconds.
 A wrong `expect_next` or a stale epoch raises `Conflict`, with the ledger's `next` and `epoch` in its `details`.
 
-`LedgerReplica(ledger, path, apply)` keeps an application's state in SQLite, built from the ledger.
-`apply(db, entry)` changes the database for one data entry; each page is applied in one transaction with the index it reached, so a crash never applies an entry twice.
+`Replica(ledger, state, snapshot_every=1000, claim=True, interval=1.0)` follows the ledger into a state, and claims the ledger when no one holds it.
+The state is any object with four methods, so the replica knows nothing of how it stores its data:
 
-| Method              | Does                                                                          |
-| ------------------- | ----------------------------------------------------------------------------- |
-| `catch_up(wait=0)`  | Applies the next page, waiting up to `wait` seconds for one                   |
-| `barrier()`         | Waits until the database has applied a linearizable tail; read after it       |
-| `propose(*entries)` | Appends, then returns once the database has applied the batch                 |
-| `snapshot()`        | Stores the database file as the ledger's snapshot at the index it has applied |
-| `run()`             | Applies entries as they come, forever; call it on a thread of its own         |
+| Method              | Does                                                                                                                                                        |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `applied()`         | Returns the index of the last entry the state holds; 0 for a state kept only in memory, which then starts from the latest snapshot and the entries after it |
+| `apply(entries)`    | Applies the entries and records the last one's index with them, atomically, or so that applying an entry twice changes nothing                              |
+| `snapshot()`        | Returns the state as bytes, or as a list of bucket objects, as of `applied()`                                                                               |
+| `restore(snapshot)` | Replaces the state with a `Snapshot`                                                                                                                        |
 
-A replica that starts behind the ledger's trim point installs the latest snapshot as its database first.
+`apply` gets claims and releases too, which carry no data; it records their index like any other.
+
+| Method of `Replica`             | Does                                                                                                      |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `start()`, `close()`, or `with` | Follows, claims, and answers lifecycle events in threads; `close()` and SIGTERM release the claim         |
+| `propose(*entries)`             | Appends as the holder and returns the last entry's index once the state has applied it                    |
+| `with replica.writing() as w:`  | Holds the replica as its holder, caught up, so `w.append(...)` appends right after the state's last entry |
+| `wait_for(index)`               | Waits until the state has applied `index`, such as one a client got back from a write                     |
+| `barrier()`                     | Waits until the state holds every entry acknowledged before the call                                      |
+| `holding`                       | Whether this replica holds the claim                                                                      |
+
+A write on a replica that doesn't hold the claim raises `NotHolder`, with the ledger's `holder`; a server forwards it to the private network's [holder name](/docs/guides/connect-services#reach-the-replica-that-writes).
+The holder stores a snapshot every `snapshot_every` entries and trims the ledger to the oldest snapshot it keeps.
+On `stopping`, a replica releases its claim and answers with `handed_over()`; on `restored`, `forked`, and `woke`, it checks that it still holds the claim.
+
+`SQLiteState(path)` is a state for a SQLite file, copied page by page.
+The holder runs a write as a transaction, and the transaction counts once the ledger holds the pages it changed:
+
+```python
+state = capsid.SQLiteState("/var/lib/app/app.sqlite")
+with capsid.Replica(capsid.Ledger("app"), state) as replica:
+    with state.transaction(replica) as write:
+        write.execute("INSERT INTO t VALUES (?)", (1,))
+    rows = state.query("SELECT * FROM t")  # write.index reads it anywhere
+```
+
+When the append fails or its outcome is unknown, the file goes back to what the ledger held.
+A transaction changes at most the pages that fit in one append, 1 MiB after compression.
+The index sits beside the file in `PATH.applied`.
+
+`capsid.testing.FakeLedgers(names, seed=None)` keeps ledgers in memory with the guest API's rules, for tests without Capsid.
+`ledgers.client(sandbox)` gives a client to pass to `Ledger`, and `stop(sandbox)` tells a sandbox `stopping`.
+With a seed, it also answers 503 and 504, with and without the write taking effect, takes the claim away, and trims to a snapshot, the same way each time for the same seed.
 
 ### Buckets
 

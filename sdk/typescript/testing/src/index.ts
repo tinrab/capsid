@@ -6,3 +6,4 @@ export {
   type Handler,
   type Ran,
 } from './daemon.ts';
+export { FakeLedgers, type FakeLedgersOptions } from './ledgers.ts';
