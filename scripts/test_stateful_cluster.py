@@ -26,7 +26,7 @@ PROGRAM = (
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
-    with suite(args, "capsid-stc-") as report:
+    with suite(args, "cstc") as report:
         root, output = report.root, report.directory
         os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
         state = root / "s"

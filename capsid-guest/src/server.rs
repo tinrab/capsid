@@ -31,7 +31,11 @@ impl Server {
             .name(name.into())
             .stack_size(WORKER_STACK_BYTES)
             .spawn(move || {
-                let mut connections = Connections::default();
+                // Each held stream keeps a job while its handler runs, so the jobs
+                // have room past the stream limit for connections that only name
+                // their stream: a new one past the limit hears so at once, and one
+                // that resumes still gets in.
+                let mut connections = Connections::new(2 * MAX_CONNECTIONS);
                 let streams = Streams::new(MAX_CONNECTIONS);
                 while !stopping.is_stopped() {
                     let Some(connection) = listener.accept_within(ACCEPT_POLL)? else {
@@ -85,5 +89,59 @@ impl Drop for Server {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io::Read as _,
+        os::unix::net::UnixStream,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    use capsid_core::{poll_until, testing::Result};
+    use capsid_protocol::boot::guest_socket;
+    use socket2::Socket;
+
+    use super::*;
+    use crate::transport::Transport;
+
+    const WAIT: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn test_a_new_stream_past_the_limit_is_refused_at_once() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let transport = Transport::Unix(directory.path().to_owned());
+        let held = Arc::new(AtomicUsize::new(0));
+        let holding = Arc::clone(&held);
+        let _server = Server::start(transport.listen(1024)?, "test", move |_, stop| {
+            holding.fetch_add(1, Ordering::AcqRel);
+            while !stop.is_stopped() {
+                thread::sleep(ACCEPT_POLL);
+            }
+            Ok(())
+        })?;
+        let path = guest_socket(directory.path(), 1024);
+        let open = || -> Result<UnixStream> {
+            let connect = {
+                let path = path.clone();
+                move || Ok(Socket::from(OwnedFd::from(UnixStream::connect(&path)?)))
+            };
+            Ok(capsid_relay::open(connect()?, connect)?)
+        };
+
+        let _streams = (0..MAX_CONNECTIONS)
+            .map(|_| open())
+            .collect::<Result<Vec<_>>>()?;
+        let all_held = poll_until(WAIT, ACCEPT_POLL, || {
+            Ok::<_, Error>((held.load(Ordering::Acquire) == MAX_CONNECTIONS).then_some(()))
+        })?;
+        assert!(all_held.is_some(), "the streams weren't all held");
+
+        let mut refused = open()?;
+        refused.set_read_timeout(Some(WAIT))?;
+        assert_eq!(refused.read(&mut [0; 1])?, 0);
+        Ok(())
     }
 }

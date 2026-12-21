@@ -94,13 +94,27 @@ impl Write for Handshake {
     }
 }
 
-#[derive(Default)]
 pub struct Connections {
     stop: StopFlag,
     jobs: Vec<JoinHandle<()>>,
+    limit: usize,
+}
+
+impl Default for Connections {
+    fn default() -> Self {
+        Self::new(MAX_CONNECTIONS)
+    }
 }
 
 impl Connections {
+    pub fn new(limit: usize) -> Self {
+        Self {
+            stop: StopFlag::default(),
+            jobs: Vec::new(),
+            limit,
+        }
+    }
+
     pub fn spawn(
         &mut self,
         work: impl FnOnce(StopFlag) -> io::Result<()> + Send + 'static,
@@ -113,7 +127,7 @@ impl Connections {
             }
         }
 
-        if self.stop.is_stopped() || self.jobs.len() >= MAX_CONNECTIONS {
+        if self.stop.is_stopped() || self.jobs.len() >= self.limit {
             return Ok(false);
         }
 

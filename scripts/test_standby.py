@@ -185,9 +185,13 @@ class Counter(Saved):
 
 
 def vm_state(worker, attempt):
-    """What the attempt's VMM says about its VM, or None if it is gone."""
-    api = worker.root / "attempts" / attempt / "vm" / "api.sock"
-    connection = UnixHTTP(api, timeout=5)
+    """What the attempt's VMM says about its VM, or None if it is gone.
+
+    The VMM's socket is in its jail's root, or in the attempt's `vm`.
+    """
+    jail = worker.root / "jails" / "firecracker" / attempt / "root"
+    directory = jail if jail.exists() else worker.root / "attempts" / attempt / "vm"
+    connection = UnixHTTP(directory / "api.sock", timeout=5)
     try:
         connection.request("GET", "/")
         return json.loads(connection.getresponse().read())["state"]

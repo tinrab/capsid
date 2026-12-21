@@ -776,6 +776,7 @@ def main():
             "large",
             "packaged",
             "stored",
+            "typed",
         ):
             session.json("script", "rm", name)
         session.json("bucket", "rm", "assets")

@@ -26,6 +26,7 @@ from acceptance_network import Namespace, command, namespaced, stop
 from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from cluster_fixture import Cluster
+from host_prerequisites import jailed
 from service_programs import SERVER
 
 PORT = 80
@@ -1054,6 +1055,7 @@ def main():
                 *("--capsid", args.capsid, "--assets", args.assets),
                 *("--report-dir", args.report_dir),
             ],
+            map_root=not jailed(),
         )
         return subprocess.run(argv, env=env).returncode
     with suite(args, "capsid-ea-") as report:
