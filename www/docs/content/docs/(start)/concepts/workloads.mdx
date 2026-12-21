@@ -102,6 +102,21 @@ Moving a replica yourself is refused if it would break the budget, unless you ad
 
 `capsid workload inspect` shows how many replicas can go right now.
 
+## Handing over before a stop
+
+A replica that leads something, such as the one that holds a [ledger's](/docs/concepts/ledgers) claim, does better when it hears that it's about to stop:
+
+```toml
+[disruption]
+handover_ms = 30000
+ledger = "kv"
+```
+
+With `handover_ms`, a replica that Capsid stops for a scale-down, a preemption, an update, a drain, or a move first gets a `stopping` event from the [guest API](/docs/reference/guest-api#sleep-and-wake).
+It keeps running and serving while it hands its work over, then answers with `POST /v1/self/stop`, and the stop goes on; without an answer, it goes on after `handover_ms`.
+With `ledger`, the replica that holds the ledger's claim stops after the others, so a rolling update moves the claim once.
+Crashes, failed checks, a worker that's gone, and `capsid stop` don't wait.
+
 ## Actions
 
 An action is a command with a name that people can run in a replica:

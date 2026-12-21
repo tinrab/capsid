@@ -197,3 +197,22 @@ fn test_the_replica_that_holds_the_ledger_retires_after_the_others() -> Result {
     assert_eq!(retiring, [(0, true), (1, false)]);
     Ok(())
 }
+
+#[test]
+fn test_the_worker_hears_of_a_handover_in_a_new_command() -> Result {
+    let mut store = testing::store()?;
+    let (_, instance) = service(&mut store, spec(60_000)?)?;
+    let first = store
+        .worker_command(instance.worker, None)?
+        .ok_or("no command")?;
+    let stop = retire(&mut store)?;
+    assert!(store.stop_replica(instance.id, stop, NOW)?.is_none());
+    let next = store
+        .worker_command(instance.worker, Some(&first.receipt()?))?
+        .ok_or("no command with the handover")?;
+    assert_eq!(
+        next.instance.handover.map(|handover| handover.reason),
+        Some(StopReason::Retire)
+    );
+    Ok(())
+}

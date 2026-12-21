@@ -180,6 +180,7 @@ fn fingerprint(order: &Order) -> io::Result<String> {
         instance.desired,
         instance.operation,
         instance.publisher,
+        &instance.handover,
         ids,
         collect,
     ))?)
