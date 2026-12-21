@@ -35,6 +35,7 @@ mod log_sinks;
 mod management;
 mod measures;
 mod metering;
+mod oauth;
 mod oidc;
 mod placement;
 mod pools;
@@ -90,6 +91,7 @@ pub use measures::{
     DurableMeasures, FunctionMeasures, LedgerMeasures, Measures, ProjectMeasures, RouteMeasures,
     ShardMeasures,
 };
+pub use oauth::{PendingSignIn, Refreshed, Rotation, SignInKey, SignInStep};
 pub use pools::PoolAccess;
 pub use projects::{Enforced, Spent};
 pub use runs::{NewInstance, Placement};

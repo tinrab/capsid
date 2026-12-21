@@ -237,6 +237,7 @@ named_enum! {
         Authority = "certificate authority",
         OidcProvider = "OIDC provider",
         Session = "session",
+        SignIn = "sign-in",
         Certificate = "certificate",
         ApiKey = "API key",
         Role = "role",

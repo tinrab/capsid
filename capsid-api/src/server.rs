@@ -29,13 +29,13 @@ use tokio::{net::UnixListener, sync::Semaphore, time};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    ApiState, PeerSocket,
+    ApiState, Mcp, PeerSocket,
     access::{self, Gate, Routes, Transport},
     activity, authorities, buckets, bundles, cache, checkpoints, cluster, commits,
     control::cluster::{ApiEndpoints, MemberNode},
     datasets, durables, edge, egress, events, faults, functions, grants, groups, health, hooks,
-    identity, images, instances, issuers, keyring, kinds, kms, ledgers, log_sinks, metrics,
-    networks, nix_layers, oidc, pools, profiles, project_api, projects, registry_logins,
+    identity, images, instances, issuers, keyring, kinds, kms, ledgers, log_sinks, mcp, metrics,
+    networks, nix_layers, oauth, oidc, pools, profiles, project_api, projects, registry_logins,
     relocations, scratch, scripts, secrets, sign_in, ssh, tls, top, usage, volumes, workloads,
     workspaces,
 };
@@ -68,6 +68,8 @@ pub struct Config {
     pub api_listen: Option<SocketAddr>,
 
     pub ssh_listen: Option<SocketAddr>,
+
+    pub mcp: Arc<dyn Mcp>,
 }
 
 pub async fn serve(
@@ -96,15 +98,26 @@ pub async fn serve(
         requests: Arc::default(),
         leadership: config.leadership,
         sign_ins: Arc::default(),
+        mcp: config.mcp,
+        loopback: Arc::default(),
         caller: None,
     };
+    // The network listener, edges, and the MCP tools' loopback serve one
+    // router; `streams` ends the connections that edges, workers, and the
+    // loopback open when the API stops.
     let forwarded = router(state.clone(), Transport::Forwarded);
+    let network_app = router(state.clone(), Transport::Network);
+    let streams = CancellationToken::new();
+    state.loopback.attach(network_app.clone(), streams.clone());
     state
         .cluster
-        .attach_api(Arc::new(project_api::Forwarded::new(forwarded)));
+        .attach_api(Arc::new(project_api::Forwarded::new(
+            forwarded,
+            network_app.clone(),
+            streams.clone(),
+        )));
     let network = {
-        let app = router(state.clone(), Transport::Network);
-        let (flag, state) = (config.api_listen, state.clone());
+        let (flag, state, app) = (config.api_listen, state.clone(), network_app);
         ServiceTask::<Error>::spawn("network API", move |stop| async move {
             serve_network(flag, state, app, stop).await;
             Ok(())
@@ -118,6 +131,7 @@ pub async fn serve(
         })
     });
     let cluster = Arc::clone(&state.cluster);
+    let loopback = Arc::clone(&state.loopback);
     let app = router(state, Transport::Unix);
     let result = axum::serve(
         listener,
@@ -125,9 +139,12 @@ pub async fn serve(
     )
     .with_graceful_shutdown(shutdown)
     .await;
-    // The forwarded router holds the API's state, and through it the control
-    // actor's channel, which must close for the daemon to stop.
+    // The routers the cluster and the loopback hold keep the API's state, and
+    // through it the control actor's channel, which must close for the daemon
+    // to stop.
+    streams.cancel();
     cluster.detach_api();
+    loopback.detach();
     network.shutdown().await?;
     if let Some(gateway) = gateway {
         gateway.shutdown().await?;
@@ -209,6 +226,8 @@ pub(crate) fn routes() -> Routes {
         issuers::routes(),
         oidc::routes(),
         sign_in::routes(),
+        oauth::routes(),
+        mcp::routes(),
         kms::routes(),
         authorities::routes(),
         hooks::routes(),

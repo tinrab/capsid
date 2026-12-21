@@ -667,6 +667,32 @@ CREATE TABLE IF NOT EXISTS sessions (
     record TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS sessions_person ON sessions(provider, person);
+-- Sign-ins in browsers for OAuth clients, from the client's request until it
+-- redeems its code: by the SHA-256 of the handle in the provider page, of the
+-- state the provider sends back, and of the code.
+CREATE TABLE IF NOT EXISTS oauth_requests (
+    id TEXT PRIMARY KEY,
+    state_sha256 TEXT UNIQUE,
+    code_sha256 TEXT UNIQUE,
+    peer TEXT,
+    expires_at INTEGER NOT NULL,
+    record TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS oauth_requests_peer ON oauth_requests(peer);
+-- The refresh tokens of sessions that OAuth clients hold; only the newest of
+-- a session's is current, and an older one used again ends the session.
+CREATE TABLE IF NOT EXISTS oauth_refresh_tokens (
+    sha256 TEXT PRIMARY KEY,
+    session TEXT NOT NULL,
+    current INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS oauth_refresh_tokens_session ON oauth_refresh_tokens(session);
+-- Clients that registered themselves, RFC 7591.
+CREATE TABLE IF NOT EXISTS oauth_clients (
+    id TEXT PRIMARY KEY,
+    used_at INTEGER NOT NULL,
+    record TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS edge_certificates (
     host TEXT PRIMARY KEY,
     record TEXT NOT NULL,

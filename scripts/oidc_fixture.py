@@ -1,14 +1,17 @@
 """A fake OpenID Connect provider for sign-in suites.
 
 It serves discovery, a JWKS with one RSA key, the device authorization grant,
-and a token endpoint over HTTPS, with a CA and keys made by `openssl`. The
-token endpoint answers `authorization_pending` until the suite approves a
-user code with `approve`, naming the claims of the ID token to issue, or
-declines it with `deny`. ID tokens are signed with `openssl dgst -sha256
--sign`.
+an authorization endpoint, and a token endpoint over HTTPS, with a CA and keys
+made by `openssl`. The token endpoint answers `authorization_pending` until
+the suite approves a user code with `approve`, naming the claims of the ID
+token to issue, or declines it with `deny`. The authorization endpoint sends
+a browser back at once with a code for the person `browser_person` names, or
+with `access_denied` when it names nobody. ID tokens are signed with
+`openssl dgst -sha256 -sign`.
 """
 
 import base64
+import hashlib
 import json
 import secrets
 import ssl
@@ -16,7 +19,7 @@ import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 KEY_ID = "fixture-key"
 
@@ -47,6 +50,8 @@ class OidcProvider:
         self.ca_file = root / "ca.pem"
         self.signing_key = root / "signing.key"
         self.codes = {}
+        self.grants = {}
+        self.browser_person = None
         self.lock = threading.Lock()
         self.make_keys()
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self.handler())
@@ -166,6 +171,7 @@ class OidcProvider:
                             "token_endpoint": f"{issuer}/token",
                             "jwks_uri": f"{issuer}/jwks",
                             "device_authorization_endpoint": f"{issuer}/device",
+                            "authorization_endpoint": f"{issuer}/authorize",
                             "response_types_supported": ["code"],
                             "subject_types_supported": ["public"],
                             "id_token_signing_alg_values_supported": ["RS256"],
@@ -173,8 +179,39 @@ class OidcProvider:
                     )
                 elif self.path == "/jwks":
                     self.reply(200, {"keys": [provider.jwk]})
+                elif self.path.startswith("/authorize?"):
+                    self.authorize()
                 else:
                     self.reply(404, {"error": "not_found"})
+
+            def authorize(self):
+                query = {
+                    name: values[0]
+                    for name, values in parse_qs(urlsplit(self.path).query).items()
+                }
+                back = {"state": query.get("state", "")}
+                person = provider.browser_person
+                if (
+                    query.get("client_id") != provider.client_id
+                    or query.get("code_challenge_method") != "S256"
+                    or person is None
+                ):
+                    back["error"] = "access_denied"
+                else:
+                    code = secrets.token_urlsafe(24)
+                    with provider.lock:
+                        provider.grants[code] = {
+                            "claims": {**person, "nonce": query.get("nonce")},
+                            "redirect_uri": query.get("redirect_uri"),
+                            "challenge": query.get("code_challenge"),
+                        }
+                    back["code"] = code
+                self.send_response(302)
+                self.send_header(
+                    "location", f"{query.get('redirect_uri')}?{urlencode(back)}"
+                )
+                self.send_header("content-length", "0")
+                self.end_headers()
 
             def do_POST(self):
                 form = self.form()
@@ -210,6 +247,10 @@ class OidcProvider:
                 )
 
             def token(self, form):
+                if form.get("grant_type") == "authorization_code":
+                    self.redeem(form)
+                    return
+
                 if (
                     form.get("grant_type")
                     != "urn:ietf:params:oauth:grant-type:device_code"
@@ -243,5 +284,27 @@ class OidcProvider:
                             "id_token": provider.id_token(code["claims"]),
                         },
                     )
+
+            def redeem(self, form):
+                with provider.lock:
+                    grant = provider.grants.pop(form.get("code"), None)
+                verifier = form.get("code_verifier", "").encode()
+                challenge = b64url(hashlib.sha256(verifier).digest())
+                if (
+                    grant is None
+                    or grant["redirect_uri"] != form.get("redirect_uri")
+                    or grant["challenge"] != challenge
+                ):
+                    self.reply(400, {"error": "invalid_grant"})
+                    return
+
+                self.reply(
+                    200,
+                    {
+                        "access_token": secrets.token_urlsafe(16),
+                        "token_type": "Bearer",
+                        "id_token": provider.id_token(grant["claims"]),
+                    },
+                )
 
         return Handler

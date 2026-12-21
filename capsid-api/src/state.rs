@@ -1,14 +1,15 @@
 use std::{
     collections::HashSet,
-    net::{SocketAddr, TcpStream},
+    future,
+    net::{IpAddr, SocketAddr, TcpStream},
     os::fd::{AsFd, OwnedFd},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use axum::{
-    Json,
-    extract::connect_info::Connected,
+    Extension, Json,
+    extract::{ConnectInfo, connect_info::Connected},
     http::{HeaderMap, header},
     response::{IntoResponse, Response},
     serve,
@@ -25,20 +26,79 @@ use hyper::upgrade;
 use hyper_util::rt;
 use tokio::{net::UnixListener, sync::Semaphore, time};
 
-use crate::{activity, delegations, metrics, rates, sessions, sign_in, tokens::Caller, transfers};
+use crate::{
+    activity, delegations,
+    mcp::{Loopback, Mcp},
+    metrics, rates, sessions, sign_in,
+    tokens::Caller,
+    transfers,
+};
 
+// The client's socket, or for a connection an edge opened, the client's
+// address, which has no socket here, and the origin it reached the edge at.
 #[derive(Clone)]
-pub(crate) struct PeerSocket(pub(crate) Option<Arc<OwnedFd>>);
+pub(crate) struct PeerSocket {
+    socket: Option<Arc<OwnedFd>>,
+    client: Option<IpAddr>,
+    origin: Option<Arc<str>>,
+}
 
 impl PeerSocket {
     pub(crate) fn of(socket: impl AsFd) -> Self {
-        Self(socket.as_fd().try_clone_to_owned().ok().map(Arc::new))
+        Self {
+            socket: socket.as_fd().try_clone_to_owned().ok().map(Arc::new),
+            client: None,
+            origin: None,
+        }
+    }
+
+    pub(crate) fn edge(client: IpAddr, origin: String) -> Self {
+        Self {
+            socket: None,
+            client: Some(client),
+            origin: Some(origin.into()),
+        }
+    }
+
+    // A connection a sandbox's worker forwarded, whose sandbox has no socket
+    // or address here.
+    pub(crate) fn forwarded() -> Self {
+        Self {
+            socket: None,
+            client: None,
+            origin: None,
+        }
+    }
+
+    // The peer of the connections that the API opens to itself for a
+    // client, such as those of the MCP tools it calls: the same client and
+    // origin, with no socket of its own to watch.
+    pub(crate) fn loopback(&self) -> Self {
+        Self {
+            socket: None,
+            client: self.address(),
+            origin: self.origin.clone(),
+        }
+    }
+
+    // Where the client reached the API, such as https://capsid.example, when
+    // it came through an edge.
+    pub(crate) fn origin(&self) -> Option<&str> {
+        self.origin.as_deref()
+    }
+
+    pub(crate) fn socket(&self) -> Option<Arc<OwnedFd>> {
+        self.socket.clone()
     }
 
     // The address of a TCP peer; a Unix socket's peer has none.
-    pub(crate) fn address(&self) -> Option<SocketAddr> {
-        let socket = self.0.as_ref()?.try_clone().ok()?;
-        TcpStream::from(socket).peer_addr().ok()
+    pub(crate) fn address(&self) -> Option<IpAddr> {
+        if let Some(client) = self.client {
+            return Some(client);
+        }
+
+        let socket = self.socket.as_ref()?.try_clone().ok()?;
+        Some(TcpStream::from(socket).peer_addr().ok()?.ip())
     }
 }
 
@@ -47,6 +107,8 @@ impl Connected<serve::IncomingStream<'_, UnixListener>> for PeerSocket {
         Self::of(stream.io())
     }
 }
+
+pub(crate) type Connection = Option<Extension<ConnectInfo<PeerSocket>>>;
 
 #[derive(Clone)]
 pub(crate) struct ApiState {
@@ -79,6 +141,10 @@ pub(crate) struct ApiState {
 
     pub(crate) sign_ins: Arc<sign_in::SignIns>,
 
+    pub(crate) mcp: Arc<dyn Mcp>,
+
+    pub(crate) loopback: Arc<Loopback>,
+
     // Set for each request by its extractor; the router's own copy has none.
     pub(crate) caller: Option<Arc<Caller>>,
 }
@@ -96,6 +162,14 @@ impl ApiState {
         self.caller
             .as_deref()
             .ok_or_else(|| Error::internal("an API call ran outside a request"))
+    }
+
+    // Sign-ins run only on the leader, since they end by opening a session.
+    pub(crate) fn lead(&self) -> Result<()> {
+        if self.leadership.follows() {
+            return Err(Error::not_leader(self.leadership.leader_address()));
+        }
+        Ok(())
     }
 
     pub(crate) async fn call<R: Request>(&self, request: R) -> Result<R::Reply> {
@@ -137,14 +211,19 @@ impl ApiState {
     }
 }
 
-pub(crate) async fn client_disconnected(descriptor: Arc<OwnedFd>) -> Result<()> {
-    Ok(net::peer_closed(&*descriptor).await?)
+// Never, for a client whose socket is elsewhere; its relay ends when the
+// connection that carries it closes.
+pub(crate) async fn client_disconnected(descriptor: Option<Arc<OwnedFd>>) -> Result<()> {
+    match descriptor {
+        Some(descriptor) => Ok(net::peer_closed(&*descriptor).await?),
+        None => future::pending().await,
+    }
 }
 
 pub(crate) async fn proxy_session(
     upgraded: upgrade::Upgraded,
     mut guest: impl Stream,
-    descriptor: Arc<OwnedFd>,
+    descriptor: Option<Arc<OwnedFd>>,
 ) -> Result<()> {
     let mut client = rt::TokioIo::new(upgraded);
     let relay = async { net::copy(&mut client, &mut guest).await.map(|_| ()) };

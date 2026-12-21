@@ -42,11 +42,15 @@ pub fn upgrade_request(builder: request::Builder, protocol: &str) -> request::Bu
 }
 
 pub fn switching_protocols<B: Default>(protocol: &'static str) -> Response<B> {
+    switching_to(HeaderValue::from_static(protocol))
+}
+
+pub fn switching_to<B: Default>(protocol: HeaderValue) -> Response<B> {
     let mut response = Response::new(B::default());
     *response.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
     let headers = response.headers_mut();
     headers.insert(CONNECTION, HeaderValue::from_static("upgrade"));
-    headers.insert(UPGRADE, HeaderValue::from_static(protocol));
+    headers.insert(UPGRADE, protocol);
     response
 }
 

@@ -17,7 +17,7 @@ use hyper::{
     client::conn::http1,
     header::{self, HeaderName, HeaderValue},
     http::uri,
-    upgrade,
+    upgrade::{self, OnUpgrade},
 };
 use hyper_util::rt::TokioIo;
 use tokio::io;
@@ -25,6 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     admission::{Admission, Admitted},
+    api,
     body::{Download, ResponseBody, Upload},
     callers::Callers,
     clock::Clock,
@@ -134,6 +135,10 @@ async fn handle(
 
     let route = table.find(&host, &path).ok_or(Refusal::NoRoute)?;
     *found = Some(route.id);
+    if route.to == Destination::Api {
+        return api::answer(context, client, &host, origin.url(), request).await;
+    }
+
     let now = UnixMillis::now();
     let admitted = context
         .callers
@@ -144,7 +149,7 @@ async fn handle(
             if person.is_some() {
                 people::check_origin(&request, origin)?;
             } else if people::browses(&request) {
-                return Ok(people::sign_in(&request, origin));
+                return Ok(people::sign_in(&table, &request, origin));
             } else {
                 return Err(Refusal::Unauthorized);
             }
@@ -269,17 +274,7 @@ async fn handle(
         return Err(Refusal::Moving);
     }
 
-    if response.status() == StatusCode::SWITCHING_PROTOCOLS {
-        let (Some(mut protocol), Some(client)) = (protocol, upgraded) else {
-            return Err(Refusal::Failed);
-        };
-        if let Some(chosen) = hop::take_upgrade(response.headers_mut()) {
-            protocol = chosen;
-        }
-
-        let replica_side = upgrade::on(&mut response);
-        hop::strip(response.headers_mut()).map_err(|_| Refusal::Failed)?;
-        announce(response.headers_mut(), &protocol);
+    if let Some((client, replica_side)) = switched(&mut response, protocol, upgraded)? {
         tokio::spawn(async move {
             let _held = (lease, replica);
             if let Ok((client, replica)) = tokio::try_join!(client, replica_side) {
@@ -288,14 +283,42 @@ async fn handle(
                 let _ = net::relay(&mut client, &mut TokioIo::new(replica)).await;
             }
         });
-        let body = Empty::new().map_err(|never| match never {}).boxed();
-        return Ok(response.map(|_| body));
+        return Ok(response.map(|_| empty()));
     }
 
-    // A server may advertise a protocol in an ordinary response.
-    hop::take_upgrade(response.headers_mut());
-    hop::strip(response.headers_mut()).map_err(|_| Refusal::Failed)?;
     Ok(response.map(|incoming| Download::new(incoming, clock, meter, replica).boxed()))
+}
+
+// Readies the response to a request that asked to switch to `protocol`.
+// Once the server switched, the response names the protocol it chose, and
+// the client's and the server's upgrades come back to be joined.
+pub(crate) fn switched(
+    response: &mut Response<Incoming>,
+    protocol: Option<HeaderValue>,
+    client: Option<OnUpgrade>,
+) -> Result<Option<(OnUpgrade, OnUpgrade)>, Refusal> {
+    if response.status() != StatusCode::SWITCHING_PROTOCOLS {
+        // A server may advertise a protocol in an ordinary response.
+        hop::take_upgrade(response.headers_mut());
+        hop::strip(response.headers_mut()).map_err(|_| Refusal::Failed)?;
+        return Ok(None);
+    }
+
+    let (Some(mut protocol), Some(client)) = (protocol, client) else {
+        return Err(Refusal::Failed);
+    };
+    if let Some(chosen) = hop::take_upgrade(response.headers_mut()) {
+        protocol = chosen;
+    }
+
+    let server = upgrade::on(&mut *response);
+    hop::strip(response.headers_mut()).map_err(|_| Refusal::Failed)?;
+    announce(response.headers_mut(), &protocol);
+    Ok(Some((client, server)))
+}
+
+pub(crate) fn empty() -> ResponseBody {
+    Empty::new().map_err(|never| match never {}).boxed()
 }
 
 fn failed(error: &hyper::Error, clock: &Clock) -> Refusal {
@@ -369,17 +392,7 @@ fn prepare(
     let value = |text: &str| HeaderValue::from_str(text).map_err(|_| Refusal::Invalid);
     headers.insert(header::HOST, value(host)?);
     headers.insert(FORWARDED_HOST, value(host)?);
-    // A load balancer adds the client at the end of what the client sent, which
-    // could be anything.
-    let told = headers
-        .get_all(FORWARDED_FOR)
-        .iter()
-        .next_back()
-        .filter(|_| client.fronted)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.rsplit(',').next())
-        .and_then(|value| value.trim().parse().ok());
-    let address: IpAddr = told.unwrap_or(client.address);
+    let address = client_address(headers, client);
     headers.insert(FORWARDED_FOR, value(&address.to_string())?);
     let secure = client.tls || client.fronted;
     headers.insert(
@@ -392,8 +405,22 @@ fn prepare(
     Ok(())
 }
 
+// Where the client is. A load balancer adds the client at the end of what the
+// client sent, which could be anything.
+pub(crate) fn client_address(headers: &HeaderMap, client: Client) -> IpAddr {
+    headers
+        .get_all(FORWARDED_FOR)
+        .iter()
+        .next_back()
+        .filter(|_| client.fronted)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.rsplit(',').next())
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(client.address)
+}
+
 // The fields belong to one hop, so each hop writes its own.
-fn announce(headers: &mut HeaderMap, protocol: &HeaderValue) {
+pub(crate) fn announce(headers: &mut HeaderMap, protocol: &HeaderValue) {
     headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
     headers.insert(header::UPGRADE, protocol.clone());
 }

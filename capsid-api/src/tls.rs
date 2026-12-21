@@ -8,6 +8,7 @@ use std::{
 };
 
 use axum::{Extension, Router, extract::ConnectInfo};
+use capsid_client::Stream;
 use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
@@ -149,29 +150,42 @@ pub(crate) async fn serve(mut listener: Listener, app: Router, stop: Cancellatio
             },
         };
         let peer = PeerSocket::of(connection.stream.get_ref().0);
-        let service = TowerToHyperService::new(app.clone().layer(Extension(ConnectInfo(peer))));
-        let stop = stop.clone();
-        connections.spawn(async move {
-            let mut builder = http1::Builder::new();
-            builder
-                .timer(TokioTimer::new())
-                .header_read_timeout(HEADER_TIMEOUT);
-            let serving = builder
-                .serve_connection(TokioIo::new(connection), service)
-                .with_upgrades();
-            tokio::pin!(serving);
-            tokio::select! {
-                _ = serving.as_mut() => return,
-                () = stop.cancelled() => serving.as_mut().graceful_shutdown(),
-            }
-
-            // A client that drops mid-request is routine; nothing reports it.
-            let _ = serving.await;
-        });
+        connections.spawn(serve_connection(
+            connection,
+            app.clone(),
+            peer,
+            stop.clone(),
+        ));
     }
 
     drop(listener);
     while connections.join_next().await.is_some() {}
+}
+
+// Serves one connection until it closes, or until `stop` and its request
+// ends.
+pub(crate) async fn serve_connection(
+    stream: impl Stream + 'static,
+    app: Router,
+    peer: PeerSocket,
+    stop: CancellationToken,
+) {
+    let service = TowerToHyperService::new(app.layer(Extension(ConnectInfo(peer))));
+    let mut builder = http1::Builder::new();
+    builder
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_TIMEOUT);
+    let serving = builder
+        .serve_connection(TokioIo::new(stream), service)
+        .with_upgrades();
+    tokio::pin!(serving);
+    tokio::select! {
+        _ = serving.as_mut() => return,
+        () = stop.cancelled() => serving.as_mut().graceful_shutdown(),
+    }
+
+    // A client that drops mid-request is routine; nothing reports it.
+    let _ = serving.await;
 }
 
 // Waits until this node holds the controller identity that signs the API

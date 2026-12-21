@@ -669,7 +669,9 @@ dependencies = [
 name = "capsid"
 version = "0.1.0-alpha.3"
 dependencies = [
+ "axum",
  "base64 0.22.1",
+ "capsid-api",
  "capsid-attachment",
  "capsid-authority",
  "capsid-client",
@@ -687,6 +689,7 @@ dependencies = [
  "capsid-membership",
  "capsid-model",
  "capsid-nix",
+ "capsid-oidc",
  "capsid-p2p",
  "capsid-placement",
  "capsid-preparation",
@@ -697,6 +700,7 @@ dependencies = [
  "clap",
  "futures-util",
  "globset",
+ "http",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -712,6 +716,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "toml",
+ "url",
  "zeroize",
 ]
 
@@ -826,6 +831,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "percent-encoding",
  "russh",
  "russh-sftp",
  "rustls",
@@ -837,6 +843,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-util",
+ "url",
  "uuid",
  "zeroize",
 ]
@@ -6109,7 +6116,13 @@ version = "3.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1bc956cc52c2f4e749a22e0f8f88749ced0622a9743ea897dedc1ecf182c5036"
 dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "bytes",
  "futures",
+ "http",
+ "http-body",
+ "http-body-util",
  "indexmap",
  "jiff",
  "libc",
@@ -6117,15 +6130,18 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "process-wrap",
+ "rand 0.10.3",
  "rmcp-macros",
  "schemars",
  "serde",
  "serde_json",
  "serde_path_to_error",
+ "sse-stream",
  "thiserror 2.0.21",
  "tokio",
  "tokio-stream",
  "tokio-util",
+ "tower-service",
  "tracing",
  "unicode-general-category",
  "unicode-normalization",
@@ -6848,6 +6864,19 @@ dependencies = [
  "js-sys",
  "rsqlite-vfs",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "sse-stream"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c25ac7aff0abd1dbc474536e40416e1102c7dd9bfba0b9861c6d357f835dcfb4"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http-body",
+ "http-body-util",
+ "pin-project-lite",
 ]
 
 [[package]]

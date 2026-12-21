@@ -186,20 +186,17 @@ pub(crate) fn delegated(value: direct::Delegation) -> Response {
 // The client side of an upgraded attachment.
 pub(crate) struct Client {
     pub upgrade: OnUpgrade,
-    pub peer: Arc<OwnedFd>,
+    pub peer: Option<Arc<OwnedFd>>,
     pub proxy: bool,
 }
 
 impl Client {
     pub(crate) fn accept(
         request: &mut Request,
-        PeerSocket(peer): PeerSocket,
+        peer: &PeerSocket,
         protocol: &str,
         purpose: &str,
     ) -> Result<Self> {
-        let peer = peer.ok_or_else(|| {
-            Error::busy(format!("cannot retain {purpose} client socket identity"))
-        })?;
         if !hop::requests_upgrade(request.headers(), protocol) {
             return Err(Error::invalid(format!(
                 "{purpose} requires a {protocol} HTTP upgrade"
@@ -209,7 +206,7 @@ impl Client {
         Ok(Self {
             proxy: accepts_proxy(request.headers()),
             upgrade: upgrade::on(request),
-            peer,
+            peer: peer.socket(),
         })
     }
 

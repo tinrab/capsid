@@ -101,6 +101,10 @@ pub enum Target {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key_header: Option<String>,
     },
+
+    // The cluster's API, at the leading controller. The API checks each
+    // request itself, so the route is public.
+    Api,
 }
 
 impl fmt::Display for Target {
@@ -110,6 +114,7 @@ impl fmt::Display for Target {
             Self::Function { function } => write!(formatter, "function/{function}"),
             Self::Script { script } => write!(formatter, "script/{script}"),
             Self::Durable { durable, .. } => write!(formatter, "durable/{durable}"),
+            Self::Api => formatter.write_str("api"),
         }
     }
 }
@@ -215,6 +220,14 @@ impl Validate for RouteSpec {
         }
 
         validate_path(&self.path)?;
+        if self.target == Target::Api
+            && (self.access != Access::Public || self.path != "/" || self.sticky_header.is_some())
+        {
+            return Err(Error::invalid(
+                "a route to the API is public, has the path /, and no sticky header; the API checks each request itself",
+            ));
+        }
+
         if let Some(header) = &self.sticky_header {
             validate_header("sticky_header", header, "x-conversation")?;
         }
@@ -674,6 +687,8 @@ pub enum Destination {
         // By index; their number is the class's shard count.
         shards: Vec<ShardRoute>,
     },
+
+    Api,
 
     // What the route names is gone, or isn't there yet.
     Missing,

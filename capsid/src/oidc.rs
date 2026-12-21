@@ -70,7 +70,7 @@ struct Settings {
 #[derive(Subcommand)]
 enum Command {
     #[command(
-        about = "Adds an OpenID Connect provider that people sign in through with `capsid login`; it must offer the device authorization grant"
+        about = "Adds an OpenID Connect provider that people sign in through with `capsid login`; it must offer the device authorization grant, or with --browser an authorization endpoint"
     )]
     Create {
         name: Name,
@@ -86,6 +86,12 @@ enum Command {
             help = "A file holding the client secret, for a confidential client; it is sealed and never shown again"
         )]
         client_secret_file: Option<PathBuf>,
+
+        #[arg(
+            long,
+            help = "People also sign in through it in a browser, at the route to the API; its application lists https://HOST/oauth/callback as a redirect URI"
+        )]
+        browser: bool,
 
         #[command(flatten)]
         settings: Settings,
@@ -110,6 +116,16 @@ enum Command {
         )]
         no_ca_file: bool,
 
+        #[arg(long, help = "People also sign in through it in a browser")]
+        browser: bool,
+
+        #[arg(
+            long,
+            conflicts_with = "browser",
+            help = "People sign in through it only with a device code"
+        )]
+        no_browser: bool,
+
         #[command(flatten)]
         settings: Settings,
     },
@@ -126,7 +142,7 @@ enum Command {
     },
 
     #[command(
-        about = "Writes what a person needs for `capsid login FILE`: the cluster's CA, its controllers, and the provider; it holds no secret"
+        about = "Writes what a person needs for `capsid login FILE`: the URL of the cluster's API or its CA and controllers, and the provider; it holds no secret"
     )]
     SignInFile {
         target: String,
@@ -134,8 +150,14 @@ enum Command {
         #[arg(long, help = "Where to write the file; standard output by default")]
         output: Option<PathBuf>,
 
-        #[arg(long = "server", value_parser = token::parse_server, help = "A controller's network API as NODE=HOST:PORT; by default the controllers that answer")]
+        #[arg(long = "server", value_parser = token::parse_server, conflicts_with = "url", help = "A controller's network API as NODE=HOST:PORT; by default the controllers that answer")]
         servers: Vec<Server>,
+
+        #[arg(
+            long,
+            help = "The URL of the cluster's route to the API, such as https://capsid.example, which the file names instead of the CA and controllers"
+        )]
+        url: Option<String>,
     },
 }
 
@@ -154,6 +176,7 @@ pub(crate) async fn run(args: OidcArgs, client: &Client, output: Output) -> Resu
             issuer,
             client_id,
             client_secret_file,
+            browser,
             settings,
         } => {
             let spec = ProviderSpec {
@@ -171,6 +194,7 @@ pub(crate) async fn run(args: OidcArgs, client: &Client, output: Output) -> Resu
                     .map(fs::read_to_string)
                     .transpose()?,
                 session_ttl_ms: settings.session_ttl.map(millis),
+                browser,
             };
             let provider: Provider = client.post(route::OIDC_PROVIDERS, &spec).await?;
             output.describe(&provider)?;
@@ -180,6 +204,8 @@ pub(crate) async fn run(args: OidcArgs, client: &Client, output: Output) -> Resu
             client_id,
             client_secret_file,
             no_ca_file,
+            browser,
+            no_browser,
             settings,
         } => {
             let roots = match (no_ca_file, settings.ca_file) {
@@ -195,6 +221,7 @@ pub(crate) async fn run(args: OidcArgs, client: &Client, output: Output) -> Resu
                 domains: (!settings.domains.is_empty()).then_some(settings.domains),
                 roots,
                 session_ttl_ms: settings.session_ttl.map(millis),
+                browser: (browser || no_browser).then_some(browser),
             };
             let provider: Provider = client.post(&route::oidc_provider(&target), &update).await?;
             output.describe(&provider)?;
@@ -229,16 +256,20 @@ pub(crate) async fn run(args: OidcArgs, client: &Client, output: Output) -> Resu
             target,
             output: path,
             servers,
+            url,
         } => {
             let provider: Provider = client.get(&route::oidc_provider(&target)).await?;
-            let mut file = Credentials::new(
-                token::cluster_ca(client).await?,
-                token::servers(client, servers).await?,
-                None,
-                None,
-            );
+            let mut file = match url {
+                Some(url) => Credentials::at(url, None, None),
+                None => Credentials::new(
+                    token::cluster_ca(client).await?,
+                    token::servers(client, servers).await?,
+                    None,
+                    None,
+                ),
+            };
             file.sign_in = Some(SignIn {
-                provider: provider.name.to_string(),
+                provider: Some(provider.name.to_string()),
                 project: provider.project_name,
             });
             if let Some(path) = path {

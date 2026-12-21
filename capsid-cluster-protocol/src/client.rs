@@ -27,8 +27,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::{TlsConnector, client::TlsStream};
 
 use crate::{
-    ATTACHMENT_PROTOCOL, CLUSTER_HOST, Claim, Controller, HttpError, LEADER_HEADER, Link,
-    REQUEST_TIMEOUT, Route, Traffic, connect,
+    CLUSTER_HOST, Controller, HttpError, LEADER_HEADER, Link, REQUEST_TIMEOUT, Route, Traffic,
+    connect,
 };
 
 type Exchange = (
@@ -36,7 +36,7 @@ type Exchange = (
     Connection<TokioIo<TlsStream<Attachment>>, Full<Bytes>>,
 );
 
-const ATTACHMENT_TIMEOUT: Duration = Duration::from_secs(3);
+const UPGRADE_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub(crate) const MAX_ATTEMPTS: usize = 8;
 
@@ -71,14 +71,27 @@ async fn handshake(
         .map_err(HttpError::from)?)
 }
 
-pub async fn attachment_connect(
+// Takes a connection to the leading controller over for `protocol`, with the
+// request `body` of `route`.
+pub async fn upgrade_connect(
     root: &StateRoot,
     info: &Info,
     credentials: Credentials<'_>,
-    claim: &Claim,
+    route: Route,
+    protocol: &'static str,
+    body: &impl Serialize,
 ) -> Result<TokioIo<Upgraded>> {
+    let body = Bytes::from(serde_json::to_vec(body)?);
     any_controller(root, info, |target| {
-        attachment_once(root, info, target, credentials, claim)
+        upgrade_once(
+            root,
+            info,
+            target,
+            credentials,
+            route,
+            protocol,
+            body.clone(),
+        )
     })
     .await
 }
@@ -102,39 +115,51 @@ where
     Err(last.unwrap_or_else(|| Error::busy("no controller is known")))
 }
 
-async fn attachment_once(
+async fn upgrade_once(
     root: &StateRoot,
     info: &Info,
     target: Controller,
     credentials: Credentials<'_>,
-    claim: &Claim,
+    route: Route,
+    protocol: &'static str,
+    body: Bytes,
 ) -> Result<TokioIo<Upgraded>> {
-    let body = serde_json::to_vec(claim)?;
-    capsid_host::with_deadline(ATTACHMENT_TIMEOUT, "worker attachment handshake", async {
-        let route = Route::Attachment;
+    capsid_host::with_deadline(UPGRADE_TIMEOUT, "controller upgrade handshake", async {
         let (mut sender, connection) =
             handshake(root, info, target, route, Some(credentials)).await?;
-        let connection =
-            ServiceTask::<Error>::spawn("worker attachment connection", |_| async move {
-                let _ = connection.with_upgrades().await;
-                Ok(())
-            });
+        let connection = ServiceTask::<Error>::spawn("controller upgrade", |_| async move {
+            let _ = connection.with_upgrades().await;
+            Ok(())
+        });
         let request = net::upgrade_request(
             Request::builder()
                 .method(route.method())
                 .uri(route.path())
                 .header(HOST, CLUSTER_HOST),
-            ATTACHMENT_PROTOCOL,
+            protocol,
         )
-        .body(Full::new(Bytes::from(body)))
+        .body(Full::new(body))
         .map_err(HttpError::from)?;
-        let Upgrade::Switched(upgraded) =
-            net::upgrade(&mut sender, request, ATTACHMENT_PROTOCOL).await?
-        else {
-            return Err(Error::denied("worker attachment was rejected"));
-        };
-        drop(connection);
-        Ok(upgraded)
+        match net::upgrade(&mut sender, request, protocol).await? {
+            Upgrade::Switched(upgraded) => {
+                drop(connection);
+                Ok(upgraded)
+            }
+            Upgrade::Refused(response) => {
+                let status = response.status();
+                if status == StatusCode::MISDIRECTED_REQUEST {
+                    let leader = header(response.headers(), LEADER_HEADER).map(str::to_owned);
+                    return Err(Error::not_leader(leader));
+                }
+
+                let bytes = Limited::new(response.into_body(), route.response_limit())
+                    .collect()
+                    .await
+                    .map_err(HttpError::Body)?
+                    .to_bytes();
+                Err(Error::response(status, &bytes))
+            }
+        }
     })
     .await?
 }

@@ -16,7 +16,7 @@ fn test_sessions_authenticate_by_digest_until_revoked_or_expired() -> Result {
     let okta = provider(Some(project))?;
     store.create_oidc(&keyring, &okta, None)?;
     let opened = session(okta.id, project, NOW);
-    assert_eq!(store.open_session(&opened, "aaaa")?, []);
+    assert_eq!(store.open_session(&opened, "aaaa", None)?, []);
     assert_eq!(
         store.authenticate_session(opened.id, "aaaa", NOW)?,
         Some(opened.clone())
@@ -40,18 +40,18 @@ fn test_a_sign_in_past_the_limit_revokes_the_oldest_and_prunes_expired() -> Resu
     let okta = provider(Some(project))?;
     store.create_oidc(&keyring, &okta, None)?;
     let expired = session(okta.id, project, UnixMillis::from_ms(1));
-    store.open_session(&expired, "x")?;
+    store.open_session(&expired, "x", None)?;
     let mut opened = Vec::new();
     for second in 0..MAX_SESSIONS_PER_PERSON {
         let at = NOW.after(u64::try_from(second)? * SECOND_MS);
         let session = session(okta.id, project, at);
-        assert_eq!(store.open_session(&session, "x")?, []);
+        assert_eq!(store.open_session(&session, "x", None)?, []);
         opened.push(session);
     }
     assert!(store.find_session(expired.id).is_err());
 
     let last = session(okta.id, project, NOW.after(60 * SECOND_MS));
-    let revoked = store.open_session(&last, "x")?;
+    let revoked = store.open_session(&last, "x", None)?;
     assert_eq!(
         revoked.iter().map(|session| session.id).collect::<Vec<_>>(),
         [opened[0].id]

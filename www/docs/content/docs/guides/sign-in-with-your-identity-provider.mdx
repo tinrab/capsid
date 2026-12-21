@@ -13,6 +13,7 @@ The provider never redirects to the person's machine, so it works over SSH and o
 
 Make a client at the provider that may use the device authorization grant, and note its client ID and secret.
 The provider must publish a discovery document at `ISSUER/.well-known/openid-configuration` that names a `device_authorization_endpoint`.
+A provider that signs people in only [in a browser](#sign-in-in-a-browser) needs an `authorization_endpoint` instead.
 
 ### Okta
 
@@ -71,6 +72,12 @@ capsid --project shop oidc sign-in-file corp > corp.json
 ```
 
 Put it where people can download it, such as a wiki page.
+With [a route to the API](/docs/reference/route#the-api), `--url https://capsid.acme.example` writes the route's URL in place of the CA and addresses, and people can skip the file:
+
+```sh
+capsid login --url https://capsid.acme.example --provider corp --provider-project shop
+```
+
 `capsid login` reads a sign-in file whatever its permissions, and refuses one that holds a token.
 
 ## Sign in
@@ -90,6 +97,19 @@ It lasts 12 hours, or what the provider's `--session-ttl` sets.
 `capsid whoami` shows the person, their groups, and when the session ends.
 
 When the session ends, commands fail with `; run capsid login`, and `capsid login` alone signs in again through the active context.
+
+## Sign in in a browser
+
+The cluster's providers can also sign people in in a browser, at the route to the API.
+For a provider of the cluster named `corp`, add `https://capsid.acme.example/oauth/callback` to the application's redirect URIs at the provider, then:
+
+```sh
+capsid oidc set corp --cluster --browser
+capsid login --url https://capsid.acme.example
+```
+
+The CLI opens the browser, or prints the link to open.
+Apps that act for people, such as MCP clients, sign them in the same way; [OAuth](/docs/reference/oauth) has the details.
 
 ## See and end sessions
 

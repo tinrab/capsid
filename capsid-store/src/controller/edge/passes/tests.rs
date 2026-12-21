@@ -35,7 +35,7 @@ impl World {
         let okta = provider(Some(project))?;
         store.create_oidc(&keyring, &okta, None)?;
         let session = session(okta.id, project, NOW);
-        store.open_session(&session, "aaaa")?;
+        store.open_session(&session, "aaaa", None)?;
         let spec = serde_json::from_value(serde_json::json!({
             "host": HOST,
             "access": "people",

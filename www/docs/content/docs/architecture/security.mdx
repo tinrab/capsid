@@ -67,6 +67,30 @@ The daemon's Unix socket has no login, and whoever can open it is an administrat
 Capsid puts it in a directory that only the daemon's user can enter.
 The network API needs a token.
 
+## The API on the internet
+
+A [route to the API](/docs/reference/route#the-api) lets anyone on the internet send requests to the leader.
+Only a cluster administrator can make one.
+Each request still needs a token's or a session's bearer, which is 256 bits, so guessing one isn't the risk.
+A flood of requests is: an edge takes at most 16,384 connections and the API limits sign-ins from each address, but nothing else slows one client down.
+
+The edge connects to the leader with its worker's certificate, and the leader serves such a connection only for a worker that may be an edge, and only for the route's host.
+The client's address that the edge names counts only for those connections.
+
+## Apps that act for people
+
+At the route to the API, Capsid is an [OAuth](/docs/reference/oauth) authorization server, and a person can let an app act with their roles.
+An app's name is its own claim, so the page that asks the person names what the app can't fake: the host of its metadata document, or that it registered itself, and the host it sends the person back to.
+It warns when the app goes back only to a program on the person's computer, which any program there could be.
+A cookie ties the steps of a sign-in to the browser that began it, and every step's page forbids framing and scripts.
+
+The controller fetches an app's metadata document from the internet, so a `client_id` could point it into its own network.
+It resolves the name itself, keeps only public addresses, connects to those, and follows no redirect.
+
+An app's access token lasts an hour, and its refresh token turns into a new one at each use; an old one used again ends the session, since someone else may hold it.
+A token granted at the edge's address works only there, or on the controllers' own API.
+Codes, refresh tokens, and bearers are kept as SHA-256 digests.
+
 ## Secrets on disk
 
 The database holds secrets only in encrypted form.

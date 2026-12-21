@@ -1,7 +1,7 @@
 use std::fmt;
 
 use capsid_core::{
-    Category, len_u64,
+    Category, is_default, len_u64,
     units::{DAY_MS, HOUR_MS, KIB, MINUTE_MS},
 };
 use serde::{Deserialize, Serialize};
@@ -10,6 +10,7 @@ use crate::{
     Name, OidcId, ProjectId, SessionId, Validate,
     access::Principal,
     error::{Error, Result},
+    oauth::Grant,
     time::UnixMillis,
 };
 
@@ -82,6 +83,11 @@ pub struct Provider {
 
     pub session_ttl_ms: u64,
 
+    // People sign in through it in a browser too: its application lets the
+    // browser come back to the API's `/oauth/callback`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub browser: bool,
+
     pub created_at: UnixMillis,
 
     pub created_by: Principal,
@@ -117,6 +123,9 @@ pub struct ProviderSpec {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_ttl_ms: Option<u64>,
+
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub browser: bool,
 }
 
 impl fmt::Debug for ProviderSpec {
@@ -175,6 +184,9 @@ pub struct ProviderUpdate {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_ttl_ms: Option<u64>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<bool>,
 }
 
 impl fmt::Debug for ProviderUpdate {
@@ -221,6 +233,10 @@ impl ProviderUpdate {
 
         if let Some(ttl) = self.session_ttl_ms {
             provider.session_ttl_ms = ttl;
+        }
+
+        if let Some(browser) = self.browser {
+            provider.browser = browser;
         }
 
         validate_settings(
@@ -352,11 +368,26 @@ pub struct Session {
     // The address the sign-in came from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer: Option<String>,
+
+    // The OAuth client the person let act for them, and the resource it
+    // asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<Grant>,
+
+    // Until when the current access token works, when it ends before the
+    // session; the client gets the next with its refresh token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_expires_at: Option<UnixMillis>,
 }
 
 impl Session {
     pub fn usable(&self, now: UnixMillis) -> bool {
         self.revoked_at.is_none() && now < self.expires_at
+    }
+
+    // Whether the session's current access token works at `now`.
+    pub fn accessible(&self, now: UnixMillis) -> bool {
+        self.usable(now) && self.access_expires_at.is_none_or(|expires| now < expires)
     }
 }
 
@@ -391,7 +422,7 @@ pub enum SignInLine {
 
     // The session, with its bearer, shown only here.
     Session {
-        session: Session,
+        session: Box<Session>,
 
         bearer: String,
     },
@@ -428,6 +459,7 @@ mod tests {
             domains: vec!["acme.example".to_owned()],
             roots: None,
             session_ttl_ms: None,
+            browser: false,
         }
     }
 

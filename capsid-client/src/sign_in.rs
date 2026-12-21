@@ -58,7 +58,7 @@ impl Client {
                         deadline = Duration::from_millis(left) + CONTROL_TIMEOUT;
                         shown(&line)?;
                     }
-                    SignInLine::Session { session, bearer } => return Ok((session, bearer)),
+                    SignInLine::Session { session, bearer } => return Ok((*session, bearer)),
                     SignInLine::Failed { failure, reason } => {
                         return Err(Error::failure(failure, reason));
                     }

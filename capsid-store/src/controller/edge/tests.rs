@@ -533,3 +533,40 @@ fn test_a_script_route_reaches_the_control_port_of_the_projects_script_host() ->
     );
     Ok(())
 }
+
+#[test]
+fn test_a_cluster_has_one_public_route_to_the_api() -> Result {
+    let mut store = testing::store()?;
+    // The project may not have public routes of its own.
+    profile(&mut store, "any", false)?;
+    let acme = project(&mut store, "acme", Some("customer"))?;
+    let api = |host: &str| -> Result<Valid<RouteSpec>> {
+        Ok(Valid::create(serde_json::from_value(serde_json::json!({
+            "host": host,
+            "target": {"kind": "api"},
+            "access": "public",
+        }))?)?)
+    };
+    // The API checks each request itself, so its route takes no key.
+    let keyed: RouteSpec = serde_json::from_value(serde_json::json!({
+        "host": "capsid.example",
+        "target": {"kind": "api"},
+    }))?;
+    assert!(Valid::create(keyed).is_err());
+    put(&mut store, acme, "api", api("capsid.example")?)??;
+    // Changing it keeps it the only one.
+    put(&mut store, acme, "api", api("capsid.example")?)??;
+    let second = put(&mut store, acme, "other", api("other.example")?)?;
+    assert_eq!(refused(second), Some(Category::Conflict));
+
+    store.set_scope(Scope::All);
+    let table = store.edge_table(NOW)?;
+    let route = table.routes.first().ok_or("missing route")?;
+    assert_eq!(
+        (&route.to, route.access),
+        (&Destination::Api, Access::Public)
+    );
+    assert!(store.serves_api("capsid.example")?);
+    assert!(!store.serves_api("other.example")?);
+    Ok(())
+}

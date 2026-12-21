@@ -2,12 +2,14 @@ use std::iter;
 
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
+use capsid_host::secret::{Keyring, Value};
 use capsid_model::{
-    SessionId,
+    ProjectId, SessionId,
     access::{Action, Bearer, Object, ObjectKind, Principal, Subject, Verb},
     activity::Entry,
     api::route,
     ca::Signed,
+    oauth::{ACCESS_TTL_MS, Grant},
     oidc::{CURRENT_SESSION, Provider, Session, SignInRequest, SshCertificateRequest},
     time::UnixMillis,
 };
@@ -44,16 +46,31 @@ impl Request for Find {
             .map(|path| store.find_project(path))
             .transpose()?
             .map(|project| project.id);
-        let (provider, secret) =
-            store.sign_in_provider(context.keyring, project, &self.request.provider)?;
-        let secret = secret
-            .map(|secret| String::from_utf8(secret.expose().to_vec()).map(Zeroizing::new))
-            .transpose()
-            .map_err(|error| {
-                Error::internal("an OIDC provider's client secret is not text").with_source(error)
-            })?;
-        Ok(Found { provider, secret })
+        found(store, context.keyring, project, &self.request.provider)
     }
+}
+
+// A provider by its name or ID, with its client secret, which the store keeps
+// as bytes.
+pub(crate) fn found(
+    store: &ControllerStore,
+    keyring: &Keyring,
+    project: Option<ProjectId>,
+    name: &str,
+) -> Result<Found> {
+    let (provider, secret) = store.sign_in_provider(keyring, project, name)?;
+    Ok(Found {
+        provider,
+        secret: secret.map(text).transpose()?,
+    })
+}
+
+fn text(secret: Value) -> Result<Zeroizing<String>> {
+    String::from_utf8(secret.expose().to_vec())
+        .map(Zeroizing::new)
+        .map_err(|error| {
+            Error::internal("an OIDC provider's client secret is not text").with_source(error)
+        })
 }
 
 // Opens a session for a person the provider vouched for, once they hold a
@@ -81,49 +98,85 @@ impl Request for Open {
             person,
             peer,
         } = self;
-        let store = context.store;
-        let now = context.wall;
-        let subject = Subject::Person {
-            provider: provider.id,
-            name: person.name.clone(),
-        };
-        let groups = person
-            .groups
-            .iter()
-            .map(|name| Subject::Group {
-                provider: provider.id,
-                name: name.clone(),
-            })
-            .collect::<Vec<_>>();
-        if !holds_a_role(store, iter::once(&subject).chain(&groups), now)? {
-            return Err(Error::denied(format!(
-                "{} holds no role through {}",
-                person.name, provider.name
-            )));
-        }
-
-        let session = Session {
-            id: SessionId::new(),
-            provider: provider.id,
-            provider_name: provider.name.to_string(),
-            project: provider.project,
-            person: person.name,
-            groups: person.groups,
-            created_at: now,
-            expires_at: now.after(provider.session_ttl_ms),
-            revoked_at: None,
-            peer,
-        };
-        let secret = new_secret()?;
-        store.open_session(&session, &secret_digest(&secret))?;
-        store.record_activity(&entry(&session))?;
-        let bearer = Bearer::Session {
-            id: session.id,
-            secret,
-        }
-        .encode();
-        Ok(Opened { session, bearer })
+        open(context.store, &provider, person, peer, None, context.wall)
     }
+}
+
+// A client's grant, which a session of an OAuth client records, with the
+// digest of its first refresh token.
+pub(crate) struct Granted {
+    pub grant: Grant,
+
+    pub refresh_sha256: String,
+}
+
+pub(crate) fn require_a_role(
+    store: &ControllerStore,
+    provider: &Provider,
+    person: &Person,
+    now: UnixMillis,
+) -> Result<()> {
+    let subject = Subject::Person {
+        provider: provider.id,
+        name: person.name.clone(),
+    };
+    let groups = person
+        .groups
+        .iter()
+        .map(|name| Subject::Group {
+            provider: provider.id,
+            name: name.clone(),
+        })
+        .collect::<Vec<_>>();
+    if !holds_a_role(store, iter::once(&subject).chain(&groups), now)? {
+        return Err(Error::denied(format!(
+            "{} holds no role through {}",
+            person.name, provider.name
+        )));
+    }
+    Ok(())
+}
+
+// Opens a session for a person who holds a role; a session of a grant has
+// an access token that lasts an hour, and a refresh token for the next.
+pub(crate) fn open(
+    store: &mut ControllerStore,
+    provider: &Provider,
+    person: Person,
+    peer: Option<String>,
+    granted: Option<Granted>,
+    now: UnixMillis,
+) -> Result<Opened> {
+    require_a_role(store, provider, &person, now)?;
+    let expires_at = now.after(provider.session_ttl_ms);
+    let (grant, refresh) = granted
+        .map(|granted| (granted.grant, granted.refresh_sha256))
+        .unzip();
+    let session = Session {
+        id: SessionId::new(),
+        provider: provider.id,
+        provider_name: provider.name.to_string(),
+        project: provider.project,
+        person: person.name,
+        groups: person.groups,
+        created_at: now,
+        expires_at,
+        revoked_at: None,
+        peer,
+        access_expires_at: grant
+            .is_some()
+            .then(|| now.after(ACCESS_TTL_MS).min(expires_at)),
+        grant,
+    };
+    let secret = new_secret()?;
+    store.open_session(&session, &secret_digest(&secret), refresh.as_deref())?;
+    store.record_activity(&entry(&session))?;
+    let bearer = Bearer::Session {
+        id: session.id,
+        secret,
+    }
+    .encode();
+    Ok(Opened { session, bearer })
 }
 
 fn holds_a_role<'a>(

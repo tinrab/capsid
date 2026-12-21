@@ -50,8 +50,15 @@ pub(crate) enum Command {
         )]
         credentials: Option<PathBuf>,
 
-        #[arg(long = "server", value_parser = parse_server, requires = "credentials", help = "A controller's network API as NODE=HOST:PORT; by default the credentials name the controller that answers")]
+        #[arg(long = "server", value_parser = parse_server, requires = "credentials", conflicts_with = "url", help = "A controller's network API as NODE=HOST:PORT; by default the credentials name the controller that answers")]
         servers: Vec<Server>,
+
+        #[arg(
+            long,
+            requires = "credentials",
+            help = "The URL of the cluster's route to the API, such as https://capsid.example, which the credentials name instead of controllers"
+        )]
+        url: Option<String>,
 
         #[command(flatten)]
         request: RequestArgs,
@@ -124,6 +131,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             ttl,
             credentials,
             servers: given,
+            url,
             request,
         } => {
             let request = CreateTokenRequest {
@@ -136,12 +144,16 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let created: Created = client.post(route::TOKENS, &request).await?;
             let project = created.token.project_name.clone();
             if let Some(path) = credentials {
-                Credentials::new(
-                    cluster_ca(client).await?,
-                    servers(client, given).await?,
-                    Some(created.bearer.clone()),
-                    project,
-                )
+                let bearer = Some(created.bearer.clone());
+                match url {
+                    Some(url) => Credentials::at(url, bearer, project),
+                    None => Credentials::new(
+                        cluster_ca(client).await?,
+                        servers(client, given).await?,
+                        bearer,
+                        project,
+                    ),
+                }
                 .write(&path)?;
                 output.progress(format_args!(
                     "token {} ({}) written to {}",
@@ -201,6 +213,11 @@ fn refresh_servers(path: &Path, whoami: &Whoami) -> Result<bool> {
     }
 
     let mut credentials = Credentials::read(path)?;
+    // The route to the API names no controller.
+    if credentials.url.is_some() {
+        return Ok(false);
+    }
+
     let servers: Vec<Server> = whoami
         .api_endpoints
         .iter()

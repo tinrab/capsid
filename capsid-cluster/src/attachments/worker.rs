@@ -13,7 +13,7 @@ use capsid_attachment::{
     MAX_LOG_WAIT, Operation, Target, Ticket, direct::Handshake, ledger,
 };
 use capsid_attempt::{Snapshot, SupervisorConfig};
-use capsid_cluster_protocol::Claim;
+use capsid_cluster_protocol::{ATTACHMENT_PROTOCOL, Claim, Route};
 use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, diagnostic::Repeated, len_u64};
 use capsid_durable_storage::{Shards, Turn};
 use capsid_error::{Error, Result};
@@ -519,10 +519,12 @@ async fn serve(
     // Claim transport capacity before any guest side effect. A ticket that cannot
     // obtain a stream expires unclaimed, so the controller knows it never started.
     let member = load_membership(root, Role::Worker)?;
-    let channel = capsid_cluster_protocol::attachment_connect(
+    let channel = capsid_cluster_protocol::upgrade_connect(
         root,
         &member.cluster,
         member.credentials(),
+        Route::Attachment,
+        ATTACHMENT_PROTOCOL,
         &Claim {
             session,
             ticket: ticket.id,

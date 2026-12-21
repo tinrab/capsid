@@ -15,7 +15,8 @@ const API_VERSION = '1';
 export interface ConnectOptions {
   // The daemon's Unix socket, such as `/run/capsid/api.sock`.
   socket?: string;
-  // An HTTP or HTTPS URL of a controller, with `token` and `ca`.
+  // An HTTP or HTTPS URL of a controller or of the cluster's route to the
+  // API, with `token`, and `ca` when the host's roots don't hold its issuer.
   url?: string;
   token?: string;
   ca?: string;
@@ -35,10 +36,13 @@ export interface Connection {
   close(): void;
 }
 
+// Either the URL of the cluster's route to the API, or its controllers with
+// the CA that signs their certificates.
 interface Credentials {
   version: number;
-  ca_certificate: string;
-  servers: Server[];
+  url?: string;
+  ca_certificate?: string;
+  servers?: Server[];
   token?: string;
   project?: string;
 }
@@ -53,7 +57,8 @@ function headers(project: string | undefined): Record<string, string> {
 
 function readCredentials(path: string): Credentials {
   const credentials = JSON.parse(readFileSync(path, 'utf8')) as Credentials;
-  if (credentials.version !== 1 || credentials.servers.length === 0) {
+  const named = credentials.url !== undefined || (credentials.servers ?? []).length > 0;
+  if (credentials.version !== 1 || !named) {
     throw new InvalidInput('invalid_input', `${path} isn't a credentials file of version 1`);
   }
   return credentials;
@@ -81,6 +86,14 @@ export async function connect(options: ConnectOptions = {}): Promise<Connection>
   if (path !== undefined) {
     const credentials = readCredentials(path);
     // A file that signs a person in needs the CLI, which keeps the session.
+    if (credentials.token !== undefined && credentials.url !== undefined) {
+      return connection({
+        url: credentials.url,
+        token: credentials.token,
+        prefix: '/v1',
+        headers: headers(project ?? credentials.project),
+      });
+    }
     if (credentials.token !== undefined) {
       return connection({
         servers: credentials.servers,

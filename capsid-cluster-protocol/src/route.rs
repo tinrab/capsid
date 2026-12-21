@@ -47,12 +47,14 @@ pub enum Route {
     DatasetUpload,
     Blobs,
     ProjectApi,
+    GuestApi,
     Egress,
     EgressCredential,
     Guest,
     Edge,
     EdgeCertificate,
     EdgePass,
+    EdgeApi,
     LogSinks,
     LedgerKey,
     DirectAttachment,
@@ -115,7 +117,7 @@ const fn by_role(role: Role, worker: &'static str, proxy: &'static str) -> &'sta
 }
 
 impl Route {
-    const ALL: [Self; 41] = [
+    const ALL: [Self; 43] = [
         Self::Raft,
         Self::JoinController,
         Self::ControllerArtifact,
@@ -141,12 +143,14 @@ impl Route {
         Self::DatasetUpload,
         Self::Blobs,
         Self::ProjectApi,
+        Self::GuestApi,
         Self::Egress,
         Self::EgressCredential,
         Self::Guest,
         Self::Edge,
         Self::EdgeCertificate,
         Self::EdgePass,
+        Self::EdgeApi,
         Self::LogSinks,
         Self::LedgerKey,
         Self::DirectAttachment,
@@ -220,6 +224,9 @@ impl Route {
                 response_limit: GUEST_RESPONSE_LIMIT,
                 ..post("/worker/v1/project-api", Leader, Bulk, BODY_LIMIT)
             },
+            // Takes the connection over for a sandbox's request to the project
+            // API that upgrades, such as an exec.
+            Self::GuestApi => post("/worker/v1/guest-api", Leader, Bulk, BODY_LIMIT),
             Self::Egress => Attributes {
                 response_limit: EGRESS_RESPONSE_LIMIT,
                 ..post("/worker/v1/egress", Leader, Bulk, EGRESS_BODY_LIMIT)
@@ -245,6 +252,8 @@ impl Route {
             },
             Self::EdgeCertificate => leader("/worker/v1/edge-certificate"),
             Self::EdgePass => leader("/worker/v1/edge-pass"),
+            // Takes the connection over for one request to the API.
+            Self::EdgeApi => post("/worker/v1/edge-api", Leader, Bulk, BODY_LIMIT),
             Self::LogSinks => Attributes {
                 response_limit: EXECUTION_BODY_LIMIT,
                 ..leader("/worker/v1/log-sinks")

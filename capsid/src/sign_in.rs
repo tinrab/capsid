@@ -7,7 +7,7 @@ use std::{
     process::{Command as Process, ExitCode},
 };
 
-use capsid_client::{Client, Credentials};
+use capsid_client::{Client, Credentials, SignIn};
 use capsid_core::{Category, ErrorReport, IgnoreNotFound, files};
 use capsid_error::{Error, Result};
 use capsid_host::atomic_json;
@@ -18,18 +18,40 @@ use capsid_model::{
     time::UnixMillis,
 };
 use clap::{Args, Subcommand};
+use url::Url;
 
 use crate::{
-    context,
+    browser, context,
     output::{self, Output, Table},
 };
 
 #[derive(Args)]
 pub(crate) struct LoginArgs {
     #[arg(
+        conflicts_with = "url",
         help = "A sign-in file from `capsid oidc sign-in-file`; the context it makes is named by --context, or after the provider. Without one, signs in again through the selected context"
     )]
     file: Option<PathBuf>,
+
+    #[arg(
+        long,
+        help = "The URL of the cluster's route to the API, such as https://capsid.example, in place of a sign-in file; the person signs in in a browser"
+    )]
+    url: Option<String>,
+
+    #[arg(
+        long,
+        requires = "url",
+        help = "A provider to sign in through with a device code, in place of a browser"
+    )]
+    provider: Option<String>,
+
+    #[arg(
+        long = "provider-project",
+        requires = "url",
+        help = "The project whose provider it is, when it isn't the cluster's; in a browser, the project whose providers are offered besides the cluster's"
+    )]
+    provider_project: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -55,7 +77,17 @@ pub(crate) async fn login(
         let Some(sign_in) = credentials.sign_in.clone() else {
             unreachable!("a sign-in file names its provider");
         };
-        let name = context.map_or_else(|| sign_in.provider.clone(), str::to_owned);
+        let name = context_name(context, &credentials, &sign_in);
+        (name, credentials, sign_in)
+    } else if let Some(url) = args.url {
+        let sign_in = SignIn {
+            provider: args.provider,
+            project: args.provider_project,
+        };
+        let mut credentials = Credentials::at(url, None, None);
+        credentials.sign_in = Some(sign_in.clone());
+        credentials.validate()?;
+        let name = context_name(context, &credentials, &sign_in);
         (name, credentials, sign_in)
     } else {
         let (name, _, credentials, sign_in) = context::sign_in_credentials(context)?;
@@ -63,12 +95,17 @@ pub(crate) async fn login(
     };
     context::check_sign_in(&name)?;
     credentials.token = None;
-    let client = Client::https(&credentials)?;
-    let request = SignInRequest {
-        provider: sign_in.provider,
-        project: sign_in.project,
+    let (session, bearer) = match sign_in.provider {
+        Some(provider) => {
+            let request = SignInRequest {
+                provider,
+                project: sign_in.project,
+            };
+            let client = Client::https(&credentials)?;
+            client.sign_in(&request, |line| show(line, output)).await?
+        }
+        None => browser::sign_in(&credentials).await?,
     };
-    let (session, bearer) = client.sign_in(&request, |line| show(line, output)).await?;
     credentials.token = Some(bearer);
     context::keep_sign_in(&name, &credentials)?;
     let key = context::ssh_key(&name)?;
@@ -99,6 +136,28 @@ pub(crate) async fn login(
         );
     }
     Ok(ExitCode::SUCCESS)
+}
+
+// The context a sign-in makes, unless --context names it: the provider's
+// name, or the host of the API's URL.
+fn context_name(context: Option<&str>, credentials: &Credentials, sign_in: &SignIn) -> String {
+    if let Some(context) = context {
+        return context.to_owned();
+    }
+
+    let host = credentials
+        .url
+        .as_deref()
+        .and_then(|url| Url::parse(url).ok())
+        .and_then(|url| {
+            let host = url.host_str()?;
+            Some(host.replace(|character: char| !character.is_ascii_alphanumeric(), "-"))
+        });
+    sign_in
+        .provider
+        .clone()
+        .or(host)
+        .unwrap_or_else(|| "capsid".to_owned())
 }
 
 // The code to approve: for a reader on stderr, and under --json as the first
@@ -152,13 +211,17 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
     match command {
         Command::Ls => {
             let sessions: Vec<Session> = client.get(route::SESSIONS).await?;
-            let mut table = Table::new("ID\tPERSON\tPROVIDER\tEXPIRES\tREVOKED");
+            let mut table = Table::new("ID\tPERSON\tPROVIDER\tCLIENT\tEXPIRES\tREVOKED");
             for session in &sessions {
                 table.row(format_args!(
-                    "{}\t{}\t{}\t{}\t{}",
+                    "{}\t{}\t{}\t{}\t{}\t{}",
                     session.id,
                     session.person,
                     session.provider_name,
+                    session
+                        .grant
+                        .as_ref()
+                        .map_or("-", |grant| grant.client_name.as_str()),
                     session.expires_at.timestamp(),
                     session.revoked_at.is_some()
                 ));

@@ -2,10 +2,12 @@ use capsid_core::{ErrorReport as _, diagnostic};
 use capsid_identity::workload::verify_pass;
 use capsid_model::{
     access::Principal,
+    api::route,
     edge::{
-        Table, TableRoute,
+        Destination, Table, TableRoute,
         passes::{Entered, TICKET_PARAMETER},
     },
+    oauth::EDGE_CLIENT,
     time::UnixMillis,
 };
 use http_body_util::{BodyExt as _, Full};
@@ -14,7 +16,7 @@ use hyper::{
     body::Bytes,
     header::{self, HeaderValue},
 };
-use percent_encoding::{CONTROLS, utf8_percent_encode};
+use percent_encoding::{CONTROLS, NON_ALPHANUMERIC, utf8_percent_encode};
 
 use crate::{body::ResponseBody, callers::Caller, refusal::Refusal, upstream::Upstream};
 
@@ -45,7 +47,7 @@ impl Origin<'_> {
         }
     }
 
-    fn url(self) -> String {
+    pub(crate) fn url(self) -> String {
         let scheme = if self.secure { "https" } else { "http" };
         format!("{scheme}://{}", self.authority.to_ascii_lowercase())
     }
@@ -192,13 +194,46 @@ fn welcome(entered: &Entered, origin: Origin<'_>) -> Result<Response<ResponseBod
     Ok(response)
 }
 
-// What a browser without a pass gets, so that a URL someone was sent tells them
-// what to do.
-pub(crate) fn sign_in<B>(request: &Request<B>, origin: Origin<'_>) -> Response<ResponseBody> {
+// What a browser without a pass gets: with a route to the API, the API's
+// sign-in, which comes back with a ticket for the page; otherwise a page that
+// tells the person what to do.
+pub(crate) fn sign_in<B>(
+    table: &Table,
+    request: &Request<B>,
+    origin: Origin<'_>,
+) -> Response<ResponseBody> {
     let path = request
         .uri()
         .path_and_query()
         .map_or("/", |path| path.as_str());
+    let api = table
+        .routes
+        .iter()
+        .find(|route| route.to == Destination::Api);
+    if let Some(api) = api
+        && origin.secure
+    {
+        // The API is on this edge too, at the same port.
+        let port = origin
+            .authority
+            .rsplit_once(':')
+            .map(|(_, port)| port)
+            .filter(|port| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()))
+            .map_or_else(String::new, |port| format!(":{port}"));
+        let page = format!("{}{path}", origin.url());
+        let location = format!(
+            "https://{}{port}{}?response_type=code&client_id={EDGE_CLIENT}&redirect_uri={}",
+            api.host,
+            route::OAUTH_AUTHORIZE,
+            utf8_percent_encode(&page, NON_ALPHANUMERIC)
+        );
+        let mut response = answer(StatusCode::SEE_OTHER, String::new());
+        if let Ok(location) = HeaderValue::from_str(&location) {
+            response.headers_mut().insert(header::LOCATION, location);
+            return response;
+        }
+    }
+
     page(
         StatusCode::UNAUTHORIZED,
         "This page is for people of the project",

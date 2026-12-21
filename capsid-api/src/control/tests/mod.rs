@@ -155,6 +155,14 @@ const EXEMPT: &[(&str, &str)] = &[
         route::CURRENT_SESSION_SSH_CERTIFICATE,
         "certifies only the caller's own session",
     ),
+    (
+        route::MCP,
+        "names no record; each tool calls the API with the caller's bearer, as the CLI does",
+    ),
+    (
+        route::MCP_PROJECT,
+        "each tool calls the API with the caller's bearer in the project the path names, as the CLI does",
+    ),
 ];
 
 #[derive(Default)]

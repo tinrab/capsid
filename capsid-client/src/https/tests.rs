@@ -23,7 +23,7 @@ use tokio::{
 };
 use tokio_rustls::TlsAcceptor;
 
-use super::{Credentials, Https, Server, SignIn};
+use super::{Credentials, Edge, Https, Server, SignIn};
 use crate::Client;
 
 async fn controller() -> Result<(NodeId, SocketAddr, String)> {
@@ -234,7 +234,7 @@ fn test_a_sign_in_file_has_a_provider_in_place_of_a_token() -> Result {
     assert!(file.validate().is_err());
 
     file.sign_in = Some(SignIn {
-        provider: "corp".into(),
+        provider: Some("corp".into()),
         project: Some("shop".into()),
     });
     let path = directory.path().join("corp.json");
@@ -248,5 +248,41 @@ fn test_a_sign_in_file_has_a_provider_in_place_of_a_token() -> Result {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
     assert!(Credentials::read(&path).is_err());
     assert_eq!(Credentials::read_sign_in(&path)?, file);
+    Ok(())
+}
+
+#[test]
+fn test_credentials_name_the_route_to_the_api_or_the_controllers() -> Result {
+    let at = |url: &str| Credentials::at(url.into(), Some("capsid_token".into()), None);
+    at("https://capsid.example").validate()?;
+    at("https://capsid.example/").validate()?;
+    assert_eq!(
+        Edge::parse("https://capsid.example:8443")?,
+        Edge {
+            host: "capsid.example".into(),
+            port: 8443,
+            authority: "capsid.example:8443".into(),
+        }
+    );
+    let usual = Edge::parse("https://capsid.example:443")?;
+    assert_eq!(
+        (usual.port, usual.authority.as_str()),
+        (443, "capsid.example")
+    );
+    for url in [
+        "http://capsid.example",
+        "https://capsid.example/v1",
+        "https://ana@capsid.example",
+        "https://capsid.example/?a=b",
+        "capsid.example",
+    ] {
+        assert!(at(url).validate().is_err(), "{url}");
+    }
+
+    let mut both = at("https://capsid.example");
+    both.ca_certificate = Some("ca".into());
+    assert!(both.validate().is_err());
+    let neither = Credentials { url: None, ..both };
+    assert!(neither.validate().is_err());
     Ok(())
 }

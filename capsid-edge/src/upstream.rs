@@ -1,4 +1,6 @@
-use std::{collections::BTreeMap, num::NonZeroU16, pin::Pin, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap, net::IpAddr, num::NonZeroU16, pin::Pin, sync::Arc, time::Duration,
+};
 
 use capsid_client::Attachment;
 use capsid_error::Result;
@@ -16,6 +18,8 @@ use capsid_model::{
 use tokio::sync::watch;
 
 pub type Connecting<'a> = Pin<Box<dyn Future<Output = Result<Connected>> + Send + 'a>>;
+
+pub type Opening<'a> = Pin<Box<dyn Future<Output = Result<Attachment>> + Send + 'a>>;
 
 pub type Calling<'a> = Pin<Box<dyn Future<Output = Result<Reply>> + Send + 'a>>;
 
@@ -72,6 +76,10 @@ pub trait Upstream: Send + Sync + 'static {
 
     // Takes a step of a call to a function, which only a leader can.
     fn call(&self, call: RouteCall) -> Calling<'_>;
+
+    // A connection to the leader's API for one request to `host`, the route's
+    // host, from a client at `client` that reached the edge at `origin`.
+    fn open_api(&self, host: String, client: IpAddr, origin: String) -> Opening<'_>;
 
     // Changes a ticket for a pass to the routes for people on `host`.
     fn enter(&self, host: String, ticket: String) -> Entering<'_>;

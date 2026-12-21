@@ -189,6 +189,7 @@ HOST = [
     ),
     ("ssh", "network", "test_remote.py", []),
     ("ingress", "network", "test_remote_ingress.py", []),
+    ("public-api", "network", "test_public_api.py", []),
 ]
 
 DOCKER = ["--runtime", "docker"]
@@ -264,6 +265,10 @@ ROOT = [
     ("example-databases-jailed", "jailed", "test_examples.py", ["databases"]),
     ("faults-jailed", "jailed", "test_faults.py", []),
     ("buckets-cluster-jailed", "jailed", "test_buckets.py", ["--cluster"]),
+    ("public-api-jailed", "jailed", "test_public_api.py", []),
+    ("sign-in-jailed", "jailed", "test_sign_in.py", []),
+    ("agent-contract-jailed", "jailed", "test_agent_contract.py", []),
+    ("edge-jailed", "jailed", "test_edge.py", []),
 ]
 
 

@@ -34,9 +34,11 @@ use tokio::{
     task, time,
 };
 use tokio_util::io::ReaderStream;
+use url::form_urlencoded;
+use zeroize::Zeroizing;
 
 use crate::{
-    Attachment, Delegate, Error, Result,
+    Attachment, Connect, Delegate, Error, Result,
     conversion::to_u32,
     exchange::{self, Reply},
     https::{self, Credentials},
@@ -103,6 +105,13 @@ pub(crate) enum Endpoint {
     // request under its API path to the project API as the sandbox's workload.
     Guest {
         socket: PathBuf,
+    },
+
+    // An API in this process, which takes the bearer of the person the
+    // client acts for.
+    Connected {
+        connector: Arc<dyn Connect>,
+        token: Arc<Zeroizing<String>>,
     },
 }
 
@@ -190,6 +199,16 @@ impl Client {
         Self::from_endpoint(Endpoint::Guest { socket }, None)
     }
 
+    pub fn connected(connector: Arc<dyn Connect>, token: String, project: Option<String>) -> Self {
+        Self::from_endpoint(
+            Endpoint::Connected {
+                connector,
+                token: Arc::new(Zeroizing::new(token)),
+            },
+            project,
+        )
+    }
+
     // A client of a cluster's network API, which sends the credentials' token
     // and acts in its project.
     pub fn https(credentials: &Credentials) -> Result<Self> {
@@ -250,6 +269,7 @@ impl Client {
             Endpoint::Ssh(transport) => Ok(Box::new(transport.connect()?)),
             Endpoint::Https(https) => https.connect().await,
             Endpoint::Guest { socket } => Ok(Box::new(unix(socket).await?)),
+            Endpoint::Connected { connector, .. } => connector.connect().await,
         }
     }
 
@@ -278,12 +298,6 @@ impl Client {
     }
 
     async fn attach_stream(&self, path: &str, kind: Upgrade) -> Result<Attachment> {
-        if let Endpoint::Guest { .. } = self.endpoint {
-            return Err(Error::unsupported(
-                "the guest API carries no attachments, so exec and TCP connections aren't reachable from a sandbox",
-            ));
-        }
-
         let deadline = match kind {
             Upgrade::Exec => ATTACH_TIMEOUT,
             Upgrade::Tcp { .. } => WAKE_TIMEOUT,
@@ -461,7 +475,7 @@ impl Client {
         let Endpoint::Https(https) = &self.endpoint else {
             return Ok(());
         };
-        for _ in 1..https.servers() {
+        for _ in 1..https.attempts() {
             let request = exchange::build(
                 self.request(Method::GET, route::HEALTH),
                 Full::new(Bytes::new()),
@@ -501,7 +515,7 @@ impl Client {
         deadline: Option<Duration>,
     ) -> Result<Buffered> {
         let attempts = match &self.endpoint {
-            Endpoint::Https(https) => https.servers(),
+            Endpoint::Https(https) => https.attempts(),
             _ => 1,
         };
         let mut attempt = 1;
@@ -808,6 +822,26 @@ impl Client {
 
         let reply = self
             .send_buffered(Method::POST, &path, Bytes::copy_from_slice(value), headers)
+            .await?;
+        Ok(serde_json::from_slice(&reply.bytes)?)
+    }
+
+    // A POST of a form, such as a request to the OAuth token endpoint.
+    pub async fn post_form<R: DeserializeOwned>(
+        &self,
+        path: &str,
+        fields: &[(&str, &str)],
+    ) -> Result<R> {
+        let body = form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(fields)
+            .finish();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            CONTENT_TYPE,
+            HeaderValue::from_static("application/x-www-form-urlencoded"),
+        );
+        let reply = self
+            .send_buffered(Method::POST, path, Bytes::from(body), headers)
             .await?;
         Ok(serde_json::from_slice(&reply.bytes)?)
     }

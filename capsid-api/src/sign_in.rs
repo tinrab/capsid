@@ -27,9 +27,10 @@ use tokio::{
     sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore, oneshot},
     time::{self, Instant},
 };
+use zeroize::Zeroizing;
 
 use crate::{
-    ApiState, PeerSocket,
+    ApiState, Connection,
     access::{Access, Routes},
     control::sign_in::{self as control, Found, Opened},
 };
@@ -67,7 +68,7 @@ impl Default for SignIns {
 }
 
 // A sign-in's place among those in flight, given back when it ends.
-struct Slot {
+pub(crate) struct Slot {
     _permit: OwnedSemaphorePermit,
 
     address: Option<(Addresses, IpAddr)>,
@@ -88,7 +89,7 @@ impl Drop for Slot {
 }
 
 impl SignIns {
-    fn admit(&self, address: Option<IpAddr>) -> Result<Slot> {
+    pub(crate) fn admit(&self, address: Option<IpAddr>) -> Result<Slot> {
         let busy = || {
             Error::busy(format!(
                 "a controller runs at most {MAX_SIGN_INS} sign-ins at once"
@@ -122,7 +123,11 @@ impl SignIns {
     // The discovered provider, discovering it again when its settings
     // changed; discovery runs outside the lock, so a slow issuer holds up
     // only its own sign-ins.
-    async fn provider(&self, id: OidcId, settings: Settings) -> Result<Arc<capsid_oidc::Provider>> {
+    pub(crate) async fn provider(
+        &self,
+        id: OidcId,
+        settings: Settings,
+    ) -> Result<Arc<capsid_oidc::Provider>> {
         if let Some(provider) = self
             .providers
             .lock()
@@ -143,28 +148,20 @@ impl SignIns {
 }
 
 // Starts a device grant at the provider and streams its code, then the
-// session once the person approves, or why the sign-in failed. Only the
-// leader runs one, since it ends by opening a session.
+// session once the person approves, or why the sign-in failed.
 async fn sign_in(
     state: ApiState,
-    connection: Option<Extension<ConnectInfo<PeerSocket>>>,
+    connection: Connection,
     Json(request): Json<SignInRequest>,
 ) -> Result<Response> {
-    if state.leadership.follows() {
-        return Err(Error::not_leader(state.leadership.leader_address()));
-    }
-
+    state.lead()?;
     let peer = connection.and_then(|Extension(ConnectInfo(peer))| peer.address());
-    let slot = state.sign_ins.admit(peer.map(|peer| peer.ip()))?;
+    let slot = state.sign_ins.admit(peer)?;
     let Found { provider, secret } = state.controller.call(control::Find { request }).await?;
-    let settings = Settings {
-        issuer: provider.issuer.clone(),
-        client_id: provider.client_id.clone(),
-        client_secret: secret,
-        scopes: provider.scopes.clone(),
-        roots: provider.roots.clone(),
-    };
-    let relying = state.sign_ins.provider(provider.id, settings).await?;
+    let relying = state
+        .sign_ins
+        .provider(provider.id, settings(&provider, secret))
+        .await?;
     let code = relying.start().await?;
     let first = SignInLine::Code {
         user_code: code.user_code.clone(),
@@ -182,7 +179,10 @@ async fn sign_in(
             () = sender.closed() => return,
         };
         let last = match finished {
-            Ok(Opened { session, bearer }) => SignInLine::Session { session, bearer },
+            Ok(Opened { session, bearer }) => SignInLine::Session {
+                session: Box::new(session),
+                bearer,
+            },
             Err(error) => SignInLine::Failed {
                 failure: error.category(),
                 reason: error.report().to_string(),
@@ -194,6 +194,26 @@ async fn sign_in(
         .chain(stream::once(receiver).filter_map(|last| future::ready(last.ok())))
         .map(|line| ndjson(&line));
     Ok(([(header::CONTENT_TYPE, NDJSON)], Body::from_stream(lines)).into_response())
+}
+
+// What a controller needs of a provider to sign people in through it.
+pub(crate) fn settings(provider: &Provider, secret: Option<Zeroizing<String>>) -> Settings {
+    Settings {
+        issuer: provider.issuer.clone(),
+        client_id: provider.client_id.clone(),
+        client_secret: secret,
+        scopes: provider.scopes.clone(),
+        roots: provider.roots.clone(),
+    }
+}
+
+// How a provider's claims name a person and their groups.
+pub(crate) fn mapping(provider: &Provider) -> Mapping {
+    Mapping {
+        name_claim: provider.name_claim.clone(),
+        groups_claim: provider.groups_claim.clone(),
+        domains: provider.domains.clone(),
+    }
 }
 
 fn ndjson(line: &SignInLine) -> serde_json::Result<Bytes> {
@@ -231,11 +251,7 @@ async fn finish(
     let claims = relying
         .verify(&id_token, UnixMillis::now().as_secs())
         .await?;
-    let person = claims.person(&Mapping {
-        name_claim: provider.name_claim.clone(),
-        groups_claim: provider.groups_claim.clone(),
-        domains: provider.domains.clone(),
-    })?;
+    let person = claims.person(&mapping(&provider))?;
     state
         .controller
         .call(control::Open {

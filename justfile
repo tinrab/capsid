@@ -567,6 +567,11 @@ test-scaling *args:
 test-remote *args:
     {{ python }} scripts/test_remote.py "$@"
 
+# Reach the API through the route to it at the edges: a URL, commands, copies, forwards, and a new leader.
+[positional-arguments]
+test-public-api *args:
+    {{ python }} scripts/test_public_api.py "$@"
+
 # Call services of two projects through two edges: keys, limits, waking from zero, and a lost leader.
 [positional-arguments]
 test-edge *args:

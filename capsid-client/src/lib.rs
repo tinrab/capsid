@@ -32,6 +32,12 @@ pub type Attachment = Box<dyn Stream>;
 
 pub type Handoff<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
+// Opens a connection to an API that this process serves itself, as the
+// daemon does for the MCP tools a person calls over HTTP.
+pub trait Connect: Send + Sync {
+    fn connect(&self) -> Handoff<'_, Attachment>;
+}
+
 pub enum DelegatedCopy {
     Stream(Attachment),
 

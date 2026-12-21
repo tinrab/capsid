@@ -62,7 +62,17 @@ impl Endpoint {
             Self::Ssh { endpoint } => {
                 format!("{} [{}]", endpoint.destination, endpoint.socket.display())
             }
-            Self::Https { credentials } => format!("https [{}]", credentials.display()),
+            // Credentials for the route to the API name its URL.
+            Self::Https { credentials } => {
+                let url = Credentials::read(credentials)
+                    .ok()
+                    .and_then(|read| read.url);
+                format!(
+                    "{} [{}]",
+                    url.as_deref().unwrap_or("https"),
+                    credentials.display()
+                )
+            }
             Self::Guest { socket } => format!("guest API [{}]", socket.display()),
         }
     }
@@ -624,7 +634,7 @@ mod tests {
             None,
         );
         credentials.sign_in = Some(SignIn {
-            provider: "corp".into(),
+            provider: Some("corp".into()),
             project: Some("shop".into()),
         });
         keep_sign_in_at(directory, "corp", &credentials)?;

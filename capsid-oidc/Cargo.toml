@@ -1,6 +1,6 @@
 [package]
 name = "capsid-oidc"
-description = "Sign-in for people through an OpenID Connect provider: discovery, the provider's keys, the device authorization grant, and ID token verification."
+description = "Sign-in for people through an OpenID Connect provider: discovery, the provider's keys, the device and authorization code grants, client metadata documents, and ID token verification."
 version = "0.1.0-alpha.3"
 edition.workspace = true
 rust-version.workspace = true
@@ -20,10 +20,12 @@ reqwest = { workspace = true, features = ["rustls"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["net", "sync"] }
 url.workspace = true
 zeroize.workspace = true
 
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]
 workspace = true
