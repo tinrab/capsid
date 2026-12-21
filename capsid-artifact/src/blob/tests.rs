@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fs, time::Duration};
+use std::{collections::BTreeSet, fs, time::Duration};
 
 use capsid_core::{Category, len_u64, testing::Result};
 use capsid_host::StateRoot;
@@ -93,7 +93,7 @@ fn test_parts_join_in_order() -> Result {
 }
 
 #[test]
-fn test_the_sweep_keeps_named_and_recent_blobs() -> Result {
+fn test_the_sweep_drops_only_stale_blobs_the_leader_named() -> Result {
     let (_directory, root, blobs) = blobs()?;
     let mut held = Vec::new();
     for content in [&b"named"[..], b"unnamed"] {
@@ -104,10 +104,26 @@ fn test_the_sweep_keeps_named_and_recent_blobs() -> Result {
 
     let given_up = UploadId::new();
     blobs.append(given_up, 0, b"half", 100)?;
-    let named = BTreeMap::from([((ProjectId::DEFAULT, held[0].clone()), 5)]);
-    sweep(&root, &named, GRACE)?;
+    assert_eq!(stale(&root, GRACE)?, Vec::new());
+    let mut old = stale(&root, Duration::ZERO)?;
+    old.sort();
+    let mut expected: Vec<HeldBlob> = held
+        .iter()
+        .map(|digest| HeldBlob {
+            project: ProjectId::DEFAULT,
+            digest: digest.clone(),
+        })
+        .collect();
+    expected.sort();
+    assert_eq!(old, expected);
+
+    let dropped = BTreeSet::from([HeldBlob {
+        project: ProjectId::DEFAULT,
+        digest: held[1].clone(),
+    }]);
+    sweep(&root, &dropped, GRACE)?;
     assert!(blobs.holds(&held[1]));
-    sweep(&root, &named, Duration::ZERO)?;
+    sweep(&root, &dropped, Duration::ZERO)?;
     assert!(blobs.holds(&held[0]));
     assert!(!blobs.holds(&held[1]));
     assert!(!blobs.touch(&held[1])?);

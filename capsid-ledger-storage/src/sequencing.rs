@@ -31,15 +31,15 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     InstanceId, LedgerId, RequestId,
     ledger::{
-        Answer, Appended, Call, Claimed, DEDUPE_WINDOW_MS, EntryKind, Holder, HolderState,
-        LedgerUse, MAX_BATCH_ENTRIES, MAX_PAGE_BYTES, MAX_PAGE_ENTRIES, MAX_WAIT_MS, PageHeader,
-        SnapshotRef, Tail, Trimmed, Writer,
+        Answer, Appended, Call, Claimed, DEDUPE_WINDOW_MS, EntryHeader, EntryKind, Holder,
+        HolderState, LedgerUse, MAX_BATCH_ENTRIES, MAX_PAGE_BYTES, MAX_PAGE_ENTRIES, MAX_WAIT_MS,
+        PageHeader, SnapshotRef, Tail, Trimmed, Writer,
     },
     private_network::LedgerRoute,
     time::UnixMillis,
 };
 use capsid_protocol::{ContentDigest, Hasher};
-use capsid_segment_log::{SegmentStore, Sequencer, SnapshotMeta, read_part};
+use capsid_segment_log::{SegmentStore, Sequencer, SnapshotMeta};
 use serde::{Deserialize, Serialize};
 use tokio::{
     sync::Mutex as AsyncMutex,
@@ -76,10 +76,12 @@ impl Claim {
         }
     }
 
-    // The claim at a snapshot's index. The sequencer writes the metadata
-    // itself, so metadata it can't read holds no claim.
     fn at_snapshot(snapshot: &SnapshotMeta) -> Self {
-        serde_json::from_value(snapshot.meta.clone()).unwrap_or_default()
+        let note = Note::of(snapshot);
+        Self {
+            epoch: note.epoch,
+            holder: note.holder,
+        }
     }
 
     // Checks that `writer` may write at `epoch` under this claim.
@@ -120,6 +122,28 @@ impl Claim {
     }
 }
 
+// What the sequencer records with a snapshot: the claim at its index, and
+// whether it is a list of bucket objects.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Note {
+    epoch: u64,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    holder: Option<Writer>,
+
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    objects: bool,
+}
+
+impl Note {
+    // The sequencer writes the note itself, so one it can't read holds no
+    // claim.
+    fn of(snapshot: &SnapshotMeta) -> Self {
+        serde_json::from_value(snapshot.meta.clone()).unwrap_or_default()
+    }
+}
+
 // A write the window remembers: what it held, and its answer.
 #[derive(Debug, Clone)]
 struct Written {
@@ -137,6 +161,18 @@ struct Written {
 }
 
 type WriteKey = (Option<InstanceId>, RequestId);
+
+// A part of a snapshot on its way in.
+#[derive(Debug, Clone, Copy)]
+struct Part {
+    index: u64,
+
+    offset: u64,
+
+    last: bool,
+
+    objects: bool,
+}
 
 #[derive(Default)]
 struct Window {
@@ -181,9 +217,23 @@ struct Upload {
 
     index: u64,
 
+    objects: bool,
+
     received: u64,
 
     hasher: Hasher,
+}
+
+impl Upload {
+    fn meta(self, index: u64, generation: u64, note: Note) -> Result<SnapshotMeta> {
+        Ok(SnapshotMeta {
+            index,
+            generation,
+            size_bytes: self.received,
+            digest: self.hasher.digest(),
+            meta: serde_json::to_value(note)?,
+        })
+    }
 }
 
 pub(crate) struct Sequencing {
@@ -270,7 +320,60 @@ impl Sequencing {
         bodies: Vec<Vec<u8>>,
     ) -> Result<(Answer, Vec<Vec<u8>>)> {
         let now = UnixMillis::now();
+        let importing = matches!(
+            call,
+            Call::ImportSnapshot { .. } | Call::ImportEntries { .. } | Call::FinishImport { .. }
+        );
+        match (self.route().copying, importing) {
+            (true, false) if !matches!(call, Call::Tail { .. }) => {
+                return Err(Error::busy(format!(
+                    "ledger {} is a fork that is still being copied",
+                    self.ledger
+                )));
+            }
+            (false, true) => {
+                return Err(Error::conflict(format!(
+                    "ledger {} is no fork being copied",
+                    self.ledger
+                )));
+            }
+            _ => {}
+        }
+
         match call {
+            Call::ImportSnapshot {
+                index,
+                offset,
+                last,
+                epoch,
+                holder,
+                objects,
+            } => {
+                // no-slop-allow: no-discarded-error -- the error is the bodies themselves, and the message says what was wrong
+                let [data] = <[Vec<u8>; 1]>::try_from(bodies)
+                    .map_err(|_| Error::invalid("a snapshot part carries one body"))?;
+                let part = Part {
+                    index,
+                    offset,
+                    last,
+                    objects,
+                };
+                let claim = Claim { epoch, holder };
+                // One copy at a time imports a fork's snapshot, so the
+                // ledger's ID names its upload.
+                let request = RequestId::from_uuid(self.ledger.as_uuid());
+                self.import_snapshot(request, part, claim, data)
+                    .await
+                    .map(|answer| (answer, Vec::new()))
+            }
+            Call::ImportEntries { entries } => self
+                .import_entries(entries, bodies)
+                .await
+                .map(|answer| (answer, Vec::new())),
+            Call::FinishImport { request } => self
+                .finish_import(request, now)
+                .await
+                .map(|answer| (answer, Vec::new())),
             Call::Append {
                 writer,
                 request,
@@ -361,15 +464,30 @@ impl Sequencing {
                 index,
                 offset,
                 last,
+                objects,
             } => {
                 // no-slop-allow: no-discarded-error -- the error is the bodies themselves, and the message says what was wrong
                 let [data] = <[Vec<u8>; 1]>::try_from(bodies)
                     .map_err(|_| Error::invalid("a snapshot part carries one body"))?;
-                self.put_snapshot(writer, request, epoch, index, offset, last, data)
+                let part = Part {
+                    index,
+                    offset,
+                    last,
+                    objects,
+                };
+                self.put_snapshot(writer, request, epoch, part, data)
                     .await
                     .map(|answer| (answer, Vec::new()))
             }
             Call::GetSnapshot { index, offset } => self.get_snapshot(index, offset).await,
+            Call::Snapshots => {
+                let snapshots = lock(self.sequencer.store())
+                    .snapshots()
+                    .iter()
+                    .map(reference)
+                    .collect();
+                Ok((Answer::Snapshots { snapshots }, Vec::new()))
+            }
             Call::Trim {
                 writer,
                 epoch,
@@ -672,20 +790,15 @@ impl Sequencing {
         lock(self.sequencer.store()).snapshot().map(reference)
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "a part names its writer, request, epoch, index, and place"
-    )]
     async fn put_snapshot(
         &self,
         writer: Writer,
         request: RequestId,
         epoch: Option<u64>,
-        index: u64,
-        offset: u64,
-        last: bool,
+        part: Part,
         data: Vec<u8>,
     ) -> Result<Answer> {
+        let index = part.index;
         if let Some(latest) = self.snapshot()
             && latest.index == index
         {
@@ -693,7 +806,6 @@ impl Sequencing {
         }
 
         self.claim().admit(writer, epoch)?;
-        let route = self.route();
         let committed = self.sequencer.committed();
         if index == 0 || index > committed {
             return Err(Error::invalid(format!(
@@ -708,11 +820,57 @@ impl Sequencing {
             )));
         }
 
+        let part_bytes = len_u64(data.len());
+        let Some(done) = self.receive(request, part, data).await? else {
+            return Ok(Answer::Part {
+                offset: part.offset + part_bytes,
+            });
+        };
+        let store = Arc::clone(self.sequencer.store());
+        let (generation, claim) = task::spawn_blocking(move || {
+            let store = lock(&store);
+            let generation = store
+                .generation_at(index)
+                .ok_or_else(|| Error::invalid(format!("index {index} is no longer in the log")))?;
+            let read = store.read(index, index, 1, u64::MAX)?;
+            let claim = match read.first() {
+                Some(at) => Claim::after(&entry::stamp(at)?),
+                None => Claim::default(),
+            };
+            Ok::<_, Error>((generation, claim))
+        })
+        .await??;
+        let note = Note {
+            epoch: claim.epoch,
+            holder: claim.holder,
+            objects: done.objects,
+        };
+        let meta = done.meta(index, generation, note)?;
+        self.sequencer.commit_snapshot(&meta).await?;
+        Ok(Answer::Snapshot(reference(&meta)))
+    }
+
+    // Writes a part of a snapshot on its way in; answers the upload once its
+    // last part is in.
+    async fn receive(
+        &self,
+        request: RequestId,
+        part: Part,
+        data: Vec<u8>,
+    ) -> Result<Option<Upload>> {
+        let Part {
+            index,
+            offset,
+            last,
+            objects,
+        } = part;
+        let route = self.route();
         let mut upload = self.upload.lock().await;
         if offset == 0 {
             *upload = Some(Upload {
                 request,
                 index,
+                objects,
                 received: 0,
                 hasher: Hasher::default(),
             });
@@ -723,7 +881,11 @@ impl Sequencing {
                 "no snapshot upload is on its way; start at offset 0",
             ));
         };
-        if current.request != request || current.index != index || current.received != offset {
+        if current.request != request
+            || current.index != index
+            || current.objects != objects
+            || current.received != offset
+        {
             return Err(Error::conflict(format!(
                 "the snapshot upload at index {} has {} bytes; a part at offset {offset} doesn't follow",
                 current.index, current.received
@@ -749,35 +911,146 @@ impl Sequencing {
         current.hasher.update(&data);
         current.received = size;
         if !last {
-            return Ok(Answer::Part { offset: size });
+            return Ok(None);
         }
 
-        let Some(done) = upload.take() else {
-            return Err(Error::internal("a snapshot upload vanished"));
+        upload
+            .take()
+            .map(Some)
+            .ok_or_else(|| Error::internal("a snapshot upload vanished"))
+    }
+
+    // A part of the snapshot that starts a fork's empty log; the last part
+    // seeds the log with it.
+    async fn import_snapshot(
+        &self,
+        request: RequestId,
+        part: Part,
+        claim: Claim,
+        data: Vec<u8>,
+    ) -> Result<Answer> {
+        if let Some(latest) = self.snapshot()
+            && latest.index == part.index
+        {
+            return Ok(Answer::Snapshot(latest));
+        }
+
+        if lock(self.sequencer.store()).last_index() > 0 {
+            return Err(Error::conflict(
+                "the fork already holds entries, so no snapshot starts it",
+            ));
+        }
+
+        let part_bytes = len_u64(data.len());
+        let Some(done) = self.receive(request, part, data).await? else {
+            return Ok(Answer::Part {
+                offset: part.offset + part_bytes,
+            });
         };
-        let store = Arc::clone(self.sequencer.store());
-        let (generation, claim) = task::spawn_blocking(move || {
-            let store = lock(&store);
-            let generation = store
-                .generation_at(index)
-                .ok_or_else(|| Error::invalid(format!("index {index} is no longer in the log")))?;
-            let read = store.read(index, index, 1, u64::MAX)?;
-            let claim = match read.first() {
-                Some(at) => Claim::after(&entry::stamp(at)?),
-                None => Claim::default(),
-            };
-            Ok::<_, Error>((generation, claim))
+        let note = Note {
+            epoch: claim.epoch,
+            holder: claim.holder,
+            objects: done.objects,
+        };
+        let meta = done.meta(part.index, self.generation(), note)?;
+        self.sequencer.seed(&meta).await?;
+        *lock(&self.claim) = claim;
+        Ok(Answer::Snapshot(reference(&meta)))
+    }
+
+    // Appends the source's entries, with their stamps, at the fork's next
+    // indexes.
+    async fn import_entries(
+        &self,
+        headers: Vec<EntryHeader>,
+        bodies: Vec<Vec<u8>>,
+    ) -> Result<Answer> {
+        let (Some(first), Some(newest)) = (headers.first(), headers.last()) else {
+            return Err(Error::invalid("an import holds at least one entry"));
+        };
+        if headers.len() != bodies.len() || headers.len() > MAX_PAGE_ENTRIES {
+            return Err(Error::invalid(format!(
+                "an import holds 1 to {MAX_PAGE_ENTRIES} entries, each with its bytes"
+            )));
+        }
+
+        if (first.index..)
+            .zip(&headers)
+            .any(|(index, header)| header.index != index)
+        {
+            return Err(Error::invalid(
+                "an import's entries are at consecutive indexes",
+            ));
+        }
+
+        let bytes: u64 = bodies.iter().map(|data| len_u64(data.len())).sum();
+        self.admit(&self.route(), EntryKind::Data, bytes)?;
+        let after = Claim::after(&Stamp::of(newest));
+        let first = first.index;
+        let stamps: Vec<Stamp> = headers.iter().map(Stamp::of).collect();
+        let sequencer = self.sequencer.clone();
+        let (window, current) = (Arc::clone(&self.window), Arc::clone(&self.claim));
+        let ((), start, end) = task::spawn_blocking(move || {
+            // The window's lock orders appends.
+            let _window = lock(&window);
+            let appended = sequencer.append(|next| {
+                if next != first {
+                    return Err(Error::conflict(format!(
+                        "the fork's next index is {next}, not {first}"
+                    )));
+                }
+
+                let batch = stamps
+                    .iter()
+                    .zip(&bodies)
+                    .map(|(stamp, data)| entry::encode(stamp, data))
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(((), batch))
+            })?;
+            *lock(&current) = after;
+            Ok::<_, Error>(appended)
         })
         .await??;
-        let meta = SnapshotMeta {
-            index,
-            generation,
-            size_bytes: done.received,
-            digest: done.hasher.digest(),
-            meta: serde_json::to_value(claim)?,
-        };
-        self.sequencer.commit_snapshot(&meta).await?;
-        Ok(Answer::Snapshot(reference(&meta)))
+        self.sequencer
+            .wait(end, Instant::now() + MAJORITY_TIMEOUT)
+            .await?;
+        Ok(Answer::Appended(Appended {
+            start,
+            end,
+            tail: self.sequencer.committed() + 1,
+            epoch: after.epoch,
+        }))
+    }
+
+    // Ends a fork's copy with a release by the operator, so the fork starts
+    // unclaimed.
+    async fn finish_import(&self, request: RequestId, now: UnixMillis) -> Result<Answer> {
+        let sequencer = self.sequencer.clone();
+        let (window, current) = (Arc::clone(&self.window), Arc::clone(&self.claim));
+        let (epoch, index, _) = task::spawn_blocking(move || {
+            let _window = lock(&window);
+            let mut claim = lock(&current);
+            let released = Claim {
+                epoch: claim.epoch + 1,
+                holder: None,
+            };
+            let stamp = Stamp {
+                epoch: released.epoch,
+                kind: EntryKind::Release,
+                writer: Writer::Operator,
+                request,
+                committed_ms: now.as_ms(),
+            };
+            let appended =
+                sequencer.append(|_| Ok((released.epoch, vec![entry::encode(&stamp, &[])?])))?;
+            *claim = released;
+            Ok::<_, Error>(appended)
+        })
+        .await??;
+        self.sequencer
+            .wait(index, Instant::now() + MAJORITY_TIMEOUT)
+            .await?;
+        Ok(Answer::Claimed(Claimed { epoch, index }))
     }
 
     async fn get_snapshot(
@@ -788,11 +1061,12 @@ impl Sequencing {
         let store = Arc::clone(self.sequencer.store());
         task::spawn_blocking(move || {
             let store = lock(&store);
-            let snapshot = store
-                .snapshot()
-                .filter(|held| index.is_none_or(|index| held.index == index))
-                .ok_or_else(|| Error::not_found("the ledger holds no such snapshot"))?;
-            let data = read_part(&store.snapshot_path(snapshot.index), offset)?;
+            let snapshot = match index {
+                Some(index) => store.find_snapshot(index),
+                None => store.snapshot(),
+            }
+            .ok_or_else(|| Error::not_found("the ledger holds no such snapshot"))?;
+            let data = store.read_snapshot_part(snapshot.index, offset)?;
             Ok((
                 Answer::SnapshotPart {
                     snapshot: reference(snapshot),
@@ -817,7 +1091,7 @@ impl Sequencing {
             epoch: claim.epoch,
             holder: claim.holder,
             stored_bytes: store.stored_bytes(),
-            snapshot: store.snapshot().map(reference),
+            snapshots: store.snapshots().iter().map(reference).collect(),
             appends: self.appends.swap(0, Ordering::Relaxed),
             append_bytes: self.append_bytes.swap(0, Ordering::Relaxed),
         }
@@ -825,13 +1099,14 @@ impl Sequencing {
 }
 
 fn reference(meta: &SnapshotMeta) -> SnapshotRef {
-    let claim = Claim::at_snapshot(meta);
+    let note = Note::of(meta);
     SnapshotRef {
         index: meta.index,
         size_bytes: meta.size_bytes,
         digest: meta.digest.to_string(),
-        epoch: claim.epoch,
-        holder: claim.holder,
+        epoch: note.epoch,
+        holder: note.holder,
+        objects: note.objects,
     }
 }
 

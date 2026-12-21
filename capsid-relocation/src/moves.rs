@@ -9,6 +9,7 @@ use capsid_model::{
     checkpoint::{self, Checkpoint},
     relocation::{MoveRequest, Relocation, Restored, State, VolumeMove},
     volume::{self, Volume, backup::RestoreRequest},
+    workload::StopReason,
 };
 use capsid_placement::{Candidate, node::Capability};
 use capsid_protocol::reason;
@@ -233,11 +234,22 @@ fn leave_cold(
     record: &mut Relocation,
     instance: &Instance,
 ) -> Result<()> {
+    let lost = context.store.worker_lost(instance.worker)?;
+    // A replica that hands over leaves once it answered; until then the
+    // move waits where it is.
+    if !lost
+        && !context
+            .store
+            .hand_over(instance.id, StopReason::Move, context.wall)?
+    {
+        return Ok(());
+    }
+
     let candidates = placement_candidates(context.root, context.store)?;
     let node = context
         .store
         .place_relocation(instance, record.node, true, &candidates)?;
-    if !context.store.worker_lost(instance.worker)? {
+    if !lost {
         context.store.stop_for_relocation(record)?;
     }
 

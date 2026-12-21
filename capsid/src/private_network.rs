@@ -6,8 +6,8 @@ use capsid_model::{
     IdempotentRequest, Selector, Validate,
     api::route,
     private_network::{
-        Attachment, Caller, CreateRequest, DnsLabel, HttpRule, Import, Inspection, Network,
-        NetworkSpec, OrdinalNames, ServicePort, ShareRequest,
+        Attachment, Caller, CreateRequest, DnsLabel, HolderName, HttpRule, Import, Inspection,
+        Network, NetworkSpec, OrdinalNames, ServicePort, ShareRequest,
     },
 };
 use clap::Subcommand;
@@ -33,8 +33,14 @@ pub(crate) enum Command {
         ordinals: Vec<OrdinalNames>,
 
         #[arg(
+            long = "holder",
+            help = "A holder name, as SERVICE=LEDGER: `kv=kv` names holder.kv, which reaches only the replica of `kv` whose attempt holds ledger kv's claim"
+        )]
+        holders: Vec<HolderName>,
+
+        #[arg(
             long,
-            conflicts_with_all = ["services", "ordinals"],
+            conflicts_with_all = ["services", "ordinals", "holders"],
             help = "Copy another network's services, ordinal names, and addresses, so instances restored from its checkpoints reach the same addresses"
         )]
         like: Option<Selector>,
@@ -81,6 +87,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             name,
             services,
             ordinals,
+            holders,
             like,
             imports,
             request,
@@ -96,6 +103,10 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                     ordinals: ordinals
                         .into_iter()
                         .map(|names| (names.service, names.count))
+                        .collect(),
+                    holders: holders
+                        .into_iter()
+                        .map(|name| (name.service, name.ledger))
                         .collect(),
                     addresses: BTreeMap::new(),
                     imports,

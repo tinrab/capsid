@@ -5,8 +5,8 @@ use capsid_egress::{
     grants::{Allowance, Usage},
 };
 use capsid_model::{
-    AttemptId, CallId, CheckpointId, CustomObjectId, FunctionId, InstanceId, Name, RequestId,
-    VolumeId,
+    AttemptId, CallId, CheckpointId, CustomObjectId, FunctionId, InstanceId, LedgerId, Name,
+    NodeId, RequestId, VolumeId,
     bucket::{Access, Conditions, CopyObject, ListQuery, Write},
     ca::SignRequest,
     event,
@@ -16,6 +16,7 @@ use capsid_model::{
     },
     kind::{PutFinalizer, PutStatus, WorkClaim},
     kms,
+    ledger::SnapshotObject,
     logs::LogStream,
     script::{CronClaim, EventClaim, MeterReport, Validation},
     workload::Spec,
@@ -121,6 +122,24 @@ pub enum GuestOperation {
         wait_ms: u64,
     },
 
+    // The attempt's answer to the stop it was told of.
+    AnswerStop,
+
+    // The ledger the acting script binds as `name`, pinned to its ID.
+    ScriptLedger {
+        name: String,
+    },
+
+    // Keeps the bucket objects that the snapshot of a ledger the caller binds
+    // to append names, before the snapshot goes to the sequencer.
+    KeepSnapshotObjects {
+        ledger: LedgerId,
+
+        index: u64,
+
+        objects: Vec<SnapshotObject>,
+    },
+
     // The key of a checkpoint that the attempt captures or restores. The
     // worker asks for it; no guest route does.
     CheckpointKey(CheckpointId),
@@ -156,12 +175,15 @@ pub enum BucketOperation {
         bytes: Option<u64>,
     },
 
-    // Records an object whose blob a majority of controllers hold.
+    // Records an object whose blob a majority of its holders hold.
     Put {
         #[serde(default)]
         request: Option<RequestId>,
 
         write: Write,
+
+        // The workers that hold its blob.
+        holders: Vec<NodeId>,
     },
 
     Copy {

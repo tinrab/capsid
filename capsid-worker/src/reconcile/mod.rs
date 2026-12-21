@@ -22,6 +22,7 @@ use capsid_fault as fault;
 use capsid_host::AttemptDir;
 use capsid_model::{
     DesiredState, Instance, ObservedState, PendingReason, Runtime, StartupStage, Validate,
+    fault::InstanceFault,
     logs::{LogStream, RetainedLog},
     time::UnixMillis,
     versions,
@@ -217,6 +218,18 @@ impl Worker {
 
         if instance.desired == DesiredState::Stopped {
             return self.settle_stopped(instance, &directory, snapshot.as_ref(), terminated);
+        }
+
+        // The supervisor tells the guest of a stop that waits for its answer.
+        if let Some(handover) = &instance.handover
+            && snapshot.is_some()
+            && !directory.handover().exists()
+        {
+            capsid_host::atomic_json(&directory.handover(), handover)?;
+        }
+
+        if snapshot.is_some() {
+            write_fault(&directory, instance.fault.as_ref())?;
         }
 
         self.start(instance, all, &directory, snapshot.as_ref())
@@ -727,4 +740,20 @@ impl Worker {
         }
         Ok(())
     }
+}
+
+// Keeps the attempt's fault file as the instance names it, for its supervisor.
+fn write_fault(directory: &AttemptDir, fault: Option<&InstanceFault>) -> Result<()> {
+    let path = directory.fault();
+    match fault {
+        Some(fault) => {
+            if capsid_host::read_json_optional::<InstanceFault>(&path)?.as_ref() != Some(fault) {
+                capsid_host::atomic_json(&path, fault)?;
+            }
+        }
+        None => {
+            fs::remove_file(&path).ignore_not_found()?;
+        }
+    }
+    Ok(())
 }

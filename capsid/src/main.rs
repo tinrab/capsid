@@ -22,6 +22,7 @@ mod durable;
 mod egress;
 mod events;
 mod exit;
+mod fault;
 mod function;
 mod hook;
 mod http;

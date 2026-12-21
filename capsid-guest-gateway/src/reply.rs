@@ -7,9 +7,10 @@ use capsid_model::{
     event,
     function::{Answer, KeptPart, Next, Part, Payload, Receipt, Slept, StreamPage, Submitted},
     kind::{CustomObject, Work},
-    kms,
+    kms, ledger,
     private_network::ServiceView,
     script::{Claimed, EventLease, HostView, LoadedVersion},
+    workload::Handover,
 };
 use capsid_protocol::{
     GuestResult,
@@ -73,7 +74,10 @@ pub enum GuestReply {
 
     Service(ServiceView),
 
-    Next { function: FunctionId, next: Next },
+    Next {
+        function: FunctionId,
+        next: Next,
+    },
 
     Submitted(Submitted),
 
@@ -95,9 +99,13 @@ pub enum GuestReply {
 
     Buckets(Vec<Bucket>),
 
-    // The project of a bucket the instance may use, and the most one of its
-    // objects may hold.
-    Admitted { project: ProjectId, most: u64 },
+    // The project of a bucket the instance may use, the most one of its
+    // objects may hold, and the workers that hold the blob or are to.
+    Admitted {
+        project: ProjectId,
+        most: u64,
+        holders: Vec<NodeId>,
+    },
 
     Object(Box<Object>),
 
@@ -113,6 +121,11 @@ pub enum GuestReply {
     Bundle(ca::Bundle),
 
     Signed(ca::Signed),
+
+    // A ledger the acting script binds.
+    Ledger(ledger::Binding),
+
+    Handover(Handover),
 
     Done,
 }
@@ -192,6 +205,8 @@ replies! {
     Issued(issued) => Issued = issued;
     Bundle(bundle) => ca::Bundle = bundle;
     Signed(signed) => ca::Signed = signed;
+    Ledger(binding) => ledger::Binding = binding;
+    Handover(handover) => Handover = handover;
 }
 
 impl TryFrom<GuestReply> for Next {

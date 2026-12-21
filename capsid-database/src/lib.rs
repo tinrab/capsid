@@ -206,6 +206,7 @@ named_enum! {
         Workload = "workload",
         Action = "workload action",
         Ledger = "ledger",
+        Fault = "fault",
         Bucket = "bucket",
         Object = "object",
         Dataset = "dataset",

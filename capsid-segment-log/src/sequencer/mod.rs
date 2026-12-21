@@ -63,7 +63,7 @@ use tokio::{
 use crate::mutation::{Mutation, mutated};
 use crate::{
     protocol::{Claimed, MAX_MESSAGE_DATA_BYTES, Reply, Request},
-    replica::{self, Routed, read_part},
+    replica::{self, Routed},
     store::{Entry, Position, SegmentStore, SnapshotMeta},
 };
 
@@ -120,6 +120,9 @@ pub struct SegmentRoute {
     pub replicas: Vec<NodeId>,
 
     pub previous: Vec<NodeId>,
+
+    // The snapshots each replica keeps.
+    pub keep_snapshots: u16,
 }
 
 impl SegmentRoute {
@@ -568,6 +571,7 @@ impl Sequencer {
             log: self.inner.route.log.clone(),
             generation: self.inner.route.generation,
             snapshot: snapshot.clone(),
+            keep: self.inner.route.keep_snapshots,
             offset: snapshot.size_bytes,
             data: Vec::new(),
             last: true,
@@ -576,6 +580,61 @@ impl Sequencer {
             return Err(fenced_error(&self.inner.route.log, generation));
         }
         self.distribute_snapshot(snapshot).await
+    }
+
+    // Starts an empty log after a snapshot whose bytes were written to this
+    // worker's replica with `SegmentStore::write_snapshot_part`, as a copy of
+    // another log does: the snapshot takes the place of every entry through
+    // its index, which is then committed, and appends follow it. Answers once
+    // a majority of the replicas hold it.
+    pub async fn seed(&self, snapshot: &SnapshotMeta) -> Result<()> {
+        let route = &self.inner.route;
+        {
+            let progress = lock(&self.inner.progress);
+            self.usable(&progress)?;
+            if progress.last.is_some() {
+                return Err(Error::conflict(format!(
+                    "log {} isn't empty, so a snapshot can't start it",
+                    route.log
+                )));
+            }
+        }
+
+        if snapshot.generation != route.generation {
+            return Err(Error::invalid(format!(
+                "a snapshot that starts log {} names its generation, {}",
+                route.log, route.generation
+            )));
+        }
+
+        let reply = self.serve_local(&Request::Install {
+            log: route.log.clone(),
+            generation: route.generation,
+            snapshot: snapshot.clone(),
+            keep: route.keep_snapshots,
+            offset: snapshot.size_bytes,
+            data: Vec::new(),
+            last: true,
+        })?;
+        if let Reply::Refused { generation } = reply {
+            return Err(fenced_error(&route.log, generation));
+        }
+
+        self.distribute_snapshot(snapshot).await?;
+        {
+            let mut progress = lock(&self.inner.progress);
+            progress.last = Some(Position {
+                index: snapshot.index,
+                generation: snapshot.generation,
+            });
+            progress.matched.insert(self.inner.local, snapshot.index);
+            progress.committed = progress.committed.max(snapshot.index);
+        }
+
+        lock(&self.inner.store).observe_commit(snapshot.index);
+        self.inner.committed.send_replace(snapshot.index);
+        self.inner.wake.notify_waiters();
+        Ok(())
     }
 
     // Sends the snapshot this worker's replica holds to every other replica,
@@ -889,6 +948,7 @@ impl Sequencer {
                 log: route.log.clone(),
                 generation: route.generation,
                 snapshot: snapshot.clone(),
+                keep: route.keep_snapshots,
                 offset,
                 data,
                 last,
@@ -911,10 +971,9 @@ impl Sequencer {
     // Sends this worker's snapshot to `node` in parts.
     async fn install(&self, node: NodeId, snapshot: &SnapshotMeta) -> Result<()> {
         let route = &self.inner.route;
-        let path = lock(&self.inner.store).snapshot_path(snapshot.index);
         let mut offset = 0;
         loop {
-            let data = read_part(&path, offset)?;
+            let data = lock(&self.inner.store).read_snapshot_part(snapshot.index, offset)?;
             let size = len_u64(data.len());
             let last = offset + size >= snapshot.size_bytes;
             let reply = self
@@ -924,6 +983,7 @@ impl Sequencer {
                         log: route.log.clone(),
                         generation: route.generation,
                         snapshot: snapshot.clone(),
+                        keep: route.keep_snapshots,
                         offset,
                         data,
                         last,

@@ -16,8 +16,8 @@ use capsid_model::{
     IdempotentRequest, RequestId, Validate,
     api::route,
     ledger::{
-        Appended, Claimed, CreateRequest, EntryHeader, Ledger, MAX_BATCH_ENTRIES, MAX_BATCH_KIB,
-        MAX_WAIT_MS, PageHeader, SnapshotRef, Spec, Tail, Target, Trimmed,
+        Appended, Claimed, CreateRequest, EntryHeader, ForkRequest, Ledger, MAX_BATCH_ENTRIES,
+        MAX_BATCH_KIB, MAX_WAIT_MS, PageHeader, SnapshotRef, Spec, Tail, Target, Trimmed,
     },
     project::parse_mib,
 };
@@ -57,6 +57,12 @@ pub(crate) enum Command {
             help = "A worker label key whose values the replicas spread over"
         )]
         spread: Option<String>,
+
+        #[arg(
+            long,
+            help = "The snapshots the ledger keeps, 1 to 16, with the entries since the oldest of them; 1 when unset"
+        )]
+        keep_snapshots: Option<u16>,
 
         #[command(flatten)]
         request: RequestArgs,
@@ -127,7 +133,7 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
-    #[command(about = "Give up the claim, so anyone with append access writes again")]
+    #[command(about = "Give up the claim; until the next claim the ledger takes no writes")]
     Release {
         target: Target,
 
@@ -152,6 +158,21 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
+    #[command(
+        about = "Make a new ledger with what a ledger held through an index, its tail by default, at the same indexes, then a release, so its first writer claims it"
+    )]
+    Fork {
+        source: Target,
+
+        name: String,
+
+        #[arg(long)]
+        at: Option<u64>,
+
+        #[command(flatten)]
+        request: RequestArgs,
+    },
+
     #[command(subcommand)]
     Snapshot(SnapshotCommand),
 }
@@ -170,9 +191,18 @@ pub(crate) enum SnapshotCommand {
         #[arg(long)]
         epoch: Option<u64>,
 
+        #[arg(
+            long,
+            help = "The file is a JSON list of bucket objects, each with its bucket, key, and etag, which the ledger keeps from being overwritten or deleted while it keeps the snapshot"
+        )]
+        objects: bool,
+
         #[command(flatten)]
         request: RequestArgs,
     },
+
+    #[command(about = "List the snapshots the ledger keeps, oldest first")]
+    Ls { target: Target },
 
     #[command(
         about = "Write the latest snapshot, or the one at --index, to a file or standard output"
@@ -194,6 +224,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             name,
             max_size,
             spread,
+            keep_snapshots,
             request,
         } => {
             create(
@@ -202,6 +233,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                     name: name.parse()?,
                     max_mib: max_size.map(u32::try_from).transpose()?,
                     spread,
+                    keep_snapshots,
                 },
                 request,
                 output,
@@ -286,6 +318,20 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let id = request.announce("ledger trim", output);
             let trimmed: Trimmed = write(client, &path, id, &[]).await?;
             output.show(&trimmed, |out| writeln!(out, "first {}", trimmed.first))?;
+        }
+        Command::Fork {
+            source,
+            name,
+            at,
+            request,
+        } => {
+            let request = ForkRequest {
+                request_id: request.announce("ledger fork", output),
+                name: name.parse()?,
+                at,
+            };
+            let ledger: Ledger = client.post(&route::ledger_fork(&source), &request).await?;
+            output.show(&ledger, |out| writeln!(out, "{}", ledger.name))?;
         }
         Command::Snapshot(command) => snapshot(client, command, output).await?,
     }
@@ -522,6 +568,7 @@ async fn snapshot(client: &Client, command: SnapshotCommand, output: Output) -> 
             index,
             file,
             epoch,
+            objects,
             request,
         } => {
             let path = with_query(
@@ -529,10 +576,28 @@ async fn snapshot(client: &Client, command: SnapshotCommand, output: Output) -> 
                 &[("epoch", epoch)],
             );
             let id = request.announce("ledger snapshot", output);
-            let snapshot = retried(|| client.ledger_put_snapshot(&path, id, &file)).await?;
+            let snapshot =
+                retried(|| client.ledger_put_snapshot(&path, id, &file, objects)).await?;
             output.show(&snapshot, |out| {
                 writeln!(out, "{} {}", snapshot.index, snapshot.digest)
             })?;
+        }
+        SnapshotCommand::Ls { target } => {
+            let path = route::ledger_snapshots(&target);
+            let snapshots: Vec<SnapshotRef> = retried(|| client.get(&path)).await?;
+            let mut table = Table::new("INDEX\tSIZE\tEPOCH\tOBJECTS\tDIGEST");
+            for snapshot in &snapshots {
+                table.row(format_args!(
+                    "{}\t{}\t{}\t{}\t{}",
+                    snapshot.index,
+                    snapshot.size_bytes,
+                    snapshot.epoch,
+                    if snapshot.objects { "yes" } else { "no" },
+                    snapshot.digest
+                ));
+            }
+
+            output.table(&snapshots, table)?;
         }
         SnapshotCommand::Get {
             target,

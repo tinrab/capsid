@@ -1,16 +1,21 @@
 use std::{
     fs::{self, File, OpenOptions},
-    io::{Read as _, Seek as _, SeekFrom, Write as _},
+    io::{self, Read, Seek as _, SeekFrom, Write as _},
+    mem,
     path::{Path, PathBuf},
 };
 
 use capsid_core::{IgnoreNotFound as _, len_u64, units::MIB};
 use capsid_error::{Error, Result};
+#[cfg(test)]
+use capsid_host::secret::SealingKey;
+use capsid_host::secret::{ENTRY_OVERHEAD, LedgerCipher, SNAPSHOT_IV_BYTES};
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
 use crate::mutation::{Mutation, mutated};
+use crate::protocol::MAX_MESSAGE_DATA_BYTES;
 
 // A chunk file takes no more records once it holds this many bytes.
 const CHUNK_BYTES: u64 = 8 * MIB;
@@ -20,6 +25,9 @@ const RECORD_HEADER_BYTES: usize = 4 + 4 + 8 + 8;
 
 // The most one entry may hold; larger lengths are damage.
 const MAX_ENTRY_BYTES: usize = 16 * 1024 * 1024;
+
+// The most a record may hold: an entry's bytes, sealed.
+const MAX_RECORD_DATA_BYTES: usize = MAX_ENTRY_BYTES + ENTRY_OVERHEAD;
 
 const STATE_FILE: &str = "state.json";
 
@@ -96,8 +104,9 @@ pub struct State {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<Position>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub snapshot: Option<SnapshotMeta>,
+    // The snapshots kept, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub snapshots: Vec<SnapshotMeta>,
 
     // Set before a divergent suffix is cut; the cut is finished on open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -112,6 +121,7 @@ struct Location {
 
     generation: u64,
 
+    // The record's bytes: the entry's, sealed.
     length: u32,
 }
 
@@ -127,7 +137,12 @@ pub enum Appended {
 }
 
 // One replica's copy of one log: append-only chunk files of checksummed
-// records, `state.json`, and the latest snapshot.
+// records, `state.json`, and the newest snapshots.
+//
+// Its entries and snapshots are encrypted with `cipher`, the log's own: each
+// record holds its entry sealed, and each snapshot's file a counter block and
+// then its bytes at their plaintext offsets. Checksums cover what is stored,
+// so a torn tail is cut as before. What the store answers is plain.
 //
 // Crash safety:
 // - An append writes its records to the last chunk and syncs it before it
@@ -143,6 +158,8 @@ pub enum Appended {
 pub struct SegmentStore {
     directory: PathBuf,
 
+    cipher: LedgerCipher,
+
     state: State,
 
     // Every entry from the first chunk's on, by index.
@@ -153,13 +170,14 @@ pub struct SegmentStore {
 }
 
 impl SegmentStore {
-    pub fn open(directory: &Path) -> Result<Self> {
+    pub fn open(directory: &Path, cipher: LedgerCipher) -> Result<Self> {
         fs::create_dir_all(directory.join(CHUNKS))?;
         fs::create_dir_all(directory.join(SNAPSHOTS))?;
         let state = capsid_host::read_json_optional::<State>(&directory.join(STATE_FILE))?
             .unwrap_or_default();
         let mut store = Self {
             directory: directory.to_owned(),
+            cipher,
             state,
             locations: Vec::new(),
             start: 1,
@@ -228,9 +246,10 @@ impl SegmentStore {
         entries
             + self
                 .state
-                .snapshot
-                .as_ref()
-                .map_or(0, |snapshot| snapshot.size_bytes)
+                .snapshots
+                .iter()
+                .map(|snapshot| snapshot.size_bytes)
+                .sum::<u64>()
     }
 
     // Raises the accepted generation, as a claim does.
@@ -353,12 +372,12 @@ impl SegmentStore {
             file.seek(SeekFrom::Start(
                 location.offset + len_u64(RECORD_HEADER_BYTES),
             ))?;
-            let mut data = vec![0; usize::try_from(location.length)?];
-            file.read_exact(&mut data)?;
+            let mut sealed = vec![0; usize::try_from(location.length)?];
+            file.read_exact(&mut sealed)?;
             entries.push(Entry {
                 index,
                 generation: location.generation,
-                data,
+                data: self.cipher.open_entry(index, location.generation, sealed)?,
             });
             bytes += size;
             index += 1;
@@ -366,45 +385,97 @@ impl SegmentStore {
         Ok(entries)
     }
 
+    // The newest snapshot.
     pub fn snapshot(&self) -> Option<&SnapshotMeta> {
-        self.state.snapshot.as_ref()
+        self.state.snapshots.last()
     }
 
-    pub fn snapshot_path(&self, index: u64) -> PathBuf {
+    // The snapshots kept, oldest first.
+    pub fn snapshots(&self) -> &[SnapshotMeta] {
+        &self.state.snapshots
+    }
+
+    pub fn find_snapshot(&self, index: u64) -> Option<&SnapshotMeta> {
+        self.state
+            .snapshots
+            .iter()
+            .find(|snapshot| snapshot.index == index)
+    }
+
+    fn snapshot_path(&self, index: u64) -> PathBuf {
         self.directory
             .join(SNAPSHOTS)
             .join(format!("{index:020}.bin"))
+    }
+
+    // At most `MAX_MESSAGE_DATA_BYTES` of the snapshot at `index`, from
+    // `offset`.
+    pub fn read_snapshot_part(&self, index: u64, offset: u64) -> Result<Vec<u8>> {
+        let mut file = File::open(self.snapshot_path(index))?;
+        let iv = read_iv(&mut file)?;
+        let size = file
+            .metadata()?
+            .len()
+            .saturating_sub(len_u64(SNAPSHOT_IV_BYTES));
+        if offset > size {
+            return Err(Error::invalid(format!(
+                "a snapshot part at offset {offset} is past its end"
+            )));
+        }
+
+        file.seek(SeekFrom::Start(len_u64(SNAPSHOT_IV_BYTES) + offset))?;
+        let length = (size - offset).min(MAX_MESSAGE_DATA_BYTES);
+        let mut data = vec![0; usize::try_from(length)?];
+        file.read_exact(&mut data)?;
+        self.cipher.apply_snapshot(&iv, offset, &mut data)?;
+        Ok(data)
     }
 
     // Writes part of a snapshot that is on its way, at `offset`; the first
     // part starts a new one.
     pub fn write_snapshot_part(&self, offset: u64, data: &[u8]) -> Result<()> {
         let path = self.directory.join(PARTIAL_SNAPSHOT);
-        let mut file = if offset == 0 {
-            File::create(&path)?
+        let (mut file, iv) = if offset == 0 {
+            let iv = LedgerCipher::snapshot_iv()?;
+            let mut file = File::create(&path)?;
+            file.write_all(&iv)?;
+            (file, iv)
         } else {
-            OpenOptions::new().write(true).open(&path)?
+            let mut file = OpenOptions::new().read(true).write(true).open(&path)?;
+            let iv = read_iv(&mut file)?;
+            (file, iv)
         };
-        if file.metadata()?.len() != offset {
+        if file.metadata()?.len() != len_u64(SNAPSHOT_IV_BYTES) + offset {
             return Err(Error::conflict(format!(
                 "a snapshot part at offset {offset} doesn't follow the parts before it"
             )));
         }
 
-        file.seek(SeekFrom::Start(offset))?;
-        file.write_all(data)?;
+        let mut sealed = data.to_vec();
+        self.cipher.apply_snapshot(&iv, offset, &mut sealed)?;
+        file.seek(SeekFrom::Start(len_u64(SNAPSHOT_IV_BYTES) + offset))?;
+        file.write_all(&sealed)?;
         Ok(())
     }
 
     // Takes the snapshot whose parts were written, once its size and digest
-    // check, as the latest. A replica whose log doesn't hold the snapshot's
-    // position starts its log after it.
-    pub fn finish_snapshot(&mut self, meta: &SnapshotMeta) -> Result<()> {
+    // check, as the newest, and keeps the newest `keep`. A replica whose log
+    // doesn't hold the snapshot's position starts its log after it.
+    pub fn finish_snapshot(&mut self, meta: &SnapshotMeta, keep: usize) -> Result<()> {
         let partial = self.directory.join(PARTIAL_SNAPSHOT);
-        let file = File::open(&partial)?;
+        let mut file = File::open(&partial)?;
         file.sync_all()?;
-        let size = file.metadata()?.len();
-        let digest = ContentDigest::read(file)?;
+        let size = file
+            .metadata()?
+            .len()
+            .saturating_sub(len_u64(SNAPSHOT_IV_BYTES));
+        let iv = read_iv(&mut file)?;
+        let digest = ContentDigest::read(Plain {
+            file,
+            cipher: &self.cipher,
+            iv,
+            offset: 0,
+        })?;
         if size != meta.size_bytes || digest != meta.digest {
             return Err(Error::invalid(format!(
                 "the snapshot at index {} doesn't match its size and digest",
@@ -418,24 +489,30 @@ impl SegmentStore {
         }
 
         capsid_host::rename_durable(&partial, &self.snapshot_path(meta.index))?;
-        self.keep_snapshot(meta)
+        self.keep_snapshot(meta, keep)
     }
 
     fn holds_snapshot(&self, index: u64) -> bool {
-        self.state
-            .snapshot
-            .as_ref()
-            .is_some_and(|held| held.index >= index)
+        self.snapshot().is_some_and(|held| held.index >= index)
     }
 
-    // Takes a snapshot whose file is already in `snapshots/`.
-    pub(crate) fn keep_snapshot(&mut self, meta: &SnapshotMeta) -> Result<()> {
+    // Takes a snapshot whose file is already in `snapshots/` as the newest,
+    // and drops the oldest beyond `keep`. A snapshot the log doesn't reach
+    // is kept alone, since the entries after the older ones are gone.
+    pub(crate) fn keep_snapshot(&mut self, meta: &SnapshotMeta, keep: usize) -> Result<()> {
         if self.holds_snapshot(meta.index) {
             return Ok(());
         }
 
-        let previous = self.state.snapshot.replace(meta.clone());
         let covered = self.generation_at(meta.index) == Some(meta.generation);
+        let mut dropped = if covered {
+            Vec::new()
+        } else {
+            mem::take(&mut self.state.snapshots)
+        };
+        self.state.snapshots.push(meta.clone());
+        let beyond = self.state.snapshots.len().saturating_sub(keep.max(1));
+        dropped.extend(self.state.snapshots.drain(..beyond));
         if covered {
             self.save()?;
         } else {
@@ -457,22 +534,23 @@ impl SegmentStore {
             capsid_host::sync_directory(self.directory.join(CHUNKS))?;
         }
 
-        if let Some(previous) = previous
-            && previous.index != meta.index
-        {
-            fs::remove_file(self.snapshot_path(previous.index)).ignore_not_found()?;
+        for old in dropped {
+            if old.index != meta.index {
+                fs::remove_file(self.snapshot_path(old.index)).ignore_not_found()?;
+            }
         }
         Ok(())
     }
 
-    // Drops the entries through `through`, or through the latest snapshot if
-    // that is older, and the chunks that hold only those. Answers the first
-    // index kept.
+    // Drops the entries through `through`, or through the oldest snapshot
+    // kept if that is older, so every index from that snapshot on can be
+    // rebuilt, and the chunks that hold only those. Answers the first index
+    // kept.
     pub fn trim(&mut self, through: u64) -> Result<u64> {
         let limit = self
             .state
-            .snapshot
-            .as_ref()
+            .snapshots
+            .first()
             .map_or(0, |snapshot| snapshot.index);
         #[cfg(test)]
         let limit = if mutated(Mutation::TrimPastSnapshot) {
@@ -713,13 +791,16 @@ impl SegmentStore {
                         .open(self.chunk_path(current))?,
                 ),
             };
-            let record = encode_record(entry)?;
+            let sealed = self
+                .cipher
+                .seal_entry(entry.index, entry.generation, &entry.data)?;
+            let record = encode_record(entry.index, entry.generation, &sealed)?;
             handle.write_all(&record)?;
             self.locations.push(Location {
                 chunk: current,
                 offset: size,
                 generation: entry.generation,
-                length: u32::try_from(entry.data.len())?,
+                length: u32::try_from(sealed.len())?,
             });
             size += len_u64(record.len());
         }
@@ -743,14 +824,14 @@ fn checksum(index: u64, generation: u64, data: &[u8]) -> u32 {
     hasher.finalize()
 }
 
-fn encode_record(entry: &Entry) -> Result<Vec<u8>> {
-    let mut record = Vec::with_capacity(RECORD_HEADER_BYTES + entry.data.len());
-    let length = u32::try_from(entry.data.len())?;
+fn encode_record(index: u64, generation: u64, data: &[u8]) -> Result<Vec<u8>> {
+    let mut record = Vec::with_capacity(RECORD_HEADER_BYTES + data.len());
+    let length = u32::try_from(data.len())?;
     record.extend_from_slice(&length.to_be_bytes());
-    record.extend_from_slice(&checksum(entry.index, entry.generation, &entry.data).to_be_bytes());
-    record.extend_from_slice(&entry.index.to_be_bytes());
-    record.extend_from_slice(&entry.generation.to_be_bytes());
-    record.extend_from_slice(&entry.data);
+    record.extend_from_slice(&checksum(index, generation, data).to_be_bytes());
+    record.extend_from_slice(&index.to_be_bytes());
+    record.extend_from_slice(&generation.to_be_bytes());
+    record.extend_from_slice(data);
     Ok(record)
 }
 
@@ -763,12 +844,48 @@ fn parse_record(bytes: &[u8], expected: u64) -> Option<(u64, u32)> {
     let index = u64::from_be_bytes(header[8..16].try_into().ok()?);
     let generation = u64::from_be_bytes(header[16..24].try_into().ok()?);
     let size = usize::try_from(length).ok()?;
-    if size > MAX_ENTRY_BYTES || index != expected {
+    if size > MAX_RECORD_DATA_BYTES || index != expected {
         return None;
     }
 
     let data = bytes.get(RECORD_HEADER_BYTES..RECORD_HEADER_BYTES + size)?;
     (checksum(index, generation, data) == sum).then_some((generation, length))
+}
+
+// The cipher of the logs in tests, the same each time a store reopens.
+#[cfg(test)]
+pub(crate) fn fixed_cipher() -> Result<LedgerCipher> {
+    let key = SealingKey::from_bytes(&[7; 32])?;
+    Ok(LedgerCipher::create(&key)?)
+}
+
+fn read_iv(file: &mut File) -> Result<[u8; SNAPSHOT_IV_BYTES]> {
+    let mut iv = [0; SNAPSHOT_IV_BYTES];
+    file.seek(SeekFrom::Start(0))?;
+    file.read_exact(&mut iv)?;
+    Ok(iv)
+}
+
+// The plaintext of a snapshot's file, read from after its counter block.
+struct Plain<'a> {
+    file: File,
+
+    cipher: &'a LedgerCipher,
+
+    iv: [u8; SNAPSHOT_IV_BYTES],
+
+    offset: u64,
+}
+
+impl Read for Plain<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let read = self.file.read(buffer)?;
+        self.cipher
+            .apply_snapshot(&self.iv, self.offset, &mut buffer[..read])
+            .map_err(capsid_host::Error::into_io)?;
+        self.offset += len_u64(read);
+        Ok(read)
+    }
 }
 
 #[cfg(test)]

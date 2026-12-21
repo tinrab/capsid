@@ -26,6 +26,7 @@ fn test_commands_reach_only_a_parents_own_running_children_in_their_current_atte
             name: valid_name("results"),
             max_mib: None,
             spread: None,
+            keep_snapshots: None,
         })?,
     )?;
     let parent = parent(&mut store, Some(budget()))?;

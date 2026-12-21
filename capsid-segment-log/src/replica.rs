@@ -1,10 +1,3 @@
-use std::{
-    fs::File,
-    io::{Read as _, Seek as _, SeekFrom},
-    path::Path,
-};
-
-use capsid_core::len_u64;
 use capsid_error::{Error, Result};
 use capsid_model::NodeId;
 
@@ -59,7 +52,7 @@ pub(crate) fn describe(store: &SegmentStore) -> Claimed {
         last: store.last(),
         committed: state.committed,
         base: state.base,
-        snapshot: state.snapshot.clone(),
+        snapshot: store.snapshot().cloned(),
     }
 }
 
@@ -110,6 +103,7 @@ pub fn serve(
         Request::Confirm { .. } => Reply::Confirmed,
         Request::Install {
             snapshot,
+            keep,
             offset,
             data,
             last,
@@ -117,14 +111,14 @@ pub fn serve(
         } => {
             store.write_snapshot_part(*offset, data)?;
             if *last {
-                store.finish_snapshot(snapshot)?;
+                store.finish_snapshot(snapshot, usize::from(*keep))?;
             }
             Reply::Installed
         }
-        Request::FetchSnapshot { index, offset, .. } => match store.snapshot() {
-            Some(snapshot) if snapshot.index == *index => {
+        Request::FetchSnapshot { index, offset, .. } => match store.find_snapshot(*index) {
+            Some(snapshot) => {
                 let snapshot = snapshot.clone();
-                let data = read_part(&store.snapshot_path(*index), *offset)?;
+                let data = store.read_snapshot_part(*index, *offset)?;
                 Reply::Snapshot {
                     snapshot,
                     offset: *offset,
@@ -137,22 +131,4 @@ pub fn serve(
             first: store.trim(*through)?,
         },
     })
-}
-
-// At most `MAX_MESSAGE_DATA_BYTES` of the file at `path`, from `offset`.
-pub fn read_part(path: &Path, offset: u64) -> Result<Vec<u8>> {
-    let mut file = File::open(path)?;
-    let size = file.metadata()?.len();
-    if offset > size {
-        return Err(Error::invalid(format!(
-            "a snapshot part at offset {offset} is past its end"
-        )));
-    }
-
-    file.seek(SeekFrom::Start(offset))?;
-    let length = (size - offset).min(MAX_MESSAGE_DATA_BYTES);
-    let mut data = vec![0; usize::try_from(length)?];
-    file.read_exact(&mut data)?;
-    debug_assert_eq!(len_u64(data.len()), length);
-    Ok(data)
 }

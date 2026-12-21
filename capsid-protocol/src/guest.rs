@@ -66,6 +66,10 @@ pub const SELF_EVENTS_PATH: &str = "/self/events";
 
 pub const SELF_HOLD_PATH: &str = "/self/hold";
 
+// The answer to a `stopping` event, which the guest gateway takes to the
+// controller: the stop it announced goes on.
+pub const SELF_STOP_PATH: &str = "/self/stop";
+
 // The environment of a durable sandbox names its class and key, which tells
 // its guest agent to open the key's storage as it starts.
 pub const DURABLE_CLASS_VARIABLE: &str = "CAPSID_DURABLE_CLASS";

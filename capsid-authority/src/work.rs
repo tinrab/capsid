@@ -64,7 +64,7 @@ const OWNED: [(&str, &str); 6] = [
 
 // The tables that routes to services, between private networks, to durable
 // shards, to ledgers, and to the holders of checkpoints come from.
-const ROUTED: [&str; 20] = [
+const ROUTED: [&str; 23] = [
     "checkpoints",
     "durable_classes",
     "durable_shards",
@@ -87,6 +87,11 @@ const ROUTED: [&str; 20] = [
     "sessions",
     "relationships",
     "roles",
+    // Partitions and delays of calls, and faults of ledger replicas.
+    "faults",
+    // The copies of blobs workers are to make, and where from.
+    "blob_holders",
+    "blob_workers",
 ];
 
 // The tables that decide the next step of a workload, with the workloads that

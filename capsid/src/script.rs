@@ -264,6 +264,10 @@ struct Definition {
     #[serde(default)]
     functions: BTreeMap<String, Name>,
 
+    // Ledgers by `env` name, written NAME or NAME:read.
+    #[serde(default)]
+    ledgers: BTreeMap<String, String>,
+
     #[serde(default)]
     sandboxes: Option<ChildBudget>,
 
@@ -482,6 +486,11 @@ fn read(path: &Path, request_id: RequestId) -> Result<DeployRequest> {
             .map(|(binding, authority)| Ok((binding, authority.parse()?)))
             .collect::<Result<_>>()?,
         functions: definition.functions,
+        ledgers: definition
+            .ledgers
+            .into_iter()
+            .map(|(binding, ledger)| Ok((binding, ledger.parse()?)))
+            .collect::<Result<_>>()?,
         sandboxes: definition.sandboxes,
         events: definition.events,
         events_below: definition.events_below,

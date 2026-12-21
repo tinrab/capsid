@@ -26,7 +26,7 @@ use crate::{
         workloads::{
             budget, cleanup_request, created,
             deploy::insert_revision,
-            find, manual_stop, progress, revision,
+            find, handover, manual_stop, progress, revision,
             scaling::{self, increment, reconcile_slots, start_rollout, validate_count},
             update_workload,
         },
@@ -216,7 +216,11 @@ fn migration_target(
     workload: &Workload,
     wall: UnixMillis,
 ) -> Result<Option<MigrationTarget>> {
-    for replica in &workload.replicas {
+    // The holder of the workload's ledger moves after the others.
+    let holder = handover::holder(connection, workload)?;
+    let mut order: Vec<&Replica> = workload.replicas.iter().collect();
+    order.sort_by_key(|replica| handover::holds(replica, holder));
+    for replica in order {
         if replica.revision != workload.revision
             || replica.generation != workload.template_generation
         {

@@ -15,7 +15,8 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     AttemptId, Name, UploadId,
     bucket::{
-        Conditions, CopyObject, ListQuery, Listing, MAX_LIST, MAX_PARTS, Object, etag, parse_etag,
+        Access, Conditions, CopyObject, ListQuery, Listing, MAX_LIST, MAX_PARTS, Object, etag,
+        parse_etag,
     },
 };
 use capsid_protocol::{ContentDigest, guest::PATH_PREFIX};
@@ -26,7 +27,7 @@ use crate::{
     blobs::{BlobReply, BlobStep},
     gateway::{
         Context, UNKNOWN_ENDPOINT,
-        buckets::{self, Description},
+        buckets::{self, Admitted, Description, Uploaded},
     },
     reply::unexpected,
 };
@@ -59,14 +60,16 @@ const MAX_MULTIPARTS: usize = 1_024;
 
 const MAX_ATTEMPT_MULTIPARTS: usize = 64;
 
-// A multipart upload's object and the parts sent so far, whose blobs are on
-// the leader.
+// A multipart upload's object, its holders, and the parts sent so far, whose
+// blobs are on the first of its holders, so a new leader loses none of them.
 struct Multipart {
     attempt: AttemptId,
 
     bucket: Name,
 
     description: Description,
+
+    admitted: Admitted,
 
     parts: BTreeMap<u32, (ContentDigest, u64)>,
 }
@@ -402,7 +405,7 @@ async fn handle(context: Arc<Context>, target: &Target, request: Request) -> Res
         .transpose()?;
     match (method, upload) {
         (Method::GET | Method::HEAD, None) => {
-            buckets::read(context, bucket, key, &headers, METADATA_PREFIX).await
+            buckets::read(&context, bucket, key, &headers, METADATA_PREFIX).await
         }
         (Method::PUT, Some(_)) if headers.contains_key(COPY_SOURCE) => {
             Err(unsupported("UploadPartCopy"))
@@ -426,10 +429,10 @@ async fn handle(context: Arc<Context>, target: &Target, request: Request) -> Res
         }
         (Method::DELETE, None) => delete_object(&context, &bucket, key, &headers).await,
         (Method::POST, None) if target.has("uploads") => {
-            create_multipart(&context, &bucket, key, &headers)
+            create_multipart(&context, &bucket, key, &headers).await
         }
         (Method::POST, Some(upload)) => {
-            complete_multipart(&context, &bucket, key, upload, body).await
+            complete_multipart(&context, &bucket, key, upload, &headers, body).await
         }
         (Method::GET, Some(_)) => Err(unsupported("ListParts")),
         _ => Err(unsupported("this request on an object")),
@@ -671,21 +674,24 @@ async fn delete_objects(context: &Context, bucket: &Name, body: Body) -> Result<
     Ok(xml(StatusCode::OK, document("DeleteResult", &answer)))
 }
 
-fn create_multipart(
+async fn create_multipart(
     context: &Context,
     bucket: &Name,
     key: &str,
     headers: &HeaderMap,
 ) -> Result<Response> {
+    // The conditions that count are the completion's.
     let description = Description {
         conditions: Conditions::default(),
         ..buckets::description(key, headers, METADATA_PREFIX)?
     };
+    let admitted = buckets::admit(context, bucket, Access::Write, None, None).await?;
     let upload = UploadId::new();
     let multipart = Multipart {
         attempt: context.attempt.instance.attempt,
         bucket: bucket.clone(),
         description,
+        admitted,
         parts: BTreeMap::new(),
     };
     context.gateway.multiparts.start(upload, multipart)?;
@@ -711,9 +717,15 @@ async fn upload_part(
 ) -> Result<Response> {
     let multiparts = &context.gateway.multiparts;
     let attempt = context.attempt.instance.attempt;
-    multiparts.with_upload(attempt, bucket, key, upload, |_| Ok(()))?;
+    let holders = multiparts.with_upload(attempt, bucket, key, upload, |multipart| {
+        Ok(multipart.admitted.holders.clone())
+    })?;
     let declared = buckets::declared(headers)?;
-    let (digest, bytes) = buckets::upload(context, bucket, body, declared).await?;
+    let admitted = Admitted {
+        holders,
+        ..buckets::admit(context, bucket, Access::Write, None, declared).await?
+    };
+    let Uploaded { digest, bytes, .. } = buckets::upload(context, admitted, body).await?;
     let tag = etag(&digest);
     multiparts.with_upload(attempt, bucket, key, upload, |multipart| {
         multipart.parts.insert(number, (digest, bytes));
@@ -759,25 +771,45 @@ async fn complete_multipart(
     bucket: &Name,
     key: &str,
     upload: UploadId,
+    headers: &HeaderMap,
     body: Body,
 ) -> Result<Response> {
     let multiparts = &context.gateway.multiparts;
     let attempt = context.attempt.instance.attempt;
     multiparts.with_upload(attempt, bucket, key, upload, |_| Ok(()))?;
     let request = xml_body(body, MAX_COMPLETE_BYTES, "the list of parts").await?;
-    let (parts, description) =
+    let (parts, description, holders) =
         multiparts.with_upload(attempt, bucket, key, upload, |multipart| {
-            Ok((listed(&request, multipart)?, multipart.description.clone()))
+            Ok((
+                listed(&request, multipart)?,
+                multipart.description.clone(),
+                multipart.admitted.holders.clone(),
+            ))
         })?;
-    let step = BlobStep::Join {
+    let description = Description {
+        conditions: buckets::conditions(headers)?,
+        ..description
+    };
+    let total = parts.iter().map(|(_, bytes)| bytes).sum();
+    let admitted = Admitted {
+        holders,
+        ..buckets::admit(context, bucket, Access::Write, None, Some(total)).await?
+    };
+    let first = admitted.first()?;
+    let join = BlobStep::Join {
         upload: UploadId::new(),
-        bytes: parts.iter().map(|(_, bytes)| bytes).sum(),
         parts: parts.into_iter().map(|(digest, _)| digest).collect(),
     };
-    let BlobReply::Blob { digest, bytes } = buckets::blob(context, bucket, step).await? else {
+    let BlobReply::Blob { digest, bytes } = buckets::step(context, &admitted, first, join).await?
+    else {
         return Err(unexpected());
     };
-    let object = buckets::commit(context, bucket, description, (digest, bytes), None).await?;
+    let uploaded = Uploaded {
+        admitted,
+        digest,
+        bytes,
+    };
+    let object = buckets::commit(context, bucket, description, uploaded, None).await?;
     multiparts.remove(attempt, upload);
     let body = format!(
         "<Bucket>{}</Bucket><Key>{}</Key><ETag>{}</ETag>",

@@ -3,14 +3,14 @@ use capsid_database::Result;
 use capsid_model::{
     NodeId,
     cluster::Labels,
-    ledger::{Ledger, LedgerReport, Reported, State},
+    ledger::{Ledger, LedgerReport, Reported, SnapshotRef, State},
     time::UnixMillis,
     usage::{MILLI, Meter},
 };
 
 use crate::controller::{
     ControllerStore,
-    ledgers::{load, save},
+    ledgers::{load, objects, save},
     measures::{Counted, Counter},
     metering::{self, Owner},
 };
@@ -28,7 +28,7 @@ pub(crate) fn owner(ledger: &Ledger) -> Owner {
 
 impl ControllerStore {
     // Takes what worker `node` said of the ledgers it sequences: where each
-    // stands, its holder, what it stores, and its latest snapshot. Only the
+    // stands, its holder, what it stores, and the snapshots it keeps. Only the
     // sequencer of a ledger's newest generation is heard. A report whose
     // sequence number the worker already sent was taken then.
     pub fn report_ledgers(
@@ -85,14 +85,13 @@ impl ControllerStore {
                 stored_bytes: used.stored_bytes,
                 at: now,
             });
-            if let Some(snapshot) = &used.snapshot
-                && ledger
-                    .snapshot
-                    .as_ref()
-                    .is_none_or(|known| known.index < snapshot.index)
-            {
-                ledger.snapshot = Some(snapshot.clone());
+            // A sequencer that lost a snapshot it took doesn't undo it.
+            let newest = |snapshots: &[SnapshotRef]| snapshots.last().map(|known| known.index);
+            if newest(&used.snapshots) >= newest(&ledger.snapshots) {
+                ledger.snapshots.clone_from(&used.snapshots);
             }
+
+            objects::sweep(&tx, ledger.id, &ledger.snapshots, now)?;
 
             // Segments wholly below the trim point drop out.
             ledger

@@ -2,6 +2,7 @@
 report, its cleanup, and its exit code."""
 
 import contextlib
+import os
 import shutil
 import sys
 import traceback
@@ -15,6 +16,21 @@ REPO = Path(__file__).resolve().parent.parent
 
 # A suite exits 77 when the host cannot run it; the runner reports it as BLOCKED.
 BLOCKED = 77
+
+
+def remove(root):
+    """Remove a suite's state, opening the directories this user owns that a
+    killed sandbox left without permissions, such as an overlay's work
+    directory."""
+    try:
+        shutil.rmtree(root)
+    except PermissionError:
+        for directory, names, _ in os.walk(root):
+            for name in names:
+                child = os.path.join(directory, name)
+                if not os.path.islink(child):
+                    os.chmod(child, 0o700)
+        shutil.rmtree(root)
 
 
 class Blocked(Exception):
@@ -68,7 +84,7 @@ def suite(
             # A guest or container may leave files this user cannot remove;
             # the checks passed, so the leftover state is only reported.
             try:
-                shutil.rmtree(root)
+                remove(root)
                 report["state_removed"] = True
             except OSError as error:
                 report["state_removed"] = False

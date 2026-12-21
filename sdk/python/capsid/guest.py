@@ -257,9 +257,11 @@ def lifecycle(
 
     `sleeping` comes as it is about to be captured, to sleep or for a checkpoint
     or a move; `woke`, with `slept_ms`, after it continues from a capture;
-    `forked` in a fork; and `restored`, with `lost_ms`, when it went back to its
-    last save. Each has a `sequence`, numbered from 1 since the sandbox
-    booted, and `after` resumes past one.
+    `forked` in a fork; `restored`, with `lost_ms`, when it went back to its
+    last save; and `stopping`, with `reason` and `deadline_ms`, when its
+    workload's `handover_ms` has Capsid wait for `handed_over()` before a stop.
+    Each has a `sequence`, numbered from 1 since the sandbox booted, and
+    `after` resumes past one.
     """
     while True:
         query = {"after": after, "wait_ms": _milliseconds(wait)}
@@ -278,12 +280,23 @@ def hold(seconds: float, client: Client | None = None) -> None:
     _client(client).call("POST", "/self/hold", body={"seconds": math.ceil(seconds)})
 
 
+def handed_over(client: Client | None = None) -> dict[str, Any]:
+    """Answer a `stopping` event: the sandbox has handed its work over, so the
+    stop goes on without waiting for its deadline.
+
+    Returns the stop's `reason`, `deadline`, and `answered`.
+    """
+    return _client(client).call("POST", "/self/stop")
+
+
 class Service:
     """A private service this sandbox may call, and how many backends are ready.
 
     `wakes` is true when none is ready but a call waits for one to wake.
     `ordinals` lists each ordinal name's `address` and whether its replica is
-    `ready`. No backend is named.
+    `ready`. `holder`, for a service with a holder name, has the name's
+    `address`, whether a ready backend holds the ledger's claim, and that
+    backend's `ordinal` if it is a replica. No backend is named otherwise.
     """
 
     def __init__(self, view: Mapping[str, Any], client: Client | None = None) -> None:
@@ -293,6 +306,7 @@ class Service:
         self.ready: int = view["ready"]
         self.wakes: bool = view.get("wakes", False)
         self.ordinals: list[dict[str, Any]] = list(view.get("ordinals", []))
+        self.holder: dict[str, Any] | None = view.get("holder")
         self.version: str = view["version"]
         self._client = client
 

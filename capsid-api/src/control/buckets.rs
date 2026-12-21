@@ -1,7 +1,7 @@
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
-    RequestId,
+    NodeId, RequestId,
     bucket::{
         Bucket, Conditions, CopyObject, CreateRequest, Inspection, ListQuery, Listing, Object,
         Write,
@@ -77,7 +77,7 @@ impl Request for Remove {
 }
 
 // Whether the project may write an object of these bytes, before they are
-// sent.
+// sent, and the workers to send them to.
 pub(crate) struct Admit {
     pub target: String,
 
@@ -87,15 +87,18 @@ pub(crate) struct Admit {
 }
 
 impl Request for Admit {
-    type Reply = Bucket;
+    type Reply = (Bucket, Vec<NodeId>);
 
-    fn run(self, context: Context<'_>) -> Result<Bucket> {
+    fn run(self, context: Context<'_>) -> Result<(Bucket, Vec<NodeId>)> {
         let (bucket, _) = context.store.admit_bucket_object(
             &self.target,
             Some(&self.digest),
             Some(self.bytes),
         )?;
-        Ok(bucket)
+        let holders = context
+            .store
+            .blob_holders(bucket.project, Some(&self.digest), None)?;
+        Ok((bucket, holders))
     }
 }
 
@@ -105,15 +108,21 @@ pub(crate) struct Put {
     pub request_id: Option<RequestId>,
 
     pub write: Write,
+
+    pub holders: Vec<NodeId>,
 }
 
 impl Request for Put {
     type Reply = Object;
 
     fn run(self, context: Context<'_>) -> Result<Object> {
-        Ok(context
-            .store
-            .put_object(&self.target, &self.write, self.request_id, context.wall)?)
+        Ok(context.store.put_object(
+            &self.target,
+            &self.write,
+            &self.holders,
+            self.request_id,
+            context.wall,
+        )?)
     }
 }
 
@@ -143,12 +152,14 @@ pub(crate) struct Head {
 }
 
 impl Request for Head {
-    type Reply = (Bucket, Object);
+    // With the workers that hold the object's blob.
+    type Reply = (Bucket, Object, Vec<NodeId>);
 
-    fn run(self, context: Context<'_>) -> Result<(Bucket, Object)> {
+    fn run(self, context: Context<'_>) -> Result<(Bucket, Object, Vec<NodeId>)> {
         let bucket = context.store.find_bucket(&self.target)?;
         let object = context.store.find_object(bucket.id, &self.key)?;
-        Ok((bucket, object))
+        let sources = context.store.blob_sources(bucket.project, &object.digest)?;
+        Ok((bucket, object, sources))
     }
 }
 

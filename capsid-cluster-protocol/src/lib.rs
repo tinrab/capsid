@@ -74,6 +74,9 @@ pub const LEDGER_ALPN: &[u8] = b"capsid-ledger-v1";
 // that restores it, over one connection for the whole copy.
 pub const CHECKPOINT_ALPN: &[u8] = b"capsid-checkpoint-v1";
 
+// The steps on the blobs of buckets that a worker holds.
+pub const BLOB_ALPN: &[u8] = b"capsid-blob-v1";
+
 pub const ATTACHMENT_PROTOCOL: &str = "capsid-worker-attachment-v1";
 
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);

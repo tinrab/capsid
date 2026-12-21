@@ -198,6 +198,11 @@ directory! {
         log_export = "log-export.json";
         // When a sandbox that may sleep was last busy, as the guest told.
         busy = "busy.json";
+        // A stop that waits for the guest's answer, which the supervisor tells
+        // the guest of.
+        handover = "handover.json";
+        // A fault the worker asks the supervisor to apply to the attempt.
+        fault = "fault.json";
         // The VM root of a confined attempt; a jailed one lives in its jail.
         vm = "vm";
         // The mount points and configuration of a gVisor attempt.

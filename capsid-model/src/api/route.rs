@@ -90,6 +90,7 @@ routes! {
         REGISTRY_LOGINS = "/v1/registry-logins";
         REGISTRY_LOGOUT = "/v1/registry-logins/remove";
         LEDGERS = "/v1/ledgers";
+        FAULTS = "/v1/faults";
         BUCKETS = "/v1/buckets";
         DATASETS = "/v1/datasets";
         EGRESS = "/v1/egress";
@@ -331,6 +332,8 @@ routes! {
         DATASET_FILES, dataset_files = "/v1/datasets/{target}/files" (target);
         DATASET_VERSIONS, dataset_versions = "/v1/datasets/{target}/versions" (target);
 
+        FAULT, fault = "/v1/faults/{target}" (target);
+        FAULT_REMOVE, fault_remove = "/v1/faults/{target}/remove" (target);
         LEDGER, ledger = "/v1/ledgers/{target}" (target);
         LEDGER_REMOVE, ledger_remove = "/v1/ledgers/{target}/remove" (target);
         LEDGER_ENTRIES, ledger_entries = "/v1/ledgers/{target}/entries" (target);
@@ -338,6 +341,8 @@ routes! {
         LEDGER_CLAIM, ledger_claim = "/v1/ledgers/{target}/claim" (target);
         LEDGER_RELEASE, ledger_release = "/v1/ledgers/{target}/release" (target);
         LEDGER_TRIM, ledger_trim = "/v1/ledgers/{target}/trim" (target);
+        LEDGER_FORK, ledger_fork = "/v1/ledgers/{target}/fork" (target);
+        LEDGER_SNAPSHOTS, ledger_snapshots = "/v1/ledgers/{target}/snapshots" (target);
         LEDGER_SNAPSHOT, ledger_snapshot = "/v1/ledgers/{target}/snapshots/{index}" (target, index);
 
         EGRESS_GRANT, egress_grant = "/v1/egress/grants/{id}" (id);

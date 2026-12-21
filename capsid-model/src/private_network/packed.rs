@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     DurableClassId, InstanceId, LedgerId, ServiceId,
+    bucket::BlobCopy,
     error::{Error, Result},
+    fault::CallFault,
     load::Wakes,
     private_network::{
         CallRoute, Canary, DurableRoute, Endpoint, HttpRule, Identity, LedgerRoute, Routes, Seat,
@@ -47,6 +49,12 @@ pub(crate) struct Packed {
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sleepers: Vec<Sleeper>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    faults: Vec<CallFault>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    blob_copies: Vec<BlobCopy>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,6 +178,8 @@ impl From<Routes> for Packed {
             ledgers: routes.ledgers,
             held_ledgers: routes.held_ledgers,
             sleepers: routes.sleepers,
+            faults: routes.faults,
+            blob_copies: routes.blob_copies,
         }
     }
 }
@@ -226,6 +236,8 @@ impl TryFrom<Packed> for Routes {
             ledgers: packed.ledgers,
             held_ledgers: packed.held_ledgers,
             sleepers: packed.sleepers,
+            faults: packed.faults,
+            blob_copies: packed.blob_copies,
         })
     }
 }
@@ -233,11 +245,12 @@ impl TryFrom<Packed> for Routes {
 #[cfg(test)]
 mod tests {
     use capsid_core::testing::Result;
+    use capsid_protocol::ContentDigest;
 
     use super::*;
     use crate::{
-        AttemptId, NodeId, ProjectId, durable::Limits, private_network::Fencing,
-        workload::MAX_REPLICAS,
+        AttemptId, FaultId, NodeId, ProjectId, durable::Limits, fault::ReplicaFault,
+        private_network::Fencing, time::UnixMillis, workload::MAX_REPLICAS,
     };
 
     fn endpoints(count: u16) -> Vec<Endpoint> {
@@ -319,16 +332,37 @@ mod tests {
                 batch_bytes: 1 << 20,
                 append_rate: 200,
                 snapshot_bytes: 1 << 28,
+                keep_snapshots: 3,
                 storage_full: false,
                 spent: Some("the budget is used up".to_owned()),
                 holder: None,
                 settled: true,
                 call_only: false,
+                copying: true,
+                faults: vec![ReplicaFault {
+                    fault: FaultId::new(),
+                    ends_at: UnixMillis::from_ms(5_000),
+                    node: backends[0].node,
+                    delay_ms: Some(100),
+                }],
             }],
             held_ledgers: vec![LedgerId::new()],
             sleepers: vec![Sleeper {
                 instance: InstanceId::new(),
                 arrived: vec![],
+            }],
+            faults: vec![CallFault {
+                fault: FaultId::new(),
+                ends_at: UnixMillis::from_ms(5_000),
+                between: [backends[0].instance].into(),
+                and: [InstanceId::new()].into(),
+                delay_ms: None,
+            }],
+            blob_copies: vec![BlobCopy {
+                project: ProjectId::DEFAULT,
+                digest: ContentDigest::of(b"blob"),
+                bytes: 4,
+                sources: vec![NodeId::new()],
             }],
         };
         // One backend admits fewer, and keeps a list of its own.
@@ -361,6 +395,8 @@ mod tests {
             ledgers: Vec::new(),
             held_ledgers: Vec::new(),
             sleepers: Vec::new(),
+            faults: Vec::new(),
+            blob_copies: Vec::new(),
         });
         packed.backends.clear();
         let bytes = serde_json::to_vec(&packed)?;

@@ -15,6 +15,7 @@ use capsid_cluster_registry::{Moment, Registry, relay};
 use capsid_controller::ExecutionHandle;
 use capsid_core::sync::lock;
 use capsid_error::{Error, Result};
+use capsid_guest_gateway::blobs::Holders;
 use capsid_host::{
     StateRoot,
     net::{self, ErrorLog},
@@ -23,13 +24,12 @@ use capsid_host::{
 use capsid_identity::{ControlTransport, Identity, Info};
 use capsid_membership::p2p;
 use capsid_model::{
-    AgentTag, NodeId, ProjectId,
+    AgentTag, NodeId,
     cluster::{Endpoint, Role},
     time::UnixMillis,
 };
 use capsid_p2p::{Inspection, LocalReply, LocalRequest, PeerId};
 use capsid_placement::node::NodeAddress;
-use capsid_protocol::ContentDigest;
 use capsid_proxy::{FenceReceipt, FenceRequest, Ownership, routes::fencing};
 use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
@@ -38,11 +38,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     ConfigurePeer,
+    blobs::BlobHolders,
     bootstrap::{initialize, open},
-    controllers::{
-        ControllerConnections,
-        blobs::{self, Blob},
-    },
+    controllers::ControllerConnections,
     project_api::{ProjectApi, Slot},
     transport::{
         Operations,
@@ -302,35 +300,9 @@ impl Service {
         Ok(())
     }
 
-    // Waits until a majority of controllers holds a blob this one has.
-    pub async fn replicate_blob(
-        &self,
-        project: ProjectId,
-        digest: &ContentDigest,
-        bytes: u64,
-    ) -> Result<()> {
-        let blob = Blob {
-            project,
-            digest,
-            bytes,
-        };
-        blobs::replicate(&self.root, &self.authority, &self.controllers, blob).await
-    }
-
-    // Copies a blob that an object names to this controller, if it lacks it.
-    pub async fn obtain_blob(
-        &self,
-        project: ProjectId,
-        digest: &ContentDigest,
-        bytes: u64,
-    ) -> Result<()> {
-        let blob = Blob {
-            project,
-            digest,
-            bytes,
-        };
-        blobs::obtain(&self.root, &self.authority, &self.controllers, blob, None).await?;
-        Ok(())
+    // The workers that hold the blobs of buckets, as this host reaches them.
+    pub fn blob_holders(&self) -> Arc<dyn Holders> {
+        Arc::new(BlobHolders::new(self.root.clone()))
     }
 
     pub async fn info(&self) -> Result<Info> {

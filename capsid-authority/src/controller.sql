@@ -515,6 +515,15 @@ CREATE TABLE IF NOT EXISTS volume_keys (
     envelope BLOB NOT NULL
 );
 CREATE INDEX IF NOT EXISTS volume_keys_project ON volume_keys(project, generation);
+-- The data key of each ledger, which its replicas encrypt it with on their
+-- workers' disks.
+CREATE TABLE IF NOT EXISTS ledger_keys (
+    ledger TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    generation INTEGER NOT NULL CHECK(generation >= 0),
+    envelope BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ledger_keys_project ON ledger_keys(project, generation);
 CREATE TABLE IF NOT EXISTS checkpoint_volume_keys (
     checkpoint TEXT NOT NULL,
     mount INTEGER NOT NULL,
@@ -776,6 +785,29 @@ CREATE TABLE IF NOT EXISTS bucket_objects (
     PRIMARY KEY(bucket, object_key)
 );
 CREATE INDEX IF NOT EXISTS bucket_objects_project ON bucket_objects(project, digest);
+-- The workers that hold each blob of a project's buckets, or that the leader
+-- asked to copy one (`held` 0).
+CREATE TABLE IF NOT EXISTS blob_holders (
+    project TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    node TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    held INTEGER NOT NULL,
+    PRIMARY KEY(project, digest, node)
+);
+CREATE INDEX IF NOT EXISTS blob_holders_node ON blob_holders(node, held);
+-- The workers that new blobs go to, as the leader last saw them.
+CREATE TABLE IF NOT EXISTS blob_workers (node TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS ledger_objects (
+    ledger TEXT NOT NULL,
+    snapshot INTEGER NOT NULL,
+    bucket TEXT NOT NULL,
+    object_key TEXT NOT NULL,
+    etag TEXT NOT NULL,
+    kept_at INTEGER NOT NULL,
+    PRIMARY KEY(ledger, snapshot, bucket, object_key)
+);
+CREATE INDEX IF NOT EXISTS ledger_objects_object ON ledger_objects(bucket, object_key);
 CREATE TABLE IF NOT EXISTS ledgers (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,
@@ -786,6 +818,12 @@ CREATE TABLE IF NOT EXISTS ledgers (
 );
 CREATE INDEX IF NOT EXISTS ledgers_removed ON ledgers(removed_at) WHERE removed_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ledgers_project ON ledgers(project);
+CREATE TABLE IF NOT EXISTS faults (
+    id TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    record TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS faults_project ON faults(project);
 CREATE TABLE IF NOT EXISTS publication_routes (workload TEXT PRIMARY KEY, record TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS guest_children (
     workload TEXT PRIMARY KEY,

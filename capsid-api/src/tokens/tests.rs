@@ -43,6 +43,7 @@ fn parent(store: &mut ControllerStore) -> Result<Instance> {
             name: "results".parse()?,
             max_mib: None,
             spread: None,
+            keep_snapshots: None,
         })?,
     )?;
     Ok(children::parent(store, Some(children::budget()))?)

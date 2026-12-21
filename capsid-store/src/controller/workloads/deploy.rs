@@ -220,7 +220,7 @@ fn redeclare(tx: &Connection, mut workload: Workload, spec: &Spec) -> Result<Wor
 
     workload.desired_replicas = replicas;
     workload.failover = spec.failover;
-    workload.disruption = spec.disruption;
+    workload.disruption = spec.disruption.clone();
     Ok(workload)
 }
 
@@ -243,7 +243,7 @@ fn declare(
         generation: 1,
         template_generation: 1,
         update: spec.template.effective_update(),
-        disruption: spec.disruption,
+        disruption: spec.disruption.clone(),
         system: spec.template.kind == Kind::System,
         script_host: None,
         id: WorkloadId::new(),

@@ -7,8 +7,8 @@ use std::{
 use capsid_attachment::direct;
 use capsid_client::Stream;
 use capsid_cluster_protocol::{
-    CHECKPOINT_ALPN, DURABLE_ALPN, EDGE_ALPN, LEDGER_ALPN, PRIVATE_SERVICE_ALPN, REPLICA_ALPN,
-    SEGMENT_ALPN,
+    BLOB_ALPN, CHECKPOINT_ALPN, DURABLE_ALPN, EDGE_ALPN, LEDGER_ALPN, PRIVATE_SERVICE_ALPN,
+    REPLICA_ALPN, SEGMENT_ALPN,
 };
 use capsid_durable_storage::Shards;
 use capsid_error::{Error, Result};
@@ -34,7 +34,7 @@ use tokio_rustls::TlsAcceptor;
 
 use crate::{
     attachments::direct_worker,
-    checkpoint_reads, durables,
+    blobs, checkpoint_reads, durables,
     edge::{self, Shares},
     ledgers,
     private_calls::CallCounter,
@@ -135,6 +135,7 @@ where
             SEGMENT_ALPN.to_vec(),
             LEDGER_ALPN.to_vec(),
             CHECKPOINT_ALPN.to_vec(),
+            BLOB_ALPN.to_vec(),
         ]);
     }
 
@@ -155,12 +156,14 @@ where
     let segment = protocol.as_deref() == Some(SEGMENT_ALPN);
     let ledger = protocol.as_deref() == Some(LEDGER_ALPN);
     let checkpoint = protocol.as_deref() == Some(CHECKPOINT_ALPN);
+    let blob = protocol.as_deref() == Some(BLOB_ALPN);
     if edge
         || durable
         || replica
         || segment
         || ledger
         || checkpoint
+        || blob
         || protocol.as_deref() == Some(PRIVATE_SERVICE_ALPN)
     {
         if let Some(origin) = &origin {
@@ -201,6 +204,10 @@ where
 
         if checkpoint {
             return Box::pin(checkpoint_reads::incoming(root, stream)).await;
+        }
+
+        if blob {
+            return Box::pin(blobs::incoming(root, stream)).await;
         }
 
         // Each protocol's handler is large; boxing keeps this dispatcher small.

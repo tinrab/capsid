@@ -8,7 +8,7 @@ use capsid_database::target::Target;
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{
-    DURABLE_KEY, DesiredState, FunctionId, Instance, Name, NodeId, Valid, Validate as _,
+    DURABLE_KEY, DesiredState, FunctionId, Instance, LedgerId, Name, NodeId, Valid, Validate as _,
     access::{Action, Object, Subject, Verb},
     bucket::{Access, Bucket},
     ca::{self, CertificateKind},
@@ -16,7 +16,7 @@ use capsid_model::{
     event::{self, DEFAULT_LIMIT, MAX_LIMIT},
     function::Next,
     kind::Reconciler,
-    kms,
+    kms, ledger,
     script::{self, Claimed, Script},
     time::UnixMillis,
 };
@@ -157,6 +157,33 @@ impl Caller<'_> {
         }
     }
 
+    fn script_ledger(&self, name: &str) -> Result<ledger::Binding> {
+        let Some((script, spec)) = &self.script else {
+            return Err(Error::denied(
+                "only a script binds ledgers by its own names",
+            ));
+        };
+        spec.ledgers.get(name).cloned().ok_or_else(|| {
+            Error::not_found(format!("script {} binds no ledger {name}", script.name))
+        })
+    }
+
+    // Refuses unless the caller binds `ledger` to append.
+    fn appends_to(&self, ledger: LedgerId) -> Result<()> {
+        let bindings: Vec<&ledger::Binding> = match &self.script {
+            Some((_, spec)) => spec.ledgers.values().collect(),
+            None => self.instance.spec.ledgers.iter().collect(),
+        };
+        if bindings.iter().any(|binding| {
+            binding.ledger == Some(ledger) && binding.access == ledger::Access::Append
+        }) {
+            return Ok(());
+        }
+        Err(Error::denied(format!(
+            "the caller doesn't bind ledger {ledger} to append"
+        )))
+    }
+
     fn events(&self) -> &BTreeSet<event::Kind> {
         match &self.script {
             Some((_, spec)) => &spec.events,
@@ -226,6 +253,20 @@ fn dispatch(
         GuestOperation::Ca { name, operation } => ca(store, keyring, caller, name, operation, now),
         GuestOperation::Kms { name, operation } => {
             kms(store, keyring, caller, name, operation).map(GuestReply::Kms)
+        }
+        GuestOperation::AnswerStop => store
+            .answer_handover(instance.id, instance.attempt)
+            .map(GuestReply::Handover)
+            .map_err(Into::into),
+        GuestOperation::ScriptLedger { name } => caller.script_ledger(name).map(GuestReply::Ledger),
+        GuestOperation::KeepSnapshotObjects {
+            ledger,
+            index,
+            objects,
+        } => {
+            caller.appends_to(*ledger)?;
+            store.keep_snapshot_objects(*ledger, *index, objects, now)?;
+            Ok(GuestReply::Done)
         }
         GuestOperation::CheckpointKey(checkpoint) => Ok(GuestReply::Key(
             store
@@ -419,6 +460,7 @@ fn bucket_operation(
             GuestReply::Admitted {
                 project: bucket.project,
                 most: 0,
+                holders: store.blob_sources(bucket.project, digest)?,
             }
         }
         BucketOperation::Admit { digest, bytes, .. } => {
@@ -426,11 +468,20 @@ fn bucket_operation(
             GuestReply::Admitted {
                 project: bucket.project,
                 most,
+                holders: store.blob_holders(
+                    bucket.project,
+                    digest.as_ref(),
+                    Some(instance.worker),
+                )?,
             }
         }
-        BucketOperation::Put { request, write } => {
-            GuestReply::Object(Box::new(store.put_object(bucket.id, write, *request, now)?))
-        }
+        BucketOperation::Put {
+            request,
+            write,
+            holders,
+        } => GuestReply::Object(Box::new(
+            store.put_object(bucket.id, write, holders, *request, now)?,
+        )),
         BucketOperation::Copy { request, copy } => {
             bound(store, instance, &copy.source_bucket, Access::Read)?;
             GuestReply::Object(Box::new(store.copy_object(bucket.id, copy, *request, now)?))

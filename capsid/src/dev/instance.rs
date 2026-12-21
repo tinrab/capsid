@@ -770,6 +770,7 @@ async fn ensure_network(
             name: NETWORK.parse()?,
             services: provided.to_vec(),
             ordinals: BTreeMap::new(),
+            holders: Default::default(),
             addresses: BTreeMap::new(),
             imports: imports.to_vec(),
         },
@@ -934,7 +935,7 @@ pub(crate) async fn fork(
             let spec = Spec {
                 failover: FailoverPolicy::default(),
                 autoscale: None,
-                disruption: None,
+                disruption: Default::default(),
                 replicas: inspection.workload.desired_replicas,
                 template,
             };

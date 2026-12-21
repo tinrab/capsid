@@ -67,6 +67,10 @@ pub struct Status {
     // older project key.
     pub volume_keys_to_rewrap: u64,
 
+    // Ledger keys stored plain, from before the keyring, or sealed under an
+    // older project key.
+    pub ledger_keys_to_rewrap: u64,
+
     // Versions of KMS keys sealed under an older project key.
     pub kms_versions_to_rewrap: u64,
 

@@ -6,7 +6,7 @@ use std::{
 };
 
 use capsid_api::resume_project;
-use capsid_artifact::payload;
+use capsid_artifact::{blob, payload};
 use capsid_authority::Changed;
 use capsid_bundle as bundle;
 use capsid_cluster_registry::placement::{placement_candidates, worker_inventory};
@@ -14,12 +14,14 @@ use capsid_controller::{Context, Core, Job};
 use capsid_core::{ErrorReport, diagnostic, throttle::Every};
 use capsid_error::Result;
 use capsid_guest_gateway::children;
+use capsid_host::StateRoot;
 use capsid_job::{self as job, group, runs};
-use capsid_model::WorkloadId;
+use capsid_model::{NodeId, WorkloadId, cluster::Labels};
 use capsid_preparation::pull::{self, AcquisitionAdmission as _};
 use capsid_relocation::{self as relocation, capture, restart};
-use capsid_store::{Requester, Scope};
+use capsid_store::{Requester, Scope, WorkerContact};
 use capsid_supervisor::snapshot;
+use capsid_worker_journal::WorkerJournal;
 use capsid_workload::{
     self as workload, autoscale, functions, pool, publishers::Publishers, sources, wake,
 };
@@ -251,6 +253,7 @@ impl Actor {
         report("image names", context.images.sync_names(context.store));
         if bundles_swept.due() {
             report("unused bundles and snapshots", sweep_bundles(&context));
+            report("blobs of buckets on this host", sweep_local_blobs(&context));
         }
 
         report("registry acquisition", poll_pulls(&mut context));
@@ -297,6 +300,8 @@ impl Actor {
             );
             report("durable shards", assign_shards(&mut context, contacts));
             report("ledger segments", assign_ledgers(&mut context, contacts));
+            report("blobs of buckets", place_blobs(&mut context, contacts));
+            report("faults", end_faults(&mut context));
             report(
                 "sleeping sandboxes",
                 context.store.advance_sleep(context.wall, context.now),
@@ -352,6 +357,55 @@ fn assign_ledgers(context: &mut Context<'_>, contacts: &mut Contacts) -> Result<
     };
     let contacts = contacts.observe(&nodes, context.now);
     Ok(context.store.assign_ledgers(context.wall, &contacts)?)
+}
+
+// Picks the workers that take new blobs, gives the blobs of lost holders new
+// ones, and forgets the holders of blobs no object names.
+fn place_blobs(context: &mut Context<'_>, contacts: &mut Contacts) -> Result<()> {
+    let contacts = match worker_inventory(context.root, context.store)? {
+        Some((_, nodes)) => contacts.observe(&nodes, context.now),
+        // Before a cluster exists, this host holds the blobs itself.
+        None => vec![WorkerContact {
+            node: local_node(context.root)?,
+            online: true,
+            silent_ms: 0,
+            labels: Labels::default(),
+            ingress: false,
+        }],
+    };
+    Ok(context.store.place_blobs(&contacts)?)
+}
+
+fn local_node(root: &StateRoot) -> Result<NodeId> {
+    Ok(WorkerJournal::open(&root.worker_db())?.node_id()?)
+}
+
+// Before a cluster exists, no worker sweeps the blobs this host holds, so
+// the controller does.
+fn sweep_local_blobs(context: &Context<'_>) -> Result<()> {
+    if worker_inventory(context.root, context.store)?.is_some() {
+        return Ok(());
+    }
+
+    let stale = blob::stale(context.root, blob::GRACE)?;
+    let kept = context
+        .store
+        .blobs_kept(local_node(context.root)?, &stale)?;
+    let dropped = stale
+        .into_iter()
+        .zip(kept)
+        .filter_map(|(blob, kept)| (!kept).then_some(blob))
+        .collect();
+    blob::sweep(context.root, &dropped, blob::GRACE)?;
+    Ok(())
+}
+
+// Ends the faults whose time ran out, or whose instance or ledger is gone.
+fn end_faults(context: &mut Context<'_>) -> Result<()> {
+    for fault in context.store.end_faults(context.wall)? {
+        diagnostic::info!("fault {} of project {} ended", fault.id, fault.project);
+    }
+    Ok(())
 }
 
 // Starts, stops, and replaces durable sandboxes, and starts elsewhere those

@@ -1,8 +1,8 @@
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
-    RequestId, Valid,
-    ledger::{self, Ledger},
+    LedgerId, Name, RequestId, Valid,
+    ledger::{self, Ledger, SnapshotObject},
 };
 
 pub(crate) struct Create {
@@ -60,5 +60,62 @@ impl Request for Remove {
 
     fn run(self, context: Context<'_>) -> Result<Ledger> {
         Ok(context.store.remove_ledger(&self.target, self.request_id)?)
+    }
+}
+
+pub(crate) struct KeepObjects {
+    pub ledger: LedgerId,
+
+    pub index: u64,
+
+    pub objects: Vec<SnapshotObject>,
+}
+
+impl Request for KeepObjects {
+    type Reply = ();
+
+    fn run(self, context: Context<'_>) -> Result<()> {
+        Ok(context.store.keep_snapshot_objects(
+            self.ledger,
+            self.index,
+            &self.objects,
+            context.wall,
+        )?)
+    }
+}
+
+pub(crate) struct Fork {
+    pub request_id: RequestId,
+
+    pub source: LedgerId,
+
+    pub name: Name,
+
+    pub at: u64,
+}
+
+impl Request for Fork {
+    type Reply = Ledger;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request_id)
+    }
+
+    fn run(self, context: Context<'_>) -> Result<Ledger> {
+        Ok(context
+            .store
+            .fork_ledger(self.request_id, self.source, &self.name, self.at)?)
+    }
+}
+
+pub(crate) struct FinishFork {
+    pub ledger: LedgerId,
+}
+
+impl Request for FinishFork {
+    type Reply = Ledger;
+
+    fn run(self, context: Context<'_>) -> Result<Ledger> {
+        Ok(context.store.finish_fork(self.ledger)?)
     }
 }

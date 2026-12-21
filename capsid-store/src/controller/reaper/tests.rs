@@ -75,6 +75,7 @@ fn test_a_removed_ledger_is_deleted_after_a_day() -> Result {
         name: valid_name("tasks"),
         max_mib: None,
         spread: None,
+        keep_snapshots: None,
     };
     let ledger = store.create_ledger(RequestId::new(), Valid::create(spec)?)?;
     store.remove_ledger(ledger.id, RequestId::new())?;

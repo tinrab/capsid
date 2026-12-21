@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use capsid_cluster_protocol::sessions::{Availability, Node};
 use capsid_core::testing::Result;
 use capsid_model::{
@@ -63,7 +61,7 @@ pub(crate) fn node(id: NodeId, port: u16, capabilities: &[Capability]) -> Node {
 }
 
 #[test]
-fn test_route_tables_keep_backends_on_reachable_workers_and_only_their_ingress() -> Result {
+fn test_route_tables_keep_backends_on_reachable_workers_and_reach_every_worker() -> Result {
     let mut store = testing::store()?;
     let spec: NetworkSpec = serde_json::from_value(serde_json::json!({
         "name": "app", "services": ["db:5432"]
@@ -115,10 +113,9 @@ fn test_route_tables_keep_backends_on_reachable_workers_and_only_their_ingress()
         call.backends.iter().map(|b| b.node).collect::<Vec<_>>(),
         [reachable]
     );
-    assert_eq!(
-        table.ingress.keys().copied().collect::<Vec<_>>(),
-        [reachable]
-    );
+    // Any worker may hold the blob of an object that a sandbox here reads.
+    assert!(table.ingress.contains_key(&reachable));
+    assert!(table.ingress.contains_key(&unrelated));
     assert_eq!(
         RouteTable::compile(&store, &nodes, caller_node)?.digest()?,
         table.digest()?
@@ -130,7 +127,8 @@ fn test_route_tables_keep_backends_on_reachable_workers_and_only_their_ingress()
         node(without_capability, 7003, &[Capability::Execution]),
         node(unrelated, 7005, &private),
     ];
-    assert_eq!(
+    // Another worker's move reaches the table, since it may hold blobs.
+    assert_ne!(
         RouteTable::compile(&store, &moved, caller_node)?.digest()?,
         table.digest()?
     );
@@ -140,7 +138,7 @@ fn test_route_tables_keep_backends_on_reachable_workers_and_only_their_ingress()
         backend_table.routes.calls,
         [] as [private_network::CallRoute; 0]
     );
-    assert_eq!(backend_table.ingress, BTreeMap::new());
+    assert_eq!(backend_table.ingress, table.ingress);
     let [serve] = backend_table.routes.serves.as_slice() else {
         return Err("expected one serve route".into());
     };

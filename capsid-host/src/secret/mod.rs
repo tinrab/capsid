@@ -1,6 +1,7 @@
 mod directory;
 mod keyring;
 mod launch;
+mod ledger;
 mod private;
 mod random;
 mod sealed;
@@ -34,6 +35,7 @@ pub use capsid_protocol::secrets::MAX_SECRET_BYTES;
 pub use directory::{KeyDirectory, MEMORY};
 pub use keyring::Keyring;
 pub use launch::LaunchEnvironment;
+pub use ledger::{ENTRY_OVERHEAD, LedgerCipher, SNAPSHOT_IV_BYTES};
 pub use private::{read_private, read_private_at};
 pub use random::{random_bytes, random_hex};
 pub use sealed::{SealedReader, SealedWriter, StreamBinding};
@@ -48,7 +50,7 @@ use crate::error::{Error, Result};
 
 const HEADER: &[u8; 8] = b"CAPSIDK1";
 const NONCE_BYTES: usize = 12;
-const TAG_BYTES: usize = 16;
+pub(crate) const TAG_BYTES: usize = 16;
 
 // What `SealingKey::seal` adds to its plaintext.
 pub(crate) const ENVELOPE_OVERHEAD: usize = HEADER.len() + NONCE_BYTES + TAG_BYTES;
@@ -83,6 +85,7 @@ enum Purpose {
     SignInSshKey = 18,
     BgpPassword = 19,
     VolumeKey = 20,
+    LedgerKey = 21,
 }
 
 // What a sealed envelope is for, bound into its authentication: an envelope
@@ -332,6 +335,26 @@ impl Context {
             authority,
             project,
             volume,
+            [generation, 0],
+        )
+    }
+
+    // The data key of one ledger, sealed by its project's data key of
+    // `generation`.
+    pub fn ledger_key(
+        authority: Uuid,
+        project: Uuid,
+        ledger: Uuid,
+        generation: u64,
+    ) -> Result<Self> {
+        nonzero(generation)?;
+        identity(project)?;
+        identity(ledger)?;
+        Self::create(
+            Purpose::LedgerKey,
+            authority,
+            project,
+            ledger,
             [generation, 0],
         )
     }

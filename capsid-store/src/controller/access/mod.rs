@@ -358,6 +358,16 @@ fn record_query(kind: ObjectKind) -> Option<(Resource, &'static str)> {
                 ")"
             ),
         ),
+        ObjectKind::Fault => (
+            Resource::Fault,
+            concat!(
+                "SELECT id, project, id FROM faults
+            WHERE id = ?1
+                AND (",
+                in_scope!("?2"),
+                ")"
+            ),
+        ),
         ObjectKind::Bucket => (
             Resource::Bucket,
             concat!(

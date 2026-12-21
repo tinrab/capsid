@@ -42,6 +42,7 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
             name: valid_name("results"),
             max_mib: None,
             spread: None,
+            keep_snapshots: None,
         })?,
     )?;
     let parent = parent(&mut store, Some(budget()))?;
@@ -144,6 +145,7 @@ fn test_children_run_on_their_parents_runtime() -> Result {
             name: valid_name("results"),
             max_mib: None,
             spread: None,
+            keep_snapshots: None,
         })?,
     )?;
     let parent = parent_on(&mut store, Some(budget()), Runtime::Gvisor)?;
@@ -164,6 +166,7 @@ fn test_a_sandbox_without_a_budget_cannot_start_children() -> Result {
             name: valid_name("results"),
             max_mib: None,
             spread: None,
+            keep_snapshots: None,
         })?,
     )?;
     let parent = parent(&mut store, None)?;
@@ -185,6 +188,7 @@ fn test_children_outlive_a_running_parent_but_not_a_stopped_one() -> Result {
             name: valid_name("results"),
             max_mib: None,
             spread: None,
+            keep_snapshots: None,
         })?,
     )?;
     let parent = parent(&mut store, Some(budget()))?;
@@ -228,6 +232,7 @@ fn test_nested_budgets_are_carved_from_the_parents_and_narrow_down_the_tree() ->
             name: valid_name("results"),
             max_mib: None,
             spread: None,
+            keep_snapshots: None,
         })?,
     )?;
     let parent = parent(&mut store, Some(budget_of(4, 4096)))?;
@@ -293,6 +298,7 @@ fn test_trees_stop_four_levels_below_the_operators_sandbox() -> Result {
             name: valid_name("results"),
             max_mib: None,
             spread: None,
+            keep_snapshots: None,
         })?,
     )?;
     let mut current = parent(&mut store, Some(budget_of(100, 100 * 1024)))?;
@@ -358,6 +364,7 @@ fn test_children_draw_on_their_parents_budget_not_the_project_quota() -> Result 
             name: valid_name("results"),
             max_mib: None,
             spread: None,
+            keep_snapshots: None,
         })?,
     )?;
     let parent = parent(&mut store, Some(budget()))?;
@@ -390,6 +397,7 @@ fn test_a_child_cannot_widen_its_projects_policy() -> Result {
             name: valid_name("results"),
             max_mib: None,
             spread: None,
+            keep_snapshots: None,
         })?,
     )?;
     let parent = parent_on(&mut store, Some(budget()), Runtime::Gvisor)?;
@@ -428,6 +436,7 @@ fn test_a_scripts_sandboxes_belong_to_the_script_on_every_host_until_it_is_remov
             name: valid_name("results"),
             max_mib: None,
             spread: None,
+            keep_snapshots: None,
         })?,
     )?;
     // Two replicas of the script host act for the same script.

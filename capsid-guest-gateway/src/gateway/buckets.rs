@@ -1,8 +1,8 @@
-use std::{collections::BTreeMap, mem, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, mem, sync::Arc};
 
 use axum::{
     Json,
-    body::{Body, Bytes},
+    body::Body,
     extract::{Path, State},
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
@@ -10,34 +10,26 @@ use axum::{
 use capsid_cluster_protocol::CHUNK_BYTES;
 use capsid_core::len_u64;
 use capsid_error::{Error, Result};
-use capsid_host::{net, with_deadline};
+use capsid_host::net;
 use capsid_model::{
-    Name, RequestId, UploadId,
+    Name, NodeId, ProjectId, RequestId, UploadId,
     bucket::{
-        self, Bucket, Conditions, CopyRequest, DEFAULT_CONTENT_TYPE, KeyQuery, ListQuery, Listing,
-        METADATA_HEADER_PREFIX, Object, Range, Read, Write,
+        self, Access, Bucket, Conditions, CopyRequest, DEFAULT_CONTENT_TYPE, KeyQuery, ListQuery,
+        Listing, METADATA_HEADER_PREFIX, NO_HOLDERS, Object, Range, Read, Write,
     },
 };
 use capsid_protocol::{ContentDigest, guest::REQUEST_HEADER};
-use futures_util::{StreamExt, stream};
-use tokio::time::{self, Instant};
+use futures_util::StreamExt;
 
 use crate::{
     BucketOperation, GuestOperation, GuestReply,
-    blobs::{BlobReply, BlobRequest, BlobStep},
+    blobs::{self, BlobReply, BlobStep, HolderRequest},
     gateway::{
-        AUTHORITY_TIMEOUT, Context, authority,
+        Context, authority,
         routes::{Parameters, json_body, parameters},
     },
     reply::unexpected,
 };
-
-// A read waits this long for the leader to fetch an object it lacks.
-const READ_TIMEOUT: Duration = Duration::from_secs(600);
-
-// How long a busy read or a spread that reached no majority waits to try
-// again.
-const RETRY_INTERVAL: Duration = Duration::from_millis(500);
 
 // A copy names its source and target in JSON.
 const MAX_COPY_BYTES: usize = 16 * 1024;
@@ -148,49 +140,108 @@ async fn head(context: &Context, bucket: &Name, key: &str) -> Result<Object> {
     operate(context, bucket, operation).await
 }
 
-// A step of an object's bytes, which the leader takes or serves.
-pub(crate) async fn blob(context: &Context, bucket: &Name, step: BlobStep) -> Result<BlobReply> {
-    let (gateway, instance) = (&context.gateway, &context.attempt.instance);
-    let session = (*gateway.session.borrow())
-        .ok_or_else(|| Error::busy("the worker has no connection to a controller"))?;
-    let request = BlobRequest {
-        session,
-        instance: instance.id,
-        attempt: instance.attempt,
-        bucket: bucket.clone(),
-        step,
-    };
-    with_deadline(
-        AUTHORITY_TIMEOUT,
-        "bucket blob",
-        gateway.link.call(&request),
-    )
-    .await?
+// What the leader admits of a step on an object's bytes: the project, the
+// most one object may hold, and the workers that hold the blob.
+#[derive(Clone)]
+pub(crate) struct Admitted {
+    pub(crate) project: ProjectId,
+
+    pub(crate) most: u64,
+
+    pub(crate) holders: Vec<NodeId>,
 }
 
-// Sends a body to the leader in pieces under a new upload, which becomes a
-// blob named by its digest. Returns the digest and the size.
-pub(crate) async fn upload(
+impl Admitted {
+    pub(crate) fn first(&self) -> Result<NodeId> {
+        self.holders
+            .first()
+            .copied()
+            .ok_or_else(|| Error::busy(NO_HOLDERS))
+    }
+}
+
+pub(crate) async fn admit(
     context: &Context,
     bucket: &Name,
-    body: Body,
-    declared: Option<u64>,
-) -> Result<(ContentDigest, u64)> {
+    access: Access,
+    digest: Option<ContentDigest>,
+    bytes: Option<u64>,
+) -> Result<Admitted> {
+    let operation = GuestOperation::Bucket {
+        bucket: bucket.clone(),
+        operation: BucketOperation::Admit {
+            access,
+            digest,
+            bytes,
+        },
+    };
+    let GuestReply::Admitted {
+        project,
+        most,
+        holders,
+    } = authority(context, operation).await?
+    else {
+        return Err(unexpected());
+    };
+    Ok(Admitted {
+        project,
+        most,
+        holders,
+    })
+}
+
+// A step on a holder of the admitted blob.
+pub(crate) async fn step(
+    context: &Context,
+    admitted: &Admitted,
+    holder: NodeId,
+    step: BlobStep,
+) -> Result<BlobReply> {
+    let request = HolderRequest {
+        project: admitted.project,
+        most: admitted.most,
+        step,
+    };
+    context.gateway.holders.step(holder, request).await
+}
+
+// A blob that an upload left on the first of its holders.
+pub(crate) struct Uploaded {
+    pub(crate) admitted: Admitted,
+
+    pub(crate) digest: ContentDigest,
+
+    pub(crate) bytes: u64,
+}
+
+// Sends a body in pieces under a new upload to the first of the admitted
+// holders, where it becomes a blob named by its digest.
+pub(crate) async fn upload(context: &Context, admitted: Admitted, body: Body) -> Result<Uploaded> {
     let upload = UploadId::new();
-    let sent = send(context, bucket, upload, body, declared).await;
-    if sent.is_err() {
-        let _ = blob(context, bucket, BlobStep::Discard { upload }).await;
-    }
-    sent
+    let sent = send(context, &admitted, upload, body).await;
+    let (digest, bytes) = match sent {
+        Ok(blob) => blob,
+        Err(error) => {
+            if let Ok(first) = admitted.first() {
+                let _ = step(context, &admitted, first, BlobStep::Discard { upload }).await;
+            }
+            return Err(error);
+        }
+    };
+    Ok(Uploaded {
+        admitted,
+        digest,
+        bytes,
+    })
 }
 
 async fn send(
     context: &Context,
-    bucket: &Name,
+    admitted: &Admitted,
     upload: UploadId,
     body: Body,
-    declared: Option<u64>,
 ) -> Result<(ContentDigest, u64)> {
+    let first = admitted.first()?;
     let mut stream = body.into_data_stream();
     let mut buffer = Vec::with_capacity(CHUNK_BYTES);
     let mut offset = 0;
@@ -211,20 +262,19 @@ async fn send(
             let rest = buffer.split_off(buffer.len().min(CHUNK_BYTES));
             let data = mem::replace(&mut buffer, rest);
             let length = len_u64(data.len());
-            let step = BlobStep::Append {
+            let append = BlobStep::Append {
                 upload,
                 offset,
-                bytes: declared,
                 data,
             };
-            let BlobReply::Held(held) = blob(context, bucket, step).await? else {
+            let BlobReply::Held(held) = step(context, admitted, first, append).await? else {
                 return Err(unexpected());
             };
             offset += length;
             started = true;
             if held != offset {
                 return Err(Error::conflict(
-                    "the leader lost part of the upload; send it again",
+                    "the object's worker lost part of the upload; send it again",
                 ));
             }
         }
@@ -234,49 +284,34 @@ async fn send(
         }
     }
 
-    match blob(context, bucket, BlobStep::Finish { upload }).await? {
+    match step(context, admitted, first, BlobStep::Finish { upload }).await? {
         BlobReply::Blob { digest, bytes } => Ok((digest, bytes)),
         _ => Err(unexpected()),
     }
 }
 
-// Waits until a majority of controllers holds the blob.
-async fn spread(
-    context: &Context,
-    bucket: &Name,
-    digest: &ContentDigest,
-    bytes: u64,
-) -> Result<()> {
-    let deadline = Instant::now() + bucket::majority_wait(bytes);
-    loop {
-        let step = BlobStep::Spread {
-            digest: digest.clone(),
-            bytes,
-        };
-        match blob(context, bucket, step).await? {
-            BlobReply::Spread(true) => return Ok(()),
-            BlobReply::Spread(false) if Instant::now() < deadline => {
-                time::sleep(RETRY_INTERVAL).await;
-            }
-            BlobReply::Spread(false) => {
-                return Err(Error::timed_out(
-                    "a majority of controllers did not take the object in time; send it again",
-                ));
-            }
-            _ => return Err(unexpected()),
-        }
-    }
-}
-
-// Records an object whose blob is on the leader, once a majority holds it.
+// Records an object whose blob is on the first of its holders, once a
+// majority of them holds it.
 pub(crate) async fn commit(
     context: &Context,
     bucket: &Name,
     description: Description,
-    (digest, bytes): (ContentDigest, u64),
+    uploaded: Uploaded,
     request: Option<RequestId>,
 ) -> Result<Object> {
-    spread(context, bucket, &digest, bytes).await?;
+    let Uploaded {
+        admitted,
+        digest,
+        bytes,
+    } = uploaded;
+    let holders = blobs::spread(
+        context.gateway.holders.as_ref(),
+        admitted.project,
+        &admitted.holders,
+        &digest,
+        bytes,
+    )
+    .await?;
     let write = Write {
         key: description.key,
         digest,
@@ -285,7 +320,12 @@ pub(crate) async fn commit(
         metadata: description.metadata,
         conditions: description.conditions,
     };
-    operate(context, bucket, BucketOperation::Put { request, write }).await
+    let operation = BucketOperation::Put {
+        request,
+        write,
+        holders,
+    };
+    operate(context, bucket, operation).await
 }
 
 pub(crate) async fn write(
@@ -311,61 +351,9 @@ pub(crate) async fn write(
         }
     }
 
-    let blob = upload(context, bucket, body, declared).await?;
-    commit(context, bucket, description, blob, request).await
-}
-
-async fn piece(
-    context: &Context,
-    bucket: &Name,
-    digest: &ContentDigest,
-    bytes: u64,
-    offset: u64,
-) -> Result<Vec<u8>> {
-    let deadline = Instant::now() + READ_TIMEOUT;
-    loop {
-        let step = BlobStep::Read {
-            digest: digest.clone(),
-            bytes,
-            offset,
-        };
-        match blob(context, bucket, step).await {
-            Ok(BlobReply::Data(data)) => return Ok(data),
-            Ok(_) => return Err(unexpected()),
-            Err(error) if error.is_busy() && Instant::now() < deadline => {
-                time::sleep(RETRY_INTERVAL).await;
-            }
-            Err(error) => return Err(error),
-        }
-    }
-}
-
-// The bytes of an object from `start`, `length` of them, read from the leader
-// as the body is sent.
-fn stream(context: Arc<Context>, bucket: Name, object: &Object, start: u64, length: u64) -> Body {
-    let (digest, bytes, end) = (object.digest.clone(), object.bytes, start + length);
-    let pieces = stream::try_unfold(start, move |offset| {
-        let (context, bucket, digest) = (Arc::clone(&context), bucket.clone(), digest.clone());
-        async move {
-            if offset >= end {
-                return Ok(None);
-            }
-
-            let mut data = piece(&context, &bucket, &digest, bytes, offset).await?;
-            if data.is_empty() {
-                return Err(Error::internal("an object ended before its size"));
-            }
-
-            // A length past `usize` is past the piece too.
-            if let Ok(wanted) = usize::try_from(end - offset) {
-                data.truncate(wanted);
-            }
-
-            let next = offset + len_u64(data.len());
-            Ok::<_, Error>(Some((Bytes::from(data), next)))
-        }
-    });
-    Body::from_stream(pieces)
+    let admitted = admit(context, bucket, Access::Write, None, declared).await?;
+    let uploaded = upload(context, admitted, body).await?;
+    commit(context, bucket, description, uploaded, request).await
 }
 
 // The headers that describe an object, its metadata under `prefix`.
@@ -389,13 +377,13 @@ fn described(object: &Object, prefix: &str) -> Result<HeaderMap> {
 // An object's bytes, or the range the request names, with the headers that
 // describe it.
 pub(crate) async fn read(
-    context: Arc<Context>,
+    context: &Context,
     bucket: Name,
     key: &str,
     headers: &HeaderMap,
     prefix: &str,
 ) -> Result<Response> {
-    let object = head(&context, &bucket, key).await?;
+    let object = head(context, &bucket, key).await?;
     let mut answer = described(&object, prefix)?;
     if conditions(headers)?.admit_read(&object)? == Read::NotModified {
         return Ok((StatusCode::NOT_MODIFIED, answer).into_response());
@@ -415,7 +403,16 @@ pub(crate) async fn read(
     } else {
         StatusCode::OK
     };
-    let body = stream(context, bucket, &object, start, length);
+    let digest = object.digest.clone();
+    let admitted = admit(context, &bucket, Access::Read, Some(digest.clone()), None).await?;
+    let body = blobs::body(
+        Arc::clone(&context.gateway.holders),
+        admitted.project,
+        admitted.holders,
+        digest,
+        start,
+        start + length,
+    );
     Ok((status, answer, body).into_response())
 }
 
@@ -432,7 +429,7 @@ pub(crate) async fn get_object(
     let query = parameters(query)?;
     let bucket = name(&bucket)?;
     read(
-        context,
+        &context,
         bucket,
         &query.key,
         &headers,

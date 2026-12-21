@@ -33,10 +33,11 @@ use crate::{
     access::{self, Gate, Routes, Transport},
     activity, authorities, buckets, bundles, cache, checkpoints, cluster, commits,
     control::cluster::{ApiEndpoints, MemberNode},
-    datasets, durables, edge, egress, events, functions, grants, groups, health, hooks, identity,
-    images, instances, issuers, keyring, kinds, kms, ledgers, log_sinks, metrics, networks,
-    nix_layers, oidc, pools, profiles, project_api, projects, registry_logins, relocations,
-    scratch, scripts, secrets, sign_in, ssh, tls, top, usage, volumes, workloads, workspaces,
+    datasets, durables, edge, egress, events, faults, functions, grants, groups, health, hooks,
+    identity, images, instances, issuers, keyring, kinds, kms, ledgers, log_sinks, metrics,
+    networks, nix_layers, oidc, pools, profiles, project_api, projects, registry_logins,
+    relocations, scratch, scripts, secrets, sign_in, ssh, tls, top, usage, volumes, workloads,
+    workspaces,
 };
 
 const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024;
@@ -202,6 +203,7 @@ pub(crate) fn routes() -> Routes {
         workspaces::routes(),
         networks::routes(),
         ledgers::routes(),
+        faults::routes(),
         secrets::routes(),
         edge::routes(),
         issuers::routes(),

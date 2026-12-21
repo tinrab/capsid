@@ -22,7 +22,7 @@ use capsid_model::{
     LedgerId, RequestId,
     ledger::{
         Answer, Call, MAX_BATCH_ENTRIES, MAX_BATCH_KIB, MAX_PAGE_ENTRIES, MAX_WAIT_MS,
-        SNAPSHOT_PART_BYTES, SnapshotRef, Writer,
+        SNAPSHOT_OBJECTS_TYPE, SNAPSHOT_PART_BYTES, SnapshotObject, SnapshotRef, Writer,
     },
 };
 use capsid_protocol::{
@@ -41,6 +41,37 @@ pub trait LedgerCalls: Send + Sync + 'static {
 
 // The most an append's body holds: the entries and their frames' lengths.
 pub const MAX_APPEND_BODY: usize = (MAX_BATCH_KIB as usize) * 1024 + MAX_BATCH_ENTRIES * 4;
+
+// The most a snapshot of objects holds: its JSON list, 4 MiB.
+const MAX_OBJECTS_BODY: usize = 4 << 20;
+
+// A snapshot's body, and the bucket objects it names when its content type
+// says it is a list of them, which the caller keeps before the snapshot goes
+// to the sequencer.
+pub async fn snapshot_objects(
+    headers: &HeaderMap,
+    body: Body,
+) -> Result<(Body, Option<Vec<SnapshotObject>>)> {
+    let objects = headers
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|media| media.trim() == SNAPSHOT_OBJECTS_TYPE);
+    if !objects {
+        return Ok((body, None));
+    }
+
+    let bytes = body::to_bytes(body, MAX_OBJECTS_BODY)
+        .await
+        .map_err(|error| {
+            Error::invalid(format!(
+                "a snapshot of objects holds at most {MAX_OBJECTS_BODY} bytes"
+            ))
+            .with_source(error)
+        })?;
+    let list = SnapshotObject::parse_list(&bytes)?;
+    Ok((Body::from(bytes), Some(list)))
+}
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -274,15 +305,20 @@ impl Ledger {
     }
 
     // Takes a snapshot's bytes from `body` in parts, and answers once a
-    // majority of the replicas hold it.
+    // majority of the replicas hold it. `objects` marks a list of bucket
+    // objects, which the caller kept.
     pub async fn put_snapshot(
         &self,
         request: RequestId,
         index: u64,
         query: EpochQuery,
+        objects: bool,
         body: Body,
     ) -> Response {
-        match self.upload(request, index, query.epoch, body).await {
+        match self
+            .upload(request, index, query.epoch, objects, body)
+            .await
+        {
             Ok(snapshot) => Json(snapshot).into_response(),
             Err(error) => self.refused(error).await,
         }
@@ -293,6 +329,7 @@ impl Ledger {
         request: RequestId,
         index: u64,
         epoch: Option<u64>,
+        objects: bool,
         body: Body,
     ) -> Result<SnapshotRef> {
         let part_bytes = usize::try_from(SNAPSHOT_PART_BYTES)?;
@@ -322,6 +359,7 @@ impl Ledger {
                 index,
                 offset,
                 last,
+                objects,
             };
             let (answer, _) = self.ask(call, vec![mem::replace(&mut part, rest)]).await?;
             match answer {
@@ -331,6 +369,14 @@ impl Ledger {
                 }
                 _ => return Err(Error::internal("a snapshot part answered something else")),
             }
+        }
+    }
+
+    // The snapshots the ledger keeps, oldest first.
+    pub async fn snapshots(&self) -> Response {
+        match self.ask(Call::Snapshots, Vec::new()).await {
+            Ok((answer, _)) => json(&answer),
+            Err(error) => error.into_response(),
         }
     }
 
@@ -376,10 +422,12 @@ impl Ledger {
         let body = stream::once(future::ready(Ok::<_, Error>(data))).chain(rest);
         let mut response = Response::new(Body::from_stream(body));
         let headers = response.headers_mut();
-        headers.insert(
-            CONTENT_TYPE,
-            HeaderValue::from_static("application/octet-stream"),
-        );
+        let kind = if snapshot.objects {
+            SNAPSHOT_OBJECTS_TYPE
+        } else {
+            "application/octet-stream"
+        };
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static(kind));
         headers.insert(SNAPSHOT_INDEX_HEADER, HeaderValue::from(snapshot.index));
 
         if let Ok(value) = HeaderValue::from_str(&snapshot.digest) {
@@ -396,6 +444,7 @@ fn json(answer: &Answer) -> Response {
         Answer::Tail(tail) => Json(tail).into_response(),
         Answer::Trimmed(trimmed) => Json(trimmed).into_response(),
         Answer::Snapshot(snapshot) => Json(snapshot).into_response(),
+        Answer::Snapshots { snapshots } => Json(snapshots).into_response(),
         Answer::Page(_) | Answer::Part { .. } | Answer::SnapshotPart { .. } => {
             Error::internal("a ledger call answered something else").into_response()
         }

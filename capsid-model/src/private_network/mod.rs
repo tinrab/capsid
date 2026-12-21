@@ -17,8 +17,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AttemptId, DesiredState, DurableClassId, Instance, InstanceId, LedgerId, Name, NetworkId,
     NodeId, ObservedState, ProjectId, PublishedPort, RequestId, ServiceId, StartupStage, Validate,
+    bucket::BlobCopy,
     durable,
     error::{Error, Result},
+    fault::{CallFault, ReplicaFault},
     ledger,
     load::Wakes,
     name::NameRule,
@@ -273,6 +275,11 @@ pub struct NetworkSpec {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ordinals: BTreeMap<DnsLabel, u16>,
 
+    // The ledger whose claim a service's `holder.SERVICE` name follows: it
+    // reaches only the replica whose attempt holds the claim.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub holders: BTreeMap<DnsLabel, Name>,
+
     // Addresses a service keeps, such as those of the network a fork's
     // network copies, so the copy's guests reach the same addresses.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -337,6 +344,9 @@ pub struct ServiceAddresses {
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ordinals: Vec<Ipv4Addr>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<Ipv4Addr>,
 }
 
 // Service addresses are 198.19.0.1 to 198.19.255.254, each number unique
@@ -357,12 +367,15 @@ pub fn service_number(address: Ipv4Addr) -> Option<u32> {
 }
 
 impl NetworkSpec {
-    // A network with `network`'s services at the same addresses.
+    // A network with `network`'s services at the same addresses. Holder
+    // names stay behind, since the copy's replicas don't hold the source's
+    // ledgers.
     pub fn like(name: DnsLabel, network: &Network) -> Self {
         let mut spec = Self {
             name,
             services: Vec::new(),
             ordinals: BTreeMap::new(),
+            holders: BTreeMap::new(),
             addresses: BTreeMap::new(),
             imports: Vec::new(),
         };
@@ -372,6 +385,7 @@ impl NetworkSpec {
                 ServiceAddresses {
                     address: service.address,
                     ordinals: service.ordinals.clone(),
+                    holder: None,
                 },
             );
             if let Some(source) = &service.source {
@@ -434,6 +448,16 @@ impl Validate for NetworkSpec {
             range::check("ordinal name count", *count, 1..=MAX_ORDINALS)?;
         }
 
+        if self
+            .holders
+            .keys()
+            .any(|service| !self.services.iter().any(|port| port.service == *service))
+        {
+            return Err(Error::invalid(
+                "a holder name needs a service the network declares",
+            ));
+        }
+
         let mut taken = BTreeSet::new();
         for (service, addresses) in &self.addresses {
             let declared = self.services.iter().any(|port| port.service == *service);
@@ -452,7 +476,16 @@ impl Validate for NetworkSpec {
                 ));
             }
 
-            for address in iter::once(&addresses.address).chain(&addresses.ordinals) {
+            if declared && addresses.holder.is_some() != self.holders.contains_key(service) {
+                return Err(Error::invalid(
+                    "a service has a holder address only when it has a holder name",
+                ));
+            }
+
+            for address in iter::once(&addresses.address)
+                .chain(&addresses.ordinals)
+                .chain(&addresses.holder)
+            {
                 if service_number(*address).is_none() {
                     return Err(Error::invalid(
                         "service addresses must be within 198.19.0.1 to 198.19.255.254",
@@ -465,6 +498,28 @@ impl Validate for NetworkSpec {
             }
         }
         ServicePort::validate_distinct(&self.services)
+    }
+}
+
+// A service's holder name, `SERVICE=LEDGER` on the command line: `kv=kv`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HolderName {
+    pub service: DnsLabel,
+
+    pub ledger: Name,
+}
+
+impl FromStr for HolderName {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        let (service, ledger) = value
+            .split_once('=')
+            .ok_or_else(|| Error::invalid("expected a holder name as SERVICE=LEDGER"))?;
+        Ok(Self {
+            service: service.parse()?,
+            ledger: ledger.parse()?,
+        })
     }
 }
 
@@ -508,9 +563,23 @@ pub struct Service {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ordinals: Vec<Ipv4Addr>,
 
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<ServiceHolder>,
+
     // The network above this one imports it from, whose providers serve it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<ServiceSource>,
+}
+
+// The address of a service's `holder.SERVICE` name, and the ledger whose
+// claim it follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ServiceHolder {
+    pub address: Ipv4Addr,
+
+    pub ledger: LedgerId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -545,7 +614,24 @@ pub struct ServiceView {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ordinals: Vec<OrdinalView>,
 
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<HolderView>,
+
     pub version: String,
+}
+
+// A service's holder name: its address, and the ordinal of the ready replica
+// that holds the ledger's claim, if one does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct HolderView {
+    pub address: Ipv4Addr,
+
+    pub ready: bool,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ordinal: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -567,6 +653,9 @@ pub enum Addressed {
 
     // Only the replica with this ordinal.
     Ordinal(u16),
+
+    // Only the replica whose attempt holds this ledger's claim.
+    Holder(LedgerId),
 }
 
 impl Service {
@@ -575,19 +664,23 @@ impl Service {
             return Some(Addressed::Service);
         }
 
-        (0u16..)
-            .zip(&self.ordinals)
-            .find(|(_, ordinal)| **ordinal == address)
-            .map(|(ordinal, _)| Addressed::Ordinal(ordinal))
+        self.addresses()
+            .find(|(named, _)| *named == address)
+            .map(|(_, addressed)| addressed)
     }
 
     // The service's addresses with what each reaches.
     pub fn addresses(&self) -> impl Iterator<Item = (Ipv4Addr, Addressed)> + '_ {
-        iter::once((self.address, Addressed::Service)).chain(
-            (0u16..)
-                .zip(&self.ordinals)
-                .map(|(ordinal, address)| (*address, Addressed::Ordinal(ordinal))),
-        )
+        iter::once((self.address, Addressed::Service))
+            .chain(
+                (0u16..)
+                    .zip(&self.ordinals)
+                    .map(|(ordinal, address)| (*address, Addressed::Ordinal(ordinal))),
+            )
+            .chain(
+                self.holder
+                    .map(|holder| (holder.address, Addressed::Holder(holder.ledger))),
+            )
     }
 }
 
@@ -954,6 +1047,8 @@ pub struct LedgerRoute {
 
     pub snapshot_bytes: u64,
 
+    pub keep_snapshots: u16,
+
     // The ledgers of the project, or of a level above it, hold as much as
     // that level's `ledger_mib` quota, so appends and claims are refused.
     #[serde(default, skip_serializing_if = "capsid_core::is_default")]
@@ -977,6 +1072,14 @@ pub struct LedgerRoute {
     // to send its sandboxes' calls to the sequencer.
     #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub call_only: bool,
+
+    // The ledger is a fork that the API still copies.
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    pub copying: bool,
+
+    // What the sequencer does to sends to some replicas, for faults.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub faults: Vec<ReplicaFault>,
 }
 
 impl LedgerRoute {
@@ -1052,6 +1155,12 @@ pub struct Routes {
     // The sandboxes on the worker that sleep, whose published ports it holds
     // until they wake.
     pub sleepers: Vec<Sleeper>,
+
+    // The faults that partition or delay calls to or from its instances.
+    pub faults: Vec<CallFault>,
+
+    // The blobs of buckets the worker is to copy.
+    pub blob_copies: Vec<BlobCopy>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1130,6 +1239,7 @@ mod tests {
                 name: "app".parse()?,
                 services: vec![port.clone(), port],
                 ordinals: Default::default(),
+                holders: Default::default(),
                 addresses: Default::default(),
                 imports: Default::default(),
             }
@@ -1147,6 +1257,7 @@ mod tests {
                 name: "app".parse()?,
                 services: vec!["db:5432".parse()?],
                 ordinals: [(names.service, names.count)].into(),
+                holders: Default::default(),
                 addresses: Default::default(),
                 imports: Default::default(),
             })
@@ -1163,6 +1274,7 @@ mod tests {
             address: Ipv4Addr::new(198, 19, 0, 1),
             ports: vec![5432.try_into()?],
             ordinals: vec![Ipv4Addr::new(198, 19, 0, 2), Ipv4Addr::new(198, 19, 0, 3)],
+            holder: None,
             source: None,
         };
         assert_eq!(
@@ -1178,6 +1290,59 @@ mod tests {
     }
 
     #[test]
+    fn test_holder_names_need_a_declared_service_and_an_address_of_their_own() -> Result {
+        let names: HolderName = "db=orders".parse()?;
+        assert!("db".parse::<HolderName>().is_err());
+        assert!("db=Not A Name".parse::<HolderName>().is_err());
+        let mut spec = NetworkSpec {
+            name: "app".parse()?,
+            services: vec!["db:5432".parse()?],
+            ordinals: Default::default(),
+            holders: [(names.service.clone(), names.ledger)].into(),
+            addresses: Default::default(),
+            imports: Default::default(),
+        };
+        spec.validate()?;
+        let mut addresses = ServiceAddresses {
+            address: Ipv4Addr::new(198, 19, 0, 1),
+            ordinals: vec![],
+            holder: None,
+        };
+        spec.addresses
+            .insert(names.service.clone(), addresses.clone());
+        assert!(spec.validate().is_err());
+        addresses.holder = Some(Ipv4Addr::new(198, 19, 0, 1));
+        spec.addresses
+            .insert(names.service.clone(), addresses.clone());
+        assert!(spec.validate().is_err());
+        addresses.holder = Some(Ipv4Addr::new(198, 19, 0, 2));
+        spec.addresses.insert(names.service, addresses);
+        spec.validate()?;
+        spec.holders = [("cache".parse()?, "orders".parse()?)].into();
+        assert!(spec.validate().is_err());
+
+        let ledger = LedgerId::new();
+        let service = Service {
+            id: ServiceId::new(),
+            name: "db".parse()?,
+            address: Ipv4Addr::new(198, 19, 0, 1),
+            ports: vec![5432.try_into()?],
+            ordinals: vec![Ipv4Addr::new(198, 19, 0, 2)],
+            holder: Some(ServiceHolder {
+                address: Ipv4Addr::new(198, 19, 0, 3),
+                ledger,
+            }),
+            source: None,
+        };
+        assert_eq!(
+            service.addressed(Ipv4Addr::new(198, 19, 0, 3)),
+            Some(Addressed::Holder(ledger))
+        );
+        assert_eq!(service.addresses().count(), 3);
+        Ok(())
+    }
+
+    #[test]
     fn test_membership_does_not_imply_access_and_network_identity_is_fixed() -> Result {
         let id = NetworkId::new();
         let service = Service {
@@ -1186,6 +1351,7 @@ mod tests {
             address: Ipv4Addr::new(198, 19, 0, 1),
             ports: vec![5432.try_into()?],
             ordinals: vec![],
+            holder: None,
             source: None,
         };
         let network = Network {

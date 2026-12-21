@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{
-        ControllerStore, access, authorities, durables, events, functions, kinds, kms,
+        ControllerStore, access, authorities, durables, events, functions, kinds, kms, ledgers,
         metering::{self, Ledger, Owner},
         projects::{self, quota},
     },
@@ -221,6 +221,15 @@ fn bound_buckets(connection: &Connection, project: ProjectId, spec: &Spec) -> Re
     Ok(())
 }
 
+fn pin_ledgers(connection: &Connection, project: ProjectId, spec: &mut Spec) -> Result<()> {
+    let mut bindings: Vec<_> = spec.ledgers.values().cloned().collect();
+    ledgers::pin(connection, project, &mut bindings)?;
+    for (binding, pinned) in spec.ledgers.values_mut().zip(bindings) {
+        *binding = pinned;
+    }
+    Ok(())
+}
+
 // The KMS keys a version binds must exist when it deploys.
 fn bound_kms_keys(connection: &Connection, project: ProjectId, spec: &Spec) -> Result<()> {
     for binding in spec.kms.values() {
@@ -331,15 +340,18 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<Version> {
         let project = self.project();
-        let spec = spec.into_inner();
+        let mut spec = spec.into_inner();
         let input = deploy_input(&spec, &modules)?;
         let modules = script::canonical_modules(&spec, modules)?;
-        let id = script::version_digest(&spec, &modules)?;
         let tx = self.connection.write()?;
         if let Some(version) = replayed(&tx, self.scope, request, &input)? {
             return Ok(version);
         }
 
+        // The version names the ledgers it binds by ID, so a ledger made again
+        // under the name is another version's.
+        pin_ledgers(&tx, project, &mut spec)?;
+        let id = script::version_digest(&spec, &modules)?;
         bound_classes(&tx, project, &spec)?;
         bound_buckets(&tx, project, &spec)?;
         bound_kms_keys(&tx, project, &spec)?;
@@ -650,6 +662,7 @@ impl ControllerStore {
                 .map(|(binding, authority)| (binding.clone(), authority.name.clone()))
                 .collect(),
             functions: version.spec.functions.clone(),
+            ledgers: version.spec.ledgers.clone(),
             sandboxes: version.spec.sandboxes.is_some(),
             events: version.spec.events.clone(),
             main: version.spec.main,

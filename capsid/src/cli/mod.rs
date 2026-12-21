@@ -10,7 +10,7 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::{
     access, activity, api, bucket, build, bundle, ca, certificate, checkpoint, cluster, context,
-    daemon, dataset, dev, doctor, durable, egress, events, function, hook, identity, image,
+    daemon, dataset, dev, doctor, durable, egress, events, fault, function, hook, identity, image,
     instance, issuer, job_group, keyring, kind, kms, ledger, limits, log_sink, mcp, node, oidc,
     output::Output, peer, pending, pool, price, private_network, profile, project, proxy, recovery,
     registry, route, script, secret, service, session, sign_in, ssh, token, top, usage, volume,
@@ -21,7 +21,7 @@ const CONCEPTS: &str = "\
 Commands are listed by concept:
   Sandboxes            run ps inspect attempts logs result exec cp fs forward start stop
                        cancel rm move moves checkpoint restore
-  Jobs and services    deploy workload scale function job-group events
+  Jobs and services    deploy workload scale function job-group events fault
   Images               image pull commit build pool bundle
   Repositories         dev
   Resources            volume dataset bucket network route key certificate secret kms ca issuer
@@ -188,6 +188,12 @@ pub(crate) enum DaemonCommands {
 
     #[command(subcommand)]
     Ledger(ledger::Command),
+
+    #[command(
+        subcommand,
+        about = "Faults injected into a project's instances, calls, and ledgers, to test it"
+    )]
+    Fault(fault::Command),
 
     #[command(subcommand)]
     Secret(secret::Command),
@@ -357,6 +363,7 @@ impl DaemonCommands {
             Self::Dev(command) => dev::run(command, client, output).await,
             Self::Bucket(command) => bucket::run(command, client, output).await,
             Self::Ledger(command) => ledger::run(command, client, output).await,
+            Self::Fault(command) => fault::run(command, client, output).await,
             Self::Secret(command) => secret::run(command, client, output).await,
             Self::Kms(command) => kms::run(command, client, output).await,
             Self::Ca(command) => ca::run(command, client, output).await,

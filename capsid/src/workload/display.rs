@@ -330,6 +330,16 @@ fn describe(out: &mut impl Write, inspection: &Inspection) -> io::Result<()> {
                 "instance\t{}\treplica={}\trevision={}",
                 instance.id, entry.replica.id, entry.replica.revision
             )?;
+            if let Some(handover) = &instance.handover {
+                writeln!(
+                    out,
+                    "handover\t{}\treason={}\tdeadline={}\tanswered={}",
+                    entry.replica.id,
+                    handover.reason,
+                    handover.deadline.timestamp(),
+                    handover.answered
+                )?;
+            }
         }
         if let Some(blocked) = &entry.replica.blocked {
             describe_blocked(out, entry.replica.id, blocked)?;

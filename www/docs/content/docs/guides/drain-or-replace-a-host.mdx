@@ -61,6 +61,7 @@ Common reasons:
 - A volume that nothing uses couldn't be copied.
 - Someone has claimed a sandbox of a pool. It stays until its lease ends.
 - There's no room on other workers.
+- A replica of a workload with [`handover_ms`](/docs/concepts/workloads#handing-over-before-a-stop) hasn't answered its `stopping` event yet. The line says until when the drain waits for it.
 - A ledger keeps a replica here, and its move is waiting, for example because fewer than a majority of its replicas answer. The line names the ledger and says why, and `capsid ledger inspect NAME` shows the same under `waiting`.
 
 Remove what you don't need, or move it with `capsid move`.

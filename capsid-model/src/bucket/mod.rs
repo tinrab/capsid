@@ -4,12 +4,12 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::units::MIB;
+use capsid_core::units::{MIB, SECOND_MS};
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BucketId, CustomObjectId, Name, ProjectId, RequestId,
+    BucketId, CustomObjectId, Name, NodeId, ProjectId, RequestId,
     access::Principal,
     error::{Error, Result},
     name::NameRule,
@@ -21,7 +21,7 @@ use crate::{
 pub const MAX_BUCKETS: u64 = 4_096;
 
 // Every object of a project is a row of the controllers' database.
-pub const MAX_OBJECTS: u64 = 100_000;
+pub const MAX_OBJECTS: u64 = 1_000_000;
 
 const MAX_KEY_BYTES: usize = 1_024;
 
@@ -48,7 +48,16 @@ pub const DEFAULT_CONTENT_TYPE: &str = "application/octet-stream";
 // `x-amz-meta-`.
 pub const METADATA_HEADER_PREFIX: &str = "x-capsid-meta-";
 
-// A write waits this long for a majority of controllers to hold its blob,
+// The most workers that hold one blob.
+pub const HOLDERS: usize = 3;
+
+pub const NO_HOLDERS: &str = "no worker can hold the bytes of objects yet";
+
+// A holder that the leader hasn't heard from for this long no longer counts,
+// and the blobs it held get another.
+pub const BLOB_GONE_MS: u64 = 60 * SECOND_MS;
+
+// A write waits this long for a majority of its blob's holders to hold it,
 // and a second more for each `MAJORITY_RATE` bytes.
 const MAJORITY_WAIT: Duration = Duration::from_secs(60);
 
@@ -353,7 +362,7 @@ impl Range {
     }
 }
 
-// A whole object, committed once a majority of controllers hold its bytes.
+// A whole object, committed once a majority of its holders have its bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -623,6 +632,31 @@ pub struct KeyQuery {
     // The ETag a delete or a read requires.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub if_match: Option<String>,
+}
+
+// A blob that the leader asks a worker to copy from the workers that hold it,
+// to replace a holder that was lost.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct BlobCopy {
+    pub project: ProjectId,
+
+    pub digest: ContentDigest,
+
+    pub bytes: u64,
+
+    pub sources: Vec<NodeId>,
+}
+
+// A blob a worker holds, as it reports one it copied or asks whether to keep
+// one.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeldBlob {
+    pub project: ProjectId,
+
+    pub digest: ContentDigest,
 }
 
 #[cfg(test)]

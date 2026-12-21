@@ -6,8 +6,8 @@ use std::{
 
 use tokio::{
     io::{
-        self, AsyncRead, AsyncWrite, AsyncWriteExt as _, ReadBuf, copy_bidirectional_with_sizes,
-        split,
+        self, AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf,
+        copy_bidirectional_with_sizes, split,
     },
     sync::watch,
     time::{self, Instant},
@@ -154,6 +154,52 @@ where
     activity.bound(copy(&mut left, right)).await.map(|_| ())
 }
 
+// Copies both directions as `relay` does, but holds each piece it reads for
+// what `hold` answers then before writing it, for a fault that slows a
+// connection.
+pub async fn relay_held<A, B>(
+    left: &mut A,
+    right: &mut B,
+    hold: impl Fn() -> Duration,
+) -> io::Result<()>
+where
+    A: AsyncRead + AsyncWrite + Unpin,
+    B: AsyncRead + AsyncWrite + Unpin,
+{
+    let activity = Activity::new();
+    let (mut left_read, mut left_write) = split(Tracked::new(left, activity.clone()));
+    let (mut right_read, mut right_write) = split(right);
+    let both = async {
+        tokio::try_join!(
+            held(&mut left_read, &mut right_write, &hold),
+            held(&mut right_read, &mut left_write, &hold),
+        )
+        .map(|_| ())
+    };
+    activity.bound(both).await
+}
+
+async fn held<R, W>(from: &mut R, to: &mut W, hold: &impl Fn() -> Duration) -> io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut buffer = vec![0; RELAY_BUFFER_BYTES];
+    loop {
+        let read = from.read(&mut buffer).await?;
+        if read == 0 {
+            return to.shutdown().await;
+        }
+
+        let delay = hold();
+        if !delay.is_zero() {
+            time::sleep(delay).await;
+        }
+
+        to.write_all(&buffer[..read]).await?;
+    }
+}
+
 // Copies both directions until either side reaches EOF. For protocols such as
 // SFTP with no useful half-close, EOF from one endpoint ends the whole stream,
 // including a peer that leaves its write half open.
@@ -204,10 +250,7 @@ where
 #[cfg(test)]
 mod tests {
     use capsid_core::testing::Result;
-    use tokio::{
-        io::{AsyncReadExt as _, duplex},
-        time,
-    };
+    use tokio::{io::duplex, time};
 
     use super::*;
 
@@ -232,6 +275,29 @@ mod tests {
         assert_eq!(&output, b"output");
         assert!(*activity.last.borrow() >= read + IDLE_TIMEOUT / 2);
         time::timeout(IDLE_TIMEOUT + Duration::from_secs(1), activity.idle()).await?;
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_a_delayed_relay_holds_each_piece_and_passes_the_close_on() -> Result {
+        let (mut caller, mut left) = duplex(64);
+        let (mut right, mut backend) = duplex(64);
+        let delay = Duration::from_millis(300);
+        let relay = tokio::spawn(async move { relay_held(&mut left, &mut right, || delay).await });
+        let started = Instant::now();
+        caller.write_all(b"ping").await?;
+        let mut ping = [0; 4];
+        backend.read_exact(&mut ping).await?;
+        assert_eq!(&ping, b"ping");
+        assert!(started.elapsed() >= delay);
+        backend.write_all(b"pong").await?;
+        backend.shutdown().await?;
+        let mut pong = Vec::new();
+        caller.read_to_end(&mut pong).await?;
+        assert_eq!(pong, b"pong");
+        assert!(started.elapsed() >= delay * 2);
+        caller.shutdown().await?;
+        relay.await??;
         Ok(())
     }
 

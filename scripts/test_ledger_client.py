@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Check the guest client and examples against an in-memory local Capsid socket."""
 
-import hashlib
 import http.server
 import json
 import socketserver
@@ -20,19 +19,11 @@ sys.path.insert(0, str(REPO / "examples/ledgers"))
 sys.path.insert(0, str(REPO / "sdk/python"))
 
 import capsid.ledger  # noqa: E402
+import capsid.testing  # noqa: E402
 import session  # noqa: E402
 import swarm  # noqa: E402
 
 ENTRIES = capsid.ledger.ENTRIES
-
-
-class Raw:
-    """A reply that is bytes rather than JSON."""
-
-    def __init__(self, data, content_type, headers=None):
-        self.data = data
-        self.content_type = content_type
-        self.headers = headers or {}
 
 
 class Writer(capsid.Client):
@@ -47,12 +38,11 @@ class Writer(capsid.Client):
         return super().request(method, path, query, body, headers, raw)
 
 
-class FakeLedgers:
-    """The guest-visible semantics of the worker gateway and the ledger's sequencer."""
+class FakeGuest(capsid.testing.FakeLedgers):
+    """The guest API of the worker gateway: ledgers, events, services, and children."""
 
     def __init__(self, names):
-        self.lock = threading.Condition()
-        self.ledgers = {name: self.empty() for name in names}
+        super().__init__(names)
         # Requests to refuse with 503 before they reach the ledger, by request ID.
         self.busy = {}
         self.children = {}
@@ -63,245 +53,13 @@ class FakeLedgers:
         ]
         self.ready = 1
 
-    @staticmethod
-    def empty():
-        return {
-            "entries": [],
-            "first": 1,
-            "snapshot": None,
-            "epoch": 0,
-            "holder": None,
-            "receipts": {},
-        }
-
-    def error(self, status, category, message):
-        return status, {"failure": category, "reason": message}
-
-    def conflict(self, ledger, message):
-        return 409, {
-            "failure": "conflict",
-            "reason": message,
-            "next": self.next(ledger),
-            "epoch": ledger["epoch"],
-        }
-
-    def next(self, ledger):
-        return ledger["first"] + len(ledger["entries"])
-
-    def fenced(self, ledger, writer, query):
-        """A write's refusal when the ledger is claimed by another or at another epoch."""
-        if ledger["epoch"] == 0:
-            return None
-        if ledger["holder"] is None:
-            return self.conflict(ledger, "the ledger was released; claim it first")
-        if ledger["holder"] != writer:
-            return self.conflict(ledger, "another writer holds the ledger")
-        if query.get("epoch") != str(ledger["epoch"]):
-            return self.conflict(ledger, "the write names a stale epoch")
-        return None
-
-    def add(self, ledger, kind, writer, request, data):
-        index = self.next(ledger)
-        ledger["entries"].append(
-            {
-                "header": {
-                    "index": index,
-                    "generation": 1,
-                    "epoch": ledger["epoch"],
-                    "kind": kind,
-                    "writer": {
-                        "kind": "attempt",
-                        "instance": writer,
-                        "attempt": writer,
-                    },
-                    "request": request,
-                    "committed_ms": int(time.time() * 1000),
-                    "size_bytes": len(data),
-                },
-                "data": data,
-            }
-        )
-        self.lock.notify_all()
-        return index
-
-    def once(self, ledger, writer, request, content, write):
-        """Answers a retry of `request` from its receipt, and refuses the same
-        request with other content."""
-        key = (writer, request)
-        if key in ledger["receipts"]:
-            seen, answer = ledger["receipts"][key]
-            if seen != content:
-                return self.conflict(
-                    ledger, "the request ID was used for another write"
-                )
-            return 200, answer
-        status, answer = write()
-        if status == 200:
-            ledger["receipts"][key] = (content, answer)
-        return status, answer
-
-    def handle(self, method, name, path, query, headers, body):
+    def handle(self, method, name, path, query, headers, body, sandbox):
+        request = headers.get("x-capsid-request-id")
         with self.lock:
-            ledger = self.ledgers.get(name)
-            if ledger is None:
-                return self.error(404, "not_found", "this sandbox binds no such ledger")
-            request = headers.get("x-capsid-request-id") or str(uuid.uuid4())
-            writer = headers.get("x-writer", "sandbox")
             if self.busy.get(request, 0) > 0:
                 self.busy[request] -= 1
                 return self.error(503, "busy", "the ledger's sequencer is starting")
-            action = path[0]
-            if method == "POST" and action == "entries":
-                if headers.get("content-type", "").startswith(ENTRIES):
-                    batch = capsid.ledger.decode_frames(body)
-                else:
-                    batch = [body]
-
-                def append():
-                    refused = self.fenced(ledger, writer, query)
-                    if refused:
-                        return refused
-                    expected = query.get("expect_next")
-                    if expected is not None and int(expected) != self.next(ledger):
-                        return self.conflict(ledger, "the ledger's next index moved")
-                    indexes = [
-                        self.add(ledger, "data", writer, request, data)
-                        for data in batch
-                    ]
-                    return 200, {
-                        "start": indexes[0],
-                        "end": indexes[-1],
-                        "tail": self.next(ledger),
-                        "epoch": ledger["epoch"],
-                    }
-
-                return self.once(ledger, writer, request, ("append", batch), append)
-            if method == "GET" and action == "entries":
-                return self.read(ledger, query)
-            if method == "GET" and action == "tail":
-                holder = ledger["holder"]
-                return 200, {
-                    "first": ledger["first"],
-                    "next": self.next(ledger),
-                    "epoch": ledger["epoch"],
-                    "holder": None
-                    if holder is None
-                    else {"instance": holder, "attempt": holder, "state": "running"},
-                    "snapshot": ledger["snapshot"] and ledger["snapshot"]["ref"],
-                }
-            if method == "POST" and action == "claim":
-
-                def claim():
-                    expected = query.get("expect_next")
-                    if expected is not None and int(expected) != self.next(ledger):
-                        return self.conflict(ledger, "the ledger's next index moved")
-                    ledger["epoch"] += 1
-                    ledger["holder"] = writer
-                    index = self.add(ledger, "claim", writer, request, b"")
-                    return 200, {"epoch": ledger["epoch"], "index": index}
-
-                return self.once(ledger, writer, request, ("claim",), claim)
-            if method == "POST" and action == "release":
-
-                def release():
-                    refused = self.fenced(ledger, writer, query)
-                    if refused:
-                        return refused
-                    ledger["epoch"] += 1
-                    ledger["holder"] = None
-                    index = self.add(ledger, "release", writer, request, b"")
-                    return 200, {"epoch": ledger["epoch"], "index": index}
-
-                return self.once(ledger, writer, request, ("release",), release)
-            if method == "PUT" and action == "snapshots":
-                index = int(path[1])
-
-                def put():
-                    refused = self.fenced(ledger, writer, query)
-                    if refused:
-                        return refused
-                    latest = (
-                        ledger["snapshot"]["ref"]["index"] if ledger["snapshot"] else 0
-                    )
-                    if not latest < index < self.next(ledger):
-                        return self.error(
-                            400, "invalid_input", "the snapshot index is out of range"
-                        )
-                    ref = {
-                        "index": index,
-                        "size_bytes": len(body),
-                        "digest": "sha256:" + hashlib.sha256(body).hexdigest(),
-                        "epoch": ledger["epoch"],
-                    }
-                    ledger["snapshot"] = {"ref": ref, "data": body}
-                    return 200, ref
-
-                return self.once(
-                    ledger, writer, request, ("snapshot", index, body), put
-                )
-            if method == "GET" and action == "snapshots":
-                snapshot = ledger["snapshot"]
-                if snapshot is None or path[1] not in (
-                    "latest",
-                    str(snapshot["ref"]["index"]),
-                ):
-                    return self.error(
-                        404, "not_found", "the replicas hold no such snapshot"
-                    )
-                return 200, Raw(
-                    snapshot["data"],
-                    "application/octet-stream",
-                    {
-                        "x-capsid-snapshot-index": str(snapshot["ref"]["index"]),
-                        "x-capsid-snapshot-digest": snapshot["ref"]["digest"],
-                    },
-                )
-            if method == "POST" and action == "trim":
-                through = int(query["through"])
-
-                def trim():
-                    refused = self.fenced(ledger, writer, query)
-                    if refused:
-                        return refused
-                    latest = (
-                        ledger["snapshot"]["ref"]["index"] if ledger["snapshot"] else 0
-                    )
-                    if through > latest:
-                        return self.conflict(
-                            ledger, "a trim goes no further than the latest snapshot"
-                        )
-                    ledger["entries"] = [
-                        e for e in ledger["entries"] if e["header"]["index"] > through
-                    ]
-                    ledger["first"] = max(ledger["first"], through + 1)
-                    return 200, {"first": ledger["first"]}
-
-                return self.once(ledger, writer, request, ("trim", through), trim)
-            return self.error(404, "not_found", "unknown local Capsid endpoint")
-
-    def read(self, ledger, query):
-        start = max(int(query.get("from", 1)), 1)
-        deadline = time.monotonic() + int(query.get("wait_ms", 0)) / 1000
-        while True:
-            snapshot = None
-            if start < ledger["first"]:
-                snapshot, start = ledger["snapshot"]["ref"], ledger["first"]
-            entries = [e for e in ledger["entries"] if e["header"]["index"] >= start]
-            entries = entries[: int(query.get("limit", 1000))]
-            remaining = deadline - time.monotonic()
-            if entries or snapshot or remaining <= 0:
-                break
-            self.lock.wait(remaining)
-        next_index = entries[-1]["header"]["index"] + 1 if entries else start
-        header = {
-            "next": next_index,
-            "tail": self.next(ledger),
-            "entries": [entry["header"] for entry in entries],
-        }
-        if snapshot is not None:
-            header["snapshot"] = snapshot
-        frames = [json.dumps(header).encode()] + [entry["data"] for entry in entries]
-        return 200, Raw(capsid.ledger.encode_frames(frames), ENTRIES)
+        return super().handle(method, name, path, query, headers, body, sandbox)
 
     def event_page(self, query):
         """Events past `after`, of the requested kinds; an empty page waits."""
@@ -406,12 +164,13 @@ def serve(state, path):
             elif parts[1:2] == ["children"]:
                 status, reply = state.child(self.command, parts[2:], headers, body)
             elif ledger:
+                writer = headers.get("x-writer", "sandbox")
                 status, reply = state.handle(
-                    self.command, parts[2], parts[3:], query, headers, body
+                    self.command, parts[2], parts[3:], query, headers, body, writer
                 )
             else:
                 status, reply = state.error(404, "not_found", "unknown endpoint")
-            if isinstance(reply, Raw):
+            if isinstance(reply, capsid.testing.Raw):
                 payload, content_type, extra = (
                     reply.data,
                     reply.content_type,
@@ -445,7 +204,7 @@ class LedgerClientTest(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.socket = Path(self.directory.name) / "capsid.sock"
-        self.state = FakeLedgers(["tasks", "claims", "results", "session"])
+        self.state = FakeGuest(["tasks", "claims", "results", "session"])
         self.server = serve(self.state, self.socket)
 
     def tearDown(self):
@@ -528,8 +287,8 @@ class LedgerClientTest(unittest.TestCase):
 
         first = session.run(self.ledger("session"), step, steps=25)
         self.assertEqual(len(first["steps"]), 25)
-        self.assertIsNotNone(self.state.ledgers["session"]["snapshot"])
-        self.assertGreater(self.state.ledgers["session"]["first"], 1)
+        self.assertNotEqual(self.state.ledger("session")["snapshots"], [])
+        self.assertGreater(self.state.ledger("session")["first"], 1)
         resumed = session.run(self.ledger("session", "restarted"), step, steps=3)
         self.assertEqual(
             [entry["step"] for entry in resumed["steps"]], list(range(1, 29))
@@ -564,7 +323,7 @@ class LedgerClientTest(unittest.TestCase):
         with holder.holding() as epoch:
             self.assertEqual(epoch, 1)
             holder.append(b"by holder")
-            self.assertEqual(holder.tail().holder["instance"], "holder")
+            self.assertEqual(holder.tail().holder["writer"]["instance"], "holder")
         self.assertIsNone(holder.epoch)
         self.assertIsNone(holder.tail().holder)
 
@@ -584,50 +343,6 @@ class LedgerClientTest(unittest.TestCase):
         snapshot = tasks.snapshot()
         self.assertEqual((snapshot.index, snapshot.data), (2, b"state through 2"))
         self.assertEqual(snapshot.digest, stored.digest)
-
-    def test_a_replica_applies_entries_once_and_rebuilds_from_a_snapshot(self):
-        def apply(db, entry):
-            value = entry.json()
-            if value.get("fail"):
-                raise RuntimeError("apply failed")
-            db.execute(
-                "INSERT INTO kv VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = ?",
-                (value["key"], value["value"], value["value"]),
-            )
-
-        directory = Path(self.directory.name)
-        first = capsid.LedgerReplica(
-            self.ledger("tasks"), str(directory / "a.db"), apply
-        )
-        first.db.execute("CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT)")
-        first.propose(json.dumps({"key": "a", "value": "1"}))
-        first.propose(json.dumps({"key": "b", "value": "2"}))
-        self.assertEqual(first.last_applied, 2)
-        # A page that fails halfway applies nothing, not even its index.
-        self.ledger("tasks").append(
-            json.dumps({"key": "c", "value": "3"}), json.dumps({"fail": True})
-        )
-        with self.assertRaises(RuntimeError):
-            first.catch_up()
-        self.assertEqual(first.last_applied, 2)
-        self.assertIsNone(
-            first.db.execute("SELECT value FROM kv WHERE key = 'c'").fetchone()
-        )
-        tasks = self.ledger("tasks")
-        stored = first.snapshot()
-        self.assertEqual(stored.index, 2)
-        tasks.trim(2)
-        tasks.append(json.dumps({"key": "a", "value": "4"}))
-        second = capsid.LedgerReplica(
-            self.ledger("tasks"), str(directory / "b.db"), lambda db, entry: None
-        )
-        # The empty replica installs the snapshot, then would apply the suffix.
-        second.catch_up()
-        self.assertEqual(second.last_applied, 2)
-        rows = dict(second.db.execute("SELECT key, value FROM kv").fetchall())
-        self.assertEqual(rows, {"a": "1", "b": "2"})
-        for replica in (first, second):
-            replica.close()
 
     def test_identity_and_children_use_the_versioned_protocol(self):
         client = capsid.Client(str(self.socket))

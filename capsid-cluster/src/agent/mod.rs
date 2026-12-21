@@ -45,12 +45,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     attachments::worker::{Attachments, Handles},
+    blobs::{BlobHolders, Keeper},
     delivery::{Delivery, Routed, TransferOptions},
     durables::ShardOwners,
     edge::{Replicas, Shares, addresses::Announcer},
     enrolled::Enrolled,
     ingress_server,
-    keys::LeaderKeys,
+    keys::{LeaderKeys, LeaderLedgerKeys},
     ledgers::{LedgerClient, SegmentPeers},
     log_export,
     private_calls::CallCounter,
@@ -586,6 +587,7 @@ struct Services {
     edge: Option<Edge>,
     announcer: Option<Announcer>,
     logs: ServiceTask<Error>,
+    blobs: ServiceTask<Error>,
     // For the edge and the log export, which ask the leader on their own.
     session: watch::Sender<Option<WorkerSession>>,
     link: MemberLink,
@@ -617,7 +619,12 @@ impl Services {
             workspace::Service::start(root.clone(), mode, workspaces::connector(root.clone()));
         let streams = Streams::default();
         let shards = Shards::new(root.clone(), Arc::new(ReplicaPeers::new(root.clone())));
-        let ledgers = Ledgers::new(root.clone(), Arc::new(SegmentPeers::new(root.clone())));
+        let session = watch::Sender::new(None);
+        let ledgers = Ledgers::new(
+            root.clone(),
+            Arc::new(SegmentPeers::new(root.clone())),
+            Arc::new(LeaderLedgerKeys::new(link.clone(), session.subscribe())),
+        );
         // A worker that has routes is enrolled; one beside a controller
         // enrolls after its services start.
         let asleep = if let Some(table) = private_services::RouteTable::load(&root)? {
@@ -639,14 +646,16 @@ impl Services {
             link.clone(),
             streams.clone(),
             shards.clone(),
-            Arc::new(ShardOwners::new(
-                root.clone(),
-                shards.clone(),
-                calls.clone(),
-            )),
-            Arc::new(LedgerClient::new(root.clone(), ledgers.clone())),
+            guest::Peers {
+                owners: Arc::new(ShardOwners::new(
+                    root.clone(),
+                    shards.clone(),
+                    calls.clone(),
+                )),
+                ledgers: Arc::new(LedgerClient::new(root.clone(), ledgers.clone())),
+                holders: Arc::new(BlobHolders::new(root.clone())),
+            },
         );
-        let session = watch::Sender::new(None);
         let keys = LeaderKeys::new(link.clone(), session.subscribe(), Handle::current());
         let worker = Worker::open(WorkerConfig {
             keys: Arc::new(keys),
@@ -722,6 +731,7 @@ impl Services {
             })
             .transpose()?;
         let logs = log_export::start(root.clone(), link.clone(), session.subscribe());
+        let blobs = Keeper::new(root.clone(), link.clone(), session.subscribe()).start();
         let (edge, announcer) = match edge {
             Some(listen) => {
                 let replicas =
@@ -739,6 +749,7 @@ impl Services {
             edge,
             announcer,
             logs,
+            blobs,
             session,
             link,
             worker,
@@ -777,6 +788,7 @@ impl Services {
         }
 
         self.logs.check()?;
+        self.blobs.check()?;
         self.claims.check()?;
         self.egress.check()
     }
@@ -807,6 +819,7 @@ impl Services {
             None => Ok(()),
         };
         let logs = self.logs.shutdown().await;
+        let blobs = self.blobs.shutdown().await;
         let claims = self.claims.shutdown().await;
         let delivery = self.delivery.shutdown().await;
         self.workspace_gateway.shutdown().await;
@@ -832,6 +845,7 @@ impl Services {
             .and(private)
             .and(peer)
             .and(logs)
+            .and(blobs)
             .and(claims)
     }
 }

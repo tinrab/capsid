@@ -276,6 +276,8 @@
           CAPSID_GUEST_UMOCI = "${guestUmoci}/bin/umoci";
           CAPSID_GUEST_MKE2FS = "${guestE2fsprogs}/bin/mke2fs";
           RUSTY_V8_ARCHIVE = "${rustyV8}";
+          # Static, so a sandbox of any image runs it.
+          CAPSID_LITESTREAM = "${pkgs.pkgsStatic.litestream}/bin/litestream";
           # C code in guest programs, such as SQLite in capsid-isolate, needs
           # musl's headers; the host compiler would link glibc's symbols.
           CC_x86_64_unknown_linux_musl = "${guestCc}/bin/x86_64-unknown-linux-musl-cc";

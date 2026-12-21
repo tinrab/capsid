@@ -29,7 +29,7 @@ use tokio::{
 use super::*;
 use crate::{
     mutation::{self, Mutation},
-    store::{SegmentStore, SnapshotMeta},
+    store::{SegmentStore, SnapshotMeta, fixed_cipher},
 };
 
 const LOG: &str = "test/log";
@@ -472,6 +472,13 @@ fn move_log(world: &Shared) {
             sequencer,
             replicas,
             previous,
+            // Each other generation keeps two snapshots, so a new sequencer
+            // meets a replica that kept another count.
+            keep_snapshots: if old.generation.is_multiple_of(2) {
+                1
+            } else {
+                2
+            },
         }
     };
     reroute(world);
@@ -502,7 +509,10 @@ fn bring_up(world: &Shared, node: NodeId) -> Result {
     if worker.up {
         return Ok(());
     }
-    worker.store = Arc::new(Mutex::new(SegmentStore::open(&worker.directory)?));
+    worker.store = Arc::new(Mutex::new(SegmentStore::open(
+        &worker.directory,
+        fixed_cipher()?,
+    )?));
     worker.up = true;
     worker.routed = leader.sequencer.map(|sequencer| Routed {
         generation: leader.generation,
@@ -581,7 +591,7 @@ async fn run_seed(seed: u64) -> Result<Stats> {
             node_id(index),
             Worker {
                 directory: path.clone(),
-                store: Arc::new(Mutex::new(SegmentStore::open(&path)?)),
+                store: Arc::new(Mutex::new(SegmentStore::open(&path, fixed_cipher()?)?)),
                 routed: None,
                 up: true,
                 sequencer: None,
@@ -775,6 +785,7 @@ fn test_messages_round_trip() -> Result {
             log: LOG.to_owned(),
             generation: 3,
             snapshot: snapshot.clone(),
+            keep: 2,
             offset: 0,
             data: b"abc".to_vec(),
             last: true,

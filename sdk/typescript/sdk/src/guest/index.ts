@@ -7,7 +7,32 @@ import { Internal, NotFound } from '../errors.ts';
 import type { CustomObject } from '../generated/api.ts';
 import { type Request, Transport, guestTarget } from '../transport.ts';
 
+export { Bucket, buckets, type BucketObject, type Listing } from './bucket.ts';
+export {
+  Ledger,
+  UnknownOutcome,
+  ENTRIES,
+  SNAPSHOT_OBJECTS,
+  decodeFrames,
+  encodeFrames,
+  type Appended,
+  type Entry,
+  type Page,
+  type Snapshot,
+  type SnapshotObject,
+  type SnapshotRef,
+  type Tail,
+  type Writer,
+} from './ledger.ts';
 export { operator, type Reconcile, type ReconcileContext } from './operator.ts';
+export {
+  NotHolder,
+  Replica,
+  ReplicaWriter,
+  type Holder,
+  type ReplicaOptions,
+  type State,
+} from './replica.ts';
 
 let shared: Transport | undefined;
 
@@ -130,6 +155,14 @@ export async function hold(seconds: number, options: Options = {}): Promise<void
   });
 }
 
+// Answers a `stopping` event: the sandbox has handed its work over, so the
+// stop goes on without waiting for its deadline.
+export function handedOver(
+  options: Options = {},
+): Promise<{ reason: string; deadline: number; answered: boolean }> {
+  return guest(options.transport).call('POST', '/self/stop');
+}
+
 // A private service this sandbox may call, and how many backends are ready.
 export interface Service {
   name: string;
@@ -137,7 +170,10 @@ export interface Service {
   ports: number[];
   ready: number;
   wakes?: boolean;
-  ordinals?: { name: string; address: string; ready: boolean }[];
+  ordinals?: { ordinal: number; address: string; ready: boolean }[];
+  // The holder name's address, and whether a ready backend holds the
+  // ledger's claim, with its ordinal if it is a replica.
+  holder?: { address: string; ready: boolean; ordinal?: number };
   version: string;
 }
 

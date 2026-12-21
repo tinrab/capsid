@@ -11,25 +11,26 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 
 use capsid_core::{IgnoreNotFound as _, diagnostic, sync::lock};
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
+use capsid_host::{StateRoot, secret::LedgerCipher};
 use capsid_model::{
     LedgerId, NodeId,
+    fault::ReplicaFault,
     ledger::{Answer, Call, LedgerReport, LedgerSettled, Writer},
     private_network::{LedgerRoute, Routes},
     time::UnixMillis,
 };
 use capsid_segment_log::{
-    Peers, Reply, Request, Routed, SegmentRoute, SegmentStore, Sequencer, serve,
+    Peers, Reply, Request, Routed, SegmentRoute, SegmentStore, Sending, Sequencer, serve,
 };
-use tokio::{task, time};
+use tokio::{sync, task, time};
 
-use crate::sequencing::Sequencing;
+use crate::{keys::LedgerKeys, sequencing::Sequencing};
 
 // How long a sequencer that failed to start waits before it claims again.
 const START_RETRY: Duration = Duration::from_millis(200);
@@ -71,17 +72,67 @@ struct Inner {
 
     peers: Arc<dyn Peers>,
 
+    keys: Arc<dyn LedgerKeys>,
+
+    // Held while a store opens, so two first uses of a ledger don't both
+    // recover its directory while one of them already appends.
+    opening: sync::Mutex<()>,
+
     state: Mutex<State>,
 }
 
 #[derive(Clone)]
 pub struct Ledgers(Arc<Inner>);
 
+// The peers of one ledger's sequencer, through what the faults in its route do
+// to the sends to some replicas. It holds the routes weakly, since they hold
+// the sequencer.
+struct FaultedPeers {
+    peers: Arc<dyn Peers>,
+
+    inner: Weak<Inner>,
+
+    ledger: LedgerId,
+}
+
+impl FaultedPeers {
+    fn fault(&self, node: NodeId) -> Option<ReplicaFault> {
+        let inner = self.inner.upgrade()?;
+        let state = lock(&inner.state);
+        let now = UnixMillis::now();
+        state
+            .routes
+            .get(&self.ledger)?
+            .faults
+            .iter()
+            .find(|fault| fault.node == node && !fault.ends_at.reached_by(now))
+            .cloned()
+    }
+}
+
+impl Peers for FaultedPeers {
+    fn send(&self, node: NodeId, request: Request) -> Sending<'_> {
+        let fault = self.fault(node);
+        Box::pin(async move {
+            match fault.map(|fault| fault.delay_ms) {
+                Some(None) => Err(Error::busy("a fault keeps the sequencer from the replica")),
+                Some(Some(ms)) => {
+                    time::sleep(Duration::from_millis(ms.into())).await;
+                    self.peers.send(node, request).await
+                }
+                None => self.peers.send(node, request).await,
+            }
+        })
+    }
+}
+
 impl Ledgers {
-    pub fn new(root: StateRoot, peers: Arc<dyn Peers>) -> Self {
+    pub fn new(root: StateRoot, peers: Arc<dyn Peers>, keys: Arc<dyn LedgerKeys>) -> Self {
         Self(Arc::new(Inner {
             root,
             peers,
+            keys,
+            opening: sync::Mutex::new(()),
             state: Mutex::new(State::default()),
         }))
     }
@@ -158,14 +209,24 @@ impl Ledgers {
         Ok(())
     }
 
-    fn store(&self, ledger: LedgerId) -> Result<Arc<Mutex<SegmentStore>>> {
-        let mut state = lock(&self.0.state);
-        if let Some(store) = state.stores.get(&ledger) {
+    // The ledger's store, opened with its key from the leader on first use.
+    async fn store(&self, ledger: LedgerId) -> Result<Arc<Mutex<SegmentStore>>> {
+        if let Some(store) = lock(&self.0.state).stores.get(&ledger) {
             return Ok(Arc::clone(store));
         }
 
-        let store = Arc::new(Mutex::new(SegmentStore::open(&self.0.root.ledger(ledger))?));
-        state.stores.insert(ledger, Arc::clone(&store));
+        let cipher = LedgerCipher::create(&self.0.keys.key(ledger).await?)?;
+        let _opening = self.0.opening.lock().await;
+        if let Some(store) = lock(&self.0.state).stores.get(&ledger) {
+            return Ok(Arc::clone(store));
+        }
+
+        let directory = self.0.root.ledger(ledger);
+        let opened = task::spawn_blocking(move || SegmentStore::open(&directory, cipher)).await??;
+        let store = Arc::new(Mutex::new(opened));
+        lock(&self.0.state)
+            .stores
+            .insert(ledger, Arc::clone(&store));
         Ok(store)
     }
 
@@ -209,16 +270,21 @@ impl Ledgers {
     }
 
     async fn try_start(&self, node: NodeId, route: &LedgerRoute) -> Result<Sequencing> {
-        let store = self.store(route.ledger)?;
+        let store = self.store(route.ledger).await?;
         let segment = SegmentRoute {
             log: log_name(route.ledger),
             generation: route.generation,
             sequencer: route.sequencer,
             replicas: route.replicas.clone(),
             previous: route.previous.clone(),
+            keep_snapshots: route.keep_snapshots,
         };
-        let (sequencer, end) =
-            Sequencer::start(segment, node, store, Arc::clone(&self.0.peers)).await?;
+        let peers = Arc::new(FaultedPeers {
+            peers: Arc::clone(&self.0.peers),
+            inner: Arc::downgrade(&self.0),
+            ledger: route.ledger,
+        });
+        let (sequencer, end) = Sequencer::start(segment, node, store, peers).await?;
         let current = self.route_of(route.ledger).unwrap_or_else(|| route.clone());
         match Sequencing::open(
             route.ledger,
@@ -252,7 +318,7 @@ impl Ledgers {
             });
         }
 
-        let store = self.store(ledger)?;
+        let store = self.store(ledger).await?;
         let routed = Routed {
             generation: route.generation,
             sequencer: route.sequencer,
@@ -376,7 +442,10 @@ fn writer(call: &Call) -> Option<Writer> {
         | Call::Release { writer, .. }
         | Call::PutSnapshot { writer, .. }
         | Call::Trim { writer, .. } => Some(*writer),
-        Call::Read { .. } | Call::Tail { .. } | Call::GetSnapshot { .. } => None,
+        Call::ImportSnapshot { .. } | Call::ImportEntries { .. } | Call::FinishImport { .. } => {
+            Some(Writer::Operator)
+        }
+        Call::Read { .. } | Call::Tail { .. } | Call::GetSnapshot { .. } | Call::Snapshots => None,
     }
 }
 

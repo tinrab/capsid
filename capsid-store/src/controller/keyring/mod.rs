@@ -13,14 +13,15 @@ use crate::{
         ControllerStore, authorities,
         checkpoints::keys::{self as checkpoint_keys, StoredKey},
         kms,
+        ledgers::keys as ledger_keys,
         volumes::keys::{self as volume_keys, StoredKey as StoredVolumeKey},
     },
     conversion::to_u8,
 };
 
-// The most project keys, secret values, checkpoint and volume keys, KMS key
-// versions, and authority root keys one pass rewraps of each, so that no pass holds the controller database for
-// long after a rotation.
+// The most project keys, secret values, checkpoint, volume, and ledger keys,
+// KMS key versions, and authority root keys one pass rewraps of each, so that
+// no pass holds the controller database for long after a rotation.
 const REWRAP_BATCH: u32 = 64;
 
 const NEWEST_TERM: &str = "SELECT MAX(number) FROM keyring_terms";
@@ -70,6 +71,7 @@ const REWRAP_PENDING: &str = "
                 AND NOT EXISTS (SELECT 1 FROM project_keys k WHERE k.term = t.number))
         OR EXISTS(SELECT 1 FROM checkpoint_keys WHERE generation = 0)
         OR EXISTS(SELECT 1 FROM volume_keys WHERE generation = 0)
+        OR EXISTS(SELECT 1 FROM ledger_keys WHERE generation = 0)
         OR EXISTS(SELECT 1 FROM project_keys k
             WHERE k.generation < (SELECT MAX(generation) FROM project_keys newer
                 WHERE newer.project = k.project))";
@@ -113,6 +115,9 @@ const DROP_PROJECT_KEYS: &str = "
         AND NOT EXISTS (
             SELECT 1 FROM volume_keys v
             WHERE v.project = project_keys.project AND v.generation = project_keys.generation)
+        AND NOT EXISTS (
+            SELECT 1 FROM ledger_keys l
+            WHERE l.project = project_keys.project AND l.generation = project_keys.generation)
         AND NOT EXISTS (
             SELECT 1 FROM kms_key_versions v
             WHERE v.project = project_keys.project AND v.generation = project_keys.generation)
@@ -321,6 +326,7 @@ impl ControllerStore {
             values_to_rewrap: records::count(&tx, COUNT_STALE_VALUES, [])?,
             checkpoint_keys_to_rewrap: records::count(&tx, COUNT_STALE_CHECKPOINT_KEYS, [])?,
             volume_keys_to_rewrap: records::count(&tx, COUNT_STALE_VOLUME_KEYS, [])?,
+            ledger_keys_to_rewrap: records::count(&tx, ledger_keys::COUNT_STALE, [])?,
             kms_versions_to_rewrap: records::count(&tx, kms::COUNT_STALE, [])?,
             authority_keys_to_rewrap: records::count(&tx, authorities::COUNT_STALE, [])?,
         })
@@ -562,6 +568,7 @@ impl ControllerStore {
             moved += 1;
         }
 
+        moved += ledger_keys::rewrap(&tx, root, authority, REWRAP_BATCH)?;
         moved += kms::rewrap(&tx, root, authority, REWRAP_BATCH)?;
         moved += authorities::rewrap(&tx, root, authority, REWRAP_BATCH)?;
         records::execute(&tx, DROP_PROJECT_KEYS, [])?;

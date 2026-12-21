@@ -175,7 +175,7 @@ const CONTENTS: [(&str, &str); 24] = [
 ];
 
 // What a project keeps that is not a record of its own, deleted with it.
-const LEFTOVERS: [&str; 18] = [
+const LEFTOVERS: [&str; 20] = [
     "DELETE FROM api_keys WHERE project = ?1",
     "DELETE FROM route_passes WHERE project = ?1",
     "DELETE FROM counters WHERE project = ?1",
@@ -195,8 +195,10 @@ const LEFTOVERS: [&str; 18] = [
     "DELETE FROM checkpoint_volume_keys
         WHERE checkpoint IN (SELECT id FROM checkpoints WHERE project = ?1)",
     "DELETE FROM volume_keys WHERE project = ?1",
+    "DELETE FROM ledger_keys WHERE project = ?1",
     "DELETE FROM project_keys WHERE project = ?1",
     "DELETE FROM owned WHERE project = ?1",
+    "DELETE FROM faults WHERE project = ?1",
 ];
 
 // Deepest first, so that one pass deletes a purged subtree from the bottom up.

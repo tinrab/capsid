@@ -101,6 +101,7 @@ HOST = [
     ("worker-loss", "cluster", "test_worker_loss.py", []),
     ("cluster-snapshots", "cluster", "test_cluster_snapshots.py", []),
     ("stateful-cluster", "cluster", "test_stateful_cluster.py", []),
+    ("faults", "cluster", "test_faults.py", []),
     ("disruption", "cluster", "test_disruption.py", []),
     ("system", "cluster", "test_system.py", []),
     ("placement", "cluster", "test_placement.py", []),
@@ -113,7 +114,7 @@ HOST = [
     ("example-batch", "images", "test_examples.py", ["batch"]),
     ("example-platform", "images", "test_examples.py", ["platform"]),
     ("example-rooms", "images", "test_examples.py", ["rooms"]),
-    ("example-ledgers", "images", "test_examples.py", ["ledgers"]),
+    ("example-databases", "images", "test_examples.py", ["databases"]),
     ("job-groups", "cluster", "test_job_groups.py", []),
     (
         "job-groups-injected",
@@ -258,6 +259,11 @@ ROOT = [
         "test_restricted_network.py",
         ["--vm", "--broker", "--workloads", "--scripts"],
     ),
+    ("ledgers-cluster-jailed", "jailed", "test_ledgers.py", ["--cluster"]),
+    ("stateful-cluster-jailed", "jailed", "test_stateful_cluster.py", []),
+    ("example-databases-jailed", "jailed", "test_examples.py", ["databases"]),
+    ("faults-jailed", "jailed", "test_faults.py", []),
+    ("buckets-cluster-jailed", "jailed", "test_buckets.py", ["--cluster"]),
 ]
 
 

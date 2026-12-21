@@ -2,8 +2,8 @@
 
 A sandbox uses the buckets its launch binds, with `--bucket reports` to read
 and write or `--bucket reports:read` to only read. An object never changes;
-a put replaces it whole. A write is acknowledged once a majority of the
-controllers hold its bytes.
+a put replaces it whole. A write is acknowledged once two of the three
+workers that keep its bytes hold them.
 
     reports = capsid.Bucket("reports")
     reports.put("2026/12/summary.json", b"{}", content_type="application/json")

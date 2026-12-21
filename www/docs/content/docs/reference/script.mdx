@@ -58,6 +58,7 @@ memory_mib = 64
 | `[secrets]`    | Secrets for `env`: `NAME`, or `NAME@REVISION` to keep one revision                                              |
 | `[durables]`   | [Durable classes](#durables) for `env`, by class name                                                           |
 | `[buckets]`    | [Buckets](#buckets) for `env`, by bucket name                                                                   |
+| `[ledgers]`    | [Ledgers](#ledgers) for `env`: `NAME`, or `NAME:read` to only read                                              |
 | `[kms]`        | [KMS keys](#kms-keys) for `env`: `NAME`, or `NAME:encrypt` for only what reveals no plaintext and signs nothing |
 | `[ca]`         | [Certificate authorities](#certificate-authorities) for `env`: `NAME`, or `NAME:trust` to only read the roots   |
 | `[functions]`  | [Functions](#functions) for `env`, by function name                                                             |
@@ -66,7 +67,7 @@ memory_mib = 64
 
 A script has no routes of its own: a [route](/docs/reference/route#scripts) with `--script` leads to it, and `capsid script fetch` reaches it by name.
 
-Variables, secrets, and durable, bucket, KMS, authority, and function bindings together can be at most 128, and their names are identifiers of up to 128 bytes that can't start with `CAPSID_`.
+Variables, secrets, and durable, bucket, ledger, KMS, authority, and function bindings together can be at most 128, and their names are identifiers of up to 128 bytes that can't start with `CAPSID_`.
 A name can be bound only once, and `CAPSID` and `SANDBOXES` are Capsid's own: see [The project API](#the-project-api) and [Sandboxes](#sandboxes).
 
 ## The script host
@@ -310,6 +311,50 @@ return new Response(object.body, { headers: { 'content-length': String(object.si
 If the object is replaced or deleted while a script reads its `body`, the read throws, and never mixes two versions.
 Each call counts as one of the invocation's subrequests.
 A version reaches only the buckets it binds, though every script of a project runs in the same host.
+
+## Ledgers
+
+`[ledgers]` binds names in `env` to [ledgers](/docs/concepts/ledgers) of the script's project.
+`NAME:read` allows only `read`, `follow`, `tail`, `snapshot`, and `snapshots`.
+Each ledger must exist when the version deploys, and the version keeps the ledger's ID, so a ledger created again under the name isn't the one it binds.
+A version binds each ledger under one name only, and a ledger can't be removed while a version of a script binds it.
+
+```toml title="script.toml"
+[ledgers]
+EVENTS = "events"
+AUDIT = "audit:read"
+```
+
+```js title="index.js"
+export default {
+  async fetch(request, env) {
+    const { epoch } = await env.EVENTS.claim();
+    const appended = await env.EVENTS.append(['first', 'second'], { epoch });
+    await env.EVENTS.release({ epoch });
+    const page = await env.AUDIT.read({ from: 1, limit: 10 });
+    return Response.json({ appended, audited: page.entries.length });
+  },
+};
+```
+
+| Method                                               | Returns                                                                     |
+| ---------------------------------------------------- | --------------------------------------------------------------------------- |
+| `append(entries, { epoch, expectNext, requestId })`  | `start`, `end`, `tail`, and `epoch`; `entries` is one entry or a list       |
+| `read({ from, limit, wait })`                        | `next`, `tail`, `snapshot` when `from` was trimmed, and `entries`           |
+| `follow(from)`                                       | An async iterator of entries, after `{ snapshot }` when `from` was trimmed  |
+| `tail({ linearizable })`                             | `first`, `next`, `epoch`, the `holder`, and the latest `snapshot`           |
+| `claim({ expectNext, requestId })`                   | `epoch` and `index`                                                         |
+| `release({ epoch, requestId })`                      | `epoch` and `index`                                                         |
+| `trim(through, { epoch, requestId })`                | `first`, the first index the ledger keeps                                   |
+| `putSnapshot(index, data, { epoch, requestId })`     | The snapshot's `index`, `size_bytes`, `digest`, and `epoch`                 |
+| `putSnapshotObjects(index, objects, { epoch, ... })` | The same, for a list of `bucket`, `key`, and `etag` the ledger keeps intact |
+| `snapshot(index)`                                    | `index`, `digest`, `objects`, and `data`; `index` is `latest` by default    |
+| `snapshots()`                                        | The snapshots the ledger keeps, oldest first                                |
+
+An entry has `index`, `epoch`, `kind`, `writer`, `committed_ms`, and `data`, a `Uint8Array`; `wait` is in seconds, at most 30.
+Every invocation shares the binding, so it keeps no epoch: a write under a claim names the epoch the claim returned.
+A write without `requestId` gets a new one, and a busy ledger's refusal is thrown; the [guest API](/docs/reference/guest-api#retries) says which refusals are safe to retry with the same ID.
+Each call counts as one of the invocation's subrequests.
 
 ## KMS keys
 

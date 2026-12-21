@@ -594,6 +594,8 @@ impl Creator {
             saves: Saves::default(),
             sleep_error: None,
             lifetime_ends,
+            handover: None,
+            fault: None,
         };
         let operation = record_creation(tx, request, &mut instance, fork, intent)?;
         Ok(Outcome::Created(Creation {

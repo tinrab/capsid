@@ -22,12 +22,12 @@ use crate::{
     error::{Error, Result},
     event,
     job::schedule::Schedule,
-    kms,
+    kms, ledger,
     profile::{Ceiling, Terms},
     spec::Launch,
     time::UnixMillis,
     validate_secret_bindings,
-    workload::{self, Kind, MAX_REPLICAS, Template},
+    workload::{self, Disruption, Kind, MAX_REPLICAS, Template},
 };
 
 // Guest port 8788, where a script host takes requests that name their script:
@@ -150,6 +150,11 @@ pub struct Spec {
     // Names in `env` bound to functions of the project, called with JSON.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub functions: BTreeMap<String, Name>,
+
+    // Names in `env` bound to ledgers of the project; the controller pins
+    // each to its ledger when the version is created.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ledgers: BTreeMap<String, ledger::Binding>,
 
     // What the script's sandboxes may use together; without it, the script
     // starts none.
@@ -368,6 +373,7 @@ impl Validate for Spec {
             .chain(self.kms.keys())
             .chain(self.ca.keys())
             .chain(self.functions.keys())
+            .chain(self.ledgers.keys())
             .collect();
         if names.len() > MAX_BINDINGS {
             return Err(Error::invalid(format!(
@@ -404,6 +410,7 @@ impl Validate for Spec {
         }
 
         kms::Binding::validate_all(self.kms.values())?;
+        ledger::Binding::validate_all(&self.ledgers.values().cloned().collect::<Vec<_>>())?;
         ca::Binding::validate_all(self.ca.values())?;
 
         if let Some(budget) = &self.sandboxes {
@@ -773,7 +780,7 @@ impl HostSettings {
                 cpu_percent: Some(HOST_CPU_PERCENT),
                 ..Policy::default()
             }),
-            disruption: None,
+            disruption: Disruption::default(),
             replicas: self.replicas,
             template: Template {
                 name: HOST_WORKLOAD.to_owned(),
@@ -1053,6 +1060,10 @@ pub struct LoadedVersion {
     // The functions bound in `env`, by binding name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub functions: BTreeMap<String, Name>,
+
+    // The ledgers bound in `env`, by binding name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ledgers: BTreeMap<String, ledger::Binding>,
 
     // Whether `env` has `SANDBOXES`.
     #[serde(default, skip_serializing_if = "is_default")]

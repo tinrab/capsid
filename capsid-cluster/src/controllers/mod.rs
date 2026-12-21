@@ -1,5 +1,4 @@
 pub mod artifacts;
-pub(crate) mod blobs;
 mod connections;
 pub mod keyring;
 

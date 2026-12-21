@@ -12,7 +12,7 @@ use rusqlite::Connection;
 
 use crate::{
     controller::{
-        instances,
+        faults, instances,
         ledgers::{active, segments::settled, storage_full},
         metering::{self, prices},
         projects::{self, quota},
@@ -20,19 +20,40 @@ use crate::{
     conversion::to_u32,
 };
 
-// The ledgers the sandboxes on a worker bind.
+// The ledgers the sandboxes on a worker bind, and those its project's
+// scripts bind for a script host there.
 const NODE_BOUND: &str = "
-    SELECT DISTINCT json_extract(json_each.value, '$.ledger')
+    SELECT json_extract(json_each.value, '$.ledger')
     FROM instances, json_each(instances.record, '$.spec.ledgers')
     WHERE instances.state <> 'removed'
         AND json_extract(instances.record, '$.worker') = ?1
+        AND json_extract(json_each.value, '$.ledger') IS NOT NULL
+    UNION
+    SELECT json_extract(json_each.value, '$.ledger')
+    FROM instances
+    JOIN scripts s ON s.project = instances.project AND s.removed_at IS NULL
+    JOIN script_versions v ON v.script = s.id,
+    json_each(v.record, '$.spec.ledgers')
+    WHERE instances.state <> 'removed'
+        AND json_extract(instances.record, '$.script_host') = 1
+        AND json_extract(instances.record, '$.worker') = ?1
         AND json_extract(json_each.value, '$.ledger') IS NOT NULL";
 
-// The workers whose sandboxes bind a ledger.
+// The workers whose sandboxes, or whose script hosts' scripts, bind a ledger.
 const CLIENTS: &str = "
-    SELECT DISTINCT json_extract(instances.record, '$.worker')
+    SELECT json_extract(instances.record, '$.worker')
     FROM instances, json_each(instances.record, '$.spec.ledgers')
     WHERE instances.state <> 'removed'
+        AND json_extract(json_each.value, '$.ledger') = ?1
+        AND json_extract(instances.record, '$.worker') IS NOT NULL
+    UNION
+    SELECT json_extract(instances.record, '$.worker')
+    FROM instances
+    JOIN scripts s ON s.project = instances.project AND s.removed_at IS NULL
+    JOIN script_versions v ON v.script = s.id,
+    json_each(v.record, '$.spec.ledgers')
+    WHERE instances.state <> 'removed'
+        AND json_extract(instances.record, '$.script_host') = 1
         AND json_extract(json_each.value, '$.ledger') = ?1
         AND json_extract(instances.record, '$.worker') IS NOT NULL
     ORDER BY 1";
@@ -81,11 +102,14 @@ fn route(
         batch_bytes: limit(Ceiling::LedgerBatchKib) * KIB,
         append_rate: to_u32(limit(Ceiling::LedgerAppendRate), "ledger append rate")?,
         snapshot_bytes: limit(Ceiling::LedgerSnapshotMib) * MIB,
+        keep_snapshots: ledger.keep_snapshots,
         storage_full: storage_full(connection, ledger.project)?,
         spent,
         holder: holder(connection, ledger)?,
         settled: settled(ledger),
         call_only,
+        copying: ledger.fork.is_some(),
+        faults: faults::replica_faults(connection, ledger.id)?,
     })
 }
 

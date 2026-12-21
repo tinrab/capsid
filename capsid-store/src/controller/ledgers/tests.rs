@@ -1,17 +1,20 @@
 use std::collections::BTreeMap;
 
 use capsid_core::{
-    Category,
+    Category, len_u64,
     testing::Result,
     units::{KIB, MIB},
 };
+use capsid_database::records;
+use capsid_host::secret::Keyring;
 use capsid_model::{
     InstanceSpec, LedgerId, NodeId, RequestId, Runtime, Standby,
     cluster::Labels,
     drain::{Blocker, DrainRequest},
     event::{Detail, Kind},
     ledger::{
-        Access, LEDGER_GONE_MS, LedgerReport, LedgerSettled, LedgerUse, SegmentReason, Writer,
+        Access, LEDGER_GONE_MS, LedgerReport, LedgerSettled, LedgerUse, MAX_LEDGERS, REPLICAS,
+        SegmentReason, Writer,
     },
     private_network::LedgerRoute,
     profile::{Ceiling, LimitsUpdate},
@@ -32,6 +35,7 @@ fn spec(name: &str) -> Spec {
         name: valid_name(name),
         max_mib: None,
         spread: None,
+        keep_snapshots: None,
     }
 }
 
@@ -51,6 +55,7 @@ fn contact(node: NodeId) -> WorkerContact {
         online: true,
         silent_ms: 0,
         labels: Labels::default(),
+        ingress: true,
     }
 }
 
@@ -71,6 +76,7 @@ fn silent(node: NodeId, silent_ms: u64) -> WorkerContact {
         online: false,
         silent_ms,
         labels: Labels::default(),
+        ingress: true,
     }
 }
 
@@ -153,6 +159,20 @@ fn test_a_ledger_gets_up_to_three_replicas_with_the_sequencer_first() -> Result 
         assert_eq!(store.find_ledger(ledger.to_string())?, settled);
     }
     let _ = ledger;
+    Ok(())
+}
+
+#[test]
+fn test_a_worker_that_only_reaches_its_controller_keeps_no_replicas() -> Result {
+    let mut store = testing::store()?;
+    create(&mut store, "tasks")?;
+    let nodes = workers(3);
+    let mut contacts = online(&nodes);
+    contacts[0].ingress = false;
+    store.assign_ledgers(now(), &contacts)?;
+    let assigned = store.find_ledger("tasks")?;
+    assert_eq!(assigned.replicas.len(), 2);
+    assert!(!assigned.replicas.contains(&nodes[0]));
     Ok(())
 }
 
@@ -408,7 +428,7 @@ fn test_routes_name_keepers_and_the_workers_of_bound_sandboxes() -> Result {
             epoch: 1,
             holder: Some(holder),
             stored_bytes: 100,
-            snapshot: None,
+            snapshots: Vec::new(),
             appends: 3,
             append_bytes: 30,
         }],
@@ -529,7 +549,7 @@ fn test_reports_meter_appends_and_fill_the_quota_and_ceilings_reach_routes() -> 
             epoch: 0,
             holder: None,
             stored_bytes,
-            snapshot: None,
+            snapshots: Vec::new(),
             appends: 4,
             append_bytes: 2 * MIB,
         }],
@@ -587,5 +607,148 @@ fn test_reports_meter_appends_and_fill_the_quota_and_ceilings_reach_routes() -> 
             .as_deref()
             .is_some_and(|reason| reason.contains("ledger_appends"))
     );
+    Ok(())
+}
+
+// The rows go in as one transaction; creating each through its request
+// would only test the requests again.
+#[test]
+fn test_the_cluster_holds_max_ledgers_spread_over_its_workers() -> Result {
+    let mut store = testing::store()?;
+    let first = create(&mut store, "shard-0")?;
+    let tx = store.connection.write()?;
+    for number in 1..MAX_LEDGERS {
+        let ledger = Ledger {
+            id: LedgerId::new(),
+            name: valid_name(format!("shard-{number}")),
+            ..first.clone()
+        };
+        insert(&tx, &ledger)?;
+    }
+
+    tx.commit()?;
+    let refused = store.create_ledger(RequestId::new(), Valid::create(spec("one-more"))?);
+    assert!(matches!(
+        refused,
+        Err(ref error) if error.category() == Category::QuotaExceeded
+    ));
+    let nodes = workers(5);
+    store.assign_ledgers(now(), &online(&nodes))?;
+    let ledgers = store.list_ledgers()?;
+    assert_eq!(len_u64(ledgers.len()), MAX_LEDGERS);
+    assert!(
+        ledgers
+            .iter()
+            .all(|ledger| ledger.replicas.len() == REPLICAS)
+    );
+    let tx = store.connection.write()?;
+    let (routes, held) = ledger_routes(&tx, nodes[0])?;
+    assert_eq!(held, Vec::<LedgerId>::new());
+    assert!(len_u64(routes.len()) > MAX_LEDGERS / len_u64(nodes.len()));
+    Ok(())
+}
+
+#[test]
+fn test_a_fork_copies_its_sources_limits_and_copies_until_finished() -> Result {
+    let mut store = testing::store()?;
+    let source = store.create_ledger(
+        RequestId::new(),
+        Valid::create(Spec {
+            max_mib: Some(64),
+            keep_snapshots: Some(4),
+            ..spec("orders")
+        })?,
+    )?;
+    let name = valid_name("orders-copy");
+    let request = RequestId::new();
+    let fork = store.fork_ledger(request, source.id, &name, 7)?;
+    assert_eq!((fork.max_mib, fork.keep_snapshots), (64, 4));
+    assert_eq!(
+        fork.fork,
+        Some(Fork {
+            source: source.id,
+            at: 7
+        })
+    );
+    // The same fork again goes on with the same ledger; another one under
+    // the name is refused.
+    assert_eq!(store.fork_ledger(request, source.id, &name, 7)?, fork);
+    assert_eq!(
+        store.fork_ledger(RequestId::new(), source.id, &name, 7)?,
+        fork
+    );
+    let other = store.fork_ledger(RequestId::new(), source.id, &name, 6);
+    assert!(matches!(other, Err(ref error) if error.category() == Category::Conflict));
+
+    let nodes = workers(3);
+    store.assign_ledgers(now(), &online(&nodes))?;
+    let assigned = store.find_ledger(fork.id)?;
+    let tx = store.connection.write()?;
+    let (routes, _) = ledger_routes(&tx, assigned.replicas[0])?;
+    let route = routes
+        .iter()
+        .find(|route| route.ledger == fork.id)
+        .ok_or("no route for the fork")?;
+    assert!(route.copying);
+    drop(tx);
+
+    let finished = store.finish_fork(fork.id)?;
+    assert_eq!(finished.fork, None);
+    let tx = store.connection.write()?;
+    let (routes, _) = ledger_routes(&tx, assigned.replicas[0])?;
+    assert!(routes.iter().all(|route| !route.copying));
+    drop(tx);
+    let again = store.fork_ledger(RequestId::new(), source.id, &name, 7);
+    assert!(matches!(again, Err(ref error) if error.category() == Category::Conflict));
+    Ok(())
+}
+
+#[test]
+fn test_a_ledger_key_goes_only_to_its_keepers_and_is_sealed_once_a_keyring_exists() -> Result {
+    let mut store = testing::store()?;
+    let ledger = create(&mut store, "tasks")?.id;
+    let nodes = workers(4);
+    store.assign_ledgers(now(), &online(&nodes))?;
+    let keeper = store.find_ledger("tasks")?.replicas[0];
+    let stranger = nodes
+        .iter()
+        .copied()
+        .find(|node| {
+            !store
+                .find_ledger("tasks")
+                .is_ok_and(|found| found.keeps(*node))
+        })
+        .ok_or("every worker keeps the ledger")?;
+
+    let none = Keyring::default();
+    let key = store.ledger_key(&none, keeper, ledger)?;
+    assert_eq!(
+        store.ledger_key(&none, keeper, ledger)?.expose(),
+        key.expose()
+    );
+    assert!(matches!(
+        store.ledger_key(&none, stranger, ledger),
+        Err(ref error) if error.category() == Category::PermissionDenied
+    ));
+    // Without a keyring it is kept plain until one exists.
+    assert_eq!(store.keyring_status(&none)?.ledger_keys_to_rewrap, 1);
+
+    let unsealed = testing::keyring(&mut store)?;
+    store.rewrap_keyring(&unsealed.root()?)?;
+    assert_eq!(store.keyring_status(&unsealed)?.ledger_keys_to_rewrap, 0);
+    assert_eq!(
+        store.ledger_key(&unsealed, keeper, ledger)?.expose(),
+        key.expose()
+    );
+    assert!(
+        store
+            .ledger_key(&Keyring::default(), keeper, ledger)
+            .is_err()
+    );
+
+    store.remove_ledger("tasks", RequestId::new())?;
+    assert!(store.ledger_key(&unsealed, keeper, ledger).is_err());
+    let left: u64 = records::count(&store.connection, "SELECT COUNT(*) FROM ledger_keys", [])?;
+    assert_eq!(left, 0);
     Ok(())
 }

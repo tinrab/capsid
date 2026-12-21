@@ -1,9 +1,11 @@
+mod holders;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use capsid_core::units::MIB;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    BucketId, Name, ProjectId, RequestId,
+    BucketId, Name, NodeId, ProjectId, RequestId,
     bucket::{
         self, Binding, Bucket, Conditions, CopyObject, Inspection, ListQuery, Listing, MAX_OBJECTS,
         Object, Write,
@@ -21,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{
-        ControllerStore, measures,
+        ControllerStore, ledgers, measures,
         metering::{self, Owner},
         projects::{quota, terms_for},
     },
@@ -71,8 +73,6 @@ const PROJECT_HAS_BLOB: &str =
 
 const BUCKET_HAS_BLOB: &str =
     "SELECT EXISTS(SELECT 1 FROM bucket_objects WHERE bucket = ?1 AND digest = ?2)";
-
-const BLOBS: &str = "SELECT DISTINCT project, digest, bytes FROM bucket_objects";
 
 // A project's objects share equal blobs, so each counts once for it.
 const STORED: &str = concat!(
@@ -156,7 +156,11 @@ fn owner(bucket: &Bucket) -> Owner {
     )
 }
 
-fn object(connection: &Connection, bucket: BucketId, key: &str) -> Result<Option<Object>> {
+pub(crate) fn object(
+    connection: &Connection,
+    bucket: BucketId,
+    key: &str,
+) -> Result<Option<Object>> {
     records::get(connection, OBJECT, params![bucket, key])
 }
 
@@ -458,6 +462,8 @@ impl ControllerStore {
             ));
         }
 
+        ledgers::check_bucket_unkept(&tx, &bucket)?;
+
         records::execute(&tx, DELETE_OBJECTS, [bucket.id])?;
         records::execute(&tx, DELETE, [bucket.id])?;
         receipts::insert(
@@ -495,11 +501,12 @@ impl ControllerStore {
         ))
     }
 
-    // Records an object whose blob a majority of controllers hold.
+    // Records an object whose blob a majority of its holders hold.
     pub fn put_object(
         &mut self,
         target: impl Into<Target<BucketId>>,
         write: &Write,
+        holders: &[NodeId],
         request: Option<RequestId>,
         now: UnixMillis,
     ) -> Result<Object> {
@@ -512,6 +519,10 @@ impl ControllerStore {
                 return current.ok_or_else(|| missing(&bucket, &write.key));
             }
             return Err(error.into());
+        }
+
+        if current.is_some() {
+            ledgers::check_unkept(&tx, &bucket, &write.key)?;
         }
 
         admit(
@@ -533,6 +544,7 @@ impl ControllerStore {
             request,
         };
         save(&tx, &bucket, &object)?;
+        holders::record(&tx, bucket.project, &object.digest, object.bytes, holders)?;
         meter_write(&tx, &bucket, now)?;
         tx.commit()?;
         Ok(object)
@@ -562,6 +574,10 @@ impl ControllerStore {
                 return current.ok_or_else(|| missing(&bucket, &copy.key));
             }
             return Err(error.into());
+        }
+
+        if current.is_some() {
+            ledgers::check_unkept(&tx, &bucket, &copy.key)?;
         }
 
         admit(
@@ -607,6 +623,7 @@ impl ControllerStore {
         let current = object(&tx, bucket.id, key)?;
         conditions.admit_write(current.as_ref())?;
         if current.is_some() {
+            ledgers::check_unkept(&tx, &bucket, key)?;
             records::execute(&tx, DELETE_OBJECT, params![bucket.id, key])?;
             tx.commit()?;
         }
@@ -621,18 +638,6 @@ impl ControllerStore {
         query.validate()?;
         let bucket = self.find_bucket(target)?;
         list(&self.connection, bucket.id, query)
-    }
-
-    // Every blob an object names, which each controller keeps.
-    pub fn bucket_blobs(&self) -> Result<BTreeMap<(ProjectId, ContentDigest), u64>> {
-        Ok(records::rows(&self.connection, BLOBS, [], |row| {
-            Ok((
-                (row.get::<_, ProjectId>(0)?, row.get::<_, ContentDigest>(1)?),
-                row.get::<_, u64>(2)?,
-            ))
-        })?
-        .into_iter()
-        .collect())
     }
 
     // Whether an object of the bucket names the blob, so a reader of the bucket

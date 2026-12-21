@@ -20,6 +20,7 @@ mod error;
 pub mod event;
 pub mod execution;
 pub mod failure;
+pub mod fault;
 pub mod function;
 pub mod gpu;
 pub mod identity;
@@ -81,10 +82,10 @@ pub use egress::{EgressPolicy, EgressSelector, PolicyReference};
 pub use error::{Error, Result};
 pub use ids::{
     AgentId, AgentTag, ApiKeyId, AuthorityId, BackupId, BucketId, CallId, ClusterId, CredentialId,
-    CustomObjectId, DatasetId, DiskStagingId, DurableId, EgressGrantId, FunctionId, HookId,
-    IssuerId, JobGroupId, JobRunId, KindId, KmsKeyId, LeaseId, LeaseToken, LedgerId, NetworkId,
-    NodeId, OidcId, OperationId, PassId, PoolId, PreparationId, ProjectId, RelocationId, ReplicaId,
-    ReporterEpoch, ReporterId, RevisionId, RouteId, ScriptId, ServiceId, SessionId,
+    CustomObjectId, DatasetId, DiskStagingId, DurableId, EgressGrantId, FaultId, FunctionId,
+    HookId, IssuerId, JobGroupId, JobRunId, KindId, KmsKeyId, LeaseId, LeaseToken, LedgerId,
+    NetworkId, NodeId, OidcId, OperationId, PassId, PoolId, PreparationId, ProjectId, RelocationId,
+    ReplicaId, ReporterEpoch, ReporterId, RevisionId, RouteId, ScriptId, ServiceId, SessionId,
     SharedAddressId, TicketId, TokenId, TransferId, UploadId, VolumeId, VolumeKeyId, WorkloadId,
 };
 pub use instance::{

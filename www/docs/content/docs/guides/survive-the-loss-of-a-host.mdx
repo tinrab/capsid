@@ -101,7 +101,7 @@ The same pause comes when the worker's daemon is down for more than 20 seconds, 
 ## When something else fits better
 
 - A service that can run several replicas doesn't need saves. Run three.
-- State that must not go back, such as orders or balances, belongs in [a durable](/docs/guides/keep-state-per-key) or a [ledger](/docs/guides/build-a-replicated-store-on-a-ledger), which answer only once a majority of workers has it.
+- State that must not go back, such as orders or balances, belongs in [a durable](/docs/guides/keep-state-per-key) or a [ledger](/docs/guides/build-a-database-on-a-ledger), which answer only once a majority of workers has it.
 - A function that must finish its steps once each fits [steps](/docs/guides/run-steps-that-survive-restarts).
 - A sandbox that mostly sleeps needs only `--standby asleep`, a [copy while it sleeps](/docs/guides/let-idle-sandboxes-sleep#survive-the-loss-of-its-host).
 

@@ -20,7 +20,7 @@ use crate::{
         instances::{self, get_intent, update_instance, update_intent},
         placement, relocations,
         workloads::{
-            budget, cleanup_request, created, manual_stop, progress, revision,
+            budget, cleanup_request, created, handover, manual_stop, progress, revision,
             rollout::{begin_rollout, insert_launch},
         },
     },
@@ -270,13 +270,15 @@ pub(crate) fn active(replica: &Replica) -> bool {
 // Retires the replicas past the desired count: those on workers that are going
 // away first, then unhealthy and unsettled ones, then those that carry the
 // least. For a stateful workload it is the highest ordinals, so that the
-// ordinals left are 0 to N - 1 and keep their volumes.
+// ordinals left are 0 to N - 1 and keep their volumes. The holder of the
+// workload's ledger goes last, once the others are gone.
 pub(crate) fn retire_excess(
     tx: &Connection,
     workload: &mut Workload,
     busy: &BTreeMap<AttemptId, u32>,
 ) -> Result<()> {
     let stateful = revision(tx, workload.revision)?.spec.stateful();
+    let holder = handover::holder(tx, workload)?;
     let mut candidates = Vec::new();
     for (index, replica) in workload
         .replicas
@@ -300,7 +302,10 @@ pub(crate) fn retire_excess(
                 .rollout
                 .as_ref()
                 .is_none_or(|rollout| rollout.phase.terminal());
+        // Stateful ordinals decide which replicas go; the holder only waits.
+        let holds = !stateful && handover::holds(replica, holder);
         candidates.push((
+            holds,
             staying,
             healthy,
             stable,
@@ -314,7 +319,23 @@ pub(crate) fn retire_excess(
     let excess = candidates
         .len()
         .saturating_sub(usize::from(workload.desired_replicas));
-    for (.., index) in candidates.into_iter().take(excess) {
+    let mut leaving: Vec<usize> = candidates
+        .into_iter()
+        .take(excess)
+        .map(|(.., index)| index)
+        .collect();
+    let others = leaving.len() > 1
+        || workload.replicas.iter().any(|replica| {
+            matches!(
+                replica.state,
+                State::Retiring { .. } | State::Deleting { .. }
+            )
+        });
+    if others {
+        leaving.retain(|index| !handover::holds(&workload.replicas[*index], holder));
+    }
+
+    for index in leaving {
         retire(
             tx,
             &mut workload.replicas[index],
@@ -511,11 +532,24 @@ fn eligible_for_rollout(tx: &Connection, workload: &Workload) -> Result<Vec<Repl
         UpdateStrategy::Rolling => None,
     };
 
-    // A stateful workload updates its highest ordinal first.
+    // A stateful workload updates its highest ordinal first, and the holder of
+    // its ledger goes once every other replica is updated.
     let mut order: Vec<&Replica> = workload.replicas.iter().collect();
     if revision(tx, workload.revision)?.spec.stateful() {
         order.sort_by_key(|replica| Reverse(replica.ordinal));
     }
+
+    let holder = handover::holder(tx, workload)?;
+    order.sort_by_key(|replica| handover::holds(replica, holder));
+    let others_updating = workload.replicas.iter().any(|replica| {
+        !handover::holds(replica, holder)
+            && active(replica)
+            && (!replica.targets(workload.template_generation)
+                || replica
+                    .rollout
+                    .as_ref()
+                    .is_some_and(|rollout| !rollout.phase.terminal()))
+    });
 
     let mut eligible = Vec::new();
     for replica in order {
@@ -523,7 +557,9 @@ fn eligible_for_rollout(tx: &Connection, workload: &Workload) -> Result<Vec<Repl
             break;
         }
 
-        if replica.targets(workload.template_generation) {
+        if replica.targets(workload.template_generation)
+            || others_updating && handover::holds(replica, holder)
+        {
             continue;
         }
 

@@ -250,6 +250,7 @@ fn test_a_spec_cannot_reference_another_projects_volume_or_network_by_id() -> Re
             name: "app".parse()?,
             services: vec!["db:5432".parse()?],
             ordinals: Default::default(),
+            holders: Default::default(),
             addresses: Default::default(),
             imports: Default::default(),
         })?,
@@ -439,6 +440,7 @@ fn test_a_receipt_written_without_a_scope_belongs_to_default() -> Result {
         name: testing::valid_name("tasks"),
         max_mib: None,
         spread: None,
+        keep_snapshots: None,
     };
     let reused = RequestId::new();
     // A cluster admin who selected every project creates in `default`.
@@ -528,6 +530,7 @@ fn ledger(name: &str) -> Result<Valid<ledger::Spec>> {
         name: testing::valid_name(name),
         max_mib: None,
         spread: None,
+        keep_snapshots: None,
     })?)
 }
 
@@ -747,6 +750,7 @@ fn test_a_purge_stops_and_removes_everything_then_the_project() -> Result {
             name: testing::valid_name("tasks"),
             max_mib: None,
             spread: None,
+            keep_snapshots: None,
         })?,
     )?;
     store.create_private_network(
@@ -755,6 +759,7 @@ fn test_a_purge_stops_and_removes_everything_then_the_project() -> Result {
             name: "app".parse()?,
             services: vec!["db:5432".parse()?],
             ordinals: Default::default(),
+            holders: Default::default(),
             addresses: Default::default(),
             imports: Default::default(),
         })?,
@@ -815,6 +820,7 @@ fn test_a_purge_records_what_holds_it_up() -> Result {
             name: testing::valid_name("tasks"),
             max_mib: None,
             spread: None,
+            keep_snapshots: None,
         })?,
     )?;
     let bound = InstanceSpec {

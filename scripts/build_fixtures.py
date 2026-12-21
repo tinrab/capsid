@@ -32,10 +32,12 @@ S3_CLIENTS = "boto3==1.44.23"
 
 
 def tree_digest(*roots):
-    """Digest every regular file under the roots by path and content."""
+    """Digest every regular file under the roots, or a root that is a file,
+    by path and content."""
     hasher = hashlib.sha256()
-    for root in roots:
-        for path in sorted(p for p in Path(root).rglob("*") if p.is_file()):
+    for root in map(Path, roots):
+        paths = [root] if root.is_file() else root.rglob("*")
+        for path in sorted(p for p in paths if p.is_file()):
             if "__pycache__" in path.parts:
                 continue
             hasher.update(str(path.relative_to(REPO)).encode() + b"\0")
@@ -165,19 +167,19 @@ def fixtures():
             ),
         )
 
-    def image(name, source):
+    def image(name, source, *sdks):
         output = FIXTURES / "oci" / f"{name}.oci.tar"
         return Fixture(
             f"{name}-image",
             output,
-            lambda: {
-                "tree": tree_digest(REPO / "examples" / source, REPO / "sdk/python")
-            },
+            lambda: {"tree": tree_digest(REPO / "examples" / source, *sdks)},
             lambda staging: run(["just", f"build-{name}-image", staging]),
         )
 
     def s3_clients(staging):
         staging.mkdir(parents=True)
+        (staging / "bin").mkdir()
+        shutil.copy(os.environ["CAPSID_LITESTREAM"], staging / "bin/litestream")
         run(
             [
                 "uv",
@@ -246,7 +248,14 @@ def fixtures():
         fetched("llama", LLAMA, large=True),
         workspace("workspace", "--image"),
         workspace("workspace-sshfs", "--sshfs"),
-        image("ledger", "ledgers"),
+        image("ledger", "ledgers", REPO / "sdk/python"),
+        image(
+            "database",
+            "databases",
+            REPO / "sdk/python",
+            REPO / "sdk/typescript/sdk/src",
+            REPO / "sdk/typescript/sdk/package.json",
+        ),
         image("crawler", "crawler"),
         image("batch", "batch"),
         Fixture(
@@ -258,7 +267,10 @@ def fixtures():
         Fixture(
             "s3-clients",
             FIXTURES / "s3-clients",
-            lambda: {"requirement": S3_CLIENTS},
+            lambda: {
+                "requirement": S3_CLIENTS,
+                "litestream": os.environ["CAPSID_LITESTREAM"],
+            },
             s3_clients,
         ),
         Fixture(

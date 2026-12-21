@@ -65,8 +65,8 @@ const COMMIT_TIMEOUT: Duration = copy::LAYER_DEADLINE.saturating_add(Duration::f
 // without a chunk.
 pub(crate) const BODY_STALL_TIMEOUT: Duration = Duration::from_secs(60);
 
-// A ledger snapshot moves in parts, each held by a majority of the replicas
-// before the next.
+// A ledger snapshot, or a fork's copy, moves in parts, each held by a
+// majority of the replicas before the next.
 pub(crate) const LEDGER_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Clone, Copy)]
@@ -583,7 +583,8 @@ impl Client {
         let wakes = method == Method::POST && route::within(route::INSTANCES, path);
         let activation = route::within(route::DURABLE_CLASSES, path) && path.ends_with("/activate");
         let waits = route::within(route::FUNCTIONS, path) && path.ends_with("/answers");
-        let ledger_snapshot = route::within(route::LEDGERS, path) && path.contains("/snapshots/");
+        let ledger_snapshot = route::within(route::LEDGERS, path)
+            && (path.contains("/snapshots/") || path.ends_with("/fork"));
         let ledger_wait = method == Method::GET
             && route::within(route::LEDGERS, path)
             && path.contains("/entries");
@@ -749,8 +750,8 @@ impl Client {
         self.post_bytes(path, bytes).await
     }
 
-    // Writes an object of `bytes` whose pieces the controller holds; the
-    // answer waits until a majority of controllers hold them too.
+    // Writes an object of `bytes` whose pieces its first holder has; the
+    // answer waits until a majority of its holders have them.
     pub async fn put_object<T: DeserializeOwned>(
         &self,
         path: &str,

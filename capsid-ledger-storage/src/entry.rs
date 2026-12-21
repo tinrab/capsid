@@ -28,6 +28,17 @@ pub(crate) struct Stamp {
 }
 
 impl Stamp {
+    // The stamp an entry was read back with.
+    pub(crate) fn of(header: &EntryHeader) -> Self {
+        Self {
+            epoch: header.epoch,
+            kind: header.kind,
+            writer: header.writer,
+            request: header.request,
+            committed_ms: header.committed_ms,
+        }
+    }
+
     // The holder of the claim once this entry is applied.
     pub(crate) fn holder(&self) -> Option<Writer> {
         match self.kind {

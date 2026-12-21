@@ -24,6 +24,7 @@
     "oidc",
     "kms",
     "ca",
+    "faults",
     "---Operations---",
     "metrics",
     "---Inside a sandbox---",

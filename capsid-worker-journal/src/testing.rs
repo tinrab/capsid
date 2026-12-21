@@ -128,6 +128,8 @@ impl Fixture {
             saves: Saves::default(),
             sleep_error: None,
             lifetime_ends: None,
+            handover: None,
+            fault: None,
         };
         let attempts = vec![Attempt {
             id: instance.attempt,

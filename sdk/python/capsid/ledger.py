@@ -1,4 +1,4 @@
-"""Ledgers from inside a sandbox, and a replica of an application's state.
+"""Ledgers from inside a sandbox.
 
 A ledger is a log of byte entries kept on up to three workers. An append is
 acknowledged once a majority of them wrote it to disk. A sandbox that claims
@@ -13,15 +13,12 @@ every later write carries the claim's epoch.
 
 import contextlib
 import json
-import os
 import signal
-import sqlite3
-import tempfile
 import threading
 import time
 import urllib.parse
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -32,6 +29,10 @@ ENTRIES = "application/x-capsid-entries"
 REQUEST_HEADER = "x-capsid-request-id"
 SNAPSHOT_INDEX_HEADER = "x-capsid-snapshot-index"
 SNAPSHOT_DIGEST_HEADER = "x-capsid-snapshot-digest"
+
+# A snapshot that is a JSON list of bucket objects, which the ledger keeps
+# from being overwritten or deleted while it keeps the snapshot.
+SNAPSHOT_OBJECTS = "application/x-capsid-snapshot-objects"
 
 # How long a write is sent again under its request ID after a 503, a 504, or
 # a dropped connection; the ledger recognizes a retry for 60 s.
@@ -61,6 +62,7 @@ class SnapshotRef:
     digest: str
     epoch: int
     holder: dict[str, Any] | None = None
+    objects: bool = False
 
 
 @dataclass(frozen=True)
@@ -104,6 +106,7 @@ class Snapshot:
     index: int
     digest: str
     data: bytes
+    objects: bool = False
 
 
 def encode_frames(frames: list[bytes]) -> bytes:
@@ -133,6 +136,7 @@ def _snapshot(value: dict[str, Any] | None) -> SnapshotRef | None:
         digest=value["digest"],
         epoch=value["epoch"],
         holder=value.get("holder"),
+        objects=value.get("objects", False),
     )
 
 
@@ -308,6 +312,31 @@ class Ledger:
         )
         return _snapshot(reply)
 
+    def put_snapshot_objects(
+        self,
+        index: int,
+        objects: list[dict[str, str]],
+        request_id: str | None = None,
+    ) -> SnapshotRef:
+        """Store a list of bucket objects, each a `bucket`, `key`, and `etag`,
+        as the snapshot at `index`.
+
+        Each object must have that ETag now, and can't be overwritten or
+        deleted while the ledger keeps the snapshot.
+        """
+        query = _query(epoch=self.epoch)
+        path = f"/snapshots/{index}"
+        data = json.dumps(objects).encode()
+        reply = self._write("PUT", path, query, data, SNAPSHOT_OBJECTS, request_id)
+        return _snapshot(reply)
+
+    def snapshots(self) -> list[SnapshotRef]:
+        """The snapshots the ledger keeps, oldest first."""
+        status, _, data = self.client.request("GET", self._path("/snapshots"))
+        if not 200 <= status < 300:
+            raise from_body(data, status)
+        return [_snapshot(value) for value in json.loads(data)]
+
     def snapshot(self, index: int | str = "latest") -> Snapshot:
         """The bytes of the snapshot at `index`, or the latest."""
         status, headers, data = self.client.request(
@@ -319,11 +348,13 @@ class Ledger:
             index=int(headers[SNAPSHOT_INDEX_HEADER]),
             digest=headers[SNAPSHOT_DIGEST_HEADER],
             data=data,
+            objects=headers.get("content-type", "").startswith(SNAPSHOT_OBJECTS),
         )
 
     def trim(self, through: int, request_id: str | None = None) -> int:
         """Drop the entries through `through`, at most the latest snapshot's
-        index, and return the first index kept."""
+        index, and return the first index kept, which is after the oldest
+        snapshot the ledger keeps."""
         query = _query(through=through, epoch=self.epoch)
         reply = self._write("POST", "/trim", query, b"", ENTRIES, request_id)
         return reply["first"]
@@ -356,126 +387,3 @@ class _Holding:
         if threading.current_thread() is threading.main_thread():
             signal.signal(signal.SIGTERM, self.previous or signal.SIG_DFL)
         self._release()
-
-
-class LedgerReplica:
-    """An application's state in SQLite, built by applying a ledger's entries.
-
-    `apply(db, entry)` changes the database for one data entry. Each page of
-    entries is applied in one transaction with the index it reached, so a
-    crash never applies an entry twice. A snapshot of the ledger is this
-    database file.
-    """
-
-    def __init__(
-        self,
-        ledger: Ledger,
-        path: str,
-        apply: Callable[[sqlite3.Connection, Entry], None],
-    ) -> None:
-        self.ledger = ledger
-        self.path = path
-        self.apply = apply
-        self.lock = threading.RLock()
-        self.db = self._open()
-
-    def _open(self) -> sqlite3.Connection:
-        db = sqlite3.connect(self.path, isolation_level=None, check_same_thread=False)
-        db.execute(
-            "CREATE TABLE IF NOT EXISTS _capsid_ledger"
-            " (id INTEGER PRIMARY KEY CHECK (id = 1), last_applied INTEGER NOT NULL)"
-        )
-        db.execute("INSERT OR IGNORE INTO _capsid_ledger VALUES (1, 0)")
-        return db
-
-    @property
-    def last_applied(self) -> int:
-        with self.lock:
-            return self.db.execute(
-                "SELECT last_applied FROM _capsid_ledger WHERE id = 1"
-            ).fetchone()[0]
-
-    def catch_up(self, wait: float = 0) -> int:
-        """Apply the next page of entries, waiting up to `wait` seconds for
-        one, and return how many entries it held."""
-        start = self.last_applied + 1
-        # The read waits outside the lock, so queries go on meanwhile.
-        page = self.ledger.read(start, wait=wait)
-        with self.lock:
-            if self.last_applied + 1 != start:
-                # Another thread applied this page first.
-                return 0
-            if page.snapshot is not None and page.snapshot.index >= start:
-                self._install(page.snapshot.index)
-                return 0
-            if not page.entries:
-                return 0
-            self.db.execute("BEGIN IMMEDIATE")
-            try:
-                for entry in page.entries:
-                    if entry.kind == "data":
-                        self.apply(self.db, entry)
-                self.db.execute(
-                    "UPDATE _capsid_ledger SET last_applied = ? WHERE id = 1",
-                    (page.entries[-1].index,),
-                )
-            except BaseException:
-                self.db.execute("ROLLBACK")
-                raise
-            self.db.execute("COMMIT")
-            return len(page.entries)
-
-    def _install(self, index: int) -> None:
-        snapshot = self.ledger.snapshot(index)
-        directory = os.path.dirname(os.path.abspath(self.path))
-        handle, temporary = tempfile.mkstemp(dir=directory, suffix=".snapshot")
-        try:
-            with os.fdopen(handle, "wb") as file:
-                file.write(snapshot.data)
-                file.flush()
-                os.fsync(file.fileno())
-            self.db.close()
-            os.replace(temporary, self.path)
-        except BaseException:
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(temporary)
-            raise
-        self.db = self._open()
-
-    def barrier(self) -> None:
-        """Wait until the state holds every entry acknowledged before the call."""
-        tail = self.ledger.tail(linearizable=True)
-        while self.last_applied < tail.next - 1:
-            self.catch_up(wait=1)
-
-    def propose(self, *entries: bytes | str, request_id: str | None = None) -> Appended:
-        """Append the entries and return once the state has applied them."""
-        appended = self.ledger.append(*entries, request_id=request_id)
-        while self.last_applied < appended.end:
-            self.catch_up(wait=1)
-        return appended
-
-    def snapshot(self) -> SnapshotRef:
-        """Store this database as the ledger's snapshot at the index it reached."""
-        with self.lock:
-            index = self.last_applied
-            directory = os.path.dirname(os.path.abspath(self.path))
-            with tempfile.TemporaryDirectory(dir=directory) as scratch:
-                copy_path = os.path.join(scratch, "snapshot.sqlite")
-                copy = sqlite3.connect(copy_path)
-                try:
-                    self.db.backup(copy)
-                finally:
-                    copy.close()
-                with open(copy_path, "rb") as file:
-                    data = file.read()
-        return self.ledger.put_snapshot(index, data)
-
-    def run(self) -> None:
-        """Apply entries as they arrive, forever."""
-        while True:
-            self.catch_up(wait=MAX_WAIT)
-
-    def close(self) -> None:
-        with self.lock:
-            self.db.close()

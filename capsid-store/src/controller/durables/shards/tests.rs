@@ -102,6 +102,7 @@ fn contact(node: NodeId) -> WorkerContact {
         online: true,
         silent_ms: 0,
         labels: Default::default(),
+        ingress: true,
     }
 }
 
@@ -115,6 +116,7 @@ fn silent(node: NodeId, silent_ms: u64) -> WorkerContact {
         online: false,
         silent_ms,
         labels: Default::default(),
+        ingress: true,
     }
 }
 

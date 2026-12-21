@@ -153,10 +153,26 @@ The cipher is AES-XTS, which has no integrity check: a host that changes a volum
 
 A user certificate lives at most a day, and a host certificate as long, since OpenSSH can't revoke either without a list each server keeps.
 
+## Ledgers
+
+A ledger's entries and snapshots are encrypted on the disks of the workers that keep its replicas, as [the segment log](/docs/architecture/segment-log#encryption) describes, so a stolen worker disk holds only ciphertext.
+Each ledger's key is encrypted by its project's key; rotating the project's key moves it too, and removing the ledger or purging the project deletes it.
+
+The leader gives a ledger's key only to a worker that keeps one of its replicas, and only while the keyring is unsealed.
+A cluster without a keyring keeps ledger keys unencrypted in the controller's database until a keyring exists.
+What a sandbox reads from a ledger is plain, and so is a fork's copy on its way between workers, inside TLS.
+
+## Buckets
+
+The bytes of bucket objects are plain files on the three workers that hold each one, named by their SHA-256.
+A holder serves any enrolled worker that names a project and a digest, since the workers that copy a blob and the controllers that read one reach it through their own workers.
+So a hostile worker can read a blob of any project whose digest it knows, and holds the blobs it was given in the clear.
+Keep secrets out of buckets, or encrypt them with a [KMS key](/docs/reference/kms) before the put.
+
 ## What Capsid doesn't do
 
 - **Encrypt every disk.**
-  Private disks of running sandboxes, gVisor and Docker volumes and their backups are plain files, as are gVisor snapshots taken after a setup.
+  Private disks of running sandboxes, gVisor and Docker volumes and their backups, and the bytes of bucket objects are plain files, as are gVisor snapshots taken after a setup.
   Use disk encryption on the hosts.
 - **Check image signatures.**
   Capsid checks that an image's contents match its digest, not who built it.

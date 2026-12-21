@@ -71,6 +71,7 @@ fn version(modules: Vec<Module>, limits: Limits) -> Result<Arc<LoadedVersion>> {
         kms: BTreeMap::new(),
         ca: BTreeMap::new(),
         functions: BTreeMap::new(),
+        ledgers: BTreeMap::new(),
         sandboxes: false,
         events: BTreeSet::new(),
         limits,
@@ -715,6 +716,41 @@ async fn test_env_binds_each_kms_key_and_authority_with_its_operations() -> Resu
         actual,
         serde_json::json!({ "orders": true, "internal": true, "other": true })
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_env_binds_each_ledger_and_its_calls_may_reach_the_guest_api() -> Result {
+    let pool = pool()?;
+    let mut loaded = version(
+        vec![esm(
+            "index.js",
+            r#"export default { async fetch(request, env) {
+                const methods = [
+                    "append", "read", "follow", "tail", "claim", "release", "trim",
+                    "putSnapshot", "putSnapshotObjects", "snapshot", "snapshots",
+                ];
+                let refused = "";
+                try {
+                    await env.JOURNAL.tail();
+                } catch (error) {
+                    refused = error.message;
+                }
+                return Response.json({
+                    journal: methods.every((name) => typeof env.JOURNAL[name] === "function"),
+                    path: !refused.includes("is not a path a script may call"),
+                });
+            } };"#,
+        )],
+        Limits::default(),
+    )?;
+    let version = Arc::make_mut(&mut loaded);
+    version
+        .ledgers
+        .insert("JOURNAL".to_owned(), "journal".parse()?);
+    let response = response(invoke(&pool, &loaded, get("/")).await?)?;
+    let actual: serde_json::Value = serde_json::from_str(&body(&response))?;
+    assert_eq!(actual, serde_json::json!({ "journal": true, "path": true }));
     Ok(())
 }
 

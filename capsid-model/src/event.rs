@@ -51,6 +51,7 @@ named_enum! {
         Admission = "admission",
         // An object of a kind that a project declared.
         Object = "object",
+        Fault = "fault",
     }
 }
 
@@ -71,6 +72,7 @@ impl Kind {
             Self::Budget => ObjectKind::Usage,
             Self::Admission => ObjectKind::Hook,
             Self::Object => ObjectKind::Object,
+            Self::Fault => ObjectKind::Fault,
         }
     }
 }

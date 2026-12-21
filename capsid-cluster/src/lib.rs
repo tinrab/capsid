@@ -1,6 +1,7 @@
 pub mod agent;
 mod artifacts;
 pub mod attachments;
+mod blobs;
 mod bootstrap;
 mod checkpoint_reads;
 pub mod controllers;

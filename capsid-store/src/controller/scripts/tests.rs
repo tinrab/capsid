@@ -3,7 +3,8 @@ use std::slice;
 use capsid_core::{testing::Result, units::HOUR_MS};
 use capsid_host::secret::Keyring;
 use capsid_model::{
-    AttemptId, ProjectId, RequestId, Valid,
+    AttemptId, NodeId, ProjectId, RequestId, Valid,
+    cluster::Labels,
     durable::ClassSpec,
     event, ledger,
     profile::{Ceiling, LimitsUpdate, ProfileUpdate},
@@ -18,7 +19,8 @@ use capsid_model::{
 };
 
 use crate::{
-    ControllerStore, EventFilter, HostChange,
+    ControllerStore, EventFilter, HostChange, WorkerContact,
+    controller::ledgers::ledger_routes,
     scope::Scope,
     testing::{self, scripts::script_host_replica, store},
 };
@@ -510,6 +512,7 @@ fn test_one_host_delivers_a_scripts_events_from_the_newest_and_moves_their_curso
             name: testing::valid_name("results"),
             max_mib: None,
             spread: None,
+            keep_snapshots: None,
         })?,
     )?;
     testing::children::parent(&mut store, None)?;
@@ -575,5 +578,69 @@ fn test_one_host_delivers_a_scripts_events_from_the_newest_and_moves_their_curso
             .held
     );
     assert_eq!(store.find_script("hello")?.delivery, None);
+    Ok(())
+}
+
+#[test]
+fn test_a_deploy_pins_the_ledgers_it_binds_and_its_hosts_get_their_routes() -> Result {
+    let mut store = store()?;
+    let mut bound = spec()?.into_inner();
+    bound.ledgers.insert("TASKS".to_owned(), "tasks".parse()?);
+    let refused = store.deploy_script(
+        RequestId::new(),
+        Valid::create(bound.clone())?,
+        modules("one"),
+        UnixMillis::from_ms(0),
+    );
+    assert!(refused.is_err(), "a binding to a missing ledger deployed");
+
+    let ledger = store
+        .create_ledger(
+            RequestId::new(),
+            Valid::create(ledger::Spec {
+                name: "tasks".parse()?,
+                max_mib: None,
+                spread: None,
+                keep_snapshots: None,
+            })?,
+        )?
+        .id;
+    let version = store.deploy_script(
+        RequestId::new(),
+        Valid::create(bound)?,
+        modules("two"),
+        UnixMillis::from_ms(0),
+    )?;
+    let loaded = store.load_script_version(&Keyring::default(), version.id)?;
+    assert_eq!(loaded.ledgers["TASKS"].ledger, Some(ledger));
+    assert!(
+        store.remove_ledger("tasks", RequestId::new()).is_err(),
+        "a ledger a script binds was removed"
+    );
+
+    // The worker of the project's script host calls the ledger.
+    let keepers: Vec<WorkerContact> = (0..3)
+        .map(|_| WorkerContact {
+            node: NodeId::new(),
+            online: true,
+            silent_ms: 0,
+            labels: Labels::default(),
+            ingress: true,
+        })
+        .collect();
+    store.assign_ledgers(UnixMillis::from_ms(0), &keepers)?;
+    store.reconcile_script_hosts(UnixMillis::from_ms(0))?;
+    let (_, replica) = script_host_replica(&mut store)?;
+    let host = store.create_instance(replica)?.instance;
+    let tx = store.connection.write()?;
+    let (routes, _) = ledger_routes(&tx, host.worker)?;
+    assert_eq!(routes.len(), 1);
+    assert!(routes[0].call_only);
+    let (routes, _) = ledger_routes(&tx, keepers[0].node)?;
+    assert_eq!(routes[0].clients, vec![host.worker]);
+    drop(tx);
+
+    store.remove_script("hello")?;
+    store.remove_ledger("tasks", RequestId::new())?;
     Ok(())
 }

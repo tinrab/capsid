@@ -17,6 +17,7 @@ ledger once, in the order it was acknowledged, and the old epoch stays fenced.
 """
 
 import json
+import secrets
 import subprocess
 import threading
 import time
@@ -575,8 +576,89 @@ def cluster_suite(args):
             "each entry's index is the one its append was told",
             all(indexes[data] == told for data, told, _ in writer.acknowledged),
         )
+        check_fork(report, session, ledger, entries, newer["epoch"], output)
+        marker = f"plain-{secrets.token_hex(8)}"
+        session.command("ledger", "append", "events", marker, "--epoch", newer["epoch"])
+        files = [
+            path
+            for worker in cluster.workers
+            for path in (worker.root / "ledgers" / first["id"]).rglob("*")
+            if path.is_file()
+        ]
+        found = [
+            str(path.relative_to(root))
+            for path in files
+            if marker.encode() in path.read_bytes()
+            or b"state through" in path.read_bytes()
+        ]
+        report["plain_files"] = found
+        report.check(
+            "no worker's files of the ledger hold an entry's or a snapshot's bytes",
+            any(path.parent.name == "chunks" for path in files)
+            and any(path.parent.name == "snapshots" for path in files)
+            and not found,
+        )
         ledger("rm", "events")
         report.succeed()
+
+
+def read_all(session, name):
+    """Every line of `ledger read NAME --json`: a snapshot line, then entries."""
+    page = session.command("--json", "ledger", "read", name, timeout=90)
+    return [json.loads(line) for line in page.splitlines() if line.strip()]
+
+
+def check_fork(report, session, ledger, entries, epoch, output):
+    """A snapshot below an index, then a fork at that index: the fork holds
+    the snapshot and the same entries after it, then a release, takes a
+    claim, and leaves `events` as it was."""
+    snapshot_at = entries[len(entries) // 3]["index"]
+    fork_at = entries[2 * len(entries) // 3]["index"]
+    state = output / "fork-state.bin"
+    state.write_bytes(b"state through %d" % snapshot_at)
+    session.command(
+        "ledger",
+        "snapshot",
+        "put",
+        "events",
+        "--index",
+        snapshot_at,
+        state,
+        "--epoch",
+        epoch,
+    )
+    before = ledger("tail", "events")
+    ledger("fork", "events", "events-copy", "--at", fork_at)
+    copied = read_all(session, "events-copy")
+    snapshot = copied[0].get("snapshot", {})
+    copy = [line for line in copied if "index" in line]
+    expected = [
+        (entry["index"], entry.get("data"))
+        for entry in entries
+        if snapshot_at < entry["index"] <= fork_at
+    ]
+    release = copy[-1] if copy else {}
+    report["fork"] = {"snapshot": snapshot, "entries": len(copy), "last": release}
+    report.check(
+        "a fork at an index holds the snapshot below it and the same entries, then a release",
+        snapshot.get("index") == snapshot_at
+        and [(entry["index"], entry.get("data")) for entry in copy[:-1]] == expected
+        and release.get("kind") == "release"
+        and release.get("index") == fork_at + 1
+        and release.get("writer", {}).get("kind") == "operator",
+    )
+    claimed = ledger("claim", "events-copy")
+    fetched = output / "fork-fetched.bin"
+    session.command("ledger", "snapshot", "get", "events-copy", "-o", fetched)
+    after = ledger("tail", "events")
+    report.check(
+        "the fork takes a claim and serves the snapshot, and the source is unchanged",
+        claimed["index"] == fork_at + 2
+        and fetched.read_bytes() == state.read_bytes()
+        and after["next"] == before["next"]
+        and after["epoch"] == before["epoch"],
+    )
+    ledger("rm", "events-copy")
 
 
 def main():
