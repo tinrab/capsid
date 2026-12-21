@@ -10,7 +10,7 @@ use crate::controller::{ControllerStore, drain, failure, instances, relocations}
 
 // What `workload`'s disruption budget allows now, if it has one.
 pub(crate) fn allowance(connection: &Connection, workload: &Workload) -> Result<Option<Allowance>> {
-    let Some(budget) = workload.disruption else {
+    let Some(budget) = workload.disruption.budget() else {
         return Ok(None);
     };
     let mut ready: u16 = 0;

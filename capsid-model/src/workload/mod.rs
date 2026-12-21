@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize};
 
 pub use self::{
     action::{ActionRequest, ActionSpec, ActionStarted, ActionStatusQuery, MAX_ACTIONS},
-    disruption::{Allowance, BUDGET_REASON, Budget},
+    disruption::{
+        Allowance, BUDGET_REASON, Budget, Disruption, HANDOVER_REASON, Handover, MAX_HANDOVER_MS,
+        StopReason,
+    },
     inspection::{
         Acquisition, AcquisitionState, Inspection, ReplicaInspection, RevisionInspection,
     },
@@ -97,8 +100,8 @@ pub struct Spec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autoscale: Option<autoscale::Policy>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub disruption: Option<Budget>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub disruption: Disruption,
 
     #[serde(default = "one::<u16>")]
     pub replicas: u16,
@@ -205,12 +208,22 @@ impl Validate for Spec {
             }
         }
 
-        if let Some(budget) = self.disruption {
-            if self.template.kind == Kind::Job {
-                return Err(Error::invalid("jobs take no disruption budget"));
-            }
+        if self.disruption != Disruption::default() && self.template.kind == Kind::Job {
+            return Err(Error::invalid("jobs take no [disruption]"));
+        }
 
-            budget.validate()?;
+        self.disruption.validate()?;
+        if let Some(ledger) = &self.disruption.ledger
+            && !self
+                .template
+                .launch
+                .ledgers
+                .iter()
+                .any(|binding| &binding.name == ledger)
+        {
+            return Err(Error::invalid(format!(
+                "[disruption] ledger {ledger} is not one the replicas bind"
+            )));
         }
 
         if self.template.kind == Kind::Job && self.replicas != 1 {
@@ -614,8 +627,8 @@ pub struct Workload {
     #[serde(default)]
     pub update: UpdateSettings,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub disruption: Option<Budget>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub disruption: Disruption,
 
     // One replica on each worker it covers, rather than a count.
     #[serde(default, skip_serializing_if = "is_default")]

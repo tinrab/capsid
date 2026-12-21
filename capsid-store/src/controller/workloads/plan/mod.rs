@@ -202,7 +202,7 @@ impl Preview<'_> {
 
 fn warnings(after: &Workload) -> Vec<String> {
     let mut warnings = Vec::new();
-    if let Some(budget) = after.disruption
+    if let Some(budget) = after.disruption.budget()
         && after.desired_replicas > 0
         && budget.required(after.desired_replicas) >= after.desired_replicas
     {

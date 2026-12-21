@@ -27,7 +27,7 @@ use crate::{
     spec::Launch,
     time::UnixMillis,
     validate_secret_bindings,
-    workload::{self, Kind, MAX_REPLICAS, Template},
+    workload::{self, Disruption, Kind, MAX_REPLICAS, Template},
 };
 
 // Guest port 8788, where a script host takes requests that name their script:
@@ -780,7 +780,7 @@ impl HostSettings {
                 cpu_percent: Some(HOST_CPU_PERCENT),
                 ..Policy::default()
             }),
-            disruption: None,
+            disruption: Disruption::default(),
             replicas: self.replicas,
             template: Template {
                 name: HOST_WORKLOAD.to_owned(),

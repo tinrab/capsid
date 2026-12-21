@@ -492,23 +492,24 @@ It returns `None`, or the seconds after which to run it again.
 
 These use the [guest API](/docs/reference/guest-api).
 
-| Function                               | Does                                                                |
-| -------------------------------------- | ------------------------------------------------------------------- |
-| `capsid.identity()`                    | Who this sandbox is                                                 |
-| `capsid.token(audience)`               | A signed token for another service                                  |
-| `capsid.certificate()`                 | A certificate with its key                                          |
-| `capsid.result(data)`                  | Posts up to 1 MiB as the result                                     |
-| `capsid.broker(name)`                  | The URL of a broker route. `capsid.brokers()` lists all             |
-| `capsid.events(kinds)`                 | Yields the project's events, forever                                |
-| `capsid.lifecycle()`                   | Yields this sandbox's own `sleeping`, `woke`, and `forked` events   |
-| `capsid.hold(seconds)`                 | Keeps this sandbox awake for up to an hour; `hold(0)` lets it go    |
-| `capsid.service(name)`                 | A private service. `.follow()` yields it again whenever it changes  |
-| `capsid.spawn(name, image, argv, ...)` | Starts a child and returns a `Child`. `capsid.children()` lists all |
-| `capsid.Ledger(name)`                  | A shared ledger                                                     |
-| `capsid.Bucket(name)`                  | A bucket of the launch. `capsid.buckets()` lists their names        |
-| `capsid.KmsKey(name)`                  | A KMS key of the launch                                             |
-| `capsid.CertificateAuthority(name)`    | A certificate authority of the launch                               |
-| `capsid.Durable(class_name, key)`      | A key of a durable class in the launch's `durables`                 |
+| Function                               | Does                                                                          |
+| -------------------------------------- | ----------------------------------------------------------------------------- |
+| `capsid.identity()`                    | Who this sandbox is                                                           |
+| `capsid.token(audience)`               | A signed token for another service                                            |
+| `capsid.certificate()`                 | A certificate with its key                                                    |
+| `capsid.result(data)`                  | Posts up to 1 MiB as the result                                               |
+| `capsid.broker(name)`                  | The URL of a broker route. `capsid.brokers()` lists all                       |
+| `capsid.events(kinds)`                 | Yields the project's events, forever                                          |
+| `capsid.lifecycle()`                   | Yields this sandbox's own `sleeping`, `woke`, `forked`, and `stopping` events |
+| `capsid.hold(seconds)`                 | Keeps this sandbox awake for up to an hour; `hold(0)` lets it go              |
+| `capsid.handed_over()`                 | Answers `stopping`, so the stop goes on                                       |
+| `capsid.service(name)`                 | A private service. `.follow()` yields it again whenever it changes            |
+| `capsid.spawn(name, image, argv, ...)` | Starts a child and returns a `Child`. `capsid.children()` lists all           |
+| `capsid.Ledger(name)`                  | A shared ledger                                                               |
+| `capsid.Bucket(name)`                  | A bucket of the launch. `capsid.buckets()` lists their names                  |
+| `capsid.KmsKey(name)`                  | A KMS key of the launch                                                       |
+| `capsid.CertificateAuthority(name)`    | A certificate authority of the launch                                         |
+| `capsid.Durable(class_name, key)`      | A key of a durable class in the launch's `durables`                           |
 
 A `Child` has `inspect()`, `wait()`, `logs()`, `follow()`, `exec(argv)`, `result()`, and `remove()`.
 

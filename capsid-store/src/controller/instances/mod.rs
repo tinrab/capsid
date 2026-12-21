@@ -981,6 +981,7 @@ fn begin_attempt(
     }
 
     instance.attempt = AttemptId::new();
+    instance.handover = None;
     // A wake goes on with the lifetime of the run that fell asleep.
     if instance.sleep.is_none() {
         instance.lifetime_ends = lifetime_ends(&instance.spec);

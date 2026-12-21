@@ -3700,6 +3700,27 @@
         }
       ]
     },
+    "Handover": {
+      "additionalProperties": false,
+      "properties": {
+        "answered": {
+          "type": "boolean"
+        },
+        "deadline": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "$ref": "#/$defs/StopReason"
+        }
+      },
+      "required": [
+        "reason",
+        "deadline"
+      ],
+      "type": "object"
+    },
     "HostSettings": {
       "additionalProperties": false,
       "properties": {
@@ -3881,6 +3902,16 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "handover": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Handover"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "id": {
@@ -8748,6 +8779,15 @@
         "phase"
       ],
       "type": "object"
+    },
+    "StopReason": {
+      "enum": [
+        "retire",
+        "update",
+        "drain",
+        "move"
+      ],
+      "type": "string"
     },
     "Stored": {
       "additionalProperties": false,

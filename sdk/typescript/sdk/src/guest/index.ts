@@ -147,6 +147,14 @@ export async function hold(seconds: number, options: Options = {}): Promise<void
   });
 }
 
+// Answers a `stopping` event: the sandbox has handed its work over, so the
+// stop goes on without waiting for its deadline.
+export function handedOver(
+  options: Options = {},
+): Promise<{ reason: string; deadline: number; answered: boolean }> {
+  return guest(options.transport).call('POST', '/self/stop');
+}
+
 // A private service this sandbox may call, and how many backends are ready.
 export interface Service {
   name: string;

@@ -10,6 +10,7 @@ use capsid_model::{
     kms, ledger,
     private_network::ServiceView,
     script::{Claimed, EventLease, HostView, LoadedVersion},
+    workload::Handover,
 };
 use capsid_protocol::{
     GuestResult,
@@ -117,6 +118,8 @@ pub enum GuestReply {
     // A ledger the acting script binds.
     Ledger(ledger::Binding),
 
+    Handover(Handover),
+
     Done,
 }
 
@@ -196,6 +199,7 @@ replies! {
     Bundle(bundle) => ca::Bundle = bundle;
     Signed(signed) => ca::Signed = signed;
     Ledger(binding) => ledger::Binding = binding;
+    Handover(handover) => Handover = handover;
 }
 
 impl TryFrom<GuestReply> for Next {

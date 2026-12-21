@@ -35,12 +35,14 @@ use capsid_model::{
         Claimed, CronClaim, EventClaim, EventLease, HostView, LoadedVersion, MeterReport,
         SCRIPT_HEADER, Validation,
     },
-    workload::{REPLICA_ENVIRONMENT, REPLICA_ORDINAL_ENVIRONMENT, Spec, WORKLOAD_ENVIRONMENT},
+    workload::{
+        Handover, REPLICA_ENVIRONMENT, REPLICA_ORDINAL_ENVIRONMENT, Spec, WORKLOAD_ENVIRONMENT,
+    },
 };
 use capsid_protocol::{
     ContentDigest, GuestAction, GuestResult,
     guest::{
-        API_PATH, DURABLES_PATH, PATH_PREFIX, REQUEST_HEADER, STORAGE_ALARM_PATH,
+        API_PATH, DURABLES_PATH, PATH_PREFIX, REQUEST_HEADER, SELF_STOP_PATH, STORAGE_ALARM_PATH,
         STORAGE_ALARMS_PATH, STORAGE_COMMITS_PATH, STORAGE_DATABASE_PATH,
         STORAGE_OBJECT_STATES_PATH, STORAGE_OBJECTS_PATH, STORAGE_SEAT_PATH,
     },
@@ -121,6 +123,7 @@ struct CommandStatus {
 pub(crate) fn router(context: Arc<Context>) -> Router {
     let routes = Router::new()
         .route("/self", get(identity))
+        .route(SELF_STOP_PATH, post(answer_stop))
         .route(TOKEN_PATH, post(token))
         .route(CERTIFICATE_PATH, post(certificate))
         .route(secrets::PATH, post(bound_secrets))
@@ -275,6 +278,12 @@ struct Identity {
     egress: EgressPolicy,
     ledgers: Vec<LedgerBinding>,
     children: Option<ChildBudget>,
+}
+
+async fn answer_stop(State(context): State<Arc<Context>>) -> Result<Json<Handover>> {
+    Ok(Json(
+        ask::<Handover>(&context, GuestOperation::AnswerStop).await?,
+    ))
 }
 
 async fn identity(State(context): State<Arc<Context>>) -> Json<Identity> {

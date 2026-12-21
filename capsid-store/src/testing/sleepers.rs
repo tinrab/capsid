@@ -68,6 +68,37 @@ pub fn service(store: &mut ControllerStore, spec: Spec) -> Result<(Workload, Ins
     Ok((store.find_workload(name)?, instance))
 }
 
+// Creates the instance of replica `index` of `workload` and binds it, running
+// and ready.
+pub fn bind_replica(
+    store: &mut ControllerStore,
+    workload: &Workload,
+    index: usize,
+) -> Result<Instance> {
+    let replica = &workload.replicas[index];
+    let revision = store.find_workload_revision(replica.revision)?;
+    let mut run = revision.spec.run(revision.id);
+    run.name = Name::workload_run(replica.run_request.as_uuid());
+    let resolved = small_spec(run.name.as_str());
+    let manifest = ContentDigest::read(b"manifest".as_slice())?;
+    let created = store
+        .create_instance(
+            new_instance(replica.run_request, resolved).run(NamedCreation { run, manifest }),
+        )?
+        .instance;
+    let instance = observe_running(store, &created)?;
+    store.observe_replica(
+        workload.id,
+        replica.id,
+        &replica.state,
+        State::Bound {
+            instance: instance.id,
+        },
+        NOW,
+    )?;
+    Ok(instance)
+}
+
 pub fn observe_running(store: &mut ControllerStore, instance: &Instance) -> Result<Instance> {
     store.observe_instance(
         instance.id,

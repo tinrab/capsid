@@ -299,9 +299,22 @@ Up to 32 names and values for your own accounting, such as `team = "search"`.
 
 ### `[disruption]`
 
-Set one of `min_ready` and `max_unavailable`.
-Drains, preemption, and updates that stop a replica first wait until they can keep to it.
+| Field             | Default | Meaning                                                                             |
+| ----------------- | ------- | ----------------------------------------------------------------------------------- |
+| `min_ready`       |         | Replicas that must stay ready                                                       |
+| `max_unavailable` |         | Replicas that may be down at once; set this or `min_ready`                          |
+| `handover_ms`     | 0       | Up to 600,000: how long Capsid waits for a replica to answer before it stops it     |
+| `ledger`          |         | A ledger the replicas bind; the replica that holds its claim stops after the others |
+
+Drains, preemption, and updates that stop a replica first wait until they can keep to the budget.
 Changing only this table doesn't start an update.
+
+With `handover_ms`, a replica that Capsid stops for a scale-down, a preemption, an update, a drain, or a move gets a [`stopping` event](/docs/reference/guest-api#sleep-and-wake) first, and keeps running and serving until it answers `POST /v1/self/stop` or the time runs out.
+Then the stop goes on as usual, `pre_stop` included.
+A crash, a failed check, a worker that's gone, and `capsid stop` don't wait.
+`capsid workload inspect` and a drain's blockers show a replica that Capsid waits for.
+
+With `ledger`, a scale-down, an update, or a drain that stops several replicas stops the [ledger's holder](/docs/concepts/ledgers#one-writer-at-a-time) once the others are gone, so the claim moves once.
 
 ### System workloads
 

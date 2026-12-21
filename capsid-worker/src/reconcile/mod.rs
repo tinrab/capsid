@@ -219,6 +219,14 @@ impl Worker {
             return self.settle_stopped(instance, &directory, snapshot.as_ref(), terminated);
         }
 
+        // The supervisor tells the guest of a stop that waits for its answer.
+        if let Some(handover) = &instance.handover
+            && snapshot.is_some()
+            && !directory.handover().exists()
+        {
+            capsid_host::atomic_json(&directory.handover(), handover)?;
+        }
+
         self.start(instance, all, &directory, snapshot.as_ref())
     }
 

@@ -254,6 +254,10 @@ fn dispatch(
         GuestOperation::Kms { name, operation } => {
             kms(store, keyring, caller, name, operation).map(GuestReply::Kms)
         }
+        GuestOperation::AnswerStop => store
+            .answer_handover(instance.id, instance.attempt)
+            .map(GuestReply::Handover)
+            .map_err(Into::into),
         GuestOperation::ScriptLedger { name } => caller.script_ledger(name).map(GuestReply::Ledger),
         GuestOperation::KeepSnapshotObjects {
             ledger,

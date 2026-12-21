@@ -33,9 +33,10 @@ pub fn remove_launch(
                 remove_stopped(context, &instance, remove)?;
             }
             _ => {
+                // A replica that hands over stops once it answered.
                 context
                     .store
-                    .service_request(instance.id, stop, OperationKind::Stop)?;
+                    .stop_replica(instance.id, stop, context.wall)?;
             }
         }
         return Ok(false);
@@ -276,7 +277,7 @@ fn prepare(
 
         context
             .store
-            .service_request(old.id, rollout.stop, OperationKind::Stop)?;
+            .stop_replica(old.id, rollout.stop, context.wall)?;
         if !matches!(
             old.observed,
             ObservedState::Stopped { .. } | ObservedState::Failed { .. }

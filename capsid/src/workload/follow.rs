@@ -332,7 +332,7 @@ mod tests {
             generation: 1,
             template_generation: 1,
             update: Default::default(),
-            disruption: None,
+            disruption: Default::default(),
             system: false,
             script_host: None,
             job: Some(id),

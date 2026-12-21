@@ -756,6 +756,12 @@ export type GuestState = {
   outcome: ExitOutcome;
 };
 
+export type Handover = {
+  answered?: boolean;
+  deadline: number;
+  reason: StopReason;
+};
+
 export type HostSettings = {
   egress?: EgressPolicy;
   max_replicas?: number;
@@ -795,6 +801,7 @@ export type Instance = {
   creation_input?: NamedCreation | null;
   desired: DesiredState;
   gpu_kind?: string | null;
+  handover?: Handover | null;
   id: InstanceId;
   job_group?: JobGroupId | null;
   lifetime_ends?: number | null;
@@ -1798,6 +1805,8 @@ export type Status2 = {
   source_attempt: AttemptId;
   version: number;
 };
+
+export type StopReason = "retire" | "update" | "drain" | "move";
 
 export type Stored = {
   content: Content2;

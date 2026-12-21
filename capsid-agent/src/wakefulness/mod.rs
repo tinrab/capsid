@@ -41,6 +41,10 @@ pub(crate) enum EventKind {
     // The sandbox went back to what it was at its last save, since it ended or
     // its host was lost.
     Restored,
+
+    // The host will stop the sandbox once a program answers `POST
+    // /v1/self/stop`, or at the deadline.
+    Stopping,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -58,6 +62,14 @@ pub(crate) struct Event {
     // did since and no longer knows.
     #[serde(skip_serializing_if = "Option::is_none")]
     lost_ms: Option<u64>,
+
+    // Why the host stops the sandbox, and by when, in milliseconds since the
+    // epoch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deadline_ms: Option<u64>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -104,15 +116,41 @@ impl Wakefulness {
         } else {
             (missed_ms, None)
         };
-        let mut state = lock(&self.state);
-        state.last += 1;
-        let sequence = state.last;
-        state.events.push_back(Event {
-            sequence,
+        self.push(Event {
+            sequence: 0,
             kind,
             slept_ms,
             lost_ms,
+            reason: None,
+            deadline_ms: None,
         });
+    }
+
+    // Records a stop that waits for a program's answer; the host tells it once
+    // per stop.
+    pub(crate) fn record_stopping(&self, reason: String, deadline_ms: u64) {
+        let told = lock(&self.state).events.iter().any(|event| {
+            event.kind == EventKind::Stopping && event.deadline_ms == Some(deadline_ms)
+        });
+        if told {
+            return;
+        }
+
+        self.push(Event {
+            sequence: 0,
+            kind: EventKind::Stopping,
+            slept_ms: None,
+            lost_ms: None,
+            reason: Some(reason),
+            deadline_ms: Some(deadline_ms),
+        });
+    }
+
+    fn push(&self, mut event: Event) {
+        let mut state = lock(&self.state);
+        state.last += 1;
+        event.sequence = state.last;
+        state.events.push_back(event);
         if state.events.len() > MAX_EVENTS {
             state.events.pop_front();
         }

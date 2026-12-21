@@ -42,6 +42,18 @@ fn test_events_are_numbered_within_the_boot_and_read_after_a_sequence() {
 }
 
 #[test]
+fn test_a_stop_is_told_once_with_its_reason_and_deadline() {
+    let wakefulness = Wakefulness::default();
+    wakefulness.record_stopping("drain".to_owned(), 60_000);
+    wakefulness.record_stopping("drain".to_owned(), 60_000);
+    let page = wakefulness.page(0, Duration::ZERO);
+    assert_eq!(page.events.len(), 1);
+    assert_eq!(page.events[0].kind, EventKind::Stopping);
+    assert_eq!(page.events[0].reason.as_deref(), Some("drain"));
+    assert_eq!(page.events[0].deadline_ms, Some(60_000));
+}
+
+#[test]
 fn test_a_reader_waits_for_the_next_event() -> Result {
     let wakefulness = Arc::new(Wakefulness::default());
     let reader = Arc::clone(&wakefulness);

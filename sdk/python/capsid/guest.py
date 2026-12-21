@@ -257,9 +257,11 @@ def lifecycle(
 
     `sleeping` comes as it is about to be captured, to sleep or for a checkpoint
     or a move; `woke`, with `slept_ms`, after it continues from a capture;
-    `forked` in a fork; and `restored`, with `lost_ms`, when it went back to its
-    last save. Each has a `sequence`, numbered from 1 since the sandbox
-    booted, and `after` resumes past one.
+    `forked` in a fork; `restored`, with `lost_ms`, when it went back to its
+    last save; and `stopping`, with `reason` and `deadline_ms`, when its
+    workload's `handover_ms` has Capsid wait for `handed_over()` before a stop.
+    Each has a `sequence`, numbered from 1 since the sandbox booted, and
+    `after` resumes past one.
     """
     while True:
         query = {"after": after, "wait_ms": _milliseconds(wait)}
@@ -276,6 +278,15 @@ def hold(seconds: float, client: Client | None = None) -> None:
     program that crashes can't keep the sandbox awake.
     """
     _client(client).call("POST", "/self/hold", body={"seconds": math.ceil(seconds)})
+
+
+def handed_over(client: Client | None = None) -> dict[str, Any]:
+    """Answer a `stopping` event: the sandbox has handed its work over, so the
+    stop goes on without waiting for its deadline.
+
+    Returns the stop's `reason`, `deadline`, and `answered`.
+    """
+    return _client(client).call("POST", "/self/stop")
 
 
 class Service:

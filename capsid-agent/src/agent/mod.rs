@@ -531,6 +531,13 @@ impl Agent {
             GuestAction::Activity => Ok(self.activity()),
             GuestAction::Logs { offset } => lock(&self.logs).read(offset),
             GuestAction::Stop { grace_ms } => self.stop(grace_ms),
+            GuestAction::Stopping {
+                reason,
+                deadline_ms,
+            } => {
+                self.wakefulness.record_stopping(reason, deadline_ms);
+                Ok(self.state_result())
+            }
             GuestAction::AckExit => self.acknowledge_exit(),
             GuestAction::Continue => self.continue_application(),
         }

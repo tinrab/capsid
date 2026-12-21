@@ -22,6 +22,7 @@ use capsid_model::{
     logs::{LogStream, RetainedLog},
     time::UnixMillis,
     versions,
+    workload::Handover,
 };
 use capsid_network::NetworkLease;
 use capsid_protocol::{
@@ -124,6 +125,8 @@ pub(crate) struct Monitor<'a, 'b> {
     launch_blocked: Option<(StartupStage, String)>,
     channel_checked: Instant,
     activity_checked: Instant,
+    // The guest heard of the stop that waits for its answer.
+    handover_told: bool,
     gate: &'a Gate,
     sealing: Option<Sealing>,
 }
@@ -172,6 +175,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             launch_blocked: None,
             channel_checked: Instant::now(),
             activity_checked: Instant::now(),
+            handover_told: false,
             gate,
             sealing: None,
         }
@@ -308,6 +312,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         }
 
         self.check_activity(limit)?;
+        self.tell_handover(limit)?;
 
         if !started && Instant::now() >= self.deadlines.startup && self.deadlines.terminal.is_none()
         {
@@ -374,6 +379,26 @@ impl<'a, 'b> Monitor<'a, 'b> {
         if self.guest_busy(limit) {
             capsid_host::atomic_json(&self.attempt.directory.busy(), &UnixMillis::now())?;
         }
+        Ok(())
+    }
+
+    // Tells the guest once of a stop that waits for its answer; a guest that
+    // doesn't take it hears it again on the next poll.
+    fn tell_handover(&mut self, limit: Option<Instant>) -> Result<()> {
+        if self.handover_told || !matches!(self.observed(), ObservedState::Running { .. }) {
+            return Ok(());
+        }
+
+        let Some(handover) =
+            capsid_host::read_json_optional::<Handover>(&self.attempt.directory.handover())?
+        else {
+            return Ok(());
+        };
+        let action = GuestAction::Stopping {
+            reason: handover.reason.to_string(),
+            deadline_ms: handover.deadline.as_ms(),
+        };
+        self.handover_told = self.request(limit, label::STOPPING, action).is_ok();
         Ok(())
     }
 

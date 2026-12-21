@@ -935,7 +935,7 @@ pub(crate) async fn fork(
             let spec = Spec {
                 failover: FailoverPolicy::default(),
                 autoscale: None,
-                disruption: None,
+                disruption: Default::default(),
                 replicas: inspection.workload.desired_replicas,
                 template,
             };

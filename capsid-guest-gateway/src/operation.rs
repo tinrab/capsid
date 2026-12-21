@@ -122,6 +122,9 @@ pub enum GuestOperation {
         wait_ms: u64,
     },
 
+    // The attempt's answer to the stop it was told of.
+    AnswerStop,
+
     // The ledger the acting script binds as `name`, pinned to its ID.
     ScriptLedger {
         name: String,

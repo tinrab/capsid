@@ -142,6 +142,14 @@ pub enum GuestAction {
         grace_ms: u64,
     },
 
+    // Tells the programs that the host will stop the sandbox once one of them
+    // answers, or at `deadline_ms`.
+    Stopping {
+        reason: String,
+
+        deadline_ms: u64,
+    },
+
     AckExit,
 
     // Lets an application go on that stopped itself after its setup.

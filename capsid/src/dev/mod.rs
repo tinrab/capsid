@@ -295,7 +295,7 @@ pub(crate) fn workload_spec(
     workload::Spec {
         failover: Default::default(),
         autoscale: None,
-        disruption: None,
+        disruption: Default::default(),
         replicas: 1,
         template: Template {
             name: name.to_owned(),

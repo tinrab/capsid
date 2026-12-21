@@ -8,7 +8,7 @@ use capsid_model::{
     pool::MemberState,
     time::UnixMillis,
     volume::Volume,
-    workload::{Lifecycle, Migration, UpdatePhase, Workload},
+    workload::{HANDOVER_REASON, Lifecycle, Migration, UpdatePhase, Workload},
 };
 use capsid_protocol::reason;
 use rusqlite::{Connection, params};
@@ -392,6 +392,13 @@ impl ControllerStore {
                     reason = format!("service replacement failed: {failure}");
                 }
             }
+        }
+
+        if let Some(handover) = instance.handover.filter(|handover| !handover.answered) {
+            reason = format!(
+                "{HANDOVER_REASON}: waiting for the replica to answer until {}",
+                handover.deadline.timestamp()
+            );
         }
         Ok(Blocker::Service {
             workload: workload.id,
