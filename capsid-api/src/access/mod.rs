@@ -7,7 +7,7 @@ use std::{
 use axum::{
     Router, body,
     extract::{ConnectInfo, FromRequestParts, MatchedPath, RawPathParams, Request},
-    http::{HeaderMap, Method, header, request::Parts},
+    http::{HeaderMap, Method, StatusCode, header, request::Parts},
     middleware::Next,
     response::{IntoResponse, Response},
     routing::MethodRouter,
@@ -21,7 +21,7 @@ use capsid_model::{
 };
 
 use crate::{
-    ApiState, PeerSocket,
+    ApiState, PeerSocket, oauth,
     tokens::{Authorize, Authorized, Caller},
 };
 
@@ -449,6 +449,7 @@ pub(crate) async fn authenticate(
         .get::<ConnectInfo<PeerSocket>>()
         .and_then(|ConnectInfo(peer)| peer.origin())
         .map(str::to_owned);
+    let challenge = oauth::challenge(origin.as_deref(), parts.uri.path());
     let admitted = async {
         let rule = rule?;
         // The daemon's internal routes exist only on the Unix socket; the
@@ -480,7 +481,17 @@ pub(crate) async fn authenticate(
             parts.extensions.insert(Arc::new(caller));
             visible
         }
-        Err(error) => return error.into_response(),
+        Err(error) => {
+            let mut response = error.into_response();
+            if response.status() == StatusCode::UNAUTHORIZED
+                && let Some(challenge) = challenge
+            {
+                response
+                    .headers_mut()
+                    .insert(header::WWW_AUTHENTICATE, challenge);
+            }
+            return response;
+        }
     };
     let response = next.run(Request::from_parts(parts, body)).await;
     if let Some(path) = &matched {

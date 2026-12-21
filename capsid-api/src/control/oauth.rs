@@ -35,6 +35,19 @@ impl Request for Providers {
     }
 }
 
+// The project a resource names by its path or ID.
+pub(crate) struct ResourceProject {
+    pub name: String,
+}
+
+impl Request for ResourceProject {
+    type Reply = ProjectId;
+
+    fn run(self, context: Context<'_>) -> Result<ProjectId> {
+        Ok(context.store.find_project(self.name.as_str())?.id)
+    }
+}
+
 // One of those providers, with its client secret.
 pub(crate) struct Upstream {
     pub project: Option<ProjectId>,

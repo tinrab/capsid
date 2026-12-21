@@ -29,12 +29,12 @@ use tokio::{net::UnixListener, sync::Semaphore, time};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    ApiState, PeerSocket,
+    ApiState, Mcp, PeerSocket,
     access::{self, Gate, Routes, Transport},
     activity, authorities, buckets, bundles, cache, checkpoints, cluster, commits,
     control::cluster::{ApiEndpoints, MemberNode},
     datasets, durables, edge, egress, events, faults, functions, grants, groups, health, hooks,
-    identity, images, instances, issuers, keyring, kinds, kms, ledgers, log_sinks, metrics,
+    identity, images, instances, issuers, keyring, kinds, kms, ledgers, log_sinks, mcp, metrics,
     networks, nix_layers, oauth, oidc, pools, profiles, project_api, projects, registry_logins,
     relocations, scratch, scripts, secrets, sign_in, ssh, tls, top, usage, volumes, workloads,
     workspaces,
@@ -68,6 +68,8 @@ pub struct Config {
     pub api_listen: Option<SocketAddr>,
 
     pub ssh_listen: Option<SocketAddr>,
+
+    pub mcp: Arc<dyn Mcp>,
 }
 
 pub async fn serve(
@@ -96,11 +98,14 @@ pub async fn serve(
         requests: Arc::default(),
         leadership: config.leadership,
         sign_ins: Arc::default(),
+        mcp: config.mcp,
+        loopback: Arc::default(),
         caller: None,
     };
     let forwarded = router(state.clone(), Transport::Forwarded);
     let edge = router(state.clone(), Transport::Network);
     let edges = CancellationToken::new();
+    state.loopback.attach(edge.clone(), edges.clone());
     state
         .cluster
         .attach_api(Arc::new(project_api::Forwarded::new(
@@ -124,6 +129,7 @@ pub async fn serve(
         })
     });
     let cluster = Arc::clone(&state.cluster);
+    let loopback = Arc::clone(&state.loopback);
     let app = router(state, Transport::Unix);
     let result = axum::serve(
         listener,
@@ -135,6 +141,7 @@ pub async fn serve(
     // actor's channel, which must close for the daemon to stop.
     edges.cancel();
     cluster.detach_api();
+    loopback.detach();
     network.shutdown().await?;
     if let Some(gateway) = gateway {
         gateway.shutdown().await?;
@@ -217,6 +224,7 @@ pub(crate) fn routes() -> Routes {
         oidc::routes(),
         sign_in::routes(),
         oauth::routes(),
+        mcp::routes(),
         kms::routes(),
         authorities::routes(),
         hooks::routes(),

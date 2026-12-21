@@ -26,7 +26,13 @@ use hyper::upgrade;
 use hyper_util::rt;
 use tokio::{net::UnixListener, sync::Semaphore, time};
 
-use crate::{activity, delegations, metrics, rates, sessions, sign_in, tokens::Caller, transfers};
+use crate::{
+    activity, delegations,
+    mcp::{Loopback, Mcp},
+    metrics, rates, sessions, sign_in,
+    tokens::Caller,
+    transfers,
+};
 
 // The client's socket, or for a connection an edge opened, the client's
 // address, which has no socket here, and the origin it reached the edge at.
@@ -51,6 +57,17 @@ impl PeerSocket {
             socket: None,
             client: Some(client),
             origin: Some(origin.into()),
+        }
+    }
+
+    // The peer of the connections that the API opens to itself for a
+    // client, such as those of the MCP tools it calls: the same client and
+    // origin, with no socket of its own to watch.
+    pub(crate) fn loopback(&self) -> Self {
+        Self {
+            socket: None,
+            client: self.address(),
+            origin: self.origin.clone(),
         }
     }
 
@@ -111,6 +128,10 @@ pub(crate) struct ApiState {
     pub(crate) leadership: Leadership,
 
     pub(crate) sign_ins: Arc<sign_in::SignIns>,
+
+    pub(crate) mcp: Arc<dyn Mcp>,
+
+    pub(crate) loopback: Arc<Loopback>,
 
     // Set for each request by its extractor; the router's own copy has none.
     pub(crate) caller: Option<Arc<Caller>>,

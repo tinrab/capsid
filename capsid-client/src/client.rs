@@ -35,9 +35,10 @@ use tokio::{
 };
 use tokio_util::io::ReaderStream;
 use url::form_urlencoded;
+use zeroize::Zeroizing;
 
 use crate::{
-    Attachment, Delegate, Error, Result,
+    Attachment, Connect, Delegate, Error, Result,
     conversion::to_u32,
     exchange::{self, Reply},
     https::{self, Credentials},
@@ -104,6 +105,13 @@ pub(crate) enum Endpoint {
     // request under its API path to the project API as the sandbox's workload.
     Guest {
         socket: PathBuf,
+    },
+
+    // An API in this process, which takes the bearer of the person the
+    // client acts for.
+    Connected {
+        connector: Arc<dyn Connect>,
+        token: Arc<Zeroizing<String>>,
     },
 }
 
@@ -191,6 +199,16 @@ impl Client {
         Self::from_endpoint(Endpoint::Guest { socket }, None)
     }
 
+    pub fn connected(connector: Arc<dyn Connect>, token: String, project: Option<String>) -> Self {
+        Self::from_endpoint(
+            Endpoint::Connected {
+                connector,
+                token: Arc::new(Zeroizing::new(token)),
+            },
+            project,
+        )
+    }
+
     // A client of a cluster's network API, which sends the credentials' token
     // and acts in its project.
     pub fn https(credentials: &Credentials) -> Result<Self> {
@@ -251,6 +269,7 @@ impl Client {
             Endpoint::Ssh(transport) => Ok(Box::new(transport.connect()?)),
             Endpoint::Https(https) => https.connect().await,
             Endpoint::Guest { socket } => Ok(Box::new(unix(socket).await?)),
+            Endpoint::Connected { connector, .. } => connector.connect().await,
         }
     }
 

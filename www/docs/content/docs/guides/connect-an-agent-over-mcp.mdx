@@ -1,10 +1,12 @@
 ---
 title: Connect an agent over MCP
-description: Give a coding agent or an editor sandboxes, their files, and checkpoints as MCP tools, with a token that limits what it can reach.
+description: Give a coding agent, an editor, or a hosted assistant sandboxes, their files, and checkpoints as MCP tools, on your machine or over HTTP with a sign-in in the browser.
 ---
 
-`capsid mcp` is an MCP server on standard input and output.
-A client that speaks the Model Context Protocol, such as a coding agent or an editor, starts it and calls its tools: run a sandbox, run commands in it, read and write its files, and checkpoint, restore, or fork it.
+Capsid serves its sandboxes as MCP tools in two ways.
+`capsid mcp` is a server on standard input and output, which a client on your machine starts.
+The API serves the same tools over HTTP at `https://HOST/v1/mcp` on the cluster's [route to the API](/docs/reference/route#the-api), for clients that run elsewhere, such as Claude or ChatGPT.
+Either way the client calls the same tools: run a sandbox, run commands in it, read and write its files, and checkpoint, restore, or fork it.
 
 ## Add the server
 
@@ -53,6 +55,44 @@ Pass the token through the environment:
 ```
 
 A [profile](/docs/reference/profiles) on the project caps how many sandboxes, CPUs, and how much memory the agent can use at once.
+
+## Connect over HTTP
+
+A client that runs elsewhere reaches the tools at the route to the API.
+The cluster needs that route, served over HTTPS, and a provider that people sign in through in a browser:
+
+```sh
+capsid route put api --api --access public --host capsid.example
+capsid oidc create corp --cluster --browser --issuer https://login.example \
+  --client-id capsid --client-secret-file corp.secret
+capsid --project agent access grant member --to person/corp/alice@example.com
+```
+
+[Sign in with your identity provider](/docs/guides/sign-in-with-your-identity-provider) sets up the provider, and [Serve routes over HTTPS](/docs/guides/serve-routes-over-https) the certificate.
+
+The server's URL names the project the tools act in: `https://capsid.example/v1/mcp/agent`.
+Without one, `https://capsid.example/v1/mcp` acts in a token's own project, or in the default project for a person who signed in.
+When the client first connects, it gets `401` with the address of the server's metadata, sends you to sign in, and shows a page that asks you to allow it.
+It then acts as you, with your roles in that project, until you revoke the session with `capsid session revoke` or it ends.
+
+| Client      | Add the server                                                                                       |
+| ----------- | ---------------------------------------------------------------------------------------------------- |
+| Claude Code | `claude mcp add --transport http capsid https://capsid.example/v1/mcp/agent`, then `/mcp` to sign in |
+| Claude      | A custom connector with the URL                                                                      |
+| ChatGPT     | A connector with the URL and OAuth; ChatGPT registers itself at `/oauth/register`                    |
+| Cursor      | `{"mcpServers": {"capsid": {"url": "https://capsid.example/v1/mcp/agent"}}}` in `mcp.json`           |
+
+A client that sends headers can use a token instead of a sign-in, such as the one from `capsid token create`:
+
+```sh
+claude mcp add --transport http capsid https://capsid.example/v1/mcp/agent \
+  --header "Authorization: Bearer $(jq -r .token assistant.json)"
+```
+
+The server keeps no MCP session between requests, so a client's requests may reach it through any edge.
+Each tool call goes through the API with the client's bearer, so its checks, limits, and events are those of the same command in the CLI.
+A request whose `Origin` header names another site is refused.
+[OAuth](/docs/reference/oauth) describes the sign-in, the tokens, and how long they last.
 
 ## The tools
 

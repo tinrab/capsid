@@ -1,5 +1,6 @@
 mod exec;
 mod input;
+pub(crate) mod remote;
 
 use std::{process::ExitCode, time::Duration};
 
@@ -14,10 +15,13 @@ use capsid_model::{
 };
 use capsid_protocol::fs::{Entry, MAX_DATA_BYTES};
 use clap::Parser;
+use http::request::Parts;
 use rmcp::{
     ServerHandler, ServiceExt as _,
     handler::server::wrapper::Parameters,
-    model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig},
+    model::{
+        CallToolResult, ContentBlock, Extensions, Implementation, ServerCapabilities, ServerConfig,
+    },
     tool, tool_handler, tool_router,
     transport::stdio,
 };
@@ -54,14 +58,22 @@ struct RunLine {
     run: RunArgs,
 }
 
+// The tools over standard input and output act through the client of the
+// CLI that serves them; over HTTP each request brings the client of the
+// person who sent it.
 #[derive(Clone)]
 pub(crate) struct Tools {
+    client: Option<Client>,
+}
+
+// One tool call, through the client it acts with.
+struct Call {
     client: Client,
 }
 
 pub(crate) async fn run(client: &Client) -> Result<ExitCode> {
     let tools = Tools {
-        client: client.clone(),
+        client: Some(client.clone()),
     };
     let service = tools
         .serve(stdio())
@@ -79,15 +91,23 @@ impl Tools {
     #[tool(
         description = "Start a sandbox from an image and wait until it runs. Returns its name, ID, and attempt. Use this before any other sandbox_ or fs_ tool."
     )]
-    async fn sandbox_run(&self, Parameters(input): Parameters<input::Run>) -> CallToolResult {
-        self.answer(move |tools| async move { tools.run_sandbox(input).await })
-            .await
+    async fn sandbox_run(
+        &self,
+        Parameters(input): Parameters<input::Run>,
+        extensions: Extensions,
+    ) -> CallToolResult {
+        self.answer(&extensions, move |call| async move {
+            call.run_sandbox(input).await
+        })
+        .await
     }
 
     #[tool(description = "List the sandboxes of the project, with their names, IDs, and states.")]
-    async fn sandbox_list(&self) -> CallToolResult {
-        self.answer(move |tools| async move { tools.list_sandboxes().await })
-            .await
+    async fn sandbox_list(&self, extensions: Extensions) -> CallToolResult {
+        self.answer(&extensions, move |call| async move {
+            call.list_sandboxes().await
+        })
+        .await
     }
 
     #[tool(
@@ -96,104 +116,186 @@ impl Tools {
     async fn sandbox_inspect(
         &self,
         Parameters(input): Parameters<input::Sandbox>,
+        extensions: Extensions,
     ) -> CallToolResult {
-        self.answer(move |tools| async move { tools.inspect(input).await })
-            .await
+        self.answer(
+            &extensions,
+            move |call| async move { call.inspect(input).await },
+        )
+        .await
     }
 
     #[tool(
         description = "Run a command in a running sandbox and wait for it. Returns its exit, and the last 64 KiB of stdout and of stderr with how many bytes were cut before them. A command that outlasts its timeout gets SIGTERM, and the result says timed_out."
     )]
-    async fn sandbox_exec(&self, Parameters(input): Parameters<input::Exec>) -> CallToolResult {
-        self.answer(move |tools| async move { tools.exec(input).await })
-            .await
+    async fn sandbox_exec(
+        &self,
+        Parameters(input): Parameters<input::Exec>,
+        extensions: Extensions,
+    ) -> CallToolResult {
+        self.answer(
+            &extensions,
+            move |call| async move { call.exec(input).await },
+        )
+        .await
     }
 
     #[tool(
         description = "Stop a sandbox. Its files stay, and checkpoint_restore or the CLI's capsid start can bring it back."
     )]
-    async fn sandbox_stop(&self, Parameters(input): Parameters<input::Sandbox>) -> CallToolResult {
-        self.answer(move |tools| async move { tools.change(input, Change::Stop).await })
-            .await
+    async fn sandbox_stop(
+        &self,
+        Parameters(input): Parameters<input::Sandbox>,
+        extensions: Extensions,
+    ) -> CallToolResult {
+        self.answer(&extensions, move |call| async move {
+            call.change(input, Change::Stop).await
+        })
+        .await
     }
 
     #[tool(description = "Remove a sandbox, stopping it first if it runs. Its files are gone.")]
     async fn sandbox_remove(
         &self,
         Parameters(input): Parameters<input::Sandbox>,
+        extensions: Extensions,
     ) -> CallToolResult {
-        self.answer(move |tools| async move { tools.change(input, Change::Remove).await })
-            .await
+        self.answer(&extensions, move |call| async move {
+            call.change(input, Change::Remove).await
+        })
+        .await
     }
 
     #[tool(
         description = "Start copies of a running sandbox, with its processes, memory, and files, and keep it running. Returns the forks' names. Use it to try several approaches from the same state."
     )]
-    async fn sandbox_fork(&self, Parameters(input): Parameters<input::Fork>) -> CallToolResult {
-        self.answer(move |tools| async move { tools.fork_sandbox(input).await })
-            .await
+    async fn sandbox_fork(
+        &self,
+        Parameters(input): Parameters<input::Fork>,
+        extensions: Extensions,
+    ) -> CallToolResult {
+        self.answer(&extensions, move |call| async move {
+            call.fork_sandbox(input).await
+        })
+        .await
     }
 
     #[tool(
         description = "Describe a file, directory, or symlink in a running sandbox: kind, size, mode, owner, and modification time. A final symlink is described itself unless follow is set."
     )]
-    async fn fs_stat(&self, Parameters(input): Parameters<input::Stat>) -> CallToolResult {
-        self.answer(move |tools| async move { tools.stat(input).await })
-            .await
+    async fn fs_stat(
+        &self,
+        Parameters(input): Parameters<input::Stat>,
+        extensions: Extensions,
+    ) -> CallToolResult {
+        self.answer(
+            &extensions,
+            move |call| async move { call.stat(input).await },
+        )
+        .await
     }
 
     #[tool(description = "List a directory in a running sandbox, in name order.")]
-    async fn fs_list(&self, Parameters(input): Parameters<input::Path>) -> CallToolResult {
-        self.answer(move |tools| async move { tools.list(input).await })
-            .await
+    async fn fs_list(
+        &self,
+        Parameters(input): Parameters<input::Path>,
+        extensions: Extensions,
+    ) -> CallToolResult {
+        self.answer(
+            &extensions,
+            move |call| async move { call.list(input).await },
+        )
+        .await
     }
 
     #[tool(
         description = "Read a file in a running sandbox, up to 1 MiB at a time. Returns the content as text when it is UTF-8 and as base64 otherwise, with `end` saying whether the file ends there; read on from offset + bytes when it doesn't."
     )]
-    async fn fs_read(&self, Parameters(input): Parameters<input::Read>) -> CallToolResult {
-        self.answer(move |tools| async move { tools.read(input).await })
-            .await
+    async fn fs_read(
+        &self,
+        Parameters(input): Parameters<input::Read>,
+        extensions: Extensions,
+    ) -> CallToolResult {
+        self.answer(
+            &extensions,
+            move |call| async move { call.read(input).await },
+        )
+        .await
     }
 
     #[tool(
         description = "Write a file in a running sandbox, making it or replacing what it held; with append, add to its end. The parent directory must exist."
     )]
-    async fn fs_write(&self, Parameters(input): Parameters<input::Write>) -> CallToolResult {
-        self.answer(move |tools| async move { tools.write(input).await })
-            .await
+    async fn fs_write(
+        &self,
+        Parameters(input): Parameters<input::Write>,
+        extensions: Extensions,
+    ) -> CallToolResult {
+        self.answer(
+            &extensions,
+            move |call| async move { call.write(input).await },
+        )
+        .await
     }
 
     #[tool(
         description = "Set the permission bits of a file or directory in a running sandbox, following a final symlink."
     )]
-    async fn fs_chmod(&self, Parameters(input): Parameters<input::Chmod>) -> CallToolResult {
-        self.answer(move |tools| async move { tools.chmod(input).await })
-            .await
+    async fn fs_chmod(
+        &self,
+        Parameters(input): Parameters<input::Chmod>,
+        extensions: Extensions,
+    ) -> CallToolResult {
+        self.answer(
+            &extensions,
+            move |call| async move { call.chmod(input).await },
+        )
+        .await
     }
 
     #[tool(
         description = "Make a directory in a running sandbox; with parents, also the missing ones above it."
     )]
-    async fn fs_mkdir(&self, Parameters(input): Parameters<input::Mkdir>) -> CallToolResult {
-        self.answer(move |tools| async move { tools.mkdir(input).await })
-            .await
+    async fn fs_mkdir(
+        &self,
+        Parameters(input): Parameters<input::Mkdir>,
+        extensions: Extensions,
+    ) -> CallToolResult {
+        self.answer(
+            &extensions,
+            move |call| async move { call.mkdir(input).await },
+        )
+        .await
     }
 
     #[tool(
         description = "Remove a file, a symlink, or an empty directory in a running sandbox; with recursive, a directory and everything in it."
     )]
-    async fn fs_remove(&self, Parameters(input): Parameters<input::Remove>) -> CallToolResult {
-        self.answer(move |tools| async move { tools.remove(input).await })
-            .await
+    async fn fs_remove(
+        &self,
+        Parameters(input): Parameters<input::Remove>,
+        extensions: Extensions,
+    ) -> CallToolResult {
+        self.answer(
+            &extensions,
+            move |call| async move { call.remove(input).await },
+        )
+        .await
     }
 
     #[tool(
         description = "Rename a file or directory in a running sandbox, replacing a file at the new path."
     )]
-    async fn fs_rename(&self, Parameters(input): Parameters<input::Rename>) -> CallToolResult {
-        self.answer(move |tools| async move { tools.rename(input).await })
-            .await
+    async fn fs_rename(
+        &self,
+        Parameters(input): Parameters<input::Rename>,
+        extensions: Extensions,
+    ) -> CallToolResult {
+        self.answer(
+            &extensions,
+            move |call| async move { call.rename(input).await },
+        )
+        .await
     }
 
     #[tool(
@@ -202,15 +304,21 @@ impl Tools {
     async fn checkpoint_create(
         &self,
         Parameters(input): Parameters<input::Capture>,
+        extensions: Extensions,
     ) -> CallToolResult {
-        self.answer(move |tools| async move { tools.capture(input).await })
-            .await
+        self.answer(
+            &extensions,
+            move |call| async move { call.capture(input).await },
+        )
+        .await
     }
 
     #[tool(description = "List the project's checkpoints, with the sandbox each was taken of.")]
-    async fn checkpoint_list(&self) -> CallToolResult {
-        self.answer(move |tools| async move { tools.list_checkpoints().await })
-            .await
+    async fn checkpoint_list(&self, extensions: Extensions) -> CallToolResult {
+        self.answer(&extensions, move |call| async move {
+            call.list_checkpoints().await
+        })
+        .await
     }
 
     #[tool(
@@ -219,9 +327,13 @@ impl Tools {
     async fn checkpoint_restore(
         &self,
         Parameters(input): Parameters<input::Restore>,
+        extensions: Extensions,
     ) -> CallToolResult {
-        self.answer(move |tools| async move { tools.restore(input).await })
-            .await
+        self.answer(
+            &extensions,
+            move |call| async move { call.restore(input).await },
+        )
+        .await
     }
 
     #[tool(
@@ -230,18 +342,25 @@ impl Tools {
     async fn checkpoint_fork(
         &self,
         Parameters(input): Parameters<input::CheckpointFork>,
+        extensions: Extensions,
     ) -> CallToolResult {
-        self.answer(move |tools| async move { tools.fork_checkpoint(input).await })
-            .await
+        self.answer(&extensions, move |call| async move {
+            call.fork_checkpoint(input).await
+        })
+        .await
     }
 
     #[tool(description = "Remove a checkpoint. The sandboxes started from it are not affected.")]
     async fn checkpoint_remove(
         &self,
         Parameters(input): Parameters<input::Checkpoint>,
+        extensions: Extensions,
     ) -> CallToolResult {
-        self.answer(move |tools| async move { tools.discard(input).await })
-            .await
+        self.answer(
+            &extensions,
+            move |call| async move { call.discard(input).await },
+        )
+        .await
     }
 }
 
@@ -292,17 +411,33 @@ impl Tools {
     // that `block_on` drives needn't be Send.
     async fn answer<T: Serialize, F: Future<Output = Result<T>>>(
         &self,
-        work: impl FnOnce(Self) -> F + Send + 'static,
+        extensions: &Extensions,
+        work: impl FnOnce(Call) -> F + Send + 'static,
     ) -> CallToolResult {
-        let tools = self.clone();
+        let client = match self.client(extensions) {
+            Ok(client) => client,
+            Err(error) => return reply::<()>(Err(error)),
+        };
         let runtime = Handle::current();
-        task::spawn_blocking(move || reply(runtime.block_on(work(tools))))
+        task::spawn_blocking(move || reply(runtime.block_on(work(Call { client }))))
             .await
             .unwrap_or_else(|error| {
                 reply::<()>(Err(Error::internal("the tool stopped").with_source(error)))
             })
     }
 
+    fn client(&self, extensions: &Extensions) -> Result<Client> {
+        self.client
+            .clone()
+            .or_else(|| {
+                let parts = extensions.get::<Parts>()?;
+                parts.extensions.get::<Client>().cloned()
+            })
+            .ok_or_else(|| Error::internal("an MCP request came without a client to act with"))
+    }
+}
+
+impl Call {
     async fn run_sandbox(&self, input: input::Run) -> Result<Started> {
         let request_id = request_id(input.request_id.as_deref())?;
         let line = RunLine::try_parse_from(run_line(input, request_id)).map_err(|error| {

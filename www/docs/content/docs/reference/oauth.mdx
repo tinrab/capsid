@@ -21,6 +21,8 @@ Only the leader runs them; an edge always reaches the leader.
 
 `/oauth/provider`, `/oauth/callback`, and `/oauth/consent` are the steps of the sign-in in the browser.
 
+A request through the edge without a valid bearer answers `401` with `WWW-Authenticate: Bearer resource_metadata="https://HOST/.well-known/oauth-protected-resource/PATH"`, where `PATH` is the request's own, so an MCP client finds the server from the URL it was given.
+
 ## Apps
 
 An app's `client_id` is one of three kinds.
@@ -45,6 +47,7 @@ The one a request names must equal one the app listed, except that a loopback ad
 
 1. The app sends the browser to `/oauth/authorize` with `response_type=code`, its `client_id`, a `redirect_uri`, a `state`, and a PKCE `code_challenge` with `code_challenge_method=S256`.
    A `resource` is optional and must be the API or a path below it.
+   A resource of `https://HOST/v1/mcp/PROJECT` also offers the providers of that project, by its path or ID.
    A request with an unknown app or redirect URI gets a page that says so; any other fault goes back to the app as an `error`.
 2. The person picks a provider, which is skipped when there is one, and signs in there.
 3. The controller checks the ID token as for [any sign-in](/docs/reference/oidc#id-tokens), and that the person holds a role.

@@ -26,7 +26,7 @@ use capsid_model::{
 };
 use clap::{Args, value_parser};
 
-use crate::{cli::parse, exit};
+use crate::{cli::parse, exit, mcp::remote};
 
 #[derive(Args)]
 pub(crate) struct RuntimeArgs {
@@ -313,6 +313,7 @@ pub(crate) async fn run(args: DaemonArgs, socket: Option<&Path>) -> Result<ExitC
         api_listen: args.api_listen,
         ssh_listen: args.ssh_listen,
         worker: (!args.no_worker).then_some(settings),
+        mcp: remote::tools(),
     })
     .await?;
     Ok(match exit {

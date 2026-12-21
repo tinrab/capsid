@@ -13,7 +13,7 @@ use capsid_attempt::network;
 use capsid_core::{ErrorReport as _, units::SECOND_MS};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    OidcId,
+    OidcId, ProjectId,
     access::Bearer,
     api::route,
     edge::passes::{ENTER_PATH, TICKET_PARAMETER},
@@ -26,6 +26,7 @@ use capsid_model::{
 };
 use capsid_oidc::{Browser, Mapping};
 use capsid_store::{PendingSignIn, Refreshed, SignInKey};
+use percent_encoding::percent_decode_str;
 use serde::Deserialize;
 use url::Url;
 use zeroize::Zeroizing;
@@ -90,6 +91,20 @@ fn lead(state: &ApiState) -> Result<()> {
         return Err(Error::not_leader(state.leadership.leader_address()));
     }
     Ok(())
+}
+
+// The challenge to a request at the route to the API without a valid
+// bearer, which names the metadata of the resource it asked for (RFC 9728,
+// section 5.1).
+pub(crate) fn challenge(origin: Option<&str>, path: &str) -> Option<HeaderValue> {
+    let origin = origin.filter(|origin| origin.starts_with("https://"))?;
+    let path = if path == "/" || path.contains(['"', '\\']) {
+        ""
+    } else {
+        path
+    };
+    let metadata = format!("{origin}{}{path}", route::OAUTH_RESOURCE_METADATA);
+    HeaderValue::from_str(&format!("Bearer resource_metadata=\"{metadata}\"")).ok()
 }
 
 async fn server_metadata(connection: Connection) -> Result<Json<ServerMetadata>> {
@@ -210,6 +225,11 @@ async fn authorize(
         return back.error("invalid_target", "the resource is not this API");
     }
 
+    let project = match resource_project(&state, &issuer, &resource).await {
+        Ok(project) => project,
+        Err(error) => return back.error("invalid_target", &error.report().to_string()),
+    };
+
     let requested = Authorization {
         client,
         redirect_uri: redirect_uri.clone(),
@@ -217,7 +237,7 @@ async fn authorize(
         code_challenge: challenge,
         resource,
         issuer: issuer.clone(),
-        project: None,
+        project,
         browser: String::new(),
         upstream: None,
         person: None,
@@ -228,6 +248,33 @@ async fn authorize(
         Ok(response) => response,
         Err(error) => back.error("temporarily_unavailable", &error.report().to_string()),
     }
+}
+
+// The project of a resource such as https://capsid.example/v1/mcp/web,
+// whose providers the person may sign in through besides the cluster's.
+async fn resource_project(
+    state: &ApiState,
+    issuer: &str,
+    resource: &str,
+) -> Result<Option<ProjectId>> {
+    let named = resource
+        .strip_prefix(issuer)
+        .and_then(|path| path.strip_prefix(route::MCP))
+        .and_then(|rest| rest.strip_prefix('/'));
+    let Some(named) = named else {
+        return Ok(None);
+    };
+
+    let name = percent_decode_str(named).decode_utf8().map_err(|error| {
+        Error::invalid("the resource's project is not UTF-8").with_source(error)
+    })?;
+    let project = state
+        .controller
+        .call(control::ResourceProject {
+            name: name.into_owned(),
+        })
+        .await?;
+    Ok(Some(project))
 }
 
 // Keeps the request, tied to this browser by a cookie, and lets the person
@@ -976,3 +1023,6 @@ pub(crate) fn routes() -> Routes {
         .route(route::OAUTH_REVOKE, Access::Open, post(revoke))
         .route(route::OAUTH_REGISTER, Access::Open, post(register))
 }
+
+#[cfg(test)]
+mod tests;

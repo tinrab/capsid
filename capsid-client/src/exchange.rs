@@ -62,6 +62,9 @@ impl Client {
                     None => builder,
                 }
             }
+            Endpoint::Connected { token, .. } => builder
+                .header(HOST, DAEMON_HOST)
+                .header(AUTHORIZATION, format!("Bearer {}", token.as_str())),
             _ => builder.header(HOST, DAEMON_HOST),
         };
         match &self.project {

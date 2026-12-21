@@ -70,6 +70,9 @@ pub struct Config {
     // The worker this host runs beside its controller; `None` for a host that
     // only controls.
     pub worker: Option<agent::Settings>,
+
+    // The MCP tools the API serves over HTTP, which live in the binary.
+    pub mcp: Arc<dyn api::Mcp>,
 }
 
 // Why the daemon ended.
@@ -94,6 +97,7 @@ pub async fn serve(config: Config) -> Result<Exit> {
         api_listen,
         ssh_listen,
         worker,
+        mcp,
     } = config;
     let Runtime {
         host,
@@ -177,6 +181,7 @@ pub async fn serve(config: Config) -> Result<Exit> {
             leadership,
             api_listen,
             ssh_listen,
+            mcp,
         },
         async move {
             tokio::select! {

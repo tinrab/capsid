@@ -9,6 +9,7 @@ use capsid_model::{
     oauth::{CLI_CLIENT, REQUEST_TTL_MS, TokenReply},
     oidc::Session,
 };
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::{TcpListener, TcpStream},
@@ -60,6 +61,18 @@ pub(crate) async fn sign_in(credentials: &Credentials) -> Result<(Session, Strin
         "http://127.0.0.1:{}{CALLBACK_PATH}",
         listener.local_addr()?.port()
     );
+    // A resource in a project offers that project's providers too.
+    let project = credentials
+        .sign_in
+        .as_ref()
+        .and_then(|sign_in| sign_in.project.as_deref());
+    let resource = match project {
+        Some(project) => format!(
+            "{base}{}",
+            route::mcp_project(utf8_percent_encode(project, NON_ALPHANUMERIC))
+        ),
+        None => base.to_owned(),
+    };
     let state = capsid_oidc::random()?;
     let verifier = capsid_oidc::random()?;
     let mut authorize = Url::parse(&format!("{base}{}", route::OAUTH_AUTHORIZE))
@@ -72,7 +85,7 @@ pub(crate) async fn sign_in(credentials: &Credentials) -> Result<(Session, Strin
         .append_pair("state", &state)
         .append_pair("code_challenge", &capsid_oidc::challenge(&verifier))
         .append_pair("code_challenge_method", "S256")
-        .append_pair("resource", base);
+        .append_pair("resource", &resource);
     eprintln!("To sign in, open {authorize}");
     if !open(authorize.as_str()).await {
         eprintln!("no browser could be opened here; open the link yourself");

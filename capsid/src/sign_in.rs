@@ -47,8 +47,8 @@ pub(crate) struct LoginArgs {
 
     #[arg(
         long = "provider-project",
-        requires = "provider",
-        help = "The project whose provider it is, when it isn't the cluster's"
+        requires = "url",
+        help = "The project whose provider it is, when it isn't the cluster's; in a browser, the project whose providers are offered besides the cluster's"
     )]
     provider_project: Option<String>,
 }

@@ -140,6 +140,9 @@ routes! {
         OAUTH_TOKEN = "/oauth/token";
         OAUTH_REVOKE = "/oauth/revoke";
         OAUTH_REGISTER = "/oauth/register";
+        // MCP over streamable HTTP, acting in the caller's project or in
+        // the one MCP_PROJECT names.
+        MCP = "/v1/mcp";
         CURRENT_SESSION_SSH_CERTIFICATE = "/v1/sessions/current/ssh-certificate";
         ACCESS = "/v1/access";
         ACCESS_REVOKE = "/v1/access/revoke";
@@ -159,6 +162,7 @@ routes! {
 
     items {
         PROJECT, project = "/v1/projects/{target}" (target);
+        MCP_PROJECT, mcp_project = "/v1/mcp/{project}" (project);
         PROJECT_REMOVE, project_remove = "/v1/projects/{target}/remove" (target);
         PROJECT_SUSPEND, project_suspend = "/v1/projects/{target}/suspend" (target);
         PROJECT_RESUME, project_resume = "/v1/projects/{target}/resume" (target);

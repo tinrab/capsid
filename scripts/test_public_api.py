@@ -3,12 +3,13 @@
 the internet would: a URL with a certificate the client trusts, commands,
 copies, and TCP forwards through any edge, to whichever controller leads.
 People sign in there in a browser: an OAuth client registers, a person allows
-it, and its tokens refresh and end; `capsid login --url` signs in the same
-way."""
+it, its token works sandboxes over MCP's streamable HTTP, and its tokens
+refresh and end; `capsid login --url` signs in the same way."""
 
 import base64
 import hashlib
 import http.client
+import itertools
 import json
 import os
 import re
@@ -490,6 +491,7 @@ def signed_in(report, current, edge, trusted):
         "the access token acts as the person",
         status == 200 and PERSON in body,
     )
+    over_mcp(report, current, browser, issuer, tokens["access_token"])
 
     status, renewed = token(
         grant_type="refresh_token",
@@ -593,6 +595,106 @@ def signed_in(report, current, edge, trusted):
     report.check(
         "capsid login --url signs a person in through the browser",
         login.returncode == 0 and PERSON in whoami.stdout,
+    )
+
+
+def over_mcp(report, current, browser, issuer, access):
+    """An MCP client over streamable HTTP works a sandbox with the person's
+    access token, in the project its URL names."""
+    endpoint = f"{issuer}/v1/mcp/ops"
+    numbers = itertools.count(1)
+
+    def rpc(method, params, url=endpoint, bearer=access, origin=None):
+        number = next(numbers)
+        headers = {"Accept": "application/json, text/event-stream"}
+        if bearer is not None:
+            headers["Authorization"] = f"Bearer {bearer}"
+        if origin is not None:
+            headers["Origin"] = origin
+        message = {"jsonrpc": "2.0", "id": number, "method": method, "params": params}
+        status, back, body = browser.request(
+            url, "POST", json_body=message, headers=headers
+        )
+        if status != 200:
+            return status, back, None
+        if back.get("Content-Type", "").startswith("text/event-stream"):
+            for line in body.splitlines():
+                if line.startswith("data:"):
+                    answer = json.loads(line.removeprefix("data:"))
+                    if answer.get("id") == number:
+                        return status, back, answer
+            return status, back, None
+        return status, back, json.loads(body)
+
+    def call(tool, url=endpoint, **arguments):
+        _, _, answer = rpc("tools/call", {"name": tool, "arguments": arguments}, url)
+        result = answer["result"]
+        return json.loads(result["content"][0]["text"]), result.get("isError", False)
+
+    def answer(tool, **arguments):
+        value, failed = call(tool, **arguments)
+        assert not failed, (tool, value)
+        return value
+
+    initialize = {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {"name": "suite", "version": "1"},
+    }
+    status, headers, _ = rpc("initialize", initialize, bearer=None)
+    metadata = f"{issuer}/.well-known/oauth-protected-resource/v1/mcp/ops"
+    _, _, body = browser.request(metadata)
+    report.check(
+        "MCP without a bearer gets a challenge that names the resource's metadata",
+        status == 401
+        and f'resource_metadata="{metadata}"' in headers.get("WWW-Authenticate", "")
+        and json.loads(body)["resource"] == endpoint,
+    )
+    refused, _, _ = rpc("tools/list", {}, origin="https://elsewhere.example")
+    report.check("a page of another origin may not call MCP", refused == 403)
+
+    _, _, initialized = rpc("initialize", initialize)
+    _, _, listed = rpc("tools/list", {})
+    tools = {tool["name"] for tool in listed["result"]["tools"]}
+    report.check(
+        "an MCP client over HTTP starts and lists the tools",
+        initialized["result"]["serverInfo"]["name"] == "capsid"
+        and {"sandbox_run", "sandbox_exec", "fs_write", "sandbox_fork"} <= tools,
+    )
+
+    started = answer(
+        "sandbox_run",
+        image="base",
+        name="mcp-box",
+        entrypoint="/bin/sh",
+        command=["-c", "exec sleep 3600"],
+        user="0:0",
+        memory_mib=128,
+        writable_mib=64,
+    )
+    ran = answer("sandbox_exec", sandbox="mcp-box", command=["echo", "over mcp"])
+    answer(
+        "fs_write", sandbox="mcp-box", path="/tmp/mcp.txt", content="written over MCP\n"
+    )
+    read = answer("fs_read", sandbox="mcp-box", path="/tmp/mcp.txt")
+    forked = answer("sandbox_fork", sandbox="mcp-box")
+    for name in [*forked["names"], "mcp-box"]:
+        answer("sandbox_remove", sandbox=name)
+    report["mcp_sandbox"] = started
+    report.check(
+        "tools over HTTP run a sandbox, exec, write and read a file, fork, and remove",
+        started["name"] == "mcp-box"
+        and ran["stdout"] == "over mcp\n"
+        and read["content"] == "written over MCP\n"
+        and len(forked["names"]) == 1,
+    )
+
+    current.command("project", "create", "other", "--profile", "operators")
+    value, failed = call("sandbox_list", url=f"{issuer}/v1/mcp/other")
+    report["mcp_other_project"] = value
+    report.check(
+        "the token acts in no project where the person holds no role",
+        failed and value["failure"] in ("permission_denied", "not_found"),
     )
 
 
