@@ -260,10 +260,15 @@ fn test_credentials_name_the_route_to_the_api_or_the_controllers() -> Result {
         Edge::parse("https://capsid.example:8443")?,
         Edge {
             host: "capsid.example".into(),
-            port: 8443
+            port: 8443,
+            authority: "capsid.example:8443".into(),
         }
     );
-    assert_eq!(Edge::parse("https://capsid.example")?.port, 443);
+    let usual = Edge::parse("https://capsid.example:443")?;
+    assert_eq!(
+        (usual.port, usual.authority.as_str()),
+        (443, "capsid.example")
+    );
     for url in [
         "http://capsid.example",
         "https://capsid.example/v1",

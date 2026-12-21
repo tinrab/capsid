@@ -86,8 +86,8 @@ struct Fake {
     // What tickets are good for, by host and ticket, once.
     tickets: Mutex<HashMap<(String, String), Entered>>,
     managed: watch::Sender<Arc<Managed>>,
-    // The hosts and clients of the requests to the API.
-    apis: Mutex<Vec<(String, String, IpAddr)>>,
+    // The hosts, clients, and origins of the requests to the API.
+    apis: Mutex<Vec<(String, IpAddr, String)>>,
 }
 
 impl Fake {
@@ -245,9 +245,9 @@ impl Upstream for Fake {
         })
     }
 
-    fn open_api(&self, host: String, origin: String, client: IpAddr) -> Opening<'_> {
+    fn open_api(&self, host: String, client: IpAddr, origin: String) -> Opening<'_> {
         Box::pin(async move {
-            lock(&self.apis).push((host, origin, client));
+            lock(&self.apis).push((host, client, origin));
             let (near, far) = io::duplex(1 << 16);
             tokio::spawn(async move {
                 let service = service_fn(|request| async { Ok::<_, hyper::Error>(api(request)) });
@@ -620,8 +620,8 @@ async fn test_the_api_gets_requests_as_the_client_wrote_them_but_never_delegates
         *lock(&world.fake.apis),
         [(
             "api.example".to_owned(),
+            IpAddr::from([127, 0, 0, 1]),
             "http://api.example".to_owned(),
-            IpAddr::from([127, 0, 0, 1])
         )]
     );
     Ok(())

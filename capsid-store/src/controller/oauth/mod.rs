@@ -84,7 +84,7 @@ pub struct PendingSignIn {
 }
 
 // What changes with a step of a pending sign-in.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct SignInStep<'a> {
     pub state_sha256: Option<&'a str>,
 
@@ -94,11 +94,11 @@ pub struct SignInStep<'a> {
 // How a refresh token turned out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refreshed {
-    Renewed(Session),
+    Renewed(Box<Session>),
 
     // An older token of the session came back: someone else may hold it, so
     // the session ends.
-    Reused(Session),
+    Reused,
 
     Unknown,
 }
@@ -261,7 +261,7 @@ impl ControllerStore {
             }
 
             tx.commit()?;
-            return Ok(Refreshed::Reused(session));
+            return Ok(Refreshed::Reused);
         }
 
         let granted = session
@@ -277,7 +277,7 @@ impl ControllerStore {
         records::execute(&tx, RETIRE_REFRESH, [id])?;
         add_refresh(&tx, id, rotation.refresh_sha256)?;
         tx.commit()?;
-        Ok(Refreshed::Renewed(session))
+        Ok(Refreshed::Renewed(Box::new(session)))
     }
 
     // The session a refresh token belongs to, current or not.

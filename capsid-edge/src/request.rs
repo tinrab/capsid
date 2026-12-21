@@ -17,7 +17,7 @@ use hyper::{
     client::conn::http1,
     header::{self, HeaderName, HeaderValue},
     http::uri,
-    upgrade,
+    upgrade::{self, OnUpgrade},
 };
 use hyper_util::rt::TokioIo;
 use tokio::io;
@@ -274,17 +274,7 @@ async fn handle(
         return Err(Refusal::Moving);
     }
 
-    if response.status() == StatusCode::SWITCHING_PROTOCOLS {
-        let (Some(mut protocol), Some(client)) = (protocol, upgraded) else {
-            return Err(Refusal::Failed);
-        };
-        if let Some(chosen) = hop::take_upgrade(response.headers_mut()) {
-            protocol = chosen;
-        }
-
-        let replica_side = upgrade::on(&mut response);
-        hop::strip(response.headers_mut()).map_err(|_| Refusal::Failed)?;
-        announce(response.headers_mut(), &protocol);
+    if let Some((client, replica_side)) = switched(&mut response, protocol, upgraded)? {
         tokio::spawn(async move {
             let _held = (lease, replica);
             if let Ok((client, replica)) = tokio::try_join!(client, replica_side) {
@@ -293,14 +283,42 @@ async fn handle(
                 let _ = net::relay(&mut client, &mut TokioIo::new(replica)).await;
             }
         });
-        let body = Empty::new().map_err(|never| match never {}).boxed();
-        return Ok(response.map(|_| body));
+        return Ok(response.map(|_| empty()));
     }
 
-    // A server may advertise a protocol in an ordinary response.
-    hop::take_upgrade(response.headers_mut());
-    hop::strip(response.headers_mut()).map_err(|_| Refusal::Failed)?;
     Ok(response.map(|incoming| Download::new(incoming, clock, meter, replica).boxed()))
+}
+
+// Readies the response to a request that asked to switch to `protocol`.
+// Once the server switched, the response names the protocol it chose, and
+// the client's and the server's upgrades come back to be joined.
+pub(crate) fn switched(
+    response: &mut Response<Incoming>,
+    protocol: Option<HeaderValue>,
+    client: Option<OnUpgrade>,
+) -> Result<Option<(OnUpgrade, OnUpgrade)>, Refusal> {
+    if response.status() != StatusCode::SWITCHING_PROTOCOLS {
+        // A server may advertise a protocol in an ordinary response.
+        hop::take_upgrade(response.headers_mut());
+        hop::strip(response.headers_mut()).map_err(|_| Refusal::Failed)?;
+        return Ok(None);
+    }
+
+    let (Some(mut protocol), Some(client)) = (protocol, client) else {
+        return Err(Refusal::Failed);
+    };
+    if let Some(chosen) = hop::take_upgrade(response.headers_mut()) {
+        protocol = chosen;
+    }
+
+    let server = upgrade::on(&mut *response);
+    hop::strip(response.headers_mut()).map_err(|_| Refusal::Failed)?;
+    announce(response.headers_mut(), &protocol);
+    Ok(Some((client, server)))
+}
+
+pub(crate) fn empty() -> ResponseBody {
+    Empty::new().map_err(|never| match never {}).boxed()
 }
 
 fn failed(error: &hyper::Error, clock: &Clock) -> Refusal {

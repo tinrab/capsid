@@ -361,7 +361,16 @@ fn admit(
     }))
 }
 
-// A person signed in through a provider, at home in the provider's project.
+// The caller of a session the API just opened.
+pub(crate) fn session_caller(
+    store: &mut ControllerStore,
+    session: Session,
+    now: UnixMillis,
+) -> Result<Caller> {
+    select(store, session_identity(session), None, now)
+}
+
+// A session of a grant works only at the origin of the API it was granted for.
 fn granted_at(session: &Session, origin: Option<&str>) -> bool {
     match (&session.grant, origin) {
         (Some(grant), Some(origin)) => oauth::serves(origin, &grant.resource),
@@ -369,6 +378,7 @@ fn granted_at(session: &Session, origin: Option<&str>) -> bool {
     }
 }
 
+// A person signed in through a provider, at home in the provider's project.
 fn session_identity(session: Session) -> Identity {
     let groups = session
         .groups

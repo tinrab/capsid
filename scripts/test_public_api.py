@@ -3,10 +3,10 @@
 the internet would: a URL with a certificate the client trusts, commands,
 copies, and TCP forwards through any edge, to whichever controller leads.
 People sign in there in a browser: an OAuth client registers, a person allows
-it, its token works sandboxes over MCP's streamable HTTP, and its tokens
-refresh and end; `capsid login --url` signs in the same way."""
+it, the client runs commands in sandboxes over MCP's streamable HTTP with its
+token, and its tokens refresh and end; `capsid login --url` signs in the same
+way."""
 
-import base64
 import hashlib
 import http.client
 import itertools
@@ -26,7 +26,7 @@ from acceptance_http import unused_port
 from acceptance_suite import REPO, suite
 from cli_session import FAILURE, CliSession
 from cluster_fixture import free_endpoint
-from oidc_fixture import OidcProvider
+from oidc_fixture import OidcProvider, b64url
 
 DOMAIN = "capsid.localhost"
 
@@ -85,7 +85,7 @@ def certificate(directory, name):
     return ca
 
 
-def status(port, path, trusted, headers=None):
+def edge_status(port, path, trusted, headers=None):
     """The status of a GET through the edge at `port`."""
     context = ssl.create_default_context(cafile=trusted)
     with socket.create_connection(("127.0.0.1", port), timeout=30) as raw:
@@ -150,8 +150,7 @@ class Browser:
 
 
 def challenge(verifier):
-    digest = hashlib.sha256(verifier.encode()).digest()
-    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+    return b64url(hashlib.sha256(verifier.encode()).digest())
 
 
 def query(url):
@@ -311,7 +310,7 @@ def main():
         )
         report.check(
             "a request without a bearer is refused",
-            status(followers[0].edge, "/v1/whoami", trusted) == 401,
+            edge_status(followers[0].edge, "/v1/whoami", trusted) == 401,
         )
 
         agent.command(
@@ -365,7 +364,7 @@ def main():
             "may not" in refused.stderr,
         )
 
-        signed_in(report, current, followers[0].edge, trusted)
+        browser_sign_in(report, current, followers[0].edge, trusted)
 
         # The leader stops with its edge; the others reach its successor. The
         # sandbox may have been on the stopped node, so only the API is asked.
@@ -384,7 +383,7 @@ def main():
         report.succeed()
 
 
-def signed_in(report, current, edge, trusted):
+def browser_sign_in(report, current, edge, trusted):
     """A person signs in at the edge, once for a registered client and once
     for the CLI."""
     root = report.root
@@ -581,6 +580,8 @@ def signed_in(report, current, edge, trusted):
         if line.startswith("To sign in, open "):
             link = line.removeprefix("To sign in, open ").strip()
             break
+    if link is None:
+        raise RuntimeError("capsid login --url printed no link")
     _, callback = browser.follow(link, "http://127.0.0.1:")
     with urllib.request.urlopen(callback, timeout=30) as answer:
         answer.read()
@@ -599,7 +600,7 @@ def signed_in(report, current, edge, trusted):
 
 
 def over_mcp(report, current, browser, issuer, access):
-    """An MCP client over streamable HTTP works a sandbox with the person's
+    """An MCP client over streamable HTTP uses a sandbox with the person's
     access token, in the project its URL names."""
     endpoint = f"{issuer}/v1/mcp/ops"
     numbers = itertools.count(1)

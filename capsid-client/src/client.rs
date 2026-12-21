@@ -475,7 +475,7 @@ impl Client {
         let Endpoint::Https(https) = &self.endpoint else {
             return Ok(());
         };
-        for _ in 1..https.servers() {
+        for _ in 1..https.attempts() {
             let request = exchange::build(
                 self.request(Method::GET, route::HEALTH),
                 Full::new(Bytes::new()),
@@ -515,7 +515,7 @@ impl Client {
         deadline: Option<Duration>,
     ) -> Result<Buffered> {
         let attempts = match &self.endpoint {
-            Endpoint::Https(https) => https.servers(),
+            Endpoint::Https(https) => https.attempts(),
             _ => 1,
         };
         let mut attempt = 1;

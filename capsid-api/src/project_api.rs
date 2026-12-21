@@ -25,8 +25,8 @@ const RESPONSE_TIMEOUT: Duration = Duration::from_secs(25);
 // The API's routers for requests that workers forward: those of scripts and
 // sandboxes, each of which carries what it acts as in its extensions, and the
 // connections that edges open for clients on the internet, which carry a
-// bearer as on the network listener. `stop` ends the edges' connections when
-// the API stops.
+// bearer as on the network listener. `stop` ends the connections of edges and
+// sandboxes when the API stops.
 pub(crate) struct Forwarded {
     router: Router,
     network: Router,

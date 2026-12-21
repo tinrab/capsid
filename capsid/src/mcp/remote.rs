@@ -7,7 +7,7 @@ use rmcp::transport::{
     streamable_http_server::session::never::NeverSessionManager,
 };
 
-use super::Tools;
+use crate::mcp::Tools;
 
 // The tools over MCP's streamable HTTP, which the daemon serves at /v1/mcp.
 // No MCP session is kept, so any controller answers any request.

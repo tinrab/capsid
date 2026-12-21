@@ -72,7 +72,7 @@ The edge's certificate is one the public trusts, from [ACME](/docs/guides/serve-
 Commands, copies, and TCP forwards work through it: the controller carries their bytes itself, since a client on the internet can't reach a worker.
 The API sees the client's address as the edge saw it, so the limits on sign-ins hold for each client.
 
-A credentials file with `url` in place of `ca_certificate` and `servers` names the route; `capsid token create --url`, `capsid oidc sign-in-file --url`, and `capsid login --url URL --provider NAME` write one.
+A credentials file with `url` in place of `ca_certificate` and `servers` names the route; `capsid token create --url`, `capsid oidc sign-in-file --url`, and `capsid login --url URL` write one.
 The CLI checks the edge's certificate against the host's trusted roots, or `SSL_CERT_FILE` when it's set.
 
 ## People

@@ -16,8 +16,6 @@ const MAX_DOCUMENT_BYTES: usize = 5 * 1024;
 
 const DOCUMENT_TIMEOUT: Duration = Duration::from_secs(5);
 
-const HTTPS_PORT: u16 = 443;
-
 // What Capsid reads of a client's metadata document.
 #[derive(Debug, Deserialize)]
 pub struct Document {
@@ -39,7 +37,9 @@ pub struct Document {
 // the document has to name the URL it came from as its client ID.
 pub async fn fetch_document(client_id: &str, allowed: impl Fn(IpAddr) -> bool) -> Result<Document> {
     let url = document_url(client_id)?;
-    let port = url.port().unwrap_or(HTTPS_PORT);
+    let port = url
+        .port_or_known_default()
+        .ok_or_else(|| Error::invalid(format!("{client_id} names no port")))?;
     let mut builder = Client::builder()
         .timeout(DOCUMENT_TIMEOUT)
         .connect_timeout(DOCUMENT_TIMEOUT)
@@ -113,13 +113,12 @@ pub fn is_document_url(client_id: &str) -> bool {
 fn document_url(client_id: &str) -> Result<Url> {
     let invalid = || Error::invalid(format!("{client_id} is not the URL of a client's document"));
     let url = Url::parse(client_id).map_err(|error| invalid().with_source(error))?;
-    let segments = client_id
+    // The parser resolves dot segments, so they are looked for in the text.
+    let dotted = client_id
         .split_once("://")
         .map_or("", |(_, rest)| rest)
         .split('/')
-        .skip(1);
-    let dotted = segments
-        .clone()
+        .skip(1)
         .any(|segment| segment == "." || segment == "..");
     let usable = url.scheme() == "https"
         && url.host().is_some()

@@ -126,7 +126,8 @@ impl Browser {
 // A random value in base64url, for states, nonces, and PKCE verifiers.
 pub fn random() -> Result<String> {
     let mut bytes = [0; RANDOM_BYTES];
-    rand::fill(&mut bytes).map_err(|_| Error::busy("the system has no randomness to give"))?;
+    // no-slop-allow: no-discarded-error -- the error says only that the system's source failed
+    rand::fill(&mut bytes).map_err(|_| Error::internal("the system has no randomness to give"))?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 

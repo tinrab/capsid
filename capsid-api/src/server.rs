@@ -102,20 +102,22 @@ pub async fn serve(
         loopback: Arc::default(),
         caller: None,
     };
+    // The network listener, edges, and the MCP tools' loopback serve one
+    // router; `streams` ends the connections that edges, workers, and the
+    // loopback open when the API stops.
     let forwarded = router(state.clone(), Transport::Forwarded);
-    let edge = router(state.clone(), Transport::Network);
-    let edges = CancellationToken::new();
-    state.loopback.attach(edge.clone(), edges.clone());
+    let network_app = router(state.clone(), Transport::Network);
+    let streams = CancellationToken::new();
+    state.loopback.attach(network_app.clone(), streams.clone());
     state
         .cluster
         .attach_api(Arc::new(project_api::Forwarded::new(
             forwarded,
-            edge,
-            edges.clone(),
+            network_app.clone(),
+            streams.clone(),
         )));
     let network = {
-        let app = router(state.clone(), Transport::Network);
-        let (flag, state) = (config.api_listen, state.clone());
+        let (flag, state, app) = (config.api_listen, state.clone(), network_app);
         ServiceTask::<Error>::spawn("network API", move |stop| async move {
             serve_network(flag, state, app, stop).await;
             Ok(())
@@ -137,9 +139,10 @@ pub async fn serve(
     )
     .with_graceful_shutdown(shutdown)
     .await;
-    // The forwarded routers hold the API's state, and through it the control
-    // actor's channel, which must close for the daemon to stop.
-    edges.cancel();
+    // The routers the cluster and the loopback hold keep the API's state, and
+    // through it the control actor's channel, which must close for the daemon
+    // to stop.
+    streams.cancel();
     cluster.detach_api();
     loopback.detach();
     network.shutdown().await?;

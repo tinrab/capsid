@@ -12,7 +12,7 @@ pub use accept::{Accept, ErrorLog, admit, serve_connections, serve_with_permits}
 pub use bridge::{DRAIN_TIMEOUT, serve_bridged, splice};
 pub use frame::{read_frame, write_frame};
 pub use framed::{Framed, relay_framed, relay_framed_within};
-pub use http::{Upgrade, header, switching_protocols, upgrade, upgrade_request};
+pub use http::{Upgrade, header, switching_protocols, switching_to, upgrade, upgrade_request};
 pub use http_rules::{Policy, serve_rules, serve_rules_framed, serve_rules_to_guest};
 pub use relay::{
     Activity, IDLE_TIMEOUT, RELAY_BUFFER_BYTES, SESSION_LIFETIME, Tracked, copy, relay, relay_held,

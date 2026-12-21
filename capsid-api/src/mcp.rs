@@ -18,8 +18,8 @@ use tokio::io;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    ApiState, PeerSocket,
-    access::{Access, Routes},
+    ApiState, Connection, PeerSocket,
+    access::{self, Access, Routes},
     tls,
 };
 
@@ -77,8 +77,6 @@ impl Connect for Connector {
     }
 }
 
-type Connection = Option<Extension<ConnectInfo<PeerSocket>>>;
-
 async fn in_caller_project(
     state: ApiState,
     connection: Connection,
@@ -120,16 +118,11 @@ async fn serve(
         ));
     }
 
-    let token = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .map(|token| token.trim().to_owned())
-        .ok_or_else(|| {
-            Error::unsupported("MCP over HTTP acts with a bearer; run capsid mcp on this host")
-        })?;
+    let bearer = access::bearer(headers)?.ok_or_else(|| {
+        Error::unsupported("MCP over HTTP acts with a bearer; run capsid mcp on this host")
+    })?;
     let connector = state.loopback.connector(peer.loopback())?;
-    let client = Client::connected(Arc::new(connector), token, project);
+    let client = Client::connected(Arc::new(connector), bearer.encode(), project);
     request.extensions_mut().insert(client);
     Ok(state.mcp.serve(request).await)
 }

@@ -38,9 +38,6 @@ type Exchange = (
 
 const UPGRADE_TIMEOUT: Duration = Duration::from_secs(3);
 
-// Of the reason a controller gives for not switching.
-const MAX_REFUSAL_BYTES: usize = 64 * 1024;
-
 pub(crate) const MAX_ATTEMPTS: usize = 8;
 
 // Opens the node's transport to a controller and its TLS session, which names
@@ -150,15 +147,16 @@ async fn upgrade_once(
             }
             Upgrade::Refused(response) => {
                 let status = response.status();
-                let leader = header(response.headers(), LEADER_HEADER).map(str::to_owned);
-                let bytes = Limited::new(response.into_body(), MAX_REFUSAL_BYTES)
+                if status == StatusCode::MISDIRECTED_REQUEST {
+                    let leader = header(response.headers(), LEADER_HEADER).map(str::to_owned);
+                    return Err(Error::not_leader(leader));
+                }
+
+                let bytes = Limited::new(response.into_body(), route.response_limit())
                     .collect()
                     .await
                     .map_err(HttpError::Body)?
                     .to_bytes();
-                if status == StatusCode::MISDIRECTED_REQUEST {
-                    return Err(Error::not_leader(leader));
-                }
                 Err(Error::response(status, &bytes))
             }
         }

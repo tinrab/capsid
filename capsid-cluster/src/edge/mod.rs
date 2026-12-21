@@ -515,7 +515,7 @@ impl Upstream for Replicas {
         })
     }
 
-    fn open_api(&self, host: String, origin: String, client: IpAddr) -> Opening<'_> {
+    fn open_api(&self, host: String, client: IpAddr, origin: String) -> Opening<'_> {
         Box::pin(async move {
             let session = (*self.session.borrow())
                 .ok_or_else(|| Error::busy("the worker has no connection to a controller"))?;

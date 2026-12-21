@@ -30,7 +30,7 @@ use tokio::{
 use zeroize::Zeroizing;
 
 use crate::{
-    ApiState, PeerSocket,
+    ApiState, Connection,
     access::{Access, Routes},
     control::sign_in::{self as control, Found, Opened},
 };
@@ -148,17 +148,13 @@ impl SignIns {
 }
 
 // Starts a device grant at the provider and streams its code, then the
-// session once the person approves, or why the sign-in failed. Only the
-// leader runs one, since it ends by opening a session.
+// session once the person approves, or why the sign-in failed.
 async fn sign_in(
     state: ApiState,
-    connection: Option<Extension<ConnectInfo<PeerSocket>>>,
+    connection: Connection,
     Json(request): Json<SignInRequest>,
 ) -> Result<Response> {
-    if state.leadership.follows() {
-        return Err(Error::not_leader(state.leadership.leader_address()));
-    }
-
+    state.lead()?;
     let peer = connection.and_then(|Extension(ConnectInfo(peer))| peer.address());
     let slot = state.sign_ins.admit(peer)?;
     let Found { provider, secret } = state.controller.call(control::Find { request }).await?;
@@ -211,6 +207,15 @@ pub(crate) fn settings(provider: &Provider, secret: Option<Zeroizing<String>>) -
     }
 }
 
+// How a provider's claims name a person and their groups.
+pub(crate) fn mapping(provider: &Provider) -> Mapping {
+    Mapping {
+        name_claim: provider.name_claim.clone(),
+        groups_claim: provider.groups_claim.clone(),
+        domains: provider.domains.clone(),
+    }
+}
+
 fn ndjson(line: &SignInLine) -> serde_json::Result<Bytes> {
     let mut encoded = serde_json::to_vec(line)?;
     encoded.push(b'\n');
@@ -246,11 +251,7 @@ async fn finish(
     let claims = relying
         .verify(&id_token, UnixMillis::now().as_secs())
         .await?;
-    let person = claims.person(&Mapping {
-        name_claim: provider.name_claim.clone(),
-        groups_claim: provider.groups_claim.clone(),
-        domains: provider.domains.clone(),
-    })?;
+    let person = claims.person(&mapping(&provider))?;
     state
         .controller
         .call(control::Open {

@@ -2,7 +2,6 @@ use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
     OidcId, ProjectId, SessionId,
-    access::Bearer,
     edge::{Access, passes::Address},
     oauth::{Approved, Authorization, Client, Grant},
     oidc::Provider,
@@ -11,12 +10,11 @@ use capsid_model::{
 };
 use capsid_oidc::Person;
 use capsid_store::{ControllerStore, PendingSignIn, Refreshed, Rotation, SignInKey, SignInStep};
-use zeroize::Zeroizing;
 
 use crate::{
     control::{
         edge::{self, Ticket},
-        sign_in::{self, Granted, Opened},
+        sign_in::{self, Found, Granted, Opened},
     },
     tokens,
 };
@@ -49,32 +47,33 @@ impl Request for ResourceProject {
 }
 
 // One of those providers, with its client secret.
-pub(crate) struct Upstream {
+pub(crate) struct BrowserProvider {
     pub project: Option<ProjectId>,
 
     pub provider: OidcId,
 }
 
-impl Request for Upstream {
-    type Reply = sign_in::Found;
+impl Request for BrowserProvider {
+    type Reply = Found;
 
-    fn run(self, context: Context<'_>) -> Result<sign_in::Found> {
+    fn run(self, context: Context<'_>) -> Result<Found> {
         let store = context.store;
-        let provider = store
-            .browser_providers(self.project)?
-            .into_iter()
-            .find(|provider| provider.id == self.provider)
+        let provider = browser_provider(store, self.project, self.provider)?
             .ok_or_else(|| Error::not_found("no such provider takes sign-in in a browser here"))?;
-        let (provider, secret) =
-            store.sign_in_provider(context.keyring, provider.project, &provider.id.to_string())?;
-        let secret = secret
-            .map(|secret| String::from_utf8(secret.expose().to_vec()).map(Zeroizing::new))
-            .transpose()
-            .map_err(|error| {
-                Error::internal("an OIDC provider's client secret is not text").with_source(error)
-            })?;
-        Ok(sign_in::Found { provider, secret })
+        let id = provider.id.to_string();
+        sign_in::found(store, context.keyring, provider.project, &id)
     }
+}
+
+fn browser_provider(
+    store: &ControllerStore,
+    project: Option<ProjectId>,
+    id: OidcId,
+) -> Result<Option<Provider>> {
+    Ok(store
+        .browser_providers(project)?
+        .into_iter()
+        .find(|provider| provider.id == id))
 }
 
 pub(crate) struct Begin {
@@ -93,13 +92,13 @@ impl Request for Begin {
     }
 }
 
-pub(crate) struct Find {
+pub(crate) struct FindSignIn {
     pub key: SignInKey,
 
     pub digest: String,
 }
 
-impl Request for Find {
+impl Request for FindSignIn {
     type Reply = Option<PendingSignIn>;
 
     fn run(self, context: Context<'_>) -> Result<Option<PendingSignIn>> {
@@ -207,10 +206,7 @@ fn open(
     let approved = authorization
         .person
         .ok_or_else(|| Error::invalid("the sign-in has no person yet"))?;
-    let provider = store
-        .browser_providers(authorization.project)?
-        .into_iter()
-        .find(|provider| provider.id == approved.provider)
+    let provider = browser_provider(store, authorization.project, approved.provider)?
         .ok_or_else(|| Error::denied("the provider no longer takes sign-in in a browser"))?;
     let person = Person {
         name: approved.name,
@@ -256,8 +252,7 @@ impl Request for EnterRoute {
         let now = context.wall;
         let address: Address = self.authorization.redirect_uri.parse()?;
         let opened = open(context.store, self.authorization, None, now)?;
-        let bearer = Bearer::parse(&opened.bearer)?;
-        let caller = tokens::authenticate(context.store, Some(&bearer), None, None, now)?;
+        let caller = tokens::session_caller(context.store, opened.session, now)?;
         edge::Open { caller, address }.run(context)
     }
 }
@@ -342,11 +337,11 @@ impl Request for Register {
     }
 }
 
-pub(crate) struct Registered {
+pub(crate) struct RegisteredClient {
     pub id: String,
 }
 
-impl Request for Registered {
+impl Request for RegisteredClient {
     type Reply = Option<Client>;
 
     fn run(self, context: Context<'_>) -> Result<Option<Client>> {

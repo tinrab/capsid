@@ -79,7 +79,8 @@ pub const BLOB_ALPN: &[u8] = b"capsid-blob-v1";
 
 pub const ATTACHMENT_PROTOCOL: &str = "capsid-worker-attachment-v1";
 
-// An edge's connection to the leader that carries one request to the API.
+// A connection to the leader that carries one request to the API, which an
+// edge opens for a client or a sandbox's worker for the sandbox.
 pub const API_PROTOCOL: &str = "capsid-api-v1";
 
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);

@@ -20,7 +20,7 @@ use tokio_rustls::{
     TlsConnector,
     rustls::{ClientConfig, pki_types::ServerName},
 };
-use url::Url;
+use url::{Position, Url};
 use zeroize::Zeroizing;
 
 use crate::{Attachment, Error, Result};
@@ -140,7 +140,7 @@ impl Credentials {
             (None, Some(_)) if !self.servers.is_empty() => {}
             _ => {
                 return Err(Error::invalid(
-                    "credentials name the API's url, or its CA certificate and servers",
+                    "credentials name the API's URL, or its CA certificate and servers",
                 ));
             }
         }
@@ -224,6 +224,9 @@ impl Credentials {
 struct Edge {
     host: String,
     port: u16,
+    // The host, with the port unless it's 443, as the edge names the API's
+    // origin by it.
+    authority: String,
 }
 
 impl Edge {
@@ -246,7 +249,12 @@ impl Edge {
 
         let host = parsed.host_str().ok_or_else(invalid)?.to_owned();
         let port = parsed.port_or_known_default().ok_or_else(invalid)?;
-        Ok(Self { host, port })
+        let authority = parsed[Position::BeforeHost..Position::AfterPort].to_owned();
+        Ok(Self {
+            host,
+            port,
+            authority,
+        })
     }
 }
 
@@ -285,11 +293,12 @@ impl Https {
     }
 
     // The name an edge finds the route to the API by.
-    pub(crate) fn host(&self) -> Option<&str> {
-        self.edge.as_ref().map(|edge| edge.host.as_str())
+    pub(crate) fn authority(&self) -> Option<&str> {
+        self.edge.as_ref().map(|edge| edge.authority.as_str())
     }
 
-    pub(crate) fn servers(&self) -> usize {
+    // A request may try each controller once, or the edge once.
+    pub(crate) fn attempts(&self) -> usize {
         self.servers.len().max(1)
     }
 
@@ -329,13 +338,31 @@ impl Https {
     }
 
     async fn connect_edge(&self, edge: &Edge) -> Result<Attachment> {
-        let address = format!("{}:{}", edge.host, edge.port);
         let name = ServerName::try_from(edge.host.clone())
             .map_err(|error| Error::invalid("invalid API host").with_source(error))?;
+        let address = format!("{}:{}", edge.host, edge.port);
+        self.dial(&address, name, &edge.host).await
+    }
+
+    async fn connect_to(&self, server: &Server) -> Result<Attachment> {
+        let name = ServerName::try_from(capsid_identity::controller_name(server.node))
+            .map_err(|error| Error::invalid("invalid controller name").with_source(error))?;
+        let claimed = format!("controller {}", server.node);
+        self.dial(&server.address, name, &claimed).await
+    }
+
+    // Connects to `address`, then checks over TLS that it is the server
+    // `name` names.
+    async fn dial(
+        &self,
+        address: &str,
+        name: ServerName<'static>,
+        claimed: &str,
+    ) -> Result<Attachment> {
         let stream = with_deadline(
             CONNECT_TIMEOUT,
             &format!("connect to {address}"),
-            TcpStream::connect(&address),
+            TcpStream::connect(address),
         )
         .await?
         .map_err(|error| {
@@ -348,40 +375,7 @@ impl Https {
         )
         .await?
         .map_err(|error| {
-            Error::denied(format!("{} did not prove it is {}", address, edge.host))
-                .with_source(error)
-        })?;
-        Ok(Box::new(stream))
-    }
-
-    async fn connect_to(&self, server: &Server) -> Result<Attachment> {
-        let name = ServerName::try_from(capsid_identity::controller_name(server.node))
-            .map_err(|error| Error::invalid("invalid controller name").with_source(error))?;
-        let stream = with_deadline(
-            CONNECT_TIMEOUT,
-            &format!("connect to {}", server.address),
-            TcpStream::connect(&server.address),
-        )
-        .await?
-        .map_err(|error| {
-            Error::failure(
-                io_category(&error),
-                format!("connect to {}", server.address),
-            )
-            .with_source(error)
-        })?;
-        let stream = with_deadline(
-            CONNECT_TIMEOUT,
-            &format!("TLS with {}", server.address),
-            TlsConnector::from(Arc::clone(&self.config)).connect(name, stream),
-        )
-        .await?
-        .map_err(|error| {
-            Error::denied(format!(
-                "{} did not prove it is controller {}",
-                server.address, server.node
-            ))
-            .with_source(error)
+            Error::denied(format!("{address} did not prove it is {claimed}")).with_source(error)
         })?;
         Ok(Box::new(stream))
     }

@@ -2,8 +2,9 @@ use std::iter;
 
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
+use capsid_host::secret::{Keyring, Value};
 use capsid_model::{
-    SessionId,
+    ProjectId, SessionId,
     access::{Action, Bearer, Object, ObjectKind, Principal, Subject, Verb},
     activity::Entry,
     api::route,
@@ -45,16 +46,31 @@ impl Request for Find {
             .map(|path| store.find_project(path))
             .transpose()?
             .map(|project| project.id);
-        let (provider, secret) =
-            store.sign_in_provider(context.keyring, project, &self.request.provider)?;
-        let secret = secret
-            .map(|secret| String::from_utf8(secret.expose().to_vec()).map(Zeroizing::new))
-            .transpose()
-            .map_err(|error| {
-                Error::internal("an OIDC provider's client secret is not text").with_source(error)
-            })?;
-        Ok(Found { provider, secret })
+        found(store, context.keyring, project, &self.request.provider)
     }
+}
+
+// A provider by its name or ID, with its client secret, which the store keeps
+// as bytes.
+pub(crate) fn found(
+    store: &ControllerStore,
+    keyring: &Keyring,
+    project: Option<ProjectId>,
+    name: &str,
+) -> Result<Found> {
+    let (provider, secret) = store.sign_in_provider(keyring, project, name)?;
+    Ok(Found {
+        provider,
+        secret: secret.map(text).transpose()?,
+    })
+}
+
+fn text(secret: Value) -> Result<Zeroizing<String>> {
+    String::from_utf8(secret.expose().to_vec())
+        .map(Zeroizing::new)
+        .map_err(|error| {
+            Error::internal("an OIDC provider's client secret is not text").with_source(error)
+        })
 }
 
 // Opens a session for a person the provider vouched for, once they hold a

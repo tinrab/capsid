@@ -8,8 +8,8 @@ use std::{
 };
 
 use axum::{
-    Json,
-    extract::connect_info::Connected,
+    Extension, Json,
+    extract::{ConnectInfo, connect_info::Connected},
     http::{HeaderMap, header},
     response::{IntoResponse, Response},
     serve,
@@ -108,6 +108,8 @@ impl Connected<serve::IncomingStream<'_, UnixListener>> for PeerSocket {
     }
 }
 
+pub(crate) type Connection = Option<Extension<ConnectInfo<PeerSocket>>>;
+
 #[derive(Clone)]
 pub(crate) struct ApiState {
     pub(crate) keyring: Keyring,
@@ -160,6 +162,14 @@ impl ApiState {
         self.caller
             .as_deref()
             .ok_or_else(|| Error::internal("an API call ran outside a request"))
+    }
+
+    // Sign-ins run only on the leader, since they end by opening a session.
+    pub(crate) fn lead(&self) -> Result<()> {
+        if self.leadership.follows() {
+            return Err(Error::not_leader(self.leadership.leader_address()));
+        }
+        Ok(())
     }
 
     pub(crate) async fn call<R: Request>(&self, request: R) -> Result<R::Reply> {

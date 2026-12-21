@@ -127,6 +127,7 @@ routes! {
         OIDC_PROVIDERS = "/v1/oidc-providers";
         SIGN_IN = "/v1/sign-in";
         SESSIONS = "/v1/sessions";
+        CURRENT_SESSION_SSH_CERTIFICATE = "/v1/sessions/current/ssh-certificate";
         // OAuth at the route to the API: the metadata of RFC 8414 and RFC
         // 9728, the steps of a sign-in in a browser, and the client's
         // endpoints.
@@ -143,7 +144,6 @@ routes! {
         // MCP over streamable HTTP, acting in the caller's project or in
         // the one MCP_PROJECT names.
         MCP = "/v1/mcp";
-        CURRENT_SESSION_SSH_CERTIFICATE = "/v1/sessions/current/ssh-certificate";
         ACCESS = "/v1/access";
         ACCESS_REVOKE = "/v1/access/revoke";
         ROLES = "/v1/roles";
@@ -162,11 +162,11 @@ routes! {
 
     items {
         PROJECT, project = "/v1/projects/{target}" (target);
-        MCP_PROJECT, mcp_project = "/v1/mcp/{project}" (project);
         PROJECT_REMOVE, project_remove = "/v1/projects/{target}/remove" (target);
         PROJECT_SUSPEND, project_suspend = "/v1/projects/{target}/suspend" (target);
         PROJECT_RESUME, project_resume = "/v1/projects/{target}/resume" (target);
         PROJECT_ROTATE_KEY, project_rotate_key = "/v1/projects/{target}/rotate-key" (target);
+        MCP_PROJECT, mcp_project = "/v1/mcp/{project}" (project);
         TOKEN, token = "/v1/tokens/{target}" (target);
         TOKEN_REVOKE, token_revoke = "/v1/tokens/{target}/revoke" (target);
         ROLE, role = "/v1/roles/{name}" (name);

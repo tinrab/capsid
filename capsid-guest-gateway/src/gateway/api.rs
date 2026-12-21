@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use axum::{
     body::{self, Body},
     extract::{Path, RawQuery, Request, State},
-    http::{HeaderMap, HeaderName, HeaderValue, StatusCode},
+    http::{HeaderName, HeaderValue, StatusCode},
     response::Response,
 };
 use capsid_authority::MAX_READ_WAIT;
@@ -16,9 +16,8 @@ use capsid_host::{
 use capsid_membership::load_membership;
 use capsid_model::{api::DELEGATION_HEADER, cluster::Role, script::SCRIPT_HEADER};
 use capsid_protocol::guest::PATH_PREFIX;
-use hyper::{client::conn::http1, header, upgrade};
+use hyper::{client::conn::http1, upgrade};
 use hyper_util::rt::TokioIo;
-use tokio::io;
 
 use crate::{
     api::{ApiReply, ApiRequest, ApiStream, MAX_API_REQUEST_BYTES},
@@ -55,12 +54,21 @@ pub(crate) async fn forward(
         )));
     }
 
+    let gateway = &context.gateway;
+    let session = (*gateway.session.borrow())
+        .ok_or_else(|| Error::busy("the worker has no connection to a controller"))?;
     let path = match query {
         Some(query) => format!("{PATH_PREFIX}/{path}?{query}"),
         None => format!("{PATH_PREFIX}/{path}"),
     };
     if let Some(protocol) = hop::take_upgrade(request.headers_mut()) {
-        return stream(&context, script, path, protocol, request).await;
+        let head = ApiStream {
+            session,
+            instance: instance.id,
+            attempt: instance.attempt,
+            script,
+        };
+        return stream(&context, head, path, protocol, request).await;
     }
 
     let (parts, body) = request.into_parts();
@@ -77,9 +85,6 @@ pub(crate) async fn forward(
             Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned()))
         })
         .collect();
-    let gateway = &context.gateway;
-    let session = (*gateway.session.borrow())
-        .ok_or_else(|| Error::busy("the worker has no connection to a controller"))?;
     let request = ApiRequest {
         session,
         instance: instance.id,
@@ -100,21 +105,12 @@ pub(crate) async fn forward(
 // bytes.
 async fn stream(
     context: &Context,
-    script: Option<String>,
+    head: ApiStream,
     path: String,
     protocol: HeaderValue,
     mut request: Request,
 ) -> Result<Response> {
-    let instance = &context.attempt.instance;
     let gateway = &context.gateway;
-    let session = (*gateway.session.borrow())
-        .ok_or_else(|| Error::busy("the worker has no connection to a controller"))?;
-    let head = ApiStream {
-        session,
-        instance: instance.id,
-        attempt: instance.attempt,
-        script,
-    };
     let named = protocol
         .to_str()
         .map_err(|error| Error::invalid("invalid Upgrade header").with_source(error))?
@@ -151,41 +147,28 @@ async fn stream(
                 .map_err(|error| {
                     Error::internal("HTTP handshake with the leader failed").with_source(error)
                 })?;
-        tokio::spawn(connection.with_upgrades());
+        tokio::spawn(async move {
+            let _ = connection.with_upgrades().await;
+        });
         Ok::<_, Error>(net::upgrade(&mut sender, upstream, &named).await?)
     };
-    let api = match with_deadline(API_TIMEOUT, "project API", opening).await?? {
+    let mut api = match with_deadline(API_TIMEOUT, "project API", opening).await?? {
         Upgrade::Switched(api) => api,
         Upgrade::Refused(refused) => {
-            let (parts, body) = refused.into_parts();
-            let mut response = Response::new(Body::new(body));
-            *response.status_mut() = parts.status;
-            copy_headers(parts.headers, response.headers_mut());
-            return Ok(response);
+            let (mut parts, body) = refused.into_parts();
+            hop::strip(&mut parts.headers)?;
+            return Ok(Response::from_parts(parts, Body::new(body)));
         }
     };
 
     let guest = upgrade::on(&mut request);
     tokio::spawn(async move {
         if let Ok(guest) = guest.await {
-            let (mut guest, mut api) = (TokioIo::new(guest), api);
-            let _ = io::copy_bidirectional(&mut guest, &mut api).await;
+            // An exec session may sit idle as long as its program does.
+            let _ = net::copy(&mut TokioIo::new(guest), &mut api).await;
         }
     });
-    let mut response = Response::new(Body::empty());
-    *response.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
-    let headers = response.headers_mut();
-    headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
-    headers.insert(header::UPGRADE, protocol);
-    Ok(response)
-}
-
-fn copy_headers(from: HeaderMap, to: &mut HeaderMap) {
-    for (name, value) in &from {
-        if !hop::is_hop_by_hop(name.as_str()) {
-            to.append(name, value.clone());
-        }
-    }
+    Ok(net::switching_to(protocol))
 }
 
 fn response(reply: ApiReply) -> Result<Response> {
@@ -208,9 +191,7 @@ fn response(reply: ApiReply) -> Result<Response> {
 
 #[cfg(test)]
 mod tests {
-    use capsid_model::{api::DELEGATION_HEADER, script::SCRIPT_HEADER};
-
-    use super::forwarded;
+    use super::*;
 
     #[test]
     fn test_a_forward_passes_neither_a_bearer_nor_a_wish_for_delegation() {

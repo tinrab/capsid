@@ -70,7 +70,8 @@ pub use control::resume_project;
 pub use mcp::Mcp;
 pub use server::{Config, bind, serve};
 pub(crate) use state::{
-    ApiState, OCTET_STREAM, PeerSocket, client_disconnected, octet_stream, proxy_session,
+    ApiState, Connection, OCTET_STREAM, PeerSocket, client_disconnected, octet_stream,
+    proxy_session,
 };
 
 pub const UPLOAD_CONCURRENCY: u32 = 2;

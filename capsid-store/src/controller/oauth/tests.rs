@@ -139,11 +139,10 @@ fn test_a_refresh_token_turns_once_and_an_old_one_ends_the_session() -> Result {
     );
     assert_eq!(store.refresh_token_session("r2")?, Some(granted.id));
 
-    let Refreshed::Reused(ended) = store.refresh_session("r1", rotation("client", "r3"), NOW)?
-    else {
-        panic!("an old token ends the session");
-    };
-    assert_eq!(ended.revoked_at, Some(NOW));
+    assert_eq!(
+        store.refresh_session("r1", rotation("client", "r3"), NOW)?,
+        Refreshed::Reused
+    );
     assert_eq!(store.authenticate_session(granted.id, "second", NOW)?, None);
     assert_eq!(
         store.refresh_session("r2", rotation("client", "r3"), NOW)?,

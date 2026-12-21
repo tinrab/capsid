@@ -1,10 +1,16 @@
 use capsid_core::units::{DAY_MS, HOUR_MS, MINUTE_MS};
 use serde::{Deserialize, Serialize};
+use url::{Position, Url};
 
 use crate::{OidcId, ProjectId, api::route, time::UnixMillis};
 
-// The client `capsid login --url` signs in as, through a loopback redirect.
+// The client `capsid login --url` signs in as, through a loopback redirect
+// on a port of its own choosing.
 pub const CLI_CLIENT: &str = "capsid";
+
+pub const CLI_CALLBACK_PATH: &str = "/callback";
+
+pub const CLI_REDIRECT: &str = "http://127.0.0.1/callback";
 
 // The client an edge sends a browser to sign in as, on a route for people:
 // once the person signed in, the API sends the browser back to the route
@@ -13,6 +19,18 @@ pub const EDGE_CLIENT: &str = "edge";
 
 // The only scope: what a grant may do comes from the person's roles.
 pub const SCOPE: &str = "capsid";
+
+// The response type, grant types, and PKCE method the server takes, and the
+// authentication of a client without a secret, the only kind it serves.
+pub const CODE: &str = "code";
+
+pub const AUTHORIZATION_CODE: &str = "authorization_code";
+
+pub const REFRESH_TOKEN: &str = "refresh_token";
+
+pub const S256: &str = "S256";
+
+pub const PUBLIC_CLIENT: &str = "none";
 
 pub const ACCESS_TTL_MS: u64 = HOUR_MS;
 
@@ -71,10 +89,10 @@ impl ServerMetadata {
             token_endpoint: at(route::OAUTH_TOKEN),
             revocation_endpoint: at(route::OAUTH_REVOKE),
             registration_endpoint: at(route::OAUTH_REGISTER),
-            response_types_supported: strings(&["code"]),
-            grant_types_supported: strings(&["authorization_code", "refresh_token"]),
-            code_challenge_methods_supported: strings(&["S256"]),
-            token_endpoint_auth_methods_supported: strings(&["none"]),
+            response_types_supported: strings(&[CODE]),
+            grant_types_supported: strings(&[AUTHORIZATION_CODE, REFRESH_TOKEN]),
+            code_challenge_methods_supported: strings(&[S256]),
+            token_endpoint_auth_methods_supported: strings(&[PUBLIC_CLIENT]),
             scopes_supported: strings(&[SCOPE]),
             client_id_metadata_document_supported: true,
             authorization_response_iss_parameter_supported: true,
@@ -257,15 +275,17 @@ pub fn redirects_to(registered: &[String], redirect_uri: &str) -> bool {
     })
 }
 
-// A loopback redirect without its port: the host and the path.
-fn loopback(uri: &str) -> Option<(&str, &str)> {
-    let rest = uri.strip_prefix("http://")?;
-    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-    let host = match authority.strip_prefix('[') {
-        Some(bracketed) => &authority[..bracketed.find(']')? + 2],
-        None => authority.split(':').next()?,
-    };
-    matches!(host, "localhost" | "127.0.0.1" | "[::1]").then_some((host, path))
+// A loopback redirect without its port: the host, and the path with its
+// query. One with a user or a fragment is not a loopback redirect.
+fn loopback(uri: &str) -> Option<(String, String)> {
+    let url = Url::parse(uri).ok()?;
+    let host = url.host_str()?;
+    let plain = url.scheme() == "http"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.fragment().is_none();
+    (plain && matches!(host, "localhost" | "127.0.0.1" | "[::1]"))
+        .then(|| (host.to_owned(), url[Position::BeforePath..].to_owned()))
 }
 
 // Whether a resource a client asked for is the API at `origin`, or a path of
@@ -276,10 +296,14 @@ pub fn serves(origin: &str, resource: &str) -> bool {
         .is_some_and(|path| path.is_empty() || path.starts_with('/'))
 }
 
+pub fn is_loopback(uri: &str) -> bool {
+    loopback(uri).is_some()
+}
+
 // Whether every redirect of a client leads to the machine of the person who
 // allows it, which any program there can listen on.
 pub fn only_loopback(registered: &[String]) -> bool {
-    registered.iter().all(|uri| loopback(uri).is_some())
+    registered.iter().all(|uri| is_loopback(uri))
 }
 
 #[cfg(test)]
@@ -301,6 +325,9 @@ mod tests {
             ("https://claude.ai/api/mcp/auth_callback/", false),
             ("https://claude.ai:8443/api/mcp/auth_callback", false),
             ("http://localhost.evil.example/callback", false),
+            ("http://localhost:1@evil.example/callback", false),
+            ("http://localhost@evil.example/callback", false),
+            ("http://localhost:53682/callback#x", false),
         ] {
             assert_eq!(redirects_to(&registered, uri), expected, "{uri}");
         }

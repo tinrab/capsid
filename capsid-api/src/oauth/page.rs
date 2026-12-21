@@ -6,7 +6,7 @@ use axum::{
 };
 use capsid_model::{
     api::route,
-    oauth::{self, Authorization, CLI_CLIENT},
+    oauth::{self, Authorization},
     oidc::Provider,
 };
 use url::Url;
@@ -57,10 +57,8 @@ pub(crate) fn consent(authorization: &Authorization, state: &str) -> Response {
         .person
         .as_ref()
         .map_or("you", |person| person.name.as_str());
-    let source = if client.id.starts_with("https://") {
+    let source = if capsid_oidc::is_document_url(&client.id) {
         format!("Its description is at {}.", escape(&host(&client.id)))
-    } else if client.id == CLI_CLIENT {
-        String::new()
     } else {
         "It registered itself; nobody checked its name.".to_owned()
     };

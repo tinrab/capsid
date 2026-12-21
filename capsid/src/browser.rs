@@ -6,7 +6,9 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     access::{Principal, Whoami},
     api::route,
-    oauth::{CLI_CLIENT, REQUEST_TTL_MS, TokenReply},
+    oauth::{
+        AUTHORIZATION_CODE, CLI_CALLBACK_PATH, CLI_CLIENT, CODE, REQUEST_TTL_MS, S256, TokenReply,
+    },
     oidc::Session,
 };
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
@@ -16,8 +18,6 @@ use tokio::{
     process, time,
 };
 use url::{Url, form_urlencoded};
-
-const CALLBACK_PATH: &str = "/callback";
 
 const MAX_REQUEST_BYTES: usize = 8 * 1024;
 
@@ -58,7 +58,7 @@ pub(crate) async fn sign_in(credentials: &Credentials) -> Result<(Session, Strin
         .trim_end_matches('/');
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let redirect_uri = format!(
-        "http://127.0.0.1:{}{CALLBACK_PATH}",
+        "http://127.0.0.1:{}{CLI_CALLBACK_PATH}",
         listener.local_addr()?.port()
     );
     // A resource in a project offers that project's providers too.
@@ -79,12 +79,12 @@ pub(crate) async fn sign_in(credentials: &Credentials) -> Result<(Session, Strin
         .map_err(|error| Error::invalid("the API's URL is not a URL").with_source(error))?;
     authorize
         .query_pairs_mut()
-        .append_pair("response_type", "code")
+        .append_pair("response_type", CODE)
         .append_pair("client_id", CLI_CLIENT)
         .append_pair("redirect_uri", &redirect_uri)
         .append_pair("state", &state)
         .append_pair("code_challenge", &capsid_oidc::challenge(&verifier))
-        .append_pair("code_challenge_method", "S256")
+        .append_pair("code_challenge_method", S256)
         .append_pair("resource", &resource);
     eprintln!("To sign in, open {authorize}");
     if !open(authorize.as_str()).await {
@@ -104,28 +104,32 @@ pub(crate) async fn sign_in(credentials: &Credentials) -> Result<(Session, Strin
         .post_form(
             route::OAUTH_TOKEN,
             &[
-                ("grant_type", "authorization_code"),
-                ("code", &code),
+                ("grant_type", AUTHORIZATION_CODE),
+                (CODE, &code),
                 ("redirect_uri", &redirect_uri),
                 ("client_id", CLI_CLIENT),
                 ("code_verifier", &verifier),
             ],
         )
         .await?;
+    let session = session(credentials, &reply.access_token).await?;
+    Ok((session, reply.access_token))
+}
 
+// The session a new access token belongs to.
+async fn session(credentials: &Credentials, token: &str) -> Result<Session> {
     let mut signed_in = credentials.clone();
-    signed_in.token = Some(reply.access_token.clone());
+    signed_in.token = Some(token.to_owned());
     let client = Client::https(&signed_in)?;
     let whoami: Whoami = client.get(route::WHOAMI).await?;
     let Principal::Person { session, .. } = whoami.principal else {
         return Err(Error::internal("the token endpoint gave no session"));
     };
     let sessions: Vec<Session> = client.get(route::SESSIONS).await?;
-    let session = sessions
+    sessions
         .into_iter()
         .find(|known| known.id == session)
-        .ok_or_else(|| Error::internal("the new session is not among the person's"))?;
-    Ok((session, reply.access_token))
+        .ok_or_else(|| Error::internal("the new session is not among the person's"))
 }
 
 // Waits for the browser to come back with the code of this sign-in.
@@ -136,7 +140,7 @@ async fn callback(listener: &TcpListener, state: &str) -> Result<String> {
             continue;
         };
         let Some(query) = target
-            .strip_prefix(CALLBACK_PATH)
+            .strip_prefix(CLI_CALLBACK_PATH)
             .and_then(|rest| rest.strip_prefix('?'))
         else {
             let _ = answer(&mut stream, "404 Not Found", "").await;

@@ -18,6 +18,7 @@ use capsid_model::{
     time::UnixMillis,
 };
 use clap::{Args, Subcommand};
+use url::Url;
 
 use crate::{
     browser, context,
@@ -144,13 +145,14 @@ fn context_name(context: Option<&str>, credentials: &Credentials, sign_in: &Sign
         return context.to_owned();
     }
 
-    let host = credentials.url.as_deref().map(|url| {
-        let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-        rest.split(['/', ':'])
-            .next()
-            .unwrap_or(rest)
-            .replace('.', "-")
-    });
+    let host = credentials
+        .url
+        .as_deref()
+        .and_then(|url| Url::parse(url).ok())
+        .and_then(|url| {
+            let host = url.host_str()?;
+            Some(host.replace(|character: char| !character.is_ascii_alphanumeric(), "-"))
+        });
     sign_in
         .provider
         .clone()

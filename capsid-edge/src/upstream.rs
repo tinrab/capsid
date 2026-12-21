@@ -79,7 +79,7 @@ pub trait Upstream: Send + Sync + 'static {
 
     // A connection to the leader's API for one request to `host`, the route's
     // host, from a client at `client` that reached the edge at `origin`.
-    fn open_api(&self, host: String, origin: String, client: IpAddr) -> Opening<'_>;
+    fn open_api(&self, host: String, client: IpAddr, origin: String) -> Opening<'_>;
 
     // Changes a ticket for a pass to the routes for people on `host`.
     fn enter(&self, host: String, ticket: String) -> Entering<'_>;

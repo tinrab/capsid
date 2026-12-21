@@ -117,7 +117,8 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-kms`: the operations of a project's KMS keys on `aws-lc-rs`: key generation for each type, AES-256-GCM with the project, key, version, and the caller's context as associated data, signatures and HMACs, data keys, and the `capsid:v<N>:` text of ciphertexts and signatures.
   The leader runs it; no key leaves the controller store.
 - `capsid-acme`: the ACME client the leader orders edge certificates with, over `instant-acme` and the workspace's `reqwest`: account registration, orders through TLS-ALPN-01, renewal information, and `Challenges`, the digests of the challenges waiting for an edge to answer.
-- `capsid-oidc`: the relying party the leader signs people in with: an OpenID Connect provider's discovery document and keys, the device authorization grant, and RS256 and ES256 ID tokens checked on `aws-lc-rs`, with the claims that name a person and their groups.
+- `capsid-oidc`: the relying party the leader signs people in with: an OpenID Connect provider's discovery document and keys, the device authorization grant, the authorization code grant with PKCE for a sign-in in a browser, and RS256 and ES256 ID tokens checked on `aws-lc-rs`, with the claims that name a person and their groups.
+  It fetches the metadata documents of OAuth clients whose IDs are URLs, only from public addresses.
 - `capsid-runtime`: the instance runtimes: Firecracker commands, through the jailer or, on a confined host, the `confine` task in `firecracker::confine`, which shuts the VMM in its VM directory with no capabilities, configuration with the balloon that gives freed guest memory back, and snapshots, the `Guest` check that a worker boots only its own guest assets' kernel and runtime disk, the gVisor bundle and launcher in `gvisor`, the Docker `Engine` and its probes, the host runtime's unpacking, namespaces, and mounts in `host`, the guest `Channel`, the `Drivers` a host discovers, with the systemd manager its attempts run under, and the boot `Artifact` records with their integrity checks.
   Its `Error` carries a `Category` and the Docker client's errors, classified by HTTP status.
 - `capsid-task`: the command line of the internal helper tasks, `Task`, `TaskKind`, and `Invocation`, with which the binary re-executes itself as a supervisor, a preparer, a network helper, or the `join` task that a user unit starts in the worker's namespaces, and `spawn_helper`, which launches one.
@@ -150,6 +151,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   Its `certificates` module keeps the ACME account and the certificates of route hosts, with their keys sealed under the keyring's root, and plans what to order, renew, or check.
   Its `ssh_gateway` module keeps the SSH gateway's host key and the key that certifies people's sessions, each sealed under the keyring's root, and finds the SSH authority whose key signed a certificate.
   Its `oidc` module keeps the OIDC providers people sign in through, with their client secrets sealed under the keyring's root, and `sessions` the sessions of people who signed in, by the SHA-256 of their bearers.
+  Its `oauth` module keeps the sign-ins in browsers until their clients redeem their codes, the clients that registered, and the refresh tokens of OAuth grants, which rotate and end their session when an old one comes back.
   Its `testing` feature exposes the store fixtures that the higher crates' tests use.
 - `capsid-error`: the host's `Error` and `Result`, their categories, `ImageError`, and the conversions from every lower crate's error.
 - `capsid-fault`: the fault points that acceptance suites trigger; they compile to nothing unless the `fault-injection` feature is on.
@@ -211,6 +213,8 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-api`: the HTTP API on the Unix socket and the TLS network listener, with API tokens, roles, and authorization, and the same router for the requests that scripts and sandboxes forward, which act as the script or the sandbox's workload with the roles granted to it.
   Its `ssh` module is the SSH gateway a controller serves at `--ssh-listen`: certificates from projects' SSH authorities sign in as the `ssh/AUTHORITY/PRINCIPAL` subject, with the cluster's host key from the controller store, and the login names the sandbox; shells and commands run as exec sessions, the `sftp` subsystem as `capsid fs` operations, and `direct-tcpip` as TCP attachments to any port on the sandbox's loopback but the guest API's.
   Its `sign_in` module runs a person's sign-in on the leader as one streamed request: the device code, then the session once the provider vouches for a person who holds a role.
+  Its `oauth` module makes the leader an OAuth 2.1 server at the route to the API: a person signs in at a provider in a browser and allows a client, such as an MCP client, the CLI's `login --url`, or an edge for a route for people, which gets a session bound to the API's origin.
+  Its `mcp` module serves the `capsid` binary's MCP tools over streamable HTTP at `/v1/mcp`, each request through a client that acts with the caller's bearer over a loopback connection to the network router.
   A session's bearer acts as the person with the groups they signed in with, through the API and, with a certificate of the session, the SSH gateway.
   Its handlers return `capsid_error::Error`, whose `IntoResponse` lives in `capsid-error`.
 
@@ -221,6 +225,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   `capsid build` runs in the CLI: it imports the context as a bundle, starts a sandbox of the build image, streams `capsid-build` through exec, and copies the result out to import it.
   `capsid dev`, in `dev/`, runs a repository's code from its `capsid.toml`: `lock` evaluates the packages in a sandbox of Nix and walks their closure over the binary caches, `build` stores the archives in the `nix-store` dataset and asks the controller (`POST /v1/nix-layers`, in `capsid-api`) for the layer before running the steps, runs mount a snapshot of the tree from the `dev-src-NAME` dataset, and an instance is a child project with the file's services and a box that each push brings up to date.
   `capsid mcp`, in `mcp/`, serves sandboxes, their files, and checkpoints as MCP tools over standard input and output with `rmcp`, through the same client and helpers as the commands; a failed tool answers with the failure body, and `exit.rs` gives each failure category its exit code.
+  `mcp/remote.rs` hands the same tools to the daemon, which serves them over HTTP with the client of each request.
 
 ### Other directories
 

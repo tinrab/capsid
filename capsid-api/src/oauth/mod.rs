@@ -1,6 +1,6 @@
 mod page;
 
-use std::{net::IpAddr, slice};
+use std::net::IpAddr;
 
 use axum::{
     Extension, Json,
@@ -18,13 +18,14 @@ use capsid_model::{
     api::route,
     edge::passes::{ENTER_PATH, TICKET_PARAMETER},
     oauth::{
-        self, Authorization, CLI_CLIENT, CODE_TTL_MS, Client, EDGE_CLIENT, REQUEST_TTL_MS,
-        Registered, Registration, ResourceMetadata, SCOPE, ServerMetadata, TokenReply, Upstream,
+        self, AUTHORIZATION_CODE, Authorization, CLI_CLIENT, CLI_REDIRECT, CODE, CODE_TTL_MS,
+        Client, EDGE_CLIENT, PUBLIC_CLIENT, REFRESH_TOKEN, REQUEST_TTL_MS, Registered,
+        Registration, ResourceMetadata, S256, SCOPE, ServerMetadata, TokenReply, Upstream,
     },
     oidc::Session,
     time::UnixMillis,
 };
-use capsid_oidc::{Browser, Mapping};
+use capsid_oidc::Browser;
 use capsid_store::{PendingSignIn, Refreshed, SignInKey};
 use percent_encoding::percent_decode_str;
 use serde::Deserialize;
@@ -32,10 +33,10 @@ use url::Url;
 use zeroize::Zeroizing;
 
 use crate::{
-    ApiState, PeerSocket,
+    ApiState, Connection,
     access::{Access, Routes},
-    control::{oauth as control, sign_in::Opened},
-    sign_in::settings,
+    control::oauth as control,
+    sign_in::{mapping, settings},
     tokens::{new_secret, secret_digest},
 };
 
@@ -49,19 +50,15 @@ const CLI_NAME: &str = "The Capsid CLI";
 
 const EDGE_NAME: &str = "A page for people";
 
-// The CLI listens on a loopback port of its own choosing.
-const CLI_REDIRECT: &str = "http://127.0.0.1/callback";
-
 // What a registration may hold.
 const MAX_REDIRECT_URIS: usize = 8;
 
 const MAX_CLIENT_NAME_BYTES: usize = 128;
 
-const AUTHORIZATION_CODE: &str = "authorization_code";
+// The titles of pages that end a sign-in which can't go back to its client.
+const REFUSED: &str = "This app can't sign you in";
 
-const REFRESH_TOKEN: &str = "refresh_token";
-
-type Connection = Option<Extension<ConnectInfo<PeerSocket>>>;
+const STOPPED: &str = "This sign-in can't go on";
 
 // Where the client reached the API through an edge; OAuth runs only there,
 // since its URLs must be ones that browsers and clients on the internet trust.
@@ -84,13 +81,6 @@ fn address(connection: &Connection) -> Option<IpAddr> {
 
 fn peer(connection: &Connection) -> Option<String> {
     address(connection).map(|address| address.to_string())
-}
-
-fn lead(state: &ApiState) -> Result<()> {
-    if state.leadership.follows() {
-        return Err(Error::not_leader(state.leadership.leader_address()));
-    }
-    Ok(())
 }
 
 // The challenge to a request at the route to the API without a valid
@@ -161,7 +151,15 @@ struct Return<'a> {
     issuer: &'a str,
 }
 
-impl Return<'_> {
+impl<'a> Return<'a> {
+    fn of(authorization: &'a Authorization) -> Self {
+        Self {
+            redirect_uri: &authorization.redirect_uri,
+            state: authorization.state.as_deref(),
+            issuer: &authorization.issuer,
+        }
+    }
+
     fn with(&self, pairs: &[(&str, &str)]) -> Response {
         let Ok(mut url) = Url::parse(self.redirect_uri) else {
             return page::refusal("The client's address is not a URL", self.redirect_uri);
@@ -186,28 +184,24 @@ async fn authorize(
     connection: Connection,
     Query(query): Query<AuthorizeQuery>,
 ) -> Response {
-    let issuer = match lead(&state).and_then(|()| issuer(&connection)) {
+    let issuer = match state.lead().and_then(|()| issuer(&connection)) {
         Ok(issuer) => issuer,
         Err(error) => return error.into_response(),
     };
     let client = match find_client(&state, &connection, &issuer, &query.client_id).await {
         Ok(client) => client,
-        Err(error) => {
-            return page::refusal("This app can't sign you in", &error.report().to_string());
-        }
+        Err(error) => return page::refusal(REFUSED, &error.report().to_string()),
     };
     let redirect_uri = match redirect_uri(&state, &client, query.redirect_uri.as_deref()).await {
         Ok(uri) => uri,
-        Err(error) => {
-            return page::refusal("This app can't sign you in", &error.report().to_string());
-        }
+        Err(error) => return page::refusal(REFUSED, &error.report().to_string()),
     };
     let back = Return {
         redirect_uri: &redirect_uri,
         state: query.state.as_deref(),
         issuer: &issuer,
     };
-    if query.response_type != "code" {
+    if query.response_type != CODE {
         return back.error("unsupported_response_type", "the server issues codes only");
     }
 
@@ -216,7 +210,7 @@ async fn authorize(
         &query.code_challenge,
         query.code_challenge_method.as_deref(),
     ) {
-        (Some(challenge), Some("S256")) if !challenge.is_empty() => challenge.clone(),
+        (Some(challenge), Some(S256)) if !challenge.is_empty() => challenge.clone(),
         _ if client.id == EDGE_CLIENT => String::new(),
         _ => return back.error("invalid_request", "PKCE with S256 is required"),
     };
@@ -292,8 +286,8 @@ async fn begin(state: &ApiState, mut authorization: Authorization) -> Result<Res
         ));
     }
 
-    let handle = capsid_oidc::random()?;
-    let cookie = capsid_oidc::random()?;
+    let handle = new_secret()?;
+    let cookie = new_secret()?;
     authorization.browser = secret_digest(&cookie);
     let id = secret_digest(&handle);
     state
@@ -370,7 +364,7 @@ async fn find_client(
     if !capsid_oidc::is_document_url(id) {
         return state
             .controller
-            .call(control::Registered { id: id.to_owned() })
+            .call(control::RegisteredClient { id: id.to_owned() })
             .await?
             .ok_or_else(|| Error::not_found(format!("no client {id} is registered")));
     }
@@ -384,26 +378,31 @@ async fn find_client(
     let document =
         capsid_oidc::fetch_document(id, |address| network::is_public(address).unwrap_or(false))
             .await?;
-    if document
-        .token_endpoint_auth_method
-        .as_deref()
-        .is_some_and(|method| method != "none")
-    {
+    if !public_client(document.token_endpoint_auth_method.as_deref()) {
         return Err(Error::unsupported(
             "a client signs in to the token endpoint without credentials of its own here",
         ));
     }
 
     check_redirects(&document.redirect_uris)?;
-    let name = document
-        .client_name
-        .filter(|name| !name.is_empty() && name.len() <= MAX_CLIENT_NAME_BYTES)
-        .unwrap_or_else(|| NAMELESS_CLIENT.to_owned());
     Ok(Client {
         id: id.to_owned(),
-        name,
+        name: client_name(document.client_name),
         redirect_uris: document.redirect_uris,
     })
+}
+
+// Whether a client authenticates to the token endpoint the only way this
+// server takes: without a secret.
+fn public_client(method: Option<&str>) -> bool {
+    method.is_none_or(|method| method == PUBLIC_CLIENT)
+}
+
+// The name a client claims, which consent pages show.
+fn client_name(claimed: Option<String>) -> String {
+    claimed
+        .filter(|name| !name.is_empty() && name.len() <= MAX_CLIENT_NAME_BYTES)
+        .unwrap_or_else(|| NAMELESS_CLIENT.to_owned())
 }
 
 // A client's redirects are HTTPS, or HTTP on a loopback address.
@@ -416,8 +415,7 @@ fn check_redirects(uris: &[String]) -> Result<()> {
 
     for uri in uris {
         let usable = Url::parse(uri).is_ok_and(|url| {
-            url.fragment().is_none()
-                && (url.scheme() == "https" || oauth::only_loopback(slice::from_ref(uri)))
+            url.fragment().is_none() && (url.scheme() == "https" || oauth::is_loopback(uri))
         });
         if !usable {
             return Err(Error::invalid(format!(
@@ -436,7 +434,7 @@ async fn to_provider(
 ) -> Result<Response> {
     let found = state
         .controller
-        .call(control::Upstream {
+        .call(control::BrowserProvider {
             project: pending.authorization.project,
             provider,
         })
@@ -476,7 +474,6 @@ async fn pick_provider(
     headers: HeaderMap,
     Form(form): Form<ProviderForm>,
 ) -> Result<Response> {
-    lead(&state)?;
     let pending = pending(&state, &headers, SignInKey::Handle, &form.request).await?;
     to_provider(&state, pending, form.provider).await
 }
@@ -488,10 +485,11 @@ async fn pending(
     key: SignInKey,
     value: &str,
 ) -> Result<PendingSignIn> {
+    state.lead()?;
     let expired = || Error::not_found("this sign-in has ended; start it again from the app");
     let pending = state
         .controller
-        .call(control::Find {
+        .call(control::FindSignIn {
             key,
             digest: secret_digest(value),
         })
@@ -502,6 +500,12 @@ async fn pending(
         return Err(expired());
     }
     Ok(pending)
+}
+
+// Ends a sign-in that is done; one the store fails to remove expires on its
+// own.
+async fn forget(state: &ApiState, id: String) {
+    let _ = state.controller.call(control::Remove { id }).await;
 }
 
 fn cookie(headers: &HeaderMap) -> Option<String> {
@@ -533,22 +537,11 @@ async fn callback(
     headers: HeaderMap,
     Query(query): Query<CallbackQuery>,
 ) -> Response {
-    let pending = match lead(&state) {
-        Ok(()) => pending(&state, &headers, SignInKey::State, &query.state).await,
-        Err(error) => Err(error),
-    };
-    let mut pending = match pending {
+    let mut pending = match pending(&state, &headers, SignInKey::State, &query.state).await {
         Ok(pending) => pending,
-        Err(error) => {
-            return page::refusal("This sign-in can't go on", &error.report().to_string());
-        }
+        Err(error) => return page::refusal(STOPPED, &error.report().to_string()),
     };
     let authorization = &pending.authorization;
-    let back = Return {
-        redirect_uri: &authorization.redirect_uri,
-        state: authorization.state.as_deref(),
-        issuer: &authorization.issuer,
-    };
     let approved = match (&query.code, &query.error) {
         (Some(code), None) => approve(&state, &connection, authorization, &query.state, code).await,
         _ => Err(Error::denied("the provider did not sign the person in")),
@@ -556,13 +549,8 @@ async fn callback(
     let approved = match approved {
         Ok(approved) => approved,
         Err(error) => {
-            let _ = state
-                .controller
-                .call(control::Remove {
-                    id: pending.id.clone(),
-                })
-                .await;
-            return back.error("access_denied", &error.report().to_string());
+            forget(&state, pending.id.clone()).await;
+            return Return::of(authorization).error("access_denied", &error.report().to_string());
         }
     };
     pending.authorization.person = Some(approved);
@@ -583,7 +571,7 @@ async fn callback(
         .await
     {
         Ok(()) => shown,
-        Err(error) => page::refusal("This sign-in can't go on", &error.report().to_string()),
+        Err(error) => page::refusal(STOPPED, &error.report().to_string()),
     }
 }
 
@@ -601,7 +589,7 @@ async fn approve(
     let _slot = state.sign_ins.admit(address(connection))?;
     let found = state
         .controller
-        .call(control::Upstream {
+        .call(control::BrowserProvider {
             project: authorization.project,
             provider: upstream.provider,
         })
@@ -620,11 +608,7 @@ async fn approve(
     let claims = relying
         .redeem(code, &callback, &browser, UnixMillis::now().as_secs())
         .await?;
-    let person = claims.person(&Mapping {
-        name_claim: provider.name_claim.clone(),
-        groups_claim: provider.groups_claim.clone(),
-        domains: provider.domains.clone(),
-    })?;
+    let person = claims.person(&mapping(&provider))?;
     state
         .controller
         .call(control::Approve { provider, person })
@@ -635,7 +619,7 @@ async fn approve(
 // which the edge changes for a pass.
 async fn enter_route(state: &ApiState, pending: PendingSignIn) -> Response {
     let PendingSignIn { id, authorization } = pending;
-    let _ = state.controller.call(control::Remove { id }).await;
+    forget(state, id).await;
     let page = authorization.redirect_uri.clone();
     let entered = async {
         let ticket = state
@@ -659,13 +643,9 @@ async fn enter_route(state: &ApiState, pending: PendingSignIn) -> Response {
 // Gives the client its code.
 async fn issue(state: &ApiState, mut pending: PendingSignIn) -> Response {
     let authorization = pending.authorization.clone();
-    let back = Return {
-        redirect_uri: &authorization.redirect_uri,
-        state: authorization.state.as_deref(),
-        issuer: &authorization.issuer,
-    };
+    let back = Return::of(&authorization);
     let issued = async {
-        let code = capsid_oidc::random()?;
+        let code = new_secret()?;
         pending.authorization.expires_at = UnixMillis::now().after(CODE_TTL_MS);
         state
             .controller
@@ -678,7 +658,7 @@ async fn issue(state: &ApiState, mut pending: PendingSignIn) -> Response {
         Ok::<_, Error>(code)
     };
     match issued.await {
-        Ok(code) => back.with(&[("code", &code)]),
+        Ok(code) => back.with(&[(CODE, &code)]),
         Err(error) => back.error("server_error", &error.report().to_string()),
     }
 }
@@ -691,34 +671,17 @@ struct ConsentForm {
 }
 
 async fn consent(state: ApiState, headers: HeaderMap, Form(form): Form<ConsentForm>) -> Response {
-    let pending = match lead(&state) {
-        Ok(()) => pending(&state, &headers, SignInKey::State, &form.state).await,
-        Err(error) => Err(error),
-    };
-    let pending = match pending {
+    let pending = match pending(&state, &headers, SignInKey::State, &form.state).await {
         Ok(pending) if pending.authorization.person.is_some() => pending,
-        Ok(_) => return page::refusal("This sign-in can't go on", "Nobody has signed in yet."),
-        Err(error) => {
-            return page::refusal("This sign-in can't go on", &error.report().to_string());
-        }
+        Ok(_) => return page::refusal(STOPPED, "Nobody has signed in yet."),
+        Err(error) => return page::refusal(STOPPED, &error.report().to_string()),
     };
     if form.decision == "allow" {
         return issue(&state, pending).await;
     }
 
-    let _ = state
-        .controller
-        .call(control::Remove {
-            id: pending.id.clone(),
-        })
-        .await;
-    let authorization = &pending.authorization;
-    Return {
-        redirect_uri: &authorization.redirect_uri,
-        state: authorization.state.as_deref(),
-        issuer: &authorization.issuer,
-    }
-    .error("access_denied", "the person did not allow the client")
+    forget(&state, pending.id).await;
+    Return::of(&pending.authorization).error("access_denied", "the person did not allow the client")
 }
 
 #[derive(Deserialize)]
@@ -751,38 +714,28 @@ fn refuse(error: &str, description: &str) -> Response {
     (status, [(header::CACHE_CONTROL, "no-store")], Json(refusal)).into_response()
 }
 
-async fn token(state: ApiState, form: Result<Form<TokenForm>, FormRejection>) -> Response {
-    if let Err(error) = lead(&state) {
-        return error.into_response();
-    }
-
+async fn token(state: ApiState, form: Result<Form<TokenForm>, FormRejection>) -> Result<Response> {
+    state.lead()?;
     let Ok(Form(form)) = form else {
-        return refuse("invalid_request", "the request is not a form");
+        return Ok(refuse("invalid_request", "the request is not a form"));
     };
-    let issued = match form.grant_type.as_str() {
+    match form.grant_type.as_str() {
         AUTHORIZATION_CODE => redeem(&state, form).await,
         REFRESH_TOKEN => refresh(&state, form).await,
-        _ => {
-            return refuse(
-                "unsupported_grant_type",
-                "the server takes codes and refresh tokens",
-            );
-        }
-    };
-    match issued {
-        Ok(Ok(reply)) => ([(header::CACHE_CONTROL, "no-store")], Json(reply)).into_response(),
-        Ok(Err(refusal)) => refusal,
-        Err(error) => error.into_response(),
+        _ => Ok(refuse(
+            "unsupported_grant_type",
+            "the server takes codes and refresh tokens",
+        )),
     }
 }
 
-async fn redeem(state: &ApiState, form: TokenForm) -> Result<Result<TokenReply, Response>> {
-    let invalid = |description: &str| Ok(Err(refuse("invalid_grant", description)));
+async fn redeem(state: &ApiState, form: TokenForm) -> Result<Response> {
+    let invalid = |description: &str| Ok(refuse("invalid_grant", description));
     let (Some(code), Some(verifier)) = (&form.code, &form.code_verifier) else {
-        return Ok(Err(refuse(
+        return Ok(refuse(
             "invalid_request",
             "a code and its verifier are required",
-        )));
+        ));
     };
     let Some(authorization) = state
         .controller
@@ -812,7 +765,7 @@ async fn redeem(state: &ApiState, form: TokenForm) -> Result<Result<TokenReply, 
     let granted = refresh
         .as_ref()
         .map(|refresh| control::granted(&authorization, secret_digest(refresh)));
-    let opened: Opened = match state
+    let opened = match state
         .controller
         .call(control::Redeem {
             authorization,
@@ -823,15 +776,15 @@ async fn redeem(state: &ApiState, form: TokenForm) -> Result<Result<TokenReply, 
         Ok(opened) => opened,
         Err(error) => return invalid(&error.report().to_string()),
     };
-    Ok(Ok(reply(&opened.session, opened.bearer, refresh)))
+    Ok(reply(&opened.session, opened.bearer, refresh))
 }
 
-async fn refresh(state: &ApiState, form: TokenForm) -> Result<Result<TokenReply, Response>> {
+async fn refresh(state: &ApiState, form: TokenForm) -> Result<Response> {
     let (Some(refresh), Some(client)) = (&form.refresh_token, &form.client_id) else {
-        return Ok(Err(refuse(
+        return Ok(refuse(
             "invalid_request",
             "a refresh token and the client's ID are required",
-        )));
+        ));
     };
     let secret = new_secret()?;
     let next = new_secret()?;
@@ -845,35 +798,31 @@ async fn refresh(state: &ApiState, form: TokenForm) -> Result<Result<TokenReply,
             access_expires_at: UnixMillis::now().after(oauth::ACCESS_TTL_MS),
         })
         .await?;
-    match refreshed {
+    let refused = match refreshed {
         Refreshed::Renewed(session) => {
             let bearer = Bearer::Session {
                 id: session.id,
                 secret,
             }
             .encode();
-            Ok(Ok(reply(&session, bearer, Some(next))))
+            return Ok(reply(&session, bearer, Some(next)));
         }
-        Refreshed::Reused(_) => Ok(Err(refuse(
-            "invalid_grant",
-            "the refresh token was used before, so its session has ended",
-        ))),
-        Refreshed::Unknown => Ok(Err(refuse(
-            "invalid_grant",
-            "the refresh token is unknown or its session has ended",
-        ))),
-    }
+        Refreshed::Reused => "the refresh token was used before, so its session has ended",
+        Refreshed::Unknown => "the refresh token is unknown or its session has ended",
+    };
+    Ok(refuse("invalid_grant", refused))
 }
 
-fn reply(session: &Session, access_token: String, refresh_token: Option<String>) -> TokenReply {
+fn reply(session: &Session, access_token: String, refresh_token: Option<String>) -> Response {
     let expires_at = session.access_expires_at.unwrap_or(session.expires_at);
-    TokenReply {
+    let reply = TokenReply {
         access_token,
         token_type: "Bearer".to_owned(),
         expires_in: expires_at.duration_since(UnixMillis::now()).as_secs(),
         refresh_token,
         scope: SCOPE.to_owned(),
-    }
+    };
+    ([(header::CACHE_CONTROL, "no-store")], Json(reply)).into_response()
 }
 
 #[derive(Deserialize)]
@@ -884,15 +833,15 @@ struct RevokeForm {
 
 // RFC 7009: ends the session of an access or refresh token, and answers the
 // same whether the token was known or not.
-async fn revoke(state: ApiState, form: Result<Form<RevokeForm>, FormRejection>) -> Response {
-    if let Err(error) = lead(&state) {
-        return error.into_response();
-    }
-
+async fn revoke(
+    state: ApiState,
+    form: Result<Form<RevokeForm>, FormRejection>,
+) -> Result<Response> {
+    state.lead()?;
     let Ok(Form(form)) = form else {
-        return refuse("invalid_request", "the request is not a form");
+        return Ok(refuse("invalid_request", "the request is not a form"));
     };
-    let revoked = match Bearer::parse(&form.token) {
+    match Bearer::parse(&form.token) {
         Ok(Bearer::Session { id, secret }) => {
             state
                 .controller
@@ -900,36 +849,26 @@ async fn revoke(state: ApiState, form: Result<Form<RevokeForm>, FormRejection>) 
                     id,
                     secret_sha256: secret_digest(&secret),
                 })
-                .await
+                .await?;
         }
-        Ok(Bearer::Token { .. }) => Ok(()),
+        Ok(Bearer::Token { .. }) => {}
         Err(_) => {
             state
                 .controller
                 .call(control::RevokeRefresh {
                     refresh_sha256: secret_digest(&form.token),
                 })
-                .await
+                .await?;
         }
-    };
-    match revoked {
-        Ok(()) => StatusCode::OK.into_response(),
-        Err(error) => error.into_response(),
     }
+    Ok(StatusCode::OK.into_response())
 }
 
 // RFC 7591, for public clients only.
-async fn register(state: ApiState, Json(registration): Json<Registration>) -> Response {
-    if let Err(error) = lead(&state) {
-        return error.into_response();
-    }
-
-    let refused = |description: &str| refuse("invalid_client_metadata", description);
-    if registration
-        .token_endpoint_auth_method
-        .as_deref()
-        .is_some_and(|method| method != "none")
-    {
+async fn register(state: ApiState, Json(registration): Json<Registration>) -> Result<Response> {
+    state.lead()?;
+    let refused = |description: &str| Ok(refuse("invalid_client_metadata", description));
+    if !public_client(registration.token_endpoint_auth_method.as_deref()) {
         return refused("only public clients, with the method none, register here");
     }
 
@@ -937,51 +876,36 @@ async fn register(state: ApiState, Json(registration): Json<Registration>) -> Re
         .grant_types
         .iter()
         .any(|grant| grant != AUTHORIZATION_CODE && grant != REFRESH_TOKEN)
-        || registration
-            .response_types
-            .iter()
-            .any(|kind| kind != "code")
+        || registration.response_types.iter().any(|kind| kind != CODE)
     {
         return refused("a client takes codes and refresh tokens only");
     }
 
     if let Err(error) = check_redirects(&registration.redirect_uris) {
-        return refuse("invalid_redirect_uri", &error.report().to_string());
+        return Ok(refuse("invalid_redirect_uri", &error.report().to_string()));
     }
 
-    let name = registration
-        .client_name
-        .filter(|name| !name.is_empty() && name.len() <= MAX_CLIENT_NAME_BYTES)
-        .unwrap_or_else(|| NAMELESS_CLIENT.to_owned());
-    let id = match capsid_oidc::random() {
-        Ok(id) => id,
-        Err(error) => return Error::from(error).into_response(),
-    };
     let client = Client {
-        id,
-        name,
+        id: new_secret()?,
+        name: client_name(registration.client_name),
         redirect_uris: registration.redirect_uris,
     };
-    if let Err(error) = state
+    state
         .controller
         .call(control::Register {
             client: client.clone(),
         })
-        .await
-    {
-        return error.into_response();
-    }
-
+        .await?;
     let registered = Registered {
         client_id: client.id,
         client_id_issued_at: UnixMillis::now().as_secs(),
         client_name: client.name,
         redirect_uris: client.redirect_uris,
-        token_endpoint_auth_method: "none".to_owned(),
+        token_endpoint_auth_method: PUBLIC_CLIENT.to_owned(),
         grant_types: vec![AUTHORIZATION_CODE.to_owned(), REFRESH_TOKEN.to_owned()],
-        response_types: vec!["code".to_owned()],
+        response_types: vec![CODE.to_owned()],
     };
-    (StatusCode::CREATED, Json(registered)).into_response()
+    Ok((StatusCode::CREATED, Json(registered)).into_response())
 }
 
 fn see_other(location: &str) -> Response {

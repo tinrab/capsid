@@ -2,9 +2,9 @@ use capsid_core::{ErrorReport as _, diagnostic};
 use capsid_error::Error;
 use capsid_host::net::{self, hop};
 use capsid_model::api::DELEGATION_HEADER;
-use http_body_util::{BodyExt as _, Empty};
+use http_body_util::BodyExt as _;
 use hyper::{
-    Request, Response, StatusCode, Version,
+    Request, Response, Version,
     body::Incoming,
     client::conn::http1,
     header::{self, HeaderValue},
@@ -15,7 +15,7 @@ use hyper_util::rt::TokioIo;
 use crate::{
     body::ResponseBody,
     refusal::Refusal,
-    request::{self, Client, Context, MAX_HEADER_BYTES},
+    request::{self, Client, Context, MAX_HEADER_BYTES, empty, switched},
 };
 
 // Sends a request to the leader's API over a connection of its own, which the
@@ -53,7 +53,7 @@ pub(crate) async fn answer(
 
     let stream = context
         .upstream
-        .open_api(host.to_owned(), origin, address)
+        .open_api(host.to_owned(), address, origin)
         .await
         .map_err(|error| {
             diagnostic::warning!("the API through the edge: {}", error.report());
@@ -71,32 +71,20 @@ pub(crate) async fn answer(
         .send_request(Request::from_parts(parts, incoming))
         .await
         .map_err(|_| Refusal::Failed)?;
-    if response.status() == StatusCode::SWITCHING_PROTOCOLS {
-        let (Some(mut protocol), Some(client)) = (protocol, upgraded) else {
-            return Err(Refusal::Failed);
-        };
-        if let Some(chosen) = hop::take_upgrade(response.headers_mut()) {
-            protocol = chosen;
-        }
-
-        let api = upgrade::on(&mut response);
-        hop::strip(response.headers_mut()).map_err(|_| Refusal::Failed)?;
-        request::announce(response.headers_mut(), &protocol);
+    if let Some((client, api)) = switched(&mut response, protocol, upgraded)? {
         tokio::spawn(async move {
             if let Ok((client, api)) = tokio::try_join!(client, api) {
-                // Either side may close it at any time.
-                let _ = net::relay(&mut TokioIo::new(client), &mut TokioIo::new(api)).await;
+                // An exec session may sit idle as long as its person does;
+                // the API bounds it, so the edge only copies.
+                let _ = net::copy(&mut TokioIo::new(client), &mut TokioIo::new(api)).await;
             }
         });
-        let body = Empty::new().map_err(|never| match never {}).boxed();
-        return Ok(response.map(|_| body));
+        return Ok(response.map(|_| empty()));
     }
 
-    hop::take_upgrade(response.headers_mut());
-    hop::strip(response.headers_mut()).map_err(|_| Refusal::Failed)?;
     Ok(response.map(|incoming| {
         incoming
-            .map_err(|error| Error::invalid("the API's answer broke off").with_source(error))
+            .map_err(|error| Error::internal("the API's response broke off").with_source(error))
             .boxed()
     }))
 }

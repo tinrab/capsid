@@ -56,7 +56,7 @@ impl Client {
         let builder = match &self.endpoint {
             // A sign-in file carries no bearer until its person signs in.
             Endpoint::Https(https) => {
-                let builder = builder.header(HOST, https.host().unwrap_or(DAEMON_HOST));
+                let builder = builder.header(HOST, https.authority().unwrap_or(DAEMON_HOST));
                 match https.token() {
                     Some(token) => builder.header(AUTHORIZATION, format!("Bearer {token}")),
                     None => builder,

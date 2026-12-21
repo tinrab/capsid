@@ -217,12 +217,9 @@ pub(crate) fn sign_in<B>(
         let port = origin
             .authority
             .rsplit_once(':')
-            .map_or("", |(_, port)| port);
-        let port = if port.is_empty() {
-            String::new()
-        } else {
-            format!(":{port}")
-        };
+            .map(|(_, port)| port)
+            .filter(|port| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()))
+            .map_or_else(String::new, |port| format!(":{port}"));
         let page = format!("{}{path}", origin.url());
         let location = format!(
             "https://{}{port}{}?response_type=code&client_id={EDGE_CLIENT}&redirect_uri={}",

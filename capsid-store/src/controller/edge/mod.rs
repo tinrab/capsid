@@ -162,6 +162,12 @@ fn hosts(connection: &Connection, project: ProjectId) -> Result<Hosts> {
     Ok(hosts)
 }
 
+fn api_routes(connection: &Connection) -> Result<Vec<Route>> {
+    let mut routes = records::list::<Route>(connection, ALL_ROUTES, [])?;
+    routes.retain(|route| route.spec.target == Target::Api);
+    Ok(routes)
+}
+
 // Whether a route of the project may have the host: through its profiles, or
 // through a domain that was given to it and that its parent still has.
 fn may_have(connection: &Connection, project: ProjectId, host: &str) -> Result<bool> {
@@ -352,12 +358,12 @@ impl ControllerStore {
 
         let replaced = old.as_ref().map(|old| old.id);
         if spec.target == Target::Api
-            && records::list::<Route>(&tx, ALL_ROUTES, [])?
+            && api_routes(&tx)?
                 .iter()
-                .any(|other| other.spec.target == Target::Api && Some(other.id) != replaced)
+                .any(|other| Some(other.id) != replaced)
         {
             return Err(StoreError::conflict(
-                "the cluster has a route to the API; a cluster has one",
+                "the cluster already has a route to the API",
             ));
         }
 
@@ -702,11 +708,15 @@ impl ControllerStore {
         }
     }
 
-    // Whether `host` is the host of the route to the API.
+    // Whether `host` is the host of the route to the API, which the edge
+    // table holds while its project may have the host.
     pub fn serves_api(&self, host: &str) -> Result<bool> {
-        Ok(records::list::<Route>(&self.connection, ALL_ROUTES, [])?
-            .iter()
-            .any(|route| route.spec.target == Target::Api && route.host == host))
+        for route in api_routes(&self.connection)? {
+            if route.host == host && may_have(&self.connection, route.project, host)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn destination(&self, route: &Route) -> Result<Destination> {

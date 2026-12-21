@@ -52,7 +52,7 @@ async fn test_complete_control_reply_does_not_wait_for_a_peer_that_keeps_its_wri
     Ok(())
 }
 
-// Reads one request's head from `peer`, and answers it with `answer`.
+// Accepts one connection, reads its request's head, and answers with `answer`.
 async fn answer_once(listener: &UnixListener, answer: &[u8]) -> io::Result<String> {
     let (mut peer, _) = listener.accept().await?;
     let mut headers = Vec::new();

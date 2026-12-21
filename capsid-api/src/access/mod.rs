@@ -315,7 +315,7 @@ impl Routes {
     }
 }
 
-fn bearer(headers: &HeaderMap) -> Result<Option<Bearer>> {
+pub(crate) fn bearer(headers: &HeaderMap) -> Result<Option<Bearer>> {
     let Some(value) = headers.get(header::AUTHORIZATION) else {
         return Ok(None);
     };

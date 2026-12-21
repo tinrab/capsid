@@ -42,7 +42,7 @@ impl Forwarder {
 
     pub async fn forward(&self, request: Request<Bytes>) -> Result<Response<Incoming>> {
         let attempts = match &self.client.endpoint {
-            Endpoint::Https(https) => https.servers(),
+            Endpoint::Https(https) => https.attempts(),
             _ => 1,
         };
         let mut attempt = 1;
