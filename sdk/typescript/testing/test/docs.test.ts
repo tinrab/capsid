@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 
-import { Client } from '@capsid/sdk';
+import { Client } from '@capsidjs/sdk';
 
 import { defaultCommand, FakeDaemon } from '../src/index.ts';
 

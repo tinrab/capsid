@@ -1,7 +1,7 @@
 {
-  "name": "@capsid/testing",
+  "name": "@capsidjs/testing",
   "version": "0.1.0-alpha.3",
-  "description": "A fake Capsid daemon on a Unix socket, for testing code that uses @capsid/sdk.",
+  "description": "A fake Capsid daemon on a Unix socket, for testing code that uses @capsidjs/sdk.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -31,7 +31,7 @@
     "format:check": "oxfmt --check"
   },
   "devDependencies": {
-    "@capsid/sdk": "workspace:*",
+    "@capsidjs/sdk": "workspace:*",
     "@types/node": "^26.6.6",
     "oxfmt": "^0.81.0",
     "oxlint": "^1.96.0",

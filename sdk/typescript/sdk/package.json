@@ -1,5 +1,5 @@
 {
-  "name": "@capsid/sdk",
+  "name": "@capsidjs/sdk",
   "version": "0.1.0-alpha.3",
   "description": "Drive Capsid sandboxes, functions, and objects from TypeScript, outside a sandbox or inside one.",
   "license": "Apache-2.0",

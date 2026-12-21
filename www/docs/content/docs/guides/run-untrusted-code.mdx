@@ -63,10 +63,10 @@ If the command takes longer than 30 seconds, it's stopped, and you get a `Timeou
 
 The [SDK reference](/docs/reference/python-sdk#sandboxes) lists everything else a sandbox can do.
 
-From TypeScript, [`@capsid/sdk`](/docs/reference/typescript-sdk) does the same, and `remove` takes the place of the `with` block:
+From TypeScript, [`@capsidjs/sdk`](/docs/reference/typescript-sdk) does the same, and `remove` takes the place of the `with` block:
 
 ```ts title="sandbox.ts"
-import { Client } from '@capsid/sdk';
+import { Client } from '@capsidjs/sdk';
 
 const client = await Client.connect();
 const sandbox = await client.createSandbox('docker.io/library/python:3.13-slim', { lifetime: 600 });

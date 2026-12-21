@@ -31,10 +31,10 @@ capsid.operator("counter", reconcile)
 `ctx.status`, `ctx.finalize`, and `ctx.release` take effect once it returns, and nothing does if it raises; it then runs again after a second, then after twice as long each time, up to five minutes.
 Return a number of seconds to have it run again for the object after that long.
 
-[`@capsid/sdk/guest`](/docs/reference/typescript-sdk#inside-a-sandbox) has the same loop for Node:
+[`@capsidjs/sdk/guest`](/docs/reference/typescript-sdk#inside-a-sandbox) has the same loop for Node:
 
 ```ts title="operator/main.ts"
-import { operator } from '@capsid/sdk/guest';
+import { operator } from '@capsidjs/sdk/guest';
 
 await operator('counter', (counter, ctx) => {
   if (counter.removing_since !== null) {

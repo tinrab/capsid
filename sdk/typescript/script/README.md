@@ -1,10 +1,10 @@
-# @capsid/script
+# @capsidjs/script
 
 The types of a [Capsid script](https://capsid.rabzelj.com/docs/reference/script)'s handlers, `env`, and `ctx`, for scripts written in TypeScript.
 The package has only types, so a compiled script imports nothing of it.
 
 ```ts
-import type { CapsidEnv, Script } from '@capsid/script';
+import type { CapsidEnv, Script } from '@capsidjs/script';
 
 interface Env extends CapsidEnv {
   GREETING: string;

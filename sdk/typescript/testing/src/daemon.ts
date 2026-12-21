@@ -123,7 +123,7 @@ function normalize(path: string): string {
   return `/${parts.join('/')}`;
 }
 
-// A daemon on a Unix socket that answers the routes `@capsid/sdk` calls from
+// A daemon on a Unix socket that answers the routes `@capsidjs/sdk` calls from
 // memory: sandboxes whose commands `exec` runs and whose files live in a map,
 // checkpoints and forks, functions with handlers, objects of custom kinds,
 // events, projects, tokens, and grants.
