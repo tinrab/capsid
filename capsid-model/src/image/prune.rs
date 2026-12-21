@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::RequestId;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PruneRequest {
     pub request_id: RequestId,
@@ -14,6 +15,7 @@ pub struct PruneRequest {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Stage {
         Planning = "planning",
         Deleting = "deleting",
@@ -21,6 +23,7 @@ named_enum! {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum State {
     Running {
@@ -41,6 +44,7 @@ pub enum State {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct PruneOperation {
     pub request: PruneRequest,
 

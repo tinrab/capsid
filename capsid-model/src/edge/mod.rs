@@ -64,6 +64,7 @@ const MAX_REQUESTS_PER_MINUTE: u32 = 1_000_000;
 
 named_enum! {
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Access {
         // An API key of the project, or the identity token of a sandbox in it.
         #[default]
@@ -75,6 +76,7 @@ named_enum! {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Target {
     Service {
@@ -113,6 +115,7 @@ impl fmt::Display for Target {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub struct Limits {
     // For each replica, counted by its worker, so that it holds with several
@@ -177,6 +180,7 @@ impl Validate for Limits {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RouteSpec {
     // Without one, the route gets its name below the project's domain.
@@ -286,6 +290,7 @@ fn validate_path(path: &str) -> Result<()> {
 
 // The host names that a project may give to its routes.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(try_from = "String", into = "String")]
 pub enum Hosts {
     #[default]
@@ -374,6 +379,7 @@ pub fn covers(prefix: &str, path: &str) -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Route {
     pub id: RouteId,
@@ -399,6 +405,7 @@ pub struct Route {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PutRoute {
     pub spec: RouteSpec,
@@ -406,6 +413,7 @@ pub struct PutRoute {
 
 // Lets its holder call routes of one project. It opens nothing else.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ApiKey {
     pub id: ApiKeyId,
@@ -421,6 +429,7 @@ pub struct ApiKey {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct KeyGrant {
     // Every route of the project if it names none.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -464,6 +473,7 @@ impl Validate for KeyGrant {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct CreateKey {
     pub request: RequestId,
 
@@ -475,6 +485,7 @@ pub struct CreateKey {
 
 // The only answer that has the secret.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CreatedKey {
     pub key: ApiKey,
@@ -484,6 +495,7 @@ pub struct CreatedKey {
 
 // How clients reach an edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Entrance {
     pub port: u16,
@@ -508,6 +520,7 @@ impl Entrance {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AllowEdge {
     pub node: NodeId,
@@ -517,6 +530,7 @@ pub struct AllowEdge {
 
 // What requests through a route used, for the project's account.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Used {
     pub requests: u64,
@@ -527,6 +541,7 @@ pub struct Used {
 
 // How a route's requests ended, also those that the edge refused.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Answers {
     pub statuses: BTreeMap<u16, u64>,
@@ -538,6 +553,7 @@ pub struct Answers {
 // One batch of what an edge carried. The leader counts each once, so the edge
 // repeats a batch until it is acknowledged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Traffic {
     // A new one each time the edge starts.
@@ -552,6 +568,7 @@ pub struct Traffic {
 
 // What an edge serves, which its worker keeps on disk.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Table {
     pub routes: Vec<TableRoute>,
@@ -591,6 +608,7 @@ impl Table {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TableRoute {
     pub id: RouteId,
@@ -618,6 +636,7 @@ pub struct TableRoute {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Destination {
     Service {
@@ -662,6 +681,7 @@ pub enum Destination {
 
 // Where the edge reads a durable's key from a request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "from", rename_all = "snake_case", deny_unknown_fields)]
 pub enum KeySource {
     // The first path segment below the route's path.
@@ -671,6 +691,7 @@ pub enum KeySource {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ShardRoute {
     pub generation: u64,
@@ -681,6 +702,7 @@ pub struct ShardRoute {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct TableKey {
     pub id: ApiKeyId,
 
@@ -694,6 +716,7 @@ pub struct TableKey {
 
 // A port of a replica that edges may reach, as its worker holds it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Exposed {
     pub backend: Endpoint,

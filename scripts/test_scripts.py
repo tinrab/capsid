@@ -15,7 +15,8 @@ fetch follows the host's egress policy, that a cron slot runs on one host
 only, that logs carry one record per invocation, that a request in flight
 keeps its version, that a secret stays out of logs and inspection, and
 that a script reads and writes a bucket that its `[buckets]` table binds.
-A script calls the project API through `env.CAPSID` with only the roles
+A script written in TypeScript against `@capsid/script` deploys once `tsc`
+compiles it. A script calls the project API through `env.CAPSID` with only the roles
 granted to it, starts a job sandbox within its `[sandboxes]` budget and reads
 its output, and its `event` handler receives the project's instance events.
 A kind's script reconciles the objects that a member granted only the kind
@@ -60,6 +61,7 @@ from registry_fixture import RegistryFixture
 
 EXAMPLE = REPO / "examples/scripts/hello"
 ASSISTANT = REPO / "examples/scripts/assistant"
+TYPED = REPO / "examples/scripts/typed"
 
 
 def main():
@@ -399,6 +401,7 @@ def main():
             written.stdout == "hello" and kept.returncode != 0,
         )
 
+        typed(report, deploy, known, fetch, base)
         operator(report, session, script, deploy, known, fetch, args)
         counter(report, session, script, deploy, known, fetch, base)
         workload_caller(report, session, base)
@@ -861,6 +864,30 @@ events = ["instance"]
 [buckets]
 FILES = "assets"
 """
+
+
+def typed(report, deploy, known, fetch, base):
+    """A script written in TypeScript deploys once `tsc` compiles it."""
+    copy = base / "typed"
+    shutil.copytree(TYPED, copy, ignore=shutil.ignore_patterns("node_modules", "dist"))
+    # It compiles in place, where `@capsid/script` resolves, into the copy.
+    compiler = TYPED / "node_modules/.bin/tsc"
+    built = subprocess.run(
+        [compiler, "-p", TYPED, "--outDir", copy / "dist"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if built.returncode != 0:
+        report.check(f"tsc compiles {TYPED.name}: {built.stdout}{built.stderr}", False)
+        return
+    deploy(copy)
+    known("typed")
+    answer = json.loads(fetch("typed", "/?name=capsid").stdout)
+    report.check(
+        "a script written in TypeScript runs with its typed env",
+        answer == {"message": "Hello, capsid!", "script": "script/typed"},
+    )
 
 
 def operator(report, session, script, deploy, known, fetch, args):

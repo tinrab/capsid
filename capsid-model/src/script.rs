@@ -116,6 +116,7 @@ pub(crate) const MAX_STREAM_MS: u64 = DAY_MS;
 // How a script is reached and what its handlers see. The modules travel
 // beside it in a deploy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Spec {
     pub name: Name,
@@ -175,6 +176,7 @@ pub struct Spec {
 
 // What one invocation of a version may use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
     // CPU time one invocation may use, not counting time spent waiting.
@@ -233,6 +235,7 @@ fn lower(value: u32, ceiling: u64) -> u32 {
 
 // The limits a spec asks for; each one left out gets the project's default.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub struct LimitRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -308,6 +311,7 @@ impl Validate for LimitRequest {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum ModuleKind {
         Esm = "esm",
         Text = "text",
@@ -329,6 +333,7 @@ impl ModuleKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Module {
     pub name: String,
@@ -339,6 +344,7 @@ pub struct Module {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ModuleEntry {
     pub name: String,
@@ -548,6 +554,7 @@ pub fn manifest(modules: &[Module]) -> Vec<ModuleEntry> {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum ScriptState {
         Active = "active",
         Removed = "removed",
@@ -555,6 +562,7 @@ named_enum! {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Script {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -588,6 +596,7 @@ pub struct Script {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum VersionState {
         // Waiting for a script host to load it.
         Validating = "validating",
@@ -597,6 +606,7 @@ named_enum! {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Version {
     pub id: ContentDigest,
@@ -623,6 +633,7 @@ pub struct Version {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DeployRequest {
     pub request_id: RequestId,
@@ -633,6 +644,7 @@ pub struct DeployRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PushRequest {
     pub name: String,
@@ -645,6 +657,7 @@ pub struct PushRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PullRequest {
     pub request_id: RequestId,
@@ -653,6 +666,7 @@ pub struct PullRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RollbackRequest {
     pub request_id: RequestId,
@@ -664,6 +678,7 @@ pub struct RollbackRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Inspection {
     pub script: Script,
@@ -674,6 +689,7 @@ pub struct Inspection {
 // How the project's script host runs. Capsid keeps `replicas` of it, and
 // adds more, up to `max_replicas`, for edge requests and CPU.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub struct HostSettings {
     pub replicas: u16,
@@ -784,6 +800,7 @@ impl HostSettings {
 // What `capsid script host` shows: the settings, and the workload that runs
 // them while the project has scripts.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct HostStatus {
     pub settings: HostSettings,
@@ -800,6 +817,7 @@ pub struct HostStatus {
 
 // What a script host needs to run a script's requests and crons.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct HostScript {
     pub name: Name,
@@ -833,6 +851,7 @@ pub struct HostScript {
 // A durable class whose objects the project's script hosts run, with the
 // shards that the polling host attempt owns.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct HostClass {
     pub id: DurableClassId,
@@ -859,6 +878,7 @@ pub struct HostClass {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct OwnedShard {
     pub index: u16,
@@ -869,6 +889,7 @@ pub struct OwnedShard {
 // What a script host polls: the project's scripts and durable classes, and
 // why a budget on a script meter refuses invocations while one does.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct HostView {
     pub scripts: Vec<HostScript>,
@@ -890,6 +911,7 @@ pub struct HostView {
 // controller takes it, and the controller counts each sequence number of an
 // attempt once.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MeterReport {
     pub sequence: u64,
@@ -937,6 +959,7 @@ impl Validate for MeterReport {
 // What the objects of one shard used: the events that reached them, and how
 // many of them were reset and ran their alarm.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ObjectMeter {
     pub class: DurableClassId,
@@ -958,6 +981,7 @@ pub struct ObjectMeter {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ShardSockets {
     pub class: DurableClassId,
@@ -968,6 +992,7 @@ pub struct ShardSockets {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ObjectReset {
     pub class: DurableClassId,
@@ -982,6 +1007,7 @@ pub struct ObjectReset {
 pub const MAX_REPORTED_RESETS: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ScriptMeter {
     pub script: Name,
@@ -995,6 +1021,7 @@ pub const MAX_METERED_SCRIPTS: usize = 256;
 
 // A version as a script host loads it, with its secrets resolved into `env`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LoadedVersion {
     pub id: ContentDigest,
@@ -1038,6 +1065,7 @@ pub struct LoadedVersion {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DurableBinding {
     pub class: Name,
@@ -1049,6 +1077,7 @@ pub struct DurableBinding {
 
 // What a script host learned from loading a version.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Validation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1057,6 +1086,7 @@ pub struct Validation {
 
 // A script host's claim on one cron slot; only the first claim runs it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CronClaim {
     pub cron: usize,
@@ -1065,6 +1095,7 @@ pub struct CronClaim {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Claimed {
     pub claimed: bool,
@@ -1077,6 +1108,7 @@ pub const EVENT_LEASE_MS: u64 = 30_000;
 // How far a script's `event` handler has come through its project's events,
 // and which script host attempt delivers them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Delivery {
     // The sequence of the last event the handler took or skipped.
@@ -1091,6 +1123,7 @@ pub struct Delivery {
 // A script host's claim on delivering a script's events, with how far its
 // last batch got.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct EventClaim {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1099,6 +1132,7 @@ pub struct EventClaim {
 
 // Whether the asking host delivers the script's events, and from where.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct EventLease {
     pub held: bool,

@@ -55,6 +55,7 @@ pub fn verify_receipt(receipt: [u8; RECEIPT.len()]) -> Result<()> {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Request {
     pub version: u32,
@@ -92,6 +93,7 @@ impl Request {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Response {
     pub version: u32,

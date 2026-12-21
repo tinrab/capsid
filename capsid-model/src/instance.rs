@@ -11,6 +11,7 @@ use crate::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum DesiredState {
     Running,
@@ -21,6 +22,7 @@ pub enum DesiredState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum StartupStage {
     Admission,
@@ -56,6 +58,7 @@ impl fmt::Display for StartupStage {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum PendingReason {
     #[error("worker CPU capacity is unavailable")]
@@ -101,6 +104,7 @@ pub enum PendingReason {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ObservedState {
     Pending {
@@ -144,6 +148,7 @@ pub enum ObservedState {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum ObservedKind {
         Pending = "pending",
         Running = "running",
@@ -234,6 +239,7 @@ impl fmt::Display for ObservedState {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum SleepReason {
         Idle = "idle",
         Requested = "requested",
@@ -244,6 +250,7 @@ named_enum! {
 
 // A sandbox asleep in an in-place checkpoint, which its next use restores.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Sleep {
     pub checkpoint: CheckpointId,
@@ -272,6 +279,7 @@ impl Sleep {
 // Copies on a second worker of what a sandbox sleeps in: its checkpoint, and a
 // spare of each volume.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SleepCopy {
     pub node: NodeId,
@@ -285,6 +293,7 @@ pub struct SleepCopy {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Instance {
     // Who asked for it; `None` for what the controller creates on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -371,6 +380,7 @@ pub struct Instance {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Attempt {
     pub id: AttemptId,
 
@@ -380,6 +390,7 @@ pub struct Attempt {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Completion {
     pub attempt: Attempt,
 

@@ -16,6 +16,7 @@ const RESERVED: [&str; 3] = ["/dev", "/proc", "/sys"];
 const HIDDEN: &str = "/.capsid/";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Mount {
     pub device: u8,
@@ -50,6 +51,7 @@ fn distinct<'a>(targets: impl IntoIterator<Item = &'a str>, most: usize) -> Resu
 // A writable view of a dataset version: the version below, and what the
 // application changes above it, kept on the private disk.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Overlay {
     pub lower: Lower,
@@ -58,6 +60,7 @@ pub struct Overlay {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Lower {
     // A VM's drive, which the agent mounts out of the application's view.
@@ -70,6 +73,7 @@ pub enum Lower {
 // A directory the runtime bound out of the application's view, which the
 // agent binds at `target` once the overlays are in place.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Bind {
     pub source: String,
@@ -81,6 +85,7 @@ pub struct Bind {
 // datasets on drives, overlays of writable datasets, binds into them, and the
 // directories where the application writes new versions of datasets.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Layout {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

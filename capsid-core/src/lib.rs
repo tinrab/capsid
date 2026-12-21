@@ -13,6 +13,7 @@ pub mod procfs;
 pub mod range;
 pub mod rates;
 mod report;
+mod schema;
 mod scratch;
 mod sql;
 pub mod sync;
@@ -24,6 +25,8 @@ pub mod units;
 #[cfg(feature = "sql")]
 pub use rusqlite;
 pub use rustix;
+#[cfg(feature = "schema")]
+pub use schemars;
 pub use uuid;
 
 pub use conversion::{len_u64, millis};

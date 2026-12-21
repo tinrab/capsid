@@ -15,6 +15,7 @@ use crate::{
 // Replicas of one workload reach the same backends and admit the same callers,
 // so the stored and sent form of `Routes` holds each of those lists once.
 #[derive(Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Packed {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -49,6 +50,7 @@ pub(crate) struct Packed {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct Backends {
     endpoints: Vec<Endpoint>,
@@ -61,6 +63,7 @@ struct Backends {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct Callers {
     endpoints: Vec<Endpoint>,
@@ -73,6 +76,7 @@ struct Callers {
 }
 
 #[derive(Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct Call {
     caller: Endpoint,
@@ -88,6 +92,7 @@ struct Call {
 }
 
 #[derive(Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct Serve {
     backend: Endpoint,

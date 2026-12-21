@@ -19,6 +19,7 @@ pub const MAX_PROVISIONING_JOBS: u64 = 2;
 pub const PROVISIONER_MEMORY_MIB: u64 = 256;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CreateRequest {
     // The worker that holds it; by default, the one with the most free disk.
@@ -38,6 +39,7 @@ pub struct CreateRequest {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Inspection {
     pub volume: Volume,
 
@@ -63,6 +65,7 @@ pub struct Inspection {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Ownership {
     Available,
@@ -83,6 +86,7 @@ pub const MIN_SIZE_MIB: u64 = 32;
 pub const MAX_SIZE_MIB: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Spec {
     pub name: Name,
@@ -102,6 +106,7 @@ pub struct Spec {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Filesystem {
         #[default]
         Ext4 = "ext4",
@@ -110,6 +115,7 @@ named_enum! {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum State {
     Creating,
@@ -128,6 +134,7 @@ pub enum State {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum StateKind {
         Creating = "creating",
         Ready = "ready",
@@ -163,6 +170,7 @@ impl fmt::Display for State {
 // The volume a sandbox of a durable class, or a replica of a stateful
 // workload, owns: made on its first start and mounted at `path`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Claim {
     pub size_mib: u64,
@@ -211,6 +219,7 @@ impl Validate for Claim {
 // The replica of a stateful workload that a volume belongs to. A workload
 // deployed again under the same name takes its volumes back by this record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Owner {
     pub workload: Name,
@@ -229,6 +238,7 @@ impl Owner {
 
 // Where a new volume's data comes from instead of a fresh filesystem.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Source {
     // The allocation this one moves from.
@@ -245,6 +255,7 @@ pub enum Source {
 // one's data through the controllers, takes over its name, and the old one is
 // deleted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Moving {
     pub to: VolumeId,
@@ -256,6 +267,7 @@ pub struct Moving {
 
 // What a new allocation of a volume is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Purpose {
     // It takes over the name, and the old allocation goes.
@@ -271,6 +283,7 @@ pub enum Purpose {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Export {
     Requested,
@@ -279,6 +292,7 @@ pub enum Export {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Volume {
     // Who asked for it; `None` for what the controller creates on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]

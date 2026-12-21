@@ -22,6 +22,7 @@ pub const MAX_LABEL_VALUE_BYTES: usize = 127;
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Role {
         Worker = "worker",
         Proxy = "proxy",
@@ -33,6 +34,7 @@ named_enum! {
 capsid_core::sql_text!(Role);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WorkerSession {
     pub cluster: ClusterId,
@@ -45,6 +47,7 @@ pub struct WorkerSession {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(try_from = "SocketAddr", into = "SocketAddr")]
 pub struct Endpoint(SocketAddr);
 
@@ -98,6 +101,7 @@ impl fmt::Display for Endpoint {
 pub const REGION_LABEL: &str = "region";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(
     try_from = "BTreeMap<String, String>",
     into = "BTreeMap<String, String>"

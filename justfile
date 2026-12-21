@@ -14,7 +14,7 @@ format:
 format-check:
     {{ python }} scripts/dev.py format-check
 
-# Check style, no-slop, and Clippy; defaults to every workspace target and feature.
+# Check style, no-slop, the API schema, the TypeScript workspace when pnpm is on the path, and Clippy; defaults to every workspace target and feature.
 [arg("features", long="features")]
 [arg("fix", long="fix", value="true")]
 [arg("package", long="package")]
@@ -45,6 +45,11 @@ lint fix="false" package="" features="all":
 
     {{ python }} scripts/dev.py
     cargo xtask no-slop "${no_slop[@]}"
+    cargo xtask api-schema --check
+    if command -v pnpm >/dev/null; then
+        node sdk/typescript/sdk/scripts/generate.ts --check
+        pnpm --silent turbo run lint typecheck format:check --output-logs=errors-only
+    fi
     cargo clippy "${scope[@]}" --all-targets "${features[@]}" --locked "${fixes[@]}" -- -D warnings
 
 # Type-check every workspace target and feature without building executables.
@@ -56,7 +61,15 @@ check:
 build *args:
     cargo build --workspace --locked "$@"
 
-# Run workspace tests and doctests, then the Python tests that need no VM.
+# Build the TypeScript packages and publish them to npm under @capsid; needs `npm login` with rights to the scope.
+[positional-arguments]
+publish-npm *args:
+    pnpm install --frozen-lockfile
+    pnpm --filter "./sdk/typescript/*" build
+    pnpm --filter "./sdk/typescript/*" publish --access public "$@"
+
+# Run workspace tests and doctests, then the Python tests that need no VM, then
+# the TypeScript packages' tests when pnpm is on the path.
 # A filter or Cargo test options run only the matching Rust tests.
 [positional-arguments]
 test *args:
@@ -67,6 +80,9 @@ test *args:
         for name in scratch acceptance_process ledger_client bucket_client sdk; do
             {{ python }} "scripts/test_$name.py"
         done
+        if command -v pnpm >/dev/null; then
+            pnpm --silent turbo run test --output-logs=errors-only
+        fi
     fi
 
 # Exchange standalone application data directly and through a firewall-isolated relay.
@@ -108,6 +124,11 @@ test-functions *args:
 [positional-arguments]
 test-sandboxes *args:
     {{ python }} scripts/test_sandboxes.py "$@"
+
+# Drive sandboxes, files, sessions, forks, functions, and objects from the TypeScript SDK; needs node.
+[positional-arguments]
+test-typescript-sdk *args:
+    {{ python }} scripts/test_typescript_sdk.py "$@"
 
 # Serve web endpoints from the Python SDK: replicas, app.run() cleanup, app.deploy(), lookup, and redeploys.
 [positional-arguments]

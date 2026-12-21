@@ -28,6 +28,7 @@
     "metrics",
     "---Inside a sandbox---",
     "guest-api",
-    "python-sdk"
+    "python-sdk",
+    "typescript-sdk"
   ]
 }

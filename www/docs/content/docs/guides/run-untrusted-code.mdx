@@ -63,6 +63,23 @@ If the command takes longer than 30 seconds, it's stopped, and you get a `Timeou
 
 The [SDK reference](/docs/reference/python-sdk#sandboxes) lists everything else a sandbox can do.
 
+From TypeScript, [`@capsid/sdk`](/docs/reference/typescript-sdk) does the same, and `remove` takes the place of the `with` block:
+
+```ts title="sandbox.ts"
+import { Client } from '@capsid/sdk';
+
+const client = await Client.connect();
+const sandbox = await client.createSandbox('docker.io/library/python:3.13-slim', { lifetime: 600 });
+try {
+  await sandbox.fs.write('/root/main.py', 'import sys\nprint(sys.version)\n');
+  const ran = await sandbox.exec(['python3', '/root/main.py'], { timeout: 30 });
+  console.log(ran.exitCode, ran.stdout.toString());
+} finally {
+  await sandbox.remove();
+  client.close();
+}
+```
+
 ## Install packages without giving the code network access
 
 The code may need `pandas`, but you don't want it on the internet.

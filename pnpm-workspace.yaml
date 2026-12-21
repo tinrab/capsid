@@ -1,5 +1,7 @@
 packages:
-  - "docs"
+  - "www/docs"
+  - "sdk/typescript/*"
+  - "examples/scripts/typed"
 
 allowBuilds:
   esbuild: true

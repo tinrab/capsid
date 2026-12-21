@@ -42,6 +42,7 @@ const NEWEST: &str = "newest";
 const NEW: &str = "new";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Entry {
     Directory,
@@ -63,6 +64,7 @@ pub enum Entry {
 
 // The files of a version by their path, each after its directory.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub entries: BTreeMap<String, Entry>,
@@ -183,6 +185,7 @@ fn resolve(link: &str, target: &str) -> Option<String> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Dataset {
     pub id: DatasetId,
@@ -205,6 +208,7 @@ pub struct Dataset {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Version {
     pub dataset: DatasetId,
@@ -226,6 +230,7 @@ pub struct Version {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Inspection {
     pub dataset: Dataset,
@@ -235,6 +240,7 @@ pub struct Inspection {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CreateRequest {
     pub request_id: RequestId,
@@ -243,6 +249,7 @@ pub struct CreateRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ShareRequest {
     pub shared: bool,
@@ -250,6 +257,7 @@ pub struct ShareRequest {
 
 // Removes one version, or the dataset with all of them.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RemoveRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -258,6 +266,7 @@ pub struct RemoveRequest {
 
 // A file that the controller does not have, or only up to `offset`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Missing {
     pub digest: ContentDigest,
@@ -270,6 +279,7 @@ pub struct Missing {
 // A piece of a version's manifest, or of one of its files, that a client reads
 // from `offset`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Piece {
     pub manifest: ContentDigest,
@@ -282,6 +292,7 @@ pub struct Piece {
 
 // Publishes a version whose files were all uploaded.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PublishRequest {
     pub request_id: RequestId,
@@ -290,6 +301,7 @@ pub struct PublishRequest {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(try_from = "WrittenVersion", into = "WrittenVersion")]
 pub enum Selected {
     // The newest when the sandbox is created, or the revision deployed.
@@ -305,6 +317,7 @@ pub enum Selected {
 
 // `version = 3` or `version = "new"` in a manifest.
 #[derive(Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 enum WrittenVersion {
     Number(u32),
@@ -339,6 +352,7 @@ impl From<Selected> for WrittenVersion {
 
 // What a mount stands for, as the controller found it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Pinned {
     pub dataset: DatasetId,
@@ -351,6 +365,7 @@ pub struct Pinned {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Content {
     pub number: u32,
@@ -363,6 +378,7 @@ pub struct Content {
 // Written `NAME=/target`, `NAME:VERSION=/target`, or `NAME:new=/target`;
 // `:rw` after the target makes a version writable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Mount {
     pub dataset: Name,

@@ -19,6 +19,8 @@ macro_rules! uuid_id {
         #[serde(transparent)]
         pub struct $name($crate::uuid::Uuid);
 
+        $crate::schema_string!($name, "uuid");
+
         impl $name {
             #[expect(
                 clippy::new_without_default,

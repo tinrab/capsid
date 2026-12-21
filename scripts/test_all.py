@@ -38,6 +38,7 @@ HOST = [
     ("run-io", "core", "test_run_io.py", []),
     ("sandboxes", "core", "test_sandboxes.py", []),
     ("sandboxes-cluster", "cluster", "test_sandboxes.py", ["--cluster"]),
+    ("typescript-sdk", "core", "test_typescript_sdk.py", []),
     ("web", "core", "test_web.py", []),
     ("schedules", "core", "test_schedules.py", []),
     ("logs", "core", "test_logs.py", []),

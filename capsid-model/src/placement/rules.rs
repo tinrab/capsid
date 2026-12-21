@@ -18,6 +18,7 @@ pub const MAX_WEIGHT: u8 = 100;
 // and the taints it tolerates decide whether a worker may take it at all; the
 // preferences, the spread, and the rest only rank the workers that may.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Rules {
     // The one worker that may take it.
@@ -49,6 +50,7 @@ pub struct Rules {
 
 // A worker carrying every one of `labels` scores `weight`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Preference {
     pub labels: Labels,
@@ -102,6 +104,7 @@ impl Validate for Rules {
 // How readily an instance gives up its worker: an instance displaces only
 // those of a lower priority.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(try_from = "u8", into = "u8")]
 pub struct Priority(u8);
 
@@ -159,6 +162,7 @@ impl FromStr for Priority {
 // The taints a project's instances may tolerate: any they name, or only the
 // ones listed, which they then tolerate without naming them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case", tag = "kind", content = "taints")]
 pub enum Tolerations {
     Any,

@@ -8,6 +8,7 @@ pub const SNAPSHOT_FORMAT: u32 = 1;
 // The clear part of a snapshot file: what it holds and the keys that open
 // the rest, each sealed so that only the cluster's root key opens them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SnapshotHeader {
     pub format: u32,
@@ -33,6 +34,7 @@ pub struct SnapshotHeader {
 
     // The key that encrypts the payload, sealed by the root key.
     #[serde(with = "capsid_core::encoding")]
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub data_key: Vec<u8>,
 
     // The root key sealed by the cluster's seal file, so a restore can open
@@ -42,5 +44,6 @@ pub struct SnapshotHeader {
         skip_serializing_if = "Vec::is_empty",
         with = "capsid_core::encoding"
     )]
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub root_seal: Vec<u8>,
 }

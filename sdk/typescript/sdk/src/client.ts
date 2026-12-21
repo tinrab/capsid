@@ -1,0 +1,257 @@
+import { randomUUID } from 'node:crypto';
+
+import { type ConnectOptions, type Connection, connect } from './connect.ts';
+import { fromBody } from './errors.ts';
+import { Call, RemoteFunction } from './functions.ts';
+import type {
+  Checkpoint as CheckpointRecord,
+  Created,
+  CustomObject,
+  Event,
+  EventKind,
+  Instance,
+  ObjectTarget,
+  Page,
+  Project,
+  Relationship,
+  SubjectTarget,
+  Token,
+  Total,
+  Whoami,
+} from './generated/api.ts';
+import { Checkpoint, type CreateOptions, Sandbox } from './sandbox.ts';
+import type { Query, Transport } from './transport.ts';
+
+function milliseconds(seconds: number): number {
+  return Math.round(seconds * 1000);
+}
+
+function segment(value: string): string {
+  return encodeURIComponent(value);
+}
+
+// The objects of one custom kind.
+export class Objects {
+  private readonly transport: Transport;
+
+  readonly kind: string;
+
+  constructor(transport: Transport, kind: string) {
+    this.transport = transport;
+    this.kind = kind;
+  }
+
+  private route(name?: string, suffix = ''): string {
+    const base = `/kinds/${segment(this.kind)}/objects`;
+    return name === undefined ? base : `${base}/${segment(name)}${suffix}`;
+  }
+
+  // Creates or updates an object; with `ifRevision`, only while its spec is
+  // at that revision.
+  apply(name: string, spec: unknown, options: { ifRevision?: number } = {}): Promise<CustomObject> {
+    return this.transport.call('POST', this.route(name), {
+      body: { request_id: randomUUID(), spec, if_revision: options.ifRevision },
+    });
+  }
+
+  get(name: string): Promise<CustomObject> {
+    return this.transport.call('GET', this.route(name));
+  }
+
+  list(): Promise<CustomObject[]> {
+    return this.transport.call('GET', this.route());
+  }
+
+  // Removes an object once its finalizers let go, or at once with `force`.
+  remove(name: string, options: { force?: boolean } = {}): Promise<CustomObject> {
+    return this.transport.call('POST', this.route(name, '/remove'), {
+      body: { force: options.force ?? false },
+    });
+  }
+}
+
+export interface EventsOptions {
+  kinds?: EventKind[];
+  name?: string;
+  // The `next` of an earlier page; the oldest kept event by default.
+  after?: number;
+  // Seconds each read waits for new events, at most 30.
+  wait?: number;
+}
+
+// A client of Capsid's API. Make one with `Client.connect`, and close it
+// when done if it started `capsid api`.
+export class Client {
+  readonly transport: Transport;
+
+  private readonly connection: Connection;
+
+  constructor(connection: Connection) {
+    this.connection = connection;
+    this.transport = connection.transport;
+  }
+
+  static async connect(options: ConnectOptions = {}): Promise<Client> {
+    return new Client(await connect(options));
+  }
+
+  close() {
+    this.connection.close();
+  }
+
+  // Any route of the API, such as `('GET', '/volumes')`, with a JSON body.
+  request<T = unknown>(method: string, route: string, body?: unknown, query?: Query): Promise<T> {
+    return this.transport.call<T>(method, route, { body, query });
+  }
+
+  whoami(): Promise<Whoami> {
+    return this.transport.call('GET', '/whoami');
+  }
+
+  // Starts a sandbox and returns it once it runs.
+  createSandbox(image: string, options: CreateOptions = {}): Promise<Sandbox> {
+    return Sandbox.create(this.transport, image, options);
+  }
+
+  // A sandbox by name or ID, without asking for it.
+  sandbox(name: string): Sandbox {
+    return new Sandbox(this.transport, name);
+  }
+
+  async sandboxes(): Promise<Instance[]> {
+    const all: Instance[] = [];
+    let after: string | undefined;
+    while (true) {
+      const reply = await this.transport.send('GET', '/instances', { query: { after } });
+      if (reply.status !== 200) {
+        throw fromBody(reply.body, reply.status);
+      }
+      all.push(...(JSON.parse(reply.body.toString()) as Instance[]));
+      const next = reply.headers['x-capsid-next'];
+      if (typeof next !== 'string') {
+        return all;
+      }
+      after = next;
+    }
+  }
+
+  checkpoint(id: string): Checkpoint {
+    return new Checkpoint(this.transport, id);
+  }
+
+  checkpoints(): Promise<CheckpointRecord[]> {
+    return this.transport.call('GET', '/checkpoints');
+  }
+
+  function(name: string): RemoteFunction {
+    return new RemoteFunction(this.transport, name);
+  }
+
+  // A call by its ID, such as one that another process spawned.
+  call(id: string): Call {
+    return new Call(this.transport, id);
+  }
+
+  objects(kind: string): Objects {
+    return new Objects(this.transport, kind);
+  }
+
+  // The project's events, oldest kept first, forever.
+  async *events(options: EventsOptions = {}): AsyncGenerator<Event> {
+    let after = options.after;
+    while (true) {
+      const page = await this.transport.call<Page>('GET', '/events', {
+        query: {
+          kinds: options.kinds?.join(','),
+          name: options.name,
+          after,
+          wait_ms: milliseconds(options.wait ?? 30),
+        },
+      });
+      yield* page.events;
+      after = page.next;
+    }
+  }
+
+  createProject(
+    path: string,
+    options: { kind?: string; profile?: string; labels?: Record<string, string> } = {},
+  ): Promise<Project> {
+    return this.transport.call('POST', '/projects', {
+      body: {
+        request_id: randomUUID(),
+        path,
+        kind: options.kind,
+        profile: options.profile,
+        labels: options.labels ?? {},
+      },
+    });
+  }
+
+  projects(selector?: Record<string, string>): Promise<Project[]> {
+    const text =
+      selector === undefined
+        ? undefined
+        : Object.entries(selector)
+            .map(([key, value]) => `${key}=${value}`)
+            .join(',');
+    return this.transport.call('GET', '/projects', { query: { selector: text } });
+  }
+
+  // A token of the project; its `bearer` is shown only here.
+  createToken(
+    name: string,
+    options: { role?: string; on?: ObjectTarget; ttl?: number } = {},
+  ): Promise<Created> {
+    return this.transport.call('POST', '/tokens', {
+      body: {
+        request_id: randomUUID(),
+        name,
+        role: options.role ?? 'member',
+        on: options.on,
+        ttl_ms: options.ttl === undefined ? undefined : milliseconds(options.ttl),
+      },
+    });
+  }
+
+  tokens(): Promise<Token[]> {
+    return this.transport.call('GET', '/tokens');
+  }
+
+  async revokeToken(name: string): Promise<void> {
+    await this.transport.call('POST', `/tokens/${segment(name)}/revoke`);
+  }
+
+  // Grants `role` on `object` to `subject`, for `ttl` seconds or until
+  // revoked.
+  grant(
+    role: string,
+    object: ObjectTarget,
+    subject: SubjectTarget,
+    options: { ttl?: number } = {},
+  ): Promise<Relationship> {
+    return this.transport.call('POST', '/access', {
+      body: {
+        request_id: randomUUID(),
+        role,
+        object,
+        subject,
+        ttl_ms: options.ttl === undefined ? undefined : milliseconds(options.ttl),
+      },
+    });
+  }
+
+  async revoke(role: string, object: ObjectTarget, subject: SubjectTarget): Promise<void> {
+    await this.transport.call('POST', '/access/revoke', { body: { role, object, subject } });
+  }
+
+  access(): Promise<Relationship[]> {
+    return this.transport.call('GET', '/access');
+  }
+
+  // Usage totals grouped `by` meter, owner, function, gpu, tag, hour, or
+  // child, between `from` and `to` in milliseconds since the Unix epoch.
+  usage(options: { by?: string; from?: number; to?: number; tag?: string } = {}): Promise<Total[]> {
+    return this.transport.call('GET', '/usage', { query: options });
+  }
+}

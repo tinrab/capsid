@@ -14,6 +14,7 @@ const MAX_MIN_HEALTHY_MS: u64 = 600_000;
 const MAX_PROGRESS_DEADLINE_MS: u64 = DAY_MS;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Migration {
     pub node: NodeId,
 
@@ -21,6 +22,7 @@ pub struct Migration {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum UpdateStrategy {
     #[default]
@@ -30,6 +32,7 @@ pub enum UpdateStrategy {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub struct UpdateSettings {
     pub strategy: UpdateStrategy,
@@ -126,6 +129,7 @@ impl Validate for UpdateSettings {
 // Where the current update of a service stands, for the template generation
 // it replaces replicas with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct UpdateStatus {
     pub template_generation: u64,
@@ -183,6 +187,7 @@ impl UpdateStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum UpdateState {
     Progressing,
@@ -207,6 +212,7 @@ pub enum UpdateState {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum UpdateStateKind {
         Progressing = "progressing",
         Paused = "paused",
@@ -237,6 +243,7 @@ impl UpdateState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Revert {
     pub template_generation: u64,
@@ -247,6 +254,7 @@ pub struct Revert {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Selection {
     pub revision: RevisionId,
 
@@ -254,6 +262,7 @@ pub struct Selection {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum UpdatePhase {
     Preparing {
@@ -295,11 +304,12 @@ impl UpdatePhase {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Rollout {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub migration: Option<Migration>,
 
-    #[serde(default = "one")]
+    #[serde(default = "one::<u64>")]
     pub generation: u64,
 
     #[serde(default)]
@@ -325,6 +335,7 @@ pub struct Rollout {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RollbackRequest {
     pub request_id: RequestId,
@@ -333,6 +344,7 @@ pub struct RollbackRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PromoteRequest {
     pub request_id: RequestId,
@@ -341,6 +353,7 @@ pub struct PromoteRequest {
 // Changes the canaries' share of traffic while the update waits for
 // promotion.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TrafficRequest {
     pub request_id: RequestId,

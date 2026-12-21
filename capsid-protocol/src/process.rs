@@ -56,6 +56,7 @@ const SIGNALS: [&str; 31] = [
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(try_from = "u8", into = "u8")]
 pub struct Signal(u8);
 
@@ -122,6 +123,7 @@ impl FromStr for Signal {
 // traffic and updates, and liveness restarts an application that stops
 // answering.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Probe {
     File { path: String },
@@ -134,6 +136,7 @@ pub enum Probe {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct HttpProbe {
     pub port: NonZeroU16,
@@ -145,6 +148,7 @@ pub struct HttpProbe {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TcpProbe {
     pub port: NonZeroU16,
@@ -156,6 +160,7 @@ pub struct TcpProbe {
 // Runs `argv` in the application's root, as its user and with its
 // environment; exit status 0 is a success.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CommandProbe {
     pub argv: Vec<String>,
@@ -168,6 +173,7 @@ pub struct CommandProbe {
 // fields sit beside the probe's own, and each kind of probe fills the ones
 // left out with its own defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Timing {
     pub interval_ms: u64,
 
@@ -179,6 +185,7 @@ pub struct Timing {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 struct TimingFields {
     interval_ms: Option<u64>,
 
@@ -322,6 +329,7 @@ fn validate_http_path(path: &str) -> Result<()> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ProcessSettings {
     pub working_directory: String,
@@ -398,6 +406,7 @@ impl ProcessSettings {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub struct ExecOverrides {
     pub user: Option<String>,

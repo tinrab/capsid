@@ -13,6 +13,7 @@ pub const MAX_ACTIONS: usize = 16;
 // A command a manifest declares, which a role with `workload.act` may run in a
 // replica without being able to run anything else there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ActionSpec {
     pub argv: Vec<String>,
@@ -50,6 +51,7 @@ impl Validate for ActionSpec {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ActionRequest {
     pub request_id: RequestId,
@@ -61,6 +63,7 @@ pub struct ActionRequest {
 
 // Where an action started, which its status reads name.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ActionStarted {
     pub ordinal: u16,
@@ -73,6 +76,7 @@ pub struct ActionStarted {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ActionStatusQuery {
     pub instance: InstanceId,

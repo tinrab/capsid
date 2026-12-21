@@ -140,6 +140,7 @@ fn default_parameter_sets() -> u16 {
 // The values that a sandbox was set up with, such as the size of a model. Each
 // set of values has sandboxes of its own.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(transparent)]
 pub struct Parameters(pub BTreeMap<String, String>);
 
@@ -166,6 +167,7 @@ impl Validate for Parameters {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Spec {
     pub name: Name,
@@ -195,7 +197,7 @@ pub struct Spec {
     pub reuse: bool,
 
     // The calls that a reused sandbox runs at the same time.
-    #[serde(default = "one")]
+    #[serde(default = "one::<u16>")]
     pub calls_per_sandbox: u16,
 
     // Adds a sandbox once the others have this many calls each, although they
@@ -232,6 +234,7 @@ pub struct Spec {
 
 // Calls the function at each slot of a cron pattern.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Schedule {
     pub cron: String,
@@ -348,6 +351,7 @@ impl Spec {
 named_enum! {
     // How the caller wrote the arguments. The value comes back the same way.
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Format {
         // `{"args": [..], "kwargs": {..}}`
         #[default]
@@ -357,6 +361,7 @@ named_enum! {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Payload {
     pub format: Format,
@@ -366,6 +371,7 @@ pub struct Payload {
         with = "capsid_core::encoding",
         skip_serializing_if = "Vec::is_empty"
     )]
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub data: Vec<u8>,
 
     // In place of `data`, the parts of a larger value, which were sent before.
@@ -392,9 +398,11 @@ impl Validate for Payload {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Part {
     #[serde(with = "capsid_core::encoding")]
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub data: Vec<u8>,
 }
 
@@ -408,6 +416,7 @@ impl Validate for Part {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct KeptPart {
     pub digest: ContentDigest,
@@ -415,6 +424,7 @@ pub struct KeptPart {
 
 // Asks for one part of what a call returned.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PartRequest {
     pub call: CallId,
@@ -424,6 +434,7 @@ pub struct PartRequest {
 
 // Where the store has a payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Stored {
     pub format: Format,
@@ -432,9 +443,14 @@ pub struct Stored {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Content {
-    Inline(#[serde(with = "capsid_core::encoding")] Vec<u8>),
+    Inline(
+        #[serde(with = "capsid_core::encoding")]
+        #[cfg_attr(feature = "schema", schemars(with = "String"))]
+        Vec<u8>,
+    ),
 
     File(ContentDigest),
 
@@ -442,6 +458,7 @@ pub enum Content {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DeployRequest {
     pub spec: Spec,
@@ -462,6 +479,7 @@ impl Validate for DeployRequest {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum State {
         Active = "active",
         Removing = "removing",
@@ -470,6 +488,7 @@ named_enum! {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Lease {
     pub length_ms: u64,
@@ -478,6 +497,7 @@ pub struct Lease {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Function {
     // Who asked for it; `None` for what the controller creates on its own.
@@ -534,6 +554,7 @@ pub fn marked(line: &[u8]) -> Option<(CallId, &[u8])> {
 
 // How long things took of late; zero until something was measured.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Pace {
     // From the choice of a worker until the sandbox asks for a call.
@@ -564,6 +585,7 @@ impl Pace {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ScaleRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -576,6 +598,7 @@ pub struct ScaleRequest {
 // Deploys an earlier revision again, the one before the current without a
 // number.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RollbackRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -585,6 +608,7 @@ pub struct RollbackRequest {
 // What the sandboxes of a function run. A call keeps the revision that it was
 // sent to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Revision {
     pub function: FunctionId,
@@ -600,6 +624,7 @@ pub struct Revision {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum RunnerState {
         Starting = "starting",
         Idle = "idle",
@@ -611,6 +636,7 @@ named_enum! {
 
 // A sandbox of a function.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Runner {
     pub function: FunctionId,
@@ -653,6 +679,7 @@ impl Runner {
 
 // The part of a sandbox's output that a call wrote.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Place {
     pub instance: InstanceId,
@@ -666,7 +693,9 @@ pub struct Place {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", schemars(rename = "{P}Outcome"))]
 pub enum Outcome<P = Stored> {
     Returned { value: P },
 
@@ -711,6 +740,7 @@ impl<P> Outcome<P> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CallState {
     Queued {
@@ -736,6 +766,7 @@ pub enum CallState {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum CallStateKind {
         Queued = "queued",
         Running = "running",
@@ -760,6 +791,7 @@ impl CallState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Call {
     pub id: CallId,
@@ -822,6 +854,7 @@ pub struct Call {
 // The caller picks the ID, so that it can send the same call again when it
 // doesn't know whether the first request arrived.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct NewCall<P = Payload> {
     pub id: CallId,
@@ -837,6 +870,7 @@ pub struct NewCall<P = Payload> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SubmitRequest<P = Payload> {
     pub calls: Vec<NewCall<P>>,
@@ -877,6 +911,7 @@ impl Validate for SubmitRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Submitted {
     // Finds the results even after the function is removed.
@@ -890,6 +925,7 @@ pub struct Submitted {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AnswersRequest {
     pub calls: BTreeSet<CallId>,
@@ -914,6 +950,7 @@ impl Validate for AnswersRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Answer {
     pub call: CallId,
@@ -926,6 +963,7 @@ pub struct Answer {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CancelRequest {
     pub calls: BTreeSet<CallId>,
@@ -950,6 +988,7 @@ fn batch_size() -> Error {
 
 // What a runner gets when it asks for a call.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Work<P = Payload> {
     pub call: CallId,
@@ -968,6 +1007,7 @@ pub struct Work<P = Payload> {
 // Asks for what a call has yielded past `offset`, and says that the caller has
 // what came before.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct StreamRequest {
     pub call: CallId,
@@ -996,6 +1036,7 @@ impl Validate for StreamRequest {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct StreamPage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1009,6 +1050,7 @@ pub struct StreamPage {
         with = "capsid_core::encoding",
         skip_serializing_if = "Vec::is_empty"
     )]
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub data: Vec<u8>,
 
     // How the call ended; nothing follows.
@@ -1018,11 +1060,13 @@ pub struct StreamPage {
 
 // A part of a stream that a sandbox sends.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct StreamPart {
     pub offset: u64,
 
     #[serde(default, with = "capsid_core::encoding")]
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub data: Vec<u8>,
 
     #[serde(default)]
@@ -1042,6 +1086,7 @@ impl Validate for StreamPart {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Written {
     // How far the worker has the stream.
@@ -1052,6 +1097,7 @@ pub struct Written {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Next<P = Payload> {
     Call(Work<P>),
@@ -1064,6 +1110,7 @@ pub enum Next<P = Payload> {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Verdict {
         Returned = "returned",
         Raised = "raised",
@@ -1080,6 +1127,7 @@ named_enum! {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Report<P = Payload> {
     pub call: CallId,
@@ -1093,6 +1141,7 @@ pub struct Report<P = Payload> {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Counts {
     pub queued: u64,
@@ -1107,6 +1156,7 @@ pub struct Counts {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Summary {
     #[serde(flatten)]
@@ -1116,6 +1166,7 @@ pub struct Summary {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Inspection {
     pub function: Function,
@@ -1131,6 +1182,7 @@ pub struct Inspection {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RunnerInspection {
     pub runner: Runner,
@@ -1145,6 +1197,7 @@ pub struct RunnerInspection {
 
 // Why a call is out of its sandbox until a time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Waiting {
     Sleep { name: StepName, until: UnixMillis },
@@ -1190,6 +1243,7 @@ impl StepName {
 named_enum! {
     // What a row of a call's steps is: names of different kinds don't meet.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum StepKind {
         Step = "step",
         Sleep = "sleep",
@@ -1202,6 +1256,7 @@ capsid_core::sql_text!(StepKind);
 
 // What a call recorded under a name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Recorded<P = Stored> {
     // A step's result, or the message that a wait received.
@@ -1226,6 +1281,7 @@ pub fn check_step_value(value: &Payload) -> Result<()> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SleepRequest {
     pub ms: u64,
@@ -1240,6 +1296,7 @@ impl Validate for SleepRequest {
 
 // Whether a sleep is over; a call whose sleep isn't reports `suspended`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Slept {
     pub until: UnixMillis,
@@ -1248,6 +1305,7 @@ pub struct Slept {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ReceiveRequest {
     pub timeout_ms: u64,
@@ -1263,6 +1321,7 @@ impl Validate for ReceiveRequest {
 // What a wait for a message found. A call that is still `waiting` reports
 // `suspended`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Receipt<P = Payload> {
     Message { value: P },
@@ -1274,6 +1333,7 @@ pub enum Receipt<P = Payload> {
 
 // A message for a call, which a wait of the same name receives.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SendRequest<P = Payload> {
     pub call: CallId,

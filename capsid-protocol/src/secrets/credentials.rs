@@ -23,6 +23,8 @@ const MAX_ISSUER_NAME_BYTES: usize = 128;
 named_enum! {
     // What an issuer hands an attempt, each written to a file of this name.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    #[cfg_attr(feature = "schema", schemars(rename = "CredentialPart"))]
     pub enum Part {
         Username = "username",
         Password = "password",
@@ -34,6 +36,7 @@ named_enum! {
 // A credential an issuer of the instance's project creates for each attempt,
 // with the environment variables that take its parts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CredentialBinding {
     pub issuer: String,
@@ -65,6 +68,7 @@ pub(crate) fn validate(credentials: &BTreeMap<String, CredentialBinding>) -> Res
 // Asks for the attempt's credentials; with `wait_ms`, the host holds the
 // call until they are issued.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CredentialsRequest {
     #[serde(default)]
@@ -74,6 +78,7 @@ pub struct CredentialsRequest {
 // Every credential of the attempt, or none and why while one is still being
 // issued.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CredentialValues {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -84,6 +89,7 @@ pub struct CredentialValues {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CredentialValue {
     pub username: String,

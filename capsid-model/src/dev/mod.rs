@@ -60,6 +60,7 @@ const DEFAULT_WRITABLE_MIB: u32 = 16 * 1024;
 
 // `capsid.toml`: what a repository's code needs to run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct File {
     pub environment: Environment,
@@ -69,6 +70,10 @@ pub struct File {
 
     // Service manifests without `name` and `kind`, by name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "BTreeMap<String, serde_json::Map<String, serde_json::Value>>")
+    )]
     pub services: BTreeMap<Name, toml::Table>,
 
     #[serde(default, skip_serializing_if = "is_default")]
@@ -76,6 +81,7 @@ pub struct File {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Environment {
     pub name: Name,
@@ -119,6 +125,7 @@ pub struct Environment {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Nix {
     // A branch, a tag, or a commit of github:NixOS/nixpkgs.
@@ -134,6 +141,7 @@ pub struct Nix {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Cache {
     pub url: String,
@@ -143,6 +151,7 @@ pub struct Cache {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Sync {
     // gitignore patterns, beside `.gitignore`'s, of what stays on the laptop.
@@ -151,6 +160,7 @@ pub struct Sync {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Dev {
     // Ports of the box that `capsid dev forward` forwards.
@@ -474,6 +484,7 @@ impl Validate for File {
 
 // `capsid.lock`: what `capsid dev lock` pinned of the file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Lock {
     // `File::pinned` of the file the lock was written from.
@@ -486,6 +497,7 @@ pub struct Lock {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LockedImage {
     pub reference: String,
@@ -494,6 +506,7 @@ pub struct LockedImage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LockedNix {
     // The commit of NixOS/nixpkgs the packages were evaluated at.
@@ -507,6 +520,7 @@ pub struct LockedNix {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LockedPackage {
     pub attribute: String,
@@ -516,6 +530,7 @@ pub struct LockedPackage {
 
 // A store path as a cache's signed `.narinfo` describes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LockedPath {
     pub path: String,

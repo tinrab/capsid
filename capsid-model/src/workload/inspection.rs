@@ -10,6 +10,7 @@ use crate::{
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct RevisionInspection {
     #[serde(flatten)]
     pub revision: Revision,
@@ -18,6 +19,7 @@ pub struct RevisionInspection {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Acquisition {
     pub revision: RevisionId,
 
@@ -27,6 +29,7 @@ pub struct Acquisition {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AcquisitionState {
     Deferred,
@@ -51,6 +54,7 @@ pub enum AcquisitionState {
 }
 
 #[derive(Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Inspection {
     #[serde(default)]
     pub autoscale: Option<autoscale::Inspection>,
@@ -91,6 +95,7 @@ pub struct Inspection {
 }
 
 #[derive(Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ReplicaInspection {
     pub replica: Replica,
 

@@ -65,6 +65,7 @@ pub fn path_names(path: &str) -> Result<Vec<&str>> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Project {
     pub id: ProjectId,
@@ -153,6 +154,7 @@ impl Project {
 // A suspended project admits no new compute; resume starts the instances
 // that suspension stopped.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Suspension {
     pub at: UnixMillis,
@@ -171,6 +173,7 @@ pub struct Suspension {
 // A project being purged admits nothing new while the controller removes
 // everything in it, then the project itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Removal {
     pub request_id: RequestId,
@@ -183,6 +186,7 @@ pub struct Removal {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RemoveRequest {
     pub request_id: RequestId,
@@ -195,6 +199,7 @@ pub struct RemoveRequest {
 
 // What suspend or resume did, with the instances it could not stop or start.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Transition {
     pub project: Project,
@@ -216,6 +221,7 @@ impl Transition {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Skipped {
     pub instance: String,
@@ -224,6 +230,7 @@ pub struct Skipped {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub struct ListQuery {
     // Labels a listed project carries, as `KEY=VALUE[,KEY=VALUE]`.
@@ -233,6 +240,7 @@ pub struct ListQuery {
 named_enum! {
     // Who else sees an image name of a project.
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Share {
         #[default]
         Private = "private",
@@ -276,7 +284,9 @@ impl Lineage {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", schemars(rename = "ProjectCreateRequest"))]
 pub struct CreateRequest {
     pub request_id: RequestId,
 
@@ -297,6 +307,7 @@ pub struct CreateRequest {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub struct UpdateRequest {
     // `Some(None)` leaves a project below the top without a profile of its
@@ -376,6 +387,7 @@ impl UpdateRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Inspection {
     pub project: Project,

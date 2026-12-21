@@ -20,6 +20,7 @@ pub const MAX_RESULT_CHUNK: usize = 32 * 1024;
 pub const LOG_RETENTION_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct GuestRequest {
     pub version: u32,
@@ -32,6 +33,7 @@ pub struct GuestRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GuestAction {
     Checkpoint {
@@ -147,6 +149,7 @@ pub enum GuestAction {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum ExitOutcome {
     Code(i32),
@@ -174,6 +177,7 @@ impl fmt::Display for ExitOutcome {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GuestState {
     Ready,
@@ -215,6 +219,7 @@ pub enum GuestState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ExecState {
     Running,
@@ -223,9 +228,11 @@ pub enum ExecState {
         outcome: ExitOutcome,
 
         #[serde(with = "encoding")]
+        #[cfg_attr(feature = "schema", schemars(with = "String"))]
         stdout: Vec<u8>,
 
         #[serde(with = "encoding")]
+        #[cfg_attr(feature = "schema", schemars(with = "String"))]
         stderr: Vec<u8>,
 
         truncated: bool,
@@ -235,6 +242,7 @@ pub enum ExecState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct GuestResponse {
     pub version: u32,
@@ -245,6 +253,7 @@ pub struct GuestResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GuestResult {
     Capabilities {
@@ -298,6 +307,7 @@ pub enum GuestResult {
         truncated: bool,
 
         #[serde(with = "encoding")]
+        #[cfg_attr(feature = "schema", schemars(with = "String"))]
         bytes: Vec<u8>,
     },
 
@@ -307,6 +317,7 @@ pub enum GuestResult {
         size: u64,
 
         #[serde(with = "encoding")]
+        #[cfg_attr(feature = "schema", schemars(with = "String"))]
         bytes: Vec<u8>,
     },
 
@@ -317,6 +328,7 @@ pub enum GuestResult {
         offset: u64,
 
         #[serde(with = "encoding")]
+        #[cfg_attr(feature = "schema", schemars(with = "String"))]
         bytes: Vec<u8>,
     },
 

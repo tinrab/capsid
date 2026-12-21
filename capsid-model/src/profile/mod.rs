@@ -53,6 +53,7 @@ pub const PROFILE_NAME: NameRule = NameRule::dns_label(
 named_enum! {
     // The largest single object of a kind that a project may create.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Ceiling {
         InstanceVcpus = "instance_vcpus",
         InstanceMemoryMib = "instance_memory_mib",
@@ -239,6 +240,7 @@ impl Ceiling {
 
 // Values by ceiling; a ceiling left out is not bounded at this layer.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(transparent)]
 pub struct Ceilings(BTreeMap<Ceiling, u64>);
 
@@ -287,6 +289,7 @@ pub fn parse_setting(value: &str) -> Result<(Ceiling, Option<u64>)> {
 
 // What a provider sells in one plan, applied to every project that names it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
     pub name: String,
@@ -388,6 +391,7 @@ impl Validate for Profile {
 // What a project's own admins set inside its profile; each value can only
 // lower the profile's, and its budgets apply as well as the profile's.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub struct Restriction {
     pub quota: Quota,
@@ -412,6 +416,7 @@ impl Validate for Restriction {
 // Changes to quota totals, budgets, rates, and ceilings, for a profile or a
 // restriction.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub struct LimitsUpdate {
     // Limits to set; `None` clears a limit.
@@ -471,6 +476,7 @@ impl LimitsUpdate {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub struct PolicyUpdate {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -580,6 +586,7 @@ impl PolicyUpdate {
 
 // Creates a profile from `default` as Capsid ships it, or changes one.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub struct ProfileUpdate {
     pub limits: LimitsUpdate,
@@ -606,6 +613,7 @@ impl ProfileUpdate {
 named_enum! {
     // Which layer decided an effective value.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Layer {
         BuiltIn = "built_in",
         // A top-level project other than `default`'s share of a cluster-wide
@@ -618,6 +626,7 @@ named_enum! {
 
 // One project on the path down to the project the terms apply to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Level {
     pub project: ProjectId,
@@ -670,6 +679,7 @@ impl Bound {
 // the project, each its profile then its restriction. A level can only narrow
 // the levels above it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Terms {
     // The project's path as the caller sees it.
@@ -1175,6 +1185,7 @@ impl Terms {
 // A value that applies, the layer that set it, and the project whose layer
 // it is when the caller may see it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Effective {
     pub value: u64,
@@ -1186,6 +1197,7 @@ pub struct Effective {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LayeredBudget {
     pub budget: String,
@@ -1199,6 +1211,7 @@ pub struct LayeredBudget {
 // What applies in a project, each value with the layer that set it; limits
 // and ceilings nothing sets are left out.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub struct Summary {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -1242,6 +1255,7 @@ fn lower(first: Option<Bound>, second: Option<Bound>) -> Option<Bound> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ProfileList {
     pub profiles: Vec<Profile>,

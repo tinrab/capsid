@@ -58,6 +58,7 @@ pub const VERSION: u32 = 11;
 // A peer reads it alone first, so it can name a mismatch instead of failing to
 // parse a message whose shape changed.
 #[derive(Debug, Clone, Copy, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Versioned {
     pub version: u32,
 }

@@ -42,6 +42,7 @@ pub fn issue_path(name: &str) -> String {
 
 // The credentials an attempt asks to have written for it, and renewed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Delivery {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -96,6 +97,7 @@ impl Delivery {
 // A certificate of the project's authority `ca` for `names`, written with
 // its key and the authority's bundle to `CERTIFICATES_DIRECTORY/<name>/`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CertificateFile {
     pub name: String,
@@ -159,6 +161,7 @@ fn validate_file_name(name: &str, what: &str) -> Result<()> {
 
 // A token for `audience`, written to `<name>.jwt`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TokenFile {
     pub name: String,
@@ -206,6 +209,7 @@ fn validate_audience(audience: &str) -> Result<()> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TokenRequest {
     pub audience: String,
@@ -221,6 +225,7 @@ impl TokenRequest {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CertificateRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -229,6 +234,7 @@ pub struct CertificateRequest {
 
 // A bearer credential, so its `Debug` leaves the token out.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Token {
     pub token: String,
@@ -248,6 +254,7 @@ impl fmt::Debug for Token {
 // An X.509 credential: the certificate and its key, with the CA certificates
 // that verify it; its `Debug` leaves the key out.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Certificate {
     pub spiffe_id: String,
@@ -274,6 +281,7 @@ impl fmt::Debug for Certificate {
 // A request to the project's authority: DNS names for a new key, or a
 // certificate signing request in PEM whose names are checked the same way.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct IssueRequest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -290,6 +298,7 @@ pub struct IssueRequest {
 // `key` is there only when the authority made it. Its `Debug` leaves the
 // key out.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Issued {
     pub certificate: String,

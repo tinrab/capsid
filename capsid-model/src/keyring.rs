@@ -5,6 +5,7 @@ use crate::{ProjectId, time::UnixMillis};
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum SealKind {
         File = "file",
         Shamir = "shamir",
@@ -15,6 +16,7 @@ named_enum! {
 capsid_core::sql_text!(SealKind);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Seal {
     pub kind: SealKind,
@@ -29,6 +31,7 @@ pub struct Seal {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Term {
     pub number: u64,
@@ -40,6 +43,7 @@ pub struct Term {
 
 // The answering controller's view of the cluster's keyring.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Status {
     pub sealed: bool,
@@ -68,6 +72,7 @@ pub struct Status {
 
 // A seal to add: this controller's seal file, or a new split of the root key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SealRequest {
     File,
@@ -76,6 +81,7 @@ pub enum SealRequest {
 
 // A seal just added, with the shares of a Shamir seal, which are shown once.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Added {
     pub kind: SealKind,
@@ -85,12 +91,14 @@ pub struct Added {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct UnsealRequest {
     pub share: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ProjectKey {
     pub project: ProjectId,

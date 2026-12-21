@@ -7,11 +7,15 @@ use hyper::{
     Request, Response,
     body::{Bytes, Incoming},
     client::conn::http1::{self, SendRequest},
-    header::{CONTENT_TYPE, HOST, HeaderName, HeaderValue},
+    header::{CONNECTION, CONTENT_TYPE, HOST, HeaderName, HeaderValue, UPGRADE},
 };
 use hyper_util::rt::TokioIo;
 
-use crate::{Client, Error, Result, client::Endpoint, exchange};
+use crate::{
+    Client, Error, Result,
+    client::{Endpoint, header_error},
+    exchange,
+};
 
 const MAX_KEPT: usize = 16;
 
@@ -94,6 +98,31 @@ impl Forwarder {
             }
             return Ok(response);
         }
+    }
+
+    // Sends a request that upgrades its connection, such as an interactive
+    // exec, on a connection of its own, which the upgrade then keeps.
+    pub async fn upgrade(&self, request: &Request<Bytes>) -> Result<Response<Incoming>> {
+        let protocol = request
+            .headers()
+            .get(UPGRADE)
+            .and_then(|value| value.to_str().ok())
+            .ok_or_else(|| Error::invalid("an upgrade names its protocol"))?;
+        let mut upgraded = self.copy(request)?;
+        let headers = upgraded.headers_mut();
+        headers.insert(CONNECTION, HeaderValue::from_static("upgrade"));
+        headers.insert(
+            UPGRADE,
+            HeaderValue::from_str(protocol).map_err(header_error)?,
+        );
+        let stream = self.client.connect().await?;
+        let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
+            .await
+            .map_err(|error| Error::internal("daemon HTTP handshake failed").with_source(error))?;
+        tokio::spawn(connection.with_upgrades());
+        sender.send_request(upgraded).await.map_err(|error| {
+            Error::busy("daemon closed the connection before answering").with_source(error)
+        })
     }
 
     fn take(&self) -> Option<SendRequest<Full<Bytes>>> {

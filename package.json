@@ -1,10 +1,11 @@
 {
-  "name": "capsid-www",
+  "name": "capsid",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "turbo build",
     "dev": "turbo dev",
+    "test": "turbo test",
     "typecheck": "turbo typecheck",
     "lint": "turbo lint",
     "format": "turbo format",

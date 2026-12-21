@@ -4,10 +4,12 @@ use capsid_client::{Client, forward::Forwarder};
 use capsid_error::{Error, Result};
 use http_body_util::{BodyExt as _, Either, Full, Limited};
 use hyper::{
-    Request, Response,
+    Request, Response, StatusCode,
     body::{Bytes, Incoming},
+    header::UPGRADE,
     server::conn::http1,
     service::service_fn,
+    upgrade,
 };
 use hyper_util::rt::TokioIo;
 use tokio::{
@@ -65,6 +67,7 @@ async fn connection(stream: UnixStream, forwarder: Arc<Forwarder>) {
     // A client that leaves needs no answer.
     let _ = http1::Builder::new()
         .serve_connection(TokioIo::new(stream), service)
+        .with_upgrades()
         .await;
 }
 
@@ -72,7 +75,12 @@ async fn answer(
     request: Request<Incoming>,
     forwarder: &Forwarder,
 ) -> Response<Either<Incoming, Full<Bytes>>> {
-    match pass(request, forwarder).await {
+    let answered = if request.headers().contains_key(UPGRADE) {
+        upgrade(request, forwarder).await
+    } else {
+        pass(request, forwarder).await
+    };
+    match answered {
         Ok(response) => response.map(Either::Left),
         Err(error) => {
             let body = serde_json::to_vec(&error).unwrap_or_default();
@@ -91,4 +99,29 @@ async fn pass(request: Request<Incoming>, forwarder: &Forwarder) -> Result<Respo
         .map_err(|error| Error::invalid("request body exceeds its size limit").with_source(error))?
         .to_bytes();
     Ok(forwarder.forward(Request::from_parts(parts, bytes)).await?)
+}
+
+// Passes an upgrade on, and once the daemon switches protocols, joins the
+// caller's connection to the daemon's.
+async fn upgrade(
+    mut request: Request<Incoming>,
+    forwarder: &Forwarder,
+) -> Result<Response<Incoming>> {
+    let caller = upgrade::on(&mut request);
+    let (parts, _) = request.into_parts();
+    let mut response = forwarder
+        .upgrade(&Request::from_parts(parts, Bytes::new()))
+        .await?;
+    if response.status() == StatusCode::SWITCHING_PROTOCOLS {
+        let daemon = upgrade::on(&mut response);
+        tokio::spawn(async move {
+            if let (Ok(caller), Ok(daemon)) = (caller.await, daemon.await) {
+                // Either side may leave at any time.
+                let _ =
+                    io::copy_bidirectional(&mut TokioIo::new(caller), &mut TokioIo::new(daemon))
+                        .await;
+            }
+        });
+    }
+    Ok(response)
 }

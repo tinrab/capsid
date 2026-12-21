@@ -16,6 +16,7 @@ pub use self::rules::{
 pub const MAX_LISTED_WORKERS: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Resource {
     Instances,
@@ -45,6 +46,7 @@ impl fmt::Display for Resource {
 // sums up a refusal: a worker that only lacks room comes first, since the
 // instance waits for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Rejection {
     Capacity { resource: Resource },
@@ -115,6 +117,7 @@ impl fmt::Display for Rejection {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WorkerRejection {
     pub node: NodeId,
@@ -127,6 +130,7 @@ pub struct WorkerRejection {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct GpuRoom {
     pub kind: gpu::Kind,
@@ -170,6 +174,7 @@ fn write_rooms(formatter: &mut fmt::Formatter<'_>, rooms: &[GpuRoom]) -> fmt::Re
 // Every worker placement considered and why each refused, the reason that
 // sums them up first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Refusal {
     pub workers: Vec<WorkerRejection>,
@@ -274,6 +279,7 @@ impl fmt::Display for Refusal {
 // Why work waits to start: the error that holds it, with the workers that
 // refused it when placement did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Blocked {
     pub reason: String,
@@ -307,6 +313,7 @@ impl From<&Refusal> for Blocked {
 named_enum! {
     // How much it matters that something starts soon. The first goes first.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Class {
         // Someone waits for it, or a service has too few replicas.
         Urgent = "urgent",
@@ -318,6 +325,7 @@ named_enum! {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Kind {
         Run = "run",
         Service = "service",
@@ -332,6 +340,7 @@ capsid_core::sql_text!(Kind);
 
 // Something that waits for room on a worker.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Pending {
     // 1 is next. Work of other projects counts, even if the caller can't see it.

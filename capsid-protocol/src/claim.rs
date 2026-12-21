@@ -17,6 +17,7 @@ pub const MAX_FILES: usize = 32;
 // What a claim brings to the sandbox it gets. The application that waited there
 // keeps its own environment; commands that start later see the claim's.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

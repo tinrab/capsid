@@ -1146,6 +1146,7 @@ dependencies = [
  "base64 0.22.1",
  "rusqlite",
  "rustix 1.1.5",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
@@ -1692,6 +1693,7 @@ dependencies = [
  "jiff",
  "percent-encoding",
  "rusqlite",
+ "schemars",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1841,6 +1843,7 @@ dependencies = [
  "capsid-core",
  "capsid-oci-spec",
  "percent-encoding",
+ "schemars",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -6468,6 +6471,7 @@ dependencies = [
  "schemars_derive",
  "serde",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]
@@ -8311,10 +8315,13 @@ name = "xtask"
 version = "0.1.0-alpha.3"
 dependencies = [
  "anyhow",
+ "capsid-model",
+ "capsid-protocol",
  "cargo_metadata",
  "globset",
  "proc-macro2",
  "ra-ap-rustc_lexer",
+ "schemars",
  "serde",
  "serde_json",
  "similar",

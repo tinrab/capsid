@@ -1,0 +1,206 @@
+---
+title: TypeScript SDK
+description: The @capsid/sdk, @capsid/testing, and @capsid/script packages, for driving sandboxes, functions, and objects from Node and for writing scripts in TypeScript.
+---
+
+Three packages under `@capsid` cover TypeScript:
+
+| Package           | For                                                                                                     |
+| ----------------- | ------------------------------------------------------------------------------------------------------- |
+| `@capsid/sdk`     | A client of the daemon's HTTP API, and `@capsid/sdk/guest` for programs inside a sandbox                |
+| `@capsid/testing` | A fake daemon on a Unix socket that answers the routes the SDK calls from memory, for tests             |
+| `@capsid/script`  | The types of a [script](/docs/reference/script)'s handlers, `env`, and `ctx`, for scripts in TypeScript |
+
+Each is ESM only, has no runtime dependencies, and needs Node 22.18 or later.
+The request and reply types come from the Rust model, so a field that the API adds appears in the SDK's types with the release that adds it.
+
+## Connecting
+
+```ts
+import { Client } from '@capsid/sdk';
+
+const client = await Client.connect();
+console.log((await client.whoami()).principal);
+client.close();
+```
+
+`Client.connect(options)` reaches the daemon in the first of these ways that applies:
+
+1. `socket`, the daemon's Unix socket, or `url` with `token` and `ca`, as given.
+2. `credentials`, or else `CAPSID_CREDENTIALS`: a credentials file that `capsid token create --credentials` wrote, as in [Build a platform](/docs/guides/build-a-platform).
+   The client connects to its controllers over TLS, trusts only the file's CA, and moves to the leader when a follower refuses a request.
+3. Inside a sandbox, the guest socket at `/run/capsid/capsid.sock`, or `CAPSID_SOCKET`, which forwards to the [project API](/docs/reference/guest-api#the-project-api) as the sandbox's workload.
+4. Otherwise, `capsid api`, which serves the CLI's selected context on a private socket, so SSH contexts and signed-in sessions work too.
+   `binary` names the `capsid` binary and `context` a context; `close()` ends the process.
+
+`project` picks the project that requests act in.
+
+## Sandboxes
+
+```ts
+const sandbox = await client.createSandbox('python:3.13-slim', {
+  name: 'scratch',
+  workdir: '/root',
+});
+const ran = await sandbox.exec(['python3', '-c', 'print(6 * 7)']);
+console.log(ran.exitCode, ran.stdout.toString());
+
+await sandbox.fs.write('/root/data.txt', 'hello');
+console.log((await sandbox.fs.read('/root/data.txt')).toString());
+
+const [copy] = await sandbox.fork(['scratch-copy']);
+await copy.remove();
+await sandbox.remove();
+```
+
+`createSandbox(image, options)` starts a sandbox whose main process waits until it is stopped, and returns once it runs.
+
+| Option        | Default       | Meaning                                                            |
+| ------------- | ------------- | ------------------------------------------------------------------ |
+| `name`        | generated     |                                                                    |
+| `cpus`        | 1             |                                                                    |
+| `memoryMib`   | 512           |                                                                    |
+| `writableMib` | 1,024         |                                                                    |
+| `runtime`     | `firecracker` |                                                                    |
+| `egress`      | `none`        | `none`, `public`, or `{ restricted: ... }`                         |
+| `env`         | none          |                                                                    |
+| `workdir`     | the image's   |                                                                    |
+| `lifetime`    | none          | Seconds after which it stops, even if the caller is gone           |
+| `sleepAfter`  | none          | Seconds idle after which it sleeps until it is used                |
+| `labels`      | none          | Labels its worker must have                                        |
+| `spec`        | none          | Any other field of the [run](/docs/reference/manifest), which wins |
+
+`client.sandbox(name)` names a sandbox that runs already.
+
+| Method                       | Does                                                                                                    |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `exec(argv, options)`        | Runs a command and returns `exitCode`, `outcome`, `stdout`, and `stderr`                                |
+| `spawn(argv, options)`       | Starts a command and returns a `Process`, whose `attach(offset)` and `wait(offset)` reach it later      |
+| `shell(argv, options)`       | Starts a command with its input open and returns its `Session`                                          |
+| `fs`                         | `stat`, `list`, `read`, `write`, `chmod`, `mkdir`, `remove`, and `rename`, each on one path             |
+| `logs(offset, wait)`         | The main process's output from `offset`, and where the next read starts                                 |
+| `follow(offset)`             | The main process's output as it comes, until it stops                                                   |
+| `checkpoint(options)`        | A `Checkpoint` of its memory and disks; it goes on running unless `keepRunning` is `false`              |
+| `fork(names)`                | New sandboxes from a checkpoint of this one, running once this returns; the checkpoint is removed after |
+| `inspect()`, `waitRunning()` | Its instance record, now or once it runs                                                                |
+| `stop()`, `remove()`         | Stops it, or removes it with its disk; removing one that is gone is no error                            |
+
+`exec` takes `input`, written to standard input which then ends; `env`, `workdir`, and `user`; `tty`, a terminal's `rows` and `columns`; and `timeout` in seconds, after which the command gets SIGTERM and `exec` throws `TimedOut`.
+A command keeps running when the caller detaches or its connection drops.
+Files move in pieces of 1 MiB, each a request of its own, so `write` with `append` stats the file first.
+
+A `Session` speaks the `capsid-exec-v1` protocol over one connection: `write(data)`, `end()`, `resize(size)`, and `signal(number)` go to the command, and `events()` yields its output as `{ stderr, bytes }` and returns how it exited.
+
+A `Checkpoint` has `fork(names)`, `restore()`, which puts the sandbox it came from back to it, `export()`, which makes it movable to other hosts, and `remove()`.
+`client.checkpoint(id)` names one, and `client.checkpoints()` lists them.
+
+## Functions
+
+```ts
+const add = client.function('tools-add');
+console.log(await add.call([2, 3]));
+
+const call = await add.spawn([4, 5], { keep: 3600 });
+console.log(await call.result());
+```
+
+A function is called with JSON: positional `args`, and `kwargs` and `method` as options, which a [Python function](/docs/reference/python-sdk#functions) gets as its arguments.
+A result of a JSON call comes back as JSON.
+A value over 1 MiB goes in parts of 1 MiB, up to 100.
+What the function raises, a timeout, a cancelled call, and an expired result throw a `CallError`, whose `kind` is `raised`, `timed_out`, `cancelled`, or `expired`, and whose `details` hold the function's `type`, `message`, and `traceback`.
+`client.call(id)` names a call another process spawned; it has `result(timeout)`, `done()`, and `cancel()`.
+
+## Objects and events
+
+```ts
+const counters = client.objects('counter');
+await counters.apply('one', { count: 3 });
+
+for await (const event of client.events({ kinds: ['object'] })) {
+  console.log(event.name, event.change);
+}
+```
+
+`objects(kind)` has `apply(name, spec, { ifRevision })`, `get`, `list`, and `remove(name, { force })` for the objects of a [kind](/docs/reference/kinds).
+`events(options)` yields the project's [events](/docs/concepts/usage-and-events), oldest kept first, and never ends; `kinds`, `name`, and `after` filter them, and `wait` is how many seconds each read waits, up to 30.
+
+## Projects, tokens, and access
+
+| Method                                       | Does                                                                        |
+| -------------------------------------------- | --------------------------------------------------------------------------- |
+| `createProject(path, options)`, `projects()` | Creates a project below the current one, or lists them                      |
+| `createToken(name, options)`                 | A token with `role` on an object; its `bearer` is shown only here           |
+| `tokens()`, `revokeToken(name)`              |                                                                             |
+| `grant(role, object, subject, options)`      | Grants a [role](/docs/reference/roles), for `ttl` seconds or until revoked  |
+| `revoke(role, object, subject)`, `access()`  |                                                                             |
+| `usage(options)`                             | Usage totals, grouped `by` meter, owner, function, gpu, tag, hour, or child |
+| `whoami()`                                   | Who the client acts as, and its roles                                       |
+| `request(method, route, body, query)`        | Any other route of the API, such as `request('GET', '/volumes')`            |
+
+## Errors
+
+A failure of the API throws a `CapsidError` of its category's class: `InvalidInput`, `NotFound`, `Conflict`, `PreconditionFailed`, `Busy`, `QuotaExceeded`, `StorageFull`, `PermissionDenied`, `Unauthenticated`, `TimedOut`, `Unsupported`, or `Internal`.
+Each has `category`, `reason`, the HTTP `status`, and `details` with the failure's other fields.
+The names are those of the [Python SDK](/docs/reference/python-sdk#connection-and-errors).
+
+## Inside a sandbox
+
+`@capsid/sdk/guest` has the [guest API](/docs/reference/guest-api) of the sandbox the program runs in, as `capsid.guest` does in Python: `identity`, `token`, `certificate`, `result`, `brokers`, `events`, `lifecycle`, `hold`, `service` and `follow`, `spawn` and `children` with their `Child`, and `operator`.
+
+```ts
+import { operator } from '@capsid/sdk/guest';
+
+await operator('counter', async (object, ctx) => {
+  ctx.status({ seen: object.spec });
+  return 60;
+});
+```
+
+`operator(kind, reconcile, options)` reconciles the objects of a kind whose `workload` names this sandbox's workload, as [Run an operator in a sandbox](/docs/guides/run-an-operator-in-a-sandbox) describes, with up to `workers` objects at once, 8 by default, until `signal` aborts.
+`reconcile` gets the object and a `ctx` with `status`, `finalize`, and `release`, and returns the seconds after which to run it again, or nothing.
+
+## Testing
+
+```ts
+import { Client } from '@capsid/sdk';
+import { FakeDaemon } from '@capsid/testing';
+
+const daemon = await FakeDaemon.start({ functions: { add: (args) => args[0] + args[1] } });
+const client = await Client.connect({ socket: daemon.socket });
+const sandbox = await client.createSandbox('alpine', { name: 'box' });
+console.log((await sandbox.exec(['echo', 'hi'])).stdout.toString());
+await daemon.close();
+```
+
+`FakeDaemon.start(options)` listens on `socket`, or a new one in a temporary directory, and keeps everything in memory.
+Its sandboxes run commands through `exec(argv, stdin, files)`, which by default knows `echo`, `cat`, `exit`, and `sh -c` with those, and keep files in a map; checkpoints copy the files, and forks start from them.
+`functions` maps names to handlers that get the JSON arguments; what one throws comes back as raised.
+Objects, events, tokens, and grants are kept as given, with no reconciler and no access checks.
+`capsid-fake-daemon [SOCKET]` serves one from the command line and prints its socket.
+
+## Scripts in TypeScript
+
+```ts
+import type { CapsidEnv, Script } from '@capsid/script';
+
+interface Env extends CapsidEnv {
+  GREETING: string;
+}
+
+export default {
+  async fetch(request, env) {
+    return new Response(`${env.GREETING}, ${new URL(request.url).pathname}`);
+  },
+} satisfies Script<Env>;
+```
+
+`@capsid/script` has only types: `Script`, the handlers, `ExecutionContext` and `ReconcileContext`, `CustomObject`, the bindings `Bucket`, `KmsKey`, `CertificateAuthority`, `RemoteFunction`, `DurableNamespace`, `ProjectApi`, and `Sandboxes`, and, for durable classes, `DurableObject`, `DurableContext`, and `Storage`.
+Compile the script with `tsc` and deploy the output, naming it in `main` and `modules`:
+
+```toml title="script.toml"
+name = "typed"
+main = "dist/index.js"
+modules = ["dist/index.js"]
+```
+
+`examples/scripts/typed` in the repository is such a script.

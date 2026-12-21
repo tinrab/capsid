@@ -22,6 +22,7 @@ pub const MAX_OUTPUT_MIB: u64 = 8192;
 pub const MAX_OUTPUT_BYTES: u64 = MAX_OUTPUT_MIB * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Resolution {
     pub version: u32,
@@ -34,6 +35,7 @@ pub struct Resolution {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Decision {
     pub version: u32,
@@ -44,6 +46,7 @@ pub struct Decision {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
     Materialize,
@@ -52,6 +55,7 @@ pub enum Action {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Outcome {
     Materialized { output_bytes: u64, files: u64 },
@@ -60,6 +64,7 @@ pub enum Outcome {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Report {
     pub resolution: Resolution,
@@ -70,6 +75,7 @@ pub struct Report {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FailureReport {
     pub version: u32,

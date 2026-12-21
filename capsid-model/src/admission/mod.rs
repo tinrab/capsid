@@ -30,6 +30,7 @@ pub const MAX_ANSWER_BYTES: usize = 1024 * 1024;
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Operation {
         Deploy = "deploy",
         Create = "create",
@@ -43,6 +44,7 @@ named_enum! {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Mode {
         #[default]
         Validate = "validate",
@@ -53,6 +55,7 @@ named_enum! {
 named_enum! {
     // What a request meets when the hook cannot answer.
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Failure {
         #[default]
         Deny = "deny",
@@ -61,6 +64,7 @@ named_enum! {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Target {
     // A script of the hook's project, served by one of its script hosts.
@@ -71,6 +75,7 @@ pub enum Target {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct HookSpec {
     pub target: Target,
@@ -136,6 +141,7 @@ pub fn validate_hook_name(name: &str) -> Result<()> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Hook {
     pub id: HookId,
@@ -152,6 +158,7 @@ pub struct Hook {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct HookFailure {
     pub at: UnixMillis,
@@ -160,6 +167,7 @@ pub struct HookFailure {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PutHook {
     pub spec: HookSpec,
@@ -168,6 +176,7 @@ pub struct PutHook {
 // What a hook receives: the request it decides on, and the spec as the
 // hooks before it left it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct HookRequest {
     pub operation: Operation,
@@ -185,6 +194,7 @@ pub struct HookRequest {
 
 // What a hook answers. A mutating hook may return the whole new spec.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct HookAnswer {
     pub allow: bool,
@@ -198,6 +208,7 @@ pub struct HookAnswer {
 
 // What one hook did to one request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Outcome {
     pub hook: String,
@@ -209,6 +220,7 @@ pub struct Outcome {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Decision {
     Allowed,
@@ -245,6 +257,7 @@ impl fmt::Display for Outcome {
 // The submitted spec and the spec the hooks admitted under one request ID,
 // so a retry replays without calling the hooks again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Admitted {
     pub operation: Operation,

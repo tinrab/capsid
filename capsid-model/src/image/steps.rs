@@ -31,6 +31,7 @@ const DEFAULT_TIMEOUT_SECONDS: u64 = 30 * 60;
 
 // Scripts that run one after another on a base image, each saved as an image.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Steps {
     #[serde(default)]
@@ -38,6 +39,7 @@ pub struct Steps {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Step {
     // A shell script, run with `/bin/sh -ec` in the directory that holds the

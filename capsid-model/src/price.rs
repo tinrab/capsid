@@ -25,6 +25,7 @@ pub const MAX_PRICES: u64 = 1_000;
 // An amount in a currency that Capsid does not know, kept as a whole number of
 // its 10^-12 parts and written as a decimal, such as `0.0011`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(try_from = "String", into = "String")]
 pub struct Money(u128);
 
@@ -113,6 +114,7 @@ impl Cost {
 // What one unit of an item costs from an hour on. `None` takes the price of the
 // project above.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Price {
     pub item: Item,
@@ -124,6 +126,7 @@ pub struct Price {
 
 // An item's new price, written `ITEM=AMOUNT` or `ITEM=inherit`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Change {
     pub item: Item,
@@ -153,6 +156,7 @@ impl FromStr for Change {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SetRequest {
     // The project that pays them; the whole cluster without one.
@@ -167,6 +171,7 @@ pub struct SetRequest {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub struct ListQuery {
     pub project: Option<String>,
@@ -174,6 +179,7 @@ pub struct ListQuery {
 
 // The prices that one project, or the cluster, sets.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Level {
     #[serde(default, skip_serializing_if = "Option::is_none")]

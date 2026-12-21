@@ -3,17 +3,23 @@
   "ui": "stream",
   "tasks": {
     "build": {
-      "outputs": ["dist/**", ".source/**"]
+      "outputs": ["dist/**", ".source/**"],
+      "dependsOn": ["^build"]
     },
     "dev": {
       "cache": false,
       "persistent": true
     },
-    "typecheck": {},
+    "typecheck": {
+      "dependsOn": ["^build"]
+    },
     "lint": {},
     "format": {
       "cache": false
     },
-    "format:check": {}
+    "format:check": {},
+    "test": {
+      "dependsOn": ["build"]
+    }
   }
 }

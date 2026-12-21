@@ -21,6 +21,7 @@ pub const BOUNDS_MS: [u64; 12] = [
 
 // How long things took, as a histogram.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Times {
     pub sum_ms: u64,

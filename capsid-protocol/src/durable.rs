@@ -72,6 +72,7 @@ pub struct Page {
 // The first line of an encoded commit; the page bytes follow it in the order
 // of `pages`.
 #[derive(Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct Header {
     class: DurableClassId,
@@ -231,6 +232,7 @@ fn check_page_size(page_size: u32) -> Result<()> {
 
 // The worker's answer to a commit once it is durable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Acknowledged {
     pub sequence: u64,
@@ -238,6 +240,7 @@ pub struct Acknowledged {
 
 // The owner's claim that comes with a read of an object's database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ObjectQuery {
     pub shard: u16,
@@ -247,6 +250,7 @@ pub struct ObjectQuery {
 
 // The owner's claim that comes with a read of a shard's alarms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AlarmQuery {
     pub class: DurableClassId,
@@ -258,6 +262,7 @@ pub struct AlarmQuery {
 
 // An object of a shard whose alarm is set, as the shard's replicas index it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct StoredAlarm {
     pub key: String,
@@ -268,6 +273,7 @@ pub struct StoredAlarm {
 // The alarm a durable sandbox's storage holds as it opens, which its guest
 // agent tells the worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct NotedAlarm {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -278,6 +284,7 @@ pub struct NotedAlarm {
 // holds, the key's shard, and the key's generation, which every commit
 // carries and the replicas fence by.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SandboxSeat {
     pub class: DurableClassId,

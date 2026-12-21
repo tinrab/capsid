@@ -8,6 +8,7 @@ use crate::named_enum;
 // `io::ErrorKind`, and whether a retry can help.
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Category {
         NotFound = "not_found",
         Conflict = "conflict",

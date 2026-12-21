@@ -65,6 +65,7 @@ pub const PEER_DATA_PROTOCOL: &str = "capsid-peer-data-v1";
 // server alike. Some carry more fields, such as a ledger's `next` and `epoch`
 // on a refused write.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct FailureBody<'a> {
     pub failure: Category,
 
@@ -97,6 +98,7 @@ pub fn exit_code(category: Category) -> u8 {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CreateRequest {
     pub request_id: RequestId,
@@ -105,6 +107,7 @@ pub struct CreateRequest {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RunRequest {
     pub request_id: RequestId,
@@ -113,6 +116,7 @@ pub struct RunRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Creation {
     pub instance: Instance,
 
@@ -120,6 +124,7 @@ pub struct Creation {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct InstanceRequest {
     pub request_id: RequestId,
@@ -129,6 +134,7 @@ pub struct InstanceRequest {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ExecRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -146,6 +152,7 @@ pub struct ExecRequest {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ExecSessionRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -165,6 +172,7 @@ pub struct ExecSessionRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CopyRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -179,6 +187,7 @@ pub struct CopyRequest {
 // a write lands the same bytes at the same offset, and `parents` and
 // `missing_ok` accept a directory that is there or a path that is gone.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FsRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -188,6 +197,7 @@ pub struct FsRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FsOperation {
     Stat {
@@ -218,6 +228,7 @@ pub enum FsOperation {
         offset: u64,
 
         #[serde(with = "encoding")]
+        #[cfg_attr(feature = "schema", schemars(with = "String"))]
         data: Vec<u8>,
 
         create: bool,
@@ -331,6 +342,7 @@ impl FsOperation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FsReply {
     Stat {
@@ -348,6 +360,7 @@ pub enum FsReply {
     // `end` says the file ends with `data`.
     Read {
         #[serde(with = "encoding")]
+        #[cfg_attr(feature = "schema", schemars(with = "String"))]
         data: Vec<u8>,
 
         end: bool,
@@ -359,6 +372,7 @@ pub enum FsReply {
 // Commits a running sandbox's changes as an image under `name`; the reply is
 // the preparation that builds it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CommitRequest {
     pub request_id: RequestId,
@@ -378,6 +392,7 @@ pub struct CommitRequest {
 // Adds one layer to an image the project sees, with store paths unpacked
 // under /nix/store from the compressed NARs of a dataset's version.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct NixLayerRequest {
     pub request_id: RequestId,
@@ -397,6 +412,7 @@ pub struct NixLayerRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct NixPath {
     // A full store path, such as /nix/store/HASH-NAME.
@@ -413,6 +429,7 @@ pub struct NixPath {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SecretMetadata {
     pub project: ProjectId,
@@ -428,6 +445,7 @@ pub struct SecretMetadata {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SecretShareRequest {
     pub shared: bool,
@@ -435,6 +453,7 @@ pub struct SecretShareRequest {
 
 // Flattened, so it cannot deny unknown fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SecretInspection {
     #[serde(flatten)]
     pub metadata: SecretMetadata,
@@ -447,6 +466,7 @@ pub struct SecretInspection {
 // that keep another record, such as a secret or a project, from being
 // removed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Dependents {
     pub kind: String,
@@ -455,6 +475,7 @@ pub struct Dependents {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RegistryLogin {
     pub registry: String,
@@ -479,12 +500,14 @@ impl RegistryLogin {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RegistryLogoutRequest {
     pub registry: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct RegistryLogout {
     pub removed: bool,
 }
@@ -492,6 +515,7 @@ pub struct RegistryLogout {
 // Shares an image name of the selected project with the projects below it or
 // with every project, or makes it private again.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ShareRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -501,24 +525,28 @@ pub struct ShareRequest {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Revocation {
     pub revoked: NodeId,
 }
 
 // The SSH gateway's host key, in OpenSSH's `ssh-ed25519 KEY` form.
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SshHostKey {
     pub public_key: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ClaimRelease {
     pub expected_attempt: AttemptId,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct CacheUsage {
     pub limit_bytes: u64,
 
@@ -539,6 +567,7 @@ pub struct CacheUsage {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct AttachmentUsage {
     pub controller_streams: usize,
 
@@ -564,6 +593,7 @@ pub struct AttachmentUsage {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Health {
     pub api_version: u32,
 
@@ -579,6 +609,7 @@ pub struct Health {
 
 // The limits a client may want to know before it asks for more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Limits {
     pub workloads: u64,
 

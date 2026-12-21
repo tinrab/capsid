@@ -13,6 +13,7 @@ const DOCKER_HUB: &str = "docker.io";
 const DEFAULT_TAG: &str = "latest";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(try_from = "String", into = "String")]
 pub struct RegistryReference(Reference);
 

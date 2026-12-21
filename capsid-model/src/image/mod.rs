@@ -51,6 +51,7 @@ impl AssetImage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ObjectSpec {
     pub digest: ContentDigest,
 
@@ -58,6 +59,7 @@ pub struct ObjectSpec {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(transparent)]
 pub struct ConversionKey(ContentDigest);
 
@@ -78,6 +80,7 @@ impl ConversionKey {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ImportRequest {
     pub request_id: RequestId,
@@ -99,6 +102,7 @@ pub struct ImportRequest {
 // Pushes the source archive of an image the project sees to a registry tag,
 // with the project's login for that registry.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PushRequest {
     pub name: String,
@@ -107,12 +111,14 @@ pub struct PushRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct BuildImageRequest {
     pub request_id: RequestId,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct PushReceipt {
     pub reference: RegistryReference,
 
@@ -120,6 +126,7 @@ pub struct PushReceipt {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PreparedRecord {
     pub id: ContentDigest,
@@ -139,6 +146,7 @@ pub struct PreparedRecord {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Stage {
         Allocating = "allocating",
         Starting = "starting",
@@ -153,6 +161,7 @@ named_enum! {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum State {
     Queued,
@@ -180,6 +189,7 @@ pub enum State {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum StateKind {
         Queued = "queued",
         Preparing = "preparing",
@@ -202,6 +212,7 @@ impl State {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ResolvedSource {
     pub manifest: ContentDigest,
 
@@ -209,6 +220,7 @@ pub struct ResolvedSource {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Preparation {
     pub id: PreparationId,
 
@@ -232,6 +244,7 @@ pub struct Preparation {
 
 // A finished image under a name, as every controller knows it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct NamedImage {
     pub key: NameKey,
@@ -247,6 +260,7 @@ pub struct NamedImage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct NameKey {
     pub project: ProjectId,
@@ -257,6 +271,7 @@ pub struct NameKey {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Availability {
     #[default]
@@ -266,6 +281,7 @@ pub enum Availability {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct CatalogEntry {
     // The project that holds the name.
     pub project: ProjectId,
@@ -281,6 +297,7 @@ pub struct CatalogEntry {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ImageInspection {
     #[serde(flatten)]
     pub entry: CatalogEntry,
@@ -295,6 +312,7 @@ pub struct ImageInspection {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ImageCacheInspection {
     pub source_archive: CachedSource,
 
@@ -304,6 +322,7 @@ pub struct ImageCacheInspection {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum CachedSource {
     Present { bytes: u64 },
@@ -314,6 +333,7 @@ pub enum CachedSource {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum CachedPreparation {
     NoResult,
@@ -326,6 +346,7 @@ pub enum CachedPreparation {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct CacheFootprint {
     pub bytes: u64,
 

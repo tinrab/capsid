@@ -27,6 +27,7 @@ pub const MAX_LAYER_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 pub const LAYER_DEADLINE: Duration = Duration::from_mins(30);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Request {
     pub version: u32,
@@ -39,15 +40,18 @@ pub struct Request {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Download {
         #[serde(with = "encoding")]
+        #[cfg_attr(feature = "schema", schemars(with = "String"))]
         path: Vec<u8>,
     },
 
     Upload {
         #[serde(with = "encoding")]
+        #[cfg_attr(feature = "schema", schemars(with = "String"))]
         path: Vec<u8>,
 
         identity: ContentDigest,
@@ -64,6 +68,7 @@ pub enum Action {
     // and links: the guest answers as for `Layer`.
     Tree {
         #[serde(with = "encoding")]
+        #[cfg_attr(feature = "schema", schemars(with = "String"))]
         path: Vec<u8>,
     },
 
@@ -108,6 +113,7 @@ impl Action {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Receipt {
     pub request_id: RequestId,
@@ -120,6 +126,7 @@ pub struct Receipt {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Response {
     Ready,
@@ -135,6 +142,7 @@ pub enum Response {
 // tar bytes after it, which for a layer is also its OCI digest and diff ID, or
 // why the guest could not write the tar.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Measured {
     Ready { bytes: u64, digest: ContentDigest },
@@ -143,6 +151,7 @@ pub enum Measured {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Ack {
     pub request_id: RequestId,

@@ -1,10 +1,12 @@
 # Capsid docs
 
 The Capsid documentation site, built with [Fumadocs](https://fumadocs.dev) on TanStack Start and served from a Cloudflare Worker at https://capsid.rabzelj.com.
-It is the `@capsid/docs` package of the pnpm and Turborepo workspace in `www`; run the commands below from `www`.
+It is the `@capsid/docs` package of the pnpm and Turborepo workspace at the repository's root.
+Install from the root, then run the commands below from `www/docs`:
 
 ```sh
 pnpm install
+cd www/docs
 pnpm dev
 ```
 
@@ -47,7 +49,7 @@ The README picks `logo-text-light.svg` or `logo-text-dark.svg` by the system's c
 ## Deploying
 
 `alchemy.run.ts` deploys the site with [Alchemy](https://alchemy.run) as a Worker that serves the prerendered pages as static assets and renders search and Open Graph images on request.
-Log in to Cloudflare once with `pnpm alchemy login`, then:
+Log in to Cloudflare once with `pnpm alchemy login`, then, from the root:
 
 ```sh
 pnpm plan:production

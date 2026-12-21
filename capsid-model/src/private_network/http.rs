@@ -25,6 +25,7 @@ pub const CALLER_HEADER: &str = "capsid-caller";
 // with the methods, callers, and headers it needs. A port with rules serves
 // HTTP/1.1 only, and a request no rule admits is refused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct HttpRule {
     pub service: ServicePort,
@@ -52,6 +53,7 @@ pub struct HttpRule {
 // Who sent a private connection, as rules and the `capsid-caller` header
 // name it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Identity {
     pub instance: Name,
