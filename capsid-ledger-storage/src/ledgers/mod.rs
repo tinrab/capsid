@@ -377,6 +377,9 @@ fn writer(call: &Call) -> Option<Writer> {
         | Call::Release { writer, .. }
         | Call::PutSnapshot { writer, .. }
         | Call::Trim { writer, .. } => Some(*writer),
+        Call::ImportSnapshot { .. } | Call::ImportEntries { .. } | Call::FinishImport { .. } => {
+            Some(Writer::Operator)
+        }
         Call::Read { .. } | Call::Tail { .. } | Call::GetSnapshot { .. } | Call::Snapshots => None,
     }
 }

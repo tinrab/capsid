@@ -629,3 +629,58 @@ fn test_the_cluster_holds_max_ledgers_spread_over_its_workers() -> Result {
     assert!(len_u64(routes.len()) > MAX_LEDGERS / len_u64(nodes.len()));
     Ok(())
 }
+
+#[test]
+fn test_a_fork_copies_its_sources_limits_and_copies_until_finished() -> Result {
+    let mut store = testing::store()?;
+    let source = store.create_ledger(
+        RequestId::new(),
+        Valid::create(Spec {
+            max_mib: Some(64),
+            keep_snapshots: Some(4),
+            ..spec("orders")
+        })?,
+    )?;
+    let name = valid_name("orders-copy");
+    let request = RequestId::new();
+    let fork = store.fork_ledger(request, source.id, &name, 7)?;
+    assert_eq!((fork.max_mib, fork.keep_snapshots), (64, 4));
+    assert_eq!(
+        fork.fork,
+        Some(Fork {
+            source: source.id,
+            at: 7
+        })
+    );
+    // The same fork again goes on with the same ledger; another one under
+    // the name is refused.
+    assert_eq!(store.fork_ledger(request, source.id, &name, 7)?, fork);
+    assert_eq!(
+        store.fork_ledger(RequestId::new(), source.id, &name, 7)?,
+        fork
+    );
+    let other = store.fork_ledger(RequestId::new(), source.id, &name, 6);
+    assert!(matches!(other, Err(ref error) if error.category() == Category::Conflict));
+
+    let nodes = workers(3);
+    store.assign_ledgers(now(), &online(&nodes))?;
+    let assigned = store.find_ledger(fork.id)?;
+    let tx = store.connection.write()?;
+    let (routes, _) = ledger_routes(&tx, assigned.replicas[0])?;
+    let route = routes
+        .iter()
+        .find(|route| route.ledger == fork.id)
+        .ok_or("no route for the fork")?;
+    assert!(route.copying);
+    drop(tx);
+
+    let finished = store.finish_fork(fork.id)?;
+    assert_eq!(finished.fork, None);
+    let tx = store.connection.write()?;
+    let (routes, _) = ledger_routes(&tx, assigned.replicas[0])?;
+    assert!(routes.iter().all(|route| !route.copying));
+    drop(tx);
+    let again = store.fork_ledger(RequestId::new(), source.id, &name, 7);
+    assert!(matches!(again, Err(ref error) if error.category() == Category::Conflict));
+    Ok(())
+}

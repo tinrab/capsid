@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use capsid_core::units::MIB;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    LedgerId, ProjectId, RequestId, Valid,
-    ledger::{Binding, DEFAULT_KEEP_SNAPSHOTS, DEFAULT_MAX_MIB, Ledger, Spec, State, Writer},
+    LedgerId, Name, ProjectId, RequestId, Valid,
+    ledger::{Binding, DEFAULT_KEEP_SNAPSHOTS, DEFAULT_MAX_MIB, Fork, Ledger, Spec, State, Writer},
     project::Limit,
     time::UnixMillis,
 };
@@ -114,9 +114,22 @@ impl Named for Ledger {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Receipt {
-    Create { spec: Spec, ledger: Ledger },
+    Create {
+        spec: Spec,
+        ledger: Ledger,
+    },
 
-    Remove { target: String, ledger: Ledger },
+    Remove {
+        target: String,
+        ledger: Ledger,
+    },
+
+    Fork {
+        source: LedgerId,
+        name: String,
+        at: u64,
+        ledger: Ledger,
+    },
 }
 
 fn insert(connection: &Connection, ledger: &Ledger) -> Result<()> {
@@ -212,6 +225,7 @@ impl ControllerStore {
             previous: Vec::new(),
             segments: Vec::new(),
             snapshots: Vec::new(),
+            fork: None,
             reported: None,
             waiting: Some("the leader has not yet chosen its workers".to_owned()),
             moved_at: UnixMillis::from_ms(0),
@@ -229,6 +243,101 @@ impl ControllerStore {
         )?;
         tx.commit()?;
         Ok(ledger)
+    }
+
+    // A new ledger named `name` that the API fills with what `source` held
+    // through `at`; it has the source's limits, and refuses every call but
+    // the copy's until `finish_fork`. The same fork again, before it is
+    // finished, answers the ledger so its copy goes on.
+    pub fn fork_ledger(
+        &mut self,
+        request: RequestId,
+        source: impl Into<Target<LedgerId>>,
+        name: &Name,
+        at: u64,
+    ) -> Result<Ledger> {
+        let tx = self.connection.write()?;
+        let source: Ledger = named::find_named(&tx, self.scope, source)?;
+        let fork = Fork {
+            source: source.id,
+            at,
+        };
+        if let Some(ledger) = receipts::replay(
+            &tx,
+            self.scope,
+            RequestKind::Ledger,
+            request,
+            |old: Receipt| match old {
+                Receipt::Fork {
+                    source: old,
+                    name: named,
+                    at: old_at,
+                    ledger,
+                } if old == source.id && named == name.as_str() && old_at == at => Some(ledger),
+                _ => None,
+            },
+        )? {
+            return Ok(ledger);
+        }
+
+        let existing: Option<Ledger> = named::get_named(
+            &tx,
+            Scope::Project(source.project),
+            &Target::Name(name.to_string()),
+        )?;
+        if let Some(existing) = existing {
+            if existing.fork == Some(fork) {
+                return Ok(existing);
+            }
+            return Err(StoreError::conflict("ledger name is already in use"));
+        }
+
+        quota::admit_record(&tx, self.home, source.project, Limit::Ledgers)?;
+        let ledger = Ledger {
+            id: LedgerId::new(),
+            project: source.project,
+            name: name.clone(),
+            max_mib: source.max_mib,
+            spread: source.spread.clone(),
+            keep_snapshots: source.keep_snapshots,
+            state: State::Active,
+            generation: 0,
+            sequencer: None,
+            replicas: Vec::new(),
+            previous: Vec::new(),
+            segments: Vec::new(),
+            snapshots: Vec::new(),
+            fork: Some(fork),
+            reported: None,
+            waiting: Some("the leader has not yet chosen its workers".to_owned()),
+            moved_at: UnixMillis::from_ms(0),
+        };
+        insert(&tx, &ledger)?;
+        receipts::insert(
+            &tx,
+            self.scope,
+            RequestKind::Ledger,
+            request,
+            &Receipt::Fork {
+                source: source.id,
+                name: name.to_string(),
+                at,
+                ledger: ledger.clone(),
+            },
+        )?;
+        tx.commit()?;
+        Ok(ledger)
+    }
+
+    // Ends a fork's copy, so the ledger takes every call.
+    pub fn finish_fork(&mut self, ledger: LedgerId) -> Result<Ledger> {
+        let tx = self.connection.write()?;
+        let mut found: Ledger = named::find_named(&tx, self.scope, ledger)?;
+        if found.fork.take().is_some() {
+            save(&tx, &found)?;
+            tx.commit()?;
+        }
+        Ok(found)
     }
 
     pub fn list_ledgers(&self) -> Result<Vec<Ledger>> {

@@ -325,6 +325,7 @@ mod tests {
                 holder: None,
                 settled: true,
                 call_only: false,
+                copying: true,
             }],
             held_ledgers: vec![LedgerId::new()],
             sleepers: vec![Sleeper {

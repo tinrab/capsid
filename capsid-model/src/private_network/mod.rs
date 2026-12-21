@@ -1070,6 +1070,10 @@ pub struct LedgerRoute {
     // to send its sandboxes' calls to the sequencer.
     #[serde(default, skip_serializing_if = "capsid_core::is_default")]
     pub call_only: bool,
+
+    // The ledger is a fork that the API still copies.
+    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    pub copying: bool,
 }
 
 impl LedgerRoute {

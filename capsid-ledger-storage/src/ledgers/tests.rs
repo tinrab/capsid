@@ -3,7 +3,9 @@ use std::{collections::BTreeMap, fmt::Debug, sync::Mutex};
 use capsid_core::{Category, testing::Result};
 use capsid_model::{
     AttemptId, InstanceId, RequestId,
-    ledger::{Answer, Appended, Claimed, DEFAULT_APPEND_RATE, EntryKind, PageHeader, Trimmed},
+    ledger::{
+        Answer, Appended, Claimed, DEFAULT_APPEND_RATE, EntryHeader, EntryKind, PageHeader, Trimmed,
+    },
 };
 use capsid_segment_log::Sending;
 use tokio::time::Instant;
@@ -108,6 +110,7 @@ impl Fixture {
             holder: None,
             settled: false,
             call_only: false,
+            copying: false,
         };
         Ok(Self {
             _directory: directory,
@@ -600,6 +603,107 @@ async fn test_the_route_limits_batches_the_rate_and_storage() -> Result {
     assert_eq!(
         category(fixture.append(Writer::Operator, None, &["big"]).await),
         Some(Category::StorageFull)
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_a_fork_starts_from_a_snapshot_and_takes_only_its_copy_until_done() -> Result {
+    let mut fixture = Fixture::create(3)?;
+    let mut copying = fixture.route.clone();
+    copying.copying = true;
+    fixture.settle(copying).await?;
+    assert_eq!(
+        category(fixture.append(Writer::Operator, None, &["x"]).await),
+        Some(Category::Busy)
+    );
+
+    let holder = Writer::Attempt {
+        instance: InstanceId::new(),
+        attempt: AttemptId::new(),
+    };
+    let import = |offset: u64, last: bool| Call::ImportSnapshot {
+        index: 5,
+        offset,
+        last,
+        epoch: 2,
+        holder: Some(holder),
+        objects: false,
+    };
+    let (answer, _) = fixture
+        .call(import(0, false), vec![b"state".to_vec()])
+        .await?;
+    assert_eq!(answer, Answer::Part { offset: 5 });
+    let (answer, _) = fixture
+        .call(import(5, true), vec![b" at 5".to_vec()])
+        .await?;
+    let Answer::Snapshot(snapshot) = answer else {
+        return Err("the snapshot was not stored".into());
+    };
+    assert_eq!((snapshot.index, snapshot.epoch), (5, 2));
+    assert_eq!(snapshot.holder, Some(holder));
+
+    let header = |index: u64| EntryHeader {
+        index,
+        generation: 9,
+        epoch: 2,
+        kind: EntryKind::Data,
+        writer: holder,
+        request: RequestId::new(),
+        committed_ms: 1,
+        size_bytes: 1,
+    };
+    let entries = Call::ImportEntries {
+        entries: vec![header(6), header(7)],
+    };
+    let bodies = vec![b"6".to_vec(), b"7".to_vec()];
+    let (answer, _) = fixture.call(entries.clone(), bodies.clone()).await?;
+    assert!(matches!(
+        answer,
+        Answer::Appended(Appended {
+            start: 6,
+            end: 7,
+            epoch: 2,
+            ..
+        })
+    ));
+    // A retry that went in already is refused: the copy goes on from the
+    // fork's tail.
+    assert_eq!(
+        category(fixture.call(entries, bodies).await),
+        Some(Category::Conflict)
+    );
+    let finish = Call::FinishImport {
+        request: RequestId::new(),
+    };
+    let (answer, _) = fixture.call(finish, Vec::new()).await?;
+    assert_eq!(answer, Answer::Claimed(Claimed { epoch: 3, index: 8 }));
+
+    // The copy is done: the fork takes every call, and no more imports.
+    let mut done = fixture.route.clone();
+    done.copying = false;
+    fixture.publish(&done)?;
+    fixture.route = done;
+    let (page, bodies) = fixture.read(1).await?;
+    assert_eq!(page.snapshot.map(|snapshot| snapshot.index), Some(5));
+    let read: Vec<(u64, EntryKind, Writer)> = page
+        .entries
+        .iter()
+        .map(|entry| (entry.index, entry.kind, entry.writer))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            (6, EntryKind::Data, holder),
+            (7, EntryKind::Data, holder),
+            (8, EntryKind::Release, Writer::Operator),
+        ]
+    );
+    assert_eq!(bodies[..2], [b"6".to_vec(), b"7".to_vec()]);
+    assert_eq!(fixture.claim(Writer::Operator, Some(9)).await?.epoch, 4);
+    assert_eq!(
+        category(fixture.call(import(0, true), vec![b"x".to_vec()]).await),
+        Some(Category::Conflict)
     );
     Ok(())
 }

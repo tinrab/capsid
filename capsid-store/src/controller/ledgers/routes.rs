@@ -87,6 +87,7 @@ fn route(
         holder: holder(connection, ledger)?,
         settled: settled(ledger),
         call_only,
+        copying: ledger.fork.is_some(),
     })
 }
 

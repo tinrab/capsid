@@ -16,8 +16,8 @@ use capsid_model::{
     IdempotentRequest, RequestId, Validate,
     api::route,
     ledger::{
-        Appended, Claimed, CreateRequest, EntryHeader, Ledger, MAX_BATCH_ENTRIES, MAX_BATCH_KIB,
-        MAX_WAIT_MS, PageHeader, SnapshotRef, Spec, Tail, Target, Trimmed,
+        Appended, Claimed, CreateRequest, EntryHeader, ForkRequest, Ledger, MAX_BATCH_ENTRIES,
+        MAX_BATCH_KIB, MAX_WAIT_MS, PageHeader, SnapshotRef, Spec, Tail, Target, Trimmed,
     },
     project::parse_mib,
 };
@@ -153,6 +153,21 @@ pub(crate) enum Command {
 
         #[arg(long)]
         epoch: Option<u64>,
+
+        #[command(flatten)]
+        request: RequestArgs,
+    },
+
+    #[command(
+        about = "Make a new ledger with what a ledger held through an index, its tail by default, at the same indexes; it starts unclaimed"
+    )]
+    Fork {
+        source: Target,
+
+        name: String,
+
+        #[arg(long)]
+        at: Option<u64>,
 
         #[command(flatten)]
         request: RequestArgs,
@@ -303,6 +318,20 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let id = request.announce("ledger trim", output);
             let trimmed: Trimmed = write(client, &path, id, &[]).await?;
             output.show(&trimmed, |out| writeln!(out, "first {}", trimmed.first))?;
+        }
+        Command::Fork {
+            source,
+            name,
+            at,
+            request,
+        } => {
+            let request = ForkRequest {
+                request_id: request.announce("ledger fork", output),
+                name: name.parse()?,
+                at,
+            };
+            let ledger: Ledger = client.post(&route::ledger_fork(&source), &request).await?;
+            output.show(&ledger, |out| writeln!(out, "{}", ledger.name))?;
         }
         Command::Snapshot(command) => snapshot(client, command, output).await?,
     }

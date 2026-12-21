@@ -474,7 +474,11 @@ fn move_log(world: &Shared) {
             previous,
             // Each other generation keeps two snapshots, so a new sequencer
             // meets a replica that kept another count.
-            keep_snapshots: if old.generation.is_multiple_of(2) { 1 } else { 2 },
+            keep_snapshots: if old.generation.is_multiple_of(2) {
+                1
+            } else {
+                2
+            },
         }
     };
     reroute(world);

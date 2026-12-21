@@ -1,3 +1,5 @@
+mod fork;
+
 use std::sync::Arc;
 
 use axum::{
@@ -20,7 +22,7 @@ use capsid_model::{
     IdempotentRequest, LedgerId, RequestId,
     access::ObjectKind,
     api::route,
-    ledger::{Answer, Call, CreateRequest, Ledger, Writer},
+    ledger::{Answer, Call, CreateRequest, ForkRequest, Ledger, Writer},
 };
 use capsid_protocol::guest::REQUEST_HEADER;
 
@@ -32,12 +34,12 @@ use crate::{
 
 // The operator's way to a ledger's sequencer: an attachment to the worker
 // that the controller says sequences it now, one per call.
-struct Operator {
-    state: ApiState,
+pub(crate) struct Operator {
+    pub state: ApiState,
 }
 
 impl Operator {
-    async fn send(
+    pub(crate) async fn send(
         &self,
         ledger: LedgerId,
         call: Call,
@@ -206,6 +208,15 @@ async fn put_snapshot(
         .await)
 }
 
+async fn fork(
+    state: ApiState,
+    Path(target): Path<String>,
+    Json(request): Json<ForkRequest>,
+) -> Result<Json<Ledger>> {
+    let source = state.call(control::Get { target }).await?;
+    Ok(Json(fork::fork(&state, source, request).await?))
+}
+
 async fn snapshots(state: ApiState, Path(target): Path<String>) -> Result<Response> {
     Ok(ledger(&state, target).await?.snapshots().await)
 }
@@ -244,6 +255,7 @@ pub(crate) fn routes() -> Routes {
             post(release),
         )
         .route(route::LEDGER_TRIM, record(ObjectKind::Ledger), post(trim))
+        .route(route::LEDGER_FORK, record(ObjectKind::Ledger), post(fork))
         .route(
             route::LEDGER_SNAPSHOTS,
             record(ObjectKind::Ledger),

@@ -338,6 +338,7 @@ routes! {
         LEDGER_CLAIM, ledger_claim = "/v1/ledgers/{target}/claim" (target);
         LEDGER_RELEASE, ledger_release = "/v1/ledgers/{target}/release" (target);
         LEDGER_TRIM, ledger_trim = "/v1/ledgers/{target}/trim" (target);
+        LEDGER_FORK, ledger_fork = "/v1/ledgers/{target}/fork" (target);
         LEDGER_SNAPSHOTS, ledger_snapshots = "/v1/ledgers/{target}/snapshots" (target);
         LEDGER_SNAPSHOT, ledger_snapshot = "/v1/ledgers/{target}/snapshots/{index}" (target, index);
 

@@ -582,6 +582,61 @@ impl Sequencer {
         self.distribute_snapshot(snapshot).await
     }
 
+    // Starts an empty log after a snapshot whose bytes were written to this
+    // worker's replica with `SegmentStore::write_snapshot_part`, as a copy of
+    // another log does: the snapshot takes the place of every entry through
+    // its index, which is then committed, and appends follow it. Answers once
+    // a majority of the replicas hold it.
+    pub async fn seed(&self, snapshot: &SnapshotMeta) -> Result<()> {
+        let route = &self.inner.route;
+        {
+            let progress = lock(&self.inner.progress);
+            self.usable(&progress)?;
+            if progress.last.is_some() {
+                return Err(Error::conflict(format!(
+                    "log {} isn't empty, so a snapshot can't start it",
+                    route.log
+                )));
+            }
+        }
+
+        if snapshot.generation != route.generation {
+            return Err(Error::invalid(format!(
+                "a snapshot that starts log {} names its generation, {}",
+                route.log, route.generation
+            )));
+        }
+
+        let reply = self.serve_local(&Request::Install {
+            log: route.log.clone(),
+            generation: route.generation,
+            snapshot: snapshot.clone(),
+            keep: route.keep_snapshots,
+            offset: snapshot.size_bytes,
+            data: Vec::new(),
+            last: true,
+        })?;
+        if let Reply::Refused { generation } = reply {
+            return Err(fenced_error(&route.log, generation));
+        }
+
+        self.distribute_snapshot(snapshot).await?;
+        {
+            let mut progress = lock(&self.inner.progress);
+            progress.last = Some(Position {
+                index: snapshot.index,
+                generation: snapshot.generation,
+            });
+            progress.matched.insert(self.inner.local, snapshot.index);
+            progress.committed = progress.committed.max(snapshot.index);
+        }
+
+        lock(&self.inner.store).observe_commit(snapshot.index);
+        self.inner.committed.send_replace(snapshot.index);
+        self.inner.wake.notify_waiters();
+        Ok(())
+    }
+
     // Sends the snapshot this worker's replica holds to every other replica,
     // and answers once a majority hold it.
     async fn distribute_snapshot(&self, snapshot: &SnapshotMeta) -> Result<()> {

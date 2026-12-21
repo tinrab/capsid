@@ -286,6 +286,31 @@ impl SnapshotObject {
     }
 }
 
+// A ledger that is a copy of `source` as it was through index `at`, while
+// the API copies it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Fork {
+    pub source: LedgerId,
+
+    pub at: u64,
+}
+
+// A new ledger named `name` with what the ledger named in the route held
+// through `at`, its tail when unset.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ForkRequest {
+    pub request_id: RequestId,
+
+    pub name: Name,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+}
+
 // What the sequencer of a ledger last told the controller.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -346,6 +371,11 @@ pub struct Ledger {
     // The snapshots kept, oldest first, as the sequencer last reported.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub snapshots: Vec<SnapshotRef>,
+
+    // Set while the ledger is being copied from another; every call but the
+    // copy's is refused until it is done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork: Option<Fork>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported: Option<Reported>,
@@ -622,6 +652,37 @@ pub enum Call {
 
     // The snapshots kept, oldest first.
     Snapshots,
+
+    // A part of the snapshot that starts a fork's empty log at `index`, with
+    // the claim as of that index; the last part stores it. Only the operator
+    // copies a fork, and only while it is in progress.
+    ImportSnapshot {
+        index: u64,
+
+        offset: u64,
+
+        last: bool,
+
+        epoch: u64,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        holder: Option<Writer>,
+
+        #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+        objects: bool,
+    },
+
+    // Entries of the source, with their stamps, at the fork's next indexes;
+    // their bytes follow, one body each.
+    ImportEntries {
+        entries: Vec<EntryHeader>,
+    },
+
+    // The release by the operator that ends a fork's copy, so it starts
+    // unclaimed.
+    FinishImport {
+        request: RequestId,
+    },
 
     Trim {
         writer: Writer,
