@@ -133,7 +133,7 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
-    #[command(about = "Give up the claim, so anyone with append access writes again")]
+    #[command(about = "Give up the claim; until the next claim the ledger takes no writes")]
     Release {
         target: Target,
 
@@ -159,7 +159,7 @@ pub(crate) enum Command {
     },
 
     #[command(
-        about = "Make a new ledger with what a ledger held through an index, its tail by default, at the same indexes; it starts unclaimed"
+        about = "Make a new ledger with what a ledger held through an index, its tail by default, at the same indexes, then a release, so its first writer claims it"
     )]
     Fork {
         source: Target,

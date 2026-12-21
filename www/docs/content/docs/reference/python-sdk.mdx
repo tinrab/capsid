@@ -526,7 +526,9 @@ Entries are bytes; a `str` is sent as UTF-8.
 | `claim(expect_next=None)`, `release()`         | Takes or gives up the ledger; the `Ledger` keeps the epoch and sends it with later writes        |
 | `with ledger.holding(expect_next=None):`       | Claims for the block and releases at its end, or when the sandbox gets SIGTERM                   |
 | `put_snapshot(index, data)`, `snapshot(index)` | Stores or fetches the application's state at an index; `snapshot()` fetches the latest           |
-| `trim(through)`                                | Deletes entries up to the latest snapshot                                                        |
+| `put_snapshot_objects(index, objects)`         | Stores a list of bucket objects, each a `bucket`, `key`, and `etag`, as the snapshot at an index |
+| `snapshots()`                                  | Returns the `SnapshotRef`s the ledger keeps, oldest first                                        |
+| `trim(through)`                                | Deletes entries up to the oldest snapshot the ledger keeps                                       |
 
 An `Entry` has the header fields of the guest API, `data` as bytes, `text()`, and `json()`.
 

@@ -17,7 +17,7 @@ A replica keeps its copy under the worker's state directory, in `ledgers/ID/`:
 
 - `chunks/`: append-only files of up to 8 MiB, each a run of records with a length, a CRC32 checksum, the entry's index, and the generation that wrote it.
 - `state.json`: the newest generation the replica accepted, its log generation, its commit index, and its trim point.
-- `snapshots/`: the latest snapshot, as the bytes the application stored.
+- `snapshots/`: the snapshots the ledger keeps, one file each, as the bytes the application stored; `state.json` lists them, oldest first.
 
 On open, a replica reads its last chunk and cuts a torn or damaged tail at the first record whose checksum fails.
 An entry it answered for was synced before it answered, so a cut only removes what no one was told about.
@@ -133,7 +133,14 @@ The segment log stores bytes; the ledger layer on the sequencer gives them meani
   A snapshot is an application's bytes at a committed index.
   The sequencer sends it to every replica in parts of up to 4 MiB, and answers once a majority holds it.
   A replica whose log ends before the snapshot starts its log after it.
-  A trim drops the entries through an index on each replica, but never past that replica's own snapshot.
+  Each replica keeps the newest snapshots up to the ledger's `keep_snapshots` and deletes older ones.
+  A trim drops the entries through an index on each replica, but never past the oldest snapshot that replica keeps, so a reader can start from any kept snapshot.
+  A snapshot of bucket objects is the same bytes to the log; the controller keeps the objects it names unchanged until no kept snapshot names them, which it learns from the sequencer's reports.
+- **Forks.**
+  A fork is a new ledger that the API fills from the source's sequencer.
+  It seeds the fork's empty log with the source's snapshot at or below the fork's index, at that snapshot's index, then copies the entries after it with their stamps, so each keeps its index, epoch, writer, and commit time.
+  While it copies, the fork takes only the copy's calls and `tail`; an interrupted copy starts again from the fork's tail.
+  The copy ends with a release by the operator at the next epoch, so whoever writes first claims the fork.
 - **Reads.**
   A read waits on the commit index, which is how `follow` sees new entries without polling.
   A linearizable `tail` first confirms at a majority that the generation is still the newest.

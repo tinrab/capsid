@@ -48,11 +48,47 @@ with events.holding():
 A claim with `expect_next` succeeds only if the ledger ends where you expect, so when several sandboxes race for a ledger, one wins.
 `tail` says who holds it and whether that sandbox still runs, which tells the others when to take over.
 
+Callers often need to reach the holder, since only it takes writes.
+A private network's [holder name](/docs/guides/connect-services#reach-the-replica-that-writes), such as `holder.kv`, leads to whichever replica holds the ledger's claim.
+
 ## Snapshots
 
 A ledger holds 1 GiB unless you give it more, snapshots included.
 To keep it small, store your state as a **snapshot** at an index and trim the entries before it.
 A reader that starts below the trim point gets the snapshot first, then the entries after it.
+
+A ledger keeps one snapshot unless it was created with `--keep-snapshots`, up to 16.
+When it keeps several, a trim stops at the oldest, so the entries since each kept snapshot stay, and you can go back to any of them:
+
+```sh
+capsid ledger create events --keep-snapshots 4
+capsid ledger snapshot ls events
+```
+
+When your state is too large for one snapshot, or already lives in files, put the files in a [bucket](/docs/concepts/buckets) and store the list of them as the snapshot, with each object's ETag:
+
+```python
+written = capsid.Bucket("pages").put("segment-7", data)
+events.put_snapshot_objects(index, [
+    {"bucket": "pages", "key": written.key, "etag": written.etag},
+])
+```
+
+Each object must have that ETag when the snapshot is stored.
+While the ledger keeps the snapshot, nobody can overwrite or delete those objects, or remove their bucket.
+Once the ledger drops the snapshot, the objects are yours to change again.
+
+## Forks
+
+A **fork** is a new ledger with what another held through an index: the snapshot at or below it, then the entries up to it, at the same indexes.
+
+```sh
+capsid ledger fork events events-before-the-bug --at 1200
+```
+
+Without `--at`, the fork copies the whole ledger, which makes it a branch you can write to without touching the source.
+With an earlier index it is a point-in-time copy, as far back as the oldest snapshot the source keeps.
+The fork ends with a release, so the first sandbox to write to it claims it, and the source goes on as before.
 
 ## Where the entries are
 
@@ -60,6 +96,25 @@ In a cluster, a ledger's entries are on up to three workers, and an append is an
 If a worker is lost, the ledger moves to the others about 6 seconds after the worker's last heartbeat, and every answered append is still there.
 An append that was in flight when the worker went may or may not be in; the SDK and the CLI retry it with the same request ID, and the ledger applies it once.
 On a single host, the entries have one copy.
+A cluster holds up to 4,096 ledgers.
+
+## In scripts
+
+A [script](/docs/reference/script#ledgers) binds ledgers in its `[ledgers]` table and gets each one in `env`:
+
+```js
+export default {
+  async fetch(request, env) {
+    const { epoch } = await env.EVENTS.claim();
+    await env.EVENTS.append(['first', 'second'], { epoch });
+    const page = await env.EVENTS.read({ from: 1 });
+    return Response.json(page.entries.length);
+  },
+};
+```
+
+Every invocation of the script shares the binding, so it keeps no epoch: a write under a claim names the epoch the claim returned.
+A program in a sandbox can use `Ledger` from [`@capsidjs/sdk/guest`](/docs/reference/typescript-sdk), which keeps the epoch like the Python SDK.
 
 ## Next
 

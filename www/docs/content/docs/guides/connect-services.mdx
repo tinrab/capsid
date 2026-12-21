@@ -115,6 +115,19 @@ A service can have up to 16 of these.
 
 A program can also look them up in DNS, with an SRV query for `_kv._tcp.kv`, or wait for changes with the [guest API](/docs/reference/guest-api#private-services).
 
+## Reach the replica that writes
+
+When the replicas of a store follow a [ledger](/docs/concepts/ledgers), only the one that holds its claim takes writes.
+Give the service a holder name for that ledger:
+
+```sh
+capsid network create store --service kv:8080 --ordinals kv=3 --holder kv=kv-log
+```
+
+Then `holder.kv` leads to the replica whose attempt holds the claim on `kv-log`, and to none while nobody holds it or the holder isn't ready.
+When another replica claims the ledger, the name follows it a few seconds later, once the ledger's worker reports the new holder, which it does every 2 seconds.
+In that time a write can still reach the old holder, and the ledger refuses it there, so the old holder should answer with an error the client retries.
+
 ## Share with projects below
 
 A team can run a service once and let the projects below its own reach it.
