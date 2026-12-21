@@ -15,6 +15,9 @@ use tokio::task::AbortHandle;
 
 use crate::{Attachment, Client, Error, Result, client::Endpoint};
 
+// What a request names when the connection says which daemon it reaches.
+const DAEMON_HOST: &str = "capsid";
+
 pub(crate) const MAX_DELEGATION_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_ERROR_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_REPLY_BYTES: usize = 8 * 1024 * 1024;
@@ -37,10 +40,7 @@ impl Drop for Driver {
 impl Client {
     // A request to the daemon that accepts a delegated reply.
     pub(crate) fn request(&self, method: Method, path: &str) -> request::Builder {
-        let builder = Request::builder()
-            .method(method)
-            .uri(self.uri(path))
-            .header(HOST, "capsid");
+        let builder = Request::builder().method(method).uri(self.uri(path));
         let builder = self.identify(builder);
         if self.delegate.is_some() {
             builder.header(api::DELEGATION_HEADER, "1")
@@ -49,17 +49,20 @@ impl Client {
         }
     }
 
-    // Adds the API version, credentials, and project selection that every
-    // request carries.
+    // Adds the host, API version, credentials, and project selection that
+    // every request carries.
     pub(crate) fn identify(&self, builder: request::Builder) -> request::Builder {
         let builder = builder.header(api::VERSION_HEADER, api::VERSION);
         let builder = match &self.endpoint {
             // A sign-in file carries no bearer until its person signs in.
-            Endpoint::Https(https) => match https.token() {
-                Some(token) => builder.header(AUTHORIZATION, format!("Bearer {token}")),
-                None => builder,
-            },
-            _ => builder,
+            Endpoint::Https(https) => {
+                let builder = builder.header(HOST, https.host().unwrap_or(DAEMON_HOST));
+                match https.token() {
+                    Some(token) => builder.header(AUTHORIZATION, format!("Bearer {token}")),
+                    None => builder,
+                }
+            }
+            _ => builder.header(HOST, DAEMON_HOST),
         };
         match &self.project {
             Some(project) => builder.header(api::PROJECT_HEADER, project.as_str()),

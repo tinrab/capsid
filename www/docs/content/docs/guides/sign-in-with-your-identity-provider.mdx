@@ -71,6 +71,12 @@ capsid --project shop oidc sign-in-file corp > corp.json
 ```
 
 Put it where people can download it, such as a wiki page.
+With [a route to the API](/docs/reference/route#the-api), `--url https://capsid.acme.example` writes the route's URL in place of the CA and addresses, and people can skip the file:
+
+```sh
+capsid login --url https://capsid.acme.example --provider corp --provider-project shop
+```
+
 `capsid login` reads a sign-in file whatever its permissions, and refuses one that holds a token.
 
 ## Sign in

@@ -1,4 +1,5 @@
 mod attachments;
+mod edge_api;
 mod polls;
 mod project_api;
 mod transfers;
@@ -113,6 +114,9 @@ pub(crate) async fn handle(
         Route::Guest => json_reply(guest(request, peer, connection).await),
         Route::Edge => json_reply(edge_call(request, peer, connection).await),
         Route::EdgeCertificate => json_reply(edge_certificate(request, peer, connection).await),
+        Route::EdgeApi => edge_api::serve(request, peer, connection)
+            .await
+            .unwrap_or_else(|error| failure(&error)),
         Route::EdgePass => {
             worker_call::<EnterRequest>(request, route, peer, connection, "invalid ticket request")
                 .await

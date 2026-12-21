@@ -25,6 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     admission::{Admission, Admitted},
+    api,
     body::{Download, ResponseBody, Upload},
     callers::Callers,
     clock::Clock,
@@ -134,6 +135,10 @@ async fn handle(
 
     let route = table.find(&host, &path).ok_or(Refusal::NoRoute)?;
     *found = Some(route.id);
+    if route.to == Destination::Api {
+        return api::answer(context, client, &host, request).await;
+    }
+
     let now = UnixMillis::now();
     let admitted = context
         .callers
@@ -369,17 +374,7 @@ fn prepare(
     let value = |text: &str| HeaderValue::from_str(text).map_err(|_| Refusal::Invalid);
     headers.insert(header::HOST, value(host)?);
     headers.insert(FORWARDED_HOST, value(host)?);
-    // A load balancer adds the client at the end of what the client sent, which
-    // could be anything.
-    let told = headers
-        .get_all(FORWARDED_FOR)
-        .iter()
-        .next_back()
-        .filter(|_| client.fronted)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.rsplit(',').next())
-        .and_then(|value| value.trim().parse().ok());
-    let address: IpAddr = told.unwrap_or(client.address);
+    let address = client_address(headers, client);
     headers.insert(FORWARDED_FOR, value(&address.to_string())?);
     let secure = client.tls || client.fronted;
     headers.insert(
@@ -392,8 +387,22 @@ fn prepare(
     Ok(())
 }
 
+// Where the client is. A load balancer adds the client at the end of what the
+// client sent, which could be anything.
+pub(crate) fn client_address(headers: &HeaderMap, client: Client) -> IpAddr {
+    headers
+        .get_all(FORWARDED_FOR)
+        .iter()
+        .next_back()
+        .filter(|_| client.fronted)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.rsplit(',').next())
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(client.address)
+}
+
 // The fields belong to one hop, so each hop writes its own.
-fn announce(headers: &mut HeaderMap, protocol: &HeaderValue) {
+pub(crate) fn announce(headers: &mut HeaderMap, protocol: &HeaderValue) {
     headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
     headers.insert(header::UPGRADE, protocol.clone());
 }

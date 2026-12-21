@@ -7,7 +7,7 @@ use std::{
     process::{Command as Process, ExitCode},
 };
 
-use capsid_client::{Client, Credentials};
+use capsid_client::{Client, Credentials, SignIn};
 use capsid_core::{Category, ErrorReport, IgnoreNotFound, files};
 use capsid_error::{Error, Result};
 use capsid_host::atomic_json;
@@ -27,9 +27,27 @@ use crate::{
 #[derive(Args)]
 pub(crate) struct LoginArgs {
     #[arg(
+        conflicts_with = "url",
         help = "A sign-in file from `capsid oidc sign-in-file`; the context it makes is named by --context, or after the provider. Without one, signs in again through the selected context"
     )]
     file: Option<PathBuf>,
+
+    #[arg(
+        long,
+        requires = "provider",
+        help = "The URL of the cluster's route to the API, such as https://capsid.example, in place of a sign-in file"
+    )]
+    url: Option<String>,
+
+    #[arg(long, requires = "url", help = "The provider to sign in through")]
+    provider: Option<String>,
+
+    #[arg(
+        long = "provider-project",
+        requires = "provider",
+        help = "The project whose provider it is, when it isn't the cluster's"
+    )]
+    provider_project: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -55,6 +73,16 @@ pub(crate) async fn login(
         let Some(sign_in) = credentials.sign_in.clone() else {
             unreachable!("a sign-in file names its provider");
         };
+        let name = context.map_or_else(|| sign_in.provider.clone(), str::to_owned);
+        (name, credentials, sign_in)
+    } else if let (Some(url), Some(provider)) = (args.url, args.provider) {
+        let sign_in = SignIn {
+            provider,
+            project: args.provider_project,
+        };
+        let mut credentials = Credentials::at(url, None, None);
+        credentials.sign_in = Some(sign_in.clone());
+        credentials.validate()?;
         let name = context.map_or_else(|| sign_in.provider.clone(), str::to_owned);
         (name, credentials, sign_in)
     } else {

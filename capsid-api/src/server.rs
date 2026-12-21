@@ -99,9 +99,15 @@ pub async fn serve(
         caller: None,
     };
     let forwarded = router(state.clone(), Transport::Forwarded);
+    let edge = router(state.clone(), Transport::Network);
+    let edges = CancellationToken::new();
     state
         .cluster
-        .attach_api(Arc::new(project_api::Forwarded::new(forwarded)));
+        .attach_api(Arc::new(project_api::Forwarded::new(
+            forwarded,
+            edge,
+            edges.clone(),
+        )));
     let network = {
         let app = router(state.clone(), Transport::Network);
         let (flag, state) = (config.api_listen, state.clone());
@@ -125,8 +131,9 @@ pub async fn serve(
     )
     .with_graceful_shutdown(shutdown)
     .await;
-    // The forwarded router holds the API's state, and through it the control
+    // The forwarded routers hold the API's state, and through it the control
     // actor's channel, which must close for the daemon to stop.
+    edges.cancel();
     cluster.detach_api();
     network.shutdown().await?;
     if let Some(gateway) = gateway {

@@ -1,32 +1,45 @@
-use std::time::Duration;
+use std::{net::IpAddr, time::Duration};
 
 use axum::{
     Router,
     body::{self, Body},
     http::{self, header},
 };
-use capsid_cluster::project_api::{Answer, ApiCaller, ProjectApi};
+use capsid_client::Attachment;
+use capsid_cluster::project_api::{Answer, ApiCaller, ProjectApi, Serving};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::api::{ApiReply, ApiRequest, MAX_API_RESPONSE_BYTES};
 use capsid_host::with_deadline;
 use capsid_protocol::guest::PATH_PREFIX;
 use hyper::service::Service;
 use hyper_util::service::TowerToHyperService;
+use tokio_util::sync::CancellationToken;
+
+use crate::{PeerSocket, tls};
 
 // How long the API has to finish a script's request, which also ends
 // requests that follow a stream, such as logs, since a script reads no
 // streams through `env.CAPSID`.
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(25);
 
-// The API's router for requests that scripts' workers forward; each request
-// carries the script it acts as in its extensions.
+// The API's routers for requests that workers forward: those of scripts and
+// sandboxes, each of which carries what it acts as in its extensions, and the
+// connections that edges open for clients on the internet, which carry a
+// bearer as on the network listener. `stop` ends the edges' connections when
+// the API stops.
 pub(crate) struct Forwarded {
     router: Router,
+    network: Router,
+    stop: CancellationToken,
 }
 
 impl Forwarded {
-    pub(crate) fn new(router: Router) -> Self {
-        Self { router }
+    pub(crate) fn new(router: Router, network: Router, stop: CancellationToken) -> Self {
+        Self {
+            router,
+            network,
+            stop,
+        }
     }
 
     async fn answer(&self, caller: ApiCaller, request: ApiRequest) -> Result<ApiReply> {
@@ -83,5 +96,14 @@ impl Forwarded {
 impl ProjectApi for Forwarded {
     fn serve(&self, caller: ApiCaller, request: ApiRequest) -> Answer<'_> {
         Box::pin(self.answer(caller, request))
+    }
+
+    fn serve_edge(&self, stream: Attachment, client: IpAddr) -> Serving {
+        Box::pin(tls::serve_connection(
+            stream,
+            self.network.clone(),
+            PeerSocket::edge(client),
+            self.stop.clone(),
+        ))
     }
 }

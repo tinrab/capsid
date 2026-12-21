@@ -1,4 +1,5 @@
 pub(crate) mod addresses;
+pub(crate) mod api;
 pub(crate) mod calls;
 pub(crate) mod certificates;
 pub(crate) mod passes;
@@ -6,17 +7,21 @@ mod traffic;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    net::IpAddr,
     num::NonZeroU16,
     sync::Arc,
     time::Duration,
 };
 
-use capsid_client::Stream;
-use capsid_cluster_protocol::{EDGE_ALPN, EXECUTION_BODY_LIMIT, sessions::Node};
+use capsid_client::{Attachment, Stream};
+use capsid_cluster_protocol::{
+    API_PROTOCOL, EDGE_ALPN, EXECUTION_BODY_LIMIT, Route, sessions::Node,
+};
 use capsid_core::{IgnoreNotFound as _, diagnostic, len_u64};
 use capsid_durable_storage::Shards;
 use capsid_edge::{
-    Calling, Challenging, Connected, Connecting, Entering, Managed, Syncing, Upstream, Waiting,
+    Calling, Challenging, Connected, Connecting, Entering, Managed, Opening, Syncing, Upstream,
+    Waiting,
 };
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::durables::Sender;
@@ -46,6 +51,7 @@ use crate::{
     durables,
     edge::{
         addresses::{AddressView, Credential, Order},
+        api::EdgeApiRequest,
         calls::RouteCallRequest,
         certificates::Keeper,
         passes::EnterRequest,
@@ -208,7 +214,7 @@ impl Share {
                                 }
                             }
                         }
-                        Destination::Function { .. } | Destination::Missing => {}
+                        Destination::Function { .. } | Destination::Api | Destination::Missing => {}
                     }
                 }
 
@@ -506,6 +512,30 @@ impl Upstream for Replicas {
         };
         Box::pin(async move {
             capsid_host::with_deadline(LEADER_TIMEOUT, "call through a route", deciding).await?
+        })
+    }
+
+    fn open_api(&self, host: String, client: IpAddr) -> Opening<'_> {
+        Box::pin(async move {
+            let session = (*self.session.borrow())
+                .ok_or_else(|| Error::busy("the worker has no connection to a controller"))?;
+            let root = &self.shares.root;
+            let member = load_membership(root, Role::Worker)?;
+            let request = EdgeApiRequest {
+                session,
+                host,
+                client,
+            };
+            let stream = capsid_cluster_protocol::upgrade_connect(
+                root,
+                &member.cluster,
+                member.credentials(),
+                Route::EdgeApi,
+                API_PROTOCOL,
+                &request,
+            )
+            .await?;
+            Ok(Box::new(stream) as Attachment)
         })
     }
 

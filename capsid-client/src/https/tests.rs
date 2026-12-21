@@ -23,7 +23,7 @@ use tokio::{
 };
 use tokio_rustls::TlsAcceptor;
 
-use super::{Credentials, Https, Server, SignIn};
+use super::{Credentials, Edge, Https, Server, SignIn};
 use crate::Client;
 
 async fn controller() -> Result<(NodeId, SocketAddr, String)> {
@@ -248,5 +248,36 @@ fn test_a_sign_in_file_has_a_provider_in_place_of_a_token() -> Result {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
     assert!(Credentials::read(&path).is_err());
     assert_eq!(Credentials::read_sign_in(&path)?, file);
+    Ok(())
+}
+
+#[test]
+fn test_credentials_name_the_route_to_the_api_or_the_controllers() -> Result {
+    let at = |url: &str| Credentials::at(url.into(), Some("capsid_token".into()), None);
+    at("https://capsid.example").validate()?;
+    at("https://capsid.example/").validate()?;
+    assert_eq!(
+        Edge::parse("https://capsid.example:8443")?,
+        Edge {
+            host: "capsid.example".into(),
+            port: 8443
+        }
+    );
+    assert_eq!(Edge::parse("https://capsid.example")?.port, 443);
+    for url in [
+        "http://capsid.example",
+        "https://capsid.example/v1",
+        "https://ana@capsid.example",
+        "https://capsid.example/?a=b",
+        "capsid.example",
+    ] {
+        assert!(at(url).validate().is_err(), "{url}");
+    }
+
+    let mut both = at("https://capsid.example");
+    both.ca_certificate = Some("ca".into());
+    assert!(both.validate().is_err());
+    let neither = Credentials { url: None, ..both };
+    assert!(neither.validate().is_err());
     Ok(())
 }

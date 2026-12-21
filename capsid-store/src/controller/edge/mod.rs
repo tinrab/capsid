@@ -327,7 +327,11 @@ impl ControllerStore {
             quota::admit_record(&tx, home, project, Limit::Routes)?;
         }
 
-        if spec.access == Access::Public && !terms_for(&tx, project, home)?.policy().public_routes {
+        // The API checks each request itself.
+        if spec.access == Access::Public
+            && spec.target != Target::Api
+            && !terms_for(&tx, project, home)?.policy().public_routes
+        {
             return Err(StoreError::denied(
                 "the project's routes need a key; the provider can allow others with `capsid profile set PROFILE --public-routes true`",
             ));
@@ -344,6 +348,17 @@ impl ControllerStore {
                     "durable class {durable} is backed by an image; routes lead to script classes"
                 )));
             }
+        }
+
+        let replaced = old.as_ref().map(|old| old.id);
+        if spec.target == Target::Api
+            && records::list::<Route>(&tx, ALL_ROUTES, [])?
+                .iter()
+                .any(|other| other.spec.target == Target::Api && Some(other.id) != replaced)
+        {
+            return Err(StoreError::conflict(
+                "the cluster has a route to the API; a cluster has one",
+            ));
         }
 
         let host = host(&tx, project, name, &spec)?;
@@ -593,10 +608,14 @@ impl ControllerStore {
                 continue;
             }
 
+            // The API checks each request itself, and answers for no project's
+            // budget.
+            let api = route.spec.target == Target::Api;
             let access = match route.spec.access {
-                Access::Public if !public => Access::Key,
+                Access::Public if !public && !api => Access::Key,
                 access => access,
             };
+            let spent = spent && !api;
             routes.push(TableRoute {
                 to: self.destination(&route)?,
                 id: route.id,
@@ -679,11 +698,20 @@ impl ControllerStore {
             Target::Service { .. } => Err(StoreError::denied("the route leads to a service")),
             Target::Script { .. } => Err(StoreError::denied("the route leads to a script")),
             Target::Durable { .. } => Err(StoreError::denied("the route leads to a durable class")),
+            Target::Api => Err(StoreError::denied("the route leads to the API")),
         }
+    }
+
+    // Whether `host` is the host of the route to the API.
+    pub fn serves_api(&self, host: &str) -> Result<bool> {
+        Ok(records::list::<Route>(&self.connection, ALL_ROUTES, [])?
+            .iter()
+            .any(|route| route.spec.target == Target::Api && route.host == host))
     }
 
     fn destination(&self, route: &Route) -> Result<Destination> {
         match &route.spec.target {
+            Target::Api => Ok(Destination::Api),
             Target::Function { function } => {
                 let scope = Scope::Project(route.project);
                 match find_callable(&self.connection, scope, function.as_str()) {

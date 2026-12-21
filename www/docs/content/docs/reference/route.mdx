@@ -20,6 +20,7 @@ capsid route rm chat
 | `--script`            |                      | Sends requests to a [script](#scripts) instead                                              |
 | `--durable`           |                      | Sends each request to an object of a [script-backed durable class](#durables) instead       |
 | `--key-header`        | the path             | With `--durable`, takes the object's key from this header, such as `x-room`                 |
+| `--api`               |                      | Sends requests to the cluster's API instead. See [the API](#the-api)                        |
 | `--host`              | the project's domain | A full name in lowercase                                                                    |
 | `--path`              | `/`                  | Takes this path and those below it. The longest one that fits wins                          |
 | `--access`            | `key`                | Who may call: `key`, `people`, or `public`. See [access](#access)                           |
@@ -49,6 +50,30 @@ A sticky header helps with models: a conversation that stays on one replica find
 | `key`      | An [API key](#keys) of the project, or the identity token of a sandbox in it                                              |
 | `people`   | The same, and browsers of those who hold [`route.act`](/docs/reference/roles#actions), who come in with [a link](#people) |
 | `public`   | Anyone. The [profile](/docs/reference/profiles#policy) must allow it                                                      |
+
+## The API
+
+```sh
+capsid --project ops route put api --api --access public --host capsid.acme.example
+capsid --project ops token create agent --credentials agent.json --url https://capsid.acme.example
+```
+
+A route with `--api` puts the cluster's API at an edge host, for clients that can't reach a controller: a laptop on the internet, or an agent in a hosted product.
+The edge's certificate is one the public trusts, from [ACME](/docs/guides/serve-routes-over-https) or `--edge-certificates`, so a client needs no cluster CA.
+
+| Rule          | Value                                                                                                    |
+| ------------- | -------------------------------------------------------------------------------------------------------- |
+| Who makes one | A cluster administrator, who holds `cluster.write`                                                       |
+| How many      | One for the cluster                                                                                      |
+| Access        | `public`, with the path `/` and no sticky header; the API checks the bearer of each request              |
+| Where it goes | The leading controller, from any edge                                                                    |
+| Limits        | The API's own; the route's `--concurrency`, `--body`, and timeouts don't apply, nor the project's budget |
+
+Commands, copies, and TCP forwards work through it: the controller carries their bytes itself, since a client on the internet can't reach a worker.
+The API sees the client's address as the edge saw it, so the limits on sign-ins hold for each client.
+
+A credentials file with `url` in place of `ca_certificate` and `servers` names the route; `capsid token create --url`, `capsid oidc sign-in-file --url`, and `capsid login --url URL --provider NAME` write one.
+The CLI checks the edge's certificate against the host's trusted roots, or `SSL_CERT_FILE` when it's set.
 
 ## People
 

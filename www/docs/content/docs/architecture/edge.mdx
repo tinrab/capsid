@@ -73,6 +73,16 @@ While no leader answers, a pass goes on working like a key does, and nobody gets
 A route's link leads to the port that the cluster's edge reports, never to one that the caller's URL names.
 Otherwise someone who publishes a port on the edge's host could send a teammate a URL there and catch the ticket.
 
+## The API
+
+A route to the API leads to no replica.
+The edge opens a connection to the leading controller for each request, over the same mutual TLS as the rest of a worker's calls, and names the route's host and the client's address.
+The leader checks that the worker may be an edge and that the host is the route's, then serves the connection as its network listener would: the request carries its bearer, and the API checks it.
+A follower refuses, and the edge tries the next controller it knows.
+
+The edge passes the request on as the client wrote it, `x-capsid-` headers included, but removes the one that would let the API hand an attachment to a worker.
+So the controller carries the bytes of commands, copies, and forwards itself.
+
 ## Who may be an edge
 
 The table covers every project.

@@ -6,7 +6,7 @@ use capsid_model::{
     api::{PEER_DATA_PROTOCOL, route},
 };
 use http_body_util::Full;
-use hyper::{Method, Request, StatusCode, body::Bytes, header::HOST};
+use hyper::{Method, Request, StatusCode, body::Bytes};
 
 use crate::{Attachment, Client, Result, exchange};
 
@@ -21,8 +21,7 @@ impl Client {
                 self.identify(
                     Request::builder()
                         .method(Method::GET)
-                        .uri(route::peer_data(proxy, peer))
-                        .header(HOST, "capsid"),
+                        .uri(route::peer_data(proxy, peer)),
                 ),
                 PEER_DATA_PROTOCOL,
             ),

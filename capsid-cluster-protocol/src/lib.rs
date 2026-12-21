@@ -12,7 +12,7 @@ use std::time::Duration;
 
 pub use binding::{BindRequest, Binding, Check, ReplaceRequest};
 pub use call::{AsNode, Call, IdentityQuery, NodeCall, call};
-pub use client::{any_controller, attachment_connect, connect_tls, connect_worker, request_bytes};
+pub use client::{any_controller, connect_tls, connect_worker, request_bytes, upgrade_connect};
 pub use connection::{
     Controller, HttpError, connect, connect_destination, control_destination, node_role,
 };
@@ -78,6 +78,9 @@ pub const CHECKPOINT_ALPN: &[u8] = b"capsid-checkpoint-v1";
 pub const BLOB_ALPN: &[u8] = b"capsid-blob-v1";
 
 pub const ATTACHMENT_PROTOCOL: &str = "capsid-worker-attachment-v1";
+
+// An edge's connection to the leader that carries one request to the API.
+pub const API_PROTOCOL: &str = "capsid-api-v1";
 
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 

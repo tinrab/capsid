@@ -220,7 +220,7 @@ async fn managed(
             let handshake = open_managed(&state, target, &request);
             let backend = tokio::select! {
                 result = handshake => result,
-                _ = client_disconnected(Arc::clone(&client.peer)) => return,
+                _ = client_disconnected(client.peer.clone()) => return,
             };
             match backend {
                 Ok(channel) => {

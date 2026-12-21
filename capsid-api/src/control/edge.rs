@@ -30,6 +30,14 @@ impl Request for Put {
     // so its author reads the class: `durable.read` on it, or on the project
     // before it exists.
     fn run(self, context: Context<'_>) -> Result<Route> {
+        // A route to the API puts the cluster's API on the internet, which only
+        // a cluster administrator decides.
+        if self.spec.target == Target::Api {
+            let write = Action::new(ObjectKind::Cluster, Verb::Write);
+            self.caller
+                .require(context.store, write, &Object::cluster(), None, context.wall)?;
+        }
+
         if let Target::Durable { durable, .. } = &self.spec.target {
             let read = Action::new(ObjectKind::Durable, Verb::Read);
             let (store, now) = (&*context.store, context.wall);

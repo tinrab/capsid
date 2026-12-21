@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,
+    net::IpAddr,
     num::NonZeroU16,
     sync::{
         Mutex,
@@ -8,8 +9,9 @@ use std::{
     },
 };
 
+use capsid_client::Attachment;
 use capsid_core::{len_u64, sync::lock, testing::Result};
-use capsid_host::net::Framed;
+use capsid_host::net::{Framed, hop};
 use capsid_identity::{
     acme::{test_chain, test_key_pem},
     certificates,
@@ -38,6 +40,7 @@ use hyper::{
     Request, Response,
     body::{Bytes, Incoming},
     server::conn::http1,
+    upgrade,
 };
 use rustls::{
     ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme,
@@ -53,7 +56,9 @@ use tokio::{
 use tokio_rustls::TlsConnector;
 
 use super::*;
-use crate::{Calling, Challenging, Connected, Connecting, Entering, Managed, Syncing, Waiting};
+use crate::{
+    Calling, Challenging, Connected, Connecting, Entering, Managed, Opening, Syncing, Waiting,
+};
 
 const SECRET: &str = "csk_test";
 
@@ -81,6 +86,8 @@ struct Fake {
     // What tickets are good for, by host and ticket, once.
     tickets: Mutex<HashMap<(String, String), Entered>>,
     managed: watch::Sender<Arc<Managed>>,
+    // The hosts and clients of the requests to the API.
+    apis: Mutex<Vec<(String, IpAddr)>>,
 }
 
 impl Fake {
@@ -238,6 +245,21 @@ impl Upstream for Fake {
         })
     }
 
+    fn open_api(&self, host: String, client: IpAddr) -> Opening<'_> {
+        Box::pin(async move {
+            lock(&self.apis).push((host, client));
+            let (near, far) = io::duplex(1 << 16);
+            tokio::spawn(async move {
+                let service = service_fn(|request| async { Ok::<_, hyper::Error>(api(request)) });
+                let _ = http1::Builder::new()
+                    .serve_connection(TokioIo::new(far), service)
+                    .with_upgrades()
+                    .await;
+            });
+            Ok(Box::new(near) as Attachment)
+        })
+    }
+
     fn enter(&self, host: String, ticket: String) -> Entering<'_> {
         Box::pin(async move { Ok(lock(&self.tickets).remove(&(host, ticket))) })
     }
@@ -274,6 +296,28 @@ async fn echo(
         text.extend([name.as_str(), ": ", &*value, "\n"]);
     }
     text.extend(["body ", &size.to_string(), "\n"]);
+    Response::new(Full::new(text.into()))
+}
+
+// The API answers with the request's headers, and echoes what an upgraded
+// connection carries.
+fn api(mut request: Request<Incoming>) -> Response<Full<Bytes>> {
+    if hop::take_upgrade(request.headers_mut()).is_some() {
+        let upgraded = upgrade::on(&mut request);
+        tokio::spawn(async move {
+            if let Ok(upgraded) = upgraded.await {
+                let (mut reader, mut writer) = io::split(TokioIo::new(upgraded));
+                let _ = io::copy(&mut reader, &mut writer).await;
+            }
+        });
+        return net::switching_protocols("capsid-exec");
+    }
+
+    let mut text = format!("api\n{} {}\n", request.method(), request.uri());
+    for (name, value) in request.headers() {
+        let value = String::from_utf8_lossy(value.as_bytes());
+        text.extend([name.as_str(), ": ", &*value, "\n"]);
+    }
     Response::new(Full::new(text.into()))
 }
 
@@ -339,8 +383,17 @@ impl World {
             },
             ..route.clone()
         };
+        let api = TableRoute {
+            id: RouteId::new(),
+            name: "api".parse()?,
+            host: "api.example".into(),
+            access: Access::Public,
+            sticky_header: None,
+            to: Destination::Api,
+            ..route.clone()
+        };
         let table = Table {
-            routes: vec![route.clone(), open, foreign, function],
+            routes: vec![route.clone(), open, foreign, function, api],
             keys: [(digest(SECRET), key(project, KeyGrant::default())?)].into(),
             ..Table::default()
         };
@@ -360,6 +413,7 @@ impl World {
             challenges: Mutex::default(),
             tickets: Mutex::default(),
             managed: watch::Sender::new(Arc::default()),
+            apis: Mutex::default(),
         });
         let listen = Listen {
             address: "127.0.0.1:0".parse()?,
@@ -536,6 +590,58 @@ async fn test_a_public_route_keeps_the_services_own_credentials() -> Result {
     assert!(!answer.contains("admin"), "{answer}");
     assert!(!answer.contains("1.1.1.1"), "{answer}");
     assert!(answer.contains("x-forwarded-for: 127.0.0.1\n"), "{answer}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_the_api_gets_requests_as_the_client_wrote_them_but_never_delegates() -> Result {
+    let world = World::create(1, Limits::default()).await?;
+    let headers = format!(
+        "{}x-capsid-api: 9\r\nx-capsid-project: acme\r\nx-capsid-attachment-route: 1\r\n",
+        bearer("ses_secret")
+    );
+    let answer = world
+        .get("api.example", "/v1/instances?all=1", &headers)
+        .await?;
+    assert_eq!(status(&answer), "200", "{answer}");
+    assert!(
+        answer.contains("api\nGET /v1/instances?all=1\n"),
+        "{answer}"
+    );
+    assert!(
+        answer.contains("authorization: Bearer ses_secret\n"),
+        "{answer}"
+    );
+    assert!(answer.contains("x-capsid-api: 9\n"), "{answer}");
+    assert!(answer.contains("x-capsid-project: acme\n"), "{answer}");
+    assert!(answer.contains("host: api.example\n"), "{answer}");
+    assert!(!answer.contains("attachment-route"), "{answer}");
+    assert_eq!(
+        *lock(&world.fake.apis),
+        [("api.example".to_owned(), IpAddr::from([127, 0, 0, 1]))]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_an_upgraded_api_request_carries_bytes_both_ways() -> Result {
+    let world = World::create(1, Limits::default()).await?;
+    let mut stream = world
+        .open("GET /v1/exec HTTP/1.1\r\nhost: api.example\r\nconnection: upgrade\r\nupgrade: capsid-exec\r\n\r\n")
+        .await?;
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        stream.read_exact(&mut byte).await?;
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8(head)?;
+    assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+    assert!(head.contains("upgrade: capsid-exec"), "{head}");
+    stream.write_all(b"ping").await?;
+    let mut echoed = [0; 4];
+    time::timeout(Duration::from_secs(10), stream.read_exact(&mut echoed)).await??;
+    assert_eq!(&echoed, b"ping");
     Ok(())
 }
 

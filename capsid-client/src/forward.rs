@@ -7,7 +7,7 @@ use hyper::{
     Request, Response,
     body::{Bytes, Incoming},
     client::conn::http1::{self, SendRequest},
-    header::{CONNECTION, CONTENT_TYPE, HOST, HeaderName, HeaderValue, UPGRADE},
+    header::{CONNECTION, CONTENT_TYPE, HeaderName, HeaderValue, UPGRADE},
 };
 use hyper_util::rt::TokioIo;
 
@@ -146,8 +146,7 @@ impl Forwarder {
         let mut builder = self.client.identify(
             Request::builder()
                 .method(request.method().clone())
-                .uri(self.client.uri(&request.uri().to_string()))
-                .header(HOST, HeaderValue::from_static("capsid")),
+                .uri(self.client.uri(&request.uri().to_string())),
         );
         for name in &FORWARDED {
             if let Some(value) = request.headers().get(name) {

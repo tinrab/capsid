@@ -126,7 +126,7 @@ enum Command {
     },
 
     #[command(
-        about = "Writes what a person needs for `capsid login FILE`: the cluster's CA, its controllers, and the provider; it holds no secret"
+        about = "Writes what a person needs for `capsid login FILE`: the URL of the cluster's API or its CA and controllers, and the provider; it holds no secret"
     )]
     SignInFile {
         target: String,
@@ -134,8 +134,14 @@ enum Command {
         #[arg(long, help = "Where to write the file; standard output by default")]
         output: Option<PathBuf>,
 
-        #[arg(long = "server", value_parser = token::parse_server, help = "A controller's network API as NODE=HOST:PORT; by default the controllers that answer")]
+        #[arg(long = "server", value_parser = token::parse_server, conflicts_with = "url", help = "A controller's network API as NODE=HOST:PORT; by default the controllers that answer")]
         servers: Vec<Server>,
+
+        #[arg(
+            long,
+            help = "The URL of the cluster's route to the API, such as https://capsid.example, which the file names instead of the CA and controllers"
+        )]
+        url: Option<String>,
     },
 }
 
@@ -229,14 +235,18 @@ pub(crate) async fn run(args: OidcArgs, client: &Client, output: Output) -> Resu
             target,
             output: path,
             servers,
+            url,
         } => {
             let provider: Provider = client.get(&route::oidc_provider(&target)).await?;
-            let mut file = Credentials::new(
-                token::cluster_ca(client).await?,
-                token::servers(client, servers).await?,
-                None,
-                None,
-            );
+            let mut file = match url {
+                Some(url) => Credentials::at(url, None, None),
+                None => Credentials::new(
+                    token::cluster_ca(client).await?,
+                    token::servers(client, servers).await?,
+                    None,
+                    None,
+                ),
+            };
             file.sign_in = Some(SignIn {
                 provider: provider.name.to_string(),
                 project: provider.project_name,

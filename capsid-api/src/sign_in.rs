@@ -155,7 +155,7 @@ async fn sign_in(
     }
 
     let peer = connection.and_then(|Extension(ConnectInfo(peer))| peer.address());
-    let slot = state.sign_ins.admit(peer.map(|peer| peer.ip()))?;
+    let slot = state.sign_ins.admit(peer)?;
     let Found { provider, secret } = state.controller.call(control::Find { request }).await?;
     let settings = Settings {
         issuer: provider.issuer.clone(),

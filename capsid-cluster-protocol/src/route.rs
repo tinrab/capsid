@@ -53,6 +53,7 @@ pub enum Route {
     Edge,
     EdgeCertificate,
     EdgePass,
+    EdgeApi,
     LogSinks,
     LedgerKey,
     DirectAttachment,
@@ -115,7 +116,7 @@ const fn by_role(role: Role, worker: &'static str, proxy: &'static str) -> &'sta
 }
 
 impl Route {
-    const ALL: [Self; 41] = [
+    const ALL: [Self; 42] = [
         Self::Raft,
         Self::JoinController,
         Self::ControllerArtifact,
@@ -147,6 +148,7 @@ impl Route {
         Self::Edge,
         Self::EdgeCertificate,
         Self::EdgePass,
+        Self::EdgeApi,
         Self::LogSinks,
         Self::LedgerKey,
         Self::DirectAttachment,
@@ -245,6 +247,8 @@ impl Route {
             },
             Self::EdgeCertificate => leader("/worker/v1/edge-certificate"),
             Self::EdgePass => leader("/worker/v1/edge-pass"),
+            // Takes the connection over for one request to the API.
+            Self::EdgeApi => post("/worker/v1/edge-api", Leader, Bulk, BODY_LIMIT),
             Self::LogSinks => Attributes {
                 response_limit: EXECUTION_BODY_LIMIT,
                 ..leader("/worker/v1/log-sinks")

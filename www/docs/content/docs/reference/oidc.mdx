@@ -31,7 +31,10 @@ The controller seals the client secret under the keyring's root, and no command 
 `capsid oidc rm` removes the provider, its sessions, and every grant to its people and groups.
 
 `capsid oidc sign-in-file NAME` writes the cluster's CA certificate, the controllers' API addresses, and the provider's name and project as JSON, for `capsid login FILE`.
+With `--url https://HOST`, the file names the cluster's [route to the API](/docs/reference/route#the-api) instead of the CA and the controllers.
 It holds no secret.
+
+`capsid login --url https://HOST --provider NAME` signs in through the route to the API without a sign-in file; `--provider-project` names the project of a project's provider.
 
 ## Discovery
 

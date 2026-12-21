@@ -1,5 +1,6 @@
 mod activity;
 mod admission;
+mod api;
 mod body;
 mod callers;
 mod certificates;
@@ -18,5 +19,6 @@ mod upstream;
 pub use server::{Edge, Listen};
 pub use shared::SharedAddresses;
 pub use upstream::{
-    Calling, Challenging, Connected, Connecting, Entering, Managed, Syncing, Upstream, Waiting,
+    Calling, Challenging, Connected, Connecting, Entering, Managed, Opening, Syncing, Upstream,
+    Waiting,
 };

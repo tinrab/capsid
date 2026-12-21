@@ -47,6 +47,7 @@ use crate::{
     blobs::BlobsRequest,
     edge::{
         Share,
+        api::EdgeApiRequest,
         calls::{self, Decision, RouteCallRequest},
         passes::EnterRequest,
     },
@@ -490,6 +491,32 @@ impl WorkerCall for EnterRequest {
         registry.with_execution(peer, self.session, epoch, now, |_| {
             check_edge(&controllers, store, self.session.node)?;
             Ok(store.enter(&keyring.root()?, &self.host, ticket.hex(), now.wall)?)
+        })
+    }
+}
+
+impl WorkerCall for EdgeApiRequest {
+    type Reply = ();
+
+    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<()> {
+        let Worker {
+            registry,
+            store,
+            peer,
+            epoch,
+            now,
+            ..
+        } = worker;
+        let controllers = registry.controller_nodes()?;
+        registry.with_execution(peer, self.session, epoch, now, |_| {
+            check_edge(&controllers, store, self.session.node)?;
+            if !store.serves_api(&self.host)? {
+                return Err(Error::denied(format!(
+                    "{} has no route to the API",
+                    self.host
+                )));
+            }
+            Ok(())
         })
     }
 }

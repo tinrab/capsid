@@ -29,7 +29,7 @@ use crate::{
 #[derive(Subcommand)]
 pub(crate) enum Command {
     #[command(
-        about = "Creates or changes a route from a host name to a service, a function, or a durable class"
+        about = "Creates or changes a route from a host name to a service, a function, a script, a durable class, or the cluster's API"
     )]
     Put(Box<PutArgs>),
 
@@ -51,30 +51,37 @@ pub(crate) struct PutArgs {
     #[arg(
         long,
         requires = "port",
-        conflicts_with_all = ["function", "script", "durable"],
-        required_unless_present_any = ["function", "script", "durable"]
+        conflicts_with_all = ["function", "script", "durable", "api"],
+        required_unless_present_any = ["function", "script", "durable", "api"]
     )]
     service: Option<Name>,
 
     #[arg(long, help = "One of the service's `exposed_ports`")]
     port: Option<NonZeroU16>,
 
-    #[arg(long, conflicts_with_all = ["port", "script", "durable"])]
+    #[arg(long, conflicts_with_all = ["port", "script", "durable", "api"])]
     function: Option<Name>,
 
     #[arg(
         long,
-        conflicts_with_all = ["port", "durable"],
+        conflicts_with_all = ["port", "durable", "api"],
         help = "A script of the project, which the project's script host runs"
     )]
     script: Option<Name>,
 
     #[arg(
         long,
-        conflicts_with = "port",
+        conflicts_with_all = ["port", "api"],
         help = "A durable class backed by a script; the key is the first path segment below the route's path"
     )]
     durable: Option<Name>,
+
+    #[arg(
+        long,
+        conflicts_with = "port",
+        help = "The cluster's API, for clients and agents on the internet; needs --access public and a cluster administrator"
+    )]
+    api: bool,
 
     #[arg(
         long,
@@ -161,17 +168,21 @@ impl PutArgs {
             self.function,
             self.script,
             self.durable,
+            self.api,
         ) {
-            (Some(service), Some(port), None, None, None) => Target::Service { service, port },
-            (None, None, Some(function), None, None) => Target::Function { function },
-            (None, None, None, Some(script), None) => Target::Script { script },
-            (None, None, None, None, Some(durable)) => Target::Durable {
+            (Some(service), Some(port), None, None, None, false) => {
+                Target::Service { service, port }
+            }
+            (None, None, Some(function), None, None, false) => Target::Function { function },
+            (None, None, None, Some(script), None, false) => Target::Script { script },
+            (None, None, None, None, Some(durable), false) => Target::Durable {
                 durable,
                 key_header: self.key_header,
             },
+            (None, None, None, None, None, true) => Target::Api,
             _ => {
                 return Err(Error::invalid(
-                    "a route leads to --service and --port, to --function, to --script, or to --durable",
+                    "a route leads to --service and --port, to --function, to --script, to --durable, or to --api",
                 ));
             }
         };

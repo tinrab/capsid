@@ -1,6 +1,7 @@
 use std::{
     collections::HashSet,
-    net::{SocketAddr, TcpStream},
+    future,
+    net::{IpAddr, SocketAddr, TcpStream},
     os::fd::{AsFd, OwnedFd},
     sync::{Arc, Mutex},
     time::Duration,
@@ -27,18 +28,41 @@ use tokio::{net::UnixListener, sync::Semaphore, time};
 
 use crate::{activity, delegations, metrics, rates, sessions, sign_in, tokens::Caller, transfers};
 
+// The client's socket, or for a connection an edge opened, the client's
+// address, which has no socket here.
 #[derive(Clone)]
-pub(crate) struct PeerSocket(pub(crate) Option<Arc<OwnedFd>>);
+pub(crate) struct PeerSocket {
+    socket: Option<Arc<OwnedFd>>,
+    client: Option<IpAddr>,
+}
 
 impl PeerSocket {
     pub(crate) fn of(socket: impl AsFd) -> Self {
-        Self(socket.as_fd().try_clone_to_owned().ok().map(Arc::new))
+        Self {
+            socket: socket.as_fd().try_clone_to_owned().ok().map(Arc::new),
+            client: None,
+        }
+    }
+
+    pub(crate) fn edge(client: IpAddr) -> Self {
+        Self {
+            socket: None,
+            client: Some(client),
+        }
+    }
+
+    pub(crate) fn socket(&self) -> Option<Arc<OwnedFd>> {
+        self.socket.clone()
     }
 
     // The address of a TCP peer; a Unix socket's peer has none.
-    pub(crate) fn address(&self) -> Option<SocketAddr> {
-        let socket = self.0.as_ref()?.try_clone().ok()?;
-        TcpStream::from(socket).peer_addr().ok()
+    pub(crate) fn address(&self) -> Option<IpAddr> {
+        if let Some(client) = self.client {
+            return Some(client);
+        }
+
+        let socket = self.socket.as_ref()?.try_clone().ok()?;
+        Some(TcpStream::from(socket).peer_addr().ok()?.ip())
     }
 }
 
@@ -137,14 +161,19 @@ impl ApiState {
     }
 }
 
-pub(crate) async fn client_disconnected(descriptor: Arc<OwnedFd>) -> Result<()> {
-    Ok(net::peer_closed(&*descriptor).await?)
+// Never, for a client whose socket is elsewhere; its relay ends when the
+// connection that carries it closes.
+pub(crate) async fn client_disconnected(descriptor: Option<Arc<OwnedFd>>) -> Result<()> {
+    match descriptor {
+        Some(descriptor) => Ok(net::peer_closed(&*descriptor).await?),
+        None => future::pending().await,
+    }
 }
 
 pub(crate) async fn proxy_session(
     upgraded: upgrade::Upgraded,
     mut guest: impl Stream,
-    descriptor: Arc<OwnedFd>,
+    descriptor: Option<Arc<OwnedFd>>,
 ) -> Result<()> {
     let mut client = rt::TokioIo::new(upgraded);
     let relay = async { net::copy(&mut client, &mut guest).await.map(|_| ()) };

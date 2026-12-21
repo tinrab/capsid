@@ -255,7 +255,7 @@ async fn session_attach(
     Query(query): Query<SessionQuery>,
     mut request: Request,
 ) -> Result<Response> {
-    let client = Client::accept(&mut request, peer, EXEC_PROTOCOL, "streaming exec")?;
+    let client = Client::accept(&mut request, &peer, EXEC_PROTOCOL, "streaming exec")?;
     let permit = state.session(&state.sessions, "streaming attachment")?;
     let selection = state
         .attachment_target(target, query.attempt, Purpose::Command)
@@ -269,7 +269,7 @@ async fn copy_files(
     Path(target): Path<String>,
     mut request: Request,
 ) -> Result<Response> {
-    let client = Client::accept(&mut request, peer, FILES_PROTOCOL, "file copy")?;
+    let client = Client::accept(&mut request, &peer, FILES_PROTOCOL, "file copy")?;
     let permit = state.session(&state.copies, "file copy")?;
     let bytes = time::timeout(
         COPY_REQUEST_TIMEOUT,

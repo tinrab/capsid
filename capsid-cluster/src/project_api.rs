@@ -1,9 +1,11 @@
 use std::{
     future::Future,
+    net::IpAddr,
     pin::Pin,
     sync::{Arc, Mutex},
 };
 
+use capsid_client::Attachment;
 use capsid_error::Result;
 use capsid_guest_gateway::api::{ApiReply, ApiRequest};
 use capsid_model::{InstanceId, ScriptId, WorkloadId};
@@ -15,10 +17,16 @@ pub(crate) type Slot = Arc<Mutex<Option<Arc<dyn ProjectApi>>>>;
 
 pub type Answer<'a> = Pin<Box<dyn Future<Output = Result<ApiReply>> + Send + 'a>>;
 
-// The project API as a sandbox reaches it: the daemon wires in the API's
+pub type Serving = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+// The API as a sandbox and an edge reach it: the daemon wires in the API's
 // router, which sits above this crate.
 pub trait ProjectApi: Send + Sync {
     fn serve(&self, caller: ApiCaller, request: ApiRequest) -> Answer<'_>;
+
+    // Serves a connection an edge opened for a client at `client` until it
+    // ends, as the network listener serves its own.
+    fn serve_edge(&self, stream: Attachment, client: IpAddr) -> Serving;
 }
 
 // Who a forwarded request acts as, which the guest authority checked: a
