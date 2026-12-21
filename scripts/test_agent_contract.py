@@ -10,6 +10,10 @@ category of each refusal.
 `capsid mcp`, driven as an agent's client would drive it, lists its tools,
 runs a sandbox, runs commands in it, writes and reads its files, checkpoints,
 restores, and forks it, and answers a failure with the same body.
+
+A program in a service's sandbox runs a command in another sandbox through the
+guest API, with the roles of its workload: the exec's upgrade reaches the
+leader and back.
 """
 
 import base64
@@ -20,7 +24,7 @@ import subprocess
 import time
 
 from acceptance_arguments import suite_parser
-from acceptance_suite import suite
+from acceptance_suite import REPO, suite
 from cli_session import EXIT_CODES, CliSession
 
 
@@ -200,6 +204,7 @@ def main():
             report.defer(mcp.process.kill)
             mcp_session(mcp, report)
             mcp.close()
+        exec_from_a_sandbox(session, report)
         report.succeed()
 
 
@@ -316,6 +321,117 @@ def mcp_session(mcp, report):
     gone = mcp.answer("sandbox_inspect", sandbox=started["id"])
     assert gone["observed"]["kind"] == "removed", gone["observed"]
     report.check("mcp_removes_what_it_started")
+
+
+# Runs a command in the sandbox named by its argument through the guest API,
+# as `capsid exec` does: a session, then an upgrade that carries its frames.
+GUEST_EXEC = r"""
+import base64, http.client, json, socket, struct, sys, uuid
+
+CHILD = sys.argv[1]
+API = "/v1/api"
+GUEST = ("127.0.0.1", 7377)
+
+
+def call(method, path, body=None):
+    connection = http.client.HTTPConnection(*GUEST, timeout=60)
+    headers = {"x-capsid-request-id": str(uuid.uuid4())}
+    payload = None
+    if body is not None:
+        payload = json.dumps(body)
+        headers["content-type"] = "application/json"
+    connection.request(method, API + path, body=payload, headers=headers)
+    response = connection.getresponse()
+    data = response.read()
+    if response.status >= 300:
+        raise SystemExit(f"{method} {path}: {response.status} {data!r}")
+    return json.loads(data) if data else None
+
+
+woken = call("POST", f"/instances/{CHILD}/wake")
+request = str(uuid.uuid4())
+command = "echo from the parent > /tmp/parent.txt; cat /tmp/parent.txt"
+call(
+    "POST",
+    f"/instances/{CHILD}/exec-sessions",
+    {
+        "expected_attempt": woken["attempt"],
+        "request_id": request,
+        "argv": ["/bin/sh", "-c", command],
+        "overrides": {"environment": {}},
+        "options": {"tty": False, "stdin": False},
+    },
+)
+stream = socket.create_connection(GUEST, timeout=60)
+target = f"{API}/instances/{CHILD}/exec-sessions/{request}/attach"
+target += f"?offset=0&attempt={woken['attempt']}"
+head = f"GET {target} HTTP/1.1\r\nHost: capsid\r\n"
+head += "Connection: upgrade\r\nUpgrade: capsid-exec-v1\r\n\r\n"
+stream.sendall(head.encode())
+reader = stream.makefile("rb")
+status = reader.readline()
+if b" 101 " not in status:
+    raise SystemExit(status + reader.read())
+while reader.readline() not in (b"\r\n", b""):
+    pass
+stdout = b""
+while True:
+    prefix = reader.read(4)
+    if len(prefix) < 4:
+        raise SystemExit("the session ended before the command exited")
+    (length,) = struct.unpack(">I", prefix)
+    event = json.loads(reader.read(length))
+    if event["kind"] == "data" and not event["stderr"]:
+        stdout += base64.b64decode(event["bytes"])
+    elif event["kind"] == "error":
+        raise SystemExit(event["message"])
+    elif event["kind"] == "exit":
+        print(json.dumps({"stdout": stdout.decode(), "exit": event["outcome"]}))
+        break
+"""
+
+
+def exec_from_a_sandbox(session, report):
+    session.import_image(REPO / "fixtures/oci/python", "python")
+    manifest = report.root / "agent.toml"
+    manifest.write_text(
+        'name = "agent"\nkind = "service"\nimage = "python"\negress = "none"\n'
+        'argv = ["python3", "-c", "import time; time.sleep(3600)"]\n'
+        "[resources]\nvcpus = 1\nmemory_mib = 256\nwritable_mib = 64\n"
+    )
+    session.command("deploy", manifest, timeout=300)
+    session.command("access", "grant", "member", "--to", "workload/agent")
+    session.command(
+        *("run", "-d", "--name", "child", "--memory-mib", "128"),
+        *("--writable-mib", "64", "--user", "0:0", "--entrypoint", "/bin/sh"),
+        *("base", "--", "-c", "exec sleep 3600"),
+        timeout=300,
+    )
+
+    def running():
+        replicas = session.json("workload", "inspect", "agent")["replicas"]
+        instance = (replicas[0].get("instance") or {}) if replicas else {}
+        if instance.get("observed", {}).get("kind") != "running":
+            return None
+        child = session.json("inspect", "child")["observed"]["kind"]
+        return instance["id"] if child == "running" else None
+
+    agent = session.wait(running, 300)
+    ran = session.command(
+        "exec", agent, "--", "python3", "-c", GUEST_EXEC, "child", timeout=120
+    )
+    answer = json.loads(ran.strip().splitlines()[-1])
+    written = session.command("fs", "cat", "child", "/tmp/parent.txt")
+    report["exec_from_a_sandbox"] = answer
+    assert answer["stdout"] == "from the parent\n", answer
+    assert answer["exit"] == {"kind": "code", "value": 0}, answer
+    assert written == "from the parent\n", written
+    report.check(
+        "a_sandbox_execs_in_another_through_the_guest_api_with_its_workloads_roles"
+    )
+    session.command("workload", "rm", "agent", timeout=300)
+    session.command("stop", "child", timeout=120)
+    session.command("rm", "child", timeout=120)
 
 
 if __name__ == "__main__":

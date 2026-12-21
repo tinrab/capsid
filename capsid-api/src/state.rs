@@ -60,6 +60,16 @@ impl PeerSocket {
         }
     }
 
+    // A connection a sandbox's worker forwarded, whose sandbox has no socket
+    // or address here.
+    pub(crate) fn forwarded() -> Self {
+        Self {
+            socket: None,
+            client: None,
+            origin: None,
+        }
+    }
+
     // The peer of the connections that the API opens to itself for a
     // client, such as those of the MCP tools it calls: the same client and
     // origin, with no socket of its own to watch.

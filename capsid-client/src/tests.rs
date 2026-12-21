@@ -1,6 +1,6 @@
 use std::{io, time::Duration};
 
-use capsid_core::{Category, testing::Result};
+use capsid_core::testing::Result;
 use hyper::{Request, StatusCode, body::Bytes, header::UPGRADE, upgrade};
 use hyper_util::rt::TokioIo;
 use tokio::{
@@ -52,41 +52,54 @@ async fn test_complete_control_reply_does_not_wait_for_a_peer_that_keeps_its_wri
     Ok(())
 }
 
+// Reads one request's head from `peer`, and answers it with `answer`.
+async fn answer_once(listener: &UnixListener, answer: &[u8]) -> io::Result<String> {
+    let (mut peer, _) = listener.accept().await?;
+    let mut headers = Vec::new();
+    while !headers.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+        let mut bytes = [0; 2048];
+        let length = peer.read(&mut bytes).await?;
+        if length == 0 || headers.len() + length > 8192 {
+            return Err(io::Error::other("missing or oversized request"));
+        }
+        headers.extend_from_slice(&bytes[..length]);
+    }
+    peer.write_all(answer).await?;
+    Ok(String::from_utf8_lossy(&headers).to_lowercase())
+}
+
 #[tokio::test]
-async fn test_a_guest_client_sends_requests_under_the_guest_apis_path() -> Result {
+async fn test_a_guest_client_sends_requests_and_attachments_under_the_guest_apis_path() -> Result {
     let root = tempfile::tempdir()?;
     let socket = root.path().join("capsid.sock");
     let listener = UnixListener::bind(&socket)?;
-    let server = async {
-        let (mut peer, _) = listener.accept().await?;
-        let mut headers = Vec::new();
-        while !headers.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
-            let mut bytes = [0; 2048];
-            let length = peer.read(&mut bytes).await?;
-            if length == 0 || headers.len() + length > 8192 {
-                return Err(io::Error::other("missing or oversized request"));
-            }
-            headers.extend_from_slice(&bytes[..length]);
-        }
-        peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
-            .await?;
-        Ok::<_, io::Error>(headers)
-    };
     let client = Client::guest(socket);
     let operation = async {
         let _: serde_json::Value = client.get("/v1/workloads?limit=1").await?;
         Ok::<_, Error>(())
     };
     let (headers, result) = time::timeout(Duration::from_secs(2), async {
-        tokio::join!(server, operation)
+        tokio::join!(
+            answer_once(&listener, b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"),
+            operation
+        )
     })
     .await?;
     result?;
-    assert!(headers?.starts_with(b"GET /v1/api/workloads?limit=1 HTTP/1.1\r\n"));
-    let Err(refused) = client.attach_exec("/v1/instances/box/exec").await else {
-        return Err("the guest API carried an attachment".into());
-    };
-    assert_eq!(refused.category(), Category::Unsupported);
+    assert!(headers?.starts_with("get /v1/api/workloads?limit=1 http/1.1\r\n"));
+
+    let switched = b"HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: capsid-exec-v1\r\n\r\n";
+    let (headers, attached) = time::timeout(Duration::from_secs(2), async {
+        tokio::join!(
+            answer_once(&listener, switched),
+            client.attach_exec("/v1/instances/box/exec")
+        )
+    })
+    .await?;
+    attached?;
+    let headers = headers?;
+    assert!(headers.starts_with("get /v1/api/instances/box/exec http/1.1\r\n"));
+    assert!(headers.contains("upgrade: capsid-exec-v1\r\n"));
     Ok(())
 }
 

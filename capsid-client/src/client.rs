@@ -298,12 +298,6 @@ impl Client {
     }
 
     async fn attach_stream(&self, path: &str, kind: Upgrade) -> Result<Attachment> {
-        if let Endpoint::Guest { .. } = self.endpoint {
-            return Err(Error::unsupported(
-                "the guest API carries no attachments, so exec and TCP connections aren't reachable from a sandbox",
-            ));
-        }
-
         let deadline = match kind {
             Upgrade::Exec => ATTACH_TIMEOUT,
             Upgrade::Tcp { .. } => WAKE_TIMEOUT,

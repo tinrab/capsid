@@ -203,6 +203,7 @@ impl AttemptGateway for Gateway {
                 TokioIo::new(stream),
                 TowerToHyperService::new(routes::router(context)),
             )
+            .with_upgrades()
             .await
             .map_err(|error| Error::internal("guest gateway connection failed").with_source(error))
     }

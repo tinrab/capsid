@@ -1,7 +1,7 @@
 use std::{net::IpAddr, time::Duration};
 
 use axum::{
-    Router,
+    Extension, Router,
     body::{self, Body},
     http::{self, header},
 };
@@ -103,6 +103,15 @@ impl ProjectApi for Forwarded {
             stream,
             self.network.clone(),
             PeerSocket::edge(client, origin),
+            self.stop.clone(),
+        ))
+    }
+
+    fn serve_guest(&self, stream: Attachment, caller: ApiCaller) -> Serving {
+        Box::pin(tls::serve_connection(
+            stream,
+            self.router.clone().layer(Extension(caller)),
+            PeerSocket::forwarded(),
             self.stop.clone(),
         ))
     }

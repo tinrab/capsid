@@ -2,7 +2,7 @@ use capsid_cluster_protocol::Route;
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::{
     GuestCall, GuestOperation, GuestReply, ScriptOperation,
-    api::{ApiReply, ApiRequest},
+    api::{ApiReply, ApiRequest, ApiStream},
     calls::GuestCallRequest,
 };
 use capsid_identity::PeerDigest;
@@ -30,32 +30,43 @@ pub(crate) async fn forward(
         &body(request, Route::ProjectApi).await?,
         "invalid project API request",
     )?;
-    let operation = match &request.script {
-        Some(script) => GuestOperation::Script(ScriptOperation::Caller {
-            script: script.clone(),
-        }),
+    let stream = ApiStream {
+        session: request.session,
+        instance: request.instance,
+        attempt: request.attempt,
+        script: request.script.clone(),
+    };
+    let caller = caller(connection, peer, stream).await?;
+    connection.api()?.serve(caller, request).await
+}
+
+// Who a sandbox's request acts as, once the guest authority checked it.
+pub(crate) async fn caller(
+    connection: &Connection,
+    peer: PeerDigest,
+    stream: ApiStream,
+) -> Result<ApiCaller> {
+    let operation = match stream.script {
+        Some(script) => GuestOperation::Script(ScriptOperation::Caller { script }),
         None => GuestOperation::Workload,
     };
     let call = GuestCallRequest {
-        session: request.session,
+        session: stream.session,
         call: GuestCall {
-            instance: request.instance,
-            attempt: request.attempt,
+            instance: stream.instance,
+            attempt: stream.attempt,
             script: None,
             operation,
         },
     };
-    let caller = match submit(connection, peer, call).await? {
-        GuestReply::Script(script) => ApiCaller::Script(script),
-        GuestReply::Workload(workload) => ApiCaller::Workload {
+    match submit(connection, peer, call).await? {
+        GuestReply::Script(script) => Ok(ApiCaller::Script(script)),
+        GuestReply::Workload(workload) => Ok(ApiCaller::Workload {
             workload,
-            instance: request.instance,
-        },
-        _ => {
-            return Err(Error::internal(
-                "guest authority returned an unexpected reply",
-            ));
-        }
-    };
-    connection.api()?.serve(caller, request).await
+            instance: stream.instance,
+        }),
+        _ => Err(Error::internal(
+            "guest authority returned an unexpected reply",
+        )),
+    }
 }

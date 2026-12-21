@@ -94,6 +94,18 @@ Each tool call goes through the API with the client's bearer, so its checks, lim
 A request whose `Origin` header names another site is refused.
 [OAuth](/docs/reference/oauth) describes the sign-in, the tokens, and how long they last.
 
+## Run the agent in a sandbox
+
+An agent that runs in Capsid itself, as a service, starts `capsid mcp` with no credentials.
+Inside a sandbox, `capsid` talks to the [guest API](/docs/reference/guest-api#the-project-api), and acts with the roles of the sandbox's workload:
+
+```sh
+capsid --project agent access grant member --to workload/assistant
+```
+
+Every tool works there, `sandbox_exec` and the `fs_` tools included, since the guest API carries connections that upgrade to the leader and back.
+Every process in the sandbox can use the workload's roles, so give the agent a project of its own here too.
+
 ## The tools
 
 | Tool                                                                                                 | Does                                                                                            |

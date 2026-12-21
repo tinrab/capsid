@@ -47,6 +47,7 @@ pub enum Route {
     DatasetUpload,
     Blobs,
     ProjectApi,
+    GuestApi,
     Egress,
     EgressCredential,
     Guest,
@@ -116,7 +117,7 @@ const fn by_role(role: Role, worker: &'static str, proxy: &'static str) -> &'sta
 }
 
 impl Route {
-    const ALL: [Self; 42] = [
+    const ALL: [Self; 43] = [
         Self::Raft,
         Self::JoinController,
         Self::ControllerArtifact,
@@ -142,6 +143,7 @@ impl Route {
         Self::DatasetUpload,
         Self::Blobs,
         Self::ProjectApi,
+        Self::GuestApi,
         Self::Egress,
         Self::EgressCredential,
         Self::Guest,
@@ -222,6 +224,9 @@ impl Route {
                 response_limit: GUEST_RESPONSE_LIMIT,
                 ..post("/worker/v1/project-api", Leader, Bulk, BODY_LIMIT)
             },
+            // Takes the connection over for a sandbox's request to the project
+            // API that upgrades, such as an exec.
+            Self::GuestApi => post("/worker/v1/guest-api", Leader, Bulk, BODY_LIMIT),
             Self::Egress => Attributes {
                 response_limit: EGRESS_RESPONSE_LIMIT,
                 ..post("/worker/v1/egress", Leader, Bulk, EGRESS_BODY_LIMIT)

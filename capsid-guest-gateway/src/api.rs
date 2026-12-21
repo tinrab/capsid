@@ -35,6 +35,22 @@ pub struct ApiRequest {
     pub body: Vec<u8>,
 }
 
+// A sandbox's request to the project API that takes its connection over,
+// such as an exec or a TCP connection: the worker sends the request itself
+// over the stream that the leader upgrades this one to.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApiStream {
+    pub session: WorkerSession,
+
+    pub instance: InstanceId,
+
+    pub attempt: AttemptId,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApiReply {

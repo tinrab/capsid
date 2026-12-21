@@ -28,6 +28,10 @@ pub trait ProjectApi: Send + Sync {
     // reached it at `origin`, until it ends, as the network listener serves
     // its own.
     fn serve_edge(&self, stream: Attachment, client: IpAddr, origin: String) -> Serving;
+
+    // Serves a connection a sandbox's worker opened for one of its requests
+    // that upgrades, as `caller`.
+    fn serve_guest(&self, stream: Attachment, caller: ApiCaller) -> Serving;
 }
 
 // Who a forwarded request acts as, which the guest authority checked: a
