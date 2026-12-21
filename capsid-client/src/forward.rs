@@ -117,7 +117,7 @@ impl Forwarder {
         let mut builder = self.client.identify(
             Request::builder()
                 .method(request.method().clone())
-                .uri(request.uri().clone())
+                .uri(self.client.uri(&request.uri().to_string()))
                 .header(HOST, HeaderValue::from_static("capsid")),
         );
         for name in &FORWARDED {

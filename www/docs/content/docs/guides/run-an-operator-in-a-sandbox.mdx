@@ -1,0 +1,83 @@
+---
+title: Run an operator in a sandbox
+description: Reconcile the objects of a kind with a Python service instead of a script, through the guest API and the SDK's operator function.
+---
+
+[Build an operator](/docs/guides/build-an-operator) reconciles a kind with a JavaScript script.
+A kind can name a workload instead, and that workload's sandboxes reconcile it with ordinary code in any image.
+In this guide, a Python service in the `platform` project reconciles `counter` objects that tenants create below it.
+
+## Write the operator
+
+The [Python SDK](/docs/reference/python-sdk#operators) runs the loop: it asks the guest API for the objects that changed, calls your function for each, and writes back what it asked for.
+
+```python title="operator/main.py"
+import capsid
+
+
+def reconcile(counter, ctx):
+    if counter["removing_since"] is not None:
+        ctx.release("counter")
+        return None
+    ctx.finalize("counter")
+    ctx.status({"ready": True, "observed_generation": counter["generation"]})
+    return None
+
+
+capsid.operator("counter", reconcile)
+```
+
+`reconcile` gets the whole object each time.
+`ctx.status`, `ctx.finalize`, and `ctx.release` take effect once it returns, and nothing does if it raises; it then runs again after a second, then after twice as long each time, up to five minutes.
+Return a number of seconds to have it run again for the object after that long.
+
+## Deploy it as a service
+
+Put the operator and the SDK in an image, or bring them in as [bundles](/docs/reference/manifest#storage), and deploy a service:
+
+```toml title="counter-operator.toml"
+name = "counter-operator"
+kind = "service"
+image = "registry.example/counter-operator:1"
+egress = "none"
+argv = ["python3", "/app/main.py"]
+replicas = 2
+```
+
+```sh
+capsid --project platform deploy counter-operator.toml
+```
+
+One replica reconciles the kind at a time.
+The other asks every five seconds and takes over once the first has stopped asking for 30 seconds, then gets every object again.
+
+## Name it in the kind
+
+```toml title="counter.toml"
+name = "counter"
+workload = "counter-operator"
+
+[schema]
+type = "object"
+required = ["count"]
+properties.count = { type = "integer", minimum = 0 }
+```
+
+```sh
+capsid --project platform kind deploy counter.toml
+```
+
+The workload has to exist first.
+Objects that tenants apply in `platform` and below now reach the operator, as in [Build an operator](/docs/guides/build-an-operator#give-a-tenant-the-kind).
+
+## Give it more rights
+
+Reconciling needs no grant: the guest API lets the kind's workload write the status and finalizers of the kind's objects, and nothing else.
+To start sandboxes or read other records, grant the workload a role, and its sandboxes use it through the [project API](/docs/reference/guest-api#the-project-api):
+
+```sh
+capsid --project platform access grant developer --on project/platform --to workload/counter-operator
+```
+
+Every process in the operator's sandboxes can use these roles, so grant only what the operator needs.
+Unlike a script, the operator can't name an object as the [owner](/docs/reference/kinds#owners) of what it creates, so it removes what it made itself before it releases its finalizer.

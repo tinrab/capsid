@@ -29,6 +29,16 @@ It lasts 90 days unless you say otherwise.
 
 See [Use Capsid from another machine](/docs/installation#use-capsid-from-another-machine) for the setup.
 
+## Workloads
+
+A service or a job can hold roles too, so that its sandboxes use Capsid without a token:
+
+```sh
+capsid access grant developer --to workload/deployer
+```
+
+Inside those sandboxes, `capsid` and the Python SDK act as the workload through the [guest API](/docs/reference/guest-api#the-project-api).
+
 ## Roles
 
 What a person or a token can do depends on its **role**:

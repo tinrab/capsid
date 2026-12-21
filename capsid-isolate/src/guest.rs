@@ -128,6 +128,23 @@ impl Guest {
         decode(response).await
     }
 
+    // A request that acts as `script`, which the gateway checks it against.
+    pub(crate) async fn post_as<B: Serialize, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        script: &str,
+        body: &B,
+    ) -> Result<T> {
+        let response = self
+            .client
+            .post(format!("{}{path}", self.base))
+            .header(SCRIPT_HEADER, script)
+            .json(body)
+            .send()
+            .await?;
+        decode(response).await
+    }
+
     pub(crate) async fn send<B: Serialize>(&self, path: &str, body: &B) -> Result<()> {
         let response = self
             .client

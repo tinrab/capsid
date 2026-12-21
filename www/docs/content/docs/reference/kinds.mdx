@@ -3,8 +3,8 @@ title: Kinds
 description: The files for capsid kind deploy and capsid object apply, the fields of an object, how objects are removed, and how a kind's script owns what it creates.
 ---
 
-A kind is a type of record that a project declares, with a JSON Schema for its specs and the [script](/docs/reference/script#reconcile) that reconciles them.
-Its records are objects: a member writes an object's `spec`, and the kind's script brings the cluster to match it and writes the object's `status`.
+A kind is a type of record that a project declares, with a JSON Schema for its specs and the [script](/docs/reference/script#reconcile) or the workload that reconciles them.
+Its records are objects: a member writes an object's `spec`, and the kind's reconciler brings the cluster to match it and writes the object's `status`.
 
 ## The kind file
 
@@ -23,14 +23,16 @@ properties.count = { type = "integer", minimum = 0 }
 capsid kind deploy counter.toml
 ```
 
-| Field             | Meaning                                                                                                        |
-| ----------------- | -------------------------------------------------------------------------------------------------------------- |
-| `name`            | Required; a name in lowercase that isn't one of Capsid's own [kinds of records](/docs/reference/roles#actions) |
-| `script`          | Required; a script of the same project, whose `reconcile` handler gets the objects                             |
-| `resync_every_ms` | How often the script gets every object again: 60,000 (a minute) to 86,400,000 (a day), 600,000 by default      |
-| `[schema]`        | Required; the JSON Schema, draft 2020-12, that each object's `spec` must match                                 |
+| Field             | Meaning                                                                                                          |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `name`            | Required; a name in lowercase that isn't one of Capsid's own [kinds of records](/docs/reference/roles#actions)   |
+| `script`          | A script of the same project, whose `reconcile` handler gets the objects                                         |
+| `workload`        | A workload of the same project, whose sandboxes reconcile the objects through the guest API, instead of a script |
+| `resync_every_ms` | How often the script gets every object again: 60,000 (a minute) to 86,400,000 (a day), 600,000 by default        |
+| `[schema]`        | Required; the JSON Schema, draft 2020-12, that each object's `spec` must match                                   |
 
-`capsid kind deploy` with the name of a kind that exists changes its script, its resync, or its schema.
+A kind names either `script` or `workload`.
+`capsid kind deploy` with the name of a kind that exists changes its reconciler, its resync, or its schema.
 A new schema doesn't check the objects that exist: the script gets them as they are.
 A schema can `$ref` only its own parts; a reference to anything outside it fails, and so does a schema that doesn't compile.
 
@@ -40,6 +42,22 @@ A project can't declare a kind that a project above or below it declares already
 
 `capsid kind rm NAME` removes a kind of this project once it has no objects.
 A script that a kind names can't be removed until the kind is gone.
+A workload that a kind names can be removed, and the kind's objects then wait until a workload of that name runs again.
+
+## A workload as the reconciler
+
+The sandboxes of the kind's workload reconcile it through three routes of the [guest API](/docs/reference/guest-api), which need no grant; the [Python SDK's `operator`](/docs/reference/python-sdk#operators) uses them:
+
+| Request                                    | Does                                                                                                                                                                                    |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /v1/kinds/KIND/work`                 | Takes or renews the kind's lease with `{"after", "all", "wait_ms"}`, and returns `held`, the `objects` that changed since `after` or all of them, `next`, `more`, and `resync_every_ms` |
+| `POST /v1/kinds/KIND/objects/ID/status`    | Writes `{"status", "if_revision"}`                                                                                                                                                      |
+| `POST /v1/kinds/KIND/objects/ID/finalizer` | Holds or lets go of a finalizer: `{"name", "held"}`                                                                                                                                     |
+
+One sandbox holds the kind at a time; `held` is `false` for the others.
+The lease lapses 30 seconds after its holder last asked, and the next sandbox to ask takes it and should ask with `all`.
+`wait_ms`, up to 10,000, makes the ask wait for a change.
+A script host uses the same routes, naming its script in `x-capsid-script`.
 
 ## The object file
 
@@ -109,7 +127,7 @@ Capsid removes owned records once their owner is gone.
 
 The header is refused unless the request comes from a script, and the owner is refused unless:
 
-- the script is the one that reconciles the object's kind, in the kind's own project;
+- the script is the one that reconciles the object's kind, in the kind's own project, so a kind with a `workload` has no owners;
 - the record is created in the kind's project or a project below it, which may be above the object's own, as a tenant's object owns the sandboxes that the platform's script runs for it in the platform's project;
 - the object isn't being removed.
 
@@ -119,15 +137,15 @@ A record that can't be removed yet, such as a volume that something still mounts
 
 ## Limits
 
-| Limit                                 | Value  |
-| ------------------------------------- | ------ |
-| Kinds a project declares              | 64     |
-| Objects of one kind in one project    | 1,000  |
-| A kind's schema                       | 64 KiB |
-| An object's spec                      | 64 KiB |
-| An object's status                    | 64 KiB |
-| Finalizers on one object              | 16     |
-| Objects the script gets in one answer | 100    |
+| Limit                                     | Value  |
+| ----------------------------------------- | ------ |
+| Kinds a project declares                  | 64     |
+| Objects of one kind in one project        | 1,000  |
+| A kind's schema                           | 64 KiB |
+| An object's spec                          | 64 KiB |
+| An object's status                        | 64 KiB |
+| Finalizers on one object                  | 16     |
+| Objects the reconciler gets in one answer | 100    |
 
 ## Access
 

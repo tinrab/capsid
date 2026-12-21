@@ -5,7 +5,7 @@ use std::{
 
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    AuthorityId, OidcId, ProjectId, RequestId, ScriptId, TokenId,
+    AuthorityId, Instance, OidcId, ProjectId, RequestId, ScriptId, TokenId, WorkloadId,
     access::{
         Action, ActionPattern, MAX_ROLES, Object, ObjectKind, ObjectTarget, Relationship, Role,
         Subject, SubjectKind, SubjectTarget, Verb,
@@ -13,6 +13,7 @@ use capsid_model::{
     ca::Kind,
     kind::kind_of_access_id,
     time::UnixMillis,
+    workload::{Lifecycle, Workload},
 };
 use rusqlite::{Connection, params, types::FromSql};
 
@@ -20,6 +21,7 @@ use crate::{
     controller::{
         ControllerStore, authorities, oidc,
         projects::{self, owner_column},
+        workloads,
     },
     receipts::{self, RequestKind},
     scope::{Scope, in_scope},
@@ -120,6 +122,8 @@ const PRUNE_ORPHANS: &str = "
                 WHERE o.name = r.object_id AND o.project = r.project))
             OR (r.subject_kind = 'token' AND NOT EXISTS (SELECT 1 FROM api_tokens t
                 WHERE t.id = r.subject_id))
+            OR (r.subject_kind = 'workload' AND NOT EXISTS (SELECT 1 FROM workloads w
+                WHERE w.id = r.subject_id AND w.state = 'active'))
             OR (r.subject_kind = 'ssh' AND NOT EXISTS (SELECT 1 FROM authorities a
                 WHERE r.subject_id LIKE a.id || '/%'))
             OR (r.subject_kind IN ('person', 'group') AND NOT EXISTS (
@@ -184,6 +188,31 @@ const SCRIPT_BY_NAME: &str = concat!(
     in_scope!("?2"),
     ")"
 );
+
+const WORKLOAD_BY_ID: &str = concat!(
+    "
+    SELECT id, COALESCE(name, id) FROM workloads
+    WHERE id = ?1 AND state = 'active'
+        AND (",
+    in_scope!("?2"),
+    ")"
+);
+
+const WORKLOAD_BY_NAME: &str = concat!(
+    "
+    SELECT id, COALESCE(name, id) FROM workloads
+    WHERE name = ?1 AND state = 'active'
+        AND (",
+    in_scope!("?2"),
+    ")"
+);
+
+// Whether Capsid keeps the workload for itself: a project's script host, or a
+// sandbox that a guest or a script started.
+const KEPT: &str = "
+    SELECT json_extract(record, '$.script_host') IS NOT NULL
+        OR id IN (SELECT workload FROM guest_children)
+    FROM workloads WHERE id = ?1";
 
 const CLAIM: &str = concat!(
     "
@@ -909,6 +938,24 @@ impl ControllerStore {
         }
     }
 
+    // The workload whose roles a sandbox acts with when it calls the project
+    // API or reconciles a kind: one of the project's own, not one Capsid
+    // keeps.
+    pub fn acting_workload(&self, instance: &Instance) -> Result<Workload> {
+        let workload = workloads::owner(&self.connection, instance.id)?.ok_or_else(|| {
+            StoreError::denied("a sandbox outside a workload holds no roles for the project API")
+        })?;
+        if workload.state != Lifecycle::Active
+            || records::one_row(&self.connection, KEPT, [workload.id], |row| row.get(0))?
+        {
+            return Err(StoreError::denied(format!(
+                "workload {} holds no roles for the project API",
+                workload.name
+            )));
+        }
+        Ok(workload)
+    }
+
     pub fn resolve_subject(&self, target: &SubjectTarget) -> Result<(Subject, String)> {
         match target.kind {
             SubjectKind::Token => {
@@ -928,6 +975,22 @@ impl ControllerStore {
                 let (id, name) =
                     self.resolve_named(query, Resource::Script, "script", &target.name)?;
                 Ok((Subject::Script { id }, name))
+            }
+            // A guest child acts for its parent through its budget, so no
+            // grant spreads down a tree of sandboxes that nobody granted.
+            SubjectKind::Workload => {
+                let query = match target.name.parse::<WorkloadId>() {
+                    Ok(_) => WORKLOAD_BY_ID,
+                    Err(_) => WORKLOAD_BY_NAME,
+                };
+                let (id, name): (WorkloadId, String) =
+                    self.resolve_named(query, Resource::Workload, "workload", &target.name)?;
+                if records::one_row(&self.connection, KEPT, [id], |row| row.get(0))? {
+                    return Err(StoreError::denied(format!(
+                        "workload {name} is one Capsid keeps, and holds no roles"
+                    )));
+                }
+                Ok((Subject::Workload { id }, name))
             }
             SubjectKind::Ssh => {
                 let invalid = || {

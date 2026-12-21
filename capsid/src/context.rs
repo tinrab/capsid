@@ -15,7 +15,7 @@ use capsid_core::{IgnoreNotFound, files::atomic_write, len_u64, units::KIB};
 use capsid_error::{Error, Result};
 use capsid_host::{atomic_json, lock_file};
 use capsid_model::NAME;
-use capsid_protocol::read_bounded;
+use capsid_protocol::{guest, read_bounded};
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +35,7 @@ pub(crate) enum Endpoint {
     Unix { socket: PathBuf },
     Ssh { endpoint: ssh::Endpoint },
     Https { credentials: PathBuf },
+    Guest { socket: PathBuf },
 }
 
 impl Endpoint {
@@ -49,6 +50,9 @@ impl Endpoint {
             Self::Https { .. } => Err(Error::invalid(
                 "a credentials endpoint requires an absolute file path",
             )),
+            Self::Guest { .. } => Err(Error::invalid(
+                "a context can't name the guest API, which the CLI uses by itself in a sandbox",
+            )),
         }
     }
 
@@ -59,6 +63,7 @@ impl Endpoint {
                 format!("{} [{}]", endpoint.destination, endpoint.socket.display())
             }
             Self::Https { credentials } => format!("https [{}]", credentials.display()),
+            Self::Guest { socket } => format!("guest API [{}]", socket.display()),
         }
     }
 
@@ -70,6 +75,8 @@ impl Endpoint {
             Self::Https { credentials } => {
                 return Ok(Client::https(&Credentials::read(credentials)?)?);
             }
+            // A sandbox reaches no peer worker.
+            Self::Guest { socket } => return Ok(Client::guest(socket.clone())),
         }
         .map(|client| client.delegating(Arc::new(Delegator)))
     }
@@ -282,6 +289,17 @@ pub(crate) fn select(explicit: Option<&str>, socket: Option<&Path>) -> Result<Se
 
     let config = read(&directory()?)?;
     let selected = explicit.unwrap_or(&config.active);
+    // Inside a sandbox, the local context is the sandbox's guest API.
+    if explicit.is_none() && selected == LOCAL && Path::new(guest::SOCKET).exists() {
+        return Ok(Selected {
+            name: LOCAL.into(),
+            endpoint: Endpoint::Guest {
+                socket: guest::SOCKET.into(),
+            },
+            project: None,
+        });
+    }
+
     Ok(Selected {
         name: selected.into(),
         endpoint: lookup(&config, selected)?,

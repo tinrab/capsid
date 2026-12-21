@@ -1,6 +1,8 @@
 use capsid_database::{Result, target::Target};
 use capsid_model::{
-    DesiredState, OperationKind, RequestId, WorkloadId, run,
+    DesiredState, OperationKind, RequestId, WorkloadId,
+    access::Subject,
+    run,
     time::UnixMillis,
     workload::{Lifecycle, State, Workload},
 };
@@ -8,7 +10,7 @@ use rusqlite::Connection;
 
 use crate::{
     controller::{
-        ControllerStore, autoscale,
+        ControllerStore, access, autoscale,
         instances::{get_intent, update_intent},
         job_groups, jobs,
         scripts::refuse_managed,
@@ -98,6 +100,7 @@ pub(crate) fn begin_removal(
 ) -> Result<()> {
     job_groups::admit_member_removal(tx, workload.id)?;
     if workload.state == Lifecycle::Active {
+        access::remove_subject(tx, &Subject::Workload { id: workload.id })?;
         jobs::deleting(tx, workload, wall)?;
         autoscale::pause(tx, workload.id, "declaration removal")?;
         workload.state = Lifecycle::Deleting;

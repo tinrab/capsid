@@ -145,6 +145,23 @@ capsid access revoke operator --from script/backend
 Name a script as `script/NAME` or `script/ID`.
 It sees its own project and the ones below, and removing it removes its grants.
 
+## Workloads
+
+A service or a job holds roles too, and its sandboxes use them through the [guest API](/docs/reference/guest-api#the-project-api), with no token:
+
+```sh
+capsid access grant developer --on project/acme --to workload/deployer
+capsid access revoke developer --on project/acme --from workload/deployer
+```
+
+Name a workload as `workload/NAME` or `workload/ID`.
+Every replica acts with the grants, also after a restart or a move, and the activity log names the sandbox and its workload.
+Every process in those sandboxes can use them, so grant a workload only the roles its code needs, and don't run code you don't trust in it.
+It sees its own project and the ones below, and removing it removes its grants.
+
+Capsid refuses grants to the workloads it keeps for itself, script hosts, and to child sandboxes, which act for their parent only within its budget.
+Function, pool, and durable sandboxes, and those from `capsid run`, belong to no workload and hold no roles.
+
 ## SSH principals
 
 A principal of a project's [SSH authority](/docs/reference/ca#ssh) holds roles for the [SSH gateway](/docs/guides/connect-to-a-sandbox-over-ssh), named `ssh/AUTHORITY/PRINCIPAL`, with the authority by name or ID:

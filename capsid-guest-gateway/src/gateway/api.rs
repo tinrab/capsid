@@ -6,6 +6,7 @@ use axum::{
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
     response::Response,
 };
+use capsid_authority::MAX_READ_WAIT;
 use capsid_error::{Error, Result};
 use capsid_host::{net::hop, with_deadline};
 use capsid_model::script::SCRIPT_HEADER;
@@ -16,20 +17,21 @@ use crate::{
     gateway::Context,
 };
 
-// How long the leader has to answer a script's request to the API.
-const API_TIMEOUT: Duration = Duration::from_secs(30);
+// How long the leader has to answer a sandbox's request to the API, after
+// the longest wait of a long poll such as `/v1/events?wait_ms=`.
+const API_TIMEOUT: Duration = MAX_READ_WAIT.saturating_add(Duration::from_secs(30));
 
-// The request headers a script's call passes on: the project it selects, its
+// The request headers a sandbox's call passes on: the project it selects, its
 // request ID, and what its body is. A bearer is never passed, since the
-// script acts with its own roles.
+// sandbox acts with its workload's roles, or a script with its own.
 fn forwarded(name: &str) -> bool {
     name == "content-type"
         || name == "accept"
         || (name.starts_with("x-capsid-") && name != SCRIPT_HEADER)
 }
 
-// A script's request to the project API, which only a script host sends,
-// naming the script in `SCRIPT_HEADER`.
+// A sandbox's request to the project API. A script host names the script it
+// acts for in `SCRIPT_HEADER`; any other sandbox acts for its workload.
 pub(crate) async fn forward(
     State(context): State<Arc<Context>>,
     method: Method,
@@ -39,14 +41,13 @@ pub(crate) async fn forward(
     body: Body,
 ) -> Result<Response> {
     let instance = &context.attempt.instance;
-    if !instance.script_host {
-        return Err(Error::denied("only a script host calls the project API"));
+    let script = context.script.get().cloned();
+    if instance.script_host && script.is_none() {
+        return Err(Error::invalid(format!(
+            "a script host's request names its script in {SCRIPT_HEADER}"
+        )));
     }
 
-    let script =
-        context.script.get().cloned().ok_or_else(|| {
-            Error::invalid(format!("a request names its script in {SCRIPT_HEADER}"))
-        })?;
     let body = body::to_bytes(body, MAX_API_REQUEST_BYTES)
         .await
         .map_err(|error| {

@@ -91,14 +91,17 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
         Command::Ls => {
             let kinds: Vec<Kind> = client.get(route::KINDS).await?;
-            let mut table = Table::listing(client, "NAME\tSCRIPT\tRESYNC MS").await?;
+            let mut table = Table::listing(client, "NAME\tRECONCILER\tRESYNC MS").await?;
             for kind in &kinds {
+                let reconciler = kind
+                    .spec
+                    .reconciler()
+                    .map_or_else(|_| "-".to_owned(), |reconciler| reconciler.to_string());
                 table.project_row(
                     kind.project,
                     format_args!(
-                        "{}\t{}\t{}",
+                        "{}\t{reconciler}\t{}",
                         kind.name,
-                        kind.spec.script,
                         kind.spec.resync_every_ms()
                     ),
                 );

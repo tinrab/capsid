@@ -2,7 +2,7 @@ use capsid_core::Category;
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     CustomObjectId, ProjectId, RequestId, ScriptId,
-    kind::{CustomObject, Owned},
+    kind::{CustomObject, Owned, Reconciler},
     time::UnixMillis,
 };
 use rusqlite::{Connection, params};
@@ -98,7 +98,8 @@ fn check(
         })?;
     let object = object_by_id(connection, owner)?;
     let kind = find_kind(connection, object.kind)?;
-    if kind.project != script_project || kind.spec.script != script_name {
+    if kind.project != script_project || kind.spec.reconciler()? != Reconciler::Script(&script_name)
+    {
         return Err(StoreError::denied(format!(
             "script {script_name} doesn't reconcile kind {}",
             kind.name

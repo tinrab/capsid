@@ -44,7 +44,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     controllers::{self, artifacts},
-    script_api::Slot,
+    project_api::Slot,
     transport::{
         Connection, Lead, Operations, control, hello,
         routes::{failure, handle},

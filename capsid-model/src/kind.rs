@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, fmt};
 
 use capsid_core::{
     len_u64, range,
@@ -69,12 +69,35 @@ pub fn validate_finalizer(name: &str) -> Result<()> {
     NAME.validate(name)
 }
 
+// Who reconciles a kind's objects: a script of the kind's project, or the
+// sandboxes of one of its workloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reconciler<'a> {
+    Script(&'a str),
+
+    Workload(&'a str),
+}
+
+impl fmt::Display for Reconciler<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Script(name) => write!(formatter, "script {name}"),
+            Self::Workload(name) => write!(formatter, "workload {name}"),
+        }
+    }
+}
+
 // What a project declares about a kind.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KindSpec {
-    // The script of the kind's project that reconciles its objects.
-    pub script: String,
+    // The script or the workload of the kind's project that reconciles its
+    // objects; a kind names one of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workload: Option<String>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resync_every_ms: Option<u64>,
@@ -87,11 +110,24 @@ impl KindSpec {
     pub fn resync_every_ms(&self) -> u64 {
         self.resync_every_ms.unwrap_or(DEFAULT_RESYNC_EVERY_MS)
     }
+
+    pub fn reconciler(&self) -> Result<Reconciler<'_>> {
+        match (&self.script, &self.workload) {
+            (Some(script), None) => Ok(Reconciler::Script(script)),
+            (None, Some(workload)) => Ok(Reconciler::Workload(workload)),
+            _ => Err(Error::invalid(
+                "a kind names the script or the workload that reconciles it",
+            )),
+        }
+    }
 }
 
 impl Validate for KindSpec {
     fn validate(&self) -> Result<()> {
-        NAME.validate(&self.script)?;
+        match self.reconciler()? {
+            Reconciler::Script(name) | Reconciler::Workload(name) => NAME.validate(name)?,
+        }
+
         if let Some(every) = self.resync_every_ms {
             range::check(
                 "resync_every_ms",
@@ -119,7 +155,11 @@ impl Validate for KindSpec {
 pub struct KindFile {
     pub name: String,
 
-    pub script: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workload: Option<String>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resync_every_ms: Option<u64>,
@@ -133,6 +173,7 @@ impl KindFile {
             self.name,
             KindSpec {
                 script: self.script,
+                workload: self.workload,
                 resync_every_ms: self.resync_every_ms,
                 schema: self.schema,
             },
@@ -367,13 +408,31 @@ mod tests {
     #[test]
     fn test_a_kind_spec_takes_an_object_schema_and_a_bounded_resync() -> Result {
         let spec = |schema: Value, resync_every_ms| KindSpec {
-            script: "operator".to_owned(),
+            script: Some("operator".to_owned()),
+            workload: None,
             resync_every_ms,
             schema,
         };
         spec(serde_json::json!({"type": "object"}), None).validate()?;
         assert!(spec(serde_json::json!(true), None).validate().is_err());
         assert!(spec(serde_json::json!({}), Some(1_000)).validate().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn test_a_kind_names_one_reconciler() -> Result {
+        let spec = |script: Option<&str>, workload: Option<&str>| KindSpec {
+            script: script.map(str::to_owned),
+            workload: workload.map(str::to_owned),
+            resync_every_ms: None,
+            schema: serde_json::json!({}),
+        };
+        assert_eq!(
+            spec(None, Some("operator")).reconciler()?,
+            Reconciler::Workload("operator")
+        );
+        assert!(spec(Some("operator"), Some("operator")).validate().is_err());
+        assert!(spec(None, None).validate().is_err());
         Ok(())
     }
 

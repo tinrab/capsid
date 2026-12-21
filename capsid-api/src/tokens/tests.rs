@@ -1,18 +1,22 @@
 use capsid_core::testing::Result;
 use capsid_error::Error;
 use capsid_model::{
-    ProjectId, RequestId, ScriptId, TokenId, Valid,
+    Instance, ProjectId, RequestId, ScriptId, TokenId, Valid,
     access::{
         Action, Bearer, CLUSTER_ADMIN, MEMBER, OPERATOR, Object, ObjectKind, Principal,
         Relationship, Subject, Token, Verb,
     },
+    ledger,
     project::CreateRequest,
     script::{Module, ModuleKind, Spec},
     time::UnixMillis,
 };
-use capsid_store::{ControllerStore, Scope, testing::store};
+use capsid_store::{
+    ChildDefinition, ControllerStore, Parent, Scope,
+    testing::{children, sleepers, store},
+};
 
-use super::{authenticate, authenticate_script, creates, secret_digest};
+use super::{authenticate, authenticate_script, authenticate_workload, creates, secret_digest};
 use crate::{
     access::{Check, Param},
     testing,
@@ -29,6 +33,19 @@ fn project(store: &mut ControllerStore, name: &str) -> Result<ProjectId> {
         labels: Default::default(),
     };
     Ok(store.create_project(&request, NOW)?.id)
+}
+
+// A sandbox that may start children, with the ledger its spec binds.
+fn parent(store: &mut ControllerStore) -> Result<Instance> {
+    store.create_ledger(
+        RequestId::new(),
+        Valid::create(ledger::Spec {
+            name: "results".parse()?,
+            max_mib: None,
+            spread: None,
+        })?,
+    )?;
+    Ok(children::parent(store, Some(children::budget()))?)
 }
 
 // A token holding `role` on `project`, or on the cluster without one.
@@ -256,5 +273,68 @@ fn test_a_script_acts_with_only_the_roles_granted_to_it_in_its_project_and_below
     assert!(store.resolve_subject(&"script/backend".parse()?).is_err());
     assert_eq!(store.relationships_of(&Subject::Script { id }, NOW)?, []);
     assert!(authenticate_script(&mut store, id, None, NOW).is_err());
+    Ok(())
+}
+
+#[test]
+fn test_a_sandbox_acts_with_its_workloads_roles_until_the_workload_goes() -> Result {
+    let mut store = store()?;
+    let spec = serde_json::from_value(serde_json::json!({
+        "name": "operator", "kind": "service", "image": "hello", "egress": "none",
+    }))?;
+    let (workload, instance) = sleepers::service(&mut store, spec)?;
+    let id = workload.id;
+    let caller = authenticate_workload(&mut store, id, instance.id, None, NOW)?;
+    assert_eq!(caller.subject, Some(Subject::Workload { id }));
+    assert_eq!(
+        caller.principal,
+        Principal::Guest {
+            instance: instance.id,
+            workload: Some(id),
+        }
+    );
+    let write = Action::new(ObjectKind::Project, Verb::Write);
+    assert!(!caller.holds_here(&store, write, NOW)?);
+
+    store.set_scope(Scope::Project(ProjectId::DEFAULT));
+    let (subject, _) = store.resolve_subject(&"workload/operator".parse()?)?;
+    let relationship = Relationship {
+        object: Object::project(ProjectId::DEFAULT),
+        project: Some(ProjectId::DEFAULT),
+        object_name: None,
+        role: OPERATOR.into(),
+        subject,
+        subject_name: None,
+        created_at: NOW,
+        created_by: Principal::Root,
+        expires_at: None,
+    };
+    store.set_scope(Scope::All);
+    store.grant(RequestId::new(), &relationship)?;
+    let caller = authenticate_workload(&mut store, id, instance.id, None, NOW)?;
+    assert!(caller.holds_here(&store, write, NOW)?);
+
+    // Another workload's sandbox can't act for this one.
+    let parent = parent(&mut store)?;
+    assert!(authenticate_workload(&mut store, id, parent.id, None, NOW).is_err());
+
+    store.remove_workload(id, RequestId::new(), false, NOW)?;
+    assert_eq!(store.relationships_of(&Subject::Workload { id }, NOW)?, []);
+    assert!(authenticate_workload(&mut store, id, instance.id, None, NOW).is_err());
+    Ok(())
+}
+
+#[test]
+fn test_no_grant_reaches_a_sandbox_that_a_guest_started() -> Result {
+    let mut store = store()?;
+    let parent = parent(&mut store)?;
+    let definition =
+        ChildDefinition::create(Parent::Instance(&parent), children::child("worker")?)?;
+    let child = store.spawn_child(Parent::Instance(&parent), RequestId::new(), definition, NOW)?;
+    store.set_scope(Scope::Project(ProjectId::DEFAULT));
+    let refused = store
+        .resolve_subject(&format!("workload/{}", child.workload.id).parse()?)
+        .err();
+    assert!(refused.is_some_and(|error| error.to_string().contains("Capsid keeps")));
     Ok(())
 }

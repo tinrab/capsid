@@ -43,7 +43,7 @@ use crate::{
         ControllerConnections,
         blobs::{self, Blob},
     },
-    script_api::{ScriptApi, Slot},
+    project_api::{ProjectApi, Slot},
     transport::{
         Operations,
         listener::{Listener, Shared},
@@ -220,8 +220,8 @@ impl Service {
         self.execution.get_or_init(|| owner);
     }
 
-    // The project API that scripts' forwarded requests reach.
-    pub fn attach_api(&self, api: Arc<dyn ScriptApi>) {
+    // The project API that sandboxes' forwarded requests reach.
+    pub fn attach_api(&self, api: Arc<dyn ProjectApi>) {
         *lock(&self.api) = Some(api);
     }
 

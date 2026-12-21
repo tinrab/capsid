@@ -115,6 +115,7 @@ fn identity(table: &Table, route: &TableRoute, token: &str, now: UnixMillis) -> 
         header: format!("instance={}", claims.capsid.instance_name),
         principal: Principal::Guest {
             instance: claims.capsid.instance,
+            workload: None,
         },
     })
 }

@@ -19,8 +19,8 @@ mod peer_connections;
 mod polling;
 mod private_calls;
 pub mod private_services;
+pub mod project_api;
 mod replicas;
-pub mod script_api;
 mod transport;
 pub mod workspaces;
 

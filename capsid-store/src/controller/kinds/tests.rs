@@ -2,7 +2,7 @@ use capsid_core::{Category, testing::Result};
 use capsid_model::{
     RequestId, ScriptId, TokenId,
     access::{Action, MEMBER, Object, ObjectKind, Principal, Relationship, Subject, Verb},
-    kind::Owned,
+    kind::{Owned, Reconciler},
     project::CreateRequest,
 };
 use serde_json::json;
@@ -39,7 +39,8 @@ fn script(store: &mut ControllerStore, project: ProjectId, name: &str) -> Result
 
 fn spec() -> KindSpec {
     KindSpec {
-        script: "operator".to_owned(),
+        script: Some("operator".to_owned()),
+        workload: None,
         resync_every_ms: None,
         schema: json!({
             "type": "object",
@@ -236,8 +237,15 @@ fn test_reconcilers_take_turns_and_see_what_changed() -> Result {
 fn test_only_the_kinds_script_reconciles_it_and_a_fresh_lease_is_not_written_again() -> Result {
     let mut store = testing::store()?;
     let (platform, tenant, kind) = platform(&mut store)?;
-    assert_eq!(store.reconciled_kind("operator", "postgres")?.id, kind.id);
-    let other = store.reconciled_kind("other", "postgres").err();
+    assert_eq!(
+        store
+            .reconciled_kind(Reconciler::Script("operator"), "postgres")?
+            .id,
+        kind.id
+    );
+    let other = store
+        .reconciled_kind(Reconciler::Workload("operator"), "postgres")
+        .err();
     assert_eq!(
         other.map(|error| error.category()),
         Some(Category::PermissionDenied)
@@ -245,7 +253,9 @@ fn test_only_the_kinds_script_reconciles_it_and_a_fresh_lease_is_not_written_aga
 
     // The kind's script reconciles it only from the kind's own project.
     store.set_scope(Scope::Project(tenant));
-    let below = store.reconciled_kind("operator", "postgres").err();
+    let below = store
+        .reconciled_kind(Reconciler::Script("operator"), "postgres")
+        .err();
     assert_eq!(
         below.map(|error| error.category()),
         Some(Category::NotFound)

@@ -13,7 +13,7 @@ mod streams;
 pub use authority::{answer, decide_waiting, execute};
 pub use operation::{
     Broker, BucketOperation, CaOperation, ChildOperation, FunctionOperation, GuestCall,
-    GuestOperation, MAX_DECISION_WAIT, ScriptOperation,
+    GuestOperation, KindOperation, MAX_DECISION_WAIT, ScriptOperation,
 };
 pub use reply::{GuestReply, Reach};
 pub use streams::Streams;

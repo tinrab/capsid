@@ -47,7 +47,7 @@ pub enum Route {
     Upload,
     DatasetUpload,
     BucketBlob,
-    ScriptApi,
+    ProjectApi,
     Egress,
     EgressCredential,
     Guest,
@@ -141,7 +141,7 @@ impl Route {
         Self::Upload,
         Self::DatasetUpload,
         Self::BucketBlob,
-        Self::ScriptApi,
+        Self::ProjectApi,
         Self::Egress,
         Self::EgressCredential,
         Self::Guest,
@@ -216,11 +216,12 @@ impl Route {
                 response_limit: UPLOAD_BODY_LIMIT,
                 ..post("/worker/v1/bucket-blob", Leader, Bulk, BODY_LIMIT)
             },
-            // A script's request to the project API, with its body in base64.
-            Self::ScriptApi => Attributes {
+            // A sandbox's or a script's request to the project API, with its
+            // body in base64.
+            Self::ProjectApi => Attributes {
                 request_limit: UPLOAD_BODY_LIMIT,
                 response_limit: GUEST_RESPONSE_LIMIT,
-                ..post("/worker/v1/script-api", Leader, Bulk, BODY_LIMIT)
+                ..post("/worker/v1/project-api", Leader, Bulk, BODY_LIMIT)
             },
             Self::Egress => Attributes {
                 response_limit: EGRESS_RESPONSE_LIMIT,

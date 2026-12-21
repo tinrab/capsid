@@ -338,6 +338,30 @@ A child gets the runtime of its parent and can't have more than its parent: not 
 Children can start children of their own if you let them, up to 4 levels.
 They end when the parent ends.
 
+## The project API
+
+Any method on `/v1/api/PATH` sends the request to the project API's `/v1/PATH`, as the sandbox's workload, with the [roles granted to it](/docs/reference/roles#workloads):
+
+```sh
+capsid access grant developer --to workload/deployer
+```
+
+```sh
+curl -s --unix-socket /run/capsid/capsid.sock http://capsid/v1/api/workloads
+```
+
+A sandbox of a workload that holds no roles is refused, as a token with no grants is.
+So is a sandbox that belongs to no workload, such as one from `capsid run`, and one that Capsid keeps for itself: a function's or a pool's sandbox, a durable sandbox, a script host, and a child sandbox.
+
+The request goes with its body, `content-type`, `accept`, and `x-capsid-*` headers, never with a bearer, and the answer comes back whole: up to the API's limits, and including long polls such as `GET /v1/api/events?wait_ms=30000`.
+Requests that upgrade the connection don't pass, so `capsid exec`, `capsid cp`, and TCP connections aren't reachable from inside a sandbox.
+
+The `capsid` command and the [Python SDK](/docs/reference/python-sdk#inside-a-sandbox) use this route by themselves inside a sandbox, unless you name a context, a socket, or a credentials file.
+
+## Kinds
+
+A sandbox of a workload that a [kind](/docs/reference/kinds#a-workload-as-the-reconciler) names reconciles the kind's objects through `/v1/kinds/KIND/work`, `/v1/kinds/KIND/objects/ID/status`, and `/v1/kinds/KIND/objects/ID/finalizer`, which need no grant.
+
 ## For script hosts
 
 `/v1/scripts`, `/v1/script-versions`, and `/v1/script-meters` are for `capsid-isolate`, and work only in a replica of the project's [script host](/docs/reference/script#the-script-host), which Capsid runs.

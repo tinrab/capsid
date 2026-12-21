@@ -1,8 +1,9 @@
 """Drive a Capsid daemon from the host through the `capsid` command line.
 
 Most operations run one `capsid` process with `--json`, so the SDK depends only
-on the CLI's documented output. Calls of functions go over HTTP instead, through
-one `capsid api` process that holds the connections to the daemon.
+on the CLI's documented output. Functions, objects, and events go over HTTP
+instead, through one `capsid api` process that holds the connections to the
+daemon, or inside a sandbox through its guest API, as the sandbox's workload.
 `context` selects a daemon as `--context` does for the CLI, and `credentials`
 names a file from `capsid token create --credentials` that reaches a cluster's
 network API with a token.
@@ -72,13 +73,20 @@ class Cli:
         """An HTTP client for the daemon's API, through one `capsid api` process.
 
         The process ends with this one, which holds its standard input open.
+        Inside a sandbox, a `Cli` that names no daemon uses the guest API.
         """
         import subprocess
 
-        from capsid.guest import Client
+        from capsid.guest import API, SOCKET, Client
 
         with self._lock:
-            if self._client is None or self._api.poll() is not None:
+            if self._client is None and self._in_sandbox(
+                os.environ.get("CAPSID_SOCKET", SOCKET)
+            ):
+                self._client = Client(prefix=API)
+            if self._client is None or (
+                self._api is not None and self._api.poll() is not None
+            ):
                 api = subprocess.Popen(
                     self._argv(["api"]),
                     stdin=subprocess.PIPE,
@@ -95,6 +103,12 @@ class Cli:
                 self._api = api
                 self._client = Client(path)
             return self._client
+
+    def _in_sandbox(self, socket: str) -> bool:
+        named = (self.socket, self.context, self.credentials)
+        if any(value is not None for value in named):
+            return False
+        return "CAPSID_CREDENTIALS" not in os.environ and os.path.exists(socket)
 
     def _argv(self, argv):
         command = [self.binary, "--json"]
@@ -168,11 +182,17 @@ class Cli:
 
         Each event's `sequence` is the `after` that resumes past it.
         """
-        argv: list[object] = ["events"]
-        for kind in kinds or []:
-            argv += ["--kind", kind]
-        if after is not None:
-            argv += ["--after", after]
+        query: dict[str, Any] = {}
+        if kinds:
+            query["kinds"] = ",".join(kinds)
         if name is not None:
-            argv += ["--name", name]
-        return self.json(*argv)
+            query["name"] = name
+        events: list[dict[str, Any]] = []
+        while True:
+            if after is not None:
+                query["after"] = after
+            page = self.client().call("GET", "/events", query)
+            if not page["events"]:
+                return events
+            events += page["events"]
+            after = page["next"]

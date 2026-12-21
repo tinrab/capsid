@@ -39,7 +39,7 @@ impl Client {
     pub(crate) fn request(&self, method: Method, path: &str) -> request::Builder {
         let builder = Request::builder()
             .method(method)
-            .uri(path)
+            .uri(self.uri(path))
             .header(HOST, "capsid");
         let builder = self.identify(builder);
         if self.delegate.is_some() {
