@@ -451,7 +451,7 @@ impl Keeper {
 
     async fn sweep(&self, session: WorkerSession) -> Result<()> {
         let root = self.holders.root.clone();
-        let stale = task::spawn_blocking(move || blob::stale(&root, blob::GRACE)).await??;
+        let stale = task::spawn_blocking(move || blob::stale(&root, blob::SWEEP_GRACE)).await??;
         let mut dropped = BTreeSet::new();
         for batch in stale.chunks(MAX_ASKED) {
             let kept = self
@@ -470,7 +470,7 @@ impl Keeper {
         }
 
         let root = self.holders.root.clone();
-        task::spawn_blocking(move || blob::sweep(&root, &dropped, blob::GRACE)).await??;
+        task::spawn_blocking(move || blob::sweep(&root, &dropped, blob::SWEEP_GRACE)).await??;
         Ok(())
     }
 }

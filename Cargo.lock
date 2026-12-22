@@ -947,6 +947,7 @@ dependencies = [
 name = "capsid-bundle"
 version = "0.1.0-alpha.3"
 dependencies = [
+ "capsid-artifact",
  "capsid-core",
  "capsid-error",
  "capsid-file",
@@ -1247,6 +1248,7 @@ dependencies = [
 name = "capsid-dataset"
 version = "0.1.0-alpha.3"
 dependencies = [
+ "capsid-artifact",
  "capsid-core",
  "capsid-error",
  "capsid-host",

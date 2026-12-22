@@ -1,18 +1,19 @@
 use std::{
     fs::{self, File, FileTimes},
     future::Future,
-    io::{self, ErrorKind, Read, Seek, SeekFrom, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink},
+    io::{self, ErrorKind, Write},
+    os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     process,
     time::SystemTime,
 };
 
-use capsid_core::{IgnoreNotFound, Scratch, files, len_u64, units::GIB};
+use capsid_artifact::{Incoming, Pieces, read_piece};
+use capsid_core::{IgnoreNotFound, Scratch, files, len_u64};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    ProjectId,
+    ProjectId, RequestId,
     dataset::{Entry, MAX_MANIFEST_BYTES, Manifest, Missing},
 };
 use capsid_protocol::ContentDigest;
@@ -20,42 +21,40 @@ use tokio::task;
 
 use crate::{Key, cache::size, scan::Scanned};
 
-// Uploads leave this much of the disk to everything else.
-const MIN_FREE_BYTES: u64 = GIB;
-
-const READ_ONLY: u32 = 0o444;
-
 const READ_ONLY_EXECUTABLE: u32 = 0o555;
 
-pub(crate) fn object(root: &StateRoot, project: ProjectId, digest: &ContentDigest) -> PathBuf {
-    root.datasets_of(project).objects().join(digest.hex())
+pub(crate) fn pieces(root: &StateRoot, project: ProjectId) -> Pieces {
+    Pieces::new(root.datasets_of(project).objects())
 }
 
-// What an interrupted copy of a file left, which the next one goes on from.
-fn partial(root: &StateRoot, project: ProjectId, digest: &ContentDigest) -> PathBuf {
-    root.datasets_of(project)
-        .objects()
-        .join(format!("{}.partial", digest.hex()))
+pub(crate) fn object(root: &StateRoot, project: ProjectId, digest: &ContentDigest) -> PathBuf {
+    pieces(root, project).path(digest)
+}
+
+// Where a file is written before its digest is known or checked. Several
+// writers may have the same content at once, so each has its own.
+pub(crate) fn receiving(root: &StateRoot, project: ProjectId) -> Result<Scratch> {
+    let objects = root.datasets_of(project).objects();
+    files::private_directory(&objects)?;
+    Ok(Scratch::new(
+        objects.join(format!("{}.receiving", RequestId::new())),
+    ))
 }
 
 // Linked files share their permissions, so one that can be run is another copy.
-fn executable(root: &StateRoot, project: ProjectId, digest: &ContentDigest) -> PathBuf {
+pub(crate) fn executable(root: &StateRoot, project: ProjectId, digest: &ContentDigest) -> PathBuf {
     root.datasets_of(project)
         .objects()
         .join(format!("{}.executable", digest.hex()))
 }
 
-fn held(root: &StateRoot, project: ProjectId, digest: &ContentDigest) -> Result<u64> {
-    let metadata = fs::metadata(partial(root, project, digest)).ignore_not_found()?;
-    Ok(metadata.map_or(0, |metadata| metadata.len()))
-}
-
 // The files of the manifest that this host lacks, with how much it has of each.
 // The sizes decide what a version costs, so they have to be those of the files.
 pub fn missing(root: &StateRoot, project: ProjectId, manifest: &Manifest) -> Result<Vec<Missing>> {
+    let pieces = pieces(root, project);
     let mut missing = Vec::new();
     for (digest, bytes) in manifest.objects() {
-        match fs::metadata(object(root, project, digest)).ignore_not_found()? {
+        match fs::metadata(pieces.path(digest)).ignore_not_found()? {
             Some(metadata) if metadata.len() == bytes => {}
             Some(metadata) => {
                 return Err(Error::invalid(format!(
@@ -66,16 +65,15 @@ pub fn missing(root: &StateRoot, project: ProjectId, manifest: &Manifest) -> Res
             None => missing.push(Missing {
                 digest: digest.clone(),
                 bytes,
-                offset: held(root, project, digest)?.min(bytes),
+                offset: pieces.held(digest, bytes)?,
             }),
         }
     }
     Ok(missing)
 }
 
-// Adds a piece of a file and returns how much of it this host has now. The file
-// counts once it is complete and its content matches its digest. `most` bounds
-// what the project has here, with the files that no version names.
+// Adds a piece of a file and returns how much of it this host has now. `most`
+// bounds what the project has here, with the files that no version names.
 pub fn receive(
     root: &StateRoot,
     project: ProjectId,
@@ -83,80 +81,21 @@ pub fn receive(
     piece: &[u8],
     most: Option<u64>,
 ) -> Result<u64> {
-    let published = object(root, project, &file.digest);
-    if published.is_file() {
-        return Ok(file.bytes);
-    }
-
-    files::private_directory(&root.datasets_of(project).objects())?;
-    let path = partial(root, project, &file.digest);
-    let mut partial = File::options()
-        .append(true)
-        .create(true)
-        .mode(0o600)
-        .open(&path)?;
-    // A piece that is sent again waits for the first to be written.
-    partial.lock()?;
-    if published.is_file() {
-        return Ok(file.bytes);
-    }
-
-    let held = partial.metadata()?.len();
-    if held != file.offset {
-        // The sender goes on from what is here.
-        return Ok(held);
-    }
-
-    let added = len_u64(piece.len());
-    let now = held + added;
-    if now > file.bytes {
-        return Err(Error::invalid("a piece runs past the end of its file"));
-    }
-
-    let objects = root.datasets_of(project).objects();
-    if added > 0 {
+    let incoming = Incoming {
+        digest: &file.digest,
+        bytes: file.bytes,
+        offset: file.offset,
+    };
+    pieces(root, project).receive(incoming, piece, |added| {
         if let Some(most) = most
-            && size(&objects)?.saturating_add(added) > most
+            && size(&root.datasets_of(project).objects())?.saturating_add(added) > most
         {
             return Err(Error::quota_exceeded(
                 "the project has too many files that no version of a dataset names; those of old uploads go after a day",
             ));
         }
-
-        if capsid_host::available_disk_bytes(&objects)? < MIN_FREE_BYTES.saturating_add(added) {
-            return Err(Error::quota_exceeded("the host has no room for the file"));
-        }
-    }
-
-    partial.write_all(piece)?;
-    if now < file.bytes {
-        return Ok(now);
-    }
-
-    partial.sync_all()?;
-    drop(partial);
-    if ContentDigest::read(File::open(&path)?)? != file.digest {
-        fs::remove_file(&path)?;
-        return Err(Error::invalid(
-            "a file differs from its digest; send it again",
-        ));
-    }
-
-    publish(&path, &published)?;
-    Ok(file.bytes)
-}
-
-// Moves a complete copy of a file into place, read-only, where nothing changes it again.
-pub(crate) fn publish(path: &Path, stored: &Path) -> Result<()> {
-    fs::set_permissions(path, fs::Permissions::from_mode(READ_ONLY))?;
-    Ok(capsid_host::rename_durable(path, stored)?)
-}
-
-fn read_piece(mut file: File, offset: u64, limit: usize) -> Result<Vec<u8>> {
-    file.seek(SeekFrom::Start(offset))?;
-    let mut bytes = Vec::with_capacity(limit);
-    file.take(len_u64(limit)).read_to_end(&mut bytes)?;
-    Ok(bytes)
+        Ok(())
+    })
 }
 
 pub(crate) fn read_manifest(root: &StateRoot, key: &Key) -> Result<Vec<u8>> {
@@ -236,26 +175,21 @@ pub fn store_manifest(root: &StateRoot, project: ProjectId, manifest: &Manifest)
 // Takes copies of scanned files, so that what wrote them can go on changing its
 // own.
 pub(crate) fn adopt(root: &StateRoot, project: ProjectId, scanned: &Scanned) -> Result<Key> {
-    files::private_directory(&root.datasets_of(project).objects())?;
     for file in missing(root, project, &scanned.manifest)? {
         let source = scanned
             .sources
             .get(&file.digest)
             .ok_or_else(|| Error::internal("a scanned file has no source"))?;
-        let path = partial(root, project, &file.digest);
+        let copy = receiving(root, project)?;
         // The kernel shares the blocks where the filesystem can.
-        let copied = fs::copy(source, &path).and_then(|_| File::open(&path)?.sync_all());
-        if let Err(error) = copied {
-            fs::remove_file(&path).ignore_not_found()?;
-            return Err(error.into());
-        }
-
-        if ContentDigest::read(File::open(&path)?)? != file.digest {
-            fs::remove_file(&path)?;
+        fs::copy(source, copy.path())?;
+        let copied = File::open(copy.path())?;
+        copied.sync_all()?;
+        if ContentDigest::read(copied)? != file.digest {
             return Err(Error::conflict("a file changed while it was read"));
         }
 
-        publish(&path, &object(root, project, &file.digest))?;
+        pieces(root, project).publish(copy.path(), &file.digest)?;
     }
     store_manifest(root, project, &scanned.manifest)
 }
@@ -298,7 +232,7 @@ where
             }
 
             file.offset = task::block_in_place(|| receive(root, key.project, &file, &piece, None))?;
-            if object(root, key.project, &file.digest).is_file() {
+            if pieces(root, key.project).holds(&file.digest) {
                 break;
             }
         }

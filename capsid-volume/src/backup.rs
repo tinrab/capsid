@@ -175,7 +175,7 @@ pub fn sweep(root: &StateRoot, records: &[Backup]) -> Result<()> {
             discard(root, id)?;
         }
     }
-    Ok(())
+    capsid_transfer::sweep_staging(&root.volume_backups())
 }
 
 // Copies a backup that another controller holds.

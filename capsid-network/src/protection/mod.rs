@@ -47,8 +47,8 @@ pub(crate) fn read_optional(root: &StateRoot) -> Result<BTreeSet<Ipv4Addr>> {
 }
 
 fn lock(root: &StateRoot) -> Result<FileLock> {
-    let lock = capsid_host::try_lock_file(&root.network_protection_lock())?
-        .ok_or_else(|| Error::busy("node protection is being updated"))?;
+    // An update takes a moment, and a start that found one going on would fail.
+    let lock = capsid_host::lock_file(&root.network_protection_lock())?;
     if !lock.metadata()?.is_file() {
         return Err(Error::internal(
             "node protection lock must be a regular file",

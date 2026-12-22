@@ -307,6 +307,21 @@ pub fn older_than(path: &Path, age: Duration) -> io::Result<bool> {
         .is_ok_and(|elapsed| elapsed >= age))
 }
 
+// Removes the temporary files that atomic writes cut off by a crash left in
+// `directory`, once `STAGING_GRACE` has passed.
+pub fn sweep_temporaries(directory: &Path) -> Result<()> {
+    for path in sorted_entries(directory)? {
+        let temporary = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(files::is_atomic_temporary);
+        if temporary && older_than(&path, STAGING_GRACE)? {
+            fs::remove_file(&path).ignore_not_found()?;
+        }
+    }
+    Ok(())
+}
+
 // Shares the extents of the regular file at `source` with a new private file
 // at `target`, and returns the target open for writing. With `expected_len`,
 // a source of another length fails, which guards a clone against a file

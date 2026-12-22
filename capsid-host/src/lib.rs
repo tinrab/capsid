@@ -29,7 +29,7 @@ pub use files::{
     clone_private, cloned_bytes, fchown_nobody, file_kind, find_executable, named_entries,
     older_than, present, read_json, read_json_optional, read_json_within, read_record,
     read_record_optional, read_toml, remove_synced, rename_durable, require_regular_file,
-    sorted_entries, sync_directory, sync_parent,
+    sorted_entries, sweep_temporaries, sync_directory, sync_parent,
 };
 pub use layout::{
     AttemptDir, BucketsDir, CacheDir, CheckpointDir, ClusterDir, DatasetsDir, DurableShardDir,

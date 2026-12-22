@@ -127,6 +127,19 @@ impl From<ContentDigest> for String {
     }
 }
 
+// The name of a file or directory that holds content: the hex form of its
+// digest, without the algorithm.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct HexDigest(pub ContentDigest);
+
+impl FromStr for HexDigest {
+    type Err = DigestError;
+
+    fn from_str(name: &str) -> Result<Self, DigestError> {
+        ContentDigest::from_hex(name).map(Self)
+    }
+}
+
 // Columns hold the `sha256:<hex>` form, like JSON.
 capsid_core::sql_text!(ContentDigest);
 

@@ -653,11 +653,13 @@ impl Leader {
                 self.make_room(0)
             }
             // The dataset or the instance is gone. Any other refusal may pass, such
-            // as that of a stale session or a full project, but not forever.
+            // as that of a stale session, a full project, or a full disk, but not forever.
             Err(error)
                 if error.category() == Category::NotFound
-                    || (error.category() == Category::QuotaExceeded
-                        && dataset::expired(&self.root, output)?) =>
+                    || (matches!(
+                        error.category(),
+                        Category::QuotaExceeded | Category::StorageFull
+                    ) && dataset::expired(&self.root, output)?) =>
             {
                 dataset::discard(&self.root, output)?;
                 Err(error)

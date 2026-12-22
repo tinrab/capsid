@@ -91,7 +91,9 @@ impl Ledger {
         let mut directories = capsid_host::sorted_entries(&root.opened())?;
         directories.extend(capsid_host::sorted_entries(&root.checkpoints())?);
         for directory in directories {
-            if promised.contains(&directory) || !fs::symlink_metadata(&directory)?.is_dir() {
+            // A sweep may remove one while this counts.
+            let present = fs::symlink_metadata(&directory).ignore_not_found()?;
+            if promised.contains(&directory) || !present.is_some_and(|found| found.is_dir()) {
                 continue;
             }
 

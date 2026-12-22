@@ -37,7 +37,7 @@ pub use agent::{
     ExecState, ExitOutcome, GuestAction, GuestRequest, GuestResponse, GuestResult, GuestState,
     LOG_RETENTION_BYTES, MAX_EXEC_OUTPUT, MAX_LOG_CHUNK, MAX_RESULT_CHUNK,
 };
-pub use digest::{ContentDigest, DigestError, Hasher, HashingReader, HashingWriter};
+pub use digest::{ContentDigest, DigestError, Hasher, HashingReader, HashingWriter, HexDigest};
 pub use error::{Error, Result};
 pub use frame::{
     FrameDecoder, MAX_FRAME_BYTES, decode_frame, encode_frame, read_bounded, read_frame,

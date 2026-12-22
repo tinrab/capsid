@@ -474,7 +474,10 @@ fn opened_bytes(snapshot: &Path) -> Result<u64> {
         return Ok(0);
     };
     for entry in entries {
-        bytes = bytes.saturating_add(entry?.metadata()?.blocks().saturating_mul(BLOCK_BYTES));
+        // The copy may be swept while this counts.
+        if let Some(metadata) = entry?.metadata().ignore_not_found()? {
+            bytes = bytes.saturating_add(metadata.blocks().saturating_mul(BLOCK_BYTES));
+        }
     }
     Ok(bytes)
 }

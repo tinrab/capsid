@@ -104,7 +104,7 @@ fn test_the_sweep_drops_only_stale_blobs_the_leader_named() -> Result {
 
     let given_up = UploadId::new();
     blobs.append(given_up, 0, b"half", 100)?;
-    assert_eq!(stale(&root, GRACE)?, Vec::new());
+    assert_eq!(stale(&root, SWEEP_GRACE)?, Vec::new());
     let mut old = stale(&root, Duration::ZERO)?;
     old.sort();
     let mut expected: Vec<HeldBlob> = held
@@ -121,7 +121,7 @@ fn test_the_sweep_drops_only_stale_blobs_the_leader_named() -> Result {
         project: ProjectId::DEFAULT,
         digest: held[1].clone(),
     }]);
-    sweep(&root, &dropped, GRACE)?;
+    sweep(&root, &dropped, SWEEP_GRACE)?;
     assert!(blobs.holds(&held[1]));
     sweep(&root, &dropped, Duration::ZERO)?;
     assert!(blobs.holds(&held[0]));

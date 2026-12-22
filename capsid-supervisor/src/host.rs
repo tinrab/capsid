@@ -1,7 +1,4 @@
-use std::{
-    fs,
-    process::{Command, Stdio},
-};
+use std::process::{Command, Stdio};
 
 use capsid_artifact::image;
 use capsid_attempt::SupervisorConfig;
@@ -15,6 +12,8 @@ use capsid_runtime::{
     host::{self, Sandbox},
 };
 use capsid_task::{Invocation, Task};
+
+use crate::unpacking::unpack_image;
 
 // Makes sure the instance has its root, unpacking the image the first time.
 // The unpacking runs as a task of its own, inside a user namespace.
@@ -33,28 +32,14 @@ pub(crate) fn prepare(
         }
 
         files::private_directory(&directory)?;
-        let staging = directory.host_root_staging();
-        host::remove_root(&staging)?;
-        files::private_directory(&staging)?;
-        let output = Invocation::new(
+        unpack_image(
             state,
             Task::HostUnpack {
                 attempt: config.attempt,
             },
-        )
-        .reexec()
-        .stdin(Stdio::null())
-        .output()?;
-        if !output.status.success() {
-            host::remove_root(&staging)?;
-            return Err(Error::invalid(format!(
-                "unpacking the image for the host runtime failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            )));
-        }
-
-        fs::rename(host::unpacked(&staging), &root)?;
-        host::remove_root(&staging)?;
+            &directory.host_root_staging(),
+            &root,
+        )?;
     }
 
     Ok(host::prepare(state, launch)?)

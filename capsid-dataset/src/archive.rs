@@ -3,11 +3,10 @@ use std::{
     io::{self, Read},
 };
 
-use capsid_core::{Scratch, files};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    ProjectId, RequestId, Validate as _,
+    ProjectId, Validate as _,
     dataset::{Entry, MAX_ENTRIES, Manifest},
 };
 use capsid_protocol::{ContentDigest, HashingWriter};
@@ -15,7 +14,7 @@ use tar::EntryType;
 
 use crate::{
     Key,
-    files::{object, publish, store_manifest},
+    files::{pieces, receiving, store_manifest},
     scan::ANY_EXECUTE,
 };
 
@@ -25,8 +24,6 @@ use crate::{
 // link targets may stand, and the host writes nothing but the files' contents
 // under their digests. The files may have `most` bytes together.
 pub fn read_tree(root: &StateRoot, project: ProjectId, tar: impl Read, most: u64) -> Result<Key> {
-    let objects = root.datasets_of(project).objects();
-    files::private_directory(&objects)?;
     let mut manifest = Manifest::default();
     let mut total: u64 = 0;
     let mut archive = tar::Archive::new(tar);
@@ -104,17 +101,15 @@ fn keep_file(
     project: ProjectId,
     content: &mut impl Read,
 ) -> Result<ContentDigest> {
-    let objects = root.datasets_of(project).objects();
-    // Several outputs may hold the same content at once.
-    let staging = Scratch::new(objects.join(format!("{}.receiving", RequestId::new())));
+    let staging = receiving(root, project)?;
     let mut writer = HashingWriter::new(File::create(staging.path())?);
     io::copy(content, &mut writer)?;
     let digest = writer.digest();
     writer.into_inner().sync_all()?;
-    let stored = object(root, project, &digest);
+    let pieces = pieces(root, project);
     // What is stored already stays, and the scratch copy goes when it drops.
-    if !stored.is_file() {
-        publish(staging.path(), &stored)?;
+    if !pieces.holds(&digest) {
+        pieces.publish(staging.path(), &digest)?;
     }
     Ok(digest)
 }

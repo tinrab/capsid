@@ -387,7 +387,7 @@ fn sweep_local_blobs(context: &Context<'_>) -> Result<()> {
         return Ok(());
     }
 
-    let stale = blob::stale(context.root, blob::GRACE)?;
+    let stale = blob::stale(context.root, blob::SWEEP_GRACE)?;
     let kept = context
         .store
         .blobs_kept(local_node(context.root)?, &stale)?;
@@ -396,7 +396,7 @@ fn sweep_local_blobs(context: &Context<'_>) -> Result<()> {
         .zip(kept)
         .filter_map(|(blob, kept)| (!kept).then_some(blob))
         .collect();
-    blob::sweep(context.root, &dropped, blob::GRACE)?;
+    blob::sweep(context.root, &dropped, blob::SWEEP_GRACE)?;
     Ok(())
 }
 

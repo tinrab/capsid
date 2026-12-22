@@ -22,7 +22,7 @@ use capsid_runtime::{
 };
 use capsid_task::{Invocation, Task};
 
-use crate::{host::read_config, outputs};
+use crate::{host::read_config, outputs, unpacking::unpack_image};
 
 const NAMESPACE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -62,29 +62,14 @@ fn ensure_image(state: &StateRoot, config: &SupervisorConfig) -> Result<()> {
         return Ok(());
     }
 
-    let staging = gvisor::image_staging(state, &config.spec.image);
-    host::remove_root(&staging)?;
-    files::private_directory(&staging)?;
-    let output = Invocation::new(
+    unpack_image(
         state,
         Task::GvisorUnpack {
             attempt: config.attempt,
         },
+        &gvisor::image_staging(state, &config.spec.image),
+        &root,
     )
-    .reexec()
-    .stdin(Stdio::null())
-    .output()?;
-    if !output.status.success() {
-        host::remove_root(&staging)?;
-        return Err(Error::invalid(format!(
-            "unpacking the image for gvisor failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-
-    fs::rename(host::unpacked(&staging), &root)?;
-    host::remove_root(&staging)?;
-    Ok(())
 }
 
 pub(crate) fn command(state: &StateRoot, attempt: AttemptId) -> Command {
