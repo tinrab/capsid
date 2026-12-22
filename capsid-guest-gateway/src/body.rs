@@ -3,6 +3,8 @@ use capsid_core::find;
 use capsid_error::{Error, Result};
 use http_body_util::LengthLimitError;
 
+pub(crate) const OCTET_STREAM: &str = "application/octet-stream";
+
 // Reads a request's body whole, telling one over `limit` bytes from one that
 // broke off. `what` names the body in either error.
 pub async fn read_body(body: Body, limit: usize, what: &str) -> Result<Bytes> {

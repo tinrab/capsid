@@ -181,10 +181,10 @@ mod tests {
 
     use super::*;
 
-    const SHORT: Duration = Duration::from_millis(20);
+    const SHORT_TIMEOUT: Duration = Duration::from_millis(20);
 
     fn soon() -> Instant {
-        Instant::now() + SHORT
+        Instant::now() + SHORT_TIMEOUT
     }
 
     #[tokio::test]

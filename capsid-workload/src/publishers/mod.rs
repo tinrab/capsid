@@ -28,9 +28,13 @@ const RETRY_DELAY: Duration = Duration::from_secs(1);
 // Reconciles each workload's declared publications with a publisher process and its route.
 pub struct Publishers {
     root: StateRoot,
+
     capsid: PathBuf,
+
     mode: RuntimeMode,
+
     children: Vec<Child>,
+
     retries: HashMap<WorkloadId, Instant>,
 }
 

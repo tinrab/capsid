@@ -14,8 +14,8 @@ mod streams;
 pub use authority::{answer, execute};
 pub use body::read_body;
 pub use operation::{
-    Broker, BucketOperation, CaOperation, ChildOperation, FunctionOperation, GuestCall,
-    GuestOperation, KindOperation, MAX_DECISION_WAIT, ScriptOperation,
+    Broker, BucketOperation, CaOperation, ChildOperation, DECISION_TIMEOUT, FunctionOperation,
+    GuestCall, GuestOperation, KindOperation, ScriptOperation,
 };
 pub use reply::{Admitted, GuestReply, Reach};
 pub use streams::Streams;

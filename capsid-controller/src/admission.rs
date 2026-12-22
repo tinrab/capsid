@@ -13,10 +13,15 @@ use capsid_worker::{HostBudget, Share, UploadAllocation};
 // builds, registry pulls, and publishers.
 pub struct Admission {
     root: StateRoot,
+
     budget: HostBudget,
+
     dns_upstream: Ipv4Addr,
+
     images: Option<Reservations>,
+
     acquisitions: Reservations,
+
     publication_memory_mib: u64,
 }
 

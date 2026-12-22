@@ -27,7 +27,7 @@ const MAX_BODY_BYTES: usize = bytes_usize(MAX_REQUEST_BYTES);
 const RETRY_INTERVAL: Duration = Duration::from_millis(200);
 
 // How long a request waits for the sandbox of an image class's key to start.
-const READY_WAIT: Duration = Duration::from_secs(120);
+const READY_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub(crate) async fn call(
     State(context): State<Arc<Context>>,
@@ -65,7 +65,7 @@ async fn reach(
     }
 
     let name = Name::create(class)?;
-    let deadline = Instant::now() + READY_WAIT;
+    let deadline = Instant::now() + READY_TIMEOUT;
     loop {
         let operation = GuestOperation::Durable {
             class: name.clone(),

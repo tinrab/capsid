@@ -15,7 +15,7 @@ use capsid_protocol::guest::REQUEST_HEADER;
 use serde::de::DeserializeOwned;
 use tokio::time::{self, Instant};
 
-use crate::{MAX_DECISION_WAIT, read_body};
+use crate::{DECISION_TIMEOUT, read_body};
 
 pub(crate) type Parameters<T> = Result<Query<T>, QueryRejection>;
 
@@ -23,7 +23,7 @@ pub(crate) type Reply<T> = Result<Json<T>>;
 
 // Asks until `done` holds or the deadline passes, answering with the last
 // value. An ask the authority decides may wait there for the time left, at
-// most `MAX_DECISION_WAIT`; one that answers at once pauses between asks.
+// most `DECISION_TIMEOUT`; one that answers at once pauses between asks.
 pub(crate) async fn long_poll<T, F>(
     deadline: Instant,
     pause: Duration,
@@ -35,7 +35,7 @@ where
 {
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
-        let value = ask(millis(remaining.min(MAX_DECISION_WAIT))).await?;
+        let value = ask(millis(remaining.min(DECISION_TIMEOUT))).await?;
         if done(&value) || Instant::now() >= deadline {
             return Ok(value);
         }

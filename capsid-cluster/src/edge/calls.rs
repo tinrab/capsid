@@ -5,7 +5,7 @@ use capsid_attachment::{Broker, Target};
 use capsid_authority::Commits;
 use capsid_cluster_protocol::{Call, Route};
 use capsid_error::{Error, Result};
-use capsid_guest_gateway::{MAX_DECISION_WAIT, children};
+use capsid_guest_gateway::{DECISION_TIMEOUT, children};
 use capsid_host::StateRoot;
 use capsid_model::{
     CallId, FunctionId,
@@ -135,7 +135,7 @@ where
         Step::Stream(request) => request.wait_ms,
         _ => 0,
     };
-    let deadline = Instant::now() + Duration::from_millis(wait_ms).min(MAX_DECISION_WAIT);
+    let deadline = Instant::now() + Duration::from_millis(wait_ms).min(DECISION_TIMEOUT);
     loop {
         // Subscribe first, so a commit between the read and the wait still wakes it.
         let mut changes = commits.calls(call.function);

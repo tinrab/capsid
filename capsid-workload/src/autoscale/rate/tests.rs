@@ -22,8 +22,11 @@ fn wants(target: u16) -> Demand {
 
 struct Service {
     history: History,
+
     policy: Policy,
+
     count: u16,
+
     now: Instant,
 }
 

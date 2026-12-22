@@ -374,7 +374,7 @@ async fn brokers(State(context): State<Arc<Context>>) -> Reply<Vec<Broker>> {
 }
 
 // The project's events the spec lets the guest read. One decision waits for
-// a commit at most `MAX_DECISION_WAIT`, so a longer `wait_ms` loops.
+// a commit at most `DECISION_TIMEOUT`, so a longer `wait_ms` loops.
 async fn events(
     State(context): State<Arc<Context>>,
     query: Parameters<EventQuery>,

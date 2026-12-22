@@ -66,7 +66,7 @@ const BACKEND_TIMEOUT: Duration = Duration::from_millis(750);
 // For a worker in another region: connecting takes three round trips.
 const FAR_BACKEND_TIMEOUT: Duration = Duration::from_secs(3);
 
-// The leader holds a question for at most `MAX_DECISION_WAIT` of it.
+// The leader holds a question for at most `DECISION_TIMEOUT` of it.
 const LEADER_TIMEOUT: Duration = Duration::from_secs(15);
 
 // Beside the private routes, which may take as much, in the reply to a poll.

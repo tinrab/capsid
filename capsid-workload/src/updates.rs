@@ -75,7 +75,9 @@ fn remove_stopped(context: &mut Context<'_>, instance: &Instance, remove: Reques
 
 struct Update<'a> {
     workload: &'a Workload,
+
     replica: &'a Replica,
+
     rollout: &'a Rollout,
 }
 

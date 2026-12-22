@@ -22,8 +22,11 @@ const WORKER_UNAVAILABLE: &str =
 
 struct Step<'a> {
     run: &'a Run,
+
     instance: &'a Instance,
+
     settings: &'a Settings,
+
     // A due run of a schedule with `concurrency = "replace"` waits for this one.
     replaced: bool,
 }

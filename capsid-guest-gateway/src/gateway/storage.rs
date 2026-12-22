@@ -25,12 +25,12 @@ use tokio::{fs::File, io, net::UnixStream, task, time};
 use tokio_util::io::ReaderStream;
 
 use crate::{
+    body::{OCTET_STREAM, read_body},
     durables,
     gateway::{
         Context, MAX_DEFINITION_BYTES,
         request::{Parameters, Reply, json_body, parameters},
     },
-    read_body,
 };
 
 const MAX_COMMIT_BODY_BYTES: usize = bytes_usize(MAX_ENCODED_COMMIT_BYTES);
@@ -90,7 +90,7 @@ pub(crate) async fn database(State(context): State<Arc<Context>>) -> Result<Resp
     let loaded = context.gateway.shards.object(&seat).await?;
     let builder = Response::builder()
         .header(SEQUENCE_HEADER, loaded.sequence)
-        .header(header::CONTENT_TYPE, "application/octet-stream");
+        .header(header::CONTENT_TYPE, OCTET_STREAM);
     let response = match loaded.file {
         Some(file) => builder
             .status(StatusCode::OK)
@@ -179,7 +179,7 @@ pub(crate) async fn object(
 
     Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::CONTENT_TYPE, OCTET_STREAM)
         .header(header::CONTENT_LENGTH, stored.length)
         .header(SEQUENCE_HEADER, stored.sequence)
         .body(Body::from_stream(ReaderStream::new(File::from_std(

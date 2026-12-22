@@ -28,7 +28,8 @@ use capsid_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-pub const MAX_DECISION_WAIT: Duration = Duration::from_secs(5);
+// How long the leader holds one question before it answers as things stand.
+pub const DECISION_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -401,12 +402,12 @@ pub enum FunctionOperation {
 impl GuestOperation {
     pub fn wait(&self) -> Duration {
         match self {
-            Self::Secrets(request) => Duration::from_millis(request.wait_ms).min(MAX_DECISION_WAIT),
+            Self::Secrets(request) => Duration::from_millis(request.wait_ms).min(DECISION_TIMEOUT),
             Self::Credentials(request) => {
-                Duration::from_millis(request.wait_ms).min(MAX_DECISION_WAIT)
+                Duration::from_millis(request.wait_ms).min(DECISION_TIMEOUT)
             }
             Self::Events(query) => {
-                Duration::from_millis(query.wait_ms.unwrap_or(0)).min(MAX_DECISION_WAIT)
+                Duration::from_millis(query.wait_ms.unwrap_or(0)).min(DECISION_TIMEOUT)
             }
             Self::Service { wait_ms, .. }
             | Self::Kind(KindOperation::Work {
@@ -423,7 +424,7 @@ impl GuestOperation {
                     request: AnswersRequest { wait_ms, .. },
                     ..
                 },
-            ) => Duration::from_millis(*wait_ms).min(MAX_DECISION_WAIT),
+            ) => Duration::from_millis(*wait_ms).min(DECISION_TIMEOUT),
             _ => Duration::ZERO,
         }
     }

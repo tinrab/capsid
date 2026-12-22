@@ -35,7 +35,7 @@ use capsid_protocol::{
 use futures_util::{StreamExt as _, stream};
 use serde::{Deserialize, Serialize};
 
-use crate::read_body;
+use crate::body::{OCTET_STREAM, read_body};
 
 pub type Calling<'a> = Pin<Box<dyn Future<Output = Result<(Answer, Vec<Vec<u8>>)>> + Send + 'a>>;
 
@@ -425,7 +425,7 @@ impl Ledger {
         let kind = if snapshot.objects {
             SNAPSHOT_OBJECTS_TYPE
         } else {
-            "application/octet-stream"
+            OCTET_STREAM
         };
         headers.insert(CONTENT_TYPE, HeaderValue::from_static(kind));
         headers.insert(SNAPSHOT_INDEX_HEADER, HeaderValue::from(snapshot.index));

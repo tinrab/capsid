@@ -30,7 +30,9 @@ const POLL_INTERVAL: Duration = Duration::from_millis(250);
 #[derive(Default)]
 pub struct Controller {
     histories: HashMap<WorkloadId, History>,
+
     led_since: Option<Instant>,
+
     last_poll: Option<Instant>,
 }
 
@@ -112,9 +114,13 @@ impl Controller {
 // One look at one service.
 struct Round<'a> {
     root: &'a StateRoot,
+
     control: &'a Control,
+
     workload: &'a Workload,
+
     wall: UnixMillis,
+
     now: Instant,
 }
 
