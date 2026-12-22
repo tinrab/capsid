@@ -94,10 +94,10 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             connections: 32,
-            streams: 32,
-            management_streams: 8,
-            management_reserved: 2,
-            commands: 32,
+            streams: 16,
+            management_streams: 24,
+            management_reserved: 8,
+            commands: 16,
             events: 64,
             frame_bytes: bytes_usize(MIB),
             stream_bytes: 256 * MIB,
