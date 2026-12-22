@@ -22,8 +22,7 @@ def main():
     with suite(args) as report:
         root, output = report.root, report.directory
         state = report.state()
-        seal = root / "seal.key"
-        seal_key(args.capsid, seal)
+        seal = seal_key(args.capsid, root / "seal.key")
         session = CliSession(
             args.capsid,
             state,
@@ -86,11 +85,7 @@ def main():
             sandbox = claimed["state"]["selection"]["instance"]
             return session.command("exec", sandbox, "--", "/bin/sh", "-c", command)
 
-        session.start()
-        session.initialize_cluster()
-        for index in range(2):
-            cluster.join(index)
-            cluster.start(index)
+        cluster.up()
         session.import_image(args.layout, "base")
         session.command(
             *("run", "-d", "--name", "source", "--memory-mib", "128"),

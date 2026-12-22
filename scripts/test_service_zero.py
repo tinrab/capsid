@@ -12,7 +12,8 @@ import time
 from types import SimpleNamespace
 
 from acceptance_arguments import LAYOUT, suite_parser
-from acceptance_http import unused_port
+from acceptance_http import close_all, free_endpoint, unused_port
+from acceptance_process import holds
 from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import Cluster
@@ -50,10 +51,7 @@ def main():
         report.defer(lambda: pool.shutdown(wait=False, cancel_futures=True))
         streams = []
 
-        @report.defer
-        def close_streams():
-            for stream in streams:
-                stream.close()
+        report.defer(close_all, streams)
 
         def inspect(name):
             return session.json("workload", "inspect", name)
@@ -118,27 +116,18 @@ connections_per_replica = 1
             streams.extend([response, client])
             return response
 
-        def close_all():
-            close_streams()
-            streams.clear()
-
         def start_proxy(proxy):
             with (output / f"{proxy.root.name}.log").open("ab") as log:
                 proxy.daemon = subprocess.Popen(
                     [
-                        str(session.capsid),
-                        "proxy",
-                        "serve",
-                        "--state-dir",
-                        str(proxy.root),
-                        "--service",
-                        "web",
-                        "--publish",
+                        *(session.capsid, "proxy", "serve", "--state-dir", proxy.root),
+                        *("--service", "web", "--publish"),
                         f"{proxy.address}:{proxy.port}:8080",
                     ],
                     stdin=subprocess.DEVNULL,
                     stdout=log,
                     stderr=log,
+                    env=session.environment,
                 )
             cluster.agents.append(proxy.daemon)
 
@@ -147,14 +136,7 @@ connections_per_replica = 1
             status = proxy.root / "proxy-status.json"
             return status.exists() and json.loads(status.read_bytes())["bound"]
 
-        session.start()
-        session.initialize_cluster()
-        for index in range(2):
-            cluster.join(index, timeout=90)
-            cluster.start(
-                index,
-                ingress=f"127.0.0.{index + 2}:{unused_port()}",
-            )
+        cluster.up([{"ingress": free_endpoint(f"127.0.0.{n}")} for n in (2, 3)])
         session.import_image(LAYOUT, "base")
         web_port, raw_port = unused_port(), unused_port()
         deploy("web", web_port)
@@ -164,19 +146,14 @@ connections_per_replica = 1
             session.command("cluster", "token", "--role", "proxy", "--output", grant)
             joined = subprocess.run(
                 [
-                    str(session.capsid),
-                    "--json",
-                    "proxy",
-                    "join",
-                    "--state-dir",
-                    str(proxy.root),
-                    "--enrollment-file",
-                    str(grant),
+                    *(session.capsid, "--json", "proxy", "join"),
+                    *("--state-dir", proxy.root, "--enrollment-file", grant),
                 ],
                 capture_output=True,
                 text=True,
                 timeout=90,
                 check=False,
+                env=session.environment,
             )
             assert joined.returncode == 0, joined.stderr
             start_proxy(proxy)
@@ -222,11 +199,8 @@ connections_per_replica = 1
         streams.append(held)
         held.sendall(b"GET /cgi-bin/stream HTTP/1.0\r\n\r\n")
         assert held.recv(1)
-        deadline = time.monotonic() + DOWN_WINDOW * 2
-        while time.monotonic() < deadline:
-            assert desired("raw") == 1
-            time.sleep(0.5)
-        close_all()
+        holds(lambda: desired("raw") == 1, DOWN_WINDOW * 2, 0.5)
+        close_all(streams)
         report.check("an open connection keeps a service up")
 
         stream(proxies[0])
@@ -240,11 +214,8 @@ connections_per_replica = 1
         for load in loads:
             load.result(timeout=70)
         session.wait(lambda: desired("web") == 3, timeout=60)
-        close_all()
-        deadline = time.monotonic() + DOWN_WINDOW * 3
-        while time.monotonic() < deadline:
-            assert desired("web") == 3
-            time.sleep(0.5)
+        close_all(streams)
+        holds(lambda: desired("web") == 3, DOWN_WINDOW * 3, 0.5)
         report.check("with a proxy cut off, a service scales up and not down")
         proxies[1].daemon.send_signal(signal.SIGCONT)
         session.wait(lambda: asleep("web"), timeout=90)
@@ -256,12 +227,9 @@ connections_per_replica = 1
         session.crash_daemon()
         time.sleep(DOWN_WINDOW)
         session.start()
-        deadline = time.monotonic() + DOWN_WINDOW * 2
-        while time.monotonic() < deadline:
-            assert desired("web") >= 2
-            time.sleep(0.5)
+        holds(lambda: desired("web") >= 2, DOWN_WINDOW * 2, 0.5)
         report.check("the count doesn't fall when the leader is killed under load")
-        close_all()
+        close_all(streams)
         session.wait(lambda: asleep("web") and asleep("raw"), timeout=90)
 
         session.crash_daemon()

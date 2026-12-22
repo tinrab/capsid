@@ -172,27 +172,8 @@ def main():
             },
         )
 
-        session.start()
-        session.initialize_cluster()
-        nodes = [cluster.join(index) for index in range(3)]
-        for index in range(3):
-            cluster.start(index)
-        # The controller's own worker has no ingress the others reach.
-        controller = next(
-            node["id"]
-            for node in session.json("cluster", "nodes")
-            if node["id"] not in nodes
-        )
-        session.command("cluster", "drain", controller, "--timeout", "1s", "-d")
-
-        session.command(
-            "image",
-            "import",
-            "--name",
-            "database-examples",
-            DATABASE_IMAGE,
-            timeout=600,
-        )
+        cluster.up(drain_controller=True)
+        session.import_image(DATABASE_IMAGE, "database-examples")
         session.command("ledger", "create", "kv")
         network = session.json(
             "network",

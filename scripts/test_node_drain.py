@@ -6,8 +6,8 @@ import json
 import uuid
 
 from acceptance_arguments import suite_parser
+from acceptance_http import close_all, unused_port
 from acceptance_http import fetch_ready as fetch
-from acceptance_http import unused_port
 from acceptance_process import process
 from acceptance_suite import suite
 from cli_session import EXIT_CODES, FAILURE, CliSession
@@ -36,27 +36,13 @@ def main():
         cluster = Cluster(report, session, 2, shared=True)
         streams = []
 
-        @report.defer
-        def close_streams():
-            for stream in streams:
-                stream.close()
+        report.defer(close_all, streams)
 
         def workload(name="web"):
             return session.json("workload", "inspect", name)
 
         def status(node=None):
             return session.json("cluster", "drain-status", node or nodes[0])
-
-        def serving_on(node, name="web"):
-            current = workload(name)
-            instance = current["instance"]
-            return (
-                current
-                if instance
-                and instance["worker"] == node
-                and instance["observed"]["kind"] == "running"
-                else None
-            )
 
         def shell(name, command):
             return session.command(
@@ -90,28 +76,14 @@ def main():
             return path
 
         def direct(name, expected=0, mount=False, label=False):
+            # One pinned to a worker would stay there in a drain.
+            free = mount or label
+            place = ("--label", "pool=compute") if free else ("--node", nodes[0])
+            volume = ("--mount", "volume=data,target=/data") if mount else ()
             return session.execute(
-                "run",
-                "-d",
-                # One pinned to a worker would stay there in a drain.
-                *(
-                    ["--label", "pool=compute"]
-                    if mount or label
-                    else ["--node", nodes[0]]
-                ),
-                "--name",
-                name,
-                "--memory-mib",
-                "128",
-                "--writable-mib",
-                "32",
-                *(["--mount", "volume=data,target=/data"] if mount else []),
-                "--entrypoint",
-                "/bin/busybox",
-                "base",
-                "--",
-                "sleep",
-                "3600",
+                *("run", "-d", *place, "--name", name, *volume),
+                *("--memory-mib", "128", "--writable-mib", "32"),
+                *("--entrypoint", "/bin/busybox", "base", "--", "sleep", "3600"),
                 expected=expected,
             )
 
@@ -121,13 +93,7 @@ def main():
         cluster.start(0, ["pool=compute", "host=source"])
         session.import_image(args.layout, "base")
         volume = session.json(
-            "volume",
-            "create",
-            "data",
-            "--node",
-            nodes[0],
-            "--size",
-            "32MiB",
+            "volume", "create", "data", "--node", nodes[0], "--size", "32MiB"
         )
         direct("held", mount=True)
         held = session.json("inspect", "held")
@@ -135,7 +101,7 @@ def main():
         held_boot = boot("held")
         port = unused_port()
         session.command("deploy", definition("web", port=port))
-        original = session.wait(lambda: serving_on(nodes[0]), timeout=90)
+        original = session.wait(lambda: cluster.serving_on(nodes[0], "web"), timeout=90)
         session.wait(lambda: fetch(port) == b"drain\n", timeout=90)
         publisher_path = (
             state / "publishers" / original["workload"]["id"] / "status.json"
@@ -156,14 +122,8 @@ def main():
 
         request = str(uuid.uuid4())
         drain = (
-            "cluster",
-            "drain",
-            nodes[0],
-            "--request-id",
-            request,
-            "--timeout",
-            "300s",
-            "-d",
+            *("cluster", "drain", nodes[0], "--request-id", request),
+            *("--timeout", "300s", "-d"),
         )
         initial = session.json(*drain)
         assert initial["phase"] == "blocked"
@@ -176,13 +136,7 @@ def main():
         assert session.json(*drain)["policy"] == initial["policy"]
         assert "draining" in direct("refused", expected=FAILURE).stderr
         refused = session.execute(
-            "volume",
-            "create",
-            "refused",
-            "--node",
-            nodes[0],
-            "--size",
-            "32MiB",
+            *("volume", "create", "refused", "--node", nodes[0], "--size", "32MiB"),
             expected=FAILURE,
         )
         assert "draining" in refused.stderr
@@ -216,7 +170,7 @@ def main():
         # sandbox that moves with its volume.
         session.command("workload", "rm", "waiting")
         cluster.start(1, ["pool=compute", "host=target"])
-        moved = session.wait(lambda: serving_on(nodes[1]), timeout=90)
+        moved = session.wait(lambda: cluster.serving_on(nodes[1], "web"), timeout=90)
         assert moved["revision"]["id"] == original["revision"]["id"]
         assert moved["workload"]["generation"] == original["workload"]["generation"]
         assert moved["instance"]["id"] != original["instance"]["id"]
@@ -281,7 +235,7 @@ def main():
         assert json.loads(replay.stdout)["phase"] == "enabled"
         assert status()["phase"] == "enabled"
         session.command("deploy", definition("job", kind="job", host="source"), "-d")
-        session.wait(lambda: serving_on(nodes[0], "job"), timeout=90)
+        session.wait(lambda: cluster.serving_on(nodes[0], "job"), timeout=90)
         job = workload("job")["instance"]
         session.command("--json", "cluster", "drain", nodes[0], "--timeout", "1s", "-d")
         session.wait(lambda: status()["phase"] == "deadline_exceeded", timeout=90)
@@ -335,7 +289,9 @@ def main():
             "volume", "create", "state", "--node", nodes[0], "--size", "32MiB"
         )
         session.command("deploy", definition("stateful", volume="state"))
-        first = session.wait(lambda: serving_on(nodes[0], "stateful"), timeout=90)
+        first = session.wait(
+            lambda: cluster.serving_on(nodes[0], "stateful"), timeout=90
+        )
         shell(
             first["instance"]["id"],
             "echo service-data > /data/marker; /bin/busybox sync",
@@ -352,7 +308,9 @@ def main():
         session.command(
             "--json", "cluster", "drain", nodes[0], "--timeout", "300s", "-d"
         )
-        second = session.wait(lambda: serving_on(nodes[1], "stateful"), timeout=400)
+        second = session.wait(
+            lambda: cluster.serving_on(nodes[1], "stateful"), timeout=400
+        )
         assert second["revision"]["id"] == first["revision"]["id"]
         assert second["instance"]["id"] == first["instance"]["id"]
         assert boot(second["instance"]["id"]) == service_boot
@@ -375,7 +333,9 @@ def main():
         session.command("rm", "napper", timeout=120)
         report.check("a drain moves a sleeping sandbox without waking it")
         session.command("workload", "move", "stateful", "--node", nodes[0], timeout=700)
-        third = session.wait(lambda: serving_on(nodes[0], "stateful"), timeout=120)
+        third = session.wait(
+            lambda: cluster.serving_on(nodes[0], "stateful"), timeout=120
+        )
         assert "service-data" in shell(
             third["instance"]["id"], "/bin/busybox cat /data/marker"
         )

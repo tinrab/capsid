@@ -44,7 +44,6 @@ def main():
             worker=False,
         )
         cluster = Cluster(report, session, 2)
-        nodes = []
 
         report.diagnose(
             session,
@@ -113,13 +112,8 @@ def main():
                 .startswith(BUDGET_REASON)
             ]
 
-        session.start()
-        session.initialize_cluster()
-        for index in range(2):
-            nodes.append(cluster.join(index))
-            cluster.start(index, ["pool=compute"])
-        layout = args.layout
-        session.import_image(layout, "base")
+        nodes = cluster.up(labels=["pool=compute"])
+        session.import_image(args.layout, "base")
 
         # Both replicas start on the first worker while the second drains.
         session.json("cluster", "drain", nodes[1], "--timeout", "60s", "-d")

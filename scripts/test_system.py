@@ -47,12 +47,7 @@ def main():
         )
         cluster = Cluster(report, session, len(LABELS), cpus=CPUS_PER_WORKER)
 
-        report.diagnose(
-            session,
-            {
-                "agent": ("workload", "inspect", "agent"),
-            },
-        )
+        report.diagnose(session, {"agent": ("workload", "inspect", "agent")})
 
         def inspect():
             return session.json("workload", "inspect", "agent")
@@ -86,14 +81,8 @@ def main():
 
             return placed
 
-        session.start()
-        session.initialize_cluster()
-        nodes = []
-        for index, label in enumerate(LABELS):
-            nodes.append(cluster.join(index))
-            cluster.start(index, [label])
-        layout = args.layout
-        session.import_image(layout, "base")
+        nodes = cluster.up([{"labels": [label]} for label in LABELS])
+        session.import_image(args.layout, "base")
 
         plan = session.json("deploy", "--plan", manifest(root / "agent.toml"))
         planned = sorted(

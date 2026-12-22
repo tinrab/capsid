@@ -32,13 +32,10 @@ def main():
     args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
     with suite(args, requires=runsc) as report:
         root = report.root
-        state = report.state()
-        assets = args.assets
-        session = CliSession(args.capsid, state, report.directory, assets, worker=False)
+        session = CliSession(
+            args.capsid, report.state(), report.directory, args.assets, worker=False
+        )
         cluster = Cluster(report, session, 2, cpus=None)
-
-        def start(index):
-            return cluster.start(index, arguments=["--guest-assets", assets])
 
         def run(*argv, script, project=None, expected=0, timeout=120):
             scope = ["--project", project] if project else []
@@ -54,12 +51,7 @@ def main():
         def trees(index):
             return list((cluster.workers[index].root / "datasets").glob("*/trees/*"))
 
-        session.start()
-        session.initialize_cluster()
-        for index in range(2):
-            cluster.join(index)
-            start(index)
-        first, second = cluster.nodes
+        first, second = cluster.up()
         for runtime in ["gvisor", "firecracker"]:
             session.import_image(args.layout, "base", runtime=runtime)
 
@@ -250,7 +242,7 @@ def main():
             cluster.workers[1].daemon.wait()
             held = partial.stat().st_size
             assert 0 < held < LARGE_MIB * 1024 * 1024, held
-            start(1)
+            cluster.start(1)
             answer = summed.result()
         assert answer.stdout.split()[0] == digest.hexdigest(), answer
         report.check("a copy goes on after its worker was killed")

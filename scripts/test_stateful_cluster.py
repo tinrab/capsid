@@ -80,14 +80,8 @@ def main():
         def volume(ordinal):
             return session.json("volume", "inspect", f"db-data-{ordinal}")["volume"]
 
-        session.start()
-        session.initialize_cluster()
-        nodes = []
-        for index in range(2):
-            nodes.append(cluster.join(index))
-            cluster.start(index, ["pool=compute"])
-        layout = args.layout
-        session.import_image(layout, "base")
+        nodes = cluster.up(labels=["pool=compute"])
+        session.import_image(args.layout, "base")
 
         manifest = root / "db.toml"
         manifest.write_text(

@@ -38,17 +38,6 @@ def main():
         def workload(name):
             return session.json("workload", "inspect", name)
 
-        def serving_on(node, name):
-            current = workload(name)
-            instance = current["instance"]
-            return (
-                current
-                if instance
-                and instance["worker"] == node
-                and instance["observed"]["kind"] == "running"
-                else None
-            )
-
         def shell(target, command):
             return session.command(
                 "exec", target, "--", "/bin/busybox", "sh", "-c", command
@@ -77,27 +66,11 @@ def main():
                 "volume", "create", volume, "--node", nodes[0], "--size", "32MiB"
             )
         session.command(
-            "run",
-            "-d",
             # A sandbox pinned with --node would wait for its worker.
-            "--label",
-            "pool=compute",
-            "--name",
-            "held",
-            "--restart",
-            "on_failure",
-            "--memory-mib",
-            "128",
-            "--writable-mib",
-            "32",
-            "--mount",
-            "volume=data,target=/data",
-            "--entrypoint",
-            "/bin/busybox",
-            "base",
-            "--",
-            "sleep",
-            "3600",
+            *("run", "-d", "--label", "pool=compute", "--name", "held"),
+            *("--restart", "on_failure", "--mount", "volume=data,target=/data"),
+            *("--memory-mib", "128", "--writable-mib", "32"),
+            *("--entrypoint", "/bin/busybox", "base", "--", "sleep", "3600"),
         )
         session.command(
             "deploy",
@@ -109,7 +82,9 @@ def main():
                 '[[mounts]]\nvolume = "state"\ntarget = "/data"\n',
             ),
         )
-        service = session.wait(lambda: serving_on(nodes[0], "stateful"), timeout=120)
+        service = session.wait(
+            lambda: cluster.serving_on(nodes[0], "stateful"), timeout=120
+        )
         # A durable sandbox whose class keeps each key's volume on the first
         # worker.
         session.command(
@@ -168,7 +143,7 @@ def main():
             ),
             "-d",
         )
-        session.wait(lambda: serving_on(nodes[0], "batch"), timeout=120)
+        session.wait(lambda: cluster.serving_on(nodes[0], "batch"), timeout=120)
         cluster.start(1, ["pool=compute"])
         report.check(
             "first worker runs a sandbox and service with backed up volumes and a job"
@@ -237,7 +212,9 @@ def main():
         assert "durable" in shell(sandbox, "/bin/busybox cat /data/marker")
         report.check("a durable sandbox on the lost worker follows its restored volume")
 
-        moved = session.wait(lambda: serving_on(nodes[1], "stateful"), timeout=400)
+        moved = session.wait(
+            lambda: cluster.serving_on(nodes[1], "stateful"), timeout=400
+        )
         assert moved["revision"]["id"] == service["revision"]["id"]
         assert moved["revision"]["mounts"] != service["revision"]["mounts"]
         assert "service" in shell(
@@ -268,6 +245,7 @@ def main():
                 text=True,
                 check=True,
                 timeout=30,
+                env=session.environment,
             ).stdout
         )
         assert "forgotten" in json.dumps(status), status

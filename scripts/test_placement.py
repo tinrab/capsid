@@ -158,19 +158,18 @@ def main():
                 timeout=120,
             )
 
-        session.start()
-        session.initialize_cluster()
-        nodes = []
-        for index, spec in enumerate(WORKERS):
-            nodes.append(cluster.join(index))
-            arguments = []
-            for taint in spec["taints"]:
-                arguments += ["--taint", taint]
-            cluster.start(index, spec["labels"], arguments=arguments)
+        nodes = cluster.up(
+            [
+                {
+                    "labels": spec["labels"],
+                    "arguments": [f"--taint={taint}" for taint in spec["taints"]],
+                }
+                for spec in WORKERS
+            ]
+        )
         listed = session.command("cluster", "nodes")
         assert "pool=x" in listed and "zone=b" in listed, listed
-        layout = args.layout
-        session.import_image(layout, "base")
+        session.import_image(args.layout, "base")
 
         deploy("web", 2, 'spread = "zone"\nmax_per_worker = 1')
         live = session.wait(lambda: running("web", 2), timeout=300)
@@ -250,7 +249,7 @@ def main():
         report.check("a drain moves a replica only where its rules allow")
 
         remove("web")
-        report["shared"] = share_a_full_worker(session, root, layout)
+        report["shared"] = share_a_full_worker(session, root, args.layout)
         report.check("two projects share a full worker")
         report.succeed()
 
