@@ -186,6 +186,29 @@ fn test_a_role_on_one_record_reaches_only_that_record_until_it_is_gone() -> Resu
 }
 
 #[test]
+fn test_a_secret_made_again_under_its_name_inherits_no_grant() -> Result {
+    let (mut store, keyring, project) = testing::keyed_project()?;
+    let viewer = token(&mut store, "viewer", Some(project))?;
+    store.put_secret(RequestId::new(), &keyring, "registry", None, b"one", NOW)?;
+    let first = store.resolve_object(&"secret/registry".parse()?)?;
+    grant(
+        &mut store,
+        first.object.clone(),
+        first.project,
+        VIEWER,
+        &viewer,
+    )?;
+    store.remove_secret("registry")?;
+    store.put_secret(RequestId::new(), &keyring, "registry", None, b"two", NOW)?;
+    let second = store.resolve_object(&"secret/registry".parse()?)?;
+    let read = Action::new(ObjectKind::Secret, Verb::Read);
+    let subject = Some(Holder::of(&viewer));
+    assert!(store.holds(subject, read, &first.object, Some(project), NOW)?);
+    assert!(!store.holds(subject, read, &second.object, Some(project), NOW)?);
+    Ok(())
+}
+
+#[test]
 fn test_granting_needs_access_write_and_every_action_of_the_role() -> Result {
     let mut store = testing::store()?;
     let a = team(&mut store, "team-a")?;

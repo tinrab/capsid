@@ -205,6 +205,7 @@ named_enum! {
         Kind = "kind",
         CustomObject = "object of a kind",
         EgressGrant = "network grant",
+        EgressPolicy = "egress policy",
         EgressRevision = "network policy revision",
         ManagementIntent = "management intent",
         Project = "project",

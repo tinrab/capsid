@@ -4,7 +4,6 @@ use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     Instance, OperationKind, ProjectId, RequestId, Validate,
     access::{ADMIN, Object, Principal, Relationship, Subject},
-    api::Dependents,
     profile::{self, Level, LimitsUpdate, Terms},
     project::{
         CreateRequest, Lineage, MAX_DEPTH, MAX_PROJECTS, PROJECT_KIND, Project, Removal, Skipped,
@@ -53,153 +52,6 @@ const RUNNING: &str = concat!(
     " AND state <> 'removed'
         AND json_extract(record, '$.desired') = 'running'"
 );
-
-// What a project still holds, by kind: a query for up to ten live records,
-// by name or, for a record without one, by ID.
-const CONTENTS: [(&str, &str); 24] = [
-    (
-        "projects",
-        "SELECT name FROM projects WHERE parent = ?1 ORDER BY 1 LIMIT 10",
-    ),
-    (
-        "instances",
-        "SELECT COALESCE(name, id) FROM instances
-        WHERE project = ?1 AND state <> 'removed' ORDER BY 1 LIMIT 10",
-    ),
-    (
-        "workloads",
-        "SELECT COALESCE(name, id) FROM workloads
-        WHERE project = ?1 AND state <> 'removed' ORDER BY 1 LIMIT 10",
-    ),
-    (
-        "volumes",
-        "SELECT COALESCE(name, id) FROM volumes
-        WHERE project = ?1 AND state <> 'removed' ORDER BY 1 LIMIT 10",
-    ),
-    (
-        "volume backups",
-        "SELECT COALESCE(name, id) FROM volume_backups
-        WHERE project = ?1 ORDER BY 1 LIMIT 10",
-    ),
-    (
-        "checkpoints",
-        "SELECT COALESCE(name, id) FROM checkpoints
-        WHERE project = ?1 AND state <> 'deleted' ORDER BY 1 LIMIT 10",
-    ),
-    (
-        "durable classes",
-        "SELECT name FROM durable_classes
-        WHERE project = ?1 AND name IS NOT NULL ORDER BY 1 LIMIT 10",
-    ),
-    (
-        "scripts",
-        "SELECT name FROM scripts
-        WHERE project = ?1 AND name IS NOT NULL ORDER BY 1 LIMIT 10",
-    ),
-    (
-        "durable sandboxes",
-        "SELECT key FROM durables
-        WHERE project = ?1 AND key IS NOT NULL ORDER BY 1 LIMIT 10",
-    ),
-    (
-        "objects",
-        "SELECT kind_name FROM (SELECT json_extract(record, '$.kind_name') || '/' || name AS kind_name
-        FROM custom_objects WHERE project = ?1) ORDER BY 1 LIMIT 10",
-    ),
-    (
-        "kinds",
-        "SELECT name FROM kinds WHERE project = ?1 ORDER BY 1 LIMIT 10",
-    ),
-    (
-        "functions",
-        "SELECT name FROM functions
-        WHERE project = ?1 AND name IS NOT NULL ORDER BY 1 LIMIT 10",
-    ),
-    (
-        "pools",
-        "SELECT name FROM sandbox_pools
-        WHERE project = ?1 AND name IS NOT NULL ORDER BY 1 LIMIT 10",
-    ),
-    (
-        "job groups",
-        "SELECT name FROM job_groups
-        WHERE project = ?1 AND name IS NOT NULL ORDER BY 1 LIMIT 10",
-    ),
-    (
-        "workspaces",
-        "SELECT COALESCE(name, id) FROM workspaces
-        WHERE project = ?1 AND state <> 'removed' ORDER BY 1 LIMIT 10",
-    ),
-    (
-        "buckets",
-        "SELECT name FROM buckets WHERE project = ?1 ORDER BY 1 LIMIT 10",
-    ),
-    (
-        "datasets",
-        "SELECT name FROM datasets WHERE project = ?1 ORDER BY 1 LIMIT 10",
-    ),
-    (
-        "ledgers",
-        "SELECT name FROM ledgers
-        WHERE project = ?1 AND name IS NOT NULL ORDER BY 1 LIMIT 10",
-    ),
-    (
-        "private networks",
-        "SELECT name FROM private_networks
-        WHERE project = ?1 AND name IS NOT NULL ORDER BY 1 LIMIT 10",
-    ),
-    (
-        "egress policies",
-        "SELECT name FROM egress_catalog
-        WHERE project = ?1 AND name IS NOT NULL ORDER BY 1 LIMIT 10",
-    ),
-    (
-        "routes",
-        "SELECT name FROM edge_routes WHERE project = ?1 ORDER BY 1 LIMIT 10",
-    ),
-    (
-        "issuers",
-        "SELECT name FROM issuers WHERE project = ?1 ORDER BY 1 LIMIT 10",
-    ),
-    (
-        "secrets",
-        "SELECT name FROM managed_secrets
-        WHERE project = ?1 ORDER BY 1 LIMIT 10",
-    ),
-    // A run keeps its name only while it is pending.
-    (
-        "runs",
-        "SELECT name FROM run_intents
-        WHERE project = ?1 AND name IS NOT NULL ORDER BY 1 LIMIT 10",
-    ),
-];
-
-// What a project keeps that is not a record of its own, deleted with it.
-const LEFTOVERS: [&str; 20] = [
-    "DELETE FROM api_keys WHERE project = ?1",
-    "DELETE FROM route_passes WHERE project = ?1",
-    "DELETE FROM counters WHERE project = ?1",
-    "DELETE FROM log_sinks WHERE project = ?1",
-    "DELETE FROM prices WHERE project = ?1",
-    "DELETE FROM budget_marks WHERE project = ?1",
-    "DELETE FROM registry_logins WHERE project = ?1",
-    "DELETE FROM admission_hooks WHERE project = ?1",
-    "DELETE FROM credentials WHERE project = ?1",
-    "DELETE FROM function_call_steps
-        WHERE call IN (SELECT id FROM function_calls WHERE project = ?1)",
-    "DELETE FROM function_call_messages
-        WHERE call IN (SELECT id FROM function_calls WHERE project = ?1)",
-    "DELETE FROM function_calls WHERE project = ?1",
-    "DELETE FROM bundles WHERE project = ?1",
-    "DELETE FROM checkpoint_keys WHERE project = ?1",
-    "DELETE FROM checkpoint_volume_keys
-        WHERE checkpoint IN (SELECT id FROM checkpoints WHERE project = ?1)",
-    "DELETE FROM volume_keys WHERE project = ?1",
-    "DELETE FROM ledger_keys WHERE project = ?1",
-    "DELETE FROM project_keys WHERE project = ?1",
-    "DELETE FROM owned WHERE project = ?1",
-    "DELETE FROM faults WHERE project = ?1",
-];
 
 // Deepest first, so that one pass deletes a purged subtree from the bottom up.
 const REMOVING: &str = "
@@ -414,6 +266,10 @@ impl ControllerStore {
     pub fn find_project(&self, target: impl Into<Target<ProjectId>>) -> Result<Project> {
         let project = self.lookup(target.into())?;
         self.present(project)
+    }
+
+    pub fn project_exists(&self, project: ProjectId) -> Result<bool> {
+        Ok(get(&self.connection, project)?.is_some())
     }
 
     // The project and the projects above it, for finding what they share.
@@ -746,12 +602,12 @@ impl ControllerStore {
 
         quota::check_removal(&project)?;
 
-        let remaining = remaining(&tx, project.id)?;
+        let remaining = contents::remaining(&tx, project.id)?;
         if !remaining.is_empty() {
             return Err(StoreError::conflict(format!(
                 "project {} still holds {}; remove them or purge the project",
                 project.name,
-                describe(&remaining)
+                contents::describe(&remaining)
             )));
         }
 
@@ -819,37 +675,13 @@ fn delete(connection: &Connection, project: ProjectId) -> Result<()> {
     oidc::remove_project_providers(connection, project)?;
     access::remove_project(connection, project)?;
     profiles::remove_owned(connection, project)?;
-    for sql in LEFTOVERS {
-        records::execute(connection, sql, [project])?;
-    }
-
+    contents::delete_leftovers(connection, project)?;
     records::execute(connection, DELETE_PROJECT, [project])?;
     Ok(())
 }
 
-fn describe(remaining: &[Dependents]) -> String {
-    remaining
-        .iter()
-        .map(|entry| format!("{} {}", entry.kind, entry.names.join(", ")))
-        .collect::<Vec<_>>()
-        .join("; ")
-}
-
-fn remaining(connection: &Connection, project: ProjectId) -> Result<Vec<Dependents>> {
-    let mut found = Vec::new();
-    for (kind, query) in CONTENTS {
-        let names: Vec<String> = records::values(connection, query, [project])?;
-        if !names.is_empty() {
-            found.push(Dependents {
-                kind: kind.to_owned(),
-                names,
-            });
-        }
-    }
-    Ok(found)
-}
-
 mod budgets;
+pub(crate) mod contents;
 pub(crate) mod policy;
 mod purge;
 pub(crate) mod quota;

@@ -510,7 +510,7 @@ pub(crate) async fn authenticate(
 const MAX_FILTERED_BYTES: usize = 64 * 1024 * 1024;
 
 // Keeps the items of a listed kind that the caller holds the action on, by
-// their ID or name. A reply that is not a list is refused.
+// their ID, which a secret has inside its reference. A reply that is not a list is refused.
 async fn only_visible(response: Response, visible: &BTreeSet<String>) -> Result<Response> {
     if !response.status().is_success() {
         return Ok(response);
@@ -526,8 +526,8 @@ async fn only_visible(response: Response, visible: &BTreeSet<String>) -> Result<
     let kept: Vec<serde_json::Value> = items
         .into_iter()
         .filter(|item| {
-            ["id", "name"].iter().any(|field| {
-                item.get(field)
+            ["/id", "/reference/id"].iter().any(|field| {
+                item.pointer(field)
                     .and_then(serde_json::Value::as_str)
                     .is_some_and(|value| visible.contains(value))
             })

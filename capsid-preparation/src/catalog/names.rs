@@ -71,6 +71,11 @@ impl Controller {
                 Some(named) if !known && local.published => {
                     shared.insert(named.key.clone(), named);
                 }
+                // A removed project takes its names with it.
+                None if !store.project_exists(local.key.project)? => {
+                    self.names.known.remove(&local.key);
+                    self.catalog.remove_name(&local.key)?;
+                }
                 None if !known && local.published => self.catalog.remove_name(&local.key)?,
                 // New here, so it replaces what is in the store once it is ready.
                 _ => put.extend(finished(local)),

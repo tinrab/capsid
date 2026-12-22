@@ -2,7 +2,11 @@ use capsid_core::{Category, testing::Result};
 use capsid_database::records;
 use capsid_model::{
     DesiredState, InstanceSpec, ObservedState, OperationKind, ProjectId, RequestId, RevisionId,
-    RunSpec, Valid, VolumeMount, checkpoint, ledger, pool, private_network,
+    RunSpec, Valid, VolumeMount,
+    api::RegistryLogin,
+    checkpoint,
+    kms::{KeySpec, KeyType},
+    ledger, pool, private_network,
     profile::{Ceiling, LimitsUpdate, ProfileUpdate},
     project::{CreateRequest, Limit, Project, Suspension, UpdateRequest},
     run::RunSource,
@@ -871,6 +875,45 @@ fn test_a_purge_records_what_holds_it_up() -> Result {
     // The ledger goes, and with it the last record, so the project goes too.
     assert_eq!(purge_pass(&mut store, 30)?.len(), 1);
     assert!(store.find_project(team.id).is_err());
+    Ok(())
+}
+
+#[test]
+fn test_a_project_with_only_keys_is_not_empty_and_a_purge_removes_what_names_secrets() -> Result {
+    let (mut store, keyring, project) = testing::keyed_project()?;
+    store.create_kms_key(
+        &keyring,
+        Valid::create(KeySpec {
+            name: testing::valid_name("orders"),
+            key_type: KeyType::Aes256Gcm,
+            rotate_every_ms: None,
+        })?,
+        UnixMillis::from_ms(1),
+    )?;
+    let refused = store.remove_project(project);
+    assert!(
+        matches!(&refused, Err(error) if error.to_string().contains("KMS keys orders")),
+        "{refused:?}"
+    );
+
+    store.put_secret(
+        RequestId::new(),
+        &keyring,
+        "registry",
+        None,
+        b"password",
+        UnixMillis::from_ms(1),
+    )?;
+    store.put_registry_login(&RegistryLogin {
+        registry: "registry.example".into(),
+        username: "robot".into(),
+        secret: "registry".into(),
+    })?;
+    store.set_scope(Scope::All);
+    store.begin_project_removal(project, RequestId::new(), UnixMillis::from_ms(2))?;
+    assert_eq!(purge_pass(&mut store, 10)?.len(), 1);
+    assert!(store.list_kms_keys()?.is_empty());
+    assert!(store.list_registry_logins()?.is_empty());
     Ok(())
 }
 

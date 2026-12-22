@@ -5,8 +5,9 @@ use capsid_host::StateRoot;
 use capsid_model::{
     RequestId,
     image::{BUILD_IMAGE, PreparedRecord},
-    project::queue_share,
+    project::{CreateRequest, queue_share},
     script::HOST_IMAGE,
+    time::UnixMillis,
 };
 use capsid_protocol::image::ImageDefaults;
 use capsid_runtime::testing;
@@ -248,10 +249,20 @@ fn finish_import(
     name: &str,
     content: &[u8],
 ) -> Result<PreparationId> {
+    finish_import_in(ProjectId::DEFAULT, root, images, name, content)
+}
+
+fn finish_import_in(
+    project: ProjectId,
+    root: &StateRoot,
+    images: &mut Controller,
+    name: &str,
+    content: &[u8],
+) -> Result<PreparationId> {
     let archive = ContentDigest::of(content);
     fs::write(root.artifact(&archive), content)?;
     let mut job = images.import(
-        ProjectId::DEFAULT,
+        project,
         ImportRequest {
             request_id: RequestId::new(),
             archive,
@@ -335,6 +346,43 @@ fn test_image_names_follow_the_lead() -> Result {
     first.lookup(&own, "late", None)?;
     first.reconcile_names(&mut store)?;
     assert_eq!(store.named_images()?.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn test_a_removed_project_takes_its_image_names_with_it() -> Result {
+    let temporary = tempfile::tempdir()?;
+    let (root, assets) = catalog_root(&temporary)?;
+    let mut images = open(&root, &assets)?;
+    let mut store = store()?;
+    let team = store
+        .create_project(
+            &CreateRequest {
+                request_id: RequestId::new(),
+                path: "team".into(),
+                kind: None,
+                profile: None,
+                labels: Default::default(),
+            },
+            UnixMillis::from_ms(1),
+        )?
+        .id;
+    store.commits().lead();
+    finish_import(&root, &mut images, "app", b"app")?;
+    finish_import_in(team, &root, &mut images, "tool", b"tool")?;
+    images.reconcile_names(&mut store)?;
+    assert_eq!(store.named_images()?.len(), 2);
+
+    store.remove_project(team)?;
+    images.reconcile_names(&mut store)?;
+    images.reconcile_names(&mut store)?;
+    let names: Vec<_> = store
+        .named_images()?
+        .into_iter()
+        .map(|named| named.key.name)
+        .collect();
+    assert_eq!(names, ["app"]);
+    assert!(images.lookup(&Lineage::top(team), "tool", None).is_err());
     Ok(())
 }
 

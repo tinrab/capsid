@@ -20,7 +20,7 @@ use rusqlite::{Connection, params, types::FromSql};
 use crate::{
     controller::{
         ControllerStore, authorities, oidc,
-        projects::{self, owner_column},
+        projects::{self, contents, owner_column},
         workloads,
     },
     receipts::{self, RequestKind},
@@ -85,45 +85,16 @@ const PRUNE_EXPIRED: &str = "
     DELETE FROM relationships WHERE rowid IN (
         SELECT rowid FROM relationships WHERE expires_at <= ?1 LIMIT ?2)";
 
-// Relationships on records that are gone; a record created later under the
-// same name is a new object with a new ID.
-const PRUNE_ORPHANS: &str = "
+// Grants to subjects that are gone.
+const PRUNE_SUBJECTS: &str = "
     DELETE FROM relationships WHERE rowid IN (
         SELECT r.rowid FROM relationships r WHERE
-            (r.object_kind = 'instance' AND NOT EXISTS (SELECT 1 FROM instances o
-                WHERE o.id = r.object_id AND o.state <> 'removed'))
-            OR (r.object_kind = 'workload' AND NOT EXISTS (SELECT 1 FROM workloads o
-                WHERE o.id = r.object_id AND o.name IS NOT NULL))
-            OR (r.object_kind = 'job_group' AND NOT EXISTS (SELECT 1 FROM job_groups o
-                WHERE o.id = r.object_id AND o.name IS NOT NULL))
-            OR (r.object_kind = 'pool' AND NOT EXISTS (SELECT 1 FROM sandbox_pools o
-                WHERE o.id = r.object_id AND o.name IS NOT NULL))
-            OR (r.object_kind = 'function' AND NOT EXISTS (SELECT 1 FROM functions o
-                WHERE o.id = r.object_id AND o.name IS NOT NULL))
-            OR (r.object_kind = 'volume' AND NOT EXISTS (SELECT 1 FROM volumes o
-                WHERE o.id = r.object_id AND o.state <> 'removed'))
-            OR (r.object_kind = 'backup' AND NOT EXISTS (SELECT 1 FROM volume_backups o
-                WHERE o.id = r.object_id))
-            OR (r.object_kind = 'checkpoint' AND NOT EXISTS (SELECT 1 FROM checkpoints o
-                WHERE o.id = r.object_id AND o.state <> 'deleted'))
-            OR (r.object_kind = 'network' AND NOT EXISTS (SELECT 1 FROM private_networks o
-                WHERE o.id = r.object_id AND o.name IS NOT NULL))
-            OR (r.object_kind = 'ledger' AND NOT EXISTS (SELECT 1 FROM ledgers o
-                WHERE o.id = r.object_id AND o.name IS NOT NULL))
-            OR (r.object_kind = 'dataset' AND NOT EXISTS (SELECT 1 FROM datasets o
-                WHERE o.id = r.object_id))
-            OR (r.object_kind = 'workspace' AND NOT EXISTS (SELECT 1 FROM workspaces o
-                WHERE o.id = r.object_id AND o.state <> 'removed'))
-            OR (r.object_kind = 'kind' AND NOT EXISTS (SELECT 1 FROM kinds o
-                WHERE o.id = r.object_id))
-            OR (r.object_kind = 'object' AND NOT EXISTS (SELECT 1 FROM custom_objects o
-                WHERE o.kind || '/' || o.id = r.object_id))
-            OR (r.object_kind = 'secret' AND NOT EXISTS (SELECT 1 FROM managed_secrets o
-                WHERE o.name = r.object_id AND o.project = r.project))
-            OR (r.subject_kind = 'token' AND NOT EXISTS (SELECT 1 FROM api_tokens t
+            (r.subject_kind = 'token' AND NOT EXISTS (SELECT 1 FROM api_tokens t
                 WHERE t.id = r.subject_id))
             OR (r.subject_kind = 'workload' AND NOT EXISTS (SELECT 1 FROM workloads w
                 WHERE w.id = r.subject_id AND w.state = 'active'))
+            OR (r.subject_kind = 'script' AND NOT EXISTS (SELECT 1 FROM scripts s
+                WHERE s.id = r.subject_id AND s.state <> 'removed'))
             OR (r.subject_kind = 'ssh' AND NOT EXISTS (SELECT 1 FROM authorities a
                 WHERE r.subject_id LIKE a.id || '/%'))
             OR (r.subject_kind IN ('person', 'group') AND NOT EXISTS (
@@ -231,217 +202,6 @@ const CALL: &str = concat!(
     in_scope!("f.project", "?2"),
     ")"
 );
-
-// The query that finds a record of `kind` by ID or name, with its ID, project,
-// and name. An ID finds a record in any state, so that a client can follow a
-// removal to its end and retry a request that removed it; a name finds only a
-// record that still holds it.
-fn record_query(kind: ObjectKind) -> Option<(Resource, &'static str)> {
-    Some(match kind {
-        ObjectKind::Instance => (
-            Resource::Instance,
-            concat!(
-                "SELECT id, project, name FROM instances
-            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed'))
-                AND (",
-                in_scope!("?2"),
-                ")"
-            ),
-        ),
-        ObjectKind::Workload => (
-            Resource::Workload,
-            concat!(
-                "SELECT id, project, name FROM workloads
-            WHERE (id = ?1 OR name = ?1)
-                AND (",
-                in_scope!("?2"),
-                ")"
-            ),
-        ),
-        ObjectKind::JobGroup => (
-            Resource::JobGroup,
-            concat!(
-                "SELECT id, project, name FROM job_groups
-            WHERE (id = ?1 OR name = ?1)
-                AND (",
-                in_scope!("?2"),
-                ")"
-            ),
-        ),
-        ObjectKind::Pool => (
-            Resource::Pool,
-            concat!(
-                "SELECT id, project, name FROM sandbox_pools
-            WHERE (id = ?1 OR name = ?1)
-                AND (",
-                in_scope!("?2"),
-                ")"
-            ),
-        ),
-        ObjectKind::Function => (
-            Resource::Function,
-            concat!(
-                "SELECT id, project, name FROM functions
-            WHERE (id = ?1 OR name = ?1)
-                AND (",
-                in_scope!("?2"),
-                ")"
-            ),
-        ),
-        ObjectKind::Durable => (
-            Resource::Durable,
-            concat!(
-                "SELECT id, project, name FROM durable_classes
-            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed'))
-                AND (",
-                in_scope!("?2"),
-                ")"
-            ),
-        ),
-        ObjectKind::Script => (
-            Resource::Script,
-            concat!(
-                "SELECT id, project, name FROM scripts
-            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed'))
-                AND (",
-                in_scope!("?2"),
-                ")"
-            ),
-        ),
-        ObjectKind::Volume => (
-            Resource::Volume,
-            concat!(
-                "SELECT id, project, name FROM volumes
-            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed'))
-                AND (",
-                in_scope!("?2"),
-                ")"
-            ),
-        ),
-        ObjectKind::Backup => (
-            Resource::Backup,
-            concat!(
-                "SELECT id, project, name FROM volume_backups
-            WHERE (id = ?1 OR name = ?1)
-                AND (",
-                in_scope!("?2"),
-                ")"
-            ),
-        ),
-        ObjectKind::Checkpoint => (
-            Resource::Checkpoint,
-            concat!(
-                "SELECT id, project, name FROM checkpoints
-            WHERE (id = ?1 OR (name = ?1 AND state <> 'deleted'))
-                AND (",
-                in_scope!("?2"),
-                ")"
-            ),
-        ),
-        ObjectKind::Network => (
-            Resource::PrivateNetwork,
-            concat!(
-                "SELECT id, project, name FROM private_networks
-            WHERE (id = ?1 OR name = ?1)
-                AND (",
-                in_scope!("?2"),
-                ")"
-            ),
-        ),
-        ObjectKind::Ledger => (
-            Resource::Ledger,
-            concat!(
-                "SELECT id, project, name FROM ledgers
-            WHERE (id = ?1 OR name = ?1)
-                AND (",
-                in_scope!("?2"),
-                ")"
-            ),
-        ),
-        ObjectKind::Fault => (
-            Resource::Fault,
-            concat!(
-                "SELECT id, project, id FROM faults
-            WHERE id = ?1
-                AND (",
-                in_scope!("?2"),
-                ")"
-            ),
-        ),
-        ObjectKind::Bucket => (
-            Resource::Bucket,
-            concat!(
-                "SELECT id, project, name FROM buckets
-            WHERE (id = ?1 OR name = ?1)
-                AND (",
-                in_scope!("?2"),
-                ")"
-            ),
-        ),
-        ObjectKind::Kms => (
-            Resource::KmsKey,
-            concat!(
-                "SELECT id, project, name FROM kms_keys
-            WHERE (id = ?1 OR name = ?1)
-                AND (",
-                in_scope!("?2"),
-                ")"
-            ),
-        ),
-        ObjectKind::Ca => (
-            Resource::Authority,
-            concat!(
-                "SELECT id, project, name FROM authorities
-            WHERE (id = ?1 OR name = ?1)
-                AND (",
-                in_scope!("?2"),
-                ")"
-            ),
-        ),
-        ObjectKind::Dataset => (
-            Resource::Dataset,
-            concat!(
-                "SELECT id, project, name FROM datasets
-            WHERE (id = ?1 OR name = ?1)
-                AND (",
-                in_scope!("?2"),
-                ")"
-            ),
-        ),
-        ObjectKind::Workspace => (
-            Resource::Workspace,
-            concat!(
-                "SELECT id, project, name FROM workspaces
-            WHERE (id = ?1 OR (name = ?1 AND state <> 'removed'))
-                AND (",
-                in_scope!("?2"),
-                ")"
-            ),
-        ),
-        ObjectKind::Oidc => (
-            Resource::OidcProvider,
-            concat!(
-                "SELECT id, project, name FROM oidc_providers
-            WHERE (id = ?1 OR name = ?1)
-                AND (",
-                in_scope!("?2"),
-                ")"
-            ),
-        ),
-        // A secret is named, not numbered, within its project.
-        ObjectKind::Secret => (
-            Resource::Secret,
-            concat!(
-                "SELECT name, project, name FROM managed_secrets
-            WHERE name = ?1
-                AND (",
-                in_scope!("?2"),
-                ")"
-            ),
-        ),
-        _ => return None,
-    })
-}
 
 // What a subject may do with one action: everything in the scope it asked
 // about, some records of the action's kind, or nothing.
@@ -611,8 +371,8 @@ fn holds(
 
 pub(crate) fn prune(connection: &Connection, now: UnixMillis) -> Result<()> {
     records::execute(connection, PRUNE_EXPIRED, params![now, PRUNE_BATCH])?;
-    records::execute(connection, PRUNE_ORPHANS, [PRUNE_BATCH])?;
-    Ok(())
+    records::execute(connection, PRUNE_SUBJECTS, [PRUNE_BATCH])?;
+    contents::prune_grants(connection, PRUNE_BATCH)
 }
 
 pub(crate) fn insert(
@@ -830,10 +590,10 @@ impl ControllerStore {
                 })
             }
             (kind, Some(name)) => {
-                let (resource, query) = record_query(kind).ok_or_else(|| {
+                let record = contents::record_of(kind).ok_or_else(|| {
                     StoreError::invalid(format!("roles are not granted on one {kind}"))
                 })?;
-                self.resolve_record(kind, resource, query, name)
+                self.resolve_record(kind, record.resource, record.find, name)
             }
             (kind, None) => Err(StoreError::invalid(format!("name the {kind}"))),
         }
@@ -926,7 +686,7 @@ impl ControllerStore {
         query: &str,
         target: &str,
     ) -> Result<Resolved> {
-        let found: Vec<(String, ProjectId, Option<String>)> = records::rows(
+        let found: Vec<(String, Option<ProjectId>, Option<String>)> = records::rows(
             &self.connection,
             query,
             params![target, self.scope.glob()],
@@ -939,7 +699,7 @@ impl ControllerStore {
                     kind,
                     id: id.clone(),
                 },
-                project: Some(*project),
+                project: *project,
                 name: name.clone().unwrap_or_else(|| id.clone()),
             }),
             _ => Err(StoreError::conflict(format!(
