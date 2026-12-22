@@ -25,9 +25,12 @@ pub struct CallCounter(Arc<Shared>);
 #[derive(Default)]
 struct Shared {
     calls: Mutex<Calls>,
+
     // Of the active ones, those that came through an edge.
     from_edges: Mutex<BTreeMap<AttemptId, u32>>,
+
     changed: watch::Sender<()>,
+
     routed: watch::Sender<()>,
 }
 
@@ -111,6 +114,7 @@ impl CallCounter {
 
 pub(crate) struct WaitingCall {
     counter: CallCounter,
+
     wakes: Wakes,
 }
 
@@ -123,6 +127,7 @@ impl Drop for WaitingCall {
 
 pub(crate) struct OpenCall {
     counter: CallCounter,
+
     attempt: AttemptId,
 }
 
@@ -136,6 +141,7 @@ impl Drop for OpenCall {
 
 pub(crate) struct OpenEdgeCall {
     position: u32,
+
     call: OpenCall,
 }
 

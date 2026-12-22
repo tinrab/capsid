@@ -70,8 +70,11 @@ const BINARY: &str = "application/octet-stream";
 // What a registry route knows about its caller.
 struct Member {
     peer: PeerDigest,
+
     epoch: NonZeroU64,
+
     transport: Option<PeerId>,
+
     now: Moment,
 }
 
@@ -80,8 +83,11 @@ type Reply = Response<Full<Bytes>>;
 // A request to one route, before its caller is admitted.
 pub(crate) struct Received<'a> {
     request: Request<Incoming>,
+
     route: Route,
+
     peer: Option<PeerDigest>,
+
     connection: &'a Connection,
 }
 

@@ -58,18 +58,24 @@ use crate::{
 #[serde(deny_unknown_fields)]
 pub(crate) struct WorkerPoll {
     pub session: WorkerSession,
+
     // The last command the worker accepted.
     pub receipt: Option<Receipt>,
+
     // Digests of what the worker holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volumes: Option<ContentDigest>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_networks: Option<ContentDigest>,
+
     // The GPUs that the worker knows to be out of service, and why.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub withdrawn_gpus: BTreeMap<String, String>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_routes: Option<ContentDigest>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edge: Option<ContentDigest>,
 }
@@ -78,21 +84,29 @@ pub(crate) struct WorkerPoll {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Polled {
     pub session: WorkerSession,
+
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<Command>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volumes: Option<Snapshot>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_networks: Option<Vec<Network>>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub withdrawn_gpus: Option<BTreeMap<String, String>>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_routes: Option<RouteTable>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edge: Option<Share>,
+
     // Why the worker keeps the routes, or the share of the edge, that it has.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<String>,
+
     // Instances the worker runs that a restored controller never made.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub strays: Vec<InstanceId>,
@@ -118,6 +132,7 @@ impl Polled {
 // An answer, and whether a change of routes may put something in it.
 pub(crate) struct Held {
     pub polled: Polled,
+
     pub routed: bool,
 }
 
@@ -126,8 +141,10 @@ pub(crate) struct Held {
 #[serde(deny_unknown_fields)]
 pub(crate) struct WorkerReport {
     pub session: WorkerSession,
+
     // Observations may follow a command whose receipt no poll has carried yet.
     pub receipt: Option<Receipt>,
+
     pub changes: Changes,
 }
 
@@ -136,32 +153,43 @@ pub(crate) struct WorkerReport {
 pub(crate) struct Changes {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub observations: Vec<Observation>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volumes: Option<remote::Report>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calls: Option<Calls>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<BTreeMap<AttemptId, Usage>>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub traffic: Option<Traffic>,
+
     // Shards that the worker claimed and copied to their new replicas.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shards_settled: Vec<Settled>,
+
     // The durable sandboxes here that requests reached since the last report.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub durables: Vec<Activity>,
+
     // The alarms that the storage of durable sandboxes here now holds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alarms: Vec<KeyAlarm>,
+
     // What the durable shards here hold and did since the last report taken.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shards: Option<ShardReport>,
+
     // Ledgers whose new sequencer here aligned their replicas.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ledgers_settled: Vec<LedgerSettled>,
+
     // Where the ledgers sequenced here stand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ledgers: Option<LedgerReport>,
+
     // The running sandboxes here that may sleep, with when each was last busy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub busy: Option<BTreeMap<AttemptId, Option<UnixMillis>>>,
@@ -171,7 +199,9 @@ pub(crate) struct Changes {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Reported {
     pub session: WorkerSession,
+
     pub acknowledged: Vec<ObservationAck>,
+
     // Observations the controller refused, which don't hold up the others.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused: Vec<Refusal>,
@@ -181,7 +211,9 @@ pub(crate) struct Reported {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ObservationAck {
     pub instance: InstanceId,
+
     pub attempt: AttemptId,
+
     pub sequence: NonZeroU64,
 }
 
@@ -189,6 +221,7 @@ pub(crate) struct ObservationAck {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Refusal {
     pub instance: InstanceId,
+
     pub reason: String,
 }
 
@@ -197,6 +230,7 @@ pub(crate) struct Refusal {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ImageRequest {
     pub session: WorkerSession,
+
     pub instance: InstanceId,
 }
 
@@ -204,7 +238,9 @@ pub(crate) struct ImageRequest {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Image {
     pub instance: InstanceId,
+
     pub id: ContentDigest,
+
     #[serde(with = "capsid_core::encoding")]
     pub manifest: Vec<u8>,
 }
@@ -224,9 +260,12 @@ pub(crate) enum Artifact {
 #[serde(deny_unknown_fields)]
 pub(crate) struct VolumeChunk {
     pub session: WorkerSession,
+
     // The worker's new allocation, whose source the chunk comes from.
     pub volume: VolumeId,
+
     pub part: Part,
+
     pub offset: u64,
 }
 
@@ -234,8 +273,11 @@ pub(crate) struct VolumeChunk {
 #[serde(deny_unknown_fields)]
 pub(crate) struct CheckpointChunk {
     pub session: WorkerSession,
+
     pub checkpoint: CheckpointId,
+
     pub part: Part,
+
     pub offset: u64,
 }
 
@@ -243,7 +285,9 @@ pub(crate) struct CheckpointChunk {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Upload {
     pub session: WorkerSession,
+
     pub subject: Subject,
+
     pub step: Step,
 }
 
@@ -251,7 +295,9 @@ pub(crate) struct Upload {
 // and, once the files are complete, their record as finished.
 pub(crate) struct UploadCheck {
     pub session: WorkerSession,
+
     pub subject: Subject,
+
     pub progress: Progress,
 }
 
@@ -277,8 +323,11 @@ pub(crate) enum Subject {
 #[serde(deny_unknown_fields)]
 pub(crate) struct BundleChunk {
     pub session: WorkerSession,
+
     pub instance: InstanceId,
+
     pub bundle: ContentDigest,
+
     pub offset: u64,
 }
 
@@ -287,10 +336,14 @@ pub(crate) struct BundleChunk {
 #[serde(deny_unknown_fields)]
 pub(crate) struct DatasetChunk {
     pub session: WorkerSession,
+
     pub instance: InstanceId,
+
     pub version: Key,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<ContentDigest>,
+
     pub offset: u64,
 }
 
@@ -299,7 +352,9 @@ pub(crate) struct DatasetChunk {
 #[serde(deny_unknown_fields)]
 pub(crate) struct DatasetUpload {
     pub session: WorkerSession,
+
     pub output: Output,
+
     pub step: DatasetStep,
 }
 
@@ -318,7 +373,9 @@ pub(crate) enum DatasetStep {
 // version, records it. The reply is the most that the project may have here.
 pub(crate) struct DatasetCheck {
     pub session: WorkerSession,
+
     pub output: Output,
+
     pub step: DatasetChecked,
 }
 
@@ -332,14 +389,19 @@ pub(crate) enum DatasetChecked {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Asset {
     pub session: WorkerSession,
+
     pub instance: InstanceId,
+
     pub image: ContentDigest,
+
     pub digest: ContentDigest,
+
     pub offset: u64,
 }
 
 pub(crate) struct Caller {
     pub peer: PeerDigest,
+
     pub epoch: NonZeroU64,
 }
 
@@ -352,6 +414,7 @@ pub(crate) trait WorkerCall: Send + 'static {
 
 pub(crate) struct WorkerRequest<C> {
     pub caller: Caller,
+
     pub call: C,
 }
 
@@ -537,6 +600,7 @@ impl WorkerCall for LogSinksRequest {
 
 pub(crate) struct DirectCall {
     pub request: direct::DirectRequest,
+
     pub broker: Arc<Broker>,
 }
 
@@ -582,7 +646,9 @@ impl WorkerCall for EgressCall {
 
 pub(crate) struct WorkspaceDataCheck {
     pub peer: PeerDigest,
+
     pub source: Source,
+
     pub node: NodeId,
 }
 
@@ -608,6 +674,7 @@ impl Request for WorkspaceDataCheck {
 
 pub(crate) struct AttachmentCheck {
     pub target: Destination,
+
     pub access: Access,
 }
 

@@ -19,6 +19,7 @@ const INTERVAL: Duration = Duration::from_secs(5);
 #[derive(Default)]
 pub(crate) struct UsageSampler {
     cpu_times: BTreeMap<AttemptId, Duration>,
+
     at: Option<Instant>,
 }
 

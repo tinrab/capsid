@@ -58,16 +58,27 @@ static PEER_ERRORS: ErrorLog = ErrorLog::new("peer attachment");
 
 pub struct Service {
     root: StateRoot,
+
     authority: Authority,
+
     identity: RwLock<Option<Arc<Identity>>>,
+
     pub attachments: Arc<Broker>,
+
     pub keyring: Keyring,
+
     listener: Mutex<Option<Listener>>,
+
     operations: Operations,
+
     execution: Arc<OnceLock<ExecutionHandle>>,
+
     api: Slot,
+
     peer_streams: Mutex<JoinSet<Result<()>>>,
+
     peer_stop: CancellationToken,
+
     controllers: Arc<ControllerConnections>,
 }
 
@@ -379,6 +390,7 @@ impl Service {
 // The proxy's binding to a peer, and the agent process that holds it.
 struct ProxyPeer {
     binding: Binding,
+
     actor: AgentTag,
 }
 

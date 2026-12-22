@@ -22,6 +22,7 @@ const REPEAT_INTERVAL: Duration = Duration::from_millis(200);
 // Asks the leader for work, which it answers as soon as there is some.
 pub(crate) struct Commands {
     handles: Handles,
+
     status: Status,
 }
 

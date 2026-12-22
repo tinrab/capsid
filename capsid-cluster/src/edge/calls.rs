@@ -26,6 +26,7 @@ const STREAM_INTERVAL: Duration = Duration::from_millis(20);
 #[serde(deny_unknown_fields)]
 pub(crate) struct RouteCallRequest {
     pub session: WorkerSession,
+
     pub call: RouteCall,
 }
 

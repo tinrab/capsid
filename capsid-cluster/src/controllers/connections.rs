@@ -38,6 +38,7 @@ const CREDENTIAL_REFRESH: Duration = Duration::from_secs(60);
 #[derive(Clone)]
 struct Cached {
     expires_at: UnixMillis,
+
     issued: capsid_identity::Issued,
 }
 
@@ -60,7 +61,9 @@ impl capsid_raft::Transport for RaftPeers {
 
 pub struct ControllerConnections {
     root: StateRoot,
+
     credentials: Mutex<Option<Cached>>,
+
     idle: Mutex<BTreeMap<SocketAddr, Sender>>,
 }
 

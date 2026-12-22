@@ -41,7 +41,9 @@ const MAX_TRANSFERS: usize = 16;
 #[derive(Clone)]
 struct Operations {
     general: Arc<Semaphore>,
+
     transfers: Arc<Semaphore>,
+
     egress: Arc<Semaphore>,
 }
 
@@ -95,7 +97,9 @@ impl Operations {
 // Whether this controller serves nodes now, and under which epoch.
 struct Lead {
     leadership: Leadership,
+
     leading: AtomicBool,
+
     epoch: AtomicU64,
 }
 
@@ -114,25 +118,42 @@ impl Lead {
 #[derive(Clone)]
 struct Connection {
     lead: Arc<Lead>,
+
     // Files that an upload is writing to.
     uploads: Arc<Mutex<HashSet<Subject>>>,
+
     // Open connections of each certificate.
     clients: Arc<Mutex<HashMap<PeerDigest, usize>>>,
+
     // Set on a connection that only gets this answer.
     refusal: Option<&'static str>,
+
     root: Arc<StateRoot>,
+
     authority: Authority,
+
     identity: Arc<Identity>,
+
     operations: Operations,
+
     epoch: NonZeroU64,
+
     execution: Arc<OnceLock<ExecutionHandle>>,
+
     api: Slot,
+
     attachments: Arc<Broker>,
+
     keyring: Keyring,
+
     transport_peer: Option<control::Peer>,
+
     transport_protocol: Option<&'static str>,
+
     certificate: Option<Arc<Vec<u8>>>,
+
     leading: bool,
+
     leader: Option<String>,
 }
 

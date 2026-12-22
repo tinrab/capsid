@@ -81,15 +81,21 @@ const CONTROLLER_IDLE: Duration = Duration::from_secs(30);
 
 pub(crate) struct Listener {
     artifacts: ServiceTask<Error>,
+
     unsealing: ServiceTask<Error>,
+
     task: ServiceTask<Error>,
 }
 
 struct Accepting {
     connection: Connection,
+
     acceptor: TlsAcceptor,
+
     permits: Arc<Semaphore>,
+
     refused: Arc<Semaphore>,
+
     ingress: Arc<Semaphore>,
 }
 
@@ -444,6 +450,7 @@ pub(crate) fn acceptor(identity: &Identity) -> Result<TlsAcceptor> {
 // Counts the connections of one certificate while it lives.
 struct NodeClient {
     clients: Arc<Mutex<HashMap<PeerDigest, usize>>>,
+
     peer: PeerDigest,
 }
 

@@ -25,6 +25,7 @@ pub(crate) trait SessionWork<S>: Send + 'static {
 
 pub(crate) struct SessionPoller<S> {
     session: watch::Sender<Option<S>>,
+
     task: ServiceTask<Error>,
 }
 

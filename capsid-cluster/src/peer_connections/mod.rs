@@ -171,6 +171,7 @@ impl Shared {
 // Forgets a request that was answered or abandoned.
 struct Waiting<'a> {
     shared: &'a Shared,
+
     id: u64,
 }
 

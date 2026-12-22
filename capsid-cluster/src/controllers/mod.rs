@@ -26,8 +26,11 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub struct JoinRequest {
     token: String,
+
     node: NodeId,
+
     address: SocketAddr,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     api: Option<SocketAddr>,
 }
@@ -36,7 +39,9 @@ pub struct JoinRequest {
 #[serde(deny_unknown_fields)]
 pub struct JoinReply {
     member: u64,
+
     epoch: String,
+
     identity: Identity,
 }
 

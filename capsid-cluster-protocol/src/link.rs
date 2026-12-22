@@ -38,16 +38,20 @@ pub struct Link {
 
 struct Shared {
     root: StateRoot,
+
     state: Mutex<State>,
 }
 
 #[derive(Default)]
 struct State {
     certificate: Option<String>,
+
     // The controller that answered last.
     leader: Option<Controller>,
+
     // The ones that didn't, whose hosts may be gone.
     silent: Vec<Controller>,
+
     open: Vec<Open>,
 }
 
@@ -79,8 +83,11 @@ impl State {
 #[derive(Clone)]
 struct Open {
     target: Controller,
+
     traffic: Traffic,
+
     sender: SendRequest<Full<Bytes>>,
+
     _connection: Arc<ServiceTask<Error>>,
 }
 

@@ -41,7 +41,9 @@ struct ReadRequest {
 // under way outlives the checkpoint's removal.
 struct Held {
     checkpoint: CheckpointId,
+
     manifest: Vec<u8>,
+
     files: BTreeMap<String, File>,
 }
 
@@ -126,8 +128,11 @@ where
 // which the holder keeps the files open.
 pub(crate) struct HolderReads {
     root: StateRoot,
+
     holder: NodeId,
+
     checkpoint: CheckpointId,
+
     connection: Option<Connection>,
 }
 

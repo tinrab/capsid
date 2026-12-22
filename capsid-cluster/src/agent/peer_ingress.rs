@@ -21,6 +21,7 @@ static STREAM_ERRORS: ErrorLog = ErrorLog::new("worker peer stream");
 
 pub(crate) struct PeerIngress {
     peer: PeerId,
+
     task: ServiceTask<Error>,
 }
 
@@ -83,9 +84,13 @@ impl PeerIngress {
 
 struct Streams {
     root: StateRoot,
+
     direct: Option<Context>,
+
     private: Option<Serving>,
+
     data_streams: usize,
+
     running: JoinSet<Result<()>>,
 }
 

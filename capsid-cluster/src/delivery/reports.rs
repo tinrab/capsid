@@ -65,7 +65,9 @@ const SETTLE_INTERVAL: Duration = Duration::from_millis(20);
 // session, puts them back.
 struct Drained<'a> {
     keys: &'a Keys,
+
     durables: Vec<Activity>,
+
     alarms: Vec<KeyAlarm>,
 }
 
@@ -94,15 +96,23 @@ impl Drop for Drained<'_> {
 // Tells the leader what changed here as soon as it does.
 pub(crate) struct Reports {
     handles: Handles,
+
     status: Status,
+
     // The volume facts that this session's leader has.
     volumes: Option<ContentDigest>,
+
     usage: UsageSampler,
+
     // The private calls that it last heard of, and when.
     sent: Option<(Calls, Instant)>,
+
     traffic: Every,
+
     activity: Every,
+
     shards: Every,
+
     ledgers: Every,
 }
 

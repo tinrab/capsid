@@ -45,6 +45,7 @@ const RESTART_DELAY: Duration = Duration::from_secs(5);
 // they need on the host.
 pub(crate) struct Announcer {
     report: Arc<Mutex<AddressReport>>,
+
     task: ServiceTask<Error>,
 }
 
@@ -88,16 +89,22 @@ impl Announcer {
 
 struct Keeper {
     root: StateRoot,
+
     identity: u32,
+
     shares: watch::Receiver<Arc<Share>>,
+
     edge: SharedAddresses,
+
     helper: Result<UpkeepProcess, Absence>,
+
     report: Arc<Mutex<AddressReport>>,
 }
 
 // Why there is no helper, and when to start the next one.
 struct Absence {
     until: Instant,
+
     reason: String,
 }
 
@@ -277,8 +284,11 @@ fn status(order: &Order, problem: Option<String>, told: Option<AddressStatus>) -
 // ends, for whatever reason this process died.
 struct UpkeepProcess {
     child: Child,
+
     input: ChildStdin,
+
     output: Lines<BufReader<ChildStdout>>,
+
     told: AddressReport,
 }
 

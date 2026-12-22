@@ -86,6 +86,7 @@ impl Credential {
 #[derive(Default)]
 pub struct Reported {
     nodes: Vec<Node>,
+
     controllers: BTreeSet<NodeId>,
 }
 
@@ -109,7 +110,9 @@ impl Reported {
 // say of them.
 pub struct AddressView<'a> {
     addresses: Vec<SharedAddress>,
+
     edges: Vec<Edge<'a>>,
+
     draining: BTreeSet<NodeId>,
 }
 

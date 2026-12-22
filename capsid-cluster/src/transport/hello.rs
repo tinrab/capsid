@@ -14,6 +14,7 @@ const MAX_HELLO_BYTES: usize = 64 * 1024;
 // were read.
 pub(crate) struct Hello<S> {
     protocols: Vec<Vec<u8>>,
+
     pub stream: S,
 }
 

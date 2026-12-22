@@ -186,8 +186,11 @@ pub(crate) async fn connect_peer(
 #[serde(deny_unknown_fields)]
 struct Call {
     source: ConnectRequest,
+
     service: ServiceId,
+
     backend: InstanceId,
+
     attempt: AttemptId,
 }
 

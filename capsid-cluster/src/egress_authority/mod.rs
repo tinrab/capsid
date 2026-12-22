@@ -23,6 +23,7 @@ pub const MAX_CALLS: usize = 16;
 // A reply body that erases its bytes and holds its call's permit until the reply is sent.
 pub struct SecretBody {
     value: Value,
+
     _permit: OwnedSemaphorePermit,
 }
 
@@ -66,6 +67,7 @@ pub(crate) fn denied() -> Error {
 
 pub(crate) struct EgressCall {
     pub request: AuthorityRequest,
+
     pub channel: AuthorityRoute,
 }
 
@@ -99,8 +101,11 @@ impl Reply {
 
 struct Owner<'a> {
     store: &'a mut ControllerStore,
+
     cluster: ClusterId,
+
     node: NodeId,
+
     now: UnixMillis,
 }
 

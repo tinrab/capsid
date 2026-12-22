@@ -48,7 +48,9 @@ pub(crate) async fn serve(received: Received<'_>) -> Result<Reply> {
 
 struct Attachment {
     connection: Connection,
+
     peer: PeerDigest,
+
     session: WorkerSession,
 }
 

@@ -36,10 +36,15 @@ pub enum Audience {
 
 struct Attributes {
     path: &'static str,
+
     method: Method,
+
     audience: Audience,
+
     traffic: Traffic,
+
     max_request_bytes: u64,
+
     max_reply_bytes: u64,
 }
 

@@ -33,8 +33,11 @@ enum Asked {
 // answer until the worker's next lookup takes it.
 pub(crate) struct LeaderKeys {
     link: MemberLink,
+
     session: watch::Receiver<Option<WorkerSession>>,
+
     runtime: Handle,
+
     asked: Arc<Mutex<HashMap<KeyRequest, Asked>>>,
 }
 

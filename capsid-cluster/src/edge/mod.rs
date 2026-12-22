@@ -337,8 +337,11 @@ pub(crate) fn fit(
 #[derive(Clone)]
 pub(crate) struct Shares {
     root: StateRoot,
+
     pub traffic: Uncounted,
+
     current: Arc<watch::Sender<Arc<Share>>>,
+
     table: Arc<watch::Sender<Arc<Table>>>,
 }
 
@@ -389,9 +392,13 @@ enum Call {
 // The edge's way to replicas through their workers.
 pub(crate) struct Replicas {
     shares: Shares,
+
     calls: CallCounter,
+
     link: MemberLink,
+
     session: watch::Receiver<Option<WorkerSession>>,
+
     certificates: Keeper,
 }
 

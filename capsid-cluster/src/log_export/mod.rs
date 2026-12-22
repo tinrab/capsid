@@ -158,34 +158,49 @@ pub(crate) fn find(
 // The output of an attempt that goes to a sink.
 struct Followed {
     record: WorkerRecord,
+
     source: Source,
+
     // Everything before it was taken by the sink.
     offset: u64,
+
     sending: bool,
 }
 
 struct Destination {
     access: SinkAccess,
+
     retry_at: Option<Instant>,
+
     delay: Duration,
+
     failure: Repeated,
 }
 
 // A batch on its way, with how far it takes each attempt.
 struct Sending {
     sink: ProjectId,
+
     offsets: Vec<(AttemptId, u64)>,
 }
 
 struct Exporter {
     root: StateRoot,
+
     link: MemberLink,
+
     session: watch::Receiver<Option<WorkerSession>>,
+
     followed: BTreeMap<AttemptId, Followed>,
+
     sinks: BTreeMap<ProjectId, Destination>,
+
     asked_at: Option<Instant>,
+
     posts: JoinSet<Result<()>>,
+
     sending: HashMap<task::Id, Sending>,
+
     failure: Repeated,
 }
 

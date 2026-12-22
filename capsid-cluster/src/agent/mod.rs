@@ -146,6 +146,7 @@ pub fn status(root: &StateRoot) -> Result<AgentStatus> {
 // The worker's controller session: its renewed membership and its heartbeats.
 struct ClientState {
     renewer: Renewer,
+
     heartbeats: Heartbeats,
 }
 
@@ -173,11 +174,17 @@ impl ClientState {
 
 struct Heartbeats {
     link: MemberLink,
+
     journal: WorkerJournal,
+
     tag: AgentTag,
+
     last_epoch: u64,
+
     session: Option<WorkerSession>,
+
     sequence: u64,
+
     pending: Option<Heartbeat>,
 }
 
@@ -438,9 +445,13 @@ async fn run_until_shutdown(agent: &mut Agent, services: &Services) -> Result<()
 
 struct Agent {
     root: StateRoot,
+
     reach: Reach,
+
     settings: Settings,
+
     client: ClientState,
+
     record: Record,
 }
 
@@ -575,22 +586,38 @@ impl Agent {
 // The worker's long-running services, each following the current controller session.
 struct Services {
     edge: Option<Edge>,
+
     announcer: Option<Announcer>,
+
     logs: ServiceTask<Error>,
+
     blobs: ServiceTask<Error>,
+
     // For the edge and the log export, which ask the leader on their own.
     session: watch::Sender<Option<WorkerSession>>,
+
     link: MemberLink,
+
     worker: Enrolled,
+
     egress: capsid_egress_authority::Authority,
+
     workspace_gateway: GatewayService,
+
     guest_gateway: GatewayService,
+
     shards: Shards,
+
     claims: ServiceTask<Error>,
+
     delivery: Delivery,
+
     attachments: Attachments,
+
     private: Option<private_services::Gateway>,
+
     ingress: Option<ServiceTask<Error>>,
+
     peer: Option<PeerIngress>,
 }
 

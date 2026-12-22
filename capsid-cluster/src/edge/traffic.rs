@@ -17,7 +17,9 @@ pub(crate) struct Uncounted(Arc<Mutex<State>>);
 
 struct State {
     open: BTreeMap<RouteId, Used>,
+
     answers: BTreeMap<RouteId, Answers>,
+
     // Sent, and maybe counted already, so it goes out again as it is.
     sent: Traffic,
 }

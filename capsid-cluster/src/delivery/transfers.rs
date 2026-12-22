@@ -84,6 +84,7 @@ impl Kind {
 struct Transfer {
     // The instance a download is for; it stops once the instance isn't wanted.
     wanted: Option<InstanceId>,
+
     work: BoxFuture<'static, Result<()>>,
 }
 
@@ -103,7 +104,9 @@ impl Transfer {
 #[derive(Default)]
 struct Lane {
     running: JoinSet<Result<()>>,
+
     wanted: Option<InstanceId>,
+
     error: Option<String>,
 }
 
@@ -145,12 +148,18 @@ impl Lane {
 // Copies the files that instances here need or that others need from here.
 pub(crate) struct Transfers {
     handles: Handles,
+
     status: Status,
+
     options: TransferOptions,
+
     swept: Every,
+
     lanes: [Lane; Kind::ALL.len()],
+
     // The new version and the checkpoint tried last.
     sent: Option<Output>,
+
     restored: Option<CheckpointId>,
 }
 
@@ -502,8 +511,11 @@ fn missing_checkpoints(
 // The leader of one session, as transfers see it.
 struct Leader {
     root: StateRoot,
+
     link: MemberLink,
+
     session: WorkerSession,
+
     options: TransferOptions,
 }
 

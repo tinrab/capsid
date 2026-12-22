@@ -96,7 +96,9 @@ impl Answer {
 // call.
 pub(crate) struct ShardOwners {
     root: StateRoot,
+
     shards: Shards,
+
     calls: CallCounter,
 }
 

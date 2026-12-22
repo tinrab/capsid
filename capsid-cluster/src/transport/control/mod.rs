@@ -27,6 +27,7 @@ const BRIDGE_BUFFER_BYTES: usize = 16 * 1024;
 #[derive(Clone)]
 pub(crate) struct Peer {
     pub id: PeerId,
+
     binding: Arc<OnceLock<Binding>>,
 }
 

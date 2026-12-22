@@ -52,6 +52,7 @@ enum Loop {
 #[derive(Default)]
 struct Failures {
     loops: [Option<String>; 3],
+
     shown: Repeated,
 }
 
@@ -100,8 +101,11 @@ pub(crate) struct Handles {
 // and transfers have loops of their own, so none waits for another.
 pub(crate) struct Delivery {
     commands: SessionPoller<WorkerSession>,
+
     reports: SessionPoller<WorkerSession>,
+
     transfers: SessionPoller<WorkerSession>,
+
     status: Status,
 }
 

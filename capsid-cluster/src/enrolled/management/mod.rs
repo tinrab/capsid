@@ -37,7 +37,9 @@ pub enum Message {
 
 pub struct Request {
     id: AttemptId,
+
     operation: Operation,
+
     reply: mpsc::Sender<Result<Status>>,
 }
 
@@ -54,6 +56,7 @@ enum Operation {
 
 struct Owner {
     lifetime: Weak<()>,
+
     cancel: CancellationToken,
 }
 
@@ -69,6 +72,7 @@ impl Owner {
 
 pub(crate) struct Status {
     pub guest: management::State,
+
     pub confirmed: bool,
 }
 
@@ -141,8 +145,11 @@ impl Handle {
 
 pub struct Session {
     id: AttemptId,
+
     handle: Handle,
+
     cancel: CancellationToken,
+
     _lifetime: Arc<()>,
 }
 
@@ -201,7 +208,9 @@ impl Session {
 
 pub(crate) struct Coordinator {
     jobs: Controller,
+
     owners: HashMap<AttemptId, Owner>,
+
     recovered: HashSet<AttemptId>,
 }
 

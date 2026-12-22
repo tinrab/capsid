@@ -42,8 +42,11 @@ fn session_changed() -> Error {
 #[derive(Clone)]
 pub struct Context {
     pub current: watch::Receiver<Option<WorkerSession>>,
+
     pub management: ManagementHandle,
+
     pub link: MemberLink,
+
     pub handles: Handles,
 }
 
@@ -55,7 +58,9 @@ async fn control(link: &MemberLink, request: &DirectRequest) -> Result<Reply> {
 
 struct Admitted {
     session: WorkerSession,
+
     ticket: Ticket,
+
     fingerprint: PeerDigest,
 }
 

@@ -68,13 +68,17 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 #[derive(Clone)]
 pub struct Handles {
     pub streams: Streams,
+
     pub shards: Shards,
+
     pub ledgers: Ledgers,
 }
 
 pub struct Attachments {
     poller: SessionPoller<WorkerSession>,
+
     link: MemberLink,
+
     handles: Handles,
 }
 
@@ -125,12 +129,18 @@ impl Attachments {
 
 struct Tickets {
     root: StateRoot,
+
     link: MemberLink,
+
     management: ManagementHandle,
+
     handles: Handles,
+
     channels: JoinSet<TicketId>,
+
     // Ticket identifiers in flight, mapped to whether each one moves data.
     active: BTreeMap<TicketId, bool>,
+
     poll_error: Repeated,
 }
 
@@ -393,11 +403,17 @@ fn prepare_managed(
 
 struct Running<'a> {
     root: &'a StateRoot,
+
     ticket: &'a Ticket,
+
     target: &'a Target,
+
     instance: &'a Instance,
+
     snapshot: &'a Snapshot,
+
     config: &'a SupervisorConfig,
+
     socket: Channel,
 }
 

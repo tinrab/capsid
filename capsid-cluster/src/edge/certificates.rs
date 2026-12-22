@@ -39,6 +39,7 @@ const SUFFIX: &str = "json";
 #[serde(deny_unknown_fields)]
 pub(crate) struct CertificateRequest {
     pub session: WorkerSession,
+
     pub ask: Ask,
 }
 
@@ -85,6 +86,7 @@ impl Call for CertificateRequest {
 // answered.
 pub(crate) struct Asked {
     pub caller: Caller,
+
     pub request: CertificateRequest,
 }
 
@@ -128,7 +130,9 @@ impl Request for Asked {
 #[serde(deny_unknown_fields)]
 struct Kept {
     host: String,
+
     digest: String,
+
     issued: IssuedCertificate,
 }
 
@@ -136,9 +140,13 @@ struct Kept {
 // directory, so it serves them after a restart without a leader.
 pub(crate) struct Keeper {
     directory: PathBuf,
+
     link: MemberLink,
+
     session: watch::Receiver<Option<WorkerSession>>,
+
     held: Mutex<BTreeMap<String, String>>,
+
     managed: watch::Sender<Arc<Managed>>,
 }
 

@@ -27,7 +27,9 @@ const RECONCILE_INTERVAL: Duration = Duration::from_millis(100);
 #[derive(Clone)]
 pub(crate) struct Signals {
     worker: ManagementHandle,
+
     accepted: watch::Sender<u64>,
+
     changed: watch::Sender<u64>,
 }
 
@@ -73,8 +75,11 @@ enum Stop {
 
 pub struct Enrolled {
     report: Arc<Mutex<Result<Report, Arc<Error>>>>,
+
     stop: mpsc::SyncSender<Stop>,
+
     task: Option<thread::JoinHandle<()>>,
+
     signals: Signals,
 }
 
@@ -169,9 +174,13 @@ impl Enrolled {
 // What the worker thread owns.
 struct Runtime {
     worker: Worker,
+
     intents: WorkerJournal,
+
     volumes: Volumes,
+
     management: management::Coordinator,
+
     changed: watch::Sender<u64>,
 }
 

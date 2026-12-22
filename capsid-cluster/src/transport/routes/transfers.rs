@@ -31,6 +31,7 @@ pub(crate) async fn artifact(received: Received<'_>) -> Result<Vec<u8>> {
 // for the first to end.
 struct Writing {
     uploads: Arc<Mutex<HashSet<Subject>>>,
+
     subject: Subject,
 }
 
