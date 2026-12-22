@@ -17,7 +17,7 @@ import uuid
 import egress_services
 from acceptance_arguments import suite_parser
 from acceptance_http import available, fetch, unused_port
-from acceptance_network import command, ready, reenter_namespace
+from acceptance_network import command, links, ready, reenter_namespace
 from acceptance_process import kill, stop
 from acceptance_process import process as alive
 from acceptance_suite import suite
@@ -55,10 +55,6 @@ def holder_runs(name):
     return docker("inspect", "--format", "{{.State.Running}}", name).strip() == "true"
 
 
-def links():
-    return [link["ifname"] for link in json.loads(command("ip", "-json", "link"))]
-
-
 class Lab:
     """A daemon whose guests reach the internet through a namespace that has
     public, private, and metadata addresses, all with the same page."""
@@ -69,7 +65,7 @@ class Lab:
         # The page's requests at the internet, and at the node, which gets none.
         self.outside = report.directory / "http.jsonl"
         self.node = report.directory / "node-http.jsonl"
-        assert links() == ["lo"]
+        assert links().keys() == {"lo"}
         world = World(PUBLIC, REWRITTEN, OPERATOR_DENIED, DNS, PRIVATE, METADATA)
         report.defer(world.close)
         command("ip", "addr", "add", f"{NODE}/32", "dev", "lo")

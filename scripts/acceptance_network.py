@@ -12,7 +12,6 @@ from host_prerequisites import jailed
 # The namespace a suite re-executed itself from, so the inner run can tell it is
 # inside a disposable namespace and compare against the original.
 HOST_NETNS = "CAPSID_HOST_NETNS"
-POSTGRES = "sha256:aa90e97ee862e558111d34cfb8b2c4bec768c2b039fb791341686928560263b3"
 
 
 def host_namespace():
@@ -53,6 +52,11 @@ def command(*args, input=None):
     if result.returncode:
         raise RuntimeError(f"{args}: {result.stderr}")
     return result.stdout
+
+
+def links():
+    """The interfaces of this namespace by name, as `ip` describes them."""
+    return {link["ifname"]: link for link in json.loads(command("ip", "-j", "link"))}
 
 
 class Namespace:

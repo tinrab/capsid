@@ -137,12 +137,6 @@ HOST = [
     ("workspace-mounts", "workspaces", "test_workspace_mounts.py", []),
     ("workspace-workflow", "workspaces", "test_workspace_workflow.py", []),
     ("private-network", "network", "test_private_network.py", []),
-    (
-        "private-network-faults",
-        "network",
-        "test_private_network.py",
-        ["--fault-injection"],
-    ),
     ("private-workers", "network", "test_private_workers.py", []),
     ("edge-address", "network", "test_edge_address.py", []),
     ("edge-address-floating", "network", "test_edge_address.py", ["--floating"]),

@@ -8,6 +8,7 @@ from pathlib import Path
 from acceptance_arguments import suite_parser
 from acceptance_suite import suite
 from cli_session import CliSession
+from manifest import write_manifest
 
 
 def path_without(tool, links):
@@ -23,35 +24,34 @@ def path_without(tool, links):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout")
-    args = parser.parse_args()
-    with suite(
-        args,
-    ) as report:
-        root = report.root
+    args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
+    with suite(args) as report:
+        root = report.state()
         session = CliSession(
             args.capsid,
             root,
             report.directory,
             args.assets,
-            environment={"PATH": path_without("dnsmasq", root / "programs")},
+            environment={"PATH": path_without("dnsmasq", report.root / "programs")},
         )
         report.defer(session.stop_daemon)
+        report.defer(session.remove_everything)
         session.start()
         assert "private_networks" not in session.json("node", "inspect").get(
             "capabilities", []
         )
         session.import_image(args.layout, "base")
         network = session.json("network", "create", "app", "--service", "db:5432")
-        manifest = root / "unsupported.toml"
         for kind in ("service", "job"):
-            manifest.write_text(
-                f'name = "private-{kind}"\nkind = "{kind}"\nimage = "base"\n'
-                'egress = "none"\n[private_network]\n'
-                f'network = "{network["id"]}"\nallow = ["db:5432"]\n'
-                "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
-            )
-            session.command("deploy", "--detach", manifest)
+            spec = {
+                "name": f"private-{kind}",
+                "kind": kind,
+                "image": "base",
+                "egress": "none",
+                "private_network": {"network": network["id"], "allow": ["db:5432"]},
+                "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32},
+            }
+            session.command("deploy", "--detach", write_manifest(root, spec))
 
         def held():
             listed = session.json("pending")
@@ -65,7 +65,7 @@ def main():
         report.check("work waits for a worker with network tools and says so")
 
         for kind in ("service", "job"):
-            session.command("workload", "rm", f"private-{kind}", timeout=60)
+            session.command("workload", "rm", f"private-{kind}")
         session.wait(lambda: session.json("pending") == [], 30)
         report.check("removed work no longer waits")
         report.succeed()

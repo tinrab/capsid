@@ -9,7 +9,7 @@ import subprocess
 import uuid
 
 from acceptance_arguments import suite_parser
-from acceptance_network import command, reenter_namespace
+from acceptance_network import command, links, reenter_namespace
 from acceptance_process import journal, kill, process, stop
 from acceptance_suite import suite
 from cli_session import FAILURE, CliSession, require_fault_injection
@@ -44,10 +44,6 @@ CONFINED_SETUP = (
 )
 CONFINED_CLEANUP = ("network_dns_stopped",)
 ENDED = {"kind": "code", "value": 0}
-
-
-def links():
-    return json.loads(command("ip", "-json", "link"))
 
 
 def table(name):
@@ -113,8 +109,7 @@ class Attempt:
 
     def link(self):
         """The attempt's interface on the node, or None."""
-        found = [link for link in links() if link["ifname"] == self.interface]
-        return found[0] if found else None
+        return links().get(self.interface)
 
     def observed(self):
         return self.session.inspect(self.name)["observed"]
@@ -144,7 +139,7 @@ class Attempt:
     def remove(self):
         self.session.command("rm", self.name)
         self.client.wait(timeout=5)
-        assert not any(link["ifname"].startswith("ce") for link in links())
+        assert not any(name.startswith("ce") for name in links())
         assert not any(name.startswith("capsid_") for name in tables())
 
 
@@ -159,7 +154,7 @@ class Lab:
         report.defer(self.session.stop_daemon)
         report.defer(self.session.remove_everything)
         report.defer(self.session.release_faults)
-        assert [link["ifname"] for link in links()] == ["lo"]
+        assert links().keys() == {"lo"}
         command("ip", "link", "set", "lo", "up")
         command("ip", "link", "add", "wan0", "type", "dummy")
         command("ip", "addr", "add", "192.0.2.1/24", "dev", "wan0")

@@ -4,7 +4,7 @@ import json
 import os
 from contextlib import contextmanager
 
-from acceptance_network import Namespace, command, host_namespace
+from acceptance_network import Namespace, command, host_namespace, links
 
 
 class OutboundNetwork:
@@ -18,7 +18,7 @@ class OutboundNetwork:
             raise RuntimeError(
                 "outbound fixture requires a disposable router namespace"
             )
-        if self.links() != {"lo"}:
+        if links().keys() != {"lo"}:
             raise RuntimeError("outbound router must initially contain only loopback")
         if not 1024 <= control_port <= 65535:
             raise ValueError("fixture ports must be unprivileged TCP ports")
@@ -66,10 +66,6 @@ class OutboundNetwork:
         except BaseException:
             self.close()
             raise
-
-    @staticmethod
-    def links():
-        return {link["ifname"] for link in json.loads(command("ip", "-json", "link"))}
 
     @staticmethod
     def worker_address(index):
@@ -164,13 +160,13 @@ class OutboundNetwork:
             worker.close()
         self.workers.clear()
         for index in range(2):
-            if (uplink := f"outbound{index}") in self.links():
+            if (uplink := f"outbound{index}") in links():
                 try:
                     command("ip", "link", "delete", uplink)
                 except RuntimeError:
                     # The kernel can remove the veth after the namespace's
                     # last reference ends, between the observation and deletion.
-                    if uplink in self.links():
+                    if uplink in links():
                         raise
 
     def __enter__(self):
