@@ -24,6 +24,9 @@ use crate::{
     scope::Scope,
 };
 
+const INSERT_FUNCTION: &str =
+    "INSERT INTO functions (id, project, name, record) VALUES (?1, ?2, ?3, ?4)";
+
 const UPDATE_FUNCTION: &str = "UPDATE functions SET name = ?2, record = ?3 WHERE id = ?1";
 
 const REVISION: &str = "SELECT record FROM function_revisions WHERE function = ?1 AND number = ?2";
@@ -108,8 +111,33 @@ pub(crate) fn find_callable(
     Err(StoreError::missing(Resource::Function, target.to_string()))
 }
 
-fn update(connection: &Connection, function: &Function) -> Result<()> {
+fn ensure_active(function: &Function) -> Result<()> {
+    if function.state != State::Active {
+        return Err(StoreError::conflict("the function is being removed"));
+    }
+    Ok(())
+}
+
+fn insert(connection: &Connection, function: &Function, now: UnixMillis) -> Result<()> {
+    records::execute(
+        connection,
+        INSERT_FUNCTION,
+        params![
+            function.id,
+            function.project,
+            function.name,
+            records::encode(function)?
+        ],
+    )?;
+    events::record(connection, None, function, now)
+}
+
+fn update(connection: &Connection, function: &Function, now: UnixMillis) -> Result<()> {
     let before = find(connection, function.id)?;
+    if before == *function {
+        return Ok(());
+    }
+
     records::update(
         connection,
         UPDATE_FUNCTION,
@@ -121,7 +149,7 @@ fn update(connection: &Connection, function: &Function) -> Result<()> {
         Resource::Function,
         function.id,
     )?;
-    events::record(connection, Some(&before), function, UnixMillis::now())
+    events::record(connection, Some(&before), function, now)
 }
 
 fn revision(connection: &Connection, function: FunctionId, number: u32) -> Result<Revision> {

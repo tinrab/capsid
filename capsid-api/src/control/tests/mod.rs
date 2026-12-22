@@ -513,10 +513,10 @@ impl World {
             "name":"square","image":"python","resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
         }))?;
         core.store.deploy_function(
-            &function::DeployRequest {
+            &Valid::create(function::DeployRequest {
                 spec: function_spec.clone(),
                 lease_ms: None,
-            },
+            })?,
             format!("sha256:{}", "c".repeat(64)).parse()?,
             spec("square"),
             UnixMillis::now(),
@@ -813,7 +813,7 @@ impl World {
         assert!(self.core.store.find_job_group("batch").is_ok());
         assert!(self.core.store.find_checkpoint(self.checkpoint.id).is_ok());
         assert!(self.core.store.find_pool("agents").is_ok());
-        assert!(self.core.store.find_function("square").is_ok());
+        assert!(self.core.store.inspect_function("square").is_ok());
         assert_eq!(
             self.core.store.find_call(self.call.id)?.state,
             self.call.state

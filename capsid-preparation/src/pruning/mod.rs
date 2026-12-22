@@ -272,7 +272,7 @@ fn roots(
         }
     }
 
-    for revision in store.function_revisions()? {
+    for revision in store.list_function_revisions()? {
         roots.images.insert(revision.sandbox.image);
     }
 

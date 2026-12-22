@@ -4,7 +4,7 @@ use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_guest_gateway::children::stream_target;
 use capsid_model::{
-    CallId, FunctionId, RequestId, Validate as _,
+    CallId, FunctionId, RequestId, Valid,
     access::{Action, Object, ObjectKind, Verb},
     function::{
         Answer, AnswersRequest, Call, CancelRequest, DeployRequest, Function, Inspection, KeptPart,
@@ -26,8 +26,7 @@ impl Request for Deploy {
     type Reply = Function;
 
     fn run(self, context: Context<'_>) -> Result<Function> {
-        let request = self.request;
-        request.validate()?;
+        let request = Valid::create(self.request)?;
         let secrets = &request.spec.launch.secrets;
         require_no_restart(secrets)?;
         context.store.check_bindings(secrets)?;
@@ -49,7 +48,9 @@ impl Request for Scale {
     type Reply = Function;
 
     fn run(self, context: Context<'_>) -> Result<Function> {
-        Ok(context.store.scale_function(&self.target, &self.request)?)
+        Ok(context
+            .store
+            .scale_function(&self.target, &self.request, context.wall)?)
     }
 }
 

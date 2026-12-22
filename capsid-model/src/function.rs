@@ -536,6 +536,15 @@ pub struct Function {
     pub blocked: Option<String>,
 }
 
+impl Function {
+    // Lets sandboxes start again at once after some that failed to.
+    pub fn clear_failures(&mut self) {
+        self.failures = 0;
+        self.retry_at = None;
+        self.blocked = None;
+    }
+}
+
 // In a sandbox that runs several calls at the same time, the SDK's runner starts
 // each line of output with a mark. Returns the call, and the line without it.
 pub fn marked(line: &[u8]) -> Option<(CallId, &[u8])> {

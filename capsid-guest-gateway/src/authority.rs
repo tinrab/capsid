@@ -599,7 +599,7 @@ fn function(
             output_from,
             ..
         } => GuestReply::Next {
-            function: store.function_of(instance.id)?,
+            function: store.find_owning_runner(instance.id)?.function,
             next: functions::next(root, store, instance, holding, *output_from, now)?,
         },
         FunctionOperation::Report(report) => {
@@ -645,7 +645,7 @@ fn function(
                     callable(store, caller, function.as_str())?;
                 }
                 None => {
-                    store.function_of(instance.id)?;
+                    store.find_owning_runner(instance.id)?;
                 }
             }
             GuestReply::KeptPart(payload::keep_part(root, part)?)

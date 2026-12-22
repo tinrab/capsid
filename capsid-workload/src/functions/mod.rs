@@ -7,7 +7,7 @@ use capsid_authority::Changed;
 use capsid_controller::Context;
 use capsid_error::Result;
 use capsid_model::{
-    DesiredState, FunctionId, Instance, ObservedState, ProjectId,
+    DesiredState, FunctionId, Instance, ObservedState, ProjectId, RequestId,
     function::{Function, MAX_START_FAILURES, Runner, RunnerState, State},
     run::State as RunState,
     time::{RetryPolicy, UnixMillis},
@@ -65,7 +65,7 @@ fn poll_function(context: &mut Context<'_>, function: &Function) -> Result<()> {
 
     context.store.schedule_function(id, context.wall)?;
     context.store.time_out_calls(id, context.wall)?;
-    for runner in context.store.function_runners(id)? {
+    for runner in context.store.list_function_runners(id)? {
         poll_runner(context, &runner)?;
     }
 
@@ -73,7 +73,7 @@ fn poll_function(context: &mut Context<'_>, function: &Function) -> Result<()> {
         begin(context, &runner)?;
     }
 
-    context.store.finish_function_removal(id)?;
+    context.store.finish_function_removal(id, context.wall)?;
     context.store.drop_old_revisions(function)?;
     Ok(())
 }
@@ -112,7 +112,7 @@ fn ended(context: &Context<'_>, instance: &Instance) -> Result<Option<End>> {
 fn poll_runner(context: &mut Context<'_>, runner: &Runner) -> Result<()> {
     if !runner.live() {
         // A sandbox that was asked to stop may still finish its calls.
-        if let Some(instance) = context.store.runner_instance(runner)?
+        if let Some(instance) = context.store.get_runner_instance(runner)?
             && context.store.runner_holds_calls(instance.attempt)?
             && let Some(end) = ended(context, &instance)?
         {
@@ -120,7 +120,7 @@ fn poll_runner(context: &mut Context<'_>, runner: &Runner) -> Result<()> {
                 End::Lost(reason) | End::Failed(reason) => reason,
             };
             context.store.interrupt_runner(
-                runner,
+                runner.run_request,
                 instance.attempt,
                 &Interruption::Lost(reason),
                 context.wall,
@@ -133,36 +133,40 @@ fn poll_runner(context: &mut Context<'_>, runner: &Runner) -> Result<()> {
             runner.stop_request,
             runner.remove_request,
         )? {
-            context.store.forget_runner(runner)?;
+            context.store.forget_runner(runner.run_request)?;
         }
         return Ok(());
     }
 
-    let Some(instance) = context.store.runner_instance(runner)? else {
+    let Some(instance) = context.store.get_runner_instance(runner)? else {
         return match context.store.get_run_intent(runner.run_request)? {
             None => begin(context, runner),
             Some(intent) => match intent.state {
                 RunState::Pending { .. } | RunState::Created { .. } => Ok(()),
-                RunState::Failed { reason } => fail(context.store, runner, &reason, context.wall),
-                RunState::Cancelled => Ok(context.store.retire_runner(runner)?),
+                RunState::Failed { reason } => {
+                    fail(context.store, runner.run_request, &reason, context.wall)
+                }
+                RunState::Cancelled => Ok(context.store.retire_runner(runner.run_request)?),
             },
         };
     };
     let end = ended(context, &instance)?;
     if end.is_none() && instance.desired != DesiredState::Running {
-        return Ok(context.store.retire_runner(runner)?);
+        return Ok(context.store.retire_runner(runner.run_request)?);
     }
 
     match (runner.state, end) {
         (RunnerState::Starting, None) => match runner.start_deadline {
             None => {
                 let running = matches!(instance.observed, ObservedState::Running { .. });
-                context.store.await_runner(runner, running, context.wall)?;
+                context
+                    .store
+                    .await_runner(runner.run_request, running, context.wall)?;
             }
             Some(deadline) if deadline.reached_by(context.wall) => {
                 fail(
                     context.store,
-                    runner,
+                    runner.run_request,
                     "its setup took longer than setup_timeout_ms allows",
                     context.wall,
                 )?;
@@ -170,16 +174,16 @@ fn poll_runner(context: &mut Context<'_>, runner: &Runner) -> Result<()> {
             Some(_) => {}
         },
         (RunnerState::Starting | RunnerState::Idle, Some(End::Failed(reason))) => {
-            fail(context.store, runner, &reason, context.wall)?;
+            fail(context.store, runner.run_request, &reason, context.wall)?;
         }
         (_, Some(End::Lost(reason))) => context.store.interrupt_runner(
-            runner,
+            runner.run_request,
             instance.attempt,
             &Interruption::Lost(reason),
             context.wall,
         )?,
         (_, Some(End::Failed(reason))) => context.store.interrupt_runner(
-            runner,
+            runner.run_request,
             instance.attempt,
             &Interruption::Crashed(reason),
             context.wall,
@@ -190,12 +194,17 @@ fn poll_runner(context: &mut Context<'_>, runner: &Runner) -> Result<()> {
 }
 
 fn begin(context: &mut Context<'_>, runner: &Runner) -> Result<()> {
-    match context.store.begin_runner(runner) {
+    match context.store.begin_runner(runner.run_request) {
         Ok(()) => Ok(()),
         // The queue of runs has room again soon.
         Err(error) if error.is_busy() => Ok(()),
         Err(error) if error.is_infrastructure() => Err(error.into()),
-        Err(error) => fail(context.store, runner, &reason::of(&error), context.wall),
+        Err(error) => fail(
+            context.store,
+            runner.run_request,
+            &reason::of(&error),
+            context.wall,
+        ),
     }
 }
 
@@ -203,18 +212,17 @@ fn begin(context: &mut Context<'_>, runner: &Runner) -> Result<()> {
 // a row, whoever waits for a result hears why there is none.
 pub(crate) fn fail(
     store: &mut ControllerStore,
-    runner: &Runner,
+    runner: RequestId,
     reason: &str,
-    wall: UnixMillis,
+    now: UnixMillis,
 ) -> Result<()> {
-    let updated = store.fail_runner(runner, reason, |failures| {
-        wall.after(START_BACKOFF.delay_ms(failures))
-    })?;
-    if updated.failures >= MAX_START_FAILURES {
+    let retry_at = |failures| now.after(START_BACKOFF.delay_ms(failures));
+    let function = store.fail_runner(runner, reason, retry_at, now)?;
+    if function.failures >= MAX_START_FAILURES {
         store.fail_queued_calls(
-            runner.function,
+            function.id,
             &format!("no sandbox of the function starts: {reason}"),
-            wall,
+            now,
         )?;
     }
     Ok(())

@@ -212,7 +212,7 @@ pub fn set_up_failed(
     error: &str,
     now: UnixMillis,
 ) -> Result<()> {
-    let runner = store.runner_of(instance.id)?;
+    let runner = store.find_owning_runner(instance.id)?;
     if runner.state != RunnerState::Starting {
         return Ok(());
     }
@@ -220,7 +220,7 @@ pub fn set_up_failed(
     let from = error.ceil_char_boundary(error.len().saturating_sub(MAX_SETUP_ERROR_BYTES));
     fail(
         store,
-        &runner,
+        runner.run_request,
         &format!("its setup failed: {}", &error[from..]),
         now,
     )
@@ -255,7 +255,7 @@ pub fn input_part(
     instance: &Instance,
     request: &PartRequest,
 ) -> Result<Part> {
-    let call = store.held_call(instance.attempt, request.call)?;
+    let call = store.find_held_call(instance.attempt, request.call)?;
     call.input.as_ref().map_or_else(missing, |stored| {
         payload::load_part(root, stored, request.index)
     })

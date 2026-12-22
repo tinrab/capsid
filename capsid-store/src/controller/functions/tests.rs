@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, slice};
 use capsid_core::testing::Result;
 use capsid_model::{
     CallId, DesiredState, Instance, InstanceSpec, NamedCreation, NodeId, ObservedState,
-    OperationKind, ProjectId, RequestId, RunSpec, TokenId,
+    OperationKind, ProjectId, RequestId, RunSpec, TokenId, Valid,
     access::Principal,
     event::Kind,
     function::{
@@ -38,7 +38,7 @@ struct Fixture {
     now: UnixMillis,
 }
 
-fn definition(change: impl FnOnce(&mut Spec)) -> Result<(DeployRequest, InstanceSpec)> {
+fn definition(change: impl FnOnce(&mut Spec)) -> Result<(Valid<DeployRequest>, InstanceSpec)> {
     let sandbox = serde_json::from_value(serde_json::json!({
         "name": "source", "image": image_id('a'), "argv": ["/runner"], "environment": {},
         "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32}
@@ -48,10 +48,10 @@ fn definition(change: impl FnOnce(&mut Spec)) -> Result<(DeployRequest, Instance
         "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32}
     }))?;
     change(&mut spec);
-    let request = DeployRequest {
+    let request = Valid::create(DeployRequest {
         spec,
         lease_ms: None,
-    };
+    })?;
     Ok((request, sandbox))
 }
 
@@ -102,7 +102,7 @@ impl Fixture {
     }
 
     fn start(&mut self, runner: &Runner) -> Result<Instance> {
-        self.store.begin_runner(runner)?;
+        self.store.begin_runner(runner.run_request)?;
         let intent = self
             .store
             .get_run_intent(runner.run_request)?
@@ -166,7 +166,7 @@ impl Fixture {
 
     fn runner(&self, runner: &Runner) -> Result<RunnerState> {
         self.store
-            .function_runners(self.function.id)?
+            .list_function_runners(self.function.id)?
             .into_iter()
             .find(|found| found.run_request == runner.run_request)
             .map(|found| found.state)
@@ -224,12 +224,12 @@ fn test_errors_use_up_retries_and_lost_sandboxes_do_not() -> Result {
         assert_eq!(fixture.take(&instance, &[])?.call, id);
         let runner = fixture
             .store
-            .function_runners(fixture.function.id)?
+            .list_function_runners(fixture.function.id)?
             .into_iter()
             .find(|found| found.run_request == runner.run_request)
             .ok_or("no sandbox")?;
         fixture.store.interrupt_runner(
-            &runner,
+            runner.run_request,
             instance.attempt,
             &Interruption::Lost("its worker went away".to_owned()),
             fixture.now,
@@ -308,19 +308,20 @@ fn test_warm_sandboxes_wait_and_a_call_keeps_its_revision() -> Result {
     assert_eq!(fixture.take(&instance, &[])?.call, old);
 
     // Only a change of what runs makes a revision.
-    let (mut request, _) = definition(|spec| spec.warm = 2)?;
+    let (request, _) = definition(|spec| spec.warm = 2)?;
+    let mut request = request.into_inner();
     request.lease_ms = Some(60_000);
-    let revision = fixture.store.find_function_revision(deployed.id, 2)?;
-    let again = fixture.store.deploy_function(
-        &request,
-        revision.manifest,
-        revision.sandbox,
-        fixture.now,
-    )?;
+    let Revision {
+        manifest, sandbox, ..
+    } = revision(&fixture.store.connection, deployed.id, 2)?;
+    let again =
+        fixture
+            .store
+            .deploy_function(&Valid::create(request)?, manifest, sandbox, fixture.now)?;
     assert_eq!(again.revision, 2);
     assert!(again.lease.is_some());
     fixture.store.drop_old_revisions(&again)?;
-    assert!(fixture.store.find_function_revision(deployed.id, 1).is_ok());
+    assert!(revision(&fixture.store.connection, deployed.id, 1).is_ok());
     Ok(())
 }
 
@@ -402,11 +403,15 @@ fn test_removal_cancels_calls_and_results_expire() -> Result {
         .deploy_function(&request, manifest, sandbox, fixture.now)?;
     assert_ne!(next.id, fixture.function.id);
     fixture.store.remove_function(next.id, fixture.now)?;
-    fixture.store.finish_function_removal(next.id)?;
-    for runner in fixture.store.function_runners(fixture.function.id)? {
-        fixture.store.forget_runner(&runner)?;
+    fixture
+        .store
+        .finish_function_removal(next.id, fixture.now)?;
+    for runner in fixture.store.list_function_runners(fixture.function.id)? {
+        fixture.store.forget_runner(runner.run_request)?;
     }
-    fixture.store.finish_function_removal(fixture.function.id)?;
+    fixture
+        .store
+        .finish_function_removal(fixture.function.id, fixture.now)?;
     for scope in [Scope::All, Scope::Project(fixture.function.project)] {
         fixture.store.set_scope(scope);
         assert_eq!(fixture.store.list_functions()?, [] as [Function; 0]);
@@ -552,7 +557,7 @@ fn test_projects_below_call_what_a_project_shares_and_see_their_own_calls() -> R
     store.set_scope(Scope::Project(shop));
     store.submit_calls("square", &call, now)?;
     // It may be called, not read.
-    assert!(store.find_function("square").is_err());
+    assert!(store.inspect_function("square").is_err());
     store.set_scope(Scope::Project(outside));
     assert!(store.submit_calls("square", &one_call(), now).is_err());
     assert!(store.submit_calls(function.id, &one_call(), now).is_err());
@@ -633,7 +638,7 @@ fn test_calls_wait_with_a_reason_while_the_project_may_not_run_them() -> Result 
         fixture.now = fixture.now.after(60_000);
     }
     assert!(fixture.call(id)?.state.unfinished());
-    let blocked = fixture.store.find_function("square")?.blocked;
+    let blocked = fixture.store.find_callable_function("square")?.blocked;
     assert!(blocked.ok_or("no reason")?.contains("--runtimes"));
 
     allow(&mut fixture.store, BTreeSet::from([Default::default()]))?;
@@ -745,7 +750,7 @@ fn test_a_call_on_a_failed_gpu_runs_again_without_using_a_retry() -> Result {
         .observe_gpus(node, slice::from_ref(&device), now)?;
     assert!(fixture.store.stop_requested(instance.id)?);
     fixture.store.interrupt_runner(
-        &runner,
+        runner.run_request,
         instance.attempt,
         &Interruption::Lost("its sandbox was stopped".to_owned()),
         now,
@@ -804,7 +809,7 @@ fn test_a_sandbox_is_added_only_for_calls_that_the_others_would_not_finish_first
     assert_eq!(fixture.take(&instance, &[])?.call, calls[0]);
     fixture.now = fixture.now.after(10_000);
     fixture.report(&instance, calls[0], Verdict::Returned)?;
-    let pace = fixture.store.find_function("square")?.pace;
+    let pace = fixture.store.find_callable_function("square")?.pace;
     assert_eq!((pace.setup_ms, pace.call_ms), (60_000, 10_000));
 
     let calls = fixture.submit(6)?;
@@ -944,7 +949,9 @@ fn test_a_function_scales_and_goes_back_to_an_earlier_revision() -> Result {
         warm: Some(2),
         max_sandboxes: Some(3),
     };
-    let scaled = fixture.store.scale_function("square", &request)?;
+    let scaled = fixture
+        .store
+        .scale_function("square", &request, fixture.now)?;
     assert_eq!(
         (scaled.warm, scaled.max_sandboxes, scaled.revision),
         (2, 3, 1)
@@ -954,7 +961,12 @@ fn test_a_function_scales_and_goes_back_to_an_earlier_revision() -> Result {
         warm: Some(4),
         max_sandboxes: None,
     };
-    assert!(fixture.store.scale_function("square", &too_many).is_err());
+    assert!(
+        fixture
+            .store
+            .scale_function("square", &too_many, fixture.now)
+            .is_err()
+    );
     assert!(
         fixture
             .store
@@ -981,7 +993,9 @@ fn test_a_function_scales_and_goes_back_to_an_earlier_revision() -> Result {
         .rollback_function(request, "square", None, fixture.now)?;
     assert_eq!(retried.revision, 3);
     assert_eq!(
-        fixture.store.function_revision(&back)?.sandbox.argv,
+        revision(&fixture.store.connection, back.id, back.revision)?
+            .sandbox
+            .argv,
         ["/runner"]
     );
     Ok(())
@@ -1081,6 +1095,11 @@ fn test_a_stream_starts_over_only_until_a_part_was_read() -> Result {
         fixture.outcome(call)?,
         Outcome::Failed { reason } if reason.contains("broke off")
     ));
+    let measured = fixture.store.measures(Scope::All)?.functions.remove(0);
+    assert_eq!(
+        measured.calls,
+        [("raised".to_owned(), 1), ("failed".to_owned(), 1)].into()
+    );
     Ok(())
 }
 
