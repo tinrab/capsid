@@ -240,10 +240,9 @@ pub(crate) fn network_mib(connection: &Connection, project: ProjectId) -> Result
     Ok(terms(connection, project)?.policy().network_mib)
 }
 
-// The most standby that a project allows, and the shortest time between saves.
-pub(crate) fn standby(connection: &Connection, project: ProjectId) -> Result<(Standby, u64)> {
-    let policy = terms(connection, project)?.policy();
-    Ok((policy.standby, policy.standby_every_ms))
+// The most standby that a project allows.
+pub(crate) fn standby(connection: &Connection, project: ProjectId) -> Result<Standby> {
+    Ok(terms(connection, project)?.policy().standby)
 }
 
 // The kinds of GPU that a project may use now: those its policy allows, without

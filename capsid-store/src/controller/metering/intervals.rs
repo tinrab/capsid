@@ -12,24 +12,24 @@ use serde::{Deserialize, Serialize};
 use super::ledger::{Ledger, Owner};
 use crate::controller::projects::quota;
 
-const GET: &str = "SELECT record FROM usage_intervals WHERE attempt = ?1";
+const INTERVAL_BY_ATTEMPT: &str = "SELECT record FROM usage_intervals WHERE attempt = ?1";
 
-const PUT: &str = "
+const PUT_INTERVAL: &str = "
     INSERT INTO usage_intervals (attempt, node, closed, record) VALUES (?1, ?2, ?3, ?4)
     ON CONFLICT(attempt) DO UPDATE SET closed = excluded.closed, record = excluded.record";
 
-const OPEN: &str = "SELECT record FROM usage_intervals WHERE closed = 0";
+const LIST_OPEN_INTERVALS: &str = "SELECT record FROM usage_intervals WHERE closed = 0";
 
-const CLOSED: &str =
+const IS_CLOSED: &str =
     "SELECT EXISTS(SELECT 1 FROM usage_intervals WHERE attempt = ?1 AND closed = 1)";
 
 // A closed interval stays while its attempt is the instance's current one, since
 // the worker may report its end again.
-const DROP_SUPERSEDED: &str = "
+const DELETE_SUPERSEDED_INTERVALS: &str = "
     DELETE FROM usage_intervals WHERE attempt NOT IN
         (SELECT json_extract(record, '$.attempt') FROM instances)";
 
-const CLOSE_ON_WORKER: &str = "UPDATE usage_intervals SET closed = 1 WHERE node = ?1";
+const CLOSE_INTERVALS_OF_WORKER: &str = "UPDATE usage_intervals SET closed = 1 WHERE node = ?1";
 
 // What one attempt holds of its worker, and up to when the buckets have it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,7 +89,7 @@ impl Interval {
     fn put(&self, connection: &Connection, closed: bool) -> Result<()> {
         records::execute(
             connection,
-            PUT,
+            PUT_INTERVAL,
             params![self.attempt, self.node, closed, records::encode(self)?],
         )?;
         Ok(())
@@ -100,12 +100,13 @@ impl Interval {
 // commits it together with the worker's report, so a report that arrives again
 // adds nothing.
 pub(crate) fn observe(connection: &Connection, instance: &Instance, span: Span) -> Result<()> {
-    if records::exists(connection, CLOSED, [instance.attempt])? {
+    if records::exists(connection, IS_CLOSED, [instance.attempt])? {
         return Ok(());
     }
 
     // Children draw from their parent's budget, which the parent is metered for.
-    let known: Option<Interval> = records::get(connection, GET, [instance.attempt])?;
+    let known: Option<Interval> =
+        records::get(connection, INTERVAL_BY_ATTEMPT, [instance.attempt])?;
     let new = known.is_none();
     let mut interval = match known {
         Some(interval) => interval,
@@ -132,8 +133,8 @@ pub(crate) fn advance(
     ledger: &mut Ledger,
     settled: &BTreeMap<NodeId, UnixMillis>,
 ) -> Result<()> {
-    records::execute(connection, DROP_SUPERSEDED, [])?;
-    for mut interval in records::list::<Interval>(connection, OPEN, [])? {
+    records::execute(connection, DELETE_SUPERSEDED_INTERVALS, [])?;
+    for mut interval in records::list::<Interval>(connection, LIST_OPEN_INTERVALS, [])? {
         if let Some(to) = settled.get(&interval.node)
             && interval.advance(ledger, *to)?
         {
@@ -145,6 +146,6 @@ pub(crate) fn advance(
 
 // A forgotten worker reports nothing more; what it vouched for stays billed.
 pub(crate) fn forget_worker(connection: &Connection, node: NodeId) -> Result<()> {
-    records::execute(connection, CLOSE_ON_WORKER, [node])?;
+    records::execute(connection, CLOSE_INTERVALS_OF_WORKER, [node])?;
     Ok(())
 }

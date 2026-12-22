@@ -282,6 +282,7 @@ fn test_a_spec_cannot_reference_another_projects_volume_or_network_by_id() -> Re
             addresses: Default::default(),
             imports: Default::default(),
         })?,
+        UnixMillis::now(),
     )?;
 
     store.set_scope(Scope::Project(team.id));
@@ -836,6 +837,7 @@ fn test_a_purge_stops_and_removes_everything_then_the_project() -> Result {
             addresses: Default::default(),
             imports: Default::default(),
         })?,
+        UnixMillis::now(),
     )?;
     store.set_scope(Scope::All);
 

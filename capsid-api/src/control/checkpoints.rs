@@ -309,6 +309,7 @@ mod tests {
     use capsid_model::{
         Valid,
         private_network::{NetworkSpec, ServicePort},
+        time::UnixMillis,
     };
     use capsid_store::testing;
 
@@ -341,11 +342,21 @@ mod tests {
                 imports: Default::default(),
             })?)
         };
-        let source = store
-            .create_private_network(RequestId::new(), spec("app", &["db:5432", "cache:6379"])?)?;
-        store
-            .create_private_network(RequestId::new(), spec("copy", &["db:5432", "cache:6379"])?)?;
-        store.create_private_network(RequestId::new(), spec("small", &["cache:6379"])?)?;
+        let source = store.create_private_network(
+            RequestId::new(),
+            spec("app", &["db:5432", "cache:6379"])?,
+            UnixMillis::now(),
+        )?;
+        store.create_private_network(
+            RequestId::new(),
+            spec("copy", &["db:5432", "cache:6379"])?,
+            UnixMillis::now(),
+        )?;
+        store.create_private_network(
+            RequestId::new(),
+            spec("small", &["cache:6379"])?,
+            UnixMillis::now(),
+        )?;
         let template = template(source.id)?;
 
         let Some(caller) = attachment(&store, &template, None)? else {

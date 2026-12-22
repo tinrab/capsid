@@ -112,7 +112,7 @@ impl ControllerStore {
                 && instance.sleep.is_none()
                 && relocations::moving(&self.connection, instance.id)?.is_none()
                 && placement::admitted(placement::admit_node(&self.connection, instance.worker))?
-                && policy::standby(&self.connection, instance.project)?.0 == Standby::Always
+                && policy::standby(&self.connection, instance.project)? == Standby::Always
             {
                 due.push(instance);
             }
@@ -209,7 +209,7 @@ impl ControllerStore {
             .is_some_and(|sleep| sleep.whole_standby().is_some());
         if asleep_elsewhere || !goes_on(&tx, &instance)? {
             discard(&tx, &mut instance)?;
-        } else if policy::standby(&tx, instance.project)?.0 < Standby::Always {
+        } else if policy::standby(&tx, instance.project)? < Standby::Always {
             discard(&tx, &mut instance)?;
             instance.saves.error =
                 Some("the project's profiles no longer allow a standby while it runs".to_owned());

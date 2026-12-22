@@ -3,8 +3,8 @@ use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
     AuthorityId, BackupId, BucketId, CheckpointId, DatasetId, DesiredState, DurableClassId,
     DurableId, FunctionId, Instance, JobGroupId, KindId, KmsKeyId, LedgerId, NetworkId,
-    ObservedState, OperationKind, PolicyReference, PoolId, ProjectId, RequestId, RouteId, ScriptId,
-    VolumeId, WorkloadId, WorkspaceId,
+    OperationKind, PolicyReference, PoolId, ProjectId, RequestId, RouteId, ScriptId, VolumeId,
+    WorkloadId, WorkspaceId,
     access::ObjectKind,
     api::Dependents,
     pool::{Change, ChangeRequest},
@@ -432,10 +432,11 @@ const CONTENTS: &[Content] = &[
             "name IS NOT NULL"
         )),
         purge: |store, purge| {
+            let now = purge.now;
             purge.each(
                 store,
                 ids!("private_networks", "id", "name IS NOT NULL"),
-                |store, id: NetworkId, request| store.remove_private_network(id, request),
+                |store, id: NetworkId, request| store.remove_private_network(id, request, now),
             )
         },
     },
@@ -708,11 +709,7 @@ fn purge_instances(store: &mut ControllerStore, purge: &mut Purge) -> Result<()>
             continue;
         }
 
-        let stopped = instance.desired == DesiredState::Stopped
-            || matches!(
-                instance.observed,
-                ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-            );
+        let stopped = instance.desired == DesiredState::Stopped || instance.observed.ended();
         let (action, label) = if stopped {
             (OperationKind::Remove, "remove")
         } else {

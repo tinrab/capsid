@@ -37,49 +37,49 @@ const PERCENT: u128 = 100;
 // The latest time SQLite stores.
 const LATEST: UnixMillis = UnixMillis::from_ms(i64::MAX.unsigned_abs());
 
-const CLOCK: &str = "SELECT sampled_at FROM usage_clock WHERE id = 1";
+const SAMPLED_AT: &str = "SELECT sampled_at FROM usage_clock WHERE id = 1";
 
-const SET_CLOCK: &str = "
+const PUT_SAMPLED_AT: &str = "
     INSERT INTO usage_clock (id, sampled_at) VALUES (1, ?1)
     ON CONFLICT(id) DO UPDATE SET sampled_at = excluded.sampled_at";
 
-const PRUNE: &str = "DELETE FROM usage_buckets WHERE hour < ?1";
+const DELETE_OLD_BUCKETS: &str = "DELETE FROM usage_buckets WHERE hour < ?1";
 
-const REPORTED: &str = "SELECT sequence FROM meter_reports WHERE source = ?1";
+const REPORTED_SEQUENCE: &str = "SELECT sequence FROM meter_reports WHERE source = ?1";
 
-const PUT_REPORTED: &str = "
+const PUT_REPORT: &str = "
     INSERT INTO meter_reports (source, sequence, reported_at) VALUES (?1, ?2, ?3)
     ON CONFLICT(source) DO UPDATE
     SET sequence = excluded.sequence, reported_at = excluded.reported_at";
 
-const PRUNE_REPORTED: &str = "DELETE FROM meter_reports WHERE reported_at < ?1";
+const DELETE_OLD_REPORTS: &str = "DELETE FROM meter_reports WHERE reported_at < ?1";
 
 // Children draw from their parent's budget, which the parent is metered for.
-const INSTANCES: &str = "
+const LIST_METERED_INSTANCES: &str = "
     SELECT record FROM instances
     WHERE state <> 'removed'
         AND creation_request NOT IN (SELECT l.request FROM workload_launches l
             JOIN guest_children g ON g.workload = l.workload)";
 
-const VOLUMES: &str = "SELECT record FROM volumes";
+const LIST_VOLUMES: &str = "SELECT record FROM volumes";
 
-const BACKUPS: &str = "SELECT record FROM volume_backups";
+const LIST_BACKUPS: &str = "SELECT record FROM volume_backups";
 
-const CHECKPOINTS: &str = "SELECT record FROM checkpoints";
+const LIST_CHECKPOINTS: &str = "SELECT record FROM checkpoints";
 
 // A bucket keeps its project's ancestry, so the usage of a project that is gone
 // still counts for the projects above it.
-const BUCKETS: &str = "
+const LIST_BUCKETS: &str = "
     SELECT hour, used, project, ancestry, meter, gpu, owner, name, tags, milli
     FROM usage_buckets
     WHERE (?1 IS NULL OR ancestry GLOB ?1) AND hour >= ?2 AND hour < ?3
     ORDER BY hour, project, owner, meter, gpu, tags, used";
 
-const SINCE: &str = "
+const USED_SINCE: &str = "
     SELECT COALESCE(SUM(milli), 0) FROM usage_buckets
     WHERE ancestry GLOB ?1 AND meter = ?2 AND (?3 IS NULL OR gpu = ?3) AND hour >= ?4";
 
-const BY_ITEM_SINCE: &str = "
+const USED_SINCE_BY_ITEM: &str = "
     SELECT meter, gpu, used, SUM(milli) FROM usage_buckets
     WHERE ancestry GLOB ?1 AND hour >= ?2
     GROUP BY meter, gpu, used";
@@ -88,7 +88,7 @@ const BY_ITEM_SINCE: &str = "
 fn stored(connection: &Connection) -> Result<Vec<(Owner, Meter, u64)>> {
     let untagged = Labels::default();
     let mut stored = Vec::new();
-    for instance in records::list::<Instance>(connection, INSTANCES, [])? {
+    for instance in records::list::<Instance>(connection, LIST_METERED_INSTANCES, [])? {
         stored.push((
             Owner::of(connection, &instance)?,
             Meter::DiskMibSeconds,
@@ -96,7 +96,7 @@ fn stored(connection: &Connection) -> Result<Vec<(Owner, Meter, u64)>> {
         ));
     }
 
-    for volume in records::list::<Volume>(connection, VOLUMES, [])? {
+    for volume in records::list::<Volume>(connection, LIST_VOLUMES, [])? {
         if !matches!(volume.state, volume::State::Removed | volume::State::Lost) {
             let (id, name) = (volume.id, &volume.spec.name);
             stored.push((
@@ -107,7 +107,7 @@ fn stored(connection: &Connection) -> Result<Vec<(Owner, Meter, u64)>> {
         }
     }
 
-    for backup in records::list::<Backup>(connection, BACKUPS, [])? {
+    for backup in records::list::<Backup>(connection, LIST_BACKUPS, [])? {
         let name = backup.name.unwrap_or_else(|| backup.id.to_string());
         stored.push((
             Owner::new(backup.project, "backup", backup.id, name, &untagged),
@@ -152,7 +152,7 @@ fn stored(connection: &Connection) -> Result<Vec<(Owner, Meter, u64)>> {
         }
     }
 
-    for checkpoint in records::list::<Checkpoint>(connection, CHECKPOINTS, [])? {
+    for checkpoint in records::list::<Checkpoint>(connection, LIST_CHECKPOINTS, [])? {
         if !matches!(
             checkpoint.state,
             checkpoint::State::Deleted | checkpoint::State::Failed { .. }
@@ -194,7 +194,7 @@ fn buckets(
     from: UnixMillis,
     to: UnixMillis,
 ) -> Result<Vec<Row>> {
-    let mut statement = connection.prepare_cached(BUCKETS)?;
+    let mut statement = connection.prepare_cached(LIST_BUCKETS)?;
     let mut rows = statement.query(params![scope.glob(), from, to])?;
     let mut buckets = Vec::new();
     while let Some(row) = rows.next()? {
@@ -272,8 +272,8 @@ impl ControllerStore {
         }
 
         ledger.write(&tx)?;
-        records::execute(&tx, PRUNE, [hour_of(now.before(RETENTION_MS))])?;
-        records::execute(&tx, SET_CLOCK, [now])?;
+        records::execute(&tx, DELETE_OLD_BUCKETS, [hour_of(now.before(RETENTION_MS))])?;
+        records::execute(&tx, PUT_SAMPLED_AT, [now])?;
         tx.commit()?;
         Ok(true)
     }
@@ -284,6 +284,7 @@ impl ControllerStore {
             return Err(StoreError::invalid("name the tag whose values to add up"));
         }
 
+        let _snapshot = self.connection.snapshot()?;
         let from = query.from.map_or_else(UnixMillis::default, hour_of);
         let to = query.to.unwrap_or(LATEST).min(LATEST);
         let prices = prices::list(&self.connection, scope.project())?;
@@ -377,19 +378,19 @@ impl ControllerStore {
 // Whether a numbered report of a source is new. One that arrives twice, since
 // its sender heard no answer, is counted once.
 pub(crate) fn first(tx: &Connection, source: &str, sequence: u64, now: UnixMillis) -> Result<bool> {
-    let last: Option<u64> = records::value(tx, REPORTED, [source])?;
+    let last: Option<u64> = records::value(tx, REPORTED_SEQUENCE, [source])?;
     if last.is_some_and(|last| last >= sequence) {
         return Ok(false);
     }
 
-    records::execute(tx, PUT_REPORTED, params![source, sequence, now])?;
-    records::execute(tx, PRUNE_REPORTED, [now.before(RETENTION_MS)])?;
+    records::execute(tx, PUT_REPORT, params![source, sequence, now])?;
+    records::execute(tx, DELETE_OLD_REPORTS, [now.before(RETENTION_MS)])?;
     Ok(true)
 }
 
 // When the leader last sampled; budgets count usage as of then.
 pub(crate) fn sampled_at(connection: &Connection) -> Result<Option<UnixMillis>> {
-    records::value(connection, CLOCK, [])
+    records::value(connection, SAMPLED_AT, [])
 }
 
 // What a project and everything below it used of a budget since `from`, in
@@ -406,7 +407,7 @@ pub(crate) fn percent_used(
         Measure::Item(item) => {
             let gpu = item.gpu.as_ref().map(ToString::to_string);
             let params = params![glob, item.meter.as_str(), gpu, from];
-            let used: Option<u64> = records::value(connection, SINCE, params)?;
+            let used: Option<u64> = records::value(connection, USED_SINCE, params)?;
             (
                 u128::from(used.unwrap_or_default()),
                 u128::from(budget.amount) * u128::from(MILLI),
@@ -431,7 +432,7 @@ fn cost_since(
     from: UnixMillis,
 ) -> Result<Money> {
     let mut cost = Cost::default();
-    let rows = records::rows(connection, BY_ITEM_SINCE, params![glob, from], |row| {
+    let rows = records::rows(connection, USED_SINCE_BY_ITEM, params![glob, from], |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,

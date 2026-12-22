@@ -18,7 +18,7 @@ use crate::controller::{
     pools, projects, workloads,
 };
 
-const ADD: &str = "
+const ADD_TO_BUCKET: &str = "
     INSERT INTO usage_buckets
         (hour, used, project, ancestry, meter, gpu, owner, name, tags, milli)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
@@ -194,7 +194,7 @@ impl Ledger {
             let gpu = key.item.gpu.map(|kind| kind.to_string());
             records::execute(
                 connection,
-                ADD,
+                ADD_TO_BUCKET,
                 params![
                     key.hour,
                     key.used,

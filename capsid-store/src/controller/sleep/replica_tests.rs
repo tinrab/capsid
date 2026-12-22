@@ -228,7 +228,11 @@ fn test_callers_of_a_sleeping_service_are_held_by_name_and_by_ordinal() -> Resul
     let network: NetworkSpec = serde_json::from_value(
         serde_json::json!({"name": "backend", "services": ["db:5432"], "ordinals": {"db": 2}}),
     )?;
-    let network = store.create_private_network(RequestId::new(), Valid::create(network)?)?;
+    let network = store.create_private_network(
+        RequestId::new(),
+        Valid::create(network)?,
+        UnixMillis::now(),
+    )?;
     let attached = |role: &str| serde_json::json!({"network": network.id, role: ["db:5432"]});
     let mut definition = spec("one")?;
     definition.template.launch.private_network = Some(serde_json::from_value(attached("provide"))?);
@@ -266,7 +270,11 @@ fn test_a_plain_sandbox_that_sleeps_wakes_for_a_private_call() -> Result {
     let mut store = testing::store()?;
     let network: NetworkSpec =
         serde_json::from_value(serde_json::json!({"name": "backend", "services": ["db:5432"]}))?;
-    let network = store.create_private_network(RequestId::new(), Valid::create(network)?)?;
+    let network = store.create_private_network(
+        RequestId::new(),
+        Valid::create(network)?,
+        UnixMillis::now(),
+    )?;
     let attached = |role: &str| serde_json::json!({"network": network.id, role: ["db:5432"]});
     let mut create = |name: &str, sleep_after_ms, role: &str| -> Result<Instance> {
         let spec = InstanceSpec {

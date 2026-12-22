@@ -17,9 +17,11 @@ impl Request for Create {
     }
 
     fn run(self, context: Context<'_>) -> Result<Network> {
-        Ok(context
-            .store
-            .create_private_network(self.request.request_id, Valid::create(self.request.spec)?)?)
+        Ok(context.store.create_private_network(
+            self.request.request_id,
+            Valid::create(self.request.spec)?,
+            context.wall,
+        )?)
     }
 }
 
@@ -73,7 +75,7 @@ impl Request for Remove {
     fn run(self, context: Context<'_>) -> Result<Network> {
         Ok(context
             .store
-            .remove_private_network(&self.target, self.request_id)?)
+            .remove_private_network(&self.target, self.request_id, context.wall)?)
     }
 }
 

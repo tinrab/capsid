@@ -15,10 +15,10 @@ use crate::controller::{
 // The shares of a budget, in percent, at which its project gets an event.
 const MARKS: [u8; 3] = [50, 80, 100];
 
-const MARKED: &str = "
+const MARK_BY_BUDGET: &str = "
     SELECT percent FROM budget_marks WHERE project = ?1 AND budget = ?2 AND period = ?3";
 
-const MARK: &str = "
+const PUT_MARK: &str = "
     INSERT INTO budget_marks (project, budget, period, percent) VALUES (?1, ?2, ?3, ?4)
     ON CONFLICT(project, budget)
     DO UPDATE SET period = excluded.period, percent = excluded.percent";
@@ -155,14 +155,17 @@ impl ControllerStore {
                 continue;
             };
             let name = budget.to_string();
-            let marked: Option<u8> =
-                records::value(&self.connection, MARKED, params![project.id, name, from])?;
+            let marked: Option<u8> = records::value(
+                &self.connection,
+                MARK_BY_BUDGET,
+                params![project.id, name, from],
+            )?;
             if marked.is_some_and(|marked| marked >= mark) {
                 continue;
             }
 
             let tx = self.connection.write()?;
-            records::execute(&tx, MARK, params![project.id, name, from, mark])?;
+            records::execute(&tx, PUT_MARK, params![project.id, name, from, mark])?;
             let reason = format!("{used}% of {name} is used");
             let notice = Notice::new(project, format!("{mark}%"), Some(reason));
             events::record(&tx, None, &notice, now)?;

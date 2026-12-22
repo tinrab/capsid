@@ -5,6 +5,7 @@ use capsid_model::{
     InstanceSpec, NodeId, ObservedState, RequestId, Valid,
     cluster::Role,
     private_network::{self, NetworkSpec},
+    time::UnixMillis,
     versions,
 };
 use capsid_placement::node::{Capability, Ingress, Report};
@@ -42,7 +43,8 @@ fn test_route_tables_keep_backends_on_reachable_workers_and_reach_every_worker()
     let spec: NetworkSpec = serde_json::from_value(serde_json::json!({
         "name": "app", "services": ["db:5432"]
     }))?;
-    let network = store.create_private_network(RequestId::new(), Valid::create(spec)?)?;
+    let network =
+        store.create_private_network(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
     let caller_node = NodeId::new();
     let reachable = NodeId::new();
     let without_capability = NodeId::new();

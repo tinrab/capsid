@@ -115,7 +115,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let mut project = projects::find(&tx, id)?;
         project.script_host = settings.into_inner();
-        projects::save(&tx, &project)?;
+        projects::update_project(&tx, &project)?;
         tx.commit()?;
         self.script_host()
     }

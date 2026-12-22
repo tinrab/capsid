@@ -438,6 +438,7 @@ impl World {
                 addresses: Default::default(),
                 imports: Default::default(),
             })?,
+            UnixMillis::now(),
         )?;
         let dataset = core.store.create_dataset(
             RequestId::new(),

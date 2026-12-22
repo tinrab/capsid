@@ -22,11 +22,11 @@ use crate::{
     scope::{Scope, in_projects},
 };
 
-const BY_ID: &str = "SELECT record FROM projects WHERE id = ?1";
+const PROJECT_BY_ID: &str = "SELECT record FROM projects WHERE id = ?1";
 
-const BY_PATH: &str = "SELECT record FROM projects WHERE path = ?1";
+const PROJECT_BY_PATH: &str = "SELECT record FROM projects WHERE path = ?1";
 
-const ANCESTRY: &str = "SELECT ancestry FROM projects WHERE id = ?1";
+const PROJECT_ANCESTRY: &str = "SELECT ancestry FROM projects WHERE id = ?1";
 
 const LIST_PROJECTS: &str =
     "SELECT record FROM projects WHERE ?1 IS NULL OR ancestry GLOB ?1 ORDER BY path";
@@ -39,11 +39,11 @@ const UPDATE_PROJECT: &str = "UPDATE projects SET record = ?2 WHERE id = ?1";
 
 const DELETE_PROJECT: &str = "DELETE FROM projects WHERE id = ?1";
 
-const COUNT: &str = "SELECT COUNT(*) FROM projects";
+const COUNT_PROJECTS: &str = "SELECT COUNT(*) FROM projects";
 
-const SUBTREE: &str = "SELECT record FROM projects WHERE ancestry GLOB ?1 ORDER BY path";
+const LIST_SUBTREE: &str = "SELECT record FROM projects WHERE ancestry GLOB ?1 ORDER BY path";
 
-const RUNNING: &str = concat!(
+const LIST_RUNNING: &str = concat!(
     "
     SELECT record FROM instances
     WHERE ",
@@ -53,12 +53,12 @@ const RUNNING: &str = concat!(
 );
 
 // Deepest first, so that one pass deletes a purged subtree from the bottom up.
-const REMOVING: &str = "
+const LIST_REMOVING: &str = "
     SELECT record FROM projects WHERE json_extract(record, '$.removal') IS NOT NULL
     ORDER BY path DESC";
 
 pub(crate) fn get(connection: &Connection, id: ProjectId) -> Result<Option<Project>> {
-    records::get(connection, BY_ID, [id])
+    records::get(connection, PROJECT_BY_ID, [id])
 }
 
 // A project that a request may change: the default project is refused with
@@ -83,7 +83,7 @@ pub(crate) fn insert_default(connection: &Connection) -> Result<()> {
     )
 }
 
-// The `owner` column of profiles and roles: a project's ID, or empty for the
+// The owner of profiles, roles, and prices: a project's ID, or empty for the
 // cluster.
 pub(crate) fn owner_column(owner: Option<ProjectId>) -> String {
     owner.map_or_default(|owner| owner.to_string())
@@ -111,7 +111,7 @@ fn insert(connection: &Connection, project: &Project) -> Result<()> {
 
 // The IDs from the top down to the project, each followed by `/`.
 pub(crate) fn ancestry(connection: &Connection, project: ProjectId) -> Result<String> {
-    records::value(connection, ANCESTRY, [project])?
+    records::value(connection, PROJECT_ANCESTRY, [project])?
         .ok_or_else(|| StoreError::missing(Resource::Project, project.to_string()))
 }
 
@@ -253,9 +253,11 @@ impl ControllerStore {
         let home = self.home_path()?;
         let found = match &target {
             Target::Id(id) => get(&self.connection, *id)?,
-            Target::Name(path) => {
-                records::get(&self.connection, BY_PATH, [full(path, home.as_deref())])?
-            }
+            Target::Name(path) => records::get(
+                &self.connection,
+                PROJECT_BY_PATH,
+                [full(path, home.as_deref())],
+            )?,
         };
         found
             .filter(|project| shown(&project.path, home.as_deref()).is_some())
@@ -285,6 +287,7 @@ impl ControllerStore {
     // What applies in the project, with levels above the caller's own
     // project unnamed.
     pub fn project_terms(&self, target: impl Into<Target<ProjectId>>) -> Result<Terms> {
+        let _snapshot = self.connection.snapshot()?;
         let project = self.lookup(target.into())?;
         terms_for(&self.connection, project.id, self.home)
     }
@@ -370,9 +373,9 @@ impl ControllerStore {
             )));
         }
 
-        if records::get::<Project>(&tx, BY_PATH, [&path])?.is_some() {
+        if records::get::<Project>(&tx, PROJECT_BY_PATH, [&path])?.is_some() {
             return Err(StoreError::conflict(format!(
-                "project {} already exists",
+                "project {} exists already",
                 request.path
             )));
         }
@@ -387,7 +390,7 @@ impl ControllerStore {
             profiles::find(&tx, parent_id, profile)?;
         }
 
-        records::ensure_capacity(&tx, COUNT, [], MAX_PROJECTS, || {
+        records::ensure_capacity(&tx, COUNT_PROJECTS, [], MAX_PROJECTS, || {
             StoreError::quota_exceeded("the cluster holds the maximum number of projects")
         })?;
         if let Some(parent) = parent_id {
@@ -475,13 +478,7 @@ impl ControllerStore {
         }
 
         update.apply(&mut project)?;
-        records::update(
-            &tx,
-            UPDATE_PROJECT,
-            params![project.id, records::encode(&project)?],
-            Resource::Project,
-            project.id,
-        )?;
+        update_project(&tx, &project)?;
         edge::change_domains(&tx, &project, &update.domains)?;
         tx.commit()?;
         self.present(project)
@@ -501,7 +498,7 @@ impl ControllerStore {
         let restriction = &mut project.restriction;
         update.apply(&mut restriction.quota, &mut restriction.ceilings)?;
         restriction.validate()?;
-        save(&tx, &project)?;
+        update_project(&tx, &project)?;
         tx.commit()?;
         self.present(project)
     }
@@ -512,7 +509,7 @@ impl ControllerStore {
     pub fn suspend_project(
         &mut self,
         target: impl Into<Target<ProjectId>>,
-        at: UnixMillis,
+        now: UnixMillis,
         spent: Option<Spent>,
     ) -> Result<Transition> {
         let project = self.lookup(target.into())?;
@@ -520,21 +517,19 @@ impl ControllerStore {
             return Ok(Transition::unchanged(self.present(project)?));
         }
 
-        let scope = self.scope;
-        self.scope = Scope::Subtree(project.id);
-        let suspended = self.stop_subtree(&project, at, spent);
-        self.scope = scope;
-        suspended
+        self.in_scope(Scope::Subtree(project.id), |store| {
+            store.stop_subtree(&project, now, spent)
+        })
     }
 
     fn stop_subtree(
         &mut self,
         project: &Project,
-        at: UnixMillis,
+        now: UnixMillis,
         spent: Option<Spent>,
     ) -> Result<Transition> {
         let suspension = |stopped| Suspension {
-            at,
+            at: now,
             reason: spent.as_ref().map(|spent| spent.reason.clone()),
             until: spent.as_ref().map(|spent| spent.until),
             stopped,
@@ -542,7 +537,7 @@ impl ControllerStore {
         self.set_suspension(project.id, Some(suspension(Vec::new())))?;
         let running: Vec<Instance> = records::list(
             &self.connection,
-            RUNNING,
+            LIST_RUNNING,
             [Scope::Subtree(project.id).glob()],
         )?;
         let (mut stopped, mut changed, mut skipped) = (Vec::new(), Vec::new(), Vec::new());
@@ -582,13 +577,7 @@ impl ControllerStore {
 
         let previous = project.clone();
         project.suspension = suspension;
-        records::update(
-            &tx,
-            UPDATE_PROJECT,
-            params![project.id, records::encode(&project)?],
-            Resource::Project,
-            project.id,
-        )?;
+        update_project(&tx, &project)?;
         tx.commit()?;
         Ok(previous)
     }
@@ -640,11 +629,11 @@ impl ControllerStore {
             blocked: None,
         };
         let subtree: Vec<Project> =
-            records::list(&tx, SUBTREE, [Scope::Subtree(project.id).glob()])?;
+            records::list(&tx, LIST_SUBTREE, [Scope::Subtree(project.id).glob()])?;
         for mut below in subtree {
             if below.removal.is_none() {
                 below.removal = Some(removal.clone());
-                save(&tx, &below)?;
+                update_project(&tx, &below)?;
             }
         }
 
@@ -653,12 +642,12 @@ impl ControllerStore {
         self.present(project)
     }
 
-    pub fn list_removing_projects(&self) -> Result<Vec<Project>> {
-        records::list(&self.connection, REMOVING, [])
+    fn list_removing_projects(&self) -> Result<Vec<Project>> {
+        records::list(&self.connection, LIST_REMOVING, [])
     }
 }
 
-pub(crate) fn save(connection: &Connection, project: &Project) -> Result<()> {
+pub(crate) fn update_project(connection: &Connection, project: &Project) -> Result<()> {
     records::update(
         connection,
         UPDATE_PROJECT,

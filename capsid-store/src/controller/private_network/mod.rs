@@ -18,6 +18,7 @@ use capsid_model::{
     },
     project::Limit,
     publication::Split,
+    time::UnixMillis,
     workload::{Lifecycle, State, UpdatePhase, UpdateStatus, Workload},
 };
 use capsid_protocol::ContentDigest;
@@ -41,24 +42,21 @@ const WORKLOAD_OWNER: &str = "
     JOIN workload_records w ON w.id = l.workload
     WHERE i.id = ?1";
 
-const ATTACHED_INSTANCES: &str = "
+const COUNT_ATTACHED_INSTANCES: &str = "
     SELECT COUNT(*) FROM instances
     WHERE json_extract(record, '$.spec.private_network.network') = ?1
         AND state <> 'removed'";
 
-const PENDING_RUNS: &str = "
+const COUNT_PENDING_RUNS: &str = "
     SELECT COUNT(*) FROM run_intents
     WHERE json_extract(record, '$.run.private_network.network') = ?1
         AND json_extract(record, '$.state.kind') = 'pending'";
 
-const WORKLOAD_DECLARATIONS: &str = "
+const COUNT_WORKLOAD_DECLARATIONS: &str = "
     SELECT COUNT(*) FROM workload_revisions r
     JOIN workloads w ON w.id = r.workload
     WHERE w.name IS NOT NULL
         AND json_extract(r.record, '$.spec.private_network.network') = ?1";
-
-const NAME_TAKEN: &str =
-    "SELECT EXISTS(SELECT 1 FROM private_networks WHERE name = ?1 AND project = ?2)";
 
 const LIST_PRIVATE_NETWORKS: &str = concat!(
     "
@@ -71,8 +69,7 @@ const LIST_PRIVATE_NETWORKS: &str = concat!(
 );
 
 const INSERT_PRIVATE_NETWORK: &str = "
-    INSERT INTO private_networks (id, name, record, project)
-    VALUES (?1, ?2, ?3, json_extract(?3, '$.project'))";
+    INSERT INTO private_networks (id, project, name, record) VALUES (?1, ?2, ?3, ?4)";
 
 const RELEASE_NAME: &str = "UPDATE private_networks SET name = NULL WHERE id = ?1";
 
@@ -443,9 +440,11 @@ impl ControllerStore {
             .collect()
     }
 
+    // Every project's networks, since an imported service is in another.
     fn networks(&self) -> Result<BTreeMap<NetworkId, Network>> {
-        Ok(self
-            .all_private_networks()?
+        let networks: Vec<Network> =
+            records::list(&self.connection, LIST_PRIVATE_NETWORKS, [Scope::All.glob()])?;
+        Ok(networks
             .into_iter()
             .map(|network| (network.id, network))
             .collect())
@@ -455,8 +454,9 @@ impl ControllerStore {
         &self,
         target: impl Into<Target<NetworkId>>,
     ) -> Result<Inspection> {
-        let target = target.into();
-        let network = self.find_private_network(&target)?;
+        // The methods below read through `self.connection`, which this covers.
+        let _snapshot = self.connection.snapshot()?;
+        let network = self.find_private_network(target)?;
         let networks = self.networks()?;
         let parties = self.parties()?;
         let members = parties
@@ -526,6 +526,8 @@ impl ControllerStore {
     // missing.
     pub fn private_service_view(&self, caller: InstanceId, name: &str) -> Result<ServiceView> {
         let missing = || StoreError::missing(Resource::PrivateService, name.to_owned());
+        // The methods below read through `self.connection`, which this covers.
+        let _snapshot = self.connection.snapshot()?;
         let caller = self.party(self.find_instance(caller)?)?;
         let attachment = caller.attachment().ok_or_else(missing)?;
         let network = self.find_private_network(attachment.network)?;
@@ -646,6 +648,8 @@ impl ControllerStore {
     // callers of each service it provides, and the durable shards it owns or
     // keeps.
     pub fn private_routes(&self, node: NodeId) -> Result<Routes> {
+        // The methods below read through `self.connection`, which this covers.
+        let _snapshot = self.connection.snapshot()?;
         let parties = self.parties()?;
         let networks = self.networks()?;
         let wakeable = self.wakeable(&parties)?;
@@ -771,15 +775,6 @@ impl ControllerStore {
         records::list(&self.connection, LIST_PRIVATE_NETWORKS, [self.scope.glob()])
     }
 
-    // Every project's networks, for the worker's catalogue.
-    pub fn all_private_networks(&self) -> Result<Vec<Network>> {
-        records::list(
-            &self.connection,
-            LIST_PRIVATE_NETWORKS,
-            [Option::<ProjectId>::None],
-        )
-    }
-
     pub fn validate_private_attachment(&self, attachment: Option<&Attachment>) -> Result<()> {
         validate_attachment(&self.connection, self.project(), attachment)
     }
@@ -788,6 +783,7 @@ impl ControllerStore {
         &mut self,
         request: RequestId,
         spec: Valid<NetworkSpec>,
+        now: UnixMillis,
     ) -> Result<Network> {
         let project = self.project();
         let spec = spec.into_inner();
@@ -805,12 +801,7 @@ impl ControllerStore {
             return Ok(network);
         }
 
-        if records::exists(&tx, NAME_TAKEN, params![spec.name.as_str(), project])? {
-            return Err(StoreError::conflict(
-                "private network name is already in use",
-            ));
-        }
-
+        named::ensure_free::<Network>(&tx, project, spec.name.as_str())?;
         quota::admit_record(&tx, self.home, project, Limit::Networks)?;
 
         let network = Network {
@@ -827,7 +818,12 @@ impl ControllerStore {
         records::execute(
             &tx,
             INSERT_PRIVATE_NETWORK,
-            params![network.id, spec.name.as_str(), records::encode(&network)?],
+            params![
+                network.id,
+                project,
+                spec.name.as_str(),
+                records::encode(&network)?
+            ],
         )?;
         let receipt = Receipt::Create {
             spec,
@@ -839,6 +835,7 @@ impl ControllerStore {
             RequestKind::PrivateNetwork,
             request,
             &receipt,
+            now,
         )?;
         tx.commit()?;
         Ok(network)
@@ -871,10 +868,12 @@ impl ControllerStore {
             network.shared.remove(service);
         }
 
-        records::execute(
+        records::update(
             &tx,
             UPDATE_PRIVATE_NETWORK,
             params![network.id, records::encode(&network)?],
+            Resource::PrivateNetwork,
+            network.id,
         )?;
         tx.commit()?;
         Ok(network)
@@ -884,6 +883,7 @@ impl ControllerStore {
         &mut self,
         target: impl Into<Target<NetworkId>>,
         request: RequestId,
+        now: UnixMillis,
     ) -> Result<Network> {
         let target = target.into();
         let tx = self.connection.write()?;
@@ -896,7 +896,7 @@ impl ControllerStore {
                 Receipt::Remove {
                     target: old,
                     network,
-                } if target.to_string() == old => Some(network),
+                } if target.matches(&network.id, &old) => Some(network),
                 _ => None,
             },
         )? {
@@ -912,16 +912,22 @@ impl ControllerStore {
             )));
         }
 
-        let attached = records::count(&tx, ATTACHED_INSTANCES, [network.id])?;
-        let pending = records::count(&tx, PENDING_RUNS, [network.id])?;
-        let declarations = records::count(&tx, WORKLOAD_DECLARATIONS, [network.id])?;
+        let attached = records::count(&tx, COUNT_ATTACHED_INSTANCES, [network.id])?;
+        let pending = records::count(&tx, COUNT_PENDING_RUNS, [network.id])?;
+        let declarations = records::count(&tx, COUNT_WORKLOAD_DECLARATIONS, [network.id])?;
         if attached + pending + declarations != 0 {
             return Err(StoreError::conflict(
                 "private network is still referenced by a retained instance, pending run, or workload",
             ));
         }
 
-        records::execute(&tx, RELEASE_NAME, [network.id])?;
+        records::update(
+            &tx,
+            RELEASE_NAME,
+            [network.id],
+            Resource::PrivateNetwork,
+            network.id,
+        )?;
         let receipt = Receipt::Remove {
             target: target.to_string(),
             network: network.clone(),
@@ -932,6 +938,7 @@ impl ControllerStore {
             RequestKind::PrivateNetwork,
             request,
             &receipt,
+            now,
         )?;
         tx.commit()?;
         Ok(network)

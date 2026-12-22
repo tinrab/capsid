@@ -4,7 +4,7 @@ use capsid_model::{ProjectId, project::Project, time::UnixMillis};
 use crate::{
     controller::{
         ControllerStore,
-        projects::{contents, delete, find, save},
+        projects::{contents, delete, find, update_project},
     },
     scope::Scope,
 };
@@ -15,12 +15,11 @@ impl ControllerStore {
     // once nothing is left in it. A removal the store refuses is asked for
     // again on the next pass. Returns the projects removed.
     pub fn advance_project_removals(&mut self, now: UnixMillis) -> Result<Vec<Project>> {
-        let scope = self.scope;
         let mut removed = Vec::new();
         for project in self.list_removing_projects()? {
-            self.set_scope(Scope::Project(project.id));
-            let advanced = self.advance_removal(&project, now);
-            self.set_scope(scope);
+            let advanced = self.in_scope(Scope::Project(project.id), |store| {
+                store.advance_removal(&project, now)
+            });
             if let Some(project) = advanced? {
                 removed.push(project);
             }
@@ -57,7 +56,7 @@ impl ControllerStore {
         };
         if removal.blocked != blocked {
             removal.blocked = blocked;
-            save(&tx, &current)?;
+            update_project(&tx, &current)?;
             tx.commit()?;
         }
         Ok(None)
