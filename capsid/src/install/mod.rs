@@ -53,6 +53,8 @@ const ATTEMPT_UNITS: &str = "capsid-vm-*.service";
 
 const PUBLISHER_UNITS: &str = "capsid-publisher-*.service";
 
+const EVERY_UNIT: &str = "capsid*.service";
+
 // The check of `capsid doctor` for free disk space.
 const STORAGE_CHECK: &str = "storage";
 
@@ -369,6 +371,9 @@ pub(crate) async fn uninstall(args: UninstallArgs, output: Output) -> Result<Exi
     }
 
     systemctl(false, &["daemon-reload"]).await?;
+    // A controller that was taken out of its cluster ended in failure, which
+    // systemd would go on listing.
+    systemctl(false, &["reset-failed", "--", EVERY_UNIT]).await?;
     fs::remove_file(HOST_RECORD).ignore_not_found()?;
 
     if args.purge {
