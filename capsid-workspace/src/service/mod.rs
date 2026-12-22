@@ -12,7 +12,7 @@ use std::{
 
 use capsid_core::{ErrorReport, diagnostic, procfs};
 use capsid_guest::{
-    ACCEPT_POLL, Error, Result,
+    ACCEPT_INTERVAL, Acceptor, Error, Result,
     transport::{Listener, Transport},
 };
 use capsid_protocol::{
@@ -277,20 +277,22 @@ impl Service {
     }
 
     fn serve(&mut self, signals: &SignalFd, control: &Listener, data: &Listener) -> Result<()> {
+        let mut controls = Acceptor::new("storage control");
+        let mut sessions = Acceptor::new("storage data");
         loop {
             if signals.read_signal()?.is_some() {
                 return Ok(());
             }
 
             self.reap()?;
-            if let Some(stream) = accept_host(control, Duration::ZERO)?
+            if let Some(stream) = controls.admit(accept_host(control, Duration::ZERO))
                 && let Err(error) = self.control_connection(stream)
             {
                 diagnostic::warning!("storage control: {}", error.report());
             }
 
             self.check_admission()?;
-            if let Some(stream) = accept_host(data, ACCEPT_POLL)? {
+            if let Some(stream) = sessions.admit(accept_host(data, ACCEPT_INTERVAL)) {
                 self.data_connection(stream);
             }
 
@@ -343,7 +345,7 @@ impl Drop for Service {
     }
 }
 
-fn accept_host(listener: &Listener, timeout: Duration) -> Result<Option<Handshake>> {
+fn accept_host(listener: &Listener, timeout: Duration) -> io::Result<Option<Handshake>> {
     let Some(stream) = listener.accept_within(timeout)? else {
         return Ok(None);
     };

@@ -746,12 +746,7 @@ impl Service {
             transport.listen(ports::COPY)?,
             "file-copy",
             move |handshake, stop| {
-                let result = transfer(handshake, attempt, &context, &disk, Arc::clone(&live), stop);
-                // The host sees only that the connection closed.
-                if let Err(error) = &result {
-                    diagnostic::warning!("file copy: {}", error.report());
-                }
-                result
+                transfer(handshake, attempt, &context, &disk, Arc::clone(&live), stop)
             },
         )?;
         Ok(Self { gate, server })

@@ -36,8 +36,8 @@ use nix::{
 use crate::{
     barrier::Barrier,
     checks::Check,
+    connections::Connections,
     credentials::{Issued, Renewal, Secrets},
-    forwarding::Carried,
     identity::ApplicationRoot,
     lifecycle::{Init, Progress, Restart, Sidecars},
     process::{
@@ -192,7 +192,10 @@ pub(crate) struct Agent {
     execs: BTreeMap<String, RetainedExec>,
     sessions: BTreeMap<String, RetainedSession>,
     session_registry: sessions::Registry,
-    carried: Carried,
+    // The connections from outside the guest: through a published port, a
+    // private service, an edge, a port forward, or an SSH tunnel. Those between
+    // the guest's own programs, its health checks included, never count here.
+    carried: Connections,
     logs: Arc<Mutex<LogBuffer>>,
     stop_deadline: Option<Instant>,
     exit: Exit,
@@ -240,7 +243,7 @@ impl Agent {
             execs: BTreeMap::new(),
             sessions: BTreeMap::new(),
             session_registry: sessions::Registry::default(),
-            carried: Carried::default(),
+            carried: Connections::default(),
             logs: Arc::new(Mutex::new(LogBuffer::default())),
             stop_deadline: None,
             exit: Exit::Pending,
@@ -255,7 +258,7 @@ impl Agent {
         &self.session_registry
     }
 
-    pub(crate) fn carried(&self) -> &Carried {
+    pub(crate) fn carried(&self) -> &Connections {
         &self.carried
     }
 
