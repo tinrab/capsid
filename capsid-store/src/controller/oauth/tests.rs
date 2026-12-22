@@ -188,3 +188,33 @@ fn test_a_registration_lasts_while_it_is_used() -> Result {
     assert_eq!(store.registered_client("registered", NOW)?, None);
     Ok(())
 }
+
+#[test]
+fn test_a_full_table_gives_up_its_idlest_client_without_a_session() -> Result {
+    let (mut store, keyring, project) = testing::keyed_project()?;
+    let okta = provider(Some(project))?;
+    store.create_oidc(&keyring, &okta, None)?;
+    let client = |index: u64| Client {
+        id: format!("client-{index}"),
+        name: "Cursor".to_owned(),
+        redirect_uris: vec!["http://localhost/callback".to_owned()],
+    };
+    for index in 0..MAX_REGISTRATIONS {
+        store.register_client(&client(index), NOW.after(index))?;
+    }
+
+    let mut granted = session(okta.id, project, NOW);
+    granted.grant = Some(Grant {
+        client: "client-0".to_owned(),
+        client_name: "Cursor".to_owned(),
+        resource: "https://capsid.example".to_owned(),
+    });
+    store.open_session(&granted, "first", Some("r1"))?;
+
+    let later = NOW.after(MAX_REGISTRATIONS);
+    store.register_client(&client(MAX_REGISTRATIONS), later)?;
+    assert!(store.registered_client("client-0", later)?.is_some());
+    assert_eq!(store.registered_client("client-1", later)?, None);
+    assert!(store.registered_client("client-2", later)?.is_some());
+    Ok(())
+}

@@ -49,6 +49,19 @@ const PRUNE_REGISTRATIONS: &str = "DELETE FROM oauth_clients WHERE used_at <= ?1
 
 const COUNT_REGISTRATIONS: &str = "SELECT COUNT(*) FROM oauth_clients";
 
+// Anyone may register, so a full table gives up the client that was unused
+// for longest and that no session belongs to, instead of refusing every new one.
+const DELETE_IDLE_REGISTRATION: &str = "
+    DELETE FROM oauth_clients
+    WHERE (SELECT COUNT(*) FROM oauth_clients) >= ?1 AND id = (
+        SELECT id FROM oauth_clients
+        WHERE id NOT IN (
+            SELECT json_extract(record, '$.grant.client') FROM sessions
+            WHERE json_extract(record, '$.grant.client') IS NOT NULL
+        )
+        ORDER BY used_at, id LIMIT 1
+    )";
+
 const INSERT_REGISTRATION: &str =
     "INSERT INTO oauth_clients (id, used_at, record) VALUES (?1, ?2, ?3)";
 
@@ -290,10 +303,11 @@ impl ControllerStore {
     }
 
     // Keeps a client that registered, dropping those unused for longer than
-    // a registration lasts.
+    // a registration lasts, and in a full table the one unused for longest.
     pub fn register_client(&mut self, client: &Client, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         records::execute(&tx, PRUNE_REGISTRATIONS, [now.before(REGISTRATION_TTL_MS)])?;
+        records::execute(&tx, DELETE_IDLE_REGISTRATION, [MAX_REGISTRATIONS])?;
         records::ensure_capacity(&tx, COUNT_REGISTRATIONS, [], MAX_REGISTRATIONS, || {
             StoreError::quota_exceeded(format!(
                 "a cluster keeps at most {MAX_REGISTRATIONS} registered clients"
