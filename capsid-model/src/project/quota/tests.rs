@@ -50,7 +50,7 @@ fn test_a_shortfall_names_the_first_exceeded_limit() -> Result {
     assert_eq!(shortfall.limit, Limit::Vcpus);
     assert_eq!(
         terms.describe(&shortfall),
-        "project ci uses 14 of 16 vCPUs; this needs 4; the provider can raise it with `capsid profile set plan --vcpus` or give the project another profile"
+        "project ci uses 14 of 16 vCPUs; this needs 4; the provider can raise it with `capsid profile put plan --vcpus` or give the project another profile"
     );
     assert!(used.exceeds(&Usage::default(), &terms, 0).is_none());
     Ok(())

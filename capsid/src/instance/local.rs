@@ -23,7 +23,7 @@ use tokio::{
 };
 
 use crate::{
-    exit,
+    exit, home,
     image::{self, PREPARATION_TIMEOUT},
     instance::{
         Change, change,
@@ -209,14 +209,8 @@ fn state_directory() -> Result<PathBuf> {
         return Ok(PathBuf::from(path));
     }
 
-    let base = match env::var_os("XDG_STATE_HOME") {
-        Some(path) => PathBuf::from(path),
-        None => PathBuf::from(
-            env::var_os("HOME")
-                .ok_or_else(|| Error::invalid("--local needs HOME or CAPSID_LOCAL_STATE"))?,
-        )
-        .join(".local/state"),
-    };
+    let base = home::directory("XDG_STATE_HOME", ".local/state")
+        .ok_or_else(|| Error::invalid("--local needs HOME or CAPSID_LOCAL_STATE"))?;
     fs::create_dir_all(&base)?;
     Ok(base.join("capsid"))
 }

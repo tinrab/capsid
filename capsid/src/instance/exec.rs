@@ -174,7 +174,7 @@ pub(crate) async fn run(args: ExecArgs, client: &Client, output: Output) -> Resu
             attempt: selected.attempt,
             request: selected.request,
         };
-        output.show(&detached, |out| writeln!(out, "{}", detached.request))?;
+        output.line(&detached, detached.request)?;
         return Ok(ExitCode::SUCCESS);
     }
 

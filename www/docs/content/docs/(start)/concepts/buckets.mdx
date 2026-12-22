@@ -8,9 +8,9 @@ Use one for files that sandboxes leave for each other, such as the reports of a 
 
 ```sh
 capsid bucket create reports
-capsid bucket put reports 2026/12/summary.json ./summary.json
+capsid bucket object put reports 2026/12/summary.json ./summary.json
 capsid run --rm --bucket reports IMAGE -- python3 agent.py
-capsid bucket get reports 2026/12/summary.json -
+capsid bucket object get reports 2026/12/summary.json -
 ```
 
 A [dataset](/docs/concepts/datasets) is for large files that many sandboxes read and that rarely change; a bucket is for many small or medium files that change often.
@@ -21,16 +21,16 @@ A bucket's name has 3 to 63 lowercase letters, digits, or hyphens, and starts an
 
 A key is 1 to 1,024 bytes of UTF-8, and `/` in it has no meaning until a listing groups keys by it.
 An object never changes: a put replaces it whole, and its ETag is the quoted SHA-256 of its bytes.
-`capsid bucket objects reports --prefix 2026/ --delimiter /` lists the keys under a prefix, with the prefixes of deeper keys once each.
+`capsid bucket object ls reports --prefix 2026/ --delimiter /` lists the keys under a prefix, with the prefixes of deeper keys once each.
 
-| Command                                  | What it does                                             |
-| ---------------------------------------- | -------------------------------------------------------- |
-| `capsid bucket put BUCKET KEY [FILE\|-]` | Writes a file, or standard input                         |
-| `capsid bucket get BUCKET KEY [FILE\|-]` | Reads an object; `--range bytes=0-99` reads a part       |
-| `capsid bucket head BUCKET KEY`          | Shows an object without its bytes                        |
-| `capsid bucket cp BUCKET SOURCE KEY`     | Writes an object again under another key                 |
-| `capsid bucket delete BUCKET KEY`        | Deletes an object                                        |
-| `capsid bucket objects BUCKET`           | Lists objects, with `--prefix`, `--delimiter`, `--limit` |
+| Command                                         | What it does                                             |
+| ----------------------------------------------- | -------------------------------------------------------- |
+| `capsid bucket object put BUCKET KEY [FILE\|-]` | Writes a file, or standard input                         |
+| `capsid bucket object get BUCKET KEY [FILE\|-]` | Reads an object; `--range bytes=0-99` reads a part       |
+| `capsid bucket object inspect BUCKET KEY`       | Shows an object without its bytes                        |
+| `capsid bucket object cp BUCKET SOURCE KEY`     | Writes an object again under another key                 |
+| `capsid bucket object rm BUCKET KEY`            | Deletes an object                                        |
+| `capsid bucket object ls BUCKET`                | Lists objects, with `--prefix`, `--delimiter`, `--limit` |
 
 `put` and `cp` take `--if-absent`, which writes only a key that has no object, and `--if-match ETAG`, which replaces only that version of the object; `delete` takes `--if-match` too.
 A sandbox can use them to claim a key or to update a shared file without losing another sandbox's write.

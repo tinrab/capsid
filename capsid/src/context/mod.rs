@@ -19,7 +19,10 @@ use capsid_protocol::{guest, read_bounded};
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
 
-use crate::output::{Output, Table};
+use crate::{
+    home,
+    output::{Output, Table},
+};
 
 const CONFIG_VERSION: u32 = 1;
 
@@ -177,6 +180,11 @@ struct Inspection<'a> {
 }
 
 #[derive(Serialize)]
+struct Changed<'a> {
+    name: &'a str,
+}
+
+#[derive(Serialize)]
 struct Listing<'a> {
     active: &'a str,
     contexts: &'a BTreeMap<String, Endpoint>,
@@ -187,17 +195,15 @@ fn name(value: &str) -> Result<()> {
 }
 
 fn directory() -> Result<PathBuf> {
-    let value = if let Some(path) = env::var_os("CAPSID_CONFIG_DIR") {
-        PathBuf::from(path)
-    } else if let Some(path) = env::var_os("XDG_CONFIG_HOME") {
-        PathBuf::from(path).join("capsid")
-    } else {
-        let home = env::var_os("HOME").ok_or_else(|| {
-            Error::invalid(
-                "set CAPSID_CONFIG_DIR or XDG_CONFIG_HOME to select the context configuration directory",
-            )
-        })?;
-        PathBuf::from(home).join(".config/capsid")
+    let value = match env::var_os("CAPSID_CONFIG_DIR") {
+        Some(path) => PathBuf::from(path),
+        None => home::directory("XDG_CONFIG_HOME", ".config")
+            .ok_or_else(|| {
+                Error::invalid(
+                    "set CAPSID_CONFIG_DIR or XDG_CONFIG_HOME to select the context configuration directory",
+                )
+            })?
+            .join("capsid"),
     };
     if !value.is_absolute() {
         return Err(Error::invalid(
@@ -310,7 +316,7 @@ pub(crate) fn select(explicit: Option<&str>, socket: Option<&Path>) -> Result<Se
     let config = read(&directory()?)?;
     let selected = explicit.unwrap_or(&config.active);
     // Inside a sandbox, the local context is the sandbox's guest API.
-    if explicit.is_none() && selected == LOCAL && Path::new(guest::SOCKET).exists() {
+    if explicit.is_none() && selected == LOCAL && Path::new(guest::SOCKET).try_exists()? {
         return Ok(Selected {
             name: LOCAL.into(),
             endpoint: Endpoint::Guest {
@@ -365,13 +371,17 @@ pub(crate) fn run(command: Command, output: Output) -> Result<ExitCode> {
                     ));
                 }
             };
-            add(&directory, key, endpoint, project)?;
+            add(&directory, &key, endpoint, project)?;
+            output.line(&Changed { name: &key }, &key)?;
         }
-        Command::Use { name: key } => change(&directory, |config| {
-            lookup(config, &key)?;
-            config.active = key;
-            Ok(())
-        })?,
+        Command::Use { name: key } => {
+            change(&directory, |config| {
+                lookup(config, &key)?;
+                config.active.clone_from(&key);
+                Ok(())
+            })?;
+            output.line(&Changed { name: &key }, &key)?;
+        }
         Command::Rm { name: key } => {
             change(&directory, |config| {
                 if key == LOCAL || config.active == key {
@@ -388,6 +398,7 @@ pub(crate) fn run(command: Command, output: Output) -> Result<ExitCode> {
                 Ok(())
             })?;
             forget(&directory, &key)?;
+            output.line(&Changed { name: &key }, &key)?;
         }
         Command::Inspect { name } => {
             let config = read(&directory)?;
@@ -476,7 +487,7 @@ fn keep_credentials(directory: &Path, key: &str, source: &Path) -> Result<Endpoi
                 "the context already holds other credentials; remove it before replacing them",
             ));
         }
-        Err(_) if !path.exists() => credentials.write(&path)?,
+        Err(_) if !path.try_exists()? => credentials.write(&path)?,
         Err(error) => return Err(error.into()),
     }
     Ok(Endpoint::Https { credentials: path })
@@ -596,26 +607,26 @@ pub(crate) fn sign_in_credentials(
     Ok((selected.name, path, credentials, sign_in))
 }
 
-fn add(directory: &Path, key: String, endpoint: Endpoint, project: Option<String>) -> Result<()> {
-    name(&key)?;
+fn add(directory: &Path, key: &str, endpoint: Endpoint, project: Option<String>) -> Result<()> {
+    name(key)?;
     if key == LOCAL {
         return Err(Error::invalid(
             "'local' is built in; choose a different context name",
         ));
     }
 
-    change(directory, |config| match config.contexts.get(&key) {
-        Some(old) if *old != endpoint || config.projects.get(&key) != project.as_ref() => {
+    change(directory, |config| match config.contexts.get(key) {
+        Some(old) if *old != endpoint || config.projects.get(key) != project.as_ref() => {
             Err(Error::conflict(
                 "context already exists with a different endpoint or project; remove it before replacing it",
             ))
         }
         _ => {
             if let Some(project) = project {
-                config.projects.insert(key.clone(), project);
+                config.projects.insert(key.to_owned(), project);
             }
 
-            config.contexts.insert(key, endpoint);
+            config.contexts.insert(key.to_owned(), endpoint);
             Ok(())
         }
     })

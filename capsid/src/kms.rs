@@ -7,23 +7,23 @@ use std::{
 };
 
 use capsid_client::Client;
-use capsid_core::{len_u64, millis, units::SECOND_MS};
+use capsid_core::{len_u64, millis};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    IdempotentRequest, Name, RequestId,
+    IdempotentRequest, Name, Selector,
     api::route,
     kms::{Answer, KeySpec, KeyType, KeyUpdate, KmsKey, MAX_SEALED_BYTES, Operation},
 };
 use clap::{Args, Subcommand};
 
 use crate::{
-    cli::parse,
-    output::{Output, Table},
+    cli::{ConfirmArgs, RequestArgs, TargetArgs, parse},
+    output::{Output, Table, seconds},
 };
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    #[command(about = "Creates a key that never leaves the leader")]
+    #[command(about = "Create a key that never leaves the leader")]
     Create {
         name: Name,
 
@@ -36,51 +36,57 @@ pub(crate) enum Command {
         #[arg(
             long,
             value_parser = parse::duration,
-            help = "Adds a version this often, at least once a day, such as 90d"
+            help = "Add a version this often, at least once a day, such as 90d"
         )]
         rotate_every: Option<Duration>,
     },
 
     Ls,
 
-    Inspect {
-        name: String,
-    },
+    Inspect(TargetArgs),
 
-    #[command(about = "Adds a version, which new operations use")]
+    #[command(about = "Add a version, which new operations use")]
     Rotate {
-        name: String,
+        target: Selector,
+
+        #[command(flatten)]
+        request: RequestArgs,
     },
 
-    #[command(about = "Changes how a key rotates, or deletes its old versions")]
+    #[command(about = "Change how a key rotates, or delete its old versions")]
     Set(SetArgs),
 
-    #[command(about = "Removes a key; what it encrypted can no longer be decrypted")]
+    #[command(
+        about = "Remove a key, which needs --yes; what it encrypted can no longer be decrypted"
+    )]
     Rm {
-        name: String,
+        target: Selector,
+
+        #[command(flatten)]
+        confirm: ConfirmArgs,
     },
 
-    #[command(about = "Encrypts the input and prints the ciphertext")]
+    #[command(about = "Encrypt the input and print the ciphertext")]
     Encrypt(SealArgs),
 
-    #[command(about = "Decrypts a ciphertext from the input and writes the plaintext")]
+    #[command(about = "Decrypt a ciphertext from the input and write the plaintext")]
     Decrypt(SealArgs),
 
-    #[command(about = "Encrypts a ciphertext from the input again under the newest version")]
+    #[command(about = "Encrypt a ciphertext from the input again under the newest version")]
     Rewrap(SealArgs),
 
-    #[command(about = "Prints a new 256-bit key in base64 and its ciphertext under the key")]
+    #[command(about = "Print a new 256-bit key in base64 and its ciphertext under the key")]
     DataKey {
-        name: String,
+        target: Selector,
 
         #[command(flatten)]
         context: ContextArgs,
     },
 
-    #[command(about = "Signs the input and prints the signature")]
+    #[command(about = "Sign the input and print the signature")]
     Sign(DataArgs),
 
-    #[command(about = "Checks a signature of the input; exits 1 when it doesn't hold")]
+    #[command(about = "Check a signature of the input; the exit code is 1 when it doesn't hold")]
     Verify {
         #[command(flatten)]
         data: DataArgs,
@@ -89,36 +95,34 @@ pub(crate) enum Command {
         signature: String,
     },
 
-    #[command(about = "Prints the public key of an ecdsa-p256 or ed25519 key in PEM")]
-    PublicKey {
-        name: String,
-    },
+    #[command(about = "Print the public key of an ecdsa-p256 or ed25519 key in PEM")]
+    PublicKey(TargetArgs),
 }
 
 #[derive(Args)]
 pub(crate) struct SetArgs {
-    name: String,
+    target: Selector,
 
     #[arg(long, value_parser = parse::duration, conflicts_with = "manual_rotation")]
     rotate_every: Option<Duration>,
 
-    #[arg(long, help = "Stops rotating on a period")]
+    #[arg(long, help = "Stop rotating on a period")]
     manual_rotation: bool,
 
     #[arg(
         long,
         requires = "yes",
-        help = "Deletes the versions below it, so what they encrypted can't be decrypted"
+        help = "Delete the versions below it, so what they encrypted can't be decrypted"
     )]
     min_decrypt_version: Option<u32>,
 
-    #[arg(long, help = "Confirms deleting versions")]
+    #[arg(long, help = "Confirm deleting versions")]
     yes: bool,
 }
 
 #[derive(Args)]
 pub(crate) struct DataArgs {
-    name: String,
+    target: Selector,
 
     #[arg(long, help = "A file to read; without it, stdin")]
     input: Option<PathBuf>,
@@ -177,12 +181,8 @@ impl DataArgs {
     }
 }
 
-fn when(ms: Option<u64>) -> String {
-    ms.map_or_else(|| "manual".to_owned(), |ms| format!("{}s", ms / SECOND_MS))
-}
-
-async fn operate(client: &Client, name: &str, operation: &Operation) -> Result<Answer> {
-    Ok(client.post(&route::kms_key_use(name), operation).await?)
+async fn operate(client: &Client, target: &Selector, operation: &Operation) -> Result<Answer> {
+    Ok(client.post(&route::kms_key_use(target), operation).await?)
 }
 
 fn unexpected(answer: &Answer) -> Error {
@@ -202,7 +202,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 rotate_every_ms: rotate_every.map(millis),
             };
             let key: KmsKey = client.post(route::KMS_KEYS, &spec).await?;
-            output.describe(&key)?;
+            output.line(&key, &key.name)?;
         }
         Command::Ls => {
             let keys: Vec<KmsKey> = client.get(route::KMS_KEYS).await?;
@@ -216,23 +216,26 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                         key.key_type,
                         key.version,
                         key.min_decrypt_version,
-                        when(key.rotate_every_ms)
+                        key.rotate_every_ms
+                            .map_or_else(|| "manual".to_owned(), seconds)
                     ),
                 );
             }
 
             output.table(&keys, table)?;
         }
-        Command::Inspect { name } => {
-            let key: KmsKey = client.get(&route::kms_key(&name)).await?;
+        Command::Inspect(args) => {
+            let key: KmsKey = client.get(&route::kms_key(&args.target)).await?;
             output.describe(&key)?;
         }
-        Command::Rotate { name } => {
+        Command::Rotate { target, request } => {
             let request = IdempotentRequest {
-                request_id: RequestId::new(),
+                request_id: request.announce("key rotation", output),
             };
-            let key: KmsKey = client.post(&route::kms_key_rotate(&name), &request).await?;
-            output.describe(&key)?;
+            let key: KmsKey = client
+                .post(&route::kms_key_rotate(&target), &request)
+                .await?;
+            output.line(&key, &key.name)?;
         }
         Command::Set(args) => {
             let update = KeyUpdate {
@@ -240,81 +243,80 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 manual_rotation: args.manual_rotation,
                 min_decrypt_version: args.min_decrypt_version,
             };
-            let key: KmsKey = client.post(&route::kms_key(&args.name), &update).await?;
-            output.describe(&key)?;
+            let key: KmsKey = client.post(&route::kms_key(&args.target), &update).await?;
+            output.line(&key, &key.name)?;
         }
-        Command::Rm { name } => {
-            let key: KmsKey = client.post_empty(&route::kms_key_remove(&name)).await?;
-            output.describe(&key)?;
+        Command::Rm { target, confirm } => {
+            confirm.require("the key with all its versions")?;
+            let key: KmsKey = client.post_empty(&route::kms_key_remove(&target)).await?;
+            output.line(&key, &key.name)?;
         }
         Command::Encrypt(SealArgs { data, context }) => {
             let operation = Operation::Encrypt {
                 plaintext: data.read()?,
                 context: context.bytes(),
             };
-            let answer = operate(client, &data.name, &operation).await?;
+            let answer = operate(client, &data.target, &operation).await?;
             let Answer::Ciphertext { ciphertext } = &answer else {
                 return Err(unexpected(&answer));
             };
-            output.show(&answer, |out| writeln!(out, "{ciphertext}"))?;
+            output.line(&answer, ciphertext)?;
         }
         Command::Rewrap(SealArgs { data, context }) => {
             let operation = Operation::Rewrap {
                 ciphertext: data.text()?,
                 context: context.bytes(),
             };
-            let answer = operate(client, &data.name, &operation).await?;
+            let answer = operate(client, &data.target, &operation).await?;
             let Answer::Ciphertext { ciphertext } = &answer else {
                 return Err(unexpected(&answer));
             };
-            output.show(&answer, |out| writeln!(out, "{ciphertext}"))?;
+            output.line(&answer, ciphertext)?;
         }
         Command::Decrypt(SealArgs { data, context }) => {
             let operation = Operation::Decrypt {
                 ciphertext: data.text()?,
                 context: context.bytes(),
             };
-            let answer = operate(client, &data.name, &operation).await?;
+            let answer = operate(client, &data.target, &operation).await?;
             let Answer::Plaintext { plaintext } = &answer else {
                 return Err(unexpected(&answer));
             };
             output.show(&answer, |out| out.write_all(plaintext))?;
         }
-        Command::DataKey { name, context } => {
+        Command::DataKey { target, context } => {
             let operation = Operation::DataKey {
                 context: context.bytes(),
             };
-            let answer = operate(client, &name, &operation).await?;
+            let answer = operate(client, &target, &operation).await?;
             output.describe(&answer)?;
         }
         Command::Sign(data) => {
             let operation = Operation::Sign {
                 message: data.read()?,
             };
-            let answer = operate(client, &data.name, &operation).await?;
+            let answer = operate(client, &data.target, &operation).await?;
             let Answer::Signature { signature } = &answer else {
                 return Err(unexpected(&answer));
             };
-            output.show(&answer, |out| writeln!(out, "{signature}"))?;
+            output.line(&answer, signature)?;
         }
         Command::Verify { data, signature } => {
             let operation = Operation::Verify {
                 message: data.read()?,
                 signature,
             };
-            let answer = operate(client, &data.name, &operation).await?;
+            let answer = operate(client, &data.target, &operation).await?;
             let Answer::Verified { valid } = answer else {
                 return Err(unexpected(&answer));
             };
-            output.show(&answer, |out| {
-                writeln!(out, "{}", if valid { "valid" } else { "invalid" })
-            })?;
+            output.line(&answer, if valid { "valid" } else { "invalid" })?;
             if !valid {
                 return Ok(ExitCode::FAILURE);
             }
         }
-        Command::PublicKey { name } => {
-            let answer = operate(client, &name, &Operation::PublicKey).await?;
+        Command::PublicKey(args) => {
+            let answer = operate(client, &args.target, &Operation::PublicKey).await?;
             let Answer::PublicKey { public_key, .. } = &answer else {
                 return Err(unexpected(&answer));
             };

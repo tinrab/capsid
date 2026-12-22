@@ -68,7 +68,7 @@ fn test_profile_and_restriction_flags_parse() -> Result {
             "script_cpu_ms=10",
         ])?;
     }
-    Cli::try_parse_from(["capsid", "profile", "set", "team", "--clear-budgets"])?;
+    Cli::try_parse_from(["capsid", "profile", "put", "team", "--clear-budgets"])?;
     Cli::try_parse_from([
         "capsid",
         "project",
@@ -79,7 +79,7 @@ fn test_profile_and_restriction_flags_parse() -> Result {
         "instance_vcpus",
     ])?;
     assert!(
-        Cli::try_parse_from(["capsid", "profile", "set", "team", "--ceiling", "cpu=1"]).is_err()
+        Cli::try_parse_from(["capsid", "profile", "put", "team", "--ceiling", "cpu=1"]).is_err()
     );
     Cli::try_parse_from(["capsid", "project", "set", "team", "--profile", "pro"])?;
     Cli::try_parse_from(["capsid", "usage", "--since", "2h", "--by", "hour"])?;

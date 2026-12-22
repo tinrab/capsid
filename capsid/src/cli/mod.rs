@@ -25,11 +25,12 @@ const CONCEPTS: &str = "\
 Commands are listed by concept:
   Sandboxes            run ps inspect attempts logs result exec cp fs forward start stop
                        cancel rm move moves checkpoint restore
-  Jobs and services    deploy workload scale function job-group events fault
-  Images               image pull commit build pool bundle
+  Jobs and services    deploy workload scale function job-group pool durable script fault
+  Images               image pull commit build bundle registry
   Repositories         dev
-  Resources            volume dataset bucket network route key certificate secret kms ca issuer
-                       keyring identity egress workspace ledger hook kind object log-sink
+  Resources            volume dataset bucket network route open key certificate secret kms ca
+                       issuer keyring identity egress workspace ledger hook kind object log-sink
+  Projects             project profile limits usage price activity events
   Hosts and clusters   install uninstall up daemon context ssh node worker proxy cluster
                        peer recovery top pending doctor version
   People               login logout whoami session oidc token access role
@@ -233,7 +234,7 @@ pub(crate) enum DaemonCommands {
     #[command(subcommand, about = "Routes from host names to services and functions")]
     Route(route::Command),
 
-    #[command(about = "Opens a page behind a route for people in the browser")]
+    #[command(about = "Open a page behind a route for people in the browser")]
     Open(route::OpenArgs),
 
     #[command(subcommand, about = "API keys for the callers of a project's routes")]

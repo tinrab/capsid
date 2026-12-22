@@ -234,7 +234,7 @@ fn host(
             Hosts::Below(domain) => {
                 format!("the project's routes have hosts below {domain}, not {host}")
             }
-            _ => "the project may have no routes; the provider can give it a domain with `capsid profile set PROFILE --hosts DOMAIN`".to_owned(),
+            _ => "the project may have no routes; the provider can give it a domain with `capsid profile put PROFILE --hosts DOMAIN`".to_owned(),
         }));
     }
     Ok(host)
@@ -357,7 +357,7 @@ impl ControllerStore {
             && !terms_for(&tx, project, home)?.policy().public_routes
         {
             return Err(StoreError::denied(
-                "the project's routes need a key; the provider can allow others with `capsid profile set PROFILE --public-routes true`",
+                "the project's routes need a key; the provider can allow others with `capsid profile put PROFILE --public-routes true`",
             ));
         }
 

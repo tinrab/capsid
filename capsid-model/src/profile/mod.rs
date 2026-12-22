@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use capsid_core::{
-    is_default, len_u64, named_enum, range,
+    len_u64, named_enum, range,
     units::{KIB, MIB},
 };
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,7 @@ use crate::{
     job, ledger,
     placement::{Priority, Tolerations},
     project::{
-        Budget, EgressMode, Limit, MAX_NETWORK_MIB, Policy, PortRange, Quota, Shortfall, present,
+        Budget, EgressMode, Limit, MAX_NETWORK_MIB, Policy, PortRange, Quota, Shortfall,
         validate_destinations,
     },
     runtime, script,
@@ -907,10 +907,10 @@ impl Terms {
             .as_ref()
             .map_or(DEFAULT, |profile| profile.name.as_str());
         let change = match index.checked_sub(1) {
-            None => format!("the provider can raise it with `capsid profile set {profile} {flag}`"),
+            None => format!("the provider can raise it with `capsid profile put {profile} {flag}`"),
             Some(parent) => match &self.levels[parent].path {
                 Some(parent) => format!(
-                    "an operator of project {parent} can raise it with `capsid --project {parent} profile set {profile} {flag}`"
+                    "an operator of project {parent} can raise it with `capsid --project {parent} profile put {profile} {flag}`"
                 ),
                 None => "its parent project can raise it".to_owned(),
             },

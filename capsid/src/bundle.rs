@@ -1,4 +1,4 @@
-use std::{io::Write, path::PathBuf, process::ExitCode};
+use std::{path::PathBuf, process::ExitCode};
 
 use capsid_client::Client;
 use capsid_error::Result;
@@ -46,7 +46,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
     match command {
         Command::Import { directory } => {
             let bundle = client.import_bundle(&directory).await?;
-            output.show(&bundle, |out| writeln!(out, "{}", bundle.id))?;
+            output.line(&bundle, &bundle.id)?;
         }
         Command::Push { bundle, reference } => {
             let receipt: PushReceipt = client
@@ -58,11 +58,11 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let bundle: Bundle = client
                 .post(route::BUNDLE_PULLS, &PullRequest { reference })
                 .await?;
-            output.show(&bundle, |out| writeln!(out, "{}", bundle.id))?;
+            output.line(&bundle, &bundle.id)?;
         }
         Command::Ls => {
             let bundles: Vec<Bundle> = client.get(route::BUNDLES).await?;
-            let mut table = Table::new("BUNDLE\tSIZE_BYTES");
+            let mut table = Table::new("BUNDLE\tSIZE BYTES");
             for bundle in &bundles {
                 table.row(format_args!("{}\t{}", bundle.id, bundle.size_bytes));
             }

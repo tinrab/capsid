@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, io::Write, process::ExitCode};
+use std::{collections::BTreeMap, process::ExitCode};
 
 use capsid_client::Client;
 use capsid_error::{Error, Result};
@@ -65,13 +65,14 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             }
 
             let value = Value::read_from(piped::stdin("the secret value")?)?;
-            let request = request.announce("secret", output);
+            let request = request.announce("secret change", output);
             let metadata = client
                 .put_secret(&name, request, expect, value.expose())
                 .await?;
-            output.show(&metadata, |out| {
-                writeln!(out, "{} {}", metadata.name, metadata.reference)
-            })?;
+            output.line(
+                &metadata,
+                format_args!("{} {}", metadata.name, metadata.reference),
+            )?;
         }
         Command::Ls => {
             let metadata: Vec<SecretMetadata> = client.get(route::SECRETS).await?;
@@ -91,7 +92,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
         Command::Rm { name } => {
             let metadata: SecretMetadata = client.post_empty(&route::secret_remove(&name)).await?;
-            output.describe(&metadata)?;
+            output.line(&metadata, &metadata.name)?;
         }
         Command::Share { name, with } => {
             let request = SecretShareRequest {
@@ -99,7 +100,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             };
             let metadata: SecretMetadata =
                 client.post(&route::secret_share(&name), &request).await?;
-            output.describe(&metadata)?;
+            output.line(&metadata, &metadata.name)?;
         }
     }
     Ok(ExitCode::SUCCESS)

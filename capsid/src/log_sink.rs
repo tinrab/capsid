@@ -14,10 +14,12 @@ use crate::{cli::parse, output::Output};
 #[derive(Subcommand)]
 pub(crate) enum Command {
     #[command(
-        about = "Sends the logs of the project, and of those below that have no sink, to an address"
+        about = "Send the logs of the project, and of those below that have no sink, to an address"
     )]
-    Set {
-        #[arg(help = "Takes OTLP over HTTP with JSON, such as https://otel.example/v1/logs")]
+    Put {
+        #[arg(
+            help = "An address that takes OTLP over HTTP with JSON, such as https://otel.example/v1/logs"
+        )]
         url: String,
 
         #[arg(
@@ -28,14 +30,14 @@ pub(crate) enum Command {
         headers: Vec<String>,
     },
 
-    Show,
+    Inspect,
 
     Rm,
 }
 
 pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
     let status: SinkStatus = match command {
-        Command::Set { url, headers } => {
+        Command::Put { url, headers } => {
             let sink = Sink {
                 url,
                 headers: parse::pairs("--header", "NAME=SECRET", headers, |secret| {
@@ -46,7 +48,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let request = SetSinkRequest { sink: Some(sink) };
             client.post(route::LOG_SINK, &request).await?
         }
-        Command::Show => client.get(route::LOG_SINK).await?,
+        Command::Inspect => client.get(route::LOG_SINK).await?,
         Command::Rm => {
             client
                 .post(route::LOG_SINK, &SetSinkRequest { sink: None })

@@ -54,11 +54,11 @@ def main(first, second, directory):
     # Plans: which GPUs, how many, and for how much money.
     provider.json("price", "set", f"gpu_seconds.{first}=0.5", f"gpu_seconds.{second}=2")
     provider.json(
-        *("profile", "set", "reseller", "--gpu-kinds", first, "--gpus", 2),
+        *("profile", "put", "reseller", "--gpu-kinds", first, "--gpus", 2),
         *("--projects", 4, "--budget", "cost=1000/month"),
     )
     provider.json(
-        *("profile", "set", "small", "--gpu-kinds", second, "--gpus", 1),
+        *("profile", "put", "small", "--gpu-kinds", second, "--gpus", 1),
         *("--budget", "cost=5/month"),
     )
     provider.json("image", "share", IMAGE)
@@ -77,7 +77,7 @@ def main(first, second, directory):
     # One of them has a customer, whom the provider never hears of.
     north = Cli(credentials=tokens["north"])
     north.json(
-        *("profile", "set", "guest", "--gpu-kinds", first, "--gpus", 1),
+        *("profile", "put", "guest", "--gpu-kinds", first, "--gpus", 1),
         *("--budget", "cost=100/month"),
     )
     north.json("project", "create", "north/lab", "--profile", "guest")

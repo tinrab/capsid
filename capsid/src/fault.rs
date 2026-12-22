@@ -4,7 +4,7 @@ use capsid_client::Client;
 use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    Name, NodeId, Validate as _,
+    FaultId, Name, NodeId, Validate as _,
     api::route,
     fault::{CreateRequest, Fault, Kind, Spec, State, Target},
 };
@@ -20,7 +20,7 @@ const MOVE_DURATION: Duration = Duration::from_secs(1);
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    #[command(about = "Refuses private calls between two sets of instances, and cuts open ones")]
+    #[command(about = "Refuse private calls between two sets of instances, and cut open ones")]
     Partition {
         #[command(flatten)]
         sides: Sides,
@@ -29,7 +29,7 @@ pub(crate) enum Command {
         lasting: Lasting,
     },
 
-    #[command(about = "Holds each piece of the private calls between two sets of instances")]
+    #[command(about = "Hold each piece of the private calls between two sets of instances")]
     Delay {
         #[command(flatten)]
         sides: Sides,
@@ -41,7 +41,7 @@ pub(crate) enum Command {
         lasting: Lasting,
     },
 
-    #[command(about = "Pauses a Firecracker instance's VM")]
+    #[command(about = "Pause a Firecracker instance's VM")]
     Pause {
         #[arg(help = "An instance, or one replica as workload/NAME/ORDINAL")]
         instance: Target,
@@ -51,7 +51,7 @@ pub(crate) enum Command {
     },
 
     #[command(
-        about = "Kills an instance's attempt without its pre-stop hook; it restarts by its policy"
+        about = "Kill an instance's attempt without its pre-stop hook; it restarts by its policy"
     )]
     Kill {
         #[arg(help = "An instance, or one replica as workload/NAME/ORDINAL")]
@@ -61,7 +61,7 @@ pub(crate) enum Command {
         lasting: Lasting,
     },
 
-    #[command(about = "Steps a Firecracker instance's clock, and back when the fault ends")]
+    #[command(about = "Step a Firecracker instance's clock, and back when the fault ends")]
     Clock {
         #[arg(help = "An instance, or one replica as workload/NAME/ORDINAL")]
         instance: Target,
@@ -78,7 +78,7 @@ pub(crate) enum Command {
         lasting: Lasting,
     },
 
-    #[command(about = "Gives a ledger a new generation with another of its replicas sequencing")]
+    #[command(about = "Give a ledger a new generation with another of its replicas sequencing")]
     LedgerMove {
         ledger: Name,
 
@@ -86,16 +86,14 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
-    #[command(
-        about = "Stops a ledger's sequencer sending to the replica on a worker, or delays it"
-    )]
+    #[command(about = "Stop a ledger's sequencer sending to the replica on a worker, or delay it")]
     LedgerReplica {
         ledger: Name,
 
         #[arg(long, help = "The worker of the replica, from capsid ledger inspect")]
         node: NodeId,
 
-        #[arg(long, value_parser = parse::duration, help = "Delays each send by this much instead")]
+        #[arg(long, value_parser = parse::duration, help = "Delay each send by this much instead")]
         by: Option<Duration>,
 
         #[command(flatten)]
@@ -105,12 +103,12 @@ pub(crate) enum Command {
     Ls,
 
     Inspect {
-        id: String,
+        id: FaultId,
     },
 
-    #[command(about = "Ends a fault before its time")]
+    #[command(about = "End a fault before its time")]
     Rm {
-        id: String,
+        id: FaultId,
     },
 }
 
@@ -171,18 +169,18 @@ async fn create(
     };
     spec.validate()?;
     let request = CreateRequest {
-        request_id: request.announce("fault", output),
+        request_id: request.announce("fault creation", output),
         spec,
     };
     let fault: Fault = client.post(route::FAULTS, &request).await?;
-    output.show(&fault, |out| writeln!(out, "{}", fault.id))?;
+    output.line(&fault, fault.id)?;
     Ok(())
 }
 
-fn state(fault: &Fault) -> String {
+fn state(fault: &Fault) -> &'static str {
     match &fault.state {
-        State::Active => "active".to_owned(),
-        State::Ended { reason, .. } => reason.to_string(),
+        State::Active => "active",
+        State::Ended { reason, .. } => reason.as_str(),
     }
 }
 
@@ -270,12 +268,12 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             output.table(&faults, table)?;
         }
         Command::Inspect { id } => {
-            let fault: Fault = client.get(&route::fault(&id)).await?;
+            let fault: Fault = client.get(&route::fault(id)).await?;
             output.describe(&fault)?;
         }
         Command::Rm { id } => {
-            let fault: Fault = client.post_empty(&route::fault_remove(&id)).await?;
-            output.describe(&fault)?;
+            let fault: Fault = client.post_empty(&route::fault_remove(id)).await?;
+            output.line(&fault, fault.id)?;
         }
     }
     Ok(ExitCode::SUCCESS)

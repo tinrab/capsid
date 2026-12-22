@@ -72,7 +72,7 @@ pub(crate) struct OpenArgs {
     #[arg(help = "A port in [dev] forward; the first one by default")]
     port: Option<NonZeroU16>,
 
-    #[arg(long, help = "Only prints the link, for a browser on another machine")]
+    #[arg(long, help = "Only print the link, for a browser on another machine")]
     print: bool,
 }
 

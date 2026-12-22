@@ -34,6 +34,7 @@ use crate::{
     cli::parse,
     instance::{self, Change, create::RunArgs, files::Files},
     output::Output,
+    version::VERSION,
 };
 
 const INSTRUCTIONS: &str = "\
@@ -370,7 +371,7 @@ impl Tools {
 impl ServerHandler for Tools {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("capsid", env!("CARGO_PKG_VERSION")))
+            .with_server_info(Implementation::new("capsid", VERSION))
             .with_instructions(INSTRUCTIONS)
     }
 }

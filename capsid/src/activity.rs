@@ -32,7 +32,7 @@ pub(crate) async fn run(args: ActivityArgs, client: &Client, output: Output) -> 
         .with_some("since", args.since.map(parse::since))
         .with_some("limit", args.limit);
     let entries: Vec<Entry> = client.get(&query.into_path()).await?;
-    let mut table = Table::new("TIME\tPRINCIPAL\tPROJECT\tREQUEST\tREQUEST_ID\tSTATUS");
+    let mut table = Table::new("TIME\tPRINCIPAL\tPROJECT\tREQUEST\tREQUEST ID\tSTATUS");
     for entry in &entries {
         table.row(format_args!(
             "{}\t{}\t{}\t{} {}\t{}\t{}",

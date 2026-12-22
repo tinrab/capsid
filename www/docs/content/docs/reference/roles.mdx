@@ -58,7 +58,7 @@ capsid token create shop --role caller --on function/resize
 ## Your own roles
 
 ```sh
-capsid role create log-reader --action instance.read --action instance.output
+capsid role put log-reader --action instance.read --action instance.output
 capsid access grant log-reader --on instance/web --to token/support --ttl 7d
 capsid access ls --subject token/support
 ```
@@ -126,7 +126,7 @@ A grant on `object/KIND/NAME` applies to that one object.
 To let a tenant write the objects of one kind and nothing else:
 
 ```sh
-capsid --project platform role create counter-writer --action object.read --action object.write
+capsid --project platform role put counter-writer --action object.read --action object.write
 capsid --project platform/acme token create acme --role counter-writer --on kind/counter
 ```
 

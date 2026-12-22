@@ -99,7 +99,7 @@ capsid checkpoint fork ready --name copy
 ```
 
 `copy` mounts a new volume, `copy-work`, which starts as `work` was at the checkpoint.
-What `copy` writes there stays in `copy-work`, and removing `copy` leaves it; remove it with `capsid volume rm copy-work`.
+What `copy` writes there stays in `copy-work`, and removing `copy` leaves it; remove it with `capsid volume rm copy-work --yes`.
 A restore of `box` puts `work` back as it was at the checkpoint.
 
 The checkpoint holds a copy of each volume, so it takes their size too.

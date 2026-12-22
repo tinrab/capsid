@@ -280,7 +280,7 @@ pub(crate) async fn run(args: FsArgs, client: &Client, output: Output) -> Result
         } => {
             let bytes = write(&files(target), &path, append).await?;
             let written = Written { path: &path, bytes };
-            output.show(&written, |out| writeln!(out, "{path}"))?;
+            output.line(&written, &path)?;
         }
         FsCommand::Chmod { target, mode, path } => {
             let operation = FsOperation::Set {
@@ -388,7 +388,7 @@ async fn write(files: &Files<'_>, path: &str, append: bool) -> Result<u64> {
 }
 
 fn done(reply: &FsReply, path: &str, output: Output) -> Result<()> {
-    output.show(reply, |out| writeln!(out, "{path}"))?;
+    output.line(reply, path)?;
     Ok(())
 }
 

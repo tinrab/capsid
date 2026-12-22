@@ -30,17 +30,19 @@ use serde::Deserialize;
 use tokio::time::sleep;
 
 use crate::{
-    cli::{RequestArgs, TargetArgs, parse},
-    definition::MAX_DEFINITION_BYTES,
+    cli::{RequestArgs, TargetArgs, WaitArgs},
+    definition::read_toml,
     egress, http, image,
     instance::logs::Log,
-    output::{self, Output, Table},
+    output::{self, Output, Table, or_dash},
     wait,
 };
 
 const DEFINITION: &str = "script.toml";
 
-const LOG_POLL: Duration = Duration::from_secs(1);
+const LOG_INTERVAL: Duration = Duration::from_secs(1);
+
+const DEPLOY_TIMEOUT: Duration = Duration::from_secs(120);
 
 // Hex digits of a version's digest in a listing.
 const SHORT_DIGEST_LEN: usize = 12;
@@ -59,7 +61,7 @@ pub(crate) enum Command {
         about = "Push a version to a registry as an OCI artifact: the active one, or the numbered one"
     )]
     Push {
-        name: String,
+        name: Selector,
 
         reference: RegistryReference,
 
@@ -88,7 +90,7 @@ pub(crate) enum Command {
 
     #[command(about = "Send one HTTP request to the script through a script host")]
     Fetch {
-        name: String,
+        name: Name,
 
         #[arg(default_value = "/")]
         path: String,
@@ -105,7 +107,7 @@ pub(crate) enum Command {
 
     #[command(about = "Print the script's invocation records from every script host")]
     Logs {
-        name: String,
+        name: Name,
 
         #[arg(short, long, help = "Keep printing records as the hosts write them")]
         follow: bool,
@@ -210,19 +212,8 @@ pub(crate) struct DeployArgs {
     )]
     source: String,
 
-    #[arg(
-        long,
-        help = "Return once the version is recorded, without waiting for a host"
-    )]
-    no_wait: bool,
-
-    #[arg(
-        long,
-        default_value = "120s",
-        value_parser = parse::duration,
-        help = "How long to wait for a script host to load the version"
-    )]
-    timeout: Duration,
+    #[command(flatten)]
+    wait: WaitArgs,
 
     #[command(flatten)]
     request: RequestArgs,
@@ -301,7 +292,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 .post(
                     route::SCRIPT_PUSHES,
                     &PushRequest {
-                        name,
+                        name: name.into(),
                         reference,
                         version,
                     },
@@ -326,15 +317,16 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let script: Script = client
                 .post(&route::script_rollback(&name), &request)
                 .await?;
-            output.show(&script, |out| {
-                writeln!(out, "{} active {}", script.name, active(&script))
-            })?;
+            output.line(
+                &script,
+                format_args!("{} active {}", script.name, or_dash(script.active.as_ref())),
+            )?;
         }
         Command::Rm(args) => {
             let script: Script = client
                 .post_empty(&route::script_remove(&args.target))
                 .await?;
-            output.describe(&script)?;
+            output.line(&script, &script.name)?;
         }
         Command::Fetch {
             name,
@@ -342,7 +334,17 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             method,
             data,
             headers,
-        } => return fetch(client, &name, &path, &method, data.as_deref(), &headers).await,
+        } => {
+            return fetch(
+                client,
+                name.as_str(),
+                &path,
+                &method,
+                data.as_deref(),
+                &headers,
+            )
+            .await;
+        }
         Command::Logs {
             name,
             follow,
@@ -352,7 +354,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 parse_target(target)?;
             }
 
-            logs(client, &name, follow, durable.as_deref()).await?;
+            logs(client, name.as_str(), follow, durable.as_deref()).await?;
         }
         Command::Host(args) => host(client, args, output).await?,
     }
@@ -361,9 +363,9 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
 
 // A source that is not a file or directory is a registry reference.
 async fn deploy(client: &Client, args: DeployArgs, output: Output) -> Result<ExitCode> {
-    let request_id = args.request.announce("script", output);
+    let request_id = args.request.announce("script deploy", output);
     let path = Path::new(&args.source);
-    let mut version: Version = if path.exists() {
+    let mut version: Version = if path.try_exists()? {
         client
             .post(route::SCRIPTS, &read(path, request_id)?)
             .await?
@@ -386,18 +388,14 @@ async fn deploy(client: &Client, args: DeployArgs, output: Output) -> Result<Exi
             .await?
     };
     let name = version.spec.name.clone();
-    if !args.no_wait {
-        version = settled(client, &name, &version, args.timeout).await?;
+    if let Some(timeout) = args.wait.or(DEPLOY_TIMEOUT) {
+        version = settled(client, &name, &version, timeout).await?;
     }
 
-    output.show(&version, |out| {
-        writeln!(
-            out,
-            "{name} version {} {}",
-            version.number,
-            version.state.as_str()
-        )
-    })?;
+    output.line(
+        &version,
+        format_args!("{name} version {} {}", version.number, version.state),
+    )?;
     if let (VersionState::Failed, Some(error)) = (version.state, &version.error) {
         return Err(Error::invalid(format!(
             "the script failed to load: {error}"
@@ -415,7 +413,7 @@ async fn list(client: &Client, output: Output) -> Result<()> {
             format_args!(
                 "{}\t{}\t{}",
                 script.name,
-                script.active.as_ref().map_or_else(|| "-".to_owned(), short),
+                or_dash(script.active.as_ref().map(short)),
                 script.next_version - 1
             ),
         );
@@ -429,16 +427,9 @@ fn short(digest: &ContentDigest) -> String {
     digest.hex().chars().take(SHORT_DIGEST_LEN).collect()
 }
 
-fn active(script: &Script) -> String {
-    script
-        .active
-        .as_ref()
-        .map_or_else(|| "-".to_owned(), ContentDigest::to_string)
-}
-
 fn describe(out: &mut impl Write, value: &Inspection) -> io::Result<()> {
     writeln!(out, "name: {}", value.script.name)?;
-    writeln!(out, "active: {}", active(&value.script))?;
+    writeln!(out, "active: {}", or_dash(value.script.active.as_ref()))?;
     writeln!(out, "VERSION\tSTATE\tDIGEST\tERROR")?;
     for version in &value.versions {
         writeln!(
@@ -450,7 +441,7 @@ fn describe(out: &mut impl Write, value: &Inspection) -> io::Result<()> {
             } else {
                 ""
             },
-            version.state.as_str(),
+            version.state,
             short(&version.id),
             version.error.as_deref().unwrap_or("")
         )?;
@@ -468,7 +459,7 @@ fn read(path: &Path, request_id: RequestId) -> Result<DeployRequest> {
     let directory = file
         .parent()
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-    let definition: Definition = capsid_host::read_toml(&file, MAX_DEFINITION_BYTES)?;
+    let definition: Definition = read_toml(&file)?;
     let spec = Spec {
         name: definition.name,
         main: definition.main,
@@ -737,7 +728,7 @@ async fn logs(client: &Client, name: &str, follow: bool, durable: Option<&str>) 
             return Ok(());
         }
 
-        sleep(LOG_POLL).await;
+        sleep(LOG_INTERVAL).await;
     }
 }
 

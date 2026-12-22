@@ -1,4 +1,4 @@
-use std::{io::Write, process::ExitCode};
+use std::process::ExitCode;
 
 use capsid_client::Client;
 use capsid_error::Result;
@@ -46,9 +46,10 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                     },
                 )
                 .await?;
-            output.show(&login, |out| {
-                writeln!(out, "logged in to {} as {}", login.registry, login.username)
-            })?;
+            output.line(
+                &login,
+                format_args!("logged in to {} as {}", login.registry, login.username),
+            )?;
         }
         Command::Logout { registry } => {
             let login: RegistryLogin = client

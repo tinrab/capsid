@@ -41,7 +41,7 @@ Create a new token before this one expires, and revoke the old one with `capsid 
 ## Define a plan
 
 ```sh
-capsid profile set team \
+capsid profile put team \
   --vcpus 16 --memory 32GiB --instances 40 \
   --ceiling instance_vcpus=4 --ceiling instance_memory_mib=8192 \
   --budget gpu_seconds=360000/month \
@@ -106,7 +106,7 @@ They can't even tell that other customers exist.
 For someone who should only read logs, make a smaller role:
 
 ```sh
-capsid role create log-reader --action instance.read --action instance.output
+capsid role put log-reader --action instance.read --action instance.output
 capsid --project acme token create acme-support --role log-reader --on instance/web --ttl 7d
 ```
 
@@ -151,7 +151,7 @@ Customers can see their own usage with `capsid usage --cost`.
 With a domain in the plan, customers can put their services on the internet:
 
 ```sh
-capsid profile set team --hosts apps.example --routes 20 --api-keys 50
+capsid profile put team --hosts apps.example --routes 20 --api-keys 50
 ```
 
 Let `*.apps.example` lead to your [edges](/docs/reference/route#edges).
@@ -185,11 +185,11 @@ If a budget with `:stop` did this, the project goes on by itself when the next m
 ## Remove a customer
 
 ```sh
-capsid project rm acme --purge --wait
+capsid project rm acme --purge --yes
 ```
 
 This deletes everything they have, so be sure.
-If it takes long, `capsid project inspect acme` shows what it's waiting for.
+If it takes long, the command says what it's waiting for, and so does `capsid project inspect acme`.
 
 The usage stays in the export for 35 days, for the last bill.
 
@@ -206,7 +206,7 @@ capsid --project x token create x-backend --role admin --ttl 90d --credentials x
 With that token, `x` can do what you did, one level down:
 
 ```sh
-capsid profile set small --vcpus 2 --instances 4 --projects 2
+capsid profile put small --vcpus 2 --instances 4 --projects 2
 capsid project create x/acme --kind customer --profile small --label customer=acme
 capsid --project x/acme token create acme-app --role member --ttl 30d --credentials acme-app.json
 ```

@@ -23,13 +23,13 @@ pub(crate) struct DoctorArgs {
 
     #[arg(
         long,
-        help = "Checks what the host runtime needs, as `daemon --allow-host-runtime`"
+        help = "Check what the host runtime needs, as `daemon --allow-host-runtime`"
     )]
     host_runtime: bool,
 
     #[arg(
         long,
-        help = "Checks what addresses shared between edges need, as `daemon --edge-shared`"
+        help = "Check what addresses shared between edges need, as `daemon --edge-shared`"
     )]
     edge_shared: bool,
 

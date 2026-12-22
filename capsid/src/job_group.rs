@@ -1,15 +1,9 @@
-use std::{
-    io::{self, Write},
-    num::NonZeroU16,
-    path::PathBuf,
-    process::ExitCode,
-    time::Duration,
-};
+use std::{io, num::NonZeroU16, path::PathBuf, process::ExitCode, time::Duration};
 
 use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    IdempotentRequest, RequestId, Selector, Validate,
+    IdempotentRequest, Name, RequestId, Selector, Validate,
     api::route,
     job::group::{CreateRequest, Group, Inspection, Progress, Spec, SubmitRequest},
     workload::Inspection as WorkloadInspection,
@@ -29,7 +23,7 @@ const MAX_WAIT_SECONDS: u64 = 86_400;
 #[derive(Subcommand)]
 pub(crate) enum Command {
     Create {
-        name: String,
+        name: Name,
 
         #[arg(long)]
         concurrency: NonZeroU16,
@@ -150,30 +144,27 @@ async fn submit(
     };
     let path = route::job_group_submit(&target);
     let response: WorkloadInspection = client.post(&path, &request).await?;
-    output.show(&response, |out| {
-        writeln!(
-            out,
+    output.line(
+        &response,
+        format_args!(
             "{} {} accepted",
             response.workload.id, response.workload.name
-        )
-    })?;
+        ),
+    )?;
     Ok(())
 }
 
 async fn create(
     client: &Client,
-    name: String,
+    name: Name,
     concurrency: NonZeroU16,
     request: RequestArgs,
     output: Output,
 ) -> Result<()> {
-    let spec = Spec {
-        name: name.parse()?,
-        concurrency,
-    };
+    let spec = Spec { name, concurrency };
     spec.validate()?;
     let request = CreateRequest {
-        request_id: request.announce("job group", output),
+        request_id: request.announce("job group creation", output),
         spec,
     };
     let response: Inspection = client.post(route::JOB_GROUPS, &request).await?;
@@ -213,9 +204,9 @@ async fn wait_for(
 }
 
 fn show(inspection: &Inspection, output: Output) -> io::Result<()> {
-    output.show(inspection, |out| {
-        writeln!(
-            out,
+    output.line(
+        inspection,
+        format_args!(
             "{} {} {}: {}/{} occupied, {} queued, {} members",
             inspection.group.id,
             inspection.group.spec.name,
@@ -224,6 +215,6 @@ fn show(inspection: &Inspection, output: Output) -> io::Result<()> {
             inspection.group.spec.concurrency,
             inspection.queued,
             inspection.members.len()
-        )
-    })
+        ),
+    )
 }

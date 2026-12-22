@@ -573,7 +573,7 @@ async fn follow(
         let inspection: Inspection = client.get(&route::job_group(group)).await?;
         let status = status(&inspection);
         if status != previous {
-            eprintln!("{}: {status}", inspection.group.spec.name);
+            output.progress(format_args!("{}: {status}", inspection.group.spec.name));
             previous = status;
         }
 
@@ -596,8 +596,13 @@ async fn follow(
                 .collect();
             for member in &failed {
                 match member.instance {
-                    Some(instance) => eprintln!("{} failed: capsid logs {instance}", member.name),
-                    None => eprintln!("{} failed before it started", member.name),
+                    Some(instance) => output.progress(format_args!(
+                        "{} failed: capsid logs {instance}",
+                        member.name
+                    )),
+                    None => {
+                        output.progress(format_args!("{} failed before it started", member.name))
+                    }
                 }
             }
 
@@ -623,9 +628,11 @@ async fn follow(
             () = time::sleep(POLL) => {}
             _ = interrupts.recv() => {
                 if cancel(client, group).await? {
-                    eprintln!("cancelling {group}");
+                    output.progress(format_args!("cancelling {group}"));
                 } else {
-                    eprintln!("{group} goes on; `capsid dev run --attach {group}` follows it again");
+                    output.progress(format_args!(
+                        "{group} goes on; `capsid dev run --attach {group}` follows it again"
+                    ));
                     return Ok(ExitCode::from(INTERRUPTED));
                 }
             }

@@ -4,14 +4,14 @@ use capsid_client::{Client, Credentials, Server, SignIn};
 use capsid_core::millis;
 use capsid_error::Result;
 use capsid_model::{
-    Name,
+    Name, Selector,
     api::{ALL_PROJECTS, route},
     oidc::{Provider, ProviderSpec, ProviderUpdate},
 };
 use clap::{Args, Subcommand};
 
 use crate::{
-    cli::parse,
+    cli::{TargetArgs, parse},
     definition::read_secret,
     output::{self, Output, Table},
     token,
@@ -70,7 +70,7 @@ struct Settings {
 #[derive(Subcommand)]
 enum Command {
     #[command(
-        about = "Adds an OpenID Connect provider that people sign in through with `capsid login`; it must offer the device authorization grant, or with --browser an authorization endpoint"
+        about = "Add an OpenID Connect provider that people sign in through with `capsid login`; it must offer the device authorization grant, or with --browser an authorization endpoint"
     )]
     Create {
         name: Name,
@@ -98,10 +98,10 @@ enum Command {
     },
 
     #[command(
-        about = "Changes a provider; a list given replaces the old one, and an empty --groups-claim removes it"
+        about = "Change a provider; a list given replaces the old one, and an empty --groups-claim removes it"
     )]
     Set {
-        target: String,
+        target: Selector,
 
         #[arg(long)]
         client_id: Option<String>,
@@ -132,20 +132,16 @@ enum Command {
 
     Ls,
 
-    Inspect {
-        target: String,
-    },
+    Inspect(TargetArgs),
 
-    #[command(about = "Removes a provider, its sessions, and the grants to its people and groups")]
-    Rm {
-        target: String,
-    },
+    #[command(about = "Remove a provider, its sessions, and the grants to its people and groups")]
+    Rm(TargetArgs),
 
     #[command(
-        about = "Writes what a person needs for `capsid login FILE`: the URL of the cluster's API or its CA and controllers, and the provider; it holds no secret"
+        about = "Write what a person needs for `capsid login FILE`: the URL of the cluster's API or its CA and controllers, and the provider; it holds no secret"
     )]
     SignInFile {
-        target: String,
+        target: Selector,
 
         #[arg(long, help = "Where to write the file; standard output by default")]
         output: Option<PathBuf>,
@@ -197,7 +193,7 @@ pub(crate) async fn run(args: OidcArgs, client: &Client, output: Output) -> Resu
                 browser,
             };
             let provider: Provider = client.post(route::OIDC_PROVIDERS, &spec).await?;
-            output.describe(&provider)?;
+            output.line(&provider, &provider.name)?;
         }
         Command::Set {
             target,
@@ -224,7 +220,7 @@ pub(crate) async fn run(args: OidcArgs, client: &Client, output: Output) -> Resu
                 browser: (browser || no_browser).then_some(browser),
             };
             let provider: Provider = client.post(&route::oidc_provider(&target), &update).await?;
-            output.describe(&provider)?;
+            output.line(&provider, &provider.name)?;
         }
         Command::Ls => {
             let providers: Vec<Provider> = client.get(route::OIDC_PROVIDERS).await?;
@@ -242,15 +238,15 @@ pub(crate) async fn run(args: OidcArgs, client: &Client, output: Output) -> Resu
 
             output.table(&providers, table)?;
         }
-        Command::Inspect { target } => {
-            let provider: Provider = client.get(&route::oidc_provider(&target)).await?;
+        Command::Inspect(args) => {
+            let provider: Provider = client.get(&route::oidc_provider(&args.target)).await?;
             output.describe(&provider)?;
         }
-        Command::Rm { target } => {
+        Command::Rm(args) => {
             let provider: Provider = client
-                .post_empty(&route::oidc_provider_remove(&target))
+                .post_empty(&route::oidc_provider_remove(&args.target))
                 .await?;
-            output.describe(&provider)?;
+            output.line(&provider, &provider.name)?;
         }
         Command::SignInFile {
             target,

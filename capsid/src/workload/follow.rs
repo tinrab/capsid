@@ -31,7 +31,7 @@ pub(crate) async fn submission(
     inspection = client.get(&route::workload(inspection.workload.id)).await?;
     inspection.job_submission = Some(result.clone());
     display::workload(&inspection, output)?;
-    Ok(job_exit(&result))
+    Ok(job_exit(&result, output))
 }
 
 // Progress goes to stderr, except under --json.
@@ -91,7 +91,7 @@ fn pending_placement(run: &Run, workload: &Workload) -> Option<String> {
     ))
 }
 
-pub(crate) fn job_exit(run: &Run) -> ExitCode {
+pub(crate) fn job_exit(run: &Run, output: Output) -> ExitCode {
     match &run.state {
         JobState::Finished {
             result: Outcome::Exited { outcome, .. },
@@ -105,18 +105,18 @@ pub(crate) fn job_exit(run: &Run) -> ExitCode {
         JobState::Finished {
             result: Outcome::Failed { reason, .. },
         } => {
-            eprintln!("job run {} failed: {reason}", run.id);
+            output.progress(format_args!("job run {} failed: {reason}", run.id));
             ExitCode::from(exit::NO_OUTCOME)
         }
         JobState::Unknown { reason, .. } => {
-            eprintln!(
+            output.progress(format_args!(
                 "job run {} outcome is unknown: {reason}; an explicit retry requires --allow-unknown",
                 run.id
-            );
+            ));
             ExitCode::from(exit::NO_OUTCOME)
         }
         _ => {
-            eprintln!("job run {} has no terminal outcome", run.id);
+            output.progress(format_args!("job run {} has no terminal outcome", run.id));
             ExitCode::from(exit::NO_OUTCOME)
         }
     }

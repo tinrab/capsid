@@ -219,7 +219,7 @@ The host's replicas look for changes every second, so the old version can answer
 
 Deploying the same files again reuses their version.
 `capsid script rollback` goes back to the previous one, `--version N` to another, and a script keeps its latest 16.
-`capsid script deploy` waits up to `--timeout`, 120 seconds by default, for the version to take over, and `--no-wait` returns at once.
+`capsid script deploy` waits up to `--timeout`, 120 seconds by default, for the version to take over, and `--detach` returns at once.
 
 A replica reads secrets when it loads a version, and keeps those values while the version is loaded.
 
@@ -473,7 +473,7 @@ export default {
 The script acts as itself, with the roles granted to `script/NAME`; with none, routes that need a role answer 403:
 
 ```sh
-capsid role create tenants --action project.write --action profile.read --action usage.read
+capsid role put tenants --action project.write --action profile.read --action usage.read
 capsid access grant tenants --to script/backend
 ```
 
@@ -772,6 +772,6 @@ A call from a turn waits until that turn's own writes so far are acknowledged.
 
 ### Deleting a key
 
-`capsid durable rm CLASS/KEY` deletes the storage of one object.
+`capsid durable rm CLASS/KEY --yes` deletes the storage of one object.
 The host that owns its shard commits an empty database in its place, fenced by the shard's generation like any write, clears its alarm, and closes its sockets with 1000.
 The next event for the key starts from an empty database.

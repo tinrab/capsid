@@ -10,19 +10,20 @@ use capsid_model::{
         RevokeRequest, Role, SubjectTarget,
     },
     api::route,
+    time::UnixMillis,
 };
 use clap::{Args, Subcommand};
 
 use crate::{
     cli::{RequestArgs, parse},
-    output::{Output, Table},
+    output::{Output, Table, joined, or_dash},
     profile::owned,
 };
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
     #[command(
-        about = "Grants a role on an object: `cluster`, `project`, `project/NAME`, or `KIND/NAME`, such as `instance/web`"
+        about = "Grant a role on an object: `cluster`, `project`, `project/NAME`, or `KIND/NAME`, such as `instance/web`"
     )]
     Grant {
         role: Name,
@@ -82,9 +83,9 @@ pub(crate) struct RoleArgs {
 #[derive(Subcommand)]
 enum RoleCommand {
     #[command(
-        about = "Creates or replaces a custom role from action patterns such as `instance.read`, `volume.*`, or `*.output`"
+        about = "Create or replace a custom role from action patterns such as `instance.read`, `volume.*`, or `*.output`"
     )]
-    Create {
+    Put {
         name: Name,
 
         #[arg(long = "action", required = true)]
@@ -116,9 +117,7 @@ fn show(output: Output, relationships: &[Relationship]) -> Result<()> {
         table.row(format_args!(
             "{object}\t{}\t{subject}\t{}",
             relationship.role,
-            relationship
-                .expires_at
-                .map_or_else(|| "-".to_owned(), |at| at.timestamp().clone())
+            or_dash(relationship.expires_at.map(UnixMillis::timestamp))
         ));
     }
 
@@ -136,7 +135,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             request,
         } => {
             let request = GrantRequest {
-                request_id: request.announce("grant", output),
+                request_id: request.announce("grant creation", output),
                 role,
                 object: on,
                 subject: to,
@@ -152,6 +151,13 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 subject: from,
             };
             client.notify(route::ACCESS_REVOKE, &request).await?;
+            output.line(
+                &request,
+                format_args!(
+                    "{} on {} from {}",
+                    request.role, request.object, request.subject
+                ),
+            )?;
         }
         Command::Ls { on, subject } => {
             let query = Query::new(route::ACCESS)
@@ -167,18 +173,17 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
 pub(crate) async fn run_role(args: RoleArgs, client: &Client, output: Output) -> Result<ExitCode> {
     let owned = |path: String| owned(path, args.owner.as_deref());
     match args.command {
-        RoleCommand::Create { name, actions } => {
+        RoleCommand::Put { name, actions } => {
             let role: Role = client
                 .post(&owned(route::role(name)), &PutRoleRequest { actions })
                 .await?;
-            output.describe(&role)?;
+            output.line(&role, &role.name)?;
         }
         RoleCommand::Ls => {
             let roles: Vec<Role> = client.get(&owned(route::ROLES.to_owned())).await?;
             let mut table = Table::new("NAME\tACTIONS");
             for role in &roles {
-                let actions: Vec<String> = role.actions.iter().map(ToString::to_string).collect();
-                table.row(format_args!("{}\t{}", role.name, actions.join(",")));
+                table.row(format_args!("{}\t{}", role.name, joined(&role.actions)));
             }
 
             output.table(&roles, table)?;
@@ -189,7 +194,7 @@ pub(crate) async fn run_role(args: RoleArgs, client: &Client, output: Output) ->
         }
         RoleCommand::Rm { name } => {
             let role: Role = client.post_empty(&owned(route::role_remove(name))).await?;
-            output.describe(&role)?;
+            output.line(&role, &role.name)?;
         }
     }
     Ok(ExitCode::SUCCESS)

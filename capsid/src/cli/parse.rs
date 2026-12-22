@@ -7,6 +7,7 @@ use capsid_core::{
 use capsid_error::{Error, Result};
 use capsid_model::{cluster::Labels, time::UnixMillis, workload::Expectation};
 use capsid_protocol::fs::MAX_MODE;
+use serde_json::Value;
 
 const MILLISECOND_MS: u64 = 1;
 
@@ -42,6 +43,13 @@ pub(crate) fn duration(value: &str) -> Result<Duration> {
         .and_then(|number| number.checked_mul(unit))
         .map(Duration::from_millis)
         .ok_or_else(invalid)
+}
+
+// An argument of a function, or a message to one.
+pub(crate) fn json(text: &str) -> Result<Value> {
+    serde_json::from_str(text).map_err(|error| {
+        Error::invalid(format!("{text} is not JSON; quote text as '\"{text}\"'")).with_source(error)
+    })
 }
 
 // Permission bits in octal, as chmod(1) takes them: `640` or `0640`.

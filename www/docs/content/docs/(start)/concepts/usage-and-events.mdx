@@ -85,8 +85,8 @@ Hours that are over keep the price they had.
 A budget limits usage for a day or a month:
 
 ```sh
-capsid profile set team --budget cost=500/month
-capsid profile set trial --budget gpu_seconds.h100-80gb=3600/month:stop
+capsid profile put team --budget cost=500/month
+capsid profile put trial --budget gpu_seconds.h100-80gb=3600/month:stop
 ```
 
 When it's used up, the project can't start anything that would use more of it.

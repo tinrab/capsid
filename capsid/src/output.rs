@@ -10,6 +10,7 @@ use std::{
 };
 
 use capsid_client::Client;
+use capsid_core::units::SECOND_MS;
 use capsid_error::{Error, Result};
 use capsid_model::{ProjectId, RequestId, api::route, project::Project};
 use serde::Serialize;
@@ -62,6 +63,14 @@ impl Output {
         self.show(value, |out| writeln!(out, "{line}"))
     }
 
+    // Says where a command wrote `what`.
+    pub(crate) fn written(self, what: &str, path: &Path) -> io::Result<()> {
+        self.line(
+            &Written { path },
+            format_args!("{what} written to {}", path.display()),
+        )
+    }
+
     // Prints a record as JSON with `--json`, and otherwise as indented
     // `field: value` lines for a reader.
     pub(crate) fn describe(self, value: &impl Serialize) -> io::Result<()> {
@@ -78,12 +87,7 @@ impl Output {
             return print_json(value);
         }
 
-        let mut out = stdout().lock();
-        writeln!(out, "{}", table.header)?;
-        for row in &table.rows {
-            writeln!(out, "{row}")?;
-        }
-        Ok(())
+        table.write(&mut stdout().lock())
     }
 
     // Progress on stderr, which --json suppresses.
@@ -101,6 +105,11 @@ impl Output {
             self.progress(format_args!("{what} request {id} {details}"));
         }
     }
+}
+
+#[derive(Serialize)]
+struct Written<'a> {
+    path: &'a Path,
 }
 
 fn write_value(out: &mut impl Write, value: &Value, indent: usize) -> io::Result<()> {
@@ -163,6 +172,17 @@ pub(crate) fn or_dash(value: Option<impl fmt::Display>) -> String {
     value.map_or_else(|| "-".to_owned(), |value| value.to_string())
 }
 
+// A cell with several values, which may have none.
+pub(crate) fn joined(values: impl IntoIterator<Item = impl fmt::Display>) -> String {
+    let values: Vec<String> = values.into_iter().map(|value| value.to_string()).collect();
+    or_dash((!values.is_empty()).then(|| values.join(",")))
+}
+
+// A time in a table, such as how often a key rotates.
+pub(crate) fn seconds(ms: u64) -> String {
+    format!("{}s", ms / SECOND_MS)
+}
+
 // Tab-separated rows under a header. A listing across every project starts
 // each row with the project's path.
 pub(crate) struct Table {
@@ -198,6 +218,14 @@ impl Table {
                     .collect(),
             ),
         })
+    }
+
+    pub(crate) fn write(&self, out: &mut impl Write) -> io::Result<()> {
+        writeln!(out, "{}", self.header)?;
+        for row in &self.rows {
+            writeln!(out, "{row}")?;
+        }
+        Ok(())
     }
 
     // The columns padded with spaces, for a screen that is drawn again.

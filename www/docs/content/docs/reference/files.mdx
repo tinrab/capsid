@@ -29,7 +29,7 @@ capsid fs ls box /work
 
 `--attempt ID` makes a command act only while that attempt of the sandbox runs, so a restart in between fails it with `conflict` instead of touching the new attempt.
 
-With `--json`, `stat` and `ls` print entries, `cat` prints `{"kind": "read", "data": BASE64, "end": true}`, and the others print `{"kind": "done"}`.
+With `--json`, `stat` and `ls` print entries, `cat` prints `{"kind": "read", "data": BASE64, "end": true}`, `write` prints `{"path": PATH, "bytes": COUNT}`, and the others print `{"kind": "done"}`.
 Without it, `cat` writes the raw bytes.
 
 An entry has `name`, `kind` (`file`, `directory`, `symlink`, or `other`), `size`, `mode`, `uid`, `gid`, `modified_ms`, and `target` for a symlink.

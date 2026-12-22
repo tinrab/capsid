@@ -255,7 +255,7 @@ pub(crate) async fn prebuild(
         checkpoint: name,
         snapshot: version.number,
     };
-    output.show(&prebuilt, |out| writeln!(out, "{}", prebuilt.checkpoint))?;
+    output.line(&prebuilt, &prebuilt.checkpoint)?;
     Ok(ExitCode::SUCCESS)
 }
 

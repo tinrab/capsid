@@ -97,7 +97,7 @@ pub(crate) fn setup(file: &ClusterFile, host: &Host) -> Result<Setup> {
     };
     setup
         .validate()
-        .map_err(|error| Error::invalid(format!("host {}: {error}", host.name)))?;
+        .map_err(|error| Error::invalid(format!("host {}", host.name)).with_source(error))?;
     Ok(setup)
 }
 
@@ -181,7 +181,7 @@ fn check(file: &ClusterFile, probes: &[Probe], upgrade: bool) -> Result<bool> {
             .or_else(|| probe.record.as_ref().map(|record| record.setup.role));
         if let Some(role) = role.filter(|role| *role != host.role) {
             problem(format!(
-                "it has another role now, {role}; put that back in the file, take the host out with capsid cluster down FILE --host {}, and then add it as a {}",
+                "it has another role now, {role}; put that back in the file, take the host out with capsid cluster down FILE --host {} --yes, and then add it as a {}",
                 host.name, host.role
             ));
         } else if probe.has_controller_state

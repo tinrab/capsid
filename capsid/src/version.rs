@@ -1,4 +1,4 @@
-use std::{io::Write, process::ExitCode};
+use std::process::ExitCode;
 
 use capsid_error::Result;
 use capsid_model::{api, release::Formats, snapshot::SNAPSHOT_FORMAT, versions};
@@ -59,6 +59,6 @@ pub(crate) fn run(output: Output) -> Result<ExitCode> {
         fault_injection: cfg!(feature = "fault-injection"),
         formats: formats(),
     };
-    output.show(&report, |out| writeln!(out, "capsid {VERSION}"))?;
+    output.line(&report, format_args!("capsid {VERSION}"))?;
     Ok(ExitCode::SUCCESS)
 }

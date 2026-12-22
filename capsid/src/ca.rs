@@ -7,10 +7,10 @@ use std::{
 };
 
 use capsid_client::Client;
-use capsid_core::{files::atomic_write, millis, units::SECOND_MS};
+use capsid_core::{files::atomic_write, millis};
 use capsid_error::Result;
 use capsid_model::{
-    IdempotentRequest, Name, RequestId,
+    IdempotentRequest, Name, Selector,
     api::route,
     ca::{Authority, AuthoritySpec, AuthorityUpdate, Bundle, Kind, SignRequest, Signed},
 };
@@ -18,14 +18,14 @@ use capsid_protocol::identity::{BUNDLE_FILE, CERTIFICATE_FILE, IssueRequest, Iss
 use clap::Subcommand;
 
 use crate::{
-    cli::parse,
+    cli::{ConfirmArgs, RequestArgs, TargetArgs, parse},
     conversion::to_u32,
-    output::{Output, Table},
+    output::{Output, Table, seconds},
 };
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    #[command(about = "Creates an authority that may certify only its domains and principals")]
+    #[command(about = "Create an authority that may certify only its domains and principals")]
     Create {
         name: Name,
 
@@ -61,18 +61,19 @@ pub(crate) enum Command {
 
     Ls,
 
-    Inspect {
-        name: String,
-    },
+    Inspect(TargetArgs),
 
-    #[command(about = "Makes a new root; the bundle keeps the old one while its leaves live")]
+    #[command(about = "Make a new root; the bundle keeps the old one while its leaves live")]
     Rotate {
-        name: String,
+        target: Selector,
+
+        #[command(flatten)]
+        request: RequestArgs,
     },
 
-    #[command(about = "Changes the lifetimes of certificates, or an SSH authority's principals")]
+    #[command(about = "Change the lifetimes of certificates, or an SSH authority's principals")]
     Set {
-        name: String,
+        target: Selector,
 
         #[arg(long, value_parser = parse::duration)]
         default_lifetime: Option<Duration>,
@@ -82,19 +83,22 @@ pub(crate) enum Command {
 
         #[arg(
             long = "principal",
-            help = "Replaces the users an SSH authority may certify. Repeat for several"
+            help = "Replace the users an SSH authority may certify. Repeat for several"
         )]
         principals: Vec<String>,
     },
 
-    #[command(about = "Removes an authority and its root key")]
+    #[command(about = "Remove an authority and its root key, which needs --yes")]
     Rm {
-        name: String,
+        target: Selector,
+
+        #[command(flatten)]
+        confirm: ConfirmArgs,
     },
 
-    #[command(about = "Issues a certificate for DNS names with a new key, or for the key of a CSR")]
+    #[command(about = "Issue a certificate for DNS names with a new key, or for the key of a CSR")]
     Issue {
-        name: String,
+        target: Selector,
 
         #[arg(
             long = "name",
@@ -115,14 +119,14 @@ pub(crate) enum Command {
 
         #[arg(
             long,
-            help = "Writes certificate.pem, key.pem, and bundle.pem here instead of printing them"
+            help = "Write certificate.pem, key.pem, and bundle.pem here instead of printing them"
         )]
         output_dir: Option<PathBuf>,
     },
 
-    #[command(about = "Signs an SSH user certificate for a public key and prints it")]
+    #[command(about = "Sign an SSH user certificate for a public key and print it")]
     Sign {
-        name: String,
+        target: Selector,
 
         #[arg(long, help = "The public key, such as ~/.ssh/id_ed25519.pub")]
         public_key: PathBuf,
@@ -139,20 +143,14 @@ pub(crate) enum Command {
     },
 
     #[command(
-        about = "Prints what verifies the authority's certificates: PEM roots, or SSH public keys"
+        about = "Print what verifies the authority's certificates: PEM roots, or SSH public keys"
     )]
-    Bundle {
-        name: String,
-    },
+    Bundle(TargetArgs),
 }
 
 fn lifetime_seconds(lifetime: Duration) -> Result<u32> {
     let seconds = parse::seconds(lifetime, "--lifetime", 1..=u64::from(u32::MAX))?;
     to_u32(seconds, "--lifetime")
-}
-
-fn when(ms: u64) -> String {
-    format!("{}s", ms / SECOND_MS)
 }
 
 fn write_files(directory: &Path, issued: &Issued) -> Result<()> {
@@ -193,7 +191,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 max_lifetime_ms: max_lifetime.map(millis),
             };
             let authority: Authority = client.post(route::AUTHORITIES, &spec).await?;
-            output.describe(&authority)?;
+            output.line(&authority, &authority.name)?;
         }
         Command::Ls => {
             let authorities: Vec<Authority> = client.get(route::AUTHORITIES).await?;
@@ -207,28 +205,28 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                         authority.kind,
                         authority.domains.join(","),
                         authority.roots.first().map_or(0, |root| root.number),
-                        when(authority.default_lifetime_ms)
+                        seconds(authority.default_lifetime_ms)
                     ),
                 );
             }
 
             output.table(&authorities, table)?;
         }
-        Command::Inspect { name } => {
-            let authority: Authority = client.get(&route::authority(&name)).await?;
+        Command::Inspect(args) => {
+            let authority: Authority = client.get(&route::authority(&args.target)).await?;
             output.describe(&authority)?;
         }
-        Command::Rotate { name } => {
+        Command::Rotate { target, request } => {
             let request = IdempotentRequest {
-                request_id: RequestId::new(),
+                request_id: request.announce("authority rotation", output),
             };
             let authority: Authority = client
-                .post(&route::authority_rotate(&name), &request)
+                .post(&route::authority_rotate(&target), &request)
                 .await?;
-            output.describe(&authority)?;
+            output.line(&authority, &authority.name)?;
         }
         Command::Set {
-            name,
+            target,
             default_lifetime,
             max_lifetime,
             principals,
@@ -238,15 +236,16 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 max_lifetime_ms: max_lifetime.map(millis),
                 principals: (!principals.is_empty()).then_some(principals),
             };
-            let authority: Authority = client.post(&route::authority(&name), &update).await?;
-            output.describe(&authority)?;
+            let authority: Authority = client.post(&route::authority(&target), &update).await?;
+            output.line(&authority, &authority.name)?;
         }
-        Command::Rm { name } => {
-            let authority: Authority = client.post_empty(&route::authority_remove(&name)).await?;
-            output.describe(&authority)?;
+        Command::Rm { target, confirm } => {
+            confirm.require("the authority and its root key")?;
+            let authority: Authority = client.post_empty(&route::authority_remove(&target)).await?;
+            output.line(&authority, &authority.name)?;
         }
         Command::Issue {
-            name,
+            target,
             names,
             csr,
             lifetime,
@@ -258,7 +257,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 lifetime_seconds: lifetime.map(lifetime_seconds).transpose()?,
             };
             let issued: Issued = client
-                .post(&route::authority_issue(&name), &request)
+                .post(&route::authority_issue(&target), &request)
                 .await?;
             match output_dir {
                 Some(directory) => write_files(&directory, &issued)?,
@@ -272,7 +271,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             }
         }
         Command::Sign {
-            name,
+            target,
             public_key,
             principals,
             lifetime,
@@ -282,11 +281,13 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 principals,
                 lifetime_seconds: lifetime.map(lifetime_seconds).transpose()?,
             };
-            let signed: Signed = client.post(&route::authority_sign(&name), &request).await?;
+            let signed: Signed = client
+                .post(&route::authority_sign(&target), &request)
+                .await?;
             output.show(&signed, |out| out.write_all(signed.certificate.as_bytes()))?;
         }
-        Command::Bundle { name } => {
-            let bundle: Bundle = client.get(&route::authority_bundle(&name)).await?;
+        Command::Bundle(args) => {
+            let bundle: Bundle = client.get(&route::authority_bundle(&args.target)).await?;
             output.show(&bundle, |out| out.write_all(bundle.bundle.as_bytes()))?;
         }
     }

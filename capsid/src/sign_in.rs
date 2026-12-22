@@ -20,7 +20,7 @@ use url::Url;
 
 use crate::{
     browser, context,
-    output::{self, Output, Table},
+    output::{self, Output, Table, or_dash},
 };
 
 #[derive(Args)]
@@ -59,7 +59,7 @@ pub(crate) enum Command {
     )]
     Ls,
 
-    #[command(about = "Ends a session, which stops its bearer at once")]
+    #[command(about = "End a session, which stops its bearer at once")]
     Revoke { id: String },
 }
 
@@ -107,7 +107,7 @@ pub(crate) async fn login(
     credentials.token = Some(bearer);
     context::keep(&name, &credentials)?;
     let key = context::ssh_key(&name)?;
-    if key.exists() {
+    if key.try_exists()? {
         // The session is kept already; a certificate that failed to renew
         // only needs `capsid ssh setup` again.
         match certify(&Client::https(&credentials)?, &key).await {
@@ -216,10 +216,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                     session.id,
                     session.person,
                     session.provider_name,
-                    session
-                        .grant
-                        .as_ref()
-                        .map_or("-", |grant| grant.client_name.as_str()),
+                    or_dash(session.grant.as_ref().map(|grant| &grant.client_name)),
                     session.expires_at.timestamp(),
                     session.revoked_at.is_some()
                 ));
@@ -229,7 +226,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
         Command::Revoke { id } => {
             let session: Session = client.post_empty(&route::session_revoke(&id)).await?;
-            output.describe(&session)?;
+            output.line(&session, session.id)?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -259,7 +256,7 @@ pub(crate) async fn setup(
     let (name, _, credentials, _) = context::sign_in_credentials(context)?;
     let client = Client::https(&credentials)?;
     let key = context::ssh_key(&name)?;
-    if !key.exists() {
+    if !key.try_exists()? {
         if let Some(keys) = key.parent() {
             fs::DirBuilder::new()
                 .recursive(true)

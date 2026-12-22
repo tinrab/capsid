@@ -33,7 +33,7 @@ use crate::{
         logs::{Log, Page},
         shell,
     },
-    output::{self, Output, Table},
+    output::{self, Output, Table, or_dash},
 };
 
 const COPY_WAIT: Duration = Duration::from_secs(2);
@@ -113,7 +113,11 @@ pub(crate) enum Command {
         )]
         parameters: Vec<String>,
 
-        #[arg(long, help = "Print the call's ID instead of waiting for its result")]
+        #[arg(
+            short = 'd',
+            long,
+            help = "Print the call's ID instead of waiting for its result"
+        )]
         detach: bool,
 
         #[arg(
@@ -186,9 +190,10 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 lease_ms: lease.map(millis),
             };
             let function: Function = client.post(route::FUNCTIONS, &request).await?;
-            output.show(&function, |out| {
-                writeln!(out, "{} revision {}", function.name, function.revision)
-            })?;
+            output.line(
+                &function,
+                format_args!("{} revision {}", function.name, function.revision),
+            )?;
         }
         Command::Ls => list(client, output).await?,
         Command::Inspect(args) => {
@@ -206,13 +211,13 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             };
             let path = route::function_scale(&target);
             let function: Function = client.post(&path, &request).await?;
-            output.show(&function, |out| {
-                writeln!(
-                    out,
+            output.line(
+                &function,
+                format_args!(
                     "{}: {} warm, at most {}",
                     function.name, function.warm, function.max_sandboxes
-                )
-            })?;
+                ),
+            )?;
         }
         Command::Rollback {
             target,
@@ -225,9 +230,10 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             };
             let path = route::function_rollback(&target);
             let function: Function = client.post(&path, &request).await?;
-            output.show(&function, |out| {
-                writeln!(out, "{} revision {}", function.name, function.revision)
-            })?;
+            output.line(
+                &function,
+                format_args!("{} revision {}", function.name, function.revision),
+            )?;
         }
         Command::Call {
             target,
@@ -263,7 +269,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             }
 
             if detach {
-                output.show(&json!({ "call": id }), |out| writeln!(out, "{id}"))?;
+                output.line(&json!({ "call": id }), id)?;
             } else {
                 return finish(client, submitted.function, id, output).await;
             }
@@ -281,13 +287,12 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             client
                 .notify(&route::function_cancel(record.function), &request)
                 .await?;
+            let record: Call = client.get(&route::call(call)).await?;
+            output.line(&record, call)?;
         }
         Command::Send { call, name, value } => {
             let value = match value {
-                Some(text) => serde_json::from_str::<Value>(&text).map_err(|error| {
-                    Error::invalid(format!("{text} is not JSON; quote text as '\"{text}\"'"))
-                        .with_source(error)
-                })?,
+                Some(text) => parse::json(&text)?,
                 None => Value::Null,
             };
             let record: Call = client.get(&route::call(call)).await?;
@@ -303,13 +308,14 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             client
                 .notify(&route::function_messages(record.function), &request)
                 .await?;
+            output.line(&json!({ "call": call, "sent": true }), call)?;
         }
         Command::Shell { target, argv } => return shell(client, &target, argv, output).await,
         Command::Rm(args) => {
             let function: Function = client
                 .post_empty(&route::function_remove(&args.target))
                 .await?;
-            output.show(&function, |out| writeln!(out, "{}", function.name))?;
+            output.line(&function, &function.name)?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -352,7 +358,7 @@ async fn list(client: &Client, output: Output) -> Result<()> {
                 counts.queued,
                 counts.running,
                 counts.starting + counts.idle + counts.busy,
-                function.blocked.as_deref().unwrap_or("-")
+                or_dash(function.blocked.as_deref())
             ),
         );
     }
@@ -363,20 +369,14 @@ async fn list(client: &Client, output: Output) -> Result<()> {
 
 // The arguments as the runner of an SDK reads them.
 fn input(arguments: &[String], named: &[String], method: Option<&str>) -> Result<Vec<u8>> {
-    let value = |text: &str| -> Result<Value> {
-        serde_json::from_str(text).map_err(|error| {
-            Error::invalid(format!("{text} is not JSON; quote text as '\"{text}\"'"))
-                .with_source(error)
-        })
-    };
     let args = arguments
         .iter()
-        .map(|argument| value(argument))
+        .map(|argument| parse::json(argument))
         .collect::<Result<Vec<_>>>()?;
     let mut kwargs = Map::new();
     for argument in named {
         let (name, text) = parse::pair(argument, "--arg", "NAME=JSON")?;
-        kwargs.insert(name.to_owned(), value(text)?);
+        kwargs.insert(name.to_owned(), parse::json(text)?);
     }
     Ok(serde_json::to_vec(
         &json!({ "args": args, "kwargs": kwargs, "method": method }),

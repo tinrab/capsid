@@ -1,8 +1,4 @@
-use std::{
-    io::Write,
-    path::{Path, PathBuf},
-    process::ExitCode,
-};
+use std::{path::PathBuf, process::ExitCode};
 
 use capsid_client::Client;
 use capsid_core::len_u64;
@@ -13,13 +9,12 @@ use capsid_model::{
     keyring::{Added, SealKind, SealRequest, Status, UnsealRequest},
 };
 use clap::{Args, Subcommand};
-use serde::Serialize;
 
 use crate::{cli::Scope, output::Output, piped, session};
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    #[command(about = "Writes a new seal file on this machine, for `capsid daemon --seal-file`")]
+    #[command(about = "Write a new seal file on this machine, for `capsid daemon --seal-file`")]
     Keygen {
         #[arg(long = "output")]
         file: PathBuf,
@@ -34,12 +29,12 @@ pub(crate) enum DaemonCommand {
     Inspect,
 
     #[command(
-        about = "Creates the keyring with a Shamir seal, for a cluster whose controllers have no seal file"
+        about = "Create the keyring with a Shamir seal, for a cluster whose controllers have no seal file"
     )]
     Init(Split),
 
     #[command(
-        about = "Reads one Shamir share from stdin; the controller unseals once a threshold of shares arrived"
+        about = "Read one Shamir share from stdin; the controller unseals once a threshold of shares arrived"
     )]
     Unseal,
 
@@ -47,17 +42,17 @@ pub(crate) enum DaemonCommand {
     Seal(SealCommand),
 
     #[command(
-        about = "Starts a new keyring term; the leader reseals every project key under it in the background"
+        about = "Start a new keyring term; the leader reseals every project key under it in the background"
     )]
     Rotate,
 }
 
 #[derive(Subcommand)]
 pub(crate) enum SealCommand {
-    #[command(about = "Seals the keyring with the seal file of the controller that answers")]
+    #[command(about = "Seal the keyring with the seal file of the controller that answers")]
     File,
 
-    #[command(about = "Splits the root key into new shares, replacing an earlier Shamir seal")]
+    #[command(about = "Split the root key into new shares, replacing an earlier Shamir seal")]
     Shamir(Split),
 
     Rm {
@@ -83,11 +78,6 @@ impl Split {
     }
 }
 
-#[derive(Serialize)]
-struct KeyCreated<'a> {
-    path: &'a Path,
-}
-
 impl Command {
     pub(crate) fn scope(&self) -> Scope {
         match self {
@@ -103,19 +93,15 @@ pub(crate) async fn run(
     output: Output,
 ) -> Result<ExitCode> {
     match command {
-        Command::Keygen { file } => keygen(&file, output),
+        Command::Keygen { file } => {
+            SealingKey::generate(&file)?;
+            output.written("seal file", &file)?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Daemon(command) => {
             session::run(target, async |client| remote(client, command, output).await).await
         }
     }
-}
-
-fn keygen(path: &Path, output: Output) -> Result<ExitCode> {
-    SealingKey::generate(path)?;
-    output.show(&KeyCreated { path }, |out| {
-        writeln!(out, "seal file created on this machine: {}", path.display())
-    })?;
-    Ok(ExitCode::SUCCESS)
 }
 
 async fn remote(client: &Client, command: DaemonCommand, output: Output) -> Result<ExitCode> {

@@ -169,7 +169,7 @@ fn test_each_policy_field_refuses_what_it_does_not_allow() -> Result {
             published("web", Ipv4Addr::LOCALHOST, 8080)?
         ))?,
         "project team-a's profile plan does not allow published host ports; the provider can \
-         change this with `capsid profile set plan --host-ports 20000-20999` or give the project \
+         change this with `capsid profile put plan --host-ports 20000-20999` or give the project \
          another profile"
     );
     update(

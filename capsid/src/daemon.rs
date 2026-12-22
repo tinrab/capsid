@@ -189,7 +189,7 @@ struct LabelArgs {
         long,
         requires = "edge",
         conflicts_with = "edge_behind_tls",
-        help = "Serve certificates the leader gets from the cluster's ACME CA for the hosts of routes, and answer the CA's TLS-ALPN-01 challenges; `capsid certificate acme set` configures the CA"
+        help = "Serve certificates the leader gets from the cluster's ACME CA for the hosts of routes, and answer the CA's TLS-ALPN-01 challenges; `capsid certificate acme put` configures the CA"
     )]
     edge_acme: bool,
 

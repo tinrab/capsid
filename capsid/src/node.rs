@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use capsid_client::Client;
 use capsid_cluster::{self as cluster, agent};
 use capsid_cluster_protocol::sessions::Node;
 use capsid_error::{Error, Result};
@@ -27,7 +28,7 @@ use serde::Serialize;
 use crate::{
     cli::{Scope, StateDirArgs},
     membership,
-    output::Output,
+    output::{Output, Table, joined, or_dash},
     peer, session, wait,
 };
 
@@ -36,6 +37,15 @@ const REPORT_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    #[command(flatten)]
+    Daemon(DaemonCommand),
+
+    #[command(flatten)]
+    Host(HostCommand),
+}
+
+#[derive(Subcommand)]
+pub(crate) enum DaemonCommand {
     #[command(about = "Show what a worker reports: its capacity, runtimes, and capabilities")]
     Inspect {
         #[arg(help = "The worker; the only one by default")]
@@ -71,9 +81,6 @@ pub(crate) enum Command {
 
     #[command(about = "Take the routes and API keys of every project from a worker")]
     DenyEdge { node: NodeId },
-
-    #[command(flatten)]
-    Host(HostCommand),
 }
 
 #[derive(Subcommand)]
@@ -158,12 +165,7 @@ struct Joined {
 impl Command {
     pub(crate) fn scope(&self) -> Scope {
         match self {
-            Self::Inspect { .. }
-            | Self::Gpus { .. }
-            | Self::WithdrawGpu { .. }
-            | Self::ReturnGpu { .. }
-            | Self::AllowEdge { .. }
-            | Self::DenyEdge { .. } => Scope::Daemon,
+            Self::Daemon(_) => Scope::Daemon,
             Self::Host(_) => Scope::Host,
         }
     }
@@ -175,76 +177,52 @@ pub(crate) async fn run(
     output: Output,
 ) -> Result<ExitCode> {
     match command {
-        Command::Inspect { node } => {
-            session::run(target, async |client| {
-                let found = wait::poll(REPORT_TIMEOUT, async || {
-                    report(client.get(route::CLUSTER_NODES).await?, node)
-                })
-                .await?
-                .ok_or_else(|| Error::busy("no worker has reported yet"))?;
-                output.describe(&found)?;
-                Ok(ExitCode::SUCCESS)
-            })
-            .await
-        }
-        Command::Gpus { node } => {
-            session::run(target, async |client| {
-                let nodes: Vec<Node> = client.get(route::CLUSTER_NODES).await?;
-                let gpus = reported_gpus(nodes, node);
-                output.show(&gpus, |out| list_gpus(out, &gpus))?;
-                Ok(ExitCode::SUCCESS)
-            })
-            .await
-        }
-        Command::WithdrawGpu { uuid, reason } => {
-            let reason = Some(reason);
-            withdraw(target, Withdrawal { uuid, reason }, output).await
-        }
-        Command::ReturnGpu { uuid } => {
-            withdraw(target, Withdrawal { uuid, reason: None }, output).await
-        }
-        Command::AllowEdge { node } => {
-            let request = AllowEdge {
-                node,
-                allowed: true,
-            };
-            allow_edge(target, request, output).await
-        }
-        Command::DenyEdge { node } => {
-            let request = AllowEdge {
-                node,
-                allowed: false,
-            };
-            allow_edge(target, request, output).await
+        Command::Daemon(command) => {
+            session::run(target, async |client| remote(client, command, output).await).await
         }
         Command::Host(command) => host(command, output).await,
     }
 }
 
-async fn withdraw(
-    target: session::Target<'_>,
-    withdrawal: Withdrawal,
-    output: Output,
-) -> Result<ExitCode> {
-    session::run(target, async |client| {
-        let applied: Withdrawal = client.post(route::CLUSTER_GPUS, &withdrawal).await?;
-        output.describe(&applied)?;
-        Ok(ExitCode::SUCCESS)
-    })
-    .await
+async fn remote(client: &Client, command: DaemonCommand, output: Output) -> Result<ExitCode> {
+    match command {
+        DaemonCommand::Inspect { node } => {
+            let found = wait::poll(REPORT_TIMEOUT, async || {
+                report(client.get(route::CLUSTER_NODES).await?, node)
+            })
+            .await?
+            .ok_or_else(|| Error::busy("no worker has reported yet"))?;
+            output.describe(&found)?;
+        }
+        DaemonCommand::Gpus { node } => {
+            let nodes: Vec<Node> = client.get(route::CLUSTER_NODES).await?;
+            let gpus = reported_gpus(nodes, node);
+            output.show(&gpus, |out| list_gpus(out, &gpus))?;
+        }
+        DaemonCommand::WithdrawGpu { uuid, reason } => {
+            let reason = Some(reason);
+            withdraw(client, &Withdrawal { uuid, reason }, output).await?;
+        }
+        DaemonCommand::ReturnGpu { uuid } => {
+            withdraw(client, &Withdrawal { uuid, reason: None }, output).await?;
+        }
+        DaemonCommand::AllowEdge { node } => allow_edge(client, node, true, output).await?,
+        DaemonCommand::DenyEdge { node } => allow_edge(client, node, false, output).await?,
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
-async fn allow_edge(
-    target: session::Target<'_>,
-    request: AllowEdge,
-    output: Output,
-) -> Result<ExitCode> {
-    session::run(target, async |client| {
-        let applied: AllowEdge = client.post(route::CLUSTER_EDGES, &request).await?;
-        output.describe(&applied)?;
-        Ok(ExitCode::SUCCESS)
-    })
-    .await
+async fn withdraw(client: &Client, withdrawal: &Withdrawal, output: Output) -> Result<()> {
+    let applied: Withdrawal = client.post(route::CLUSTER_GPUS, withdrawal).await?;
+    output.describe(&applied)?;
+    Ok(())
+}
+
+async fn allow_edge(client: &Client, node: NodeId, allowed: bool, output: Output) -> Result<()> {
+    let request = AllowEdge { node, allowed };
+    let applied: AllowEdge = client.post(route::CLUSTER_EDGES, &request).await?;
+    output.describe(&applied)?;
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -270,34 +248,23 @@ fn reported_gpus(nodes: Vec<Node>, wanted: Option<NodeId>) -> Vec<HostedGpu> {
 }
 
 fn list_gpus(out: &mut impl Write, gpus: &[HostedGpu]) -> io::Result<()> {
-    writeln!(
-        out,
-        "NODE\tGPU\tKIND\tMEMORY\tBUSY\tDRIVER\tSTATE\tRUNTIMES\tHOLDER"
-    )?;
+    let mut table = Table::new("NODE\tGPU\tKIND\tMEMORY\tBUSY\tDRIVER\tSTATE\tRUNTIMES\tHOLDER");
     for HostedGpu { node, gpu } in gpus {
-        let state = gpu.state.kind();
-        let runtimes: Vec<_> = gpu.runtimes.iter().map(ToString::to_string).collect();
-        writeln!(
-            out,
-            "{node}\t{}\t{}\t{}/{}MiB\t{}\t{}\t{state}\t{}\t{}",
+        table.row(format_args!(
+            "{node}\t{}\t{}\t{}/{}MiB\t{}\t{}\t{}\t{}\t{}",
             gpu.uuid,
             gpu.kind,
-            gpu.used
-                .map_or_else(|| "-".to_owned(), |used| used.memory_mib.to_string()),
+            or_dash(gpu.used.map(|used| used.memory_mib)),
             gpu.memory_mib,
-            gpu.used
-                .map_or_else(|| "-".to_owned(), |used| format!("{}%", used.busy_percent)),
+            or_dash(gpu.used.map(|used| format!("{}%", used.busy_percent))),
             gpu.driver,
-            if runtimes.is_empty() {
-                "-".to_owned()
-            } else {
-                runtimes.join(",")
-            },
-            gpu.holder
-                .map_or_else(|| "-".to_owned(), |holder| holder.to_string()),
-        )?;
+            gpu.state.kind(),
+            joined(&gpu.runtimes),
+            or_dash(gpu.holder),
+        ));
     }
 
+    table.write(out)?;
     for HostedGpu { gpu, .. } in gpus {
         if let Some(reason) = gpu.state.reason() {
             writeln!(out, "{}: {reason}", gpu.uuid)?;
@@ -382,9 +349,10 @@ async fn host(command: HostCommand, output: Output) -> Result<ExitCode> {
                 api_listen,
             )
             .await?;
-            output.show(&Joined { member }, |out| {
-                writeln!(out, "joined as controller member {member}")
-            })?;
+            output.line(
+                &Joined { member },
+                format_args!("joined as controller member {member}"),
+            )?;
         }
         HostCommand::Membership(command) => {
             return membership::run(command, Role::Worker, output).await;

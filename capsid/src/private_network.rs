@@ -15,7 +15,7 @@ use clap::Subcommand;
 use crate::{
     cli::{RequestArgs, TargetArgs},
     dataset::Audience,
-    output::{Output, Table},
+    output::{Output, Table, joined},
 };
 
 #[derive(Subcommand)]
@@ -118,14 +118,10 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let networks: Vec<Network> = client.get(route::NETWORKS).await?;
             let mut table = Table::listing(client, "NAME\tSERVICES").await?;
             for network in &networks {
-                let services: Vec<&str> = network
-                    .services
-                    .iter()
-                    .map(|service| service.name.as_str())
-                    .collect();
+                let services = network.services.iter().map(|service| service.name.as_str());
                 table.project_row(
                     network.project,
-                    format_args!("{}\t{}", network.name, services.join(",")),
+                    format_args!("{}\t{}", network.name, joined(services)),
                 );
             }
 

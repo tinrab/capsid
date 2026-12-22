@@ -6,7 +6,7 @@
 # must keep, and the taint as one it tolerates; its instances then tolerate
 # it without naming it:
 #
-# capsid profile set reporting --placement pool=reports --tolerations pool=reports
+# capsid profile put reporting --placement pool=reports --tolerations pool=reports
 # capsid project set analytics --profile reporting
 # capsid --project analytics deploy reports.toml
 name = "reports"

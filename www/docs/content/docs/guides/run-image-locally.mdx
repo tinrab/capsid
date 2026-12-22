@@ -74,7 +74,7 @@ The daemon has to offer it, and the project's profile has to list it:
 
 ```sh
 capsid install -- --allow-host-runtime
-capsid profile set trusted --runtimes host --host-ports 8000-8999
+capsid profile put trusted --runtimes host --host-ports 8000-8999
 capsid project create tools --profile trusted
 capsid --project tools run -d --runtime host --egress public -p 8000:8000 \
   docker.io/library/python:3.13-alpine -- python -m http.server 8000

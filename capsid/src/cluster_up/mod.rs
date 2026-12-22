@@ -20,7 +20,6 @@ use capsid_model::{
     cluster_file::{ClusterFile, Host, HostRole, MAX_FILE_BYTES},
     release::{FIRECRACKER, Release},
 };
-use capsid_protocol::read_bounded;
 use clap::Args;
 use futures_util::future::{join_all, try_join_all};
 use serde::{Deserialize, Serialize};
@@ -36,6 +35,7 @@ use crate::{
         plan::{Action, HostPlan},
         probe::Probe,
     },
+    definition::read_text,
     install::{
         layout::{OPT, RELEASES, SEAL_FILE},
         release,
@@ -231,11 +231,7 @@ fn report(report: Report<'_>, output: Output) -> Result<ExitCode> {
 }
 
 fn read_file(path: &Path) -> Result<ClusterFile> {
-    let bytes = read_bounded(File::open(path)?, MAX_FILE_BYTES)?;
-    let text = String::from_utf8(bytes).map_err(|error| {
-        Error::invalid(format!("{} is not UTF-8", path.display())).with_source(error)
-    })?;
-    Ok(ClusterFile::parse(path, &text)?)
+    Ok(ClusterFile::parse(path, &read_text(path, MAX_FILE_BYTES)?)?)
 }
 
 // The release archive on this machine, with what a host needs before it can
@@ -317,7 +313,7 @@ impl Hosts {
                     remotes.push(remote);
                     probes.push(probe);
                 }
-                Err(error) => failures.push(error.to_string()),
+                Err(error) => failures.push(error.report().to_string()),
             }
         }
 

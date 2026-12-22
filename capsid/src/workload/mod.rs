@@ -288,7 +288,7 @@ async fn workload(client: &Client, command: WorkloadCommand, output: Output) -> 
             let timeout = timeout.or(follow::TIMEOUT);
             let result = follow::job(client, inspection.workload.id, id, timeout, output).await?;
             display::job(&result, output)?;
-            return Ok(follow::job_exit(&result));
+            return Ok(follow::job_exit(&result, output));
         }
         WorkloadCommand::Retry {
             target,

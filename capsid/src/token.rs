@@ -20,14 +20,14 @@ use capsid_model::{
 use clap::Subcommand;
 
 use crate::{
-    cli::{RequestArgs, parse},
-    output::{self, Output},
+    cli::{RequestArgs, TargetArgs, parse},
+    output::{self, Output, Table},
 };
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
     #[command(
-        about = "Creates a token that holds a role on an object: the selected project by default, or `cluster`, `project/NAME`, or `KIND/NAME`"
+        about = "Create a token that holds a role on an object: the selected project by default, or `cluster`, `project/NAME`, or `KIND/NAME`"
     )]
     Create {
         name: Name,
@@ -47,7 +47,7 @@ pub(crate) enum Command {
 
         #[arg(
             long,
-            help = "Writes a credentials file for `capsid context add --credentials` or CAPSID_CREDENTIALS instead of printing the token"
+            help = "Write a credentials file for `capsid context add --credentials` or CAPSID_CREDENTIALS instead of printing the token"
         )]
         credentials: Option<PathBuf>,
 
@@ -67,13 +67,9 @@ pub(crate) enum Command {
 
     Ls,
 
-    Inspect {
-        target: String,
-    },
+    Inspect(TargetArgs),
 
-    Revoke {
-        target: String,
-    },
+    Revoke(TargetArgs),
 }
 
 pub(crate) fn parse_server(value: &str) -> Result<Server> {
@@ -93,6 +89,17 @@ pub(crate) async fn cluster_ca(client: &Client) -> Result<String> {
         .ok_or_else(|| Error::invalid("this daemon belongs to no cluster"))
 }
 
+fn api_servers(whoami: &Whoami) -> Vec<Server> {
+    whoami
+        .api_endpoints
+        .iter()
+        .map(|endpoint| Server {
+            node: endpoint.node,
+            address: endpoint.address.clone(),
+        })
+        .collect()
+}
+
 // The servers a credentials file names: the ones given, or the network API of
 // the controller that answered.
 pub(crate) async fn servers(client: &Client, given: Vec<Server>) -> Result<Vec<Server>> {
@@ -101,14 +108,7 @@ pub(crate) async fn servers(client: &Client, given: Vec<Server>) -> Result<Vec<S
     }
 
     let whoami: Whoami = client.get(route::WHOAMI).await?;
-    let servers: Vec<Server> = whoami
-        .api_endpoints
-        .into_iter()
-        .map(|endpoint| Server {
-            node: endpoint.node,
-            address: endpoint.address,
-        })
-        .collect();
+    let servers = api_servers(&whoami);
     let unspecified = servers.iter().any(|server| {
         server
             .address
@@ -136,7 +136,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             request,
         } => {
             let request = CreateTokenRequest {
-                request_id: request.announce("token", output),
+                request_id: request.announce("token creation", output),
                 name,
                 role,
                 on,
@@ -167,24 +167,37 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             } else if output.json {
                 output.describe(&created)?;
             } else {
-                eprintln!(
+                output.progress(format_args!(
                     "token {} ({}); the secret below is shown only once",
                     created.token.name, created.token.id
-                );
+                ));
                 writeln!(output::stdout(), "{}", created.bearer)?;
             }
         }
         Command::Ls => {
             let tokens: Vec<Token> = client.get(route::TOKENS).await?;
-            output.describe(&tokens)?;
+            let mut table = Table::new("NAME\tPROJECT\tEXPIRES\tID");
+            for token in &tokens {
+                table.row(format_args!(
+                    "{}\t{}\t{}\t{}",
+                    token.name,
+                    token.project_name.as_deref().unwrap_or("cluster"),
+                    token.expires_at.timestamp(),
+                    token.id
+                ));
+            }
+
+            output.table(&tokens, table)?;
         }
-        Command::Inspect { target } => {
-            let token: Token = client.get(&route::token(target)).await?;
+        Command::Inspect(args) => {
+            let token: Token = client.get(&route::token(&args.target)).await?;
             output.describe(&token)?;
         }
-        Command::Revoke { target } => {
-            let token: Token = client.post_empty(&route::token_revoke(target)).await?;
-            output.describe(&token)?;
+        Command::Revoke(args) => {
+            let token: Token = client
+                .post_empty(&route::token_revoke(&args.target))
+                .await?;
+            output.line(&token, &token.name)?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -199,7 +212,7 @@ pub(crate) async fn whoami(
     if let Some(path) = kept
         && refresh_servers(path, &whoami)?
     {
-        eprintln!("updated the context's controller endpoints");
+        output.progress("updated the context's controller endpoints");
     }
 
     output.describe(&whoami)?;
@@ -219,14 +232,7 @@ fn refresh_servers(path: &Path, whoami: &Whoami) -> Result<bool> {
         return Ok(false);
     }
 
-    let servers: Vec<Server> = whoami
-        .api_endpoints
-        .iter()
-        .map(|endpoint| Server {
-            node: endpoint.node,
-            address: endpoint.address.clone(),
-        })
-        .collect();
+    let servers = api_servers(whoami);
     if credentials.servers == servers {
         return Ok(false);
     }

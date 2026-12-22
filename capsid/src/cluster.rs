@@ -25,6 +25,7 @@ use capsid_model::{
     failure::LostWorker,
 };
 use capsid_p2p::PeerId;
+use capsid_placement::node::Capacity;
 use capsid_protocol::ContentDigest;
 use capsid_proxy::routes::fencing::{FenceReceipt, FenceRequest, Ownership};
 use clap::{Args, Subcommand};
@@ -33,11 +34,11 @@ use tokio::time;
 
 use crate::{
     address,
-    cli::{RequestArgs, Scope, parse},
+    cli::{ConfirmArgs, RequestArgs, Scope, parse},
     cluster_up,
     conversion::to_u32,
-    output::{JsonFile, Output},
-    peer,
+    output::{JsonFile, Output, Table, joined, or_dash},
+    peer, session,
     sign_in::known_host,
     snapshot,
 };
@@ -47,11 +48,6 @@ const DRAIN_INTERVAL: Duration = Duration::from_millis(250);
 const MAX_TOKEN_TTL_SECONDS: u64 = 3600;
 
 const MAX_DRAIN_TIMEOUT_SECONDS: u64 = 86_400;
-
-#[derive(Serialize)]
-struct Written<'a> {
-    path: &'a Path,
-}
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -69,6 +65,12 @@ pub(crate) enum Command {
     #[command(about = "Stop the cluster of a cluster file, or take one host out of it")]
     Down(cluster_up::DownArgs),
 
+    #[command(flatten)]
+    Daemon(DaemonCommand),
+}
+
+#[derive(Subcommand)]
+pub(crate) enum DaemonCommand {
     Init(InitArgs),
 
     Inspect,
@@ -112,6 +114,9 @@ pub(crate) enum Command {
     )]
     Forget {
         node: NodeId,
+
+        #[command(flatten)]
+        confirm: ConfirmArgs,
 
         #[command(flatten)]
         request: RequestArgs,
@@ -227,73 +232,91 @@ pub(crate) struct RecoverArgs {
 impl Command {
     pub(crate) fn scope(&self) -> Scope {
         match self {
-            Self::Snapshot(command) if command.offline() => Scope::Host,
+            Self::Snapshot(command) => command.scope(),
             Self::Up(_) | Self::Down(_) => Scope::Host,
-            _ => Scope::Daemon,
+            Self::Daemon(_) => Scope::Daemon,
         }
     }
 }
 
-pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
+pub(crate) async fn run(
+    command: Command,
+    target: session::Target<'_>,
+    output: Output,
+) -> Result<ExitCode> {
     match command {
-        Command::Snapshot(snapshot::Command::Save { file }) => {
-            snapshot::save(client, &file, output).await
-        }
-        Command::Snapshot(command) => snapshot::run_offline(command, output),
+        Command::Snapshot(command) => snapshot::run(command, target, output).await,
         Command::Up(args) => cluster_up::up(args, output).await,
         Command::Down(args) => cluster_up::down(args, output).await,
-        Command::Init(args) => init(client, args, output).await,
-        Command::Inspect => describe::<Info>(client, route::CLUSTER, output).await,
+        Command::Daemon(command) => {
+            session::run(target, async |client| remote(client, command, output).await).await
+        }
+    }
+}
+
+async fn remote(client: &Client, command: DaemonCommand, output: Output) -> Result<ExitCode> {
+    match command {
+        DaemonCommand::Init(args) => init(client, args, output).await,
+        DaemonCommand::Inspect => describe::<Info>(client, route::CLUSTER, output).await,
         // The networking report embeds the peer runtime's own inspection,
         // which the command relays without interpreting.
-        Command::Networking => {
+        DaemonCommand::Networking => {
             describe::<serde_json::Value>(client, route::CLUSTER_NETWORKING, output).await
         }
-        Command::Controllers => {
+        DaemonCommand::Controllers => {
             let status: ControllerStatus = client.get(route::CLUSTER_CONTROLLERS).await?;
-            output.show(&status, |out| controllers(out, &status))?;
+            output.table(&status, controllers(&status))?;
             Ok(ExitCode::SUCCESS)
         }
-        Command::ControllerRemove { member } => {
+        DaemonCommand::ControllerRemove { member } => {
             let status: ControllerStatus = client
                 .post_empty(&route::cluster_controller_remove(member))
                 .await?;
             output.describe(&status)?;
             Ok(ExitCode::SUCCESS)
         }
-        Command::Relays => {
+        DaemonCommand::Relays => {
             describe::<Vec<relay::Inspection>>(client, route::CLUSTER_RELAYS, output).await
         }
-        Command::Address(command) => address::run(command, client, output).await,
-        Command::SshHostKey(args) => ssh_host_key(client, args, output).await,
-        Command::Peers => describe::<Vec<Binding>>(client, route::CLUSTER_PEERS, output).await,
-        Command::ReplacePeer { expected, proof } => {
+        DaemonCommand::Address(command) => address::run(command, client, output).await,
+        DaemonCommand::SshHostKey(args) => ssh_host_key(client, args, output).await,
+        DaemonCommand::Peers => {
+            describe::<Vec<Binding>>(client, route::CLUSTER_PEERS, output).await
+        }
+        DaemonCommand::ReplacePeer { expected, proof } => {
             replace_peer(client, expected, &proof, output).await
         }
-        Command::Nodes => {
+        DaemonCommand::Nodes => {
             let nodes: Vec<Node> = client.get(route::CLUSTER_NODES).await?;
-            output.show(&nodes, |out| list_nodes(out, &nodes))?;
+            output.table(&nodes, list_nodes(&nodes))?;
             Ok(ExitCode::SUCCESS)
         }
-        Command::Token(args) => token(client, args, output).await,
-        Command::Revoke { node } => {
+        DaemonCommand::Token(args) => token(client, args, output).await,
+        DaemonCommand::Revoke { node } => {
             let revocation: Revocation =
                 client.post_empty(&route::cluster_node_revoke(node)).await?;
             output.describe(&revocation)?;
             Ok(ExitCode::SUCCESS)
         }
-        Command::Forget { node, request } => forget(client, node, request, output).await,
-        Command::ProxyOwnership { node } => {
+        DaemonCommand::Forget {
+            node,
+            confirm,
+            request,
+        } => {
+            confirm.require("the volumes of the worker and what runs on it")?;
+            forget(client, node, request, output).await
+        }
+        DaemonCommand::ProxyOwnership { node } => {
             let path = route::cluster_node_proxy_ownership(node);
             describe::<Ownership>(client, &path, output).await
         }
-        Command::FenceProxy(args) => fence_proxy(client, args, output).await,
-        Command::Drain(args) => drain(client, args, output).await,
-        Command::Resume { node, request } => resume(client, node, request, output).await,
-        Command::DrainStatus { node } => {
+        DaemonCommand::FenceProxy(args) => fence_proxy(client, args, output).await,
+        DaemonCommand::Drain(args) => drain(client, args, output).await,
+        DaemonCommand::Resume { node, request } => resume(client, node, request, output).await,
+        DaemonCommand::DrainStatus { node } => {
             describe::<Drain>(client, &route::cluster_node_drain(node), output).await
         }
-        Command::Recover(args) => recover(client, args, output).await,
+        DaemonCommand::Recover(args) => recover(client, args, output).await,
     }
 }
 
@@ -310,7 +333,7 @@ async fn describe<T: DeserializeOwned + Serialize>(
 async fn ssh_host_key(client: &Client, args: SshHostKeyArgs, output: Output) -> Result<ExitCode> {
     let key: SshHostKey = client.get(route::CLUSTER_SSH_HOST_KEY).await?;
     let host = known_host(&args.host, args.port);
-    output.show(&key, |out| writeln!(out, "{host} {}", key.public_key))?;
+    output.line(&key, format_args!("{host} {}", key.public_key))?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -407,9 +430,7 @@ async fn token(client: &Client, args: TokenArgs, output: Output) -> Result<ExitC
     let file = JsonFile::create(&args.file)?;
     let grant: Grant = client.post(route::CLUSTER_TOKENS, &request).await?;
     file.publish(&grant)?;
-    output.show(&Written { path: &args.file }, |out| {
-        writeln!(out, "enrollment file written: {}", args.file.display())
-    })?;
+    output.written("enrollment file", &args.file)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -424,9 +445,7 @@ async fn recover(client: &Client, args: RecoverArgs, output: Output) -> Result<E
     let file = JsonFile::create(&args.file)?;
     let certificate: RecoveryCertificate = client.post(route::CLUSTER_RECOVER, &request).await?;
     file.publish(&certificate)?;
-    output.show(&Written { path: &args.file }, |out| {
-        writeln!(out, "recovery certificate written: {}", args.file.display())
-    })?;
+    output.written("recovery certificate", &args.file)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -533,89 +552,58 @@ fn blockers(out: &mut impl Write, node: NodeId, drain: &Drain) -> io::Result<()>
     Ok(())
 }
 
-fn controllers(out: &mut impl Write, status: &ControllerStatus) -> io::Result<()> {
-    let show = |value: Option<u64>| value.map_or_else(|| "-".to_owned(), |value| value.to_string());
-    writeln!(
-        out,
-        "MEMBER\tROLE\tTERM\tLEADER\tVOTERS\tLEARNERS\tLOG\tAPPLIED\tSNAPSHOT"
-    )?;
-    writeln!(
-        out,
+fn controllers(status: &ControllerStatus) -> Table {
+    let mut table =
+        Table::new("MEMBER\tROLE\tTERM\tLEADER\tVOTERS\tLEARNERS\tLOG\tAPPLIED\tSNAPSHOT");
+    table.row(format_args!(
         "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
         status.member,
         status.role,
         status.term,
-        show(status.leader),
-        members(&status.voters),
-        members(&status.learners),
-        show(status.last_log),
-        show(status.applied),
-        show(status.snapshot),
-    )
+        or_dash(status.leader),
+        joined(&status.voters),
+        joined(&status.learners),
+        or_dash(status.last_log),
+        or_dash(status.applied),
+        or_dash(status.snapshot),
+    ));
+    table
 }
 
-fn members(ids: &[u64]) -> String {
-    if ids.is_empty() {
-        return "-".to_owned();
-    }
-
-    ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",")
-}
-
-fn list_nodes(out: &mut impl Write, nodes: &[Node]) -> io::Result<()> {
-    writeln!(
-        out,
-        "NODE\tSTATE\tSCHEDULING\tARCH\tMODE\tCPUS\tCHECKPOINTS\tLABELS\tTAINTS"
-    )?;
+fn list_nodes(nodes: &[Node]) -> Table {
+    let mut table =
+        Table::new("NODE\tSTATE\tSCHEDULING\tARCH\tMODE\tCPUS\tCHECKPOINTS\tLABELS\tTAINTS");
     for node in nodes {
-        let state = if node.lost {
-            "lost"
-        } else {
-            node.availability.as_str()
-        };
-        let (arch, mode, cpus, checkpoints) = node.report.as_ref().map_or_else(
-            || {
-                (
-                    "-".to_owned(),
-                    "-".to_owned(),
-                    "-".to_owned(),
-                    "-".to_owned(),
-                )
-            },
-            |report| {
-                let capacity = &report.capacity;
-                let used = capacity
-                    .checkpoint_total_bytes
-                    .saturating_sub(capacity.checkpoint_free_bytes);
-                (
-                    report.architecture.clone(),
-                    report.mode.to_string(),
-                    capacity.logical_cpus.to_string(),
-                    format!(
-                        "{}/{}GiB",
-                        used.div_ceil(GIB),
-                        capacity.checkpoint_total_bytes / GIB
-                    ),
-                )
-            },
-        );
-        let scheduling = node
-            .report
-            .as_ref()
-            .and_then(|report| report.scheduling.as_ref());
-        let pairs = |labels: Option<&Labels>| match labels {
-            Some(labels) if !labels.is_empty() => labels.to_string(),
-            _ => "-".to_owned(),
-        };
-        writeln!(
-            out,
-            "{}\t{}\t{}\t{arch}\t{mode}\t{cpus}\t{checkpoints}\t{}\t{}",
+        let report = node.report.as_ref();
+        let scheduling = report.and_then(|report| report.scheduling.as_ref());
+        let pairs = |labels: Option<&Labels>| or_dash(labels.filter(|labels| !labels.is_empty()));
+        table.row(format_args!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             node.id,
-            state,
+            if node.lost {
+                "lost"
+            } else {
+                node.availability.as_str()
+            },
             if node.draining { "disabled" } else { "enabled" },
+            or_dash(report.map(|report| &report.architecture)),
+            or_dash(report.map(|report| report.mode)),
+            or_dash(report.map(|report| report.capacity.logical_cpus)),
+            or_dash(report.map(|report| checkpoint_storage(&report.capacity))),
             pairs(scheduling.map(|scheduling| &scheduling.labels)),
             pairs(scheduling.map(|scheduling| &scheduling.taints)),
-        )?;
+        ));
     }
-    Ok(())
+    table
+}
+
+fn checkpoint_storage(capacity: &Capacity) -> String {
+    let used = capacity
+        .checkpoint_total_bytes
+        .saturating_sub(capacity.checkpoint_free_bytes);
+    format!(
+        "{}/{}GiB",
+        used.div_ceil(GIB),
+        capacity.checkpoint_total_bytes / GIB
+    )
 }

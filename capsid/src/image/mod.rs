@@ -141,7 +141,7 @@ pub(crate) enum ImageCommand {
     },
 
     #[command(
-        about = "Run each step of a file that no image holds yet, on the image of the step before, and save it as `step-<key>`; prints the last step's image"
+        about = "Run each step of a file that no image holds yet, on the image of the step before, and save it as `step-<key>`, then print the last step's image"
     )]
     BuildSteps(steps::BuildStepsArgs),
 

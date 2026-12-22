@@ -1,4 +1,4 @@
-use std::{io::Write, path::PathBuf, process::ExitCode};
+use std::{path::PathBuf, process::ExitCode};
 
 use capsid_cluster_protocol::RecoveryCertificate;
 use capsid_error::Result;
@@ -85,11 +85,7 @@ pub(crate) async fn run(command: Command, role: Role, output: Output) -> Result<
             };
             let request = credential_recovery::recovery_request(&state_dir, pending, role)?;
             file.publish(&request)?;
-            writeln!(
-                output::stdout(),
-                "recovery request written: {}",
-                path.display()
-            )?;
+            output.written("recovery request", &path)?;
             return Ok(ExitCode::SUCCESS);
         }
         Command::Recover {

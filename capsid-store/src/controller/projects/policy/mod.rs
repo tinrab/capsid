@@ -80,19 +80,19 @@ fn refuse(terms: &Terms, what: &str, change: &str) -> StoreError {
         // The built-in profile cannot change, so the only way is another one.
         if *profile == profile::UNRESTRICTED {
             return StoreError::denied(format!(
-                "project {}'s profile {profile} {what}; the provider can make a profile that allows it, as `capsid profile set NAME {change}` does, and give it to the project with `capsid project set {} --profile NAME`",
+                "project {}'s profile {profile} {what}; the provider can make a profile that allows it, as `capsid profile put NAME {change}` does, and give it to the project with `capsid project set {} --profile NAME`",
                 terms.project, terms.project
             ));
         }
 
         return StoreError::denied(format!(
-            "project {}'s profile {profile} {what}; the provider can change this with `capsid profile set {profile} {change}` or give the project another profile",
+            "project {}'s profile {profile} {what}; the provider can change this with `capsid profile put {profile} {change}` or give the project another profile",
             terms.project
         ));
     }
 
     StoreError::denied(format!(
-        "the policy of project {} {what}; every profile on its path must allow it, as `capsid profile set PROFILE {change}` does",
+        "the policy of project {} {what}; every profile on its path must allow it, as `capsid profile put PROFILE {change}` does",
         terms.project
     ))
 }

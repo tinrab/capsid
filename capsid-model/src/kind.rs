@@ -286,7 +286,7 @@ pub struct RemoveObjectRequest {
     pub force: bool,
 }
 
-// An object as `capsid object apply` reads it from a file.
+// An object as `capsid object put` reads it from a file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]

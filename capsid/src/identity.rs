@@ -27,24 +27,24 @@ pub(crate) enum Command {
     Set(Set),
 
     #[command(
-        about = "Publishes a new key of each kind, which signs once verifiers have had the publish delay to fetch it"
+        about = "Publish a new key of each kind, which signs once verifiers have had the publish delay to fetch it"
     )]
     Rotate {
         #[arg(long)]
         kind: Option<KeyKind>,
 
-        #[arg(long, help = "Signs with the new key at once, for a key that leaked")]
+        #[arg(long, help = "Sign with the new key at once, for a key that leaked")]
         now: bool,
     },
 
-    #[command(about = "Prints the key set, for publishing at the issuer URL")]
+    #[command(about = "Print the key set, for publishing at the issuer URL")]
     Jwks,
 
-    #[command(about = "Prints the OpenID discovery document, for publishing at the issuer URL")]
+    #[command(about = "Print the OpenID discovery document, for publishing at the issuer URL")]
     Discovery,
 
     #[command(
-        about = "Checks a token, given or read from stdin, against the published keys, and prints its claims"
+        about = "Check a token, given or read from stdin, against the published keys, and print its claims"
     )]
     Verify {
         #[arg(long)]

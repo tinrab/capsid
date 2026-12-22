@@ -307,7 +307,7 @@ async fn cancel(client: &Client, request: RequestId, output: Output) -> Result<E
         return Err(Error::conflict("run request was not cancelled"));
     }
 
-    output.show(&intent, |out| writeln!(out, "{request}"))?;
+    output.line(&intent, request)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -449,7 +449,7 @@ async fn show_change(
     let operation = request_change(client, &args.target, change, request_id, None).await?;
     let timeout = args.timeout.or(operation_timeout(&operation));
     let operation = wait_operation_for(client, operation, timeout, output).await?;
-    output.show(&operation, |out| writeln!(out, "{}", args.target))?;
+    output.line(&operation, &args.target)?;
     Ok(())
 }
 

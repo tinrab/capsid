@@ -32,7 +32,7 @@ Try the CA's staging directory first.
 Browsers don't trust its certificates, but its limits are far higher, so a mistake doesn't use up the real ones:
 
 ```sh
-capsid certificate acme set \
+capsid certificate acme put \
   --directory https://acme-staging-v02.api.letsencrypt.org/directory \
   --contact ops@example.com --agree-terms
 capsid certificate acme inspect
@@ -58,7 +58,7 @@ Staging certificates need `--insecure`.
 When that works, switch to the real directory:
 
 ```sh
-capsid certificate acme set \
+capsid certificate acme put \
   --directory https://acme-v02.api.letsencrypt.org/directory \
   --contact ops@example.com --agree-terms
 ```
@@ -93,7 +93,7 @@ Some CAs, such as ZeroSSL, give you a key ID and an HMAC key for an external acc
 
 ```sh
 export CAPSID_EAB_HMAC_KEY=…
-capsid certificate acme set --directory https://acme.zerossl.com/v2/DV90 \
+capsid certificate acme put --directory https://acme.zerossl.com/v2/DV90 \
   --contact ops@example.com --agree-terms --eab-key-id KEY_ID
 ```
 

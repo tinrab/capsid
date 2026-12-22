@@ -278,7 +278,7 @@ It can't be used with `--edge-behind-tls`.
 ## Certificates
 
 ```sh
-capsid certificate acme set \
+capsid certificate acme put \
   --directory https://acme-v02.api.letsencrypt.org/directory \
   --contact ops@example.com --agree-terms
 capsid certificate ls
@@ -290,7 +290,7 @@ It skips names under `localhost`, IP addresses, and names that an edge's `--edge
 The CA checks each name with TLS-ALPN-01: it connects to port 443 of the name, so the name's DNS has to point at an edge that listens there.
 Wildcard certificates aren't ordered, since they need a DNS challenge.
 
-| `certificate acme set` option | Meaning                                                                      |
+| `certificate acme put` option | Meaning                                                                      |
 | ----------------------------- | ---------------------------------------------------------------------------- |
 | `--directory`                 | The CA's directory URL, over HTTPS                                           |
 | `--contact`                   | An email address the CA may write to                                         |

@@ -21,7 +21,7 @@ use crate::{
 #[derive(Subcommand)]
 pub(crate) enum Command {
     #[command(
-        about = "Creates or changes a PostgreSQL issuer, which makes a database user for each attempt that binds it and drops the user when the attempt ends"
+        about = "Create or change a PostgreSQL issuer, which makes a database user for each attempt that binds it and drops the user when the attempt ends"
     )]
     Put {
         name: Name,
@@ -88,7 +88,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let issuer: Issuer = client
                 .post(&route::issuer(&name), &PutIssuerRequest { spec })
                 .await?;
-            output.describe(&issuer)?;
+            output.line(&issuer, &issuer.name)?;
         }
         Command::Ls => {
             let issuers: Vec<Issuer> = client.get(route::ISSUERS).await?;
@@ -114,7 +114,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
         Command::Rm { name } => {
             let issuer: Issuer = client.post_empty(&route::issuer_remove(&name)).await?;
-            output.describe(&issuer)?;
+            output.line(&issuer, &issuer.name)?;
         }
     }
     Ok(ExitCode::SUCCESS)

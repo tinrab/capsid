@@ -21,7 +21,7 @@ use clap::{Args, Subcommand};
 use crate::{
     cli::{PlacementArgs, RequestArgs, TargetArgs, parse},
     definition::read_definition,
-    output::Output,
+    output::{Output, Table},
     secret,
 };
 
@@ -188,7 +188,7 @@ pub(crate) struct SettingsArgs {
         long = "label",
         value_name = "KEY=VALUE",
         value_parser = parse::label,
-        help = "Says what the claim is for, in `capsid pool inspect`"
+        help = "Say what the claim is for, in `capsid pool inspect`"
     )]
     labels: Vec<(String, String)>,
 
@@ -237,8 +237,23 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             request,
         } => deploy(client, file, recreate, placement, request, output).await?,
         Command::Ls => {
-            let result: Vec<Pool> = client.get(route::POOLS).await?;
-            output.describe(&result)?;
+            let pools: Vec<Pool> = client.get(route::POOLS).await?;
+            let mut table = Table::listing(client, "NAME\tSTATE\tREADY\tMAX TOTAL\tIMAGE").await?;
+            for pool in &pools {
+                table.project_row(
+                    pool.project,
+                    format_args!(
+                        "{}\t{}\t{}\t{}\t{}",
+                        pool.spec.name,
+                        pool.state,
+                        pool.spec.ready,
+                        pool.spec.max_total,
+                        pool.sandbox.launch.image,
+                    ),
+                );
+            }
+
+            output.table(&pools, table)?;
         }
         Command::Inspect(args) => {
             let result: Inspection = client.get(&route::pool(&args.target)).await?;
@@ -295,8 +310,8 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             expected_attempt,
         } => release(client, lease, expected_attempt, output).await?,
         Command::Cancel { lease } => {
-            let result: Claim = client.post_empty(&route::claim_cancel(lease)).await?;
-            output.describe(&result)?;
+            let claim: Claim = client.post_empty(&route::claim_cancel(lease)).await?;
+            output.line(&claim, claim.id)?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -317,7 +332,7 @@ async fn release(
         expected_attempt: expected_attempt.unwrap_or(captured.attempt),
     };
     let released: Claim = client.post(&route::claim_release(lease), &release).await?;
-    output.describe(&released)?;
+    output.line(&released, released.id)?;
     Ok(())
 }
 
@@ -334,10 +349,10 @@ async fn deploy(
     let request = DeployRequest {
         spec,
         recreate,
-        request_id: request.announce("pool", output),
+        request_id: request.announce("pool deploy", output),
     };
-    let result: Inspection = client.post(route::POOLS, &request).await?;
-    output.describe(&result)?;
+    let deployed: Inspection = client.post(route::POOLS, &request).await?;
+    output.line(&deployed, &deployed.pool.spec.name)?;
     Ok(())
 }
 
@@ -348,13 +363,16 @@ async fn change(
     change: Change,
     output: Output,
 ) -> Result<()> {
+    let what = match change {
+        Change::Remove { .. } => "pool removal",
+        _ => "pool change",
+    };
     let request = ChangeRequest {
-        request_id: request.announce("pool", output),
+        request_id: request.announce(what, output),
         change,
     };
-    let path = route::pool(target);
-    let result: Pool = client.post(&path, &request).await?;
-    output.describe(&result)?;
+    let pool: Pool = client.post(&route::pool(target), &request).await?;
+    output.line(&pool, &pool.spec.name)?;
     Ok(())
 }
 

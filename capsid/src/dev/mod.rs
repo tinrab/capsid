@@ -9,7 +9,7 @@ mod snapshot;
 
 use std::{
     collections::BTreeMap,
-    env, fs,
+    env,
     io::Write as _,
     path::{Component, Path, PathBuf},
     process::ExitCode,
@@ -26,11 +26,13 @@ use capsid_model::{
     job::Settings,
     workload::{self, Kind, Template},
 };
-use capsid_protocol::{ContentDigest, read_bounded};
+use capsid_protocol::ContentDigest;
 use clap::Subcommand;
 
 use crate::{
+    definition::read_text,
     dev::instance::{commands, prebuild},
+    home,
     output::Output,
 };
 
@@ -117,7 +119,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let instance = instance::enter(client, &found, selected.instance).await?;
             let runtime = found.runtime(false);
             let image = build::build(&instance, &found, &lock, runtime, output).await?;
-            output.show(&image, |out| writeln!(out, "{image}"))?;
+            output.line(&image, &image)?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Run(args) => run::run(client, &found, args, output).await,
@@ -266,13 +268,6 @@ impl Found {
     }
 }
 
-fn read_text(path: &Path, most: u64) -> Result<String> {
-    let bytes = read_bounded(fs::File::open(path)?, most)?;
-    String::from_utf8(bytes).map_err(|error| {
-        Error::invalid(format!("{} is not UTF-8", path.display())).with_source(error)
-    })
-}
-
 // The instance of who runs `capsid dev`: the signed-in person, or `$USER`.
 pub(crate) fn instance_name(whoami: &Whoami) -> String {
     match &whoami.principal {
@@ -357,10 +352,7 @@ pub(crate) fn tree_path(path: &str, what: &str) -> Result<()> {
 
 // Where the CLI keeps what it can make again, or none when the user has no home.
 pub(crate) fn cache_directory() -> Option<PathBuf> {
-    let cache = env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
-    Some(cache.join("capsid"))
+    Some(home::directory("XDG_CACHE_HOME", ".cache")?.join("capsid"))
 }
 
 // `value` in single quotes for the shell.

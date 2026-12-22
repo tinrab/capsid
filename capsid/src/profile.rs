@@ -4,7 +4,7 @@ use capsid_client::{Client, Query};
 use capsid_core::millis;
 use capsid_error::Result;
 use capsid_model::{
-    Runtime, Standby,
+    Name, Runtime, Standby,
     api::route,
     cluster::Labels,
     edge::Hosts,
@@ -18,7 +18,7 @@ use clap::{Args, Subcommand};
 use crate::{
     cli::parse::{self, Rate},
     conversion::to_u32,
-    output::Output,
+    output::{Output, Table},
 };
 
 #[derive(Args)]
@@ -333,7 +333,7 @@ pub(crate) struct LimitArgs {
 
     #[arg(
         long = "unset",
-        help = "Clears a limit, such as `vcpus` or `memory_mib`; a cleared count limit, such as `networks`, returns to its default share"
+        help = "Clear a limit, such as `vcpus` or `memory_mib`; a cleared count limit, such as `networks`, returns to its default share"
     )]
     unset: Vec<Limit>,
 
@@ -387,18 +387,18 @@ pub(crate) struct ProfileArgs {
 
 #[derive(Subcommand)]
 enum Command {
-    #[command(about = "Lists the profiles and how many child projects use each")]
+    #[command(about = "List the profiles and how many child projects use each")]
     Ls,
 
     Inspect {
-        name: String,
+        name: Name,
     },
 
     #[command(
-        about = "Creates a profile from `default` as Capsid ships it, or changes one; every project that uses it gets the change at once"
+        about = "Create a profile from `default` as Capsid ships it, or change one; every project that uses it gets the change at once"
     )]
-    Set {
-        name: String,
+    Put {
+        name: Name,
 
         #[command(flatten)]
         limits: Box<LimitArgs>,
@@ -410,9 +410,9 @@ enum Command {
         defaults: Vec<(Ceiling, Option<u64>)>,
     },
 
-    #[command(about = "Removes a profile that no project uses")]
+    #[command(about = "Remove a profile that no project uses")]
     Rm {
-        name: String,
+        name: Name,
     },
 }
 
@@ -421,13 +421,23 @@ pub(crate) async fn run(args: ProfileArgs, client: &Client, output: Output) -> R
     match args.command {
         Command::Ls => {
             let list: ProfileList = client.get(&owned(route::PROFILES.to_owned())).await?;
-            output.describe(&list)?;
+            let mut table = Table::new("NAME\tPROJECTS");
+            for profile in &list.profiles {
+                let projects = list
+                    .projects
+                    .get(&profile.name)
+                    .copied()
+                    .unwrap_or_default();
+                table.row(format_args!("{}\t{projects}", profile.name));
+            }
+
+            output.table(&list, table)?;
         }
         Command::Inspect { name } => {
             let profile: Profile = client.get(&owned(route::profile(name))).await?;
             output.describe(&profile)?;
         }
-        Command::Set {
+        Command::Put {
             name,
             limits,
             policy,
@@ -439,13 +449,13 @@ pub(crate) async fn run(args: ProfileArgs, client: &Client, output: Output) -> R
                 defaults,
             };
             let profile: Profile = client.post(&owned(route::profile(name)), &update).await?;
-            output.describe(&profile)?;
+            output.line(&profile, &profile.name)?;
         }
         Command::Rm { name } => {
             let profile: Profile = client
                 .post_empty(&owned(route::profile_remove(name)))
                 .await?;
-            output.describe(&profile)?;
+            output.line(&profile, &profile.name)?;
         }
     }
     Ok(ExitCode::SUCCESS)

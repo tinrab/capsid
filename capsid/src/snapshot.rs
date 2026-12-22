@@ -17,7 +17,7 @@ use capsid_model::{api::route, snapshot::SnapshotHeader, time::UnixMillis};
 use clap::Subcommand;
 use serde::Serialize;
 
-use crate::{output::Output, piped};
+use crate::{cli::Scope, output::Output, piped, session};
 
 const STAGING: &str = ".snapshot-restore";
 
@@ -28,6 +28,12 @@ pub(crate) enum Command {
     )]
     Save { file: PathBuf },
 
+    #[command(flatten)]
+    Host(HostCommand),
+}
+
+#[derive(Subcommand)]
+pub(crate) enum HostCommand {
     #[command(about = "Print what a snapshot file holds, without opening it")]
     Inspect { file: PathBuf },
 
@@ -46,8 +52,11 @@ pub(crate) enum Command {
 }
 
 impl Command {
-    pub(crate) fn offline(&self) -> bool {
-        matches!(self, Self::Inspect { .. } | Self::Restore { .. })
+    pub(crate) fn scope(&self) -> Scope {
+        match self {
+            Self::Save { .. } => Scope::Daemon,
+            Self::Host(_) => Scope::Host,
+        }
     }
 }
 
@@ -58,41 +67,51 @@ struct Saved<'a> {
     header: SnapshotHeader,
 }
 
-pub(crate) async fn save(client: &Client, file: &Path, output: Output) -> Result<ExitCode> {
+pub(crate) async fn run(
+    command: Command,
+    target: session::Target<'_>,
+    output: Output,
+) -> Result<ExitCode> {
+    match command {
+        Command::Save { file } => {
+            session::run(target, async |client| {
+                save(client, &file, output).await?;
+                Ok(ExitCode::SUCCESS)
+            })
+            .await
+        }
+        Command::Host(HostCommand::Inspect { file }) => {
+            let header = read_header(&mut File::open(&file)?)?;
+            output.show(&header, |out| describe(out, &header))?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Host(HostCommand::Restore {
+            file,
+            state_dir,
+            seal_file,
+        }) => {
+            restore(&file, &state_dir, seal_file.as_deref(), output)?;
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+async fn save(client: &Client, file: &Path, output: Output) -> Result<()> {
     let bytes = client
         .post_empty_for_bytes(route::CLUSTER_SNAPSHOTS)
         .await?;
     let header = read_header(&mut bytes.as_slice())?;
     files::atomic_write(file, |out| out.write_all(&bytes))?;
     let saved = Saved { path: file, header };
-    output.show(&saved, |out| {
-        writeln!(
-            out,
+    output.line(
+        &saved,
+        format_args!(
             "snapshot of entry {} written to {}",
             saved.header.index,
             file.display()
-        )
-    })?;
-    Ok(ExitCode::SUCCESS)
-}
-
-pub(crate) fn run_offline(command: Command, output: Output) -> Result<ExitCode> {
-    match command {
-        Command::Save { .. } => Err(Error::internal("saving a snapshot needs the daemon")),
-        Command::Inspect { file } => {
-            let header = read_header(&mut File::open(&file)?)?;
-            output.show(&header, |out| describe(out, &header))?;
-            Ok(ExitCode::SUCCESS)
-        }
-        Command::Restore {
-            file,
-            state_dir,
-            seal_file,
-        } => {
-            restore(&file, &state_dir, seal_file.as_deref(), output)?;
-            Ok(ExitCode::SUCCESS)
-        }
-    }
+        ),
+    )?;
+    Ok(())
 }
 
 fn describe(out: &mut impl Write, header: &SnapshotHeader) -> io::Result<()> {
@@ -125,7 +144,7 @@ fn restore(
     output: Output,
 ) -> Result<()> {
     files::private_directory(state_dir)?;
-    if state_dir.controller_db().exists() || state_dir.cluster().identity().exists() {
+    if state_dir.controller_db().try_exists()? || state_dir.cluster().identity().try_exists()? {
         return Err(Error::conflict(
             "the state directory already holds a controller; restore into an empty one",
         ));
@@ -140,14 +159,16 @@ fn restore(
         }
         Some(path) => SealingKey::load(path)?
             .open_key(Context::root(header.authority)?, &header.root_seal)
-            .map_err(|_| Error::denied("the seal file does not open this snapshot"))?,
+            .map_err(|error| {
+                Error::denied("the seal file does not open this snapshot").with_source(error)
+            })?,
         None => read_shares()?,
     };
 
     // The files appear in the state directory only once all of them are
     // written, so a failed restore can run again.
     let staging = StateRoot::new(state_dir.join(STAGING));
-    if staging.exists() {
+    if staging.try_exists()? {
         fs::remove_dir_all(&staging)?;
     }
 
@@ -168,14 +189,14 @@ fn restore(
     });
     let _ = fs::remove_dir_all(&staging);
     let header = restored?;
-    output.show(&header, |out| {
-        writeln!(
-            out,
+    output.line(
+        &header,
+        format_args!(
             "restored entry {} into {}; start capsid daemon there, then join other controllers",
             header.index,
             state_dir.display()
-        )
-    })?;
+        ),
+    )?;
     Ok(())
 }
 
@@ -189,7 +210,7 @@ fn place(staging: &StateRoot, state_dir: &StateRoot) -> Result<()> {
         }
 
         let target = state_dir.join(entry.file_name());
-        if target.exists() {
+        if target.try_exists()? {
             return Err(Error::conflict(format!(
                 "{} already exists; restore into an empty state directory",
                 target.display()

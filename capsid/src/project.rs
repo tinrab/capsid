@@ -282,7 +282,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
 }
 
 fn show(project: &Project, output: Output) -> Result<()> {
-    output.show(project, |out| writeln!(out, "{}", project.path))?;
+    output.line(project, &project.path)?;
     Ok(())
 }
 

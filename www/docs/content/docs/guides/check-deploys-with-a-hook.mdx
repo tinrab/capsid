@@ -47,7 +47,7 @@ Deploy the script, which starts the project's [script host](/docs/guides/run-jav
 
 ```sh
 capsid --project platform script deploy policy
-capsid --project platform hook set image-policy --script image-policy
+capsid --project platform hook put image-policy --script image-policy
 ```
 
 It now sees every deploy, create, and run, every [function](/docs/reference/function) and [pool](/docs/reference/pool) that someone deploys, and every [object](/docs/reference/kinds) that someone applies, whose `spec` is the object's.
@@ -102,7 +102,7 @@ Hooks don't see the script host itself, so Capsid can always start it again.
 For a hook that only watches, let requests through instead:
 
 ```sh
-capsid --project platform hook set audit --url https://hooks.example.com/admit --failure allow --timeout 1s
+capsid --project platform hook put audit --url https://hooks.example.com/admit --failure allow --timeout 1s
 ```
 
 `capsid hook ls` shows the last failure of each hook.

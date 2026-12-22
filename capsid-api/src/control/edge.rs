@@ -252,7 +252,7 @@ impl Request for GetAcme {
             .get_acme_account(context.keyring, &edges)?
             .ok_or_else(|| {
                 Error::not_found(
-                    "no ACME account is set; set one with `capsid certificate acme set`",
+                    "no ACME account is set; set one with `capsid certificate acme put`",
                 )
             })
     }

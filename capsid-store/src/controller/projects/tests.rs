@@ -371,7 +371,7 @@ fn test_instances_stop_at_the_quota_and_a_lowered_quota_stops_nothing() -> Resul
         refused(store.create_instance(new_instance(RequestId::new(), testing::small_spec("c"))))?;
     assert_eq!(
         message,
-        "project team-a uses 2 of 2 vCPUs; this needs 1; the provider can raise it with `capsid profile set team-a --vcpus` or give the project another profile"
+        "project team-a uses 2 of 2 vCPUs; this needs 1; the provider can raise it with `capsid profile put team-a --vcpus` or give the project another profile"
     );
     assert_eq!(store.project_usage(team.id)?.vcpus, 2);
 

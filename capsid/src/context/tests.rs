@@ -71,7 +71,7 @@ fn test_a_sign_in_is_kept_as_the_active_context_and_replaced_by_the_next() -> Re
 
     add(
         directory,
-        "laptop".into(),
+        "laptop",
         Endpoint::Unix {
             socket: "/run/capsid/api.sock".into(),
         },
@@ -136,7 +136,7 @@ fn test_a_credentials_context_keeps_a_private_copy() -> Result {
     credentials.write(&source)?;
     let directory = root.path().join("config");
     let endpoint = keep_credentials(&directory, "team", &source)?;
-    add(&directory, "team".into(), endpoint.clone(), None)?;
+    add(&directory, "team", endpoint.clone(), None)?;
     let Endpoint::Https { credentials: kept } = &endpoint else {
         return Err(Error::internal("expected a credentials endpoint").into());
     };
@@ -164,27 +164,9 @@ fn test_a_context_keeps_the_project_its_requests_default_to() -> Result {
     let endpoint = Endpoint::Unix {
         socket: root.path().join("api.sock"),
     };
-    add(
-        &directory,
-        "ci".into(),
-        endpoint.clone(),
-        Some("builds".into()),
-    )?;
-    add(
-        &directory,
-        "ci".into(),
-        endpoint.clone(),
-        Some("builds".into()),
-    )?;
-    assert!(
-        add(
-            &directory,
-            "ci".into(),
-            endpoint.clone(),
-            Some("other".into())
-        )
-        .is_err()
-    );
+    add(&directory, "ci", endpoint.clone(), Some("builds".into()))?;
+    add(&directory, "ci", endpoint.clone(), Some("builds".into()))?;
+    assert!(add(&directory, "ci", endpoint.clone(), Some("other".into())).is_err());
     let config = read(&directory)?;
     assert_eq!(
         config.projects.get("ci").map(String::as_str),

@@ -205,13 +205,13 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         Command::Restart { target } => {
             let path = route::durable_restart(&target.class, &target.key);
             let durable: Durable = client.post_empty(&path).await?;
-            output.show(&durable, |out| writeln!(out, "{target}"))?;
+            output.line(&durable, &target)?;
         }
         Command::Rm { target, confirm } => {
             confirm.require("the durable with everything it stored")?;
             let path = route::durable_remove(&target.class, &target.key);
             let removed: Removed = client.post_empty(&path).await?;
-            output.show(&removed, |out| writeln!(out, "{target}"))?;
+            output.line(&removed, &target)?;
         }
         Command::Forward { target, local_port } => {
             forward(client, &target, local_port, output).await?;
@@ -288,7 +288,7 @@ async fn class(command: ClassCommand, client: &Client, output: Output) -> Result
 }
 
 fn show_class(class: &DurableClass, output: Output) -> Result<()> {
-    output.show(class, |out| writeln!(out, "{}", class.spec.name))?;
+    output.line(class, &class.spec.name)?;
     Ok(())
 }
 
