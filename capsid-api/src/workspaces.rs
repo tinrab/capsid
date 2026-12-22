@@ -5,7 +5,7 @@ use axum::{
 };
 use capsid_error::Result;
 use capsid_model::{
-    IdempotentRequest, Valid, WorkspaceAttachmentId,
+    IdempotentRequest, WorkspaceAttachmentId,
     access::ObjectKind,
     api::route,
     workspace::{AttachRequest, Attachment, CreateRequest, DetachRequest, Inspection, Workspace},
@@ -18,7 +18,6 @@ use crate::{
 };
 
 async fn create(state: ApiState, Json(request): Json<CreateRequest>) -> Result<Json<Workspace>> {
-    let request = Valid::create(request)?;
     state.reply(control::Create { request }).await
 }
 
@@ -35,7 +34,6 @@ async fn attach(
     Path(target): Path<String>,
     Json(request): Json<AttachRequest>,
 ) -> Result<Json<Attachment>> {
-    let request = Valid::create(request)?;
     state.reply(control::Attach { target, request }).await
 }
 

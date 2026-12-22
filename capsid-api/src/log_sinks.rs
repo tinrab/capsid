@@ -17,7 +17,7 @@ async fn inspect(state: ApiState) -> Result<Json<SinkStatus>> {
 }
 
 async fn set(state: ApiState, Json(request): Json<SetSinkRequest>) -> Result<Json<SinkStatus>> {
-    state.reply(control::Set { sink: request.sink }).await
+    state.reply(control::Set { request }).await
 }
 
 // A sink sends a project's output elsewhere, with its secrets, as an egress

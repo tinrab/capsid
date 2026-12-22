@@ -1,7 +1,7 @@
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    NodeId, ProjectId, RequestId,
+    NodeId, ProjectId, RequestId, Valid,
     bucket::{
         Bucket, Conditions, CopyRequest, CreateRequest, Inspection, ListQuery, Listing, Object,
         PutRequest,
@@ -122,11 +122,12 @@ impl Request for Put {
     }
 
     fn run(self, context: Context<'_>) -> Result<Object> {
+        let PutRequest { request_id, write } = self.request;
         Ok(context.store.put_object(
             &self.target,
-            &self.request.write,
+            Valid::create(write)?,
             &self.holders,
-            self.request.request_id,
+            request_id,
             context.wall,
         )?)
     }
@@ -147,9 +148,10 @@ impl Request for Duplicate {
 
     fn run(self, context: Context<'_>) -> Result<Object> {
         let CopyRequest { request_id, copy } = self.request;
+        let copy = Valid::create(copy)?;
         Ok(context
             .store
-            .copy_object(&self.target, &copy, request_id, context.wall)?)
+            .copy_object(&self.target, copy, request_id, context.wall)?)
     }
 }
 
@@ -212,6 +214,7 @@ impl Request for ListObjects {
     type Reply = Listing;
 
     fn run(self, context: Context<'_>) -> Result<Listing> {
-        Ok(context.store.list_objects(&self.target, &self.query)?)
+        let query = Valid::create(self.query)?;
+        Ok(context.store.list_objects(&self.target, &query)?)
     }
 }

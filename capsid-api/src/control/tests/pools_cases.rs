@@ -84,7 +84,9 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         dispatch(
             pools::Release {
                 target: claimed(),
-                attempt: world.instance.attempt,
+                request: ClaimRelease {
+                    expected_attempt: world.instance.attempt,
+                },
             },
             &mut world.core,
         ),

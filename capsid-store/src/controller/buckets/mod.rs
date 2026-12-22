@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use capsid_core::units::MIB;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    BucketId, Name, NodeId, ProjectId, RequestId, Validate as _,
+    BucketId, Name, NodeId, ProjectId, RequestId, Valid,
     bucket::{
         self, Binding, Bucket, Conditions, CopyObject, Inspection, ListQuery, Listing, MAX_OBJECTS,
         Object, Write,
@@ -422,12 +422,11 @@ impl ControllerStore {
     pub fn put_object(
         &mut self,
         target: impl Into<Target<BucketId>>,
-        write: &Write,
+        write: Valid<Write>,
         holders: &[NodeId],
         request: Option<RequestId>,
         now: UnixMillis,
     ) -> Result<Object> {
-        write.validate()?;
         let tx = self.connection.write()?;
         let bucket: Bucket = named::find_named(&tx, self.scope, target)?;
         let current = get_object(&tx, bucket.id, &write.key)?;
@@ -445,13 +444,14 @@ impl ControllerStore {
         }
 
         admit(&tx, self.home, &bucket, Some(&write.digest), write.bytes)?;
+        let write = write.into_inner();
         let object = Object {
             bucket: bucket.id,
-            key: write.key.clone(),
-            digest: write.digest.clone(),
+            key: write.key,
+            digest: write.digest,
             bytes: write.bytes,
-            content_type: write.content_type.clone(),
-            metadata: write.metadata.clone(),
+            content_type: write.content_type,
+            metadata: write.metadata,
             written_at: now,
             request_id: request,
         };
@@ -466,11 +466,10 @@ impl ControllerStore {
     pub fn copy_object(
         &mut self,
         target: impl Into<Target<BucketId>>,
-        copy: &CopyObject,
+        copy: Valid<CopyObject>,
         request: Option<RequestId>,
         now: UnixMillis,
     ) -> Result<Object> {
-        copy.validate()?;
         let tx = self.connection.write()?;
         let bucket: Bucket = named::find_named(&tx, self.scope, target)?;
         let source_bucket: Bucket = named::find_named(
@@ -495,13 +494,14 @@ impl ControllerStore {
         }
 
         admit(&tx, self.home, &bucket, Some(&source.digest), source.bytes)?;
+        let copy = copy.into_inner();
         let object = Object {
             bucket: bucket.id,
-            key: copy.key.clone(),
+            key: copy.key,
             digest: source.digest,
             bytes: source.bytes,
-            content_type: copy.content_type.clone().unwrap_or(source.content_type),
-            metadata: copy.metadata.clone().unwrap_or(source.metadata),
+            content_type: copy.content_type.unwrap_or(source.content_type),
+            metadata: copy.metadata.unwrap_or(source.metadata),
             written_at: now,
             request_id: request,
         };
@@ -541,9 +541,8 @@ impl ControllerStore {
     pub fn list_objects(
         &self,
         target: impl Into<Target<BucketId>>,
-        query: &ListQuery,
+        query: &Valid<ListQuery>,
     ) -> Result<Listing> {
-        query.validate()?;
         let tx = self.connection.snapshot()?;
         let bucket: Bucket = named::find_named(&tx, self.scope, target)?;
         list(&tx, bucket.id, query)

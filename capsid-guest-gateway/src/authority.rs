@@ -481,11 +481,15 @@ fn bucket_operation(
             request,
             write,
             holders,
-        } => GuestReply::Object(Box::new(
-            store.put_object(bucket.id, write, holders, *request, now)?,
-        )),
+        } => {
+            let write = Valid::create(write.clone())?;
+            GuestReply::Object(Box::new(
+                store.put_object(bucket.id, write, holders, *request, now)?,
+            ))
+        }
         BucketOperation::Copy { request, copy } => {
             bound(store, caller, &copy.source_bucket, Access::Read)?;
+            let copy = Valid::create(copy.clone())?;
             GuestReply::Object(Box::new(store.copy_object(bucket.id, copy, *request, now)?))
         }
         BucketOperation::Head { key } => {
@@ -497,7 +501,8 @@ fn bucket_operation(
                 .map(Box::new),
         ),
         BucketOperation::List { query } => {
-            GuestReply::Listing(store.list_objects(bucket.id, query)?)
+            let query = Valid::create(query.clone())?;
+            GuestReply::Listing(store.list_objects(bucket.id, &query)?)
         }
     })
 }

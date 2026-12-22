@@ -44,12 +44,18 @@ fn fill(store: &mut ControllerStore) -> Result {
     }
     store.put_object(
         "reports",
-        &write("a/b?c..d", b"report"),
+        Valid::create(write("a/b?c..d", b"report"))?,
         &[node()],
         None,
         now,
     )?;
-    store.put_object("hidden", &write("secret", b"secret"), &[node()], None, now)?;
+    store.put_object(
+        "hidden",
+        Valid::create(write("secret", b"secret"))?,
+        &[node()],
+        None,
+        now,
+    )?;
     store.place_blobs(&[WorkerContact {
         node: node(),
         online: true,

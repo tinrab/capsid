@@ -27,11 +27,7 @@ async fn remove(
     state: ApiState,
     Json(request): Json<RegistryLogoutRequest>,
 ) -> Result<Json<RegistryLogin>> {
-    state
-        .reply(control::Remove {
-            registry: request.registry,
-        })
-        .await
+    state.reply(control::Remove { request }).await
 }
 
 pub(crate) fn routes() -> Routes {

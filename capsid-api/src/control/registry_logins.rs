@@ -1,6 +1,9 @@
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
-use capsid_model::{RegistryReference, Valid, registry::RegistryLogin};
+use capsid_model::{
+    RegistryReference, Valid,
+    registry::{RegistryLogin, RegistryLogoutRequest},
+};
 
 fn normalize(registry: &str) -> Result<String> {
     const INVALID: &str = "invalid registry host";
@@ -41,7 +44,7 @@ impl Request for List {
 }
 
 pub(crate) struct Remove {
-    pub registry: String,
+    pub request: RegistryLogoutRequest,
 }
 
 impl Request for Remove {
@@ -50,6 +53,6 @@ impl Request for Remove {
     fn run(self, context: Context<'_>) -> Result<RegistryLogin> {
         Ok(context
             .store
-            .remove_registry_login(&normalize(&self.registry)?)?)
+            .remove_registry_login(&normalize(&self.request.registry)?)?)
     }
 }

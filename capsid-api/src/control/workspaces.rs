@@ -6,7 +6,7 @@ use capsid_model::{
 };
 
 pub(crate) struct Create {
-    pub request: Valid<CreateRequest>,
+    pub request: CreateRequest,
 }
 
 impl Request for Create {
@@ -17,7 +17,8 @@ impl Request for Create {
     }
 
     fn run(self, context: Context<'_>) -> Result<Workspace> {
-        Ok(context.store.create_workspace(self.request, context.wall)?)
+        let request = Valid::create(self.request)?;
+        Ok(context.store.create_workspace(request, context.wall)?)
     }
 }
 
@@ -46,7 +47,7 @@ impl Request for Get {
 pub(crate) struct Attach {
     pub target: String,
 
-    pub request: Valid<AttachRequest>,
+    pub request: AttachRequest,
 }
 
 impl Request for Attach {
@@ -61,9 +62,10 @@ impl Request for Attach {
     }
 
     fn run(self, context: Context<'_>) -> Result<Attachment> {
+        let request = Valid::create(self.request)?;
         Ok(context
             .store
-            .attach_workspace(&self.target, self.request, context.wall)?)
+            .attach_workspace(&self.target, request, context.wall)?)
     }
 }
 

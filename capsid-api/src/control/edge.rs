@@ -6,7 +6,8 @@ use capsid_model::{
     access::{Action, Object, ObjectKind, Verb},
     certificate::{AcmeAccount, AcmeSpec, Certificate},
     edge::{
-        self, Access, ApiKey, CreatedKey, KEY_PREFIX, Route, RouteSpec, Target, passes::Address,
+        self, Access, ApiKey, CreatedKey, KEY_PREFIX, PutRouteRequest, Route, Target,
+        passes::Address,
     },
     private_network::normalize_path,
     time::UnixMillis,
@@ -20,7 +21,7 @@ pub(crate) struct Put {
 
     pub name: Name,
 
-    pub spec: RouteSpec,
+    pub request: PutRouteRequest,
 }
 
 impl Request for Put {
@@ -32,13 +33,14 @@ impl Request for Put {
     fn run(self, context: Context<'_>) -> Result<Route> {
         // A route to the API puts the cluster's API on the internet, which only
         // a cluster administrator decides.
-        if self.spec.target == Target::Api {
+        let spec = &self.request.spec;
+        if spec.target == Target::Api {
             let write = Action::new(ObjectKind::Cluster, Verb::Write);
             self.caller
                 .require(context.store, write, &Object::cluster(), None, context.wall)?;
         }
 
-        if let Target::Durable { durable, .. } = &self.spec.target {
+        if let Target::Durable { durable, .. } = &spec.target {
             let read = Action::new(ObjectKind::Durable, Verb::Read);
             let (store, now) = (&*context.store, context.wall);
             match store.find_durable_class(durable.as_str()) {
@@ -60,7 +62,7 @@ impl Request for Put {
             }
         }
 
-        let spec = Valid::create(self.spec)?;
+        let spec = Valid::create(self.request.spec)?;
         Ok(context.store.put_route(&self.name, spec, context.wall)?)
     }
 }

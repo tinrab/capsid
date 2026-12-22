@@ -35,7 +35,9 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         Put {
             caller: world.caller.clone(),
             name: "web".parse()?,
-            spec: web_route("/other")?,
+            request: edge::PutRouteRequest {
+                spec: web_route("/other")?,
+            },
         },
         &mut world.core,
     );

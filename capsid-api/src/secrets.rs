@@ -70,12 +70,7 @@ async fn share(
     Path(name): Path<String>,
     Json(request): Json<SecretShareRequest>,
 ) -> Result<Json<SecretMetadata>> {
-    state
-        .reply(control::Share {
-            name,
-            shared: request.shared,
-        })
-        .await
+    state.reply(control::Share { name, request }).await
 }
 
 pub(crate) fn routes() -> Routes {

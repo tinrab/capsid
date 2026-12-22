@@ -64,7 +64,13 @@ fn test_buckets_are_named_once_and_removed_with_their_objects() -> Result {
     );
 
     let holder = NodeId::new();
-    store.put_object(bucket.id, &write("a", "one", 3), &[holder], None, NOW)?;
+    store.put_object(
+        bucket.id,
+        Valid::create(write("a", "one", 3))?,
+        &[holder],
+        None,
+        NOW,
+    )?;
     assert_eq!(store.inspect_bucket(bucket.id)?.objects, 1);
     let digest = ContentDigest::of(b"one");
     assert_eq!(store.blob_sources(bucket.project, &digest)?, vec![holder]);
@@ -116,7 +122,13 @@ fn test_blobs_go_to_three_workers_and_a_lost_holder_is_replaced() -> Result {
     );
 
     let (lost, kept) = (chosen[0], chosen[1]);
-    store.put_object(bucket.id, &write("a", "one", 3), &[lost, kept], None, NOW)?;
+    store.put_object(
+        bucket.id,
+        Valid::create(write("a", "one", 3))?,
+        &[lost, kept],
+        None,
+        NOW,
+    )?;
     // A blob that an earlier write left takes those holders first.
     assert_eq!(
         store.blob_holders(bucket.project, Some(&digest), None)?[..2],
@@ -173,26 +185,31 @@ fn test_conditional_writes_and_their_retries() -> Result {
     let (mut store, bucket) = store_with_bucket("reports")?;
     let mut create = write("lock", "agent 1", 7);
     create.conditions.if_none_match = Some(NoneMatch::Any);
+    let create = Valid::create(create)?;
     let request = RequestId::new();
-    let first = store.put_object(bucket.id, &create, &[], Some(request), NOW)?;
+    let first = store.put_object(bucket.id, create.clone(), &[], Some(request), NOW)?;
     // The same request again is its own earlier write, whose answer was lost.
     assert_eq!(
-        store.put_object(bucket.id, &create, &[], Some(request), NOW)?,
+        store.put_object(bucket.id, create.clone(), &[], Some(request), NOW)?,
         first
     );
-    let refused = store.put_object(bucket.id, &create, &[], Some(RequestId::new()), NOW);
+    let refused = store.put_object(bucket.id, create.clone(), &[], Some(RequestId::new()), NOW);
     assert_eq!(refusal(refused), Some(Category::PreconditionFailed));
     assert!(
         store
-            .put_object(bucket.id, &create, &[], None, NOW)
+            .put_object(bucket.id, create.clone(), &[], None, NOW)
             .is_err()
     );
 
     let mut swap = write("lock", "agent 2", 7);
     swap.conditions.if_match = Some(ContentDigest::of(b"agent 3"));
-    assert!(store.put_object(bucket.id, &swap, &[], None, NOW).is_err());
+    assert!(
+        store
+            .put_object(bucket.id, Valid::create(swap.clone())?, &[], None, NOW)
+            .is_err()
+    );
     swap.conditions.if_match = Some(first.digest.clone());
-    let swapped = store.put_object(bucket.id, &swap, &[], None, NOW)?;
+    let swapped = store.put_object(bucket.id, Valid::create(swap)?, &[], None, NOW)?;
     assert_eq!(store.find_object(bucket.id, "lock")?, swapped);
 
     let stale = Conditions {
@@ -217,10 +234,16 @@ fn test_conditional_writes_and_their_retries() -> Result {
 fn test_lists_page_through_keys_and_common_prefixes() -> Result {
     let (mut store, bucket) = store_with_bucket("reports")?;
     for key in ["a.txt", "b/1", "b/2", "b/3", "c/x/1", "d.txt", "e/1"] {
-        store.put_object(bucket.id, &write(key, key, 1), &[], None, NOW)?;
+        store.put_object(
+            bucket.id,
+            Valid::create(write(key, key, 1))?,
+            &[],
+            None,
+            NOW,
+        )?;
     }
 
-    let all = store.list_objects(bucket.id, &ListQuery::default())?;
+    let all = store.list_objects(bucket.id, &Valid::create(ListQuery::default())?)?;
     assert_eq!(all.objects.len(), 7);
     assert_eq!(all.next, None);
 
@@ -229,17 +252,17 @@ fn test_lists_page_through_keys_and_common_prefixes() -> Result {
         limit: Some(2),
         ..ListQuery::default()
     };
-    let first = store.list_objects(bucket.id, &query)?;
+    let first = store.list_objects(bucket.id, &Valid::create(query.clone())?)?;
     assert_eq!(keys(&first), ["a.txt"]);
     assert_eq!(first.prefixes, ["b/"]);
     // The page ended on a common prefix; the next starts after its keys.
     assert_eq!(first.next.as_deref(), Some("b/"));
     query.after = first.next;
-    let second = store.list_objects(bucket.id, &query)?;
+    let second = store.list_objects(bucket.id, &Valid::create(query.clone())?)?;
     assert_eq!(keys(&second), ["d.txt"]);
     assert_eq!(second.prefixes, ["c/"]);
     query.after = second.next;
-    let last = store.list_objects(bucket.id, &query)?;
+    let last = store.list_objects(bucket.id, &Valid::create(query.clone())?)?;
     assert_eq!(last.objects, []);
     assert_eq!(last.prefixes, ["e/"]);
     assert_eq!(last.next, None);
@@ -250,7 +273,7 @@ fn test_lists_page_through_keys_and_common_prefixes() -> Result {
         ..ListQuery::default()
     };
     assert_eq!(
-        keys(&store.list_objects(bucket.id, &under)?),
+        keys(&store.list_objects(bucket.id, &Valid::create(under)?)?),
         ["b/1", "b/2", "b/3"]
     );
     Ok(())
@@ -260,7 +283,13 @@ fn test_lists_page_through_keys_and_common_prefixes() -> Result {
 fn test_copies_share_the_blob_which_counts_once() -> Result {
     let (mut store, bucket) = store_with_bucket("reports")?;
     let logs = store.create_bucket(RequestId::new(), &"logs".parse()?, NOW)?;
-    store.put_object(bucket.id, &write("a", "model", 3 * MIB), &[], None, NOW)?;
+    store.put_object(
+        bucket.id,
+        Valid::create(write("a", "model", 3 * MIB))?,
+        &[],
+        None,
+        NOW,
+    )?;
     let copy = CopyObject {
         source_bucket: "reports".parse()?,
         source_key: "a".to_owned(),
@@ -269,7 +298,7 @@ fn test_copies_share_the_blob_which_counts_once() -> Result {
         metadata: None,
         conditions: Conditions::default(),
     };
-    let copied = store.copy_object(logs.id, &copy, None, NOW)?;
+    let copied = store.copy_object(logs.id, Valid::create(copy)?, None, NOW)?;
     assert_eq!(copied.content_type, "text/plain");
     assert_eq!(copied.digest, ContentDigest::of(b"model"));
     let project = Scope::Project(ProjectId::DEFAULT);
@@ -296,9 +325,21 @@ fn test_a_quota_refuses_new_bytes_only() -> Result {
     let refused = store.create_bucket(RequestId::new(), &"logs".parse()?, NOW);
     assert_eq!(refusal(refused), Some(Category::QuotaExceeded));
 
-    store.put_object(bucket.id, &write("a", "model", 3 * MIB), &[], None, NOW)?;
+    store.put_object(
+        bucket.id,
+        Valid::create(write("a", "model", 3 * MIB))?,
+        &[],
+        None,
+        NOW,
+    )?;
     // The same bytes under another key add nothing.
-    store.put_object(bucket.id, &write("b", "model", 3 * MIB), &[], None, NOW)?;
+    store.put_object(
+        bucket.id,
+        Valid::create(write("b", "model", 3 * MIB))?,
+        &[],
+        None,
+        NOW,
+    )?;
     let digest = ContentDigest::of(b"other");
     assert!(
         store
@@ -307,11 +348,23 @@ fn test_a_quota_refuses_new_bytes_only() -> Result {
     );
     assert!(
         store
-            .put_object(bucket.id, &write("c", "other", 2 * MIB), &[], None, NOW)
+            .put_object(
+                bucket.id,
+                Valid::create(write("c", "other", 2 * MIB))?,
+                &[],
+                None,
+                NOW
+            )
             .is_err()
     );
     // A smaller object still fits beside the first.
-    store.put_object(bucket.id, &write("c", "small", MIB), &[], None, NOW)?;
+    store.put_object(
+        bucket.id,
+        Valid::create(write("c", "small", MIB))?,
+        &[],
+        None,
+        NOW,
+    )?;
     Ok(())
 }
 
@@ -398,8 +451,20 @@ fn report_snapshots(
 #[test]
 fn test_objects_a_snapshot_keeps_cannot_change_until_no_snapshot_names_them() -> Result {
     let (mut store, bucket) = store_with_bucket("pages")?;
-    let written = store.put_object(bucket.id, &write("page/1", "one", 3), &[], None, NOW)?;
-    store.put_object(bucket.id, &write("page/2", "two", 3), &[], None, NOW)?;
+    let written = store.put_object(
+        bucket.id,
+        Valid::create(write("page/1", "one", 3))?,
+        &[],
+        None,
+        NOW,
+    )?;
+    store.put_object(
+        bucket.id,
+        Valid::create(write("page/2", "two", 3))?,
+        &[],
+        None,
+        NOW,
+    )?;
     let ledger = store.create_ledger(
         RequestId::new(),
         Valid::create(ledger::Spec {
@@ -443,18 +508,42 @@ fn test_objects_a_snapshot_keeps_cannot_change_until_no_snapshot_names_them() ->
         store.keep_snapshot_objects(ledger.id, 3, &[object("page/2", written.etag())], NOW);
     assert_eq!(refusal(refused), Some(Category::Conflict));
     store.delete_object(bucket.id, "page/1", &Conditions::default())?;
-    store.put_object(bucket.id, &write("page/1", "one", 3), &[], None, NOW)?;
+    store.put_object(
+        bucket.id,
+        Valid::create(write("page/1", "one", 3))?,
+        &[],
+        None,
+        NOW,
+    )?;
 
     store.keep_snapshot_objects(ledger.id, 3, &[object("page/1", written.etag())], NOW)?;
-    let overwrite = store.put_object(bucket.id, &write("page/1", "new", 3), &[], None, NOW);
+    let overwrite = store.put_object(
+        bucket.id,
+        Valid::create(write("page/1", "new", 3))?,
+        &[],
+        None,
+        NOW,
+    );
     assert_eq!(refusal(overwrite), Some(Category::Conflict));
     let delete = store.delete_object(bucket.id, "page/1", &Conditions::default());
     assert_eq!(refusal(delete), Some(Category::Conflict));
     let remove = store.remove_bucket(bucket.id);
     assert_eq!(refusal(remove), Some(Category::Conflict));
     // Another key, and a new key, stay writable.
-    store.put_object(bucket.id, &write("page/2", "new", 3), &[], None, NOW)?;
-    store.put_object(bucket.id, &write("page/3", "new", 3), &[], None, NOW)?;
+    store.put_object(
+        bucket.id,
+        Valid::create(write("page/2", "new", 3))?,
+        &[],
+        None,
+        NOW,
+    )?;
+    store.put_object(
+        bucket.id,
+        Valid::create(write("page/3", "new", 3))?,
+        &[],
+        None,
+        NOW,
+    )?;
 
     // A report that doesn't list the snapshot yet keeps it until its
     // upload's grace has passed; one that lists it keeps it after that.
@@ -474,7 +563,13 @@ fn test_objects_a_snapshot_keeps_cannot_change_until_no_snapshot_names_them() ->
 
     // Once newer snapshots push it out, the object is free.
     report_snapshots(&mut store, &ledger, 3, &[5, 7], later)?;
-    store.put_object(bucket.id, &write("page/1", "new", 3), &[], None, NOW)?;
+    store.put_object(
+        bucket.id,
+        Valid::create(write("page/1", "new", 3))?,
+        &[],
+        None,
+        NOW,
+    )?;
 
     // Removing the ledger frees what it kept.
     store

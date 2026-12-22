@@ -78,12 +78,7 @@ async fn release(
     Path(target): Path<String>,
     Json(request): Json<ClaimRelease>,
 ) -> Result<Json<Claim>> {
-    state
-        .reply(control::Release {
-            target,
-            attempt: request.expected_attempt,
-        })
-        .await
+    state.reply(control::Release { target, request }).await
 }
 
 pub(crate) fn routes() -> Routes {

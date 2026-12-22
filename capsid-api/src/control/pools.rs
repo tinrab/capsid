@@ -1,7 +1,8 @@
 use capsid_controller::{Context, Reply, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    AttemptId, RequestId, Valid,
+    RequestId, Valid,
+    api::ClaimRelease,
     pool::{
         ChangeRequest, Claim as PoolClaim, ClaimRequest, DeployRequest, End, Inspection, Pool,
         RenewRequest, State,
@@ -204,15 +205,16 @@ impl Request for ClaimCancel {
 pub(crate) struct Release {
     pub target: String,
 
-    pub attempt: AttemptId,
+    pub request: ClaimRelease,
 }
 
 impl Request for Release {
     type Reply = PoolClaim;
 
     fn run(self, context: Context<'_>) -> Result<PoolClaim> {
+        let attempt = self.request.expected_attempt;
         Ok(context
             .store
-            .end_pool_claim(&self.target, End::Released, Some(self.attempt))?)
+            .end_pool_claim(&self.target, End::Released, Some(attempt))?)
     }
 }

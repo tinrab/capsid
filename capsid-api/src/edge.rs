@@ -46,9 +46,13 @@ async fn put(
     Path(name): Path<Name>,
     Json(request): Json<PutRouteRequest>,
 ) -> Result<Json<Route>> {
-    let spec = request.spec;
     let caller = state.caller()?.clone();
-    let put = state.call(control::Put { caller, name, spec }).await?;
+    let put = control::Put {
+        caller,
+        name,
+        request,
+    };
+    let put = state.call(put).await?;
     Ok(Json(located(&state, put).await))
 }
 

@@ -25,7 +25,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         dispatch(
             secrets::Share {
                 name: "token".into(),
-                shared: true,
+                request: SecretShareRequest { shared: true },
             },
             &mut world.core,
         ),
@@ -268,7 +268,9 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     };
     world.core.store.set_scope(Scope::Project(world.a.id));
     let set = log_sinks::Set {
-        sink: Some(sink("a.example")),
+        request: SetSinkRequest {
+            sink: Some(sink("a.example")),
+        },
     };
     dispatch(set, &mut world.core)?;
     world.core.store.set_scope(scope);
@@ -277,7 +279,9 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         SinkStatus::default()
     );
     let set = log_sinks::Set {
-        sink: Some(sink("b.example")),
+        request: SetSinkRequest {
+            sink: Some(sink("b.example")),
+        },
     };
     dispatch(set, &mut world.core)?;
     world.core.store.set_scope(Scope::Project(world.a.id));
@@ -289,7 +293,9 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         &[route::REGISTRY_LOGOUT],
         dispatch(
             registry_logins::Remove {
-                registry: "registry.example".into(),
+                request: RegistryLogoutRequest {
+                    registry: "registry.example".into(),
+                },
             },
             &mut world.core,
         ),
