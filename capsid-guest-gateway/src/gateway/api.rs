@@ -6,7 +6,7 @@ use axum::{
     http::{HeaderName, HeaderValue, StatusCode},
     response::Response,
 };
-use capsid_authority::MAX_READ_WAIT;
+use capsid_authority::READ_WAIT_TIMEOUT;
 use capsid_cluster_protocol::{API_PROTOCOL, Route};
 use capsid_error::{Error, Result};
 use capsid_host::{
@@ -28,7 +28,7 @@ use crate::{
 
 // How long the leader has to answer a sandbox's request to the API, after
 // the longest wait of a long poll such as `/v1/events?wait_ms=`.
-const API_TIMEOUT: Duration = MAX_READ_WAIT.saturating_add(Duration::from_secs(30));
+const API_TIMEOUT: Duration = READ_WAIT_TIMEOUT.saturating_add(Duration::from_secs(30));
 
 // The request headers a sandbox's call passes on: the project it selects, its
 // request ID, and what its body is. A bearer is never passed, since the

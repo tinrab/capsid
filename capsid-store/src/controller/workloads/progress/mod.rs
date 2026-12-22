@@ -1,3 +1,4 @@
+use capsid_core::ErrorReport as _;
 use capsid_database::{Result, StoreError};
 use capsid_model::{
     publication::SPLIT_PERCENT,
@@ -263,7 +264,10 @@ pub(crate) fn revert(tx: &Connection, workload: &mut Workload, now: UnixMillis) 
         *workload = before;
         if let Some(status) = workload.update_status.as_mut() {
             status.state = UpdateState::Failed {
-                reason: format!("{reason}; reverting to revision {revision} failed: {error}"),
+                reason: format!(
+                    "{reason}; reverting to revision {revision} failed: {}",
+                    error.report()
+                ),
             };
         }
         return Ok(());

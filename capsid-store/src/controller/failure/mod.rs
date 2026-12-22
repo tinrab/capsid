@@ -52,7 +52,9 @@ const LIST_WORKER_LOSSES: &str = "
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkerPresence {
     pub node: NodeId,
+
     pub online: bool,
+
     pub reported: bool,
 }
 

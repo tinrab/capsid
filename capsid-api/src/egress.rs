@@ -46,6 +46,7 @@ async fn status(state: ApiState, Path(target): Path<String>) -> Result<Json<Insp
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct OperationsPage {
     after: Option<RequestId>,
+
     state: OperationFilter,
 }
 

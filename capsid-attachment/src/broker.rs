@@ -33,14 +33,21 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub(crate) struct Entry {
     pub(crate) direct: Option<Delegated>,
+
     pub(crate) ticket: Ticket,
+
     pub(crate) session: Option<WorkerSession>,
+
     pub(crate) deadline: Instant,
+
     // When a worker last got the ticket in an answer.
     pub(crate) offered: Option<Instant>,
+
     // Set once a worker holds transport for this ticket. Workers prepare only after it.
     pub(crate) claimed: bool,
+
     pub(crate) response: Option<oneshot::Sender<Result<DuplexStream>>>,
+
     pub(crate) cancel: CancellationToken,
 }
 
@@ -48,7 +55,9 @@ pub(crate) struct Entry {
 // from a poll.
 pub(crate) struct Delegated {
     pub(crate) claim: ClaimState,
+
     pub(crate) limit: Instant,
+
     pub(crate) grant: Grant,
 }
 
@@ -62,16 +71,23 @@ pub(crate) enum ClaimState {
 #[derive(Default)]
 pub struct Broker {
     data: OnceLock<Arc<Semaphore>>,
+
     data_grants: Arc<Mutex<HashSet<WorkspaceGrantId>>>,
+
     pub(crate) entries: Mutex<BTreeMap<TicketId, Entry>>,
+
     opened: Mutex<HashMap<NodeId, watch::Sender<u64>>>,
+
     pub tasks: TaskTracker,
+
     pub(crate) stop: CancellationToken,
 }
 
 pub struct DataPermit {
     _permit: OwnedSemaphorePermit,
+
     grants: Arc<Mutex<HashSet<WorkspaceGrantId>>>,
+
     grant: WorkspaceGrantId,
 }
 
@@ -83,8 +99,11 @@ impl Drop for DataPermit {
 
 pub struct Claimed {
     pub target: Destination,
+
     pub access: Access,
+
     pub response: oneshot::Sender<Result<DuplexStream>>,
+
     pub cancel: CancellationToken,
 }
 

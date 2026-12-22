@@ -408,9 +408,13 @@ fn session_identity(session: Session) -> Identity {
 // Who a request comes from, before it selects a project.
 struct Identity {
     principal: Principal,
+
     subject: Option<Subject>,
+
     groups: Vec<Subject>,
+
     home: Option<ProjectId>,
+
     expires_at: Option<UnixMillis>,
 }
 

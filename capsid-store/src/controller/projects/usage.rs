@@ -22,6 +22,8 @@ use crate::{
 };
 
 // Children draw from their parent's budget, which the parent was charged for.
+const COUNT_PROJECTS: &str = "SELECT COUNT(*) FROM projects WHERE ?1 IS NULL OR ancestry GLOB ?1";
+
 const LIST_INSTANCES: &str = concat!(
     "
     SELECT record FROM instances
@@ -104,7 +106,7 @@ fn counted(limit: Limit) -> Option<&'static str> {
         // A cluster token has no project and counts only toward the cluster.
         Limit::Tokens => concat!("SELECT COUNT(*) FROM api_tokens WHERE ", in_scope!("?1")),
         // Every project in the subtree, the subtree's own project included.
-        Limit::Projects => "SELECT COUNT(*) FROM projects WHERE ?1 IS NULL OR ancestry GLOB ?1",
+        Limit::Projects => COUNT_PROJECTS,
         Limit::Vcpus
         | Limit::MemoryMib
         | Limit::Gpus

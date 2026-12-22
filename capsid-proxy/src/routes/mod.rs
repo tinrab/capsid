@@ -72,11 +72,17 @@ pub enum Observation {
 #[serde(deny_unknown_fields)]
 pub struct RoutePoll {
     pub version: u32,
+
     pub agent: AgentTag,
+
     pub sequence: NonZeroU64,
+
     pub last_controller_epoch: u64,
+
     pub service: String,
+
     pub ports: Vec<PublishedPort>,
+
     pub observation: Observation,
 }
 
@@ -105,7 +111,9 @@ pub struct Released {}
 #[serde(deny_unknown_fields)]
 pub struct Close {
     pub version: u32,
+
     pub agent: AgentTag,
+
     pub workload: Option<WorkloadId>,
 }
 
@@ -113,14 +121,23 @@ pub struct Close {
 #[serde(deny_unknown_fields)]
 pub struct RouteAssignment {
     pub version: u32,
+
     pub cluster: ClusterId,
+
     pub node: NodeId,
+
     pub epoch: NonZeroU64,
+
     pub workload: WorkloadId,
+
     pub route: Route,
+
     pub tcp: Tcp,
+
     pub admission: Admission,
+
     pub stop: bool,
+
     pub ingress: Vec<Configuration>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -131,12 +148,18 @@ pub struct RouteAssignment {
 #[serde(deny_unknown_fields)]
 pub struct Record {
     node: NodeId,
+
     workload: WorkloadId,
+
     pub ports: Vec<PublishedPort>,
+
     agent: AgentTag,
+
     epoch: NonZeroU64,
+
     // The route it serves. What it carries on it is not stored; see `Loads`.
     serving: Option<Route>,
+
     closed: bool,
 }
 

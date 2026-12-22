@@ -32,6 +32,7 @@ const WAITING_INTERVAL: Duration = Duration::from_millis(50);
 #[serde(deny_unknown_fields)]
 struct Definition {
     service: String,
+
     ports: Vec<PublishedPort>,
 }
 
@@ -194,13 +195,21 @@ impl Definition {
 
 struct ServiceProxy<'a> {
     root: &'a StateRoot,
+
     definition: Definition,
+
     agent: Agent<RoutePoll>,
+
     observation: Observation,
+
     routing: Routing,
+
     publications: Option<TcpPorts>,
+
     accepted: Option<RouteAssignment>,
+
     previous: Option<RouteAssignment>,
+
     status: ProxyStatus,
 }
 

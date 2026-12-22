@@ -263,9 +263,13 @@ pub fn runtime_belongs_to(status: &Status, peer: PeerId, cluster: ClusterId) -> 
 
 pub struct Network {
     data_streams: Option<usize>,
+
     pub runtime: Option<Runtime>,
+
     pub incoming: mpsc::Receiver<Incoming>,
+
     pub api: JoinSet<Result<()>>,
+
     stop: CancellationToken,
 }
 

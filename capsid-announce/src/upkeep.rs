@@ -85,12 +85,19 @@ enum Found {
 // The shared addresses of this host, with all that they need on it.
 struct Upkeep {
     directory: PathBuf,
+
     applied: Applied,
+
     bird: Daemon,
+
     bird_config: String,
+
     keepalived: Daemon,
+
     keepalived_config: String,
+
     held: Held,
+
     rules: Option<Rules>,
 }
 

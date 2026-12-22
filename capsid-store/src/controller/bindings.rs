@@ -133,6 +133,18 @@ macro_rules! launches {
     };
 }
 
+const SECRET_NAME: &str = "SELECT name FROM managed_secrets WHERE id = ?1";
+
+const EGRESS_NAME: &str = "SELECT name FROM egress_catalog WHERE id = ?1";
+
+const BUCKET_NAME: &str = "SELECT name FROM buckets WHERE id = ?1";
+
+const LEDGER_NAME: &str = "SELECT name FROM ledgers WHERE id = ?1";
+
+const ISSUER_NAME: &str = "SELECT name FROM issuers WHERE id = ?1";
+
+const DATASET_NAME: &str = "SELECT name FROM datasets WHERE id = ?1";
+
 const LAUNCH_USERS: &[(&str, &str)] = launches!(users);
 
 const LAUNCH_BUNDLES: &[(&str, &str)] = launches!(mounted_bundles);
@@ -235,12 +247,12 @@ impl Bound {
 
     fn name_by_id(self) -> &'static str {
         match self {
-            Self::Secret(_) => "SELECT name FROM managed_secrets WHERE id = ?1",
-            Self::Egress(_) => "SELECT name FROM egress_catalog WHERE id = ?1",
-            Self::Bucket(_) => "SELECT name FROM buckets WHERE id = ?1",
-            Self::Ledger(_) => "SELECT name FROM ledgers WHERE id = ?1",
-            Self::Issuer(_) => "SELECT name FROM issuers WHERE id = ?1",
-            Self::Dataset(..) => "SELECT name FROM datasets WHERE id = ?1",
+            Self::Secret(_) => SECRET_NAME,
+            Self::Egress(_) => EGRESS_NAME,
+            Self::Bucket(_) => BUCKET_NAME,
+            Self::Ledger(_) => LEDGER_NAME,
+            Self::Issuer(_) => ISSUER_NAME,
+            Self::Dataset(..) => DATASET_NAME,
         }
     }
 

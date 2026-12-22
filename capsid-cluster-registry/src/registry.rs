@@ -66,6 +66,7 @@ const CONTROLLER_REVOKED: &str = "SELECT revoked FROM nodes WHERE id = ?1 AND ro
 
 pub struct Registry {
     pub connection: ReplicatedConnection,
+
     pub identity: Arc<Identity>,
 }
 
@@ -290,10 +291,15 @@ impl Registry {
 // An authenticated worker's call, with the registry and store it may change.
 pub struct Worker<'a> {
     pub root: &'a StateRoot,
+
     pub registry: &'a mut Registry,
+
     pub store: &'a mut ControllerStore,
+
     pub peer: &'a PeerDigest,
+
     pub epoch: NonZeroU64,
+
     pub now: Moment,
 }
 
@@ -347,6 +353,7 @@ pub fn check_edge(
 #[derive(Debug, Clone, Copy)]
 pub struct Moment {
     pub wall: UnixMillis,
+
     pub boot_ms: u64,
 }
 

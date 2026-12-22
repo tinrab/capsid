@@ -33,8 +33,11 @@ const PUT_GPU_STATE: &str =
 #[serde(deny_unknown_fields)]
 struct Observed {
     uuid: String,
+
     node: NodeId,
+
     kind: Kind,
+
     state: State,
 }
 

@@ -20,13 +20,16 @@ const GROUP: &str = "shared_";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Config {
     directory: PathBuf,
+
     groups: BTreeMap<u8, Group>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Group {
     address: IpAddr,
+
     interface: String,
+
     interval_ms: u32,
 }
 
@@ -118,7 +121,9 @@ fn event_file(directory: &Path) -> PathBuf {
 // on the interface doesn't prove it: the helper itself may have kept it there.
 pub(crate) struct Held {
     events: File,
+
     unread: Vec<u8>,
+
     groups: BTreeSet<u8>,
 }
 

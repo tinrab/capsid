@@ -18,7 +18,7 @@ use capsid_protocol::{
 use serde::{Deserialize, Serialize};
 
 // How long a worker waits for more output, which is less than its reply may take.
-pub const MAX_LOG_WAIT: Duration = Duration::from_secs(2);
+pub const LOG_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub const MAX_TICKET_BYTES: u64 = 32 * KIB;
 
@@ -29,7 +29,9 @@ pub(crate) const MAX_OFFER_BYTES: u64 = MIB;
 #[serde(deny_unknown_fields)]
 pub struct Ticket {
     pub id: TicketId,
+
     pub target: Destination,
+
     pub operation: Operation,
 }
 
@@ -80,8 +82,11 @@ impl fmt::Display for Destination {
 #[serde(deny_unknown_fields)]
 pub struct Target {
     pub project: ProjectId,
+
     pub node: NodeId,
+
     pub instance: InstanceId,
+
     pub attempt: AttemptId,
 }
 
@@ -131,7 +136,7 @@ pub enum Operation {
         offset: u64,
         stream: LogStream,
         // How long the worker waits for output past `offset`, up to
-        // `MAX_LOG_WAIT`, while the attempt runs.
+        // `LOG_WAIT_TIMEOUT`, while the attempt runs.
         wait_ms: u64,
     },
     Result {
@@ -220,6 +225,7 @@ impl Call for AttachmentPoll {
 #[serde(deny_unknown_fields)]
 pub struct Failure {
     pub category: Category,
+
     pub message: String,
 }
 

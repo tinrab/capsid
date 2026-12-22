@@ -10,6 +10,7 @@ use crate::{ErrorReport as _, IgnoreNotFound as _, diagnostic};
 #[derive(Debug)]
 pub struct Scratch {
     path: PathBuf,
+
     persisted: bool,
 }
 

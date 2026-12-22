@@ -40,7 +40,7 @@ use crate::{
 
 const MAX_CONNECTIONS: usize = 16_384;
 
-const MAX_HEADER_LIST_BYTES: u32 = 32 * 1024;
+const MAX_HEADER_LIST_BYTES: u32 = 32_768;
 
 const MAX_HEADERS: usize = 128;
 
@@ -81,15 +81,21 @@ pub struct Listen {
 // The HTTP entrance for the routes of every project.
 pub struct Edge {
     address: SocketAddr,
+
     entrance: Entrance,
+
     acme: bool,
+
     certificates: Option<Arc<Certificates>>,
+
     shared: SharedAddresses,
+
     task: ServiceTask<Error>,
 }
 
 struct Listener {
     listener: TcpListener,
+
     shared: SharedAddresses,
 }
 
@@ -113,6 +119,7 @@ impl Accept for Listener {
 #[derive(Clone)]
 struct Tls {
     config: Arc<ServerConfig>,
+
     acme: bool,
 }
 

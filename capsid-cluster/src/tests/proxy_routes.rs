@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, num::NonZeroU64, time::Instant};
 
-use capsid_authority::FRESH;
+use capsid_authority::REPORT_TTL;
 use capsid_cluster_protocol::relay;
 use capsid_cluster_registry::{Moment, Registry, Worker};
 use capsid_core::{Category, files, testing::Result};
@@ -412,7 +412,7 @@ fn test_a_newer_stopped_actor_can_release_older_ownership_but_cannot_reopen_its_
 
 // Late enough that the proxy's last poll says nothing about it any more.
 fn later() -> Instant {
-    Instant::now() + FRESH
+    Instant::now() + REPORT_TTL
 }
 
 fn fencing_request(snapshot: &fencing::Ownership) -> fencing::FenceRequest {

@@ -42,7 +42,9 @@ const PENDING_TTL: Duration = Duration::from_secs(3);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Key {
     instance: InstanceId,
+
     attempt: AttemptId,
+
     command: Option<NonZeroU64>,
 }
 
@@ -81,7 +83,9 @@ impl Work {
 
 struct Pending {
     deadline: Instant,
+
     reply: oneshot::Receiver<Result<Vec<u8>>>,
+
     stop: CancellationToken,
 }
 
@@ -93,23 +97,32 @@ impl Drop for Pending {
 
 struct State {
     session: Option<WorkerSession>,
+
     pending: HashMap<Key, Pending>,
+
     cleaned: VecDeque<Key>,
+
     retry: HashMap<Key, Instant>,
 }
 
 pub(crate) struct Job {
     pub(crate) work: Work,
+
     pub(crate) session: WorkerSession,
+
     pub(crate) reply: oneshot::Sender<Result<Vec<u8>>>,
+
     pub(crate) stop: CancellationToken,
 }
 
 #[derive(Clone)]
 pub struct Source {
     pub(crate) root: StateRoot,
+
     link: MemberLink,
+
     shared: Arc<Mutex<State>>,
+
     sender: mpsc::Sender<Job>,
 }
 

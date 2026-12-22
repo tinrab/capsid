@@ -6,7 +6,7 @@ use axum::{
     extract::{Path, State},
     http::HeaderMap,
 };
-use capsid_authority::MAX_READ_WAIT;
+use capsid_authority::READ_WAIT_TIMEOUT;
 use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_host::net;
@@ -183,7 +183,7 @@ pub(crate) async fn exec(
         return Err(Error::invalid("command needs at least an executable"));
     }
 
-    let deadline = deadline(wait_ms.unwrap_or(millis(MAX_READ_WAIT)));
+    let deadline = deadline(wait_ms.unwrap_or(millis(READ_WAIT_TIMEOUT)));
     let started = command_state(
         &context,
         ChildOperation::Exec {

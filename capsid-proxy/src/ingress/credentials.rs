@@ -25,11 +25,17 @@ const REISSUE_MARGIN: Duration = Duration::from_secs(60);
 #[derive(Clone, PartialEq, Eq)]
 pub struct IngressGrant {
     pub cluster: ClusterId,
+
     pub node: NodeId,
+
     pub workload: WorkloadId,
+
     pub revision: RevisionId,
+
     pub instance: InstanceId,
+
     pub attempt: AttemptId,
+
     pub port: NonZeroU16,
 }
 
@@ -73,11 +79,17 @@ impl ScopedGrant for IngressGrant {
 #[serde(deny_unknown_fields)]
 pub struct Configuration {
     pub cluster: Info,
+
     pub node: NodeId,
+
     pub ingress: Ingress,
+
     pub workload: WorkloadId,
+
     pub target: PublicationTarget,
+
     pub expires_at: UnixMillis,
+
     pub ports: BTreeMap<NonZeroU16, capsid_identity::Issued>,
 }
 

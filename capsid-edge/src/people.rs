@@ -33,6 +33,7 @@ const POLICY: HeaderValue =
 #[derive(Clone, Copy)]
 pub(crate) struct Origin<'a> {
     pub secure: bool,
+
     // The host, with the port if it isn't the usual one.
     pub authority: &'a str,
 }

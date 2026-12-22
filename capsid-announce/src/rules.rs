@@ -17,6 +17,7 @@ const FAMILIES: [&str; 2] = ["ip", "ip6"];
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Rules {
     port: u16,
+
     addresses: BTreeMap<IpAddr, Passing>,
 }
 
@@ -62,6 +63,7 @@ impl Rules {
 
 struct Script<'a> {
     rules: &'a Rules,
+
     passed: &'a BTreeMap<IpAddr, u64>,
 }
 

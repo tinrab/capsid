@@ -60,15 +60,20 @@ const FORWARDED: HeaderName = HeaderName::from_static("forwarded");
 
 pub(crate) struct Context {
     pub upstream: Arc<dyn Upstream>,
+
     pub admission: Admission,
+
     pub callers: Callers,
+
     pub memory: Memory,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct Client {
     pub address: IpAddr,
+
     pub tls: bool,
+
     // Through a load balancer, whose headers about the client count.
     pub fronted: bool,
 }
@@ -265,8 +270,11 @@ async fn enter(
 // The connection to a replica for one request.
 struct Replica {
     stream: Attachment,
+
     lease: Option<Lease>,
+
     clock: Clock,
+
     meter: Meter,
 }
 

@@ -4,7 +4,10 @@ use std::{
     path::Path,
 };
 
-use capsid_core::{Category, frame, len_u64};
+use capsid_core::{
+    Category, frame, len_u64,
+    units::{KIB, MIB, bytes_usize},
+};
 use capsid_database::{AuthorityEpoch, Result, StoreError, records};
 use capsid_host::secret::{
     Context, MAX_SECRET_BYTES, SealedReader, SealedWriter, SealingKey, StreamBinding,
@@ -25,9 +28,9 @@ use crate::{
 
 const MAGIC: &[u8; 8] = b"CAPSIDS1";
 
-const MAX_HEADER_BYTES: usize = 64 * 1024;
+const MAX_HEADER_BYTES: usize = bytes_usize(64 * KIB);
 
-const MAX_IDENTITY_BYTES: u64 = 1024 * 1024;
+const MAX_IDENTITY_BYTES: u64 = MIB;
 
 // Generations are counted within an era in the low 32 bits; a restore starts
 // the next era, so every generation it hands out is above any a worker saw
@@ -167,7 +170,7 @@ pub fn read_header(input: &mut impl Read) -> Result<SnapshotHeader> {
     let mut magic = [0; 8];
     input
         .read_exact(&mut magic)
-        .map_err(|_| invalid_snapshot("too short"))?;
+        .map_err(|error| invalid_snapshot("too short").with_source(error))?;
     if &magic != MAGIC {
         return Err(invalid_snapshot("not a Capsid snapshot"));
     }
@@ -183,7 +186,9 @@ pub fn read_header(input: &mut impl Read) -> Result<SnapshotHeader> {
 // The decrypted payload of a snapshot file, read after its header.
 struct Payload<'a, R> {
     records: SealedReader<'a, R>,
+
     buffer: Vec<u8>,
+
     position: usize,
 }
 
@@ -248,7 +253,9 @@ pub fn restore_snapshot(
             Context::snapshot_key(header.authority, header.id)?,
             &header.data_key,
         )
-        .map_err(|_| StoreError::denied("the key does not open this snapshot"))?;
+        .map_err(|error| {
+            StoreError::denied("the key does not open this snapshot").with_source(error)
+        })?;
     let mut payload = Payload {
         records: SealedReader::new(input, &key, binding(&header)),
         buffer: Vec::new(),
@@ -267,7 +274,8 @@ pub fn restore_snapshot(
         return Err(invalid_snapshot("identity is too large"));
     }
 
-    let length = usize::try_from(length).map_err(|_| invalid_snapshot("identity is too large"))?;
+    let length = usize::try_from(length)
+        .map_err(|error| invalid_snapshot("identity is too large").with_source(error))?;
     let mut written = vec![0; length];
     payload.read_exact(&mut written)?;
     identity(&written)?;

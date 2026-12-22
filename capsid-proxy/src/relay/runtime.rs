@@ -98,7 +98,9 @@ pub fn status(root: &StateRoot) -> Result<RelayStatus> {
 
 struct Recording<T> {
     stream: T,
+
     bytes: Vec<u8>,
+
     recording: bool,
 }
 
@@ -328,8 +330,11 @@ fn claim_definition(root: &StateRoot, connectivity: RelayConnectivity) -> Result
 // Where the relay accepts client connections and how workers reach it.
 struct Endpoint {
     network: Option<Network>,
+
     listener: Option<Acceptor<TcpListener>>,
+
     destination: NodeAddress,
+
     data_limit: usize,
 }
 
@@ -375,11 +380,17 @@ impl Endpoint {
 
 struct Relay<'a> {
     root: &'a StateRoot,
+
     agent: Agent<RelayPoll>,
+
     acknowledged: BTreeMap<NodeId, Ingress>,
+
     status: RelayStatus,
+
     routes: Routes,
+
     active: Arc<AtomicUsize>,
+
     traffic: Arc<Traffic>,
 }
 
@@ -492,9 +503,13 @@ impl<'a> Relay<'a> {
 
 struct RelayConnections {
     set: JoinSet<Result<()>>,
+
     permits: Arc<Semaphore>,
+
     context: RelayContext,
+
     active: Arc<AtomicUsize>,
+
     data_limit: usize,
 }
 

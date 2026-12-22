@@ -248,6 +248,7 @@ async fn exec_session(
 #[serde(deny_unknown_fields)]
 pub(crate) struct SessionQuery {
     attempt: Option<AttemptId>,
+
     #[serde(default)]
     offset: u64,
 }
@@ -386,6 +387,7 @@ fn reply_of(reply: fs::Reply) -> Result<FsReply> {
 #[serde(deny_unknown_fields)]
 pub(crate) struct StatusQuery {
     attempt: Option<AttemptId>,
+
     #[serde(default)]
     wait_ms: u64,
 }
@@ -453,9 +455,12 @@ pub(crate) async fn exec_outcome(
 pub(crate) struct LogQuery {
     #[serde(default)]
     offset: u64,
+
     #[serde(default)]
     serial: bool,
+
     attempt: Option<AttemptId>,
+
     #[serde(default)]
     wait_ms: u64,
 }

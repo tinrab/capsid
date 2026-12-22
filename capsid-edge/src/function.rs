@@ -128,8 +128,11 @@ impl Asked {
 #[derive(Clone)]
 struct Line {
     upstream: Arc<dyn Upstream>,
+
     route: RouteId,
+
     function: FunctionId,
+
     caller: Principal,
 }
 
@@ -177,8 +180,11 @@ impl Line {
 // A call that its client waits for. It is cancelled when the client leaves.
 struct Open {
     line: Line,
+
     call: CallId,
+
     ended: bool,
+
     _queued: Queued,
 }
 
@@ -208,9 +214,13 @@ impl Drop for Open {
 
 pub(crate) struct Called<'a> {
     pub route: &'a TableRoute,
+
     pub function: FunctionId,
+
     pub caller: Principal,
+
     pub path: &'a str,
+
     pub clock: Clock,
 }
 
@@ -481,6 +491,7 @@ impl Body for Pieces {
 
 struct Metered {
     body: ResponseBody,
+
     meter: Meter,
 }
 
@@ -513,6 +524,7 @@ impl Body for Metered {
 // all of it.
 struct Earlier {
     queued: Queued,
+
     clock: Clock,
 }
 

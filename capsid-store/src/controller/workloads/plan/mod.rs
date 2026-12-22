@@ -151,9 +151,13 @@ fn planned_replicas(tx: &Connection, after: &Workload) -> Result<Vec<PlannedRepl
 
 struct Preview<'a> {
     workload: &'a Workload,
+
     revision: &'a Revision,
+
     demand: &'a Demand,
+
     rules: &'a Rules,
+
     candidates: &'a [&'a Candidate],
 }
 

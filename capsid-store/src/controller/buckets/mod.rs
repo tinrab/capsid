@@ -178,10 +178,7 @@ fn admit(
         None => false,
     };
     if !stored {
-        let needed = Usage {
-            bucket_mib: bytes.div_ceil(MIB),
-            ..Usage::default()
-        };
+        let needed = Usage::from([(Limit::BucketMib, bytes.div_ceil(MIB))]);
         quota::admit(connection, home, project, &needed)?;
     }
     Ok(())

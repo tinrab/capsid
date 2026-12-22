@@ -26,7 +26,7 @@ use crate::{
     datasets, layers, scratch,
 };
 
-const MAX_PATHS: usize = 16 * 1024;
+const MAX_PATHS: usize = 16_384;
 
 // Unpacks the store paths of a closure from the compressed NARs of a dataset
 // version into one layer over the base image, and imports the result, as a

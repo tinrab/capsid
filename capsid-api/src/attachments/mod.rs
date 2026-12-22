@@ -186,7 +186,9 @@ pub(crate) fn delegated(value: direct::Delegation) -> Response {
 // The client side of an upgraded attachment.
 pub(crate) struct Client {
     pub upgrade: OnUpgrade,
+
     pub peer: Option<Arc<OwnedFd>>,
+
     pub proxy: bool,
 }
 

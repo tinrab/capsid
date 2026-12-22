@@ -144,10 +144,9 @@ pub(crate) struct Rate(pub(crate) Option<u32>);
 pub(crate) fn rate(value: &str) -> Result<Rate> {
     match value {
         "none" => Ok(Rate(None)),
-        value => value
-            .parse()
-            .map(|rate| Rate(Some(rate)))
-            .map_err(|_| Error::invalid("a rate is a number of requests a minute, or none")),
+        value => value.parse().map(|rate| Rate(Some(rate))).map_err(|error| {
+            Error::invalid("a rate is a number of requests a minute, or none").with_source(error)
+        }),
     }
 }
 

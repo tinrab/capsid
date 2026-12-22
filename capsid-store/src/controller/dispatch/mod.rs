@@ -7,7 +7,10 @@ use std::{
 };
 
 use capsid_authority::Changed;
-use capsid_core::is_default;
+use capsid_core::{
+    is_default,
+    units::{MIB, bytes_usize},
+};
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, Validate,
@@ -37,7 +40,7 @@ use crate::{
 // What one poll carries to a worker.
 const MAX_PENDING_COMMANDS: usize = 64;
 
-const MAX_PENDING_BYTES: usize = 2 * 1024 * 1024;
+const MAX_PENDING_BYTES: usize = bytes_usize(2 * MIB);
 
 const REFERENCED_IMAGES: &str = "
     SELECT json_extract(record, '$.spec.image') FROM instances
@@ -114,8 +117,11 @@ struct Channel {
 struct Assignment {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     collection: Option<Collection>,
+
     command: NonZeroU64,
+
     fingerprint: String,
+
     observation: Option<Observed>,
 }
 
@@ -123,7 +129,9 @@ struct Assignment {
 #[serde(deny_unknown_fields)]
 struct Observed {
     sequence: NonZeroU64,
+
     digest: String,
+
     observation: Observation,
 }
 
@@ -135,6 +143,7 @@ pub struct RecoveryOwnership {
 
 struct CollectedAttempt {
     attempt: AttemptId,
+
     history: Option<Attempt>,
 }
 
@@ -142,21 +151,28 @@ struct CollectedAttempt {
 #[serde(deny_unknown_fields)]
 struct Collection {
     command: NonZeroU64,
+
     attempts: Vec<AttemptId>,
 }
 
 struct Extras {
     management: Vec<Intent>,
+
     checkpoints: Vec<Checkpoint>,
+
     restore: Option<RestoreSource>,
+
     arm: Option<Arm>,
 }
 
 // What a worker should know of an instance.
 struct Order {
     instance: Instance,
+
     attempts: Vec<Attempt>,
+
     collect: Vec<AttemptId>,
+
     extras: Extras,
 }
 

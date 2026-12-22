@@ -58,6 +58,7 @@ enum Change {
 #[serde(deny_unknown_fields)]
 struct Receipt {
     change: Change,
+
     grant: EgressGrantId,
 }
 

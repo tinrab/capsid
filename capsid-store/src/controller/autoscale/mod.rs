@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use capsid_core::ErrorReport as _;
 use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
     AttemptId, RequestId, WorkloadId,
@@ -243,7 +244,7 @@ impl ControllerStore {
         if target > workload.desired_replicas
             && let Err(refused) = terms.check(Ceiling::WorkloadReplicas, u64::from(target))
         {
-            return Ok(Scaled::Refused(refused.to_string()));
+            return Ok(Scaled::Refused(refused.report().to_string()));
         }
 
         let decision = Decision {

@@ -54,12 +54,19 @@ const LIST_JOB_GROUPS_AFTER: &str = concat!(
 #[derive(Debug, Clone)]
 pub struct Membership {
     pub group: JobGroupId,
+
     pub workload: WorkloadId,
+
     pub submission: RequestId,
+
     pub queue_order: u64,
+
     pub slot: Option<JobRunId>,
+
     pub slot_order: Option<u64>,
+
     pub cancel: RequestId,
+
     pub remove: RequestId,
 }
 

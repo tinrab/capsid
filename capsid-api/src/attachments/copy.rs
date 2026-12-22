@@ -153,6 +153,7 @@ async fn acknowledge(channel: &mut attachment::Channel, receipt: &copy::Receipt)
 
 struct ManagementScope {
     state: ApiState,
+
     id: AttemptId,
 }
 

@@ -18,6 +18,7 @@ pub(crate) type ResponseBody = net::body::Body;
 // A body that holds `guard`, such as a count, until it is sent or given up.
 struct Holding<G> {
     body: ResponseBody,
+
     _guard: G,
 }
 
@@ -56,8 +57,11 @@ impl<G> Body for Holding<G> {
 // A request body on its way to a replica.
 pub(crate) struct Upload {
     incoming: Incoming,
+
     left: u64,
+
     clock: Clock,
+
     meter: Meter,
 }
 
@@ -118,8 +122,11 @@ impl Body for Upload {
 // closes the connection, so that a model stops writing an answer nobody reads.
 pub(crate) struct Download {
     incoming: Incoming,
+
     clock: Clock,
+
     meter: Meter,
+
     _replica: DropGuard,
 }
 

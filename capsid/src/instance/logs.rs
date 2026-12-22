@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_attachment::MAX_LOG_WAIT as FOLLOW_WAIT;
+use capsid_attachment::LOG_WAIT_TIMEOUT as FOLLOW_WAIT;
 use capsid_client::{Client, Query};
 use capsid_core::{len_u64, millis};
 use capsid_error::{Error, Result};

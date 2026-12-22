@@ -9,10 +9,10 @@ mod snapshot;
 mod status;
 mod work;
 
-pub use commits::{Commits, MAX_READ_WAIT};
+pub use commits::{Commits, READ_WAIT_TIMEOUT};
 pub use connection::{ReplicatedConnection, Transaction};
 pub use database::registry_path;
-pub use load::{FRESH, Loads, Order, Received};
+pub use load::{Loads, Order, REPORT_TTL, Received};
 pub use log::{check_recovery_projection, log_path, prepare_join};
 pub use replica::{Authority, FIRST_MEMBER, Leadership};
 pub use snapshot::{Backup, read_header, restore_snapshot, snapshot_id, write_snapshot};

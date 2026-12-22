@@ -50,12 +50,19 @@ async fn remove_controller(
 #[derive(Serialize)]
 pub(crate) struct Networking {
     role: Role,
+
     cluster: ClusterId,
+
     control_transport: ControlTransport,
+
     control_destination: NodeAddress,
+
     controllers: Vec<Endpoint>,
+
     local_peer: Option<capsid_p2p::PeerId>,
+
     bindings: Vec<Binding>,
+
     runtime: Option<PeerRuntime>,
 }
 

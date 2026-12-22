@@ -15,12 +15,14 @@ pub struct Panicked {
 
 impl<T> JoinExt<T> for thread::JoinHandle<T> {
     fn join_named(self, what: impl Into<Cow<'static, str>>) -> Result<T, Panicked> {
+        // no-slop-allow: no-discarded-error -- the panic hook has printed the payload already
         self.join().map_err(|_| Panicked { what: what.into() })
     }
 }
 
 impl<T> JoinExt<T> for thread::ScopedJoinHandle<'_, T> {
     fn join_named(self, what: impl Into<Cow<'static, str>>) -> Result<T, Panicked> {
+        // no-slop-allow: no-discarded-error -- the panic hook has printed the payload already
         self.join().map_err(|_| Panicked { what: what.into() })
     }
 }

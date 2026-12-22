@@ -132,7 +132,10 @@ impl Certificates {
                         store.record_registration(keyring, &directory, Some(&credentials))?;
                     }
                     Err(reason) => {
-                        diagnostic::error!("the ACME CA refused to register the account: {reason}");
+                        diagnostic::error!(
+                            "the ACME CA refused to register the account: {}",
+                            reason.report()
+                        );
                     }
                 }
             }
@@ -175,7 +178,7 @@ impl Certificates {
                     Ok(Some(window)) => Renewal::Window(window),
                     Ok(None) => Renewal::Unsupported,
                     Err(reason) => {
-                        diagnostic::warning!("renewal information for {host}: {reason}");
+                        diagnostic::warning!("renewal information for {host}: {}", reason.report());
                         Renewal::Failed
                     }
                 };

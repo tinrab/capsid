@@ -62,11 +62,16 @@ pub(crate) fn check_worker_tables(connection: &Connection) -> Result<()> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Local {
     intent: Intent,
+
     state: State,
+
     receipt: Option<Receipt>,
+
     confirmed: bool,
+
     started: bool,
 }
 

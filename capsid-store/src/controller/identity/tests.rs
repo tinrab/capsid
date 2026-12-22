@@ -225,7 +225,7 @@ fn test_rotating_now_signs_with_the_new_key_at_once() -> Result {
 fn test_an_old_key_rotates_on_its_own() -> Result {
     let (mut store, root, _) = fixture()?;
     store.maintain_identity(&root, NOW)?;
-    store.maintain_identity(&root, NOW + ROTATION_AGE)?;
+    store.maintain_identity(&root, NOW + ROTATION_INTERVAL)?;
     assert_eq!(
         states(&store, KeyKind::Token)?,
         [KeyState::Active, KeyState::Next]

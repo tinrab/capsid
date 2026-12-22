@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use capsid_core::ErrorReport as _;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     Instance, Name, OperationKind, ProjectId, RequestId, Validate,
@@ -121,8 +122,9 @@ pub(crate) fn path_ids(connection: &Connection, project: ProjectId) -> Result<Ve
         .split('/')
         .filter(|id| !id.is_empty())
         .map(|id| {
-            id.parse()
-                .map_err(|_| StoreError::corrupt("stored project ancestry does not parse"))
+            id.parse().map_err(|error| {
+                StoreError::corrupt("stored project ancestry does not parse").with_source(error)
+            })
         })
         .collect()
 }
@@ -539,7 +541,7 @@ impl ControllerStore {
                 }
                 Err(error) => skipped.push(Skipped {
                     instance: name,
-                    reason: error.to_string(),
+                    reason: error.report().to_string(),
                 }),
             }
         }

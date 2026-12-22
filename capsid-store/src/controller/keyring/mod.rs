@@ -120,8 +120,11 @@ const DELETE_UNUSED_TERMS: &str = "
 
 struct StaleProjectKey {
     project: ProjectId,
+
     generation: u64,
+
     term: u64,
+
     envelope: Vec<u8>,
 }
 
@@ -153,7 +156,9 @@ fn term_key(
     let envelope = records::value::<Vec<u8>>(connection, TERM_BY_NUMBER, [term])?
         .ok_or_else(|| StoreError::corrupt("stored keyring term is corrupt"))?;
     root.open_key(Context::term(authority, term)?, &envelope)
-        .map_err(|_| StoreError::denied("the key does not open this cluster's keyring"))
+        .map_err(|error| {
+            StoreError::denied("the key does not open this cluster's keyring").with_source(error)
+        })
 }
 
 // The newest term's key, which every new project key is sealed under.
@@ -370,8 +375,9 @@ impl ControllerStore {
         };
         let root = file
             .open_key(Context::root(self.authority_epoch().uuid())?, &envelope)
-            .map_err(|_| {
+            .map_err(|error| {
                 StoreError::denied("the seal file does not open this cluster's keyring")
+                    .with_source(error)
             })?;
         self.verify_root(&root)?;
         Ok(Some(root))

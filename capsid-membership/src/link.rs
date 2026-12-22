@@ -14,7 +14,9 @@ use crate::load_membership;
 #[derive(Clone)]
 pub struct MemberLink {
     root: StateRoot,
+
     role: Role,
+
     link: Link,
 }
 

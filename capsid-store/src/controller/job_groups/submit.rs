@@ -1,3 +1,4 @@
+use capsid_core::units::{KIB, bytes_usize};
 use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
     JobGroupId, RequestId, Valid,
@@ -33,7 +34,7 @@ const COUNT_KEPT_MEMBERS: &str = "
     JOIN workloads w ON w.id = m.workload
     WHERE m.group_id = ?1 AND w.state <> 'removed'";
 
-const MAX_SUBMISSION_BYTES: usize = 64 * 1024;
+const MAX_SUBMISSION_BYTES: usize = bytes_usize(64 * KIB);
 
 fn replayed_submission(
     connection: &Connection,

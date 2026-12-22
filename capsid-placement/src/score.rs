@@ -28,6 +28,7 @@ const PERCENT: u64 = 100;
 #[derive(Debug, Clone)]
 pub struct Candidate {
     pub node: NodeId,
+
     pub report: Report,
 }
 
@@ -37,36 +38,50 @@ pub struct Candidate {
 #[serde(deny_unknown_fields)]
 pub struct Demand {
     pub resources: Resources,
+
     pub egress: EgressPolicy,
+
     pub private_network: bool,
+
     pub runtime: Runtime,
+
     pub workspaces: bool,
+
     // Bound on the worker's own host, unless the instance is a service's
     // replica, whose service listens for it.
     #[serde(default)]
     pub published_ports: Vec<PublishedPort>,
+
     // `None` until an image reference is resolved.
     #[serde(default)]
     pub image: Option<ContentDigest>,
+
     #[serde(default)]
     pub image_mib: u64,
+
     // The versions of datasets that it reads, by their manifests, with sizes.
     #[serde(default)]
     pub datasets: BTreeMap<ContentDigest, u64>,
+
     // The kind of GPU that placement chose, once it has.
     #[serde(default)]
     pub gpu_kind: Option<Kind>,
+
     // The kinds that its project may use now.
     #[serde(default)]
     pub gpu_kinds: Kinds,
+
     // Volumes the first placement of a stateful replica creates on the worker.
     #[serde(default)]
     pub volumes_mib: u64,
+
     // It sleeps, and takes no memory until it wakes.
     #[serde(default)]
     pub dormant: bool,
+
     #[serde(default)]
     pub priority: Priority,
+
     #[serde(default)]
     pub preemptible: bool,
 }
@@ -129,15 +144,22 @@ impl Demand {
 
 pub struct Request<'a> {
     pub demand: &'a Demand,
+
     pub workload: Option<WorkloadId>,
+
     pub restarting: Option<InstanceId>,
+
     pub rules: &'a Rules,
+
     // The taints the instance tolerates: its own and its project's.
     pub tolerate: &'a Labels,
+
     // The workloads its rules avoid, by ID.
     pub avoid: &'a [WorkloadId],
+
     // The workers it may run on; `None` for all of them.
     pub nodes: Option<&'a BTreeSet<NodeId>>,
+
     // Whether this is a pool's member, which displaces no other pool's.
     pub yields: bool,
 }
@@ -151,7 +173,9 @@ impl Request<'_> {
 
 pub struct Node<'a> {
     pub candidate: &'a Candidate,
+
     pub unavailable: bool,
+
     pub reserved: Reservations,
 }
 
@@ -178,28 +202,40 @@ pub enum Standing {
 // An instance a worker holds, or one a plan would add, which has no ID yet.
 pub struct Resident {
     pub id: Option<InstanceId>,
+
     pub worker: NodeId,
+
     pub project: ProjectId,
+
     pub workload: Option<WorkloadId>,
+
     // The workload whose disruption budget stopping this resident spends.
     pub budget: Option<WorkloadId>,
+
     pub demand: Demand,
+
     pub standing: Standing,
 }
 
 // Everything placement reads from the store, gathered before any scoring.
 pub struct Inputs<'a> {
     pub storage_node: Option<NodeId>,
+
     pub nodes: Vec<Node<'a>>,
+
     pub residents: Vec<Resident>,
+
     // A stateful workload's replicas by worker, counted by the volumes its
     // ordinals own there rather than by running instances.
     pub siblings: Option<BTreeMap<NodeId, usize>>,
+
     // How many replicas each budgeted workload may lose now.
     pub spare: BTreeMap<WorkloadId, u16>,
+
     // The images that instances of each worker ran of late, which it likely
     // still has.
     pub images: BTreeMap<NodeId, BTreeSet<ContentDigest>>,
+
     // The versions of datasets, by their manifests, that instances of each
     // worker read of late.
     pub datasets: BTreeMap<NodeId, BTreeSet<ContentDigest>>,
@@ -209,6 +245,7 @@ pub struct Inputs<'a> {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Choice {
     pub node: NodeId,
+
     pub gpu: Option<Kind>,
 }
 
@@ -216,6 +253,7 @@ pub struct Choice {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preemption {
     pub choice: Choice,
+
     pub victims: Vec<InstanceId>,
 }
 
@@ -766,10 +804,14 @@ fn choose_gpus(
 #[derive(Default)]
 struct KindUsage {
     preference: usize,
+
     usable: u64,
+
     free: u64,
+
     // For instances that were placed here and have no GPU yet.
     promised: u64,
+
     // For work that goes first.
     held: u64,
 }
@@ -908,8 +950,11 @@ fn has_image(inputs: &Inputs<'_>, node: &Node<'_>, demand: &Demand) -> bool {
 #[derive(Default)]
 struct Usage {
     active: u64,
+
     cpu: u64,
+
     memory_mib: u64,
+
     disk_bytes: u64,
 }
 

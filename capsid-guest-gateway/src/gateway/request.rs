@@ -6,7 +6,7 @@ use axum::{
     extract::{Query, rejection::QueryRejection},
     http::HeaderMap,
 };
-use capsid_authority::MAX_READ_WAIT;
+use capsid_authority::READ_WAIT_TIMEOUT;
 use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_host::net;
@@ -53,7 +53,7 @@ pub(crate) fn parameters<T>(query: Parameters<T>) -> Result<T> {
 }
 
 pub(crate) fn deadline(wait_ms: u64) -> Instant {
-    Instant::now() + Duration::from_millis(wait_ms).min(MAX_READ_WAIT)
+    Instant::now() + Duration::from_millis(wait_ms).min(READ_WAIT_TIMEOUT)
 }
 
 pub(crate) fn request_id(headers: &HeaderMap) -> Result<RequestId> {

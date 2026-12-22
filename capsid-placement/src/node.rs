@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, net::SocketAddr, num::NonZeroU8};
 
-use capsid_core::len_u64;
+use capsid_core::{len_u64, named_enum};
 use capsid_model::{
     ARCHITECTURE, Error, NodeId, OPERATING_SYSTEM, Result, Runtime, RuntimeMode,
     certificate::{EdgeTls, MAX_COVERED_NAMES},
@@ -27,28 +27,20 @@ pub const DEFAULT_CPU_OVERCOMMIT: NonZeroU8 = NonZeroU8::MIN.saturating_add(3);
 
 pub const MAX_CPU_OVERCOMMIT: u8 = 64;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Capability {
-    Execution,
-
-    Attachments,
-
-    DirectAttachments,
-
-    RemoteCopy,
-
-    Management,
-
-    Volumes,
-
-    WorkspaceStorage,
-
-    WorkspaceData,
-
-    PrivateNetworks,
-
-    RestrictedEgress,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    pub enum Capability {
+        Execution = "execution",
+        Attachments = "attachments",
+        DirectAttachments = "direct_attachments",
+        RemoteCopy = "remote_copy",
+        Management = "management",
+        Volumes = "volumes",
+        WorkspaceStorage = "workspace_storage",
+        WorkspaceData = "workspace_data",
+        PrivateNetworks = "private_networks",
+        RestrictedEgress = "restricted_egress",
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

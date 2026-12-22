@@ -554,7 +554,8 @@ impl ControllerStore {
         if record.wake {
             start(&tx, self.home, &record, &instance, candidates, now).map_err(|error| {
                 if error.category() == Category::Busy {
-                    StoreError::conflict(format!("worker {node} can't start it any more: {error}"))
+                    StoreError::conflict(format!("worker {node} can't start it any more"))
+                        .with_source(error)
                 } else {
                     error
                 }

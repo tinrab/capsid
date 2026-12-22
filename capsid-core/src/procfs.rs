@@ -123,6 +123,7 @@ impl TreeUsage {
 // Every process there is at one moment.
 pub struct Processes {
     stats: HashMap<u32, Stat>,
+
     children: HashMap<u32, Vec<u32>>,
 }
 
@@ -275,6 +276,7 @@ fn parse_meminfo(text: &str) -> io::Result<Meminfo> {
 }
 
 fn number<T: FromStr>(text: &str, name: &'static str) -> io::Result<T> {
+    // no-slop-allow: no-discarded-error -- the parse error says less than the name of the malformed file
     text.parse().map_err(|_| malformed(name))
 }
 

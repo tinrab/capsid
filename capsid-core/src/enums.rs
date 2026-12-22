@@ -6,7 +6,9 @@ use crate::error::{Categorized, Category};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnknownName {
     what: &'static str,
+
     name: String,
+
     expected: &'static [&'static str],
 }
 

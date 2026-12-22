@@ -99,18 +99,27 @@ const LIST_COLLECTIONS: &str = "
 pub(crate) struct Intent {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     collect: Vec<AttemptId>,
+
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     checkpoints: Vec<Checkpoint>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     restore: Option<RestoreSource>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lease: Option<HeldLease>,
+
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     collected: Vec<WorkerRecord>,
+
     instance: Instance,
+
     command: NonZeroU64,
+
     observation: NonZeroU64,
+
     ownership: Option<WorkerRecord>,
+
     completion: Option<Completion>,
 }
 
@@ -565,6 +574,7 @@ impl WorkerJournal {
 
 struct CommandOwnership {
     attempts: HashSet<AttemptId>,
+
     granted: HashSet<AttemptId>,
 }
 

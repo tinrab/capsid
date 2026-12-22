@@ -66,9 +66,13 @@ const LIST_WORKER_DATASETS: &str = "
 #[serde(deny_unknown_fields)]
 struct Hold {
     request: RequestId,
+
     node: NodeId,
+
     project: ProjectId,
+
     demand: Demand,
+
     expires_at: UnixMillis,
 }
 
@@ -81,9 +85,13 @@ pub(crate) enum Placed<T = Choice> {
 
 pub(crate) struct Refused {
     pub(crate) entry: Option<Waiting>,
+
     pub(crate) shares: Shares,
+
     pub(crate) refusal: Refusal,
+
     pub(crate) preemption: Option<Preemption>,
+
     // A worker to keep free for the instance, which waited long.
     pub(crate) reservation: Option<Choice>,
 }
@@ -92,16 +100,22 @@ pub(crate) struct Refused {
 // would preempt to make room.
 pub(crate) struct Planned {
     pub(crate) choice: Result<Choice, Refusal>,
+
     pub(crate) preemption: Option<Preemption>,
 }
 
 // What one placement is for, besides the instance's demand.
 struct Subject<'a> {
     project: ProjectId,
+
     request: Option<RequestId>,
+
     workload: Option<WorkloadId>,
+
     restarting: Option<InstanceId>,
+
     rules: &'a Rules,
+
     now: UnixMillis,
 }
 
@@ -109,8 +123,11 @@ struct Subject<'a> {
 // the workloads it avoids.
 struct Prepared<'a> {
     inputs: Inputs<'a>,
+
     tolerate: Labels,
+
     avoid: Vec<WorkloadId>,
+
     demand: Demand,
 }
 
@@ -578,9 +595,13 @@ pub(crate) fn admit_move(
 // The replicas of a workload that a plan launches.
 pub(crate) struct Launches<'a> {
     pub(crate) workload: &'a Workload,
+
     pub(crate) demand: &'a Demand,
+
     pub(crate) rules: &'a Rules,
+
     pub(crate) mounts: &'a [VolumeMount],
+
     // One for each launch, in the scheduler's order: the instance the new
     // replica replaces, if there is one.
     pub(crate) replacing: &'a [Option<InstanceId>],

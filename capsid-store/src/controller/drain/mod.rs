@@ -30,6 +30,7 @@ const LIST_NODE_POLICIES: &str = "SELECT record FROM node_policies ORDER BY node
 
 struct Drain {
     node: NodeId,
+
     request: RequestId,
 }
 

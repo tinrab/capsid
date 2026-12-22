@@ -632,11 +632,15 @@ pub(crate) fn delete_leftovers(connection: &Connection, project: ProjectId) -> R
 // One pass of a purge.
 pub(crate) struct Purge {
     project: ProjectId,
+
     // The request that asked for the purge, which the requests of its steps
     // derive from.
     request: RequestId,
+
     now: UnixMillis,
+
     kind: &'static str,
+
     refused: Option<String>,
 }
 

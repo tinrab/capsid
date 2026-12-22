@@ -32,9 +32,13 @@ impl WorkerConnector for Remotes {
 #[derive(Clone)]
 pub struct Remote {
     path: PathBuf,
+
     workload: WorkloadId,
+
     target: PublicationTarget,
+
     node: NodeId,
+
     root: StateRoot,
 }
 

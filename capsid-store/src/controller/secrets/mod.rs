@@ -126,6 +126,7 @@ const INSERT_REVISION: &str = "
 #[serde(deny_unknown_fields)]
 struct Receipt {
     expected: Option<SecretReference>,
+
     result: SecretMetadata,
 }
 
@@ -405,8 +406,9 @@ impl ControllerStore {
                 .values()
                 .any(|bound| bound.selector() == selector)
             {
-                validate_environment_value(value.expose())
-                    .map_err(|error| StoreError::invalid(format!("secret {selector}: {error}")))?;
+                validate_environment_value(value.expose()).map_err(|error| {
+                    StoreError::invalid(format!("secret {selector}")).with_source(error)
+                })?;
             }
 
             values.insert(

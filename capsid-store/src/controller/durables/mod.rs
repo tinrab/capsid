@@ -2,7 +2,7 @@ mod shards;
 
 use std::mem;
 
-use capsid_core::units::SECOND_MS;
+use capsid_core::{ErrorReport as _, units::SECOND_MS};
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     DesiredState, DurableClassId, DurableId, Instance, InstanceSpec, Name, NodeId, ObservedState,
@@ -787,7 +787,7 @@ impl ControllerStore {
         let mut durable = before.clone();
         let blocked = match self.advance(&mut durable, &class, pass) {
             Ok(waiting) => waiting,
-            Err(error) => Some(error.to_string()),
+            Err(error) => Some(error.report().to_string()),
         };
         durable.blocked = blocked;
         if durable != before {
@@ -1078,7 +1078,7 @@ impl ControllerStore {
                     durable.checkpoint = Some(record.id);
                     durable.checkpoint_error = None;
                 }
-                Err(error) => durable.checkpoint_error = Some(error.to_string()),
+                Err(error) => durable.checkpoint_error = Some(error.report().to_string()),
             }
         }
         self.stop(durable, instance, now)
@@ -1179,7 +1179,7 @@ impl ControllerStore {
                     Ok(None)
                 }
                 Err(error) => {
-                    durable.checkpoint_error = Some(error.to_string());
+                    durable.checkpoint_error = Some(error.report().to_string());
                     self.discard_checkpoint(durable, &record, now)?;
                     Ok(Some("discarding its idle checkpoint".to_owned()))
                 }

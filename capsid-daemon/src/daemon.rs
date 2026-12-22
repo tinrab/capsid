@@ -310,6 +310,7 @@ async fn drain(
     // A cancelled handler can leave a blocking cache reservation or fallocate
     // task running. Keep the daemon lock until those tasks relinquish their
     // permits, so a replacement daemon cannot forget their future disk budget.
+    // no-slop-allow: no-discarded-error -- the acquire error says only that the semaphore closed, which the message states
     let _uploads_drained = Arc::clone(uploads)
         .acquire_many_owned(api::UPLOAD_CONCURRENCY)
         .await

@@ -177,7 +177,8 @@ fn perform(work: CredentialWork) -> Result<()> {
 }
 
 fn text<'a>(value: &'a Value, what: &str) -> Result<&'a str> {
-    str::from_utf8(value.expose()).map_err(|_| Error::invalid(format!("{what} is not UTF-8")))
+    str::from_utf8(value.expose())
+        .map_err(|error| Error::invalid(format!("{what} is not UTF-8")).with_source(error))
 }
 
 // The address the issuer connects to; the destination check and the

@@ -39,7 +39,9 @@ use crate::{
 #[derive(Clone)]
 pub(crate) struct PeerSocket {
     socket: Option<Arc<OwnedFd>>,
+
     client: Option<IpAddr>,
+
     origin: Option<Arc<str>>,
 }
 
@@ -113,14 +115,23 @@ pub(crate) type Connection = Option<Extension<ConnectInfo<PeerSocket>>>;
 #[derive(Clone)]
 pub(crate) struct ApiState {
     pub(crate) keyring: Keyring,
+
     pub(crate) cluster: Arc<Service>,
+
     pub(crate) root: Arc<StateRoot>,
+
     pub(crate) controller: controller::Channel,
+
     pub(crate) uploads: Arc<Semaphore>,
+
     pub(crate) session_permits: Arc<Semaphore>,
+
     pub(crate) copies: Arc<Semaphore>,
+
     pub(crate) management_attachments: Arc<Mutex<HashSet<AttemptId>>>,
+
     pub(crate) mode: RuntimeMode,
+
     pub(crate) cache: ArtifactCache,
 
     pub(crate) commits: Arc<Commits>,

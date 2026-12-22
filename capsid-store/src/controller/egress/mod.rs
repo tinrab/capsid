@@ -81,6 +81,7 @@ enum Mutation {
 #[serde(deny_unknown_fields)]
 struct Receipt {
     mutation: Mutation,
+
     reference: PolicyReference,
 }
 

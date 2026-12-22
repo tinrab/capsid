@@ -25,8 +25,11 @@ use crate::{
 #[serde(deny_unknown_fields)]
 struct Pending {
     grant: Grant,
+
     node: NodeId,
+
     key: String,
+
     #[serde(with = "capsid_core::encoding")]
     csr: Vec<u8>,
 }

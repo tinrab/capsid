@@ -15,8 +15,11 @@ use crate::{
 // or the client has left.
 struct Answered {
     upstream: Arc<dyn Upstream>,
+
     route: RouteId,
+
     status: StatusCode,
+
     started: Instant,
 }
 
@@ -47,6 +50,7 @@ pub(crate) fn timed(
 #[derive(Clone)]
 pub(crate) struct Meter {
     upstream: Arc<dyn Upstream>,
+
     route: RouteId,
 }
 

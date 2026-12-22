@@ -2,7 +2,7 @@ pub(crate) mod standby;
 
 use std::time::Instant;
 
-use capsid_core::millis;
+use capsid_core::{ErrorReport as _, millis};
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     DesiredState, Instance, InstanceId, NodeId, ObservedState, Operation, OperationKind, RequestId,
@@ -182,7 +182,8 @@ impl ControllerStore {
                 return Ok(Wake::Waking(None));
             }
 
-            let operation = self.boot_instead(&instance, &record, error.to_string(), now)?;
+            let operation =
+                self.boot_instead(&instance, &record, error.report().to_string(), now)?;
             return Ok(Wake::Waking(Some(operation)));
         }
 
@@ -216,7 +217,7 @@ impl ControllerStore {
 
         let admission = placement::admit_node(&self.connection, worker)
             .and_then(|()| placement::admit_restart(&self.connection, instance, candidates, now));
-        Ok(placement::refusal(admission)?.map(|error| error.to_string()))
+        Ok(placement::refusal(admission)?.map(|error| error.report().to_string()))
     }
 
     // Whether the project has quota for the sandbox to run.
@@ -391,7 +392,7 @@ impl ControllerStore {
             loads.touch(instance.attempt, now);
             // One that only has to wait for something else isn't failing.
             if !error.is_busy() {
-                self.explain_sleep(instance.id, Some(error.to_string()), now)?;
+                self.explain_sleep(instance.id, Some(error.report().to_string()), now)?;
             }
         }
         Ok(())

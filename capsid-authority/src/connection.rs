@@ -35,8 +35,11 @@ const INSERT_HISTORY: &str = "INSERT OR IGNORE INTO controller_history (id, epoc
 
 pub struct ReplicatedConnection {
     pub(crate) projection: Sqlite,
+
     pub(crate) replica: Arc<Replica>,
+
     database: Database,
+
     permit: Arc<AtomicBool>,
 }
 
@@ -256,6 +259,7 @@ impl ReplicatedConnection {
 
 struct MutationPermit {
     flag: Arc<AtomicBool>,
+
     previous: bool,
 }
 
@@ -284,12 +288,19 @@ impl Deref for ReplicatedConnection {
 
 pub struct Transaction<'a> {
     transaction: rusqlite::Transaction<'a>,
+
     session: Session<'a>,
+
     replica: &'a Replica,
+
     database: Database,
+
     projection: &'a Sqlite,
+
     secrets: Cell<bool>,
+
     _permit: MutationPermit,
+
     // Held until the changeset is applied, so no writer starts from older state.
     _writer: MutexGuard<'a, ()>,
 }

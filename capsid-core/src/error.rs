@@ -117,7 +117,9 @@ const MAX_CHAIN_DEPTH: usize = 16;
 #[derive(Debug)]
 pub struct Failure {
     category: Category,
+
     message: Cow<'static, str>,
+
     source: Option<Box<dyn StdError + Send + Sync>>,
 }
 

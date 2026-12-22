@@ -22,7 +22,9 @@ const LIST_OPEN_LEASES: &str = "
 #[serde(deny_unknown_fields)]
 pub(crate) struct HeldLease {
     arm: Arm,
+
     state: LeaseState,
+
     deadline: BootTime,
 }
 

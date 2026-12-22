@@ -35,13 +35,16 @@ type Stamp = Vec<(PathBuf, SystemTime)>;
 // CA. The directory's win.
 pub(crate) struct Certificates {
     directory: Option<PathBuf>,
+
     loaded: RwLock<Loaded>,
+
     managed: RwLock<HashMap<String, Arc<CertifiedKey>>>,
 }
 
 #[derive(Default)]
 struct Loaded {
     stamp: Stamp,
+
     // `*.` and the rest of the name for a wildcard.
     by_name: HashMap<String, Arc<CertifiedKey>>,
 }

@@ -143,9 +143,13 @@ pub(crate) fn count_by_worker(
 #[derive(Debug, Default)]
 pub(crate) struct Supply {
     pub(crate) starting: usize,
+
     pub(crate) ready: usize,
+
     pub(crate) claimed: usize,
+
     pub(crate) retiring: usize,
+
     // Those that count against the pool's maximum: all but the ones that a
     // worker which is gone for now has yet to stop.
     pub(crate) total: usize,

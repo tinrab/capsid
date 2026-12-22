@@ -12,8 +12,11 @@ use crate::Target;
 #[serde(deny_unknown_fields)]
 pub struct Source {
     pub instance: InstanceId,
+
     pub attempt: AttemptId,
+
     pub attachment: WorkspaceAttachmentId,
+
     pub grant: WorkspaceGrantId,
 }
 

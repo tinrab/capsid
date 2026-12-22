@@ -548,14 +548,18 @@ enum Outcome {
 
 struct Unplaced {
     project: ProjectId,
+
     spec: InstanceSpec,
+
     refused: Refused,
 }
 
 // Who creates instances, and the projects they may name.
 struct Creator {
     scope: Scope,
+
     home: Option<ProjectId>,
+
     actor: Option<Principal>,
 }
 
@@ -693,8 +697,11 @@ fn replayed(creation: Creation, placement: Placement<'_>) -> Result<Creation> {
 
 struct Admission {
     home: Option<ProjectId>,
+
     project: ProjectId,
+
     request: RequestId,
+
     replaces: Option<InstanceId>,
 }
 

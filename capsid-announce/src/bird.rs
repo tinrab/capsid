@@ -17,24 +17,33 @@ pub(crate) const ESTABLISHED: &str = "Established";
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Session {
     local: IpAddr,
+
     settings: Settings,
+
     prefixes: BTreeMap<IpNet, BTreeSet<Community>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Settings {
     asn: NonZeroU32,
+
     peer_asn: NonZeroU32,
+
     multihop: Option<u8>,
+
     hold_seconds: u16,
+
     bfd: bool,
+
     password: Option<BgpPassword>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Config {
     router_id: Ipv4Addr,
+
     sessions: BTreeMap<IpAddr, Session>,
+
     // The prefixes that the edge serves now.
     routes: BTreeSet<IpNet>,
 }

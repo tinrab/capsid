@@ -26,7 +26,7 @@ use crate::{
 
 // Whoever waits tries again every second. An entry that nobody tried for this
 // long was cancelled, or waits for something else than room by now.
-const FRESH: Duration = Duration::from_secs(10);
+const ENTRY_TTL: Duration = Duration::from_secs(10);
 
 // How many of the entries ahead a placement leaves room for.
 const LOOK_AHEAD: usize = 64;
@@ -67,19 +67,31 @@ pub(crate) struct Purpose {
 #[derive(Debug, Clone)]
 pub(crate) struct Waiting {
     pub(crate) request: RequestId,
+
     pub(crate) project: ProjectId,
+
     // The projects from the top down to its own.
     pub(crate) path: Vec<ProjectId>,
+
     pub(crate) purpose: Purpose,
+
     pub(crate) demand: Demand,
+
     pub(crate) rules: Rules,
+
     pub(crate) tolerate: Labels,
+
     pub(crate) avoid: Vec<WorkloadId>,
+
     pub(crate) workload: Option<WorkloadId>,
+
     pub(crate) storage_node: Option<NodeId>,
+
     // The workers its project and its target allow.
     pub(crate) nodes: BTreeSet<NodeId>,
+
     pub(crate) since: UnixMillis,
+
     pub(crate) refusal: Refusal,
 }
 
@@ -149,7 +161,9 @@ impl Waiting {
 #[derive(Debug, Clone, Default)]
 struct Used {
     vcpus: u64,
+
     memory_mib: u64,
+
     gpus: BTreeMap<gpu::Kind, u64>,
 }
 
@@ -185,6 +199,7 @@ impl Used {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Shares {
     subtrees: BTreeMap<ProjectId, u64>,
+
     own: BTreeMap<ProjectId, u64>,
 }
 
@@ -249,12 +264,14 @@ impl Shares {
 
 struct Seen {
     entry: Waiting,
+
     at: Instant,
 }
 
 // An entry that got its place.
 struct Served {
     entry: Waiting,
+
     at: UnixMillis,
 }
 
@@ -263,7 +280,9 @@ struct Served {
 #[derive(Default)]
 pub(crate) struct Queue {
     entries: BTreeMap<RequestId, Seen>,
+
     served: Vec<Served>,
+
     shares: Shares,
 }
 
@@ -273,7 +292,7 @@ impl Queue {
     }
 
     pub(crate) fn refused(&mut self, entry: Waiting, shares: Shares) {
-        self.entries.retain(|_, seen| seen.at.elapsed() < FRESH);
+        self.entries.retain(|_, seen| seen.at.elapsed() < ENTRY_TTL);
         self.shares = shares;
         self.entries.insert(
             entry.request,
@@ -314,7 +333,7 @@ impl Queue {
     fn fresh(&self) -> impl Iterator<Item = &Waiting> {
         self.entries
             .values()
-            .filter(|seen| seen.at.elapsed() < FRESH)
+            .filter(|seen| seen.at.elapsed() < ENTRY_TTL)
             .map(|seen| &seen.entry)
     }
 

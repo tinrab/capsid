@@ -1,3 +1,4 @@
+use capsid_core::ErrorReport as _;
 use capsid_database::{Result, StoreError};
 use capsid_model::{
     CheckpointId, Instance, InstanceId, NodeId, RequestId, SleepCopy, Standby, checkpoint,
@@ -152,7 +153,7 @@ impl ControllerStore {
                 let mut instance = instances::find(&tx, instance.id)?;
                 discard(&tx, &mut instance, now)?;
                 if let Some(sleep) = &mut instance.sleep {
-                    sleep.standby_error = Some(error.to_string());
+                    sleep.standby_error = Some(error.report().to_string());
                 }
 
                 update_instance(&tx, &instance, now)?;

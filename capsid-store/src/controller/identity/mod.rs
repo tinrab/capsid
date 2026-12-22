@@ -23,7 +23,7 @@ use crate::controller::{ControllerStore, functions, projects, workloads};
 const PUBLISH_DELAY: Duration = Duration::from_hours(1);
 
 // The leader rotates a key that has signed for this long.
-const ROTATION_AGE: Duration = Duration::from_hours(720);
+const ROTATION_INTERVAL: Duration = Duration::from_hours(720);
 
 // A retired key stays published until what it signed has expired, the passes
 // of people last, with room for the verifiers' clock skew.
@@ -113,7 +113,9 @@ fn bundle(connection: &Connection) -> Result<String> {
 // it, and its private key.
 struct Signer {
     id: Uuid,
+
     public: Vec<u8>,
+
     private: Value,
 }
 
@@ -201,8 +203,11 @@ fn attempt_claims(connection: &Connection, instance: &Instance) -> Result<Attemp
 #[derive(Default)]
 struct Plan {
     create: Vec<KeyKind>,
+
     rotate: Vec<KeyKind>,
+
     activate: Vec<(KeyKind, Uuid)>,
+
     delete_retired: bool,
 }
 
@@ -227,7 +232,7 @@ impl Plan {
                 (Some(_), Some(next)) if next.created_at + PUBLISH_DELAY <= now => {
                     plan.activate.push((kind, next.id));
                 }
-                (Some(active), None) if active.changed_at + ROTATION_AGE <= now => {
+                (Some(active), None) if active.changed_at + ROTATION_INTERVAL <= now => {
                     plan.rotate.push(kind);
                 }
                 _ => {}

@@ -18,6 +18,7 @@ const SCHEME: &str = "bearer ";
 pub(crate) struct Caller {
     // What the replica is told.
     pub header: String,
+
     pub principal: Principal,
 }
 

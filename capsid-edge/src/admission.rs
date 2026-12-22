@@ -29,7 +29,9 @@ pub(crate) struct Admission(Arc<Shared>);
 
 struct Shared {
     counts: Mutex<Counts>,
+
     freed: watch::Sender<()>,
+
     errors: ErrorLog,
 }
 
@@ -46,13 +48,16 @@ impl Default for Shared {
 #[derive(Default)]
 struct Counts {
     active: HashMap<AttemptId, u32>,
+
     waiting: HashMap<RouteId, u32>,
 }
 
 // A slot at a replica, until it is dropped.
 pub(crate) struct Lease {
     shared: Arc<Shared>,
+
     attempt: AttemptId,
+
     // A slot whose replica took no request wakes no one: the request that tried
     // it would wake itself, again and again.
     open: bool,
@@ -69,6 +74,7 @@ impl Drop for Lease {
 
 pub(crate) struct Queued {
     shared: Arc<Shared>,
+
     route: RouteId,
 }
 
@@ -89,6 +95,7 @@ fn release<K: Eq + Hash>(counts: &mut HashMap<K, u32>, key: &K) {
 
 pub(crate) struct Admitted {
     pub stream: Attachment,
+
     pub lease: Lease,
 }
 

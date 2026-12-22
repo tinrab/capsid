@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use capsid_authority::FRESH;
+use capsid_authority::REPORT_TTL;
 use capsid_model::Instance;
 use capsid_store::ControllerStore;
 
@@ -20,6 +20,6 @@ pub(crate) fn finished(store: &ControllerStore, instance: &Instance) -> bool {
             .loads()
             .calls(instance.worker, Instant::now())
             .is_some_and(|(calls, age)| {
-                age < FRESH && !calls.active.contains_key(&instance.attempt)
+                age < REPORT_TTL && !calls.active.contains_key(&instance.attempt)
             })
 }

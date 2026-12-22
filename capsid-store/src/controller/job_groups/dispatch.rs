@@ -30,8 +30,11 @@ const UPDATE_OCCUPIED_SLOT: &str = "
 
 pub struct Observation {
     pub member: Membership,
+
     pub run: Run,
+
     pub instance: Option<Instance>,
+
     pub terminated: bool,
 }
 
@@ -51,6 +54,7 @@ fn same_instance(left: Option<&Instance>, right: Option<&Instance>) -> bool {
 
 struct Eligible {
     member: Membership,
+
     run: JobRunId,
 }
 

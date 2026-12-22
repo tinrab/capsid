@@ -19,7 +19,9 @@ pub(crate) const RETRY_INTERVAL: Duration = Duration::from_millis(100);
 // change until one succeeds.
 pub(crate) struct Attempts {
     table: watch::Receiver<Arc<Table>>,
+
     route: RouteId,
+
     until: Instant,
 }
 

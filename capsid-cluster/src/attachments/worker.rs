@@ -9,8 +9,8 @@ use std::{
 };
 
 use capsid_attachment::{
-    self as attachment, AttachmentPoll, Destination, Failure, MAX_DATA_STREAMS_PER_NODE,
-    MAX_LOG_WAIT, Operation, Target, Ticket, direct::Handshake, ledger,
+    self as attachment, AttachmentPoll, Destination, Failure, LOG_WAIT_TIMEOUT,
+    MAX_DATA_STREAMS_PER_NODE, Operation, Target, Ticket, direct::Handshake, ledger,
 };
 use capsid_attempt::{Snapshot, SupervisorConfig};
 use capsid_cluster_protocol::{ATTACHMENT_PROTOCOL, Claim, Route};
@@ -307,7 +307,7 @@ pub(crate) fn prepare(
         wait_ms,
     } = ticket.operation
     {
-        let deadline = Instant::now() + Duration::from_millis(wait_ms).min(MAX_LOG_WAIT);
+        let deadline = Instant::now() + Duration::from_millis(wait_ms).min(LOG_WAIT_TIMEOUT);
         loop {
             // Read before the log, so an attempt that ends has all its output.
             let ended = ended(root, target.attempt)?;
@@ -341,7 +341,7 @@ pub(crate) fn prepare(
         return Ok(Prepared::Stream {
             key: (target.attempt, call),
             offset,
-            wait: Duration::from_millis(wait_ms).min(MAX_LOG_WAIT),
+            wait: Duration::from_millis(wait_ms).min(LOG_WAIT_TIMEOUT),
         });
     }
 

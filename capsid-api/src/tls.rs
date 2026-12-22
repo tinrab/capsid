@@ -28,6 +28,7 @@ const IDENTITY_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 pub(crate) struct Listener {
     listener: TcpListener,
+
     tls: TlsAcceptor,
 }
 

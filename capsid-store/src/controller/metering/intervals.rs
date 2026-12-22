@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use capsid_database::{Result, records};
 use capsid_model::{
     AttemptId, Instance, InstanceId, NodeId,
+    project::Limit,
     time::UnixMillis,
     usage::{Item, Meter, RETENTION_MS, Span},
 };
@@ -57,9 +58,12 @@ impl Interval {
         };
         let held = [
             (Meter::InstanceSeconds.into(), 1),
-            (Meter::VcpuSeconds.into(), running.vcpus),
-            (Meter::MemoryMibSeconds.into(), running.memory_mib),
-            (gpus, running.gpus),
+            (Meter::VcpuSeconds.into(), running.get(Limit::Vcpus)),
+            (
+                Meter::MemoryMibSeconds.into(),
+                running.get(Limit::MemoryMib),
+            ),
+            (gpus, running.get(Limit::Gpus)),
         ];
         Ok(Self {
             attempt: instance.attempt,

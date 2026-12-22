@@ -11,7 +11,9 @@ use tokio::time::{self, Instant};
 #[derive(Clone)]
 pub(crate) struct Clock {
     idle: Duration,
+
     deadline: Option<Instant>,
+
     last: Arc<Mutex<Instant>>,
 }
 

@@ -26,9 +26,13 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 #[derive(Clone)]
 pub struct SharedAddresses {
     port: u16,
+
     acme: bool,
+
     upstream: Arc<dyn Upstream>,
+
     addresses: Arc<Mutex<BTreeMap<IpAddr, Arc<Address>>>>,
+
     // Connections of the edge to itself, by the address they come from.
     probes: Arc<Mutex<HashMap<SocketAddr, oneshot::Sender<()>>>>,
 }
@@ -36,6 +40,7 @@ pub struct SharedAddresses {
 #[derive(Default)]
 struct Address {
     connections: AtomicU64,
+
     leaving: watch::Sender<bool>,
 }
 
@@ -141,6 +146,7 @@ impl SharedAddresses {
 
 struct Probe<'a> {
     probes: &'a Mutex<HashMap<SocketAddr, oneshot::Sender<()>>>,
+
     address: SocketAddr,
 }
 

@@ -23,15 +23,21 @@ pub const FIRST_MEMBER: MemberId = 1;
 
 pub(crate) struct Replica {
     pub(crate) member: MemberId,
+
     pub(crate) group: Group,
+
     pub(crate) epoch: AuthorityEpoch,
+
     pub(crate) paths: BTreeMap<Database, PathBuf>,
+
     pub(crate) writers: BTreeMap<Database, Mutex<()>>,
+
     // Set once a write may or may not have been accepted, after which this
     // replica's databases can't be trusted until the process starts again.
     pub(crate) poisoned: watch::Sender<bool>,
 
     pub(crate) commits: Arc<Commits>,
+
     _ephemeral: Option<tempfile::TempDir>,
 }
 
@@ -196,7 +202,9 @@ fn start(
             .label(MEMBER_LABEL)?
             .map(|value| value.parse::<MemberId>())
             .transpose()
-            .map_err(|_| StoreError::authority("invalid controller member label"))?
+            .map_err(|error| {
+                StoreError::authority("invalid controller member label").with_source(error)
+            })?
             .unwrap_or(FIRST_MEMBER);
         (member, labels.label(JOINING_LABEL)?.is_some())
     };

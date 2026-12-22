@@ -43,23 +43,35 @@ const SERVING_TTL: Duration = REQUEST_TIMEOUT.saturating_add(Duration::from_secs
 #[serde(deny_unknown_fields)]
 pub struct Delegation {
     pub version: u32,
+
     pub cluster: Info,
+
     pub proxy: NodeId,
+
     pub destination: NodeAddress,
+
     pub ticket: Ticket,
+
     pub certificate: String,
+
     pub key: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct DirectGrant {
     pub cluster: ClusterId,
+
     pub node: NodeId,
+
     instance: InstanceId,
+
     attempt: AttemptId,
+
     ticket: TicketId,
+
     // The bare hex of the operation's `ContentDigest`; SPIFFE paths do not allow its `sha256:` prefix.
     operation: String,
+
     pub proxy: NodeId,
 }
 
@@ -173,8 +185,11 @@ impl Held {
 // What the broker keeps for a delegated ticket in `Delegated::grant`.
 pub(crate) struct Grant {
     plan: Plan,
+
     fingerprint: PeerDigest,
+
     slot: Option<Box<dyn Send>>,
+
     _scope: Box<dyn Send>,
 }
 
@@ -191,8 +206,11 @@ capsid_core::named_enum! {
 #[serde(deny_unknown_fields)]
 pub struct DirectRequest {
     pub session: WorkerSession,
+
     pub ticket: TicketId,
+
     pub certificate_sha256: PeerDigest,
+
     pub action: Action,
 }
 

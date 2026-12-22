@@ -121,6 +121,7 @@ async fn request(source: Source, request: HttpRequest<Incoming>) -> Result<Respo
 
 pub struct Authority {
     task: ServiceTask<Error>,
+
     source: Detached,
 }
 

@@ -280,9 +280,12 @@ pub(crate) fn replaced(connection: &Connection, runner: &Runner, now: UnixMillis
 // The sandboxes that one group of calls has and needs.
 struct Supply {
     starting: Vec<Runner>,
+
     idle: Vec<Runner>,
+
     // How many more should wait for calls.
     missing: usize,
+
     excess: usize,
 }
 
@@ -364,7 +367,9 @@ impl Supply {
 #[derive(Default)]
 struct Pass {
     retired: usize,
+
     added: Vec<Runner>,
+
     refusal: Option<String>,
 }
 

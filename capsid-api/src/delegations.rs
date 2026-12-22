@@ -16,8 +16,11 @@ const MAX_DELEGATIONS: usize = 4096;
 
 struct Issued {
     principal: Principal,
+
     proxy: NodeId,
+
     peer: PeerId,
+
     at: Instant,
 }
 

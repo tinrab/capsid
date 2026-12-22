@@ -32,6 +32,7 @@ const LIFETIME_SECONDS: &str = "10";
 // More than a host has, but for one with a network for each container.
 const MAX_LINKS: usize = 32;
 
+// no-slop-allow: require-deny-unknown-fields -- `ip` writes it, and may say more
 #[derive(Debug, Deserialize)]
 struct Interface {
     // `ip` prints an empty object for each interface that is down.
@@ -42,6 +43,7 @@ struct Interface {
     addr_info: Vec<Assigned>,
 }
 
+// no-slop-allow: require-deny-unknown-fields -- `ip` writes it, and may say more
 #[derive(Debug, Deserialize)]
 struct Assigned {
     #[serde(default)]
@@ -58,6 +60,7 @@ impl Assigned {
     }
 }
 
+// no-slop-allow: require-deny-unknown-fields -- `ip` writes it, and may say more
 #[derive(Debug, Deserialize)]
 struct Neighbor {
     dst: IpAddr,
@@ -68,6 +71,7 @@ struct Neighbor {
     lladdr: Option<String>,
 }
 
+// no-slop-allow: require-deny-unknown-fields -- `ip` writes it, and may say more
 #[derive(Debug, Deserialize)]
 struct Route {
     #[serde(default)]
@@ -99,6 +103,7 @@ pub(crate) struct Way {
 #[derive(Debug)]
 pub(crate) struct Network {
     interfaces: Vec<Interface>,
+
     neighbors: Vec<Neighbor>,
 }
 
@@ -207,6 +212,7 @@ struct Changes {
 
 pub(crate) struct Applied {
     file: PathBuf,
+
     changes: Changes,
 }
 

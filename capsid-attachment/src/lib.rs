@@ -16,7 +16,7 @@ pub(crate) use broker::{ClaimState, Delegated, Entry, at_capacity};
 pub use channel::Channel;
 pub(crate) use channel::Registration;
 pub use ticket::{
-    Access, AttachmentPoll, Destination, Failure, MAX_LOG_WAIT, MAX_TICKET_BYTES, Operation,
+    Access, AttachmentPoll, Destination, Failure, LOG_WAIT_TIMEOUT, MAX_TICKET_BYTES, Operation,
     Target, Ticket,
 };
 

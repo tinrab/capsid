@@ -28,6 +28,7 @@ const RENEWAL_RETRY_INTERVAL: Duration = Duration::from_secs(30);
 #[serde(deny_unknown_fields)]
 struct PendingRenewal {
     request: Renewal,
+
     key: String,
 }
 
@@ -45,9 +46,13 @@ pub fn fatal(error: &Error) -> bool {
 // a rejected renewal is fatal; other failures are kept in `error` and retried.
 pub struct Renewer {
     root: StateRoot,
+
     role: Role,
+
     membership: Membership,
+
     retry_at: Instant,
+
     error: Option<String>,
 }
 

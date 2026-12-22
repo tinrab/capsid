@@ -261,7 +261,7 @@ fn check_spec(kind: &Kind, spec: &Value) -> Result<()> {
 
 fn compile(schema: &Value) -> Result<Validator> {
     draft202012::new(schema)
-        .map_err(|error| StoreError::invalid(format!("a kind's schema doesn't compile: {error}")))
+        .map_err(|error| StoreError::invalid("a kind's schema doesn't compile").with_source(error))
 }
 
 impl ControllerStore {

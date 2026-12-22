@@ -290,6 +290,7 @@ impl events::Evented for Routed<'_> {
 // The ready replicas of a service, and the part of them that an update tries.
 struct Serving {
     backends: Vec<Endpoint>,
+
     canary: Option<Canary>,
 }
 

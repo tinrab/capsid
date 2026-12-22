@@ -204,6 +204,7 @@ pub(crate) async fn systemctl(user: bool, arguments: &[&str]) -> Result<process:
         .args(arguments)
         .kill_on_drop(true)
         .stdin(Stdio::null());
+    // no-slop-allow: no-discarded-error -- an elapsed timeout carries nothing but its timeout
     let finished = timeout(SYSTEMCTL_TIMEOUT, command.output())
         .await
         .map_err(|_| Error::timed_out("systemctl timed out; check the selected systemd manager"))?

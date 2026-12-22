@@ -94,14 +94,19 @@ named::named!(Network {
 #[derive(Clone, Default)]
 struct PrivateRole {
     may_call: bool,
+
     may_serve: bool,
+
     // The workload the instance is a replica of, for callers rules.
     workload: Option<Name>,
+
     // The serving replica's ordinal, which its ordinal names reach.
     ordinal: Option<u16>,
+
     // The serving replica's revision, and the split its workload's update
     // routes connections by.
     revision: Option<RevisionId>,
+
     split: Option<Split>,
 }
 
@@ -147,6 +152,7 @@ type Holders = BTreeMap<LedgerId, Writer>;
 // controller makes it or compiles it into a worker's routes.
 struct Party {
     instance: Instance,
+
     role: PrivateRole,
 }
 
@@ -261,6 +267,7 @@ struct Wakeable {
     sleeping: Vec<u16>,
 
     egress: EgressPolicy,
+
     attachment: Attachment,
 }
 

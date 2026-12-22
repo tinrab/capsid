@@ -13,10 +13,10 @@ use capsid_model::{
 };
 
 // A few times the slowest reporter's interval.
-pub const FRESH: Duration = Duration::from_secs(5);
+pub const REPORT_TTL: Duration = Duration::from_secs(5);
 
 // The same for what attempts use, which is measured over a longer time.
-const USAGE_FRESH: Duration = Duration::from_secs(15);
+const USAGE_TTL: Duration = Duration::from_secs(15);
 
 // Orders the reports of one reporter: a restarted one counts as later.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -37,7 +37,7 @@ pub struct Received {
 
 impl Received {
     pub fn fresh(&self, now: Instant) -> bool {
-        self.age(now) < FRESH
+        self.age(now) < REPORT_TTL
     }
 
     pub fn age(&self, now: Instant) -> Duration {
@@ -140,7 +140,7 @@ impl Loads {
     pub fn calls_waiting(&self, wakes: Wakes, now: Instant) -> u64 {
         sync::lock(&self.calls)
             .values()
-            .filter(|(_, at)| now.saturating_duration_since(*at) < FRESH)
+            .filter(|(_, at)| now.saturating_duration_since(*at) < REPORT_TTL)
             .filter_map(|(calls, _)| calls.waiting.get(&wakes))
             .map(|count| u64::from(*count))
             .sum()
@@ -154,7 +154,7 @@ impl Loads {
     pub fn usage(&self, node: NodeId, attempt: AttemptId, now: Instant) -> Option<Usage> {
         let usages = sync::lock(&self.usages);
         let (usage, at) = usages.get(&node)?;
-        (now.saturating_duration_since(*at) < USAGE_FRESH)
+        (now.saturating_duration_since(*at) < USAGE_TTL)
             .then(|| usage.get(&attempt).copied())
             .flatten()
     }
@@ -168,7 +168,7 @@ impl Loads {
         at: Instant,
     ) {
         let mut busy = sync::lock(&self.busy);
-        busy.retain(|_, known| at.saturating_duration_since(known.heard) < USAGE_FRESH);
+        busy.retain(|_, known| at.saturating_duration_since(known.heard) < USAGE_TTL);
         for (attempt, reported) in attempts {
             let known = busy.entry(*attempt).or_insert(Busy {
                 at: wall,
@@ -191,7 +191,7 @@ impl Loads {
     pub fn busy_at(&self, attempt: AttemptId, now: Instant) -> Option<UnixMillis> {
         let busy = sync::lock(&self.busy);
         let known = busy.get(&attempt)?;
-        (now.saturating_duration_since(known.heard) < USAGE_FRESH).then_some(known.at)
+        (now.saturating_duration_since(known.heard) < USAGE_TTL).then_some(known.at)
     }
 
     pub fn status(&self, workload: WorkloadId) -> Option<Status> {
@@ -261,7 +261,7 @@ mod tests {
         assert_eq!(loads.busy_at(first, now), Some(wall));
         loads.touch(first, later);
         assert_eq!(loads.busy_at(first, now), Some(later));
-        assert_eq!(loads.busy_at(first, now + USAGE_FRESH), None);
+        assert_eq!(loads.busy_at(first, now + USAGE_TTL), None);
         assert_eq!(loads.busy_at(AttemptId::new(), now), None);
     }
 
@@ -271,7 +271,7 @@ mod tests {
         loads.record(service, Reporter::Publisher, order(1, 1), waiting(2), now);
         let report = &loads.of(service)[&Reporter::Publisher];
         assert!(report.fresh(now));
-        assert!(!report.fresh(now + FRESH));
+        assert!(!report.fresh(now + REPORT_TTL));
         assert_eq!(report.load.total(), 2);
         loads.forget(service, Reporter::Publisher);
         assert!(loads.of(service).is_empty());

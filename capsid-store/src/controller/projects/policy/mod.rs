@@ -18,12 +18,19 @@ use crate::controller::projects::{quota, terms, terms_for, usage};
 // The parts of a spec that a project's policy and ceilings constrain.
 pub(crate) struct Shape<'a> {
     runtime: Runtime,
+
     resources: &'a Resources,
+
     ports: &'a [PublishedPort],
+
     egress: &'a EgressPolicy,
+
     priority: Priority,
+
     tolerate: Option<&'a Labels>,
+
     standby: Standby,
+
     // Zero before the image is known.
     image_mib: u64,
 }

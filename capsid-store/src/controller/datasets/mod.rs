@@ -251,10 +251,7 @@ fn admit(
         }
     }
 
-    let needed = Usage {
-        dataset_mib: new.div_ceil(MIB),
-        ..Usage::default()
-    };
+    let needed = Usage::from([(Limit::DatasetMib, new.div_ceil(MIB))]);
     quota::admit(connection, home, dataset.project, &needed)
 }
 
@@ -391,10 +388,7 @@ impl ControllerStore {
             PROJECT_HAS_FILE,
             params![project, file.digest],
         )? {
-            let needed = Usage {
-                dataset_mib: file.bytes.div_ceil(MIB),
-                ..Usage::default()
-            };
+            let needed = Usage::from([(Limit::DatasetMib, file.bytes.div_ceil(MIB))]);
             quota::admit(&self.connection, self.home, project, &needed)?;
         }
 

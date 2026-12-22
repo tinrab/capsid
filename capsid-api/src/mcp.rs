@@ -63,7 +63,9 @@ impl Loopback {
 // address, and the origin they reached the API at.
 struct Connector {
     router: Router,
+
     peer: PeerSocket,
+
     stop: CancellationToken,
 }
 

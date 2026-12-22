@@ -11,14 +11,19 @@ use capsid_worker_journal::WorkerJournal;
 // A guest port that a remote worker asked this worker to open.
 pub struct Backend {
     pub node: NodeId,
+
     pub instance: InstanceId,
+
     pub attempt: AttemptId,
+
     pub port: NonZeroU16,
 }
 
 pub struct Running {
     pub instance: Instance,
+
     pub config: SupervisorConfig,
+
     pub status: Snapshot,
 }
 

@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub struct AuthorityRequest {
     pub version: u32,
+
     pub session: WorkerSession,
+
     pub action: Action,
 }
 
@@ -19,9 +21,13 @@ pub struct AuthorityRequest {
 #[serde(deny_unknown_fields)]
 pub struct Termination {
     pub instance: InstanceId,
+
     pub attempt: AttemptId,
+
     pub host_boot_id: BootId,
+
     pub supervisor: Option<ProcessIdentity>,
+
     pub cleanup: CleanupState,
 }
 

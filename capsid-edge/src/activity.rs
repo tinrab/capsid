@@ -17,8 +17,10 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 #[derive(Debug, Clone, Copy)]
 struct State {
     requests: usize,
+
     // Whether there ever was one.
     used: bool,
+
     // When the connection ends if it stays without a request.
     until: Instant,
 }

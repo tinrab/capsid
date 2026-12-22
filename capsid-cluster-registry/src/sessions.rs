@@ -64,8 +64,11 @@ pub(crate) enum Phase {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Stored {
     pub(crate) agent: AgentTag,
+
     pub(crate) boot_id: BootId,
+
     pub(crate) controller_epoch: NonZeroU64,
+
     pub(crate) phase: Phase,
 
     // What the worker last reported in the session before this one, until it
