@@ -78,31 +78,49 @@ enum Stream {
 
 struct Chunk {
     offset: u64,
+
     stream: Stream,
+
     bytes: Vec<u8>,
 }
 
 struct Pending {
     bytes: Vec<u8>,
+
     written: usize,
+
     next: u64,
+
     terminal: bool,
 }
 
 pub(crate) struct State {
     options: Options,
+
     attached: bool,
+
     initial_attachment_deadline: Option<Instant>,
+
     sent: u64,
+
     output: VecDeque<Chunk>,
+
     retained: usize,
+
     next: u64,
+
     input: VecDeque<u8>,
+
     eof: bool,
+
     resize: Option<Size>,
+
     signals: VecDeque<Signal>,
+
     outcome: Option<ExitOutcome>,
+
     drained: bool,
+
     failure: Option<String>,
 }
 
@@ -220,8 +238,11 @@ impl State {
 
 pub(crate) struct Session {
     pub pid: Pid,
+
     state: Arc<Mutex<State>>,
+
     input: Option<File>,
+
     output: Vec<(File, Stream)>,
 }
 

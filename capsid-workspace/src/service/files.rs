@@ -5,7 +5,7 @@ use std::{
     path::Path,
 };
 
-use capsid_core::{IgnoreNotFound, files};
+use capsid_core::{IgnoreNotFound, files, units::KIB};
 use capsid_guest::{Error, Result};
 use capsid_protocol::WorkspaceId;
 use nix::sys::quota::{self, Dqblk, QuotaType, QuotaValidFlags};
@@ -71,7 +71,7 @@ impl Service {
         }
 
         let mut limit = Dqblk::default();
-        limit.set_blocks_hard_limit(item.quota.bytes.div_ceil(1024));
+        limit.set_blocks_hard_limit(item.quota.bytes.div_ceil(KIB));
         limit.set_inodes_hard_limit(item.quota.inodes);
         quota::quotactl_set(
             QuotaType::USRQUOTA,

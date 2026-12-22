@@ -98,19 +98,28 @@ fn opaque(directory: &Path) -> Result<bool> {
 
 struct Layer<W> {
     out: W,
+
     limit: u64,
+
     written: u64,
+
     entries: usize,
+
     // The first path of each multiply linked file, by device and inode.
     links: HashMap<(u64, u64), Vec<u8>>,
 }
 
 struct Entry<'a> {
     kind: EntryType,
+
     path: &'a [u8],
+
     metadata: Option<&'a Metadata>,
+
     size: u64,
+
     link: Option<&'a [u8]>,
+
     attributes: Vec<(Vec<u8>, Vec<u8>)>,
 }
 

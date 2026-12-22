@@ -31,6 +31,7 @@ pub(crate) struct Secrets {
     // The values bound to environment variables, once every secret has been
     // delivered.
     environment: Arc<Delivered<BTreeMap<String, String>>>,
+
     // The main process, which a signal reaction reaches.
     main: Arc<Mutex<Option<Pid>>>,
 }
@@ -128,7 +129,9 @@ fn deliver(
 // reply, and the signals the main process gets after the files change.
 struct Changes<'a> {
     files: Vec<(&'a str, &'a [u8])>,
+
     environment: BTreeMap<String, String>,
+
     signals: Vec<Signal>,
 }
 

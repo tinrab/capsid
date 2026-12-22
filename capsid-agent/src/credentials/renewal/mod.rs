@@ -30,6 +30,7 @@ use crate::{
 pub(crate) struct Renewal {
     // Filled once every credential has been written.
     written: Arc<Delivered<()>>,
+
     refresh: Sender<()>,
 }
 
@@ -85,7 +86,9 @@ enum Credential<'a> {
 // When a credential is next fetched, and whether it has been written once.
 struct Schedule<'a> {
     credential: Credential<'a>,
+
     due: Option<Instant>,
+
     written: bool,
 }
 
@@ -130,6 +133,7 @@ fn renew(
                             written.failed("workload identity", &failure);
                         }
                     }
+
                     schedule.due = Some(now + RETRY_DELAY);
                 }
             }
@@ -217,7 +221,9 @@ fn write(
 // The files of one certificate in its directory.
 struct Files<'a> {
     certificate: &'a str,
+
     key: Option<&'a str>,
+
     bundle: &'a str,
 }
 

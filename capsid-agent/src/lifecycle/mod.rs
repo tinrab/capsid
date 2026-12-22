@@ -36,13 +36,16 @@ pub(crate) enum Progress {
 
 struct Step {
     name: String,
+
     process: Process,
+
     deadline: Option<Instant>,
 }
 
 // The init steps of one launch, run one at a time in order.
 pub(crate) struct Init {
     waiting: VecDeque<InitStep>,
+
     current: Option<Step>,
 }
 
@@ -126,15 +129,23 @@ impl Init {
 
 struct Member {
     spec: Sidecar,
+
     context: LaunchContext,
+
     process: Option<Process>,
+
     started_at: Instant,
+
     readiness: Option<Check>,
+
     // Passed its readiness check once, which is all the application waits for.
     ready_once: bool,
+
     restarts: u32,
+
     // Grows with each exit in a row that came soon after a start.
     backoff: Backoff,
+
     restart_at: Option<Instant>,
 }
 
@@ -155,7 +166,9 @@ impl Member {
 // A sidecar that exited, or failed to start, and starts again after `delay`.
 pub(crate) struct Restart {
     pub name: String,
+
     pub reason: String,
+
     pub delay: Duration,
 }
 
@@ -164,6 +177,7 @@ pub(crate) struct Restart {
 #[derive(Default)]
 pub(crate) struct Sidecars {
     members: Vec<Member>,
+
     stopping: bool,
 }
 

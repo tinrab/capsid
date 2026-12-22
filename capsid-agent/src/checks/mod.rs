@@ -96,13 +96,17 @@ enum Target {
 #[derive(Default)]
 struct Observation {
     status: Status,
+
     checked_at: Option<Instant>,
 }
 
 pub(crate) struct Monitor {
     state: Arc<Mutex<Observation>>,
+
     stop: StopFlag,
+
     worker: Option<JoinHandle<()>>,
+
     stale_after: Duration,
 }
 
@@ -260,15 +264,21 @@ fn parse_headers(bytes: &[u8]) -> Option<CheckResult> {
 
 struct Running {
     process: Process,
+
     deadline: Instant,
+
     timed_out: bool,
 }
 
 pub(crate) struct CommandCheck {
     argv: Vec<String>,
+
     timing: Timing,
+
     status: Status,
+
     next: Instant,
+
     running: Option<Running>,
 }
 

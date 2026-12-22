@@ -19,7 +19,9 @@ use crate::connections::Connections;
 
 pub(crate) struct Forwarding {
     enabled: Arc<AtomicBool>,
+
     ready: Arc<AtomicBool>,
+
     server: Server,
 }
 

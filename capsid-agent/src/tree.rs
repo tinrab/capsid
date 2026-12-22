@@ -65,8 +65,11 @@ fn open_directory(parent: &OwnedFd, name: &[u8]) -> Result<OwnedFd> {
 
 struct Tree<W: Write> {
     builder: tar::Builder<W>,
+
     limit: u64,
+
     written: u64,
+
     entries: usize,
 }
 

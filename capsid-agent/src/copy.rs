@@ -40,7 +40,9 @@ const LAYER_BUFFER_BYTES: usize = bytes_usize(256 * KIB);
 #[serde(deny_unknown_fields)]
 struct Record {
     version: u32,
+
     action: Action,
+
     state: State,
 }
 
@@ -55,6 +57,7 @@ enum State {
 
 struct Disk {
     journal: Root,
+
     scratch: Root,
 }
 
@@ -194,11 +197,13 @@ fn private_directory(parent: &Root, name: &str) -> Result<Root> {
 #[derive(Default)]
 struct Live {
     active: BTreeSet<RequestId>,
+
     history: usize,
 }
 
 struct Slot {
     live: Arc<Mutex<Live>>,
+
     id: RequestId,
 }
 
@@ -211,6 +216,7 @@ impl Slot {
                 copy::MAX_ACTIVE
             )));
         }
+
         if !held.active.insert(id) {
             return Err(Error::conflict("the copy is already running"));
         }
@@ -230,7 +236,9 @@ impl Drop for Slot {
 
 struct Wire {
     socket: socket2::Socket,
+
     deadline: Instant,
+
     stop: StopFlag,
 }
 
@@ -329,6 +337,7 @@ fn check_request(
     if request.version != capsid_protocol::VERSION {
         return Err(Error::invalid("unsupported copy version"));
     }
+
     if request.attempt_id != attempt {
         return Err(Error::conflict("the copy names another attempt"));
     }
@@ -649,9 +658,13 @@ fn admit_upload(
 
 struct Upload<'a> {
     id: RequestId,
+
     identity: &'a ContentDigest,
+
     durability: Durability,
+
     scratch: &'a Path,
+
     disk: &'a Disk,
 }
 
@@ -708,11 +721,13 @@ impl Upload<'_> {
 #[derive(Default)]
 struct Gate {
     owner: Option<Owner>,
+
     outputs: Vec<String>,
 }
 
 pub(crate) struct Service {
     gate: Arc<Mutex<Gate>>,
+
     server: Server,
 }
 

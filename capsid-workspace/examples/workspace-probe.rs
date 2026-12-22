@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::{ErrorReport, thread::JoinExt as _};
+use capsid_core::{ErrorReport, thread::JoinExt as _, units::MIB};
 use capsid_protocol::{
     ports,
     workspace::{ClientRequest, DataResponse, GrantStatus, StorageGrantState},
@@ -28,6 +28,8 @@ const EXIT_TIMEOUT: Duration = Duration::from_secs(30);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 const WIRE_TIMEOUT: Duration = Duration::from_secs(10);
+
+const MAX_JOURNAL_BYTES: u64 = 16 * MIB;
 
 fn mount_client(port: u32, target: &str) -> io::Result<()> {
     let mut stream = VsockStream::connect_with_cid_port(VMADDR_CID_HOST, port)?;
@@ -96,6 +98,7 @@ fn mount_client(port: u32, target: &str) -> io::Result<()> {
     result
 }
 
+// no-slop-allow: require-deny-unknown-fields -- the probe reads two of the journal's fields
 #[derive(serde::Deserialize)]
 struct JournalView {
     grants: BTreeMap<String, GrantStatus>,
@@ -104,6 +107,7 @@ struct JournalView {
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SessionView {
     pid: u32,
 
@@ -112,10 +116,10 @@ struct SessionView {
 
 fn journal(path: &str) -> io::Result<JournalView> {
     let file = File::open(path)?;
-    if file.metadata()?.len() > 16 * 1024 * 1024 {
+    if file.metadata()?.len() > MAX_JOURNAL_BYTES {
         return Err(io::Error::other("workspace journal exceeds its bound"));
     }
-    serde_json::from_reader(file.take(16 * 1024 * 1024 + 1)).map_err(io::Error::other)
+    serde_json::from_reader(file.take(MAX_JOURNAL_BYTES + 1)).map_err(io::Error::other)
 }
 
 fn journal_counts(path: &str) -> io::Result<()> {

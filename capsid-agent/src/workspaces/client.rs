@@ -152,6 +152,7 @@ pub(crate) fn run(arguments: &ClientArguments) -> Result<()> {
 #[derive(Default)]
 struct Pending {
     bytes: Vec<u8>,
+
     offset: usize,
 }
 

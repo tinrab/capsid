@@ -34,12 +34,15 @@ const MAX_MOUNTINFO_BYTES: u64 = MIB;
 
 pub(crate) struct Tree {
     writable: OwnedFd,
+
     visible: OwnedFd,
 }
 
 pub(crate) struct Target {
     directory: OwnedFd,
+
     parent: OwnedFd,
+
     name: String,
 }
 

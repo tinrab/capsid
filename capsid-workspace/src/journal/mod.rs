@@ -42,7 +42,9 @@ const JOURNAL_FILE: &str = "journal.json";
 #[serde(deny_unknown_fields)]
 pub(crate) struct Workspace {
     pub(crate) uid: u32,
+
     pub(crate) quota: Quota,
+
     pub(crate) state: StorageState,
 }
 
@@ -50,6 +52,7 @@ pub(crate) struct Workspace {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Session {
     pub(crate) pid: u32,
+
     pub(crate) start_ticks: u64,
 }
 
@@ -57,9 +60,13 @@ pub(crate) struct Session {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Journal {
     version: u32,
+
     pub(crate) boot: Uuid,
+
     pub(crate) workspaces: BTreeMap<WorkspaceId, Workspace>,
+
     pub(crate) grants: BTreeMap<WorkspaceGrantId, GrantStatus>,
+
     pub(crate) sessions: BTreeMap<WorkspaceGrantId, Session>,
 }
 

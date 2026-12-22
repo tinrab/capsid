@@ -11,9 +11,12 @@ use crate::pause::Pause;
 
 pub(crate) struct Barrier {
     status: Status,
+
     pause: Pause,
+
     // A barrier taken before launch captures a booted guest that clones share.
     before_launch: bool,
+
     // Whether the guest's programs were told of the capture.
     announced: bool,
 }

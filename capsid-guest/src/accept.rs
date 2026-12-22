@@ -11,6 +11,7 @@ const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 // wait keeps the loop from spinning until the cause has passed.
 pub struct Acceptor {
     what: String,
+
     failure: Repeated,
 }
 

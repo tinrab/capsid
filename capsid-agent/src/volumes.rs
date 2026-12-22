@@ -57,12 +57,16 @@ const FITHAW: Opcode = opcode::read_write::<c_int>(b'X', 120);
 
 pub(crate) struct Mounted {
     pub layout: Layout,
+
     roots: Vec<fs::File>,
+
     // The dm-crypt mappings under the volumes, removed once they unmount.
     mappings: Vec<String>,
+
     // Frozen devices and the freeze each belongs to, so a deadline thaws
     // only the freeze that set it.
     frozen: Arc<Mutex<BTreeMap<u8, u64>>>,
+
     freezes: u64,
 }
 
@@ -92,8 +96,10 @@ pub(crate) fn configure(layout: Layout) -> Result<Mounted> {
 #[derive(Default)]
 struct Mounts {
     targets: Vec<PathBuf>,
+
     // The mounted roots of the volumes, in the layout's order.
     roots: Vec<fs::File>,
+
     mappings: Vec<String>,
 }
 

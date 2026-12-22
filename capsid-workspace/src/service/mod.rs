@@ -57,14 +57,23 @@ const WORKSPACES_DIRECTORY: &str = "workspaces";
 
 pub(crate) struct Service {
     root: PathBuf,
+
     metadata: PathBuf,
+
     device: PathBuf,
+
     sftp: PathBuf,
+
     attempt: AttemptId,
+
     capacity: u64,
+
     journal: Journal,
+
     children: BTreeMap<WorkspaceGrantId, Child>,
+
     poisoned: bool,
+
     _lock: FileLock,
 }
 

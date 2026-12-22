@@ -23,7 +23,9 @@ const MAX_SUPPLEMENTARY_GROUPS: usize = 128;
 #[derive(Clone)]
 pub(crate) struct Identity {
     pub uid: Uid,
+
     pub gid: Gid,
+
     pub groups: Vec<Gid>,
 }
 
@@ -31,7 +33,9 @@ pub(crate) struct Identity {
 #[serde(deny_unknown_fields)]
 struct SavedOwner {
     user: String,
+
     uid: u32,
+
     gid: u32,
 }
 

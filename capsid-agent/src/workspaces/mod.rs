@@ -48,24 +48,35 @@ const CLEANUP_BUSY: u8 = 16;
 
 struct Entry {
     status: MountStatus,
+
     target: Option<targets::Target>,
+
     staging: PathBuf,
+
     pid: Option<Pid>,
+
     group: Option<Pid>,
+
     installed: bool,
+
     force: bool,
+
     deadline: Instant,
+
     cleanup: Option<Cleanup>,
+
     cleaned: bool,
 }
 
 struct Cleanup {
     pid: Pid,
+
     deadline: Instant,
 }
 
 pub(crate) struct Mounts {
     tree: targets::Tree,
+
     entries: BTreeMap<WorkspaceGrantId, Entry>,
 }
 

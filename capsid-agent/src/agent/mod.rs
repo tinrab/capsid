@@ -85,40 +85,54 @@ impl MainProcess {
 #[derive(Clone, PartialEq)]
 pub(crate) struct Launch {
     workspaces: Vec<RequiredMount>,
+
     argv: Vec<String>,
+
     env: BTreeMap<String, String>,
+
     settings: ProcessSettings,
+
     identity: Delivery,
+
     secrets: secrets::Delivery,
 }
 
 // The claim that a pool's member was given to.
 pub(crate) struct Claim {
     request_id: String,
+
     settings: claim::Settings,
+
     armed: bool,
 }
 
 struct RetainedExec {
     argv: Vec<String>,
+
     overrides: ExecOverrides,
+
     process: Process,
 }
 
 struct RetainedSession {
     argv: Vec<String>,
+
     overrides: ExecOverrides,
+
     options: Options,
+
     session: sessions::Session,
 }
 
 pub(crate) struct ManagementOwner {
     user: String,
+
     owner: capsid_file::Owner,
 }
 
 pub(crate) struct AcceptedLaunch {
     request_id: String,
+
     launch: Launch,
 }
 
@@ -159,42 +173,71 @@ enum Exit {
 
 pub(crate) struct Agent {
     checkpoint: Option<Barrier>,
+
     checkpoint_receipt: Option<Status>,
+
     // The application went on after its setup.
     continued: bool,
+
     workspaces: Option<workspaces::Mounts>,
+
     readiness: Option<Check>,
+
     // Starts once the application is first ready.
     liveness: Option<Check>,
+
     // The agent stopped the application because its liveness check failed.
     unhealthy: bool,
+
     volumes: Option<volumes::Mounted>,
+
     mount_failure: Option<Arc<Error>>,
+
     boot: BootMode,
+
     // Owns files the host uploads after StageFiles and before launch.
     staging: Option<capsid_file::Owner>,
+
     root: ApplicationRoot,
+
     transport: Transport,
+
     // The storage of the durable sandbox it may be.
     storage: Arc<Storage>,
+
     wakefulness: Arc<Wakefulness>,
+
     credentials: Option<Renewal>,
+
     secrets: Option<Secrets>,
+
     issued: Option<Issued>,
+
     claim: Option<Claim>,
+
     attempt: AttemptId,
+
     main: MainProcess,
+
     sidecars: Sidecars,
+
     pre_stop: Option<Process>,
+
     execs: BTreeMap<String, RetainedExec>,
+
     sessions: BTreeMap<String, RetainedSession>,
+
     session_registry: sessions::Registry,
+
     // The connections from outside the guest: through a published port, a
     // private service, an edge, a port forward, or an SSH tunnel. Those between
     // the guest's own programs, its health checks included, never count here.
     carried: Connections,
+
     logs: Arc<Mutex<LogBuffer>>,
+
     stop_deadline: Option<Instant>,
+
     exit: Exit,
 }
 

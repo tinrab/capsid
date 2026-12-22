@@ -13,7 +13,9 @@ use crate::{ACCEPT_INTERVAL, Acceptor, Error, Result, transport::Listener};
 
 pub struct Server {
     name: &'static str,
+
     stop: StopFlag,
+
     worker: Option<JoinHandle<()>>,
 }
 

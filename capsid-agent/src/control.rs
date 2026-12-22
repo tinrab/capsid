@@ -16,7 +16,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct Attachments {
     forwarding: Forwarding,
+
     sessions: sessions::Service,
+
     copy: copy::Service,
 }
 
@@ -52,8 +54,11 @@ impl Attachments {
 
 pub(crate) struct Control<'a> {
     boot: &'a BootConfig,
+
     transport: &'a Transport,
+
     agent: &'a mut Agent,
+
     attachments: Option<Attachments>,
 }
 

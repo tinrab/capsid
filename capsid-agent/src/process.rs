@@ -47,21 +47,28 @@ const PATH: &str = "/bin:/usr/bin";
 
 pub(crate) struct LaunchContext {
     pub identity: Identity,
+
     pub settings: ProcessSettings,
+
     pub env: BTreeMap<String, String>,
 }
 
 #[derive(Default)]
 struct Output {
     stdout: Vec<u8>,
+
     stderr: Vec<u8>,
+
     truncated: bool,
+
     drained: usize,
 }
 
 pub(crate) struct Process {
     pub pid: Pid,
+
     pub outcome: Option<ExitOutcome>,
+
     output: Arc<Mutex<Output>>,
 }
 
@@ -96,6 +103,7 @@ impl Process {
 #[derive(Default)]
 pub(crate) struct LogBuffer {
     bytes: VecDeque<u8>,
+
     end: u64,
 }
 
@@ -104,6 +112,7 @@ pub(crate) struct LogBuffer {
 #[derive(Clone)]
 pub(crate) struct Sink {
     buffer: Arc<Mutex<LogBuffer>>,
+
     prefix: Option<String>,
 }
 
@@ -136,6 +145,7 @@ impl Sink {
 // processes that write at once stay apart in the log.
 struct Lines {
     prefix: Vec<u8>,
+
     pending: Vec<u8>,
 }
 
@@ -220,13 +230,17 @@ pub(crate) fn command(argv: &[String]) -> Command {
 // prepared before fork so that `enter` neither allocates nor locks.
 pub(crate) struct Confinement {
     root: &'static CStr,
+
     identity: Identity,
+
     // On the host the namespace maps only root, and the kernel refuses
     // `setgroups` in it, so the process keeps the agent's credentials.
     switch: bool,
+
     // Under gVisor the agent holds `CAP_SYS_ADMIN` only to mount datasets;
     // its processes run without it, as in a container.
     drop_admin: bool,
+
     directory: CString,
 }
 
