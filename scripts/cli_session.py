@@ -294,11 +294,7 @@ class CliSession:
         connection = UnixHTTP(self.socket_path)
         try:
             connection.request("GET", "/v1/health")
-            response = connection.getresponse()
-            return (
-                response.status == 200
-                and json.loads(response.read())["api_version"] == 1
-            )
+            return connection.getresponse().status == 200
         finally:
             connection.close()
 
