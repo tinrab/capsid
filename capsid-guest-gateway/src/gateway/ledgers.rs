@@ -8,8 +8,10 @@ use axum::{
     response::Response,
 };
 use capsid_error::{Error, Result};
-use capsid_model::ledger::{Access, Binding, Writer};
-use serde::Serialize;
+use capsid_model::{
+    guest_api::BoundLedger,
+    ledger::{Access, Binding, Writer},
+};
 
 use crate::{
     GuestOperation,
@@ -23,14 +25,7 @@ use crate::{
     },
 };
 
-#[derive(Serialize)]
-pub(crate) struct LedgerBinding {
-    name: String,
-
-    access: Access,
-}
-
-pub(crate) async fn list(State(context): State<Arc<Context>>) -> Json<Vec<LedgerBinding>> {
+pub(crate) async fn list(State(context): State<Arc<Context>>) -> Json<Vec<BoundLedger>> {
     Json(bindings(&context))
 }
 
@@ -178,14 +173,14 @@ pub(crate) async fn get_snapshot(
         .await)
 }
 
-pub(crate) fn bindings(context: &Context) -> Vec<LedgerBinding> {
+pub(crate) fn bindings(context: &Context) -> Vec<BoundLedger> {
     context
         .attempt
         .instance
         .spec
         .ledgers
         .iter()
-        .map(|binding| LedgerBinding {
+        .map(|binding| BoundLedger {
             name: binding.name.as_str().to_owned(),
             access: binding.access,
         })

@@ -230,7 +230,7 @@ async fn test_the_runtime_provides_the_web_apis() -> Result {
 async fn test_a_cleared_timer_frees_its_place() -> Result {
     let pool = pool()?;
     let source = format!(
-        r#"export default {{
+        r"export default {{
             async fetch() {{
                 for (let count = 0; count <= {MAX_TIMERS}; count++)
                     clearTimeout(setTimeout(() => {{}}, 30_000));
@@ -244,7 +244,7 @@ async fn test_a_cleared_timer_frees_its_place() -> Result {
                 }});
                 return new Response(`${{ticks}}`);
             }},
-        }};"#
+        }};"
     );
     assert_eq!(body(&respond(&pool, &source, "/").await?), "1");
     Ok(())

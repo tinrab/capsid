@@ -21,7 +21,7 @@ fn capacity(node: capsid_model::NodeId, cpu: usize, memory: u64) -> Result<Vec<C
     Ok(vec![Candidate {
         node,
         report: serde_json::from_value(serde_json::json!({
-            "id":node,"boot_id":"test","architecture":"x86_64","operating_system":"linux",
+            "id":node,"boot_id":BootId::new(),"architecture":"x86_64","operating_system":"linux",
             "runtimes":["firecracker"],"mode":"confined","settled_at":0,"capabilities":["execution"],
             "scheduling":{"labels":{},"public_egress":false,"overhead_mib":128,"public_egress_mib":256},
             "capacity":{"logical_cpus":cpu,"vcpus":cpu,"memory_total_mib":memory,"memory_available_mib":memory,"storage_total_bytes":8u64<<30,"storage_available_bytes":8u64<<30,"checkpoint_total_bytes":0,"checkpoint_free_bytes":0}

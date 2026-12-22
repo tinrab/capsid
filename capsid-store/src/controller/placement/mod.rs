@@ -222,19 +222,33 @@ pub(crate) fn leaving(connection: &Connection, node: NodeId) -> Result<bool> {
         || failure::unavailable(connection, node)?.is_some())
 }
 
-// The worker for a new instance among `allowed`, with room left for what goes
+// A new instance that waits for a worker among `allowed`.
+pub(crate) struct Incoming<'a> {
+    pub(crate) project: ProjectId,
+
+    pub(crate) request: RequestId,
+
+    pub(crate) spec: &'a InstanceSpec,
+
+    pub(crate) allowed: BTreeSet<NodeId>,
+}
+
+// The worker for a new instance, with room left for what goes
 // before it. A refusal for lack of room names the instances of a lower priority
 // whose stop would make it, unless the request already holds a worker.
 pub(crate) fn select(
     connection: &Connection,
     queue: &Queue,
-    project: ProjectId,
-    request: RequestId,
-    spec: &InstanceSpec,
+    incoming: Incoming<'_>,
     candidates: &[Candidate],
-    allowed: BTreeSet<NodeId>,
     now: UnixMillis,
 ) -> Result<Placed> {
+    let Incoming {
+        project,
+        request,
+        spec,
+        allowed,
+    } = incoming;
     let subject = Subject {
         project,
         request: Some(request),
@@ -337,16 +351,17 @@ pub(crate) fn select_worker(
     spec: &InstanceSpec,
     candidates: &[Candidate],
 ) -> Result<NodeId> {
-    let nodes = candidates.iter().map(|candidate| candidate.node).collect();
-    let project = ProjectId::DEFAULT;
+    let incoming = Incoming {
+        project: ProjectId::DEFAULT,
+        request,
+        spec,
+        allowed: candidates.iter().map(|candidate| candidate.node).collect(),
+    };
     match select(
         connection,
         &Queue::default(),
-        project,
-        request,
-        spec,
+        incoming,
         candidates,
-        nodes,
         UnixMillis::now(),
     )? {
         Placed::Worker(choice) => Ok(choice.node),

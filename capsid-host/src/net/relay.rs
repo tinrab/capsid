@@ -13,7 +13,7 @@ use tokio::{
     time::{self, Instant},
 };
 
-use crate::{Error, timed_out, with_deadline};
+use crate::{Result, timed_out, with_deadline};
 
 // Every hop closes a connection that is silent for this long.
 pub const IDLE_TIMEOUT: Duration = Duration::from_mins(5);
@@ -222,7 +222,7 @@ where
 // Copies each direction and half-closes its destination at EOF. Once one
 // direction ends, the other has `drain` to finish, so a peer that keeps its
 // write half open cannot hold the stream.
-pub async fn relay_with_drain<A, B>(left: A, right: B, drain: Duration) -> Result<(), Error>
+pub async fn relay_with_drain<A, B>(left: A, right: B, drain: Duration) -> Result<()>
 where
     A: AsyncRead + AsyncWrite + Unpin,
     B: AsyncRead + AsyncWrite + Unpin,

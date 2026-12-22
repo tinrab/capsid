@@ -548,7 +548,7 @@ fn test_a_sandbox_with_storage_starts_elsewhere_when_its_worker_is_gone() -> Res
     assert_eq!(fixture.advance(10)?.durable.generation, 1);
 
     // The worker's routes seat the key's sandbox, in the key's shard.
-    let (_, _, seats) = durable_routes(&fixture.store.connection, node())?;
+    let seats = durable_routes(&fixture.store.connection, node())?.seats;
     assert_eq!(seats.len(), 1);
     assert_eq!(seats[0].instance, instance.id);
     assert_eq!(seats[0].shard, Some(durable::shard_of("room-1", 4)));
@@ -590,7 +590,7 @@ fn test_a_sandbox_with_storage_starts_elsewhere_when_its_worker_is_gone() -> Res
     assert_eq!(current.worker, other_node());
     assert_eq!(moved.durable.generation, 2);
     assert_eq!(moved.durable.state, State::Starting);
-    let (_, _, seats) = durable_routes(&fixture.store.connection, node())?;
+    let seats = durable_routes(&fixture.store.connection, node())?.seats;
     assert_eq!(seats, [] as [Seat; 0]);
 
     // The old instance stops when its worker is back, and is then removed.

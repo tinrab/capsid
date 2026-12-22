@@ -239,11 +239,11 @@ curl --unix-socket /run/capsid/capsid.sock http://capsid/v1/kms/orders \
 
 A sandbox issues certificates from the [authorities](/docs/reference/ca) in its `ca` setting, and from those its `[[identity.certificates]]` name, for the names listed there.
 
-| Request                      | Does                                                                                                                                                                            |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Request                      | Does                                                                                                                                                                         |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `POST /v1/ca/NAME/issue`     | Takes `names`, or `csr` in PEM, and optionally `lifetime_seconds`. Returns `certificate`, `key` (without a CSR), `bundle`, and `expires_at`                                  |
 | `POST /v1/ca/NAME/sign-host` | For an SSH authority: takes `public_key`, an `authorized_keys` line, `principals`, the host names, and optionally `lifetime_seconds`. Returns `certificate` and `expires_at` |
-| `GET /v1/ca/NAME/bundle`     | Returns `bundle`, the roots in PEM                                                                                                                                              |
+| `GET /v1/ca/NAME/bundle`     | Returns `bundle`, the roots in PEM                                                                                                                                           |
 
 A `trust` binding gets 403 for `issue`.
 

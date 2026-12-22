@@ -5,7 +5,7 @@ use capsid_core::{
     Category,
     units::{KIB, MIB},
 };
-use capsid_error::Error;
+use capsid_error::{Error, Result};
 use capsid_model::{
     AttemptId, CallId, Instance, InstanceId, LedgerId, NodeId, ProjectId, RequestId, TicketId,
     WorkspaceAttachmentId, WorkspaceGrantId, cluster::WorkerSession, logs::LogStream,
@@ -61,7 +61,7 @@ impl Destination {
     }
 
     // The attempt a ticket leads to; a worker's own operations name none.
-    pub fn attempt(&self) -> Result<&Target, Error> {
+    pub fn attempt(&self) -> Result<&Target> {
         match self {
             Self::Attempt(target) => Ok(target),
             Self::Worker { .. } => Err(Error::denied("the attachment names no attempt")),

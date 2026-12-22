@@ -25,8 +25,7 @@ fn setup() -> Result<(tempfile::TempDir, ControllerStore, Workload, Authority)> 
         "name":"workers", "kind":"service", "image":"fixture", "egress":"none", "replicas":2,
         "autoscale":{"source":{"kind":"queue","capacity_per_replica":1,"report_ttl_ms":5000,"idle_timeout_ms":10000}}
     }))?;
-    let workload =
-        store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
+    let workload = store.deploy_workload(RequestId::new(), Valid::create(spec)?, time(0))?;
     let registered = store.put_autoscale_queue(
         "workers",
         &Mutation {
@@ -356,23 +355,19 @@ fn test_queue_mutation_receipt_cannot_take_over_a_reused_workload_name() -> Resu
         "name":"workers", "kind":"service", "image":"fixture", "egress":"none", "replicas":2,
         "autoscale":{"source":{"kind":"queue","capacity_per_replica":1,"report_ttl_ms":5000,"idle_timeout_ms":10000}}
     }))?;
-    let removed = store.remove_workload("workers", RequestId::new(), false, UnixMillis::now())?;
+    let removed = store.remove_workload("workers", RequestId::new(), false, time(1))?;
     for replica in &removed.replicas {
         store.observe_replica(
             workload.id,
             replica.id,
             &replica.state,
             ReplicaState::Removed,
-            UnixMillis::now(),
+            time(1),
         )?;
     }
-    store.finish_workload_removal(workload.id, UnixMillis::now())?;
+    store.finish_workload_removal(workload.id, time(1))?;
     specification.replicas = 1;
-    let next = store.deploy_workload(
-        RequestId::new(),
-        Valid::create(specification)?,
-        UnixMillis::now(),
-    )?;
+    let next = store.deploy_workload(RequestId::new(), Valid::create(specification)?, time(1))?;
     assert_ne!(next.id, workload.id);
     assert_eq!(
         store.put_autoscale_queue("workers", &replacement, time(2))?,

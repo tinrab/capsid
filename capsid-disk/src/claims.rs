@@ -247,10 +247,12 @@ pub fn collect_attempt(root: &StateRoot, attempt: AttemptId) -> Result<()> {
         }
 
         fs::remove_file(path)?;
-        capsid_host::sync_directory(&directory)?;
     }
 
-    capsid_host::sync_directory(&directory)?;
+    // A removal before this one may have crashed ahead of its sync.
+    if directory.try_exists()? {
+        capsid_host::sync_directory(&directory)?;
+    }
     Ok(())
 }
 

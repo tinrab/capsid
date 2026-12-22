@@ -10,14 +10,19 @@ use capsid_authority::READ_WAIT_TIMEOUT;
 use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_host::net;
-use capsid_model::{AttemptId, RequestId, kind::OWNER_HEADER, logs::LogStream, workload::Spec};
+use capsid_model::{
+    AttemptId, RequestId,
+    guest_api::{Child, ChildCommand, ChildLogs, CommandStatus},
+    kind::OWNER_HEADER,
+    logs::LogStream,
+    workload::Spec,
+};
 use capsid_protocol::GuestResult;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use tokio::time::Instant;
 
 use crate::{
     ChildOperation, GuestOperation, GuestReply,
-    children::{Child, ChildCommand, ChildLogs},
     gateway::{
         ATTACH_INTERVAL, Context, MAX_COMMAND_BYTES, MAX_DEFINITION_BYTES, ask,
         request::{Parameters, Reply, deadline, json_body, long_poll, parameters, request_id},
@@ -56,14 +61,6 @@ pub(crate) struct CommandParameters {
     attempt: Option<AttemptId>,
 
     wait_ms: Option<u64>,
-}
-
-#[derive(Serialize)]
-pub(crate) struct CommandStatus {
-    request: RequestId,
-
-    #[serde(flatten)]
-    command: ChildCommand,
 }
 
 pub(crate) async fn list(State(context): State<Arc<Context>>) -> Reply<Vec<Child>> {
@@ -183,7 +180,7 @@ pub(crate) async fn exec(
         return Err(Error::invalid("command needs at least an executable"));
     }
 
-    let deadline = deadline(wait_ms.unwrap_or(millis(READ_WAIT_TIMEOUT)));
+    let deadline = deadline(wait_ms.unwrap_or_else(|| millis(READ_WAIT_TIMEOUT)));
     let started = command_state(
         &context,
         ChildOperation::Exec {
@@ -261,7 +258,10 @@ async fn command_result(
         |command| !matches!(command, ChildCommand::Running { .. }),
     )
     .await?;
-    Ok(Json(CommandStatus { request, command }))
+    Ok(Json(CommandStatus {
+        request_id: request,
+        command,
+    }))
 }
 
 async fn child<T: TryFrom<GuestReply, Error = Error>>(

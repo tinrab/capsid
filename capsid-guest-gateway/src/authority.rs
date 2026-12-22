@@ -20,6 +20,7 @@ use capsid_model::{
     durable::SandboxCall,
     event::{self, DEFAULT_LIMIT, MAX_LIMIT},
     function::Next,
+    guest_api::{Broker, Upstream},
     kind::Reconciler,
     kms, ledger,
     script::{self, Claimed, Script},
@@ -31,7 +32,7 @@ use capsid_workload::functions::{self, Step};
 use tokio::time::{self, Instant};
 
 use crate::{
-    Admitted, Broker, BucketOperation, CaOperation, FunctionOperation, GuestCall, GuestOperation,
+    Admitted, BucketOperation, CaOperation, FunctionOperation, GuestCall, GuestOperation,
     GuestReply, KindOperation, Reach, ScriptOperation, children,
 };
 
@@ -69,14 +70,11 @@ pub fn execute(
     }
 
     // A guest acts in its instance's project: the images, receipts, and
-    // records its calls name resolve there. Guest calls arrive unscoped, and
-    // the worker's dispatch reuses the store, so the scope is put back.
-    let previous = store.scope();
-    store.set_scope(Scope::Project(instance.project));
-    let reply = acting(store, &instance, call.script.as_deref())
-        .and_then(|caller| dispatch(root, store, keyring, &caller, &call.operation, now));
-    store.set_scope(previous);
-    reply
+    // records its calls name resolve there. Guest calls arrive unscoped.
+    store.in_scope(Scope::Project(instance.project), |store| {
+        let caller = acting(store, &instance, call.script.as_deref())?;
+        dispatch(root, store, keyring, &caller, &call.operation, now)
+    })
 }
 
 // Who a guest call acts as: its instance, or the script of the instance's
@@ -427,12 +425,11 @@ fn bound(
 }
 
 fn buckets(store: &ControllerStore, caller: &Caller<'_>) -> Result<Vec<Bucket>> {
-    let names: BTreeSet<&Name> = match &caller.script {
-        Some((_, spec)) => spec.buckets.values().collect(),
-        None => {
-            let bindings = &caller.instance.spec.buckets;
-            bindings.iter().map(|binding| &binding.name).collect()
-        }
+    let names: BTreeSet<&Name> = if let Some((_, spec)) = &caller.script {
+        spec.buckets.values().collect()
+    } else {
+        let bindings = &caller.instance.spec.buckets;
+        bindings.iter().map(|binding| &binding.name).collect()
     };
     names
         .into_iter()
@@ -877,7 +874,10 @@ fn brokers(store: &ControllerStore, instance: &Instance, now: UnixMillis) -> Res
         .map(|(name, broker)| Broker {
             url: format!("http://{PROXY_ADDRESS}/broker/{name}"),
             name,
-            upstream: broker.route.upstream,
+            upstream: Upstream {
+                host: broker.route.upstream.host.to_string(),
+                port: broker.route.upstream.port,
+            },
             methods: broker.route.methods,
             paths: broker.route.paths,
             usage: broker.usage,

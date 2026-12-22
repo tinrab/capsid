@@ -112,7 +112,7 @@ mod tests {
         assert_eq!(left.with(|| Ok(21), |store| Ok(*store))?, None);
 
         // It returns, and opens again.
-        assert!(slots.keep(|_| true).is_empty());
+        assert_eq!(slots.keep(|_| true), [] as [(u8, u32); 0]);
         assert_eq!(left.with(|| Ok(22), |store| Ok(*store))?, Some(22));
         Ok(())
     }

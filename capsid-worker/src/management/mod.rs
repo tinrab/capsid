@@ -412,7 +412,7 @@ impl Controller {
         result.map(|_| ())
     }
 
-    fn advance(&mut self, job: &mut Job, worker: &mut Worker) -> Result<bool> {
+    fn advance(&self, job: &mut Job, worker: &mut Worker) -> Result<bool> {
         let phase = job.phase;
         let had_error = job.error.is_some();
         if !job.terminated() {
@@ -431,7 +431,7 @@ impl Controller {
         self.collect(job, phase)
     }
 
-    fn watch(&mut self, job: &mut Job, worker: &mut Worker) -> Result<ControlFlow<()>> {
+    fn watch(&self, job: &mut Job, worker: &mut Worker) -> Result<ControlFlow<()>> {
         let id = job.config.attempt;
         let directory = self.root.attempt(id);
         files::private_directory(&directory)?;

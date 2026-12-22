@@ -622,11 +622,11 @@ A refused operation, such as `decrypt` through an `encrypt` binding, raises `cap
 
 A `CertificateAuthority` issues from a [certificate authority](/docs/reference/ca) the sandbox binds.
 
-| Method                                        | Does                                                                                         |
-| --------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Method                                        | Does                                                                                      |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | `issue(names=None, csr=None, lifetime=None)`  | Returns `Issued` with `certificate`, `key` (`None` for a CSR), `bundle`, and `expires_at` |
-| `sign_host(public_key, names, lifetime=None)` | Returns an SSH host certificate for the key, a line for `<key>-cert.pub`                     |
-| `bundle()`                                    | Returns the roots in PEM                                                                     |
+| `sign_host(public_key, names, lifetime=None)` | Returns an SSH host certificate for the key, a line for `<key>-cert.pub`                  |
+| `bundle()`                                    | Returns the roots in PEM                                                                  |
 
 `lifetime` is in seconds.
 

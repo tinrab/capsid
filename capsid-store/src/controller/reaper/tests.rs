@@ -237,14 +237,16 @@ fn test_a_removed_network_entry_stays_while_a_pool_or_a_policy_names_it() -> Res
     let kept = |store: &ControllerStore| -> Result<Vec<String>> {
         Ok(records::values(
             &store.connection,
-            "SELECT id FROM egress_catalog ORDER BY rowid",
+            "SELECT id FROM egress_catalog ORDER BY id",
             [],
         )?)
     };
 
     store.reap_removed(at(0))?;
     store.reap_removed(at(REMOVED_RETENTION_MS))?;
-    assert_eq!(kept(&store)?, [policy, route]);
+    let mut named = [policy, route];
+    named.sort();
+    assert_eq!(kept(&store)?, named);
 
     let tx = store.connection.write()?;
     tx.execute("DELETE FROM sandbox_pools", [])?;
@@ -252,6 +254,6 @@ fn test_a_removed_network_entry_stays_while_a_pool_or_a_policy_names_it() -> Res
     // The route goes once no policy names it any more.
     store.reap_removed(at(REMOVED_RETENTION_MS))?;
     store.reap_removed(at(REMOVED_RETENTION_MS))?;
-    assert!(kept(&store)?.is_empty());
+    assert_eq!(kept(&store)?, [] as [String; 0]);
     Ok(())
 }

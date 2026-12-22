@@ -25,7 +25,7 @@ use crate::{
             get_intent, insert_instance, insert_operation, update_instance, update_intent,
         },
         job_groups, ledgers,
-        placement::{self, Placed, Refused},
+        placement::{self, Incoming, Placed, Refused},
         pools, private_network,
         projects::{self, policy, quota},
         volumes::{
@@ -813,7 +813,13 @@ fn place(
                 .map(|candidate| candidate.node)
                 .filter(|node| target.is_none_or(|target| *node == target))
                 .collect();
-            match placement::select(tx, queue, project, request, spec, candidates, allowed, now)? {
+            let incoming = Incoming {
+                project,
+                request,
+                spec,
+                allowed,
+            };
+            match placement::select(tx, queue, incoming, candidates, now)? {
                 Placed::Worker(choice) => choice,
                 Placed::Refused(mut refused) => {
                     // A worker named outright is not one to make room on.

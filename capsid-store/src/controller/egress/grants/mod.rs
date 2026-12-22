@@ -7,10 +7,11 @@ use std::time::Duration;
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_egress::{
     access::{Definition, Limits, Policy},
-    grants::{Action, Grant, Handle, Reply, Reservation, Response, Scope, State, Target, Usage},
+    grants::{Action, Grant, Handle, Reply, Reservation, Response, Scope, State, Target},
 };
 use capsid_model::{
-    AttemptId, DesiredState, EgressGrantId, Instance, ObservedState, RequestId, time::UnixMillis,
+    AttemptId, DesiredState, EgressGrantId, Instance, ObservedState, RequestId, egress::Usage,
+    time::UnixMillis,
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -34,7 +35,7 @@ const PUT_OPERATION: &str = "
         record = excluded.record";
 
 const PENDING_OPERATIONS: &str = "
-    SELECT record FROM egress_operations WHERE grant_id = ?1 AND state != 'closed' LIMIT 65";
+    SELECT record FROM egress_operations WHERE grant_id = ?1 AND state != 'closed' LIMIT ?2";
 
 const MAX_PENDING_OPERATIONS: usize = 64;
 

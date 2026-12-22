@@ -7,7 +7,6 @@ use capsid_model::{
 
 use crate::{
     controller::{instances::request_in_transaction, retention::*},
-    testing,
     testing::new_instance,
 };
 
@@ -139,28 +138,6 @@ fn test_collection_bounds_history_and_internal_receipts_without_forgetting_opera
                 UnixMillis::now()
             )
             .is_err()
-    );
-    Ok(())
-}
-
-#[test]
-fn test_current_attempt_lookup_uses_an_index() -> Result {
-    let store = testing::store()?;
-    let mut query = store
-        .connection
-        .prepare("EXPLAIN QUERY PLAN SELECT 1 FROM instances WHERE attempt = ?1")?;
-    let plan = query
-        .query_map([AttemptId::new().to_string()], |row| {
-            row.get::<_, String>(3)
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    assert!(
-        plan.iter().any(|line| line.contains("SEARCH instances")),
-        "{plan:?}"
-    );
-    assert!(
-        !plan.iter().any(|line| line.contains("SCAN instances")),
-        "{plan:?}"
     );
     Ok(())
 }

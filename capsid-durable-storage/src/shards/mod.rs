@@ -30,7 +30,8 @@ use crate::{
     KeyName, ShardKey,
     keys::Keys,
     replica::{
-        self, ClaimRound, CommitRound, Next, ObjectClaim, Outcome, Reply, Request, Routed, Transfer,
+        self, ClaimRound, CommitRound, CopyStep, ObjectClaim, Outcome, Reply, Request, Routed,
+        Transfer,
     },
     shard::{Applied, ObjectFile, ShardStore, Stored, Version, Writer, object_name, remove_others},
 };
@@ -394,7 +395,7 @@ impl Shards {
         claim: u64,
         base: Option<Version>,
         round: CommitRound,
-        first: Next,
+        first: Option<Outcome>,
     ) -> Result<()> {
         let apply = Request::Apply {
             generation: route.generation,
@@ -403,7 +404,6 @@ impl Shards {
             commit: Arc::clone(commit),
         };
         let targets = round.targets();
-        let outstanding = targets.len();
         let (sent, replies) = mpsc::unbounded_channel();
         for node in targets {
             self.deliver(node, apply.clone(), REQUEST_TIMEOUT, sent.clone());
@@ -418,8 +418,6 @@ impl Shards {
             round,
             sent,
             replies,
-            outstanding,
-            behind: Vec::new(),
         };
         task::spawn(follow.run(first, outcome));
         let outcome = done
@@ -644,7 +642,7 @@ impl Shards {
         let round = CommitRound::new(None, &route.replicas);
         let claim = held.writer.claim;
         let replicated = self
-            .replicate(route, &commit, claim, base, round, Next::Wait)
+            .replicate(route, &commit, claim, base, round, None)
             .await;
         let mut objects = lock(&self.0.objects);
         match replicated {
@@ -1099,70 +1097,42 @@ struct Follow {
     sent: mpsc::UnboundedSender<Answer>,
 
     replies: mpsc::UnboundedReceiver<Answer>,
-
-    outstanding: usize,
-
-    behind: Vec<NodeId>,
 }
 
 impl Follow {
-    async fn run(mut self, first: Next, outcome: oneshot::Sender<Outcome>) {
-        let mut outcome = Some(outcome);
-        let mut next = first;
+    async fn run(mut self, first: Option<Outcome>, outcome: oneshot::Sender<Outcome>) {
+        let mut waiter = Some(outcome);
+        let mut decided = first;
         loop {
-            match next {
-                Next::Done(done) => {
-                    if let Some(outcome) = outcome.take() {
-                        let _ = outcome.send(done);
-                    }
-                }
-                Next::Copy(node) => self.behind.push(node),
-                Next::Wait => {}
+            if let Some(outcome) = decided.take()
+                && let Some(waiter) = waiter.take()
+            {
+                let _ = waiter.send(outcome);
             }
 
-            next = Next::Wait;
-            if let Some(source) = self.source()
-                && let Some(node) = self.behind.pop()
-            {
+            if let Some(CopyStep { source, target }) = self.round.next_copy() {
                 let copy = self
                     .shards
                     .copy_from(&self.route, source, &self.key, self.writer);
                 match copy.await {
                     Ok(Some(request)) => {
-                        self.outstanding += 1;
                         self.shards
-                            .deliver(node, request, COPY_TIMEOUT, self.sent.clone());
+                            .deliver(target, request, COPY_TIMEOUT, self.sent.clone());
                     }
-                    _ => next = self.round.receive(node, None),
+                    _ => decided = self.round.receive(target, None),
                 }
 
                 continue;
             }
 
-            if self.outstanding == 0 {
-                // No replica took the commit, so those behind get no copy.
-                match self.behind.pop() {
-                    Some(node) => {
-                        next = self.round.receive(node, None);
-                        continue;
-                    }
-                    None => return,
-                }
+            if !self.round.is_waiting() {
+                return;
             }
 
             let Some((node, reply)) = self.replies.recv().await else {
                 return;
             };
-            self.outstanding -= 1;
-            next = self.round.receive(node, reply.as_ref().ok());
-        }
-    }
-
-    // Where a replica that is behind copies the object from.
-    fn source(&self) -> Option<NodeId> {
-        match self.route.fencing {
-            Fencing::Shard => self.shards.node().ok(),
-            Fencing::Key => self.round.holder(),
+            decided = self.round.receive(node, reply.as_ref().ok());
         }
     }
 }

@@ -760,8 +760,10 @@ impl ControllerStore {
             }
         }
 
-        (routes.durables, routes.removed_durables, routes.seats) =
-            durables::durable_routes(&self.connection, node)?;
+        let durables = durables::durable_routes(&self.connection, node)?;
+        routes.durables = durables.routes;
+        routes.removed_durables = durables.removed;
+        routes.seats = durables.seats;
         routes.sleepers = self.sleeping_publishers(node)?;
         (routes.ledgers, routes.held_ledgers) = ledgers::ledger_routes(&self.connection, node)?;
         let here: BTreeSet<InstanceId> = parties

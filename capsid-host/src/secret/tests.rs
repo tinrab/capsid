@@ -161,7 +161,10 @@ fn test_different_key_cannot_decrypt_and_error_contains_no_value() -> testing::R
         .open(context()?, &envelope)
         .err()
         .ok_or_else(|| io::Error::other("expected authentication rejection"))?;
-    assert_eq!(error.to_string(), "secret authentication failed");
+    assert_eq!(
+        error.to_string(),
+        "a sealed secret does not open under its key"
+    );
     Ok(())
 }
 

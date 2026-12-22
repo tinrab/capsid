@@ -7,7 +7,8 @@ use capsid_host::StateRoot;
 use capsid_identity::PeerDigest;
 use capsid_model::{
     AgentId, AgentTag, EgressPolicy, Instance, InstanceSpec, NodeId, ObservedState, OperationKind,
-    RequestId, Valid, cluster::WorkerSession, execution::Command, time::UnixMillis, versions,
+    RequestId, Valid, cluster::WorkerSession, egress, execution::Command, time::UnixMillis,
+    versions,
 };
 use capsid_placement::node::Capability;
 use capsid_store::testing::{new_instance, reporting, spec, valid_name};
@@ -224,7 +225,7 @@ fn test_original_owner_cleanup_survives_replacement_on_another_node_without_rest
     let old = fixture.store.find_egress_grant(handle.grant)?;
     assert_eq!(
         old.usage,
-        grants::Usage {
+        egress::Usage {
             requests: 1,
             bytes: 17,
             active: 0

@@ -327,15 +327,12 @@ pub(crate) fn serve(
     })
 }
 
-// What the owner's worker does next for one commit.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Next {
-    Wait,
+// A whole copy of an object that `target` takes from `source`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CopyStep {
+    pub(crate) source: NodeId,
 
-    // Send the replica the object's whole file, since it is behind.
-    Copy(NodeId),
-
-    Done(Outcome),
+    pub(crate) target: NodeId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -376,6 +373,10 @@ pub(crate) struct CommitRound {
 
     pending: BTreeSet<NodeId>,
 
+    // The pending replicas that answered they are behind, until each gets a
+    // copy.
+    behind: BTreeSet<NodeId>,
+
     refused: Option<u64>,
 
     done: bool,
@@ -388,6 +389,7 @@ impl CommitRound {
             replicas: replicas.to_vec(),
             holders: BTreeSet::new(),
             pending: replicas.iter().copied().collect(),
+            behind: BTreeSet::new(),
             refused: None,
             done: false,
         }
@@ -402,16 +404,30 @@ impl CommitRound {
             .collect()
     }
 
-    // A replica that holds the commit, to copy the object from.
-    pub(crate) fn holder(&self) -> Option<NodeId> {
-        self.holders.first().copied()
+    // Where a replica that is behind copies the object from: the owner's
+    // worker, or for a key's sandbox a replica that took the commit.
+    fn source(&self) -> Option<NodeId> {
+        self.local.or_else(|| self.holders.first().copied())
     }
 
-    // Takes a replica's answer, or `None` when it could not be reached. A
-    // replica that is behind gets its copy even after the commit is durable.
-    pub(crate) fn receive(&mut self, from: NodeId, reply: Option<&Reply>) -> Next {
+    // The next replica to send a copy, even after the commit is durable. One
+    // that is behind waits here until a replica can give the copy.
+    pub(crate) fn next_copy(&mut self) -> Option<CopyStep> {
+        let source = self.source()?;
+        let target = self.behind.pop_first()?;
+        Some(CopyStep { source, target })
+    }
+
+    // Whether a replica still has to answer.
+    pub(crate) fn is_waiting(&self) -> bool {
+        self.pending != self.behind
+    }
+
+    // Takes a replica's answer, or `None` when it could not be reached, and
+    // returns the outcome once.
+    pub(crate) fn receive(&mut self, from: NodeId, reply: Option<&Reply>) -> Option<Outcome> {
         if !self.pending.contains(&from) {
-            return Next::Wait;
+            return None;
         }
 
         match reply {
@@ -419,7 +435,9 @@ impl CommitRound {
                 self.holders.insert(from);
                 self.pending.remove(&from);
             }
-            Some(Reply::Behind) if Some(from) != self.local => return Next::Copy(from),
+            Some(Reply::Behind) if Some(from) != self.local => {
+                self.behind.insert(from);
+            }
             Some(Reply::Refused { generation }) => {
                 self.refused = Some(self.refused.unwrap_or_default().max(*generation));
                 self.pending.remove(&from);
@@ -429,19 +447,18 @@ impl CommitRound {
             }
         }
 
-        if self.done {
-            return Next::Wait;
-        }
-        self.settle()
+        if self.done { None } else { self.settle() }
     }
 
-    fn settle(&mut self) -> Next {
+    fn settle(&mut self) -> Option<Outcome> {
         let needed = majority(self.replicas.len());
         let anchored = self.local.is_none_or(|local| self.holders.contains(&local));
+        // Replicas that are behind can still take the commit from a source.
+        let undecided = self.is_waiting() || !self.behind.is_empty() && self.source().is_some();
         let outcome = if anchored && self.holders.len() >= needed {
             Outcome::Durable
-        } else if !self.pending.is_empty() {
-            return Next::Wait;
+        } else if undecided {
+            return None;
         } else if let Some(generation) = self.refused {
             Outcome::Fenced { generation }
         } else {
@@ -451,7 +468,7 @@ impl CommitRound {
             }
         };
         self.done = true;
-        Next::Done(outcome)
+        Some(outcome)
     }
 }
 

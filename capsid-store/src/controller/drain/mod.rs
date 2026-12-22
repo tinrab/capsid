@@ -17,7 +17,7 @@ use crate::{
     controller::{
         ControllerStore,
         dispatch::departures,
-        failure, functions, ledgers, pools, relocations,
+        failure, functions, jobs, ledgers, pools, relocations,
         volumes::references::movable,
         workloads::{self, budget},
     },
@@ -328,7 +328,7 @@ impl ControllerStore {
         };
         let workload = self.find_workload(id)?;
         if let Some(job) = workload.job {
-            let run = self.find_job_run(workload.id, job)?;
+            let run = jobs::find(&self.connection, job)?;
             return Ok(Blocker::Job {
                 instance: instance.id,
                 active: !matches!(run.state, State::Unknown { .. } | State::Finished { .. }),

@@ -106,7 +106,7 @@ fn run(listener: &UnixListener, vmm: u32, mut pieces: Pieces) -> Result<()> {
     match pidfd_send_signal(&process, Signal::KILL) {
         Ok(()) | Err(Errno::SRCH) => {}
         Err(kill) => {
-            diagnostic::error!("the page server could not kill its VMM: {}", kill.report())
+            diagnostic::error!("the page server could not kill its VMM: {}", kill.report());
         }
     }
 

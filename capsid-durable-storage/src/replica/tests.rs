@@ -406,8 +406,8 @@ impl World {
                 ..
             } => {
                 let (node, key, version, late) = (*node, *key, *version, *late);
-                let next = round.receive(from, reply.as_ref());
-                self.commit_step(job, node, key, version, late, next)
+                let outcome = round.receive(from, reply.as_ref());
+                self.commit_step(job, node, key, version, late, outcome)
             }
             Job::Claim { done: true, .. } => Ok(()),
             Job::Claim { .. } => self.claim_step(job, from, reply),
@@ -421,68 +421,57 @@ impl World {
         key: &'static str,
         version: Version,
         late: bool,
-        next: Next,
+        outcome: Option<Outcome>,
     ) -> Result {
-        match next {
-            Next::Wait => Ok(()),
-            Next::Copy(target) => {
-                self.stats.copies += 1;
-                let generation = self.node(node)?.route.generation;
-                // With key fencing, a replica that took the commit sends its
-                // copy, as `Shards` fetches it.
-                let source = match (self.fencing, &self.jobs[job]) {
-                    (Fencing::Key, Job::Commit { round, .. }) => round.holder(),
-                    _ => Some(node),
-                };
-                let copy = match source {
-                    Some(source) => self.node(source)?.store.export(&object_name(key))?,
-                    None => None,
-                };
-                if let Some(copy) = copy {
-                    self.send(
-                        node,
-                        target,
-                        job,
-                        Request::Install {
-                            class: self.class,
-                            shard: SHARD,
-                            generation,
-                            name: object_name(key),
-                            writer: Some(version.writer()),
-                            copy: Arc::new(copy),
-                        },
-                    )
-                } else {
-                    self.local.push_back((job, target, None));
-                    Ok(())
-                }
+        if let Some(outcome) = outcome {
+            if let Job::Commit { done, .. } = &mut self.jobs[job] {
+                *done = true;
             }
-            Next::Done(outcome) => {
-                if let Job::Commit { done, .. } = &mut self.jobs[job] {
-                    *done = true;
+            let held = self.node(node)?.held.get_mut(key);
+            if outcome == Outcome::Durable {
+                if late {
+                    return Err(format!(
+                        "commit {version:?} of {key} was acknowledged although a newer claim had finished before it started"
+                    )
+                    .into());
                 }
-                let held = self.node(node)?.held.get_mut(key);
-                if outcome == Outcome::Durable {
-                    if late {
-                        return Err(format!(
-                            "commit {version:?} of {key} was acknowledged although a newer claim had finished before it started"
-                        )
-                        .into());
-                    }
-                    if let Some(held) = held
-                        && held.writer == version.writer()
-                    {
-                        held.version = Some(version);
-                    }
-                    self.stats.acknowledged += 1;
-                    self.acknowledged.entry(key).or_default().push(version);
-                } else {
-                    self.node(node)?.held.remove(key);
-                    self.stats.unacknowledged += 1;
+                if let Some(held) = held
+                    && held.writer == version.writer()
+                {
+                    held.version = Some(version);
                 }
-                Ok(())
+                self.stats.acknowledged += 1;
+                self.acknowledged.entry(key).or_default().push(version);
+            } else {
+                self.node(node)?.held.remove(key);
+                self.stats.unacknowledged += 1;
             }
         }
+
+        while let Job::Commit { round, .. } = &mut self.jobs[job]
+            && let Some(CopyStep { source, target }) = round.next_copy()
+        {
+            self.stats.copies += 1;
+            let generation = self.node(node)?.route.generation;
+            let Some(copy) = self.node(source)?.store.export(&object_name(key))? else {
+                self.local.push_back((job, target, None));
+                continue;
+            };
+            self.send(
+                node,
+                target,
+                job,
+                Request::Install {
+                    class: self.class,
+                    shard: SHARD,
+                    generation,
+                    name: object_name(key),
+                    writer: Some(version.writer()),
+                    copy: Arc::new(copy),
+                },
+            )?;
+        }
+        Ok(())
     }
 
     fn claim_step(&mut self, job: usize, from: NodeId, reply: Option<Reply>) -> Result {
@@ -990,7 +979,7 @@ impl World {
             return Err("an owner's own copy was behind".into());
         }
         let mut round = CommitRound::new(Some(id), &route.replicas);
-        let next = round.receive(id, Some(&Reply::Applied));
+        let first = round.receive(id, Some(&Reply::Applied));
         let targets = round.targets();
         let job = self.jobs.len();
         self.jobs.push(Job::Commit {
@@ -1014,7 +1003,7 @@ impl World {
                 },
             )?;
         }
-        self.commit_step(job, id, key, version, late > version.generation, next)?;
+        self.commit_step(job, id, key, version, late > version.generation, first)?;
         self.pump()
     }
 

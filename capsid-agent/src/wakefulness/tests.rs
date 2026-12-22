@@ -9,21 +9,21 @@ fn test_events_are_numbered_within_the_boot_and_read_after_a_sequence() {
     let wakefulness = Wakefulness::default();
     assert_eq!(
         wakefulness.page(0, Duration::ZERO),
-        Page {
+        LifecyclePage {
             events: Vec::new(),
             next: 0
         }
     );
-    wakefulness.record(EventKind::Sleeping);
-    wakefulness.record(EventKind::Woke {
+    wakefulness.record(LifecycleEventKind::Sleeping);
+    wakefulness.record(LifecycleEventKind::Woke {
         slept_ms: Some(90_000),
     });
     let page = wakefulness.page(0, Duration::ZERO);
     assert_eq!(page.next, 2);
-    assert_eq!(page.events[0].kind, EventKind::Sleeping);
+    assert_eq!(page.events[0].kind, LifecycleEventKind::Sleeping);
     assert_eq!(
         page.events[1].kind,
-        EventKind::Woke {
+        LifecycleEventKind::Woke {
             slept_ms: Some(90_000)
         }
     );
@@ -35,7 +35,7 @@ fn test_events_are_numbered_within_the_boot_and_read_after_a_sequence() {
     );
 
     for _ in 0..MAX_EVENTS {
-        wakefulness.record(EventKind::Forked);
+        wakefulness.record(LifecycleEventKind::Forked);
     }
     let kept = wakefulness.page(0, Duration::ZERO);
     assert_eq!(kept.events.len(), MAX_EVENTS);
@@ -77,7 +77,7 @@ fn test_a_reader_waits_for_the_next_event() -> Result {
     wakefulness.notify_sleeping();
     assert_eq!(lock(&wakefulness.state).waiting, 0);
     let page = waiting.join().map_err(|_| "the reader panicked")?;
-    assert_eq!(page.events[0].kind, EventKind::Sleeping);
+    assert_eq!(page.events[0].kind, LifecycleEventKind::Sleeping);
     Ok(())
 }
 

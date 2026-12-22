@@ -597,7 +597,7 @@ async fn follow(
                         member.name
                     )),
                     None => {
-                        output.progress(format_args!("{} failed before it started", member.name))
+                        output.progress(format_args!("{} failed before it started", member.name));
                     }
                 }
             }

@@ -242,7 +242,10 @@ fn test_command_replay_and_stale_observation_ack_preserve_newer_facts_without_co
         !f.journal
             .acknowledge_execution(id, attempt, current.sequence)?
     );
-    assert!(f.journal.list_execution_observations()?.is_empty());
+    assert_eq!(
+        f.journal.list_execution_observations()?,
+        [] as [Observation; 0]
+    );
     f.journal.observe_execution(
         id,
         attempt,
@@ -465,7 +468,10 @@ fn test_automatic_completion_waits_for_controller_removal_and_retains_bounded_lo
     assert!(removed.completion.is_some());
     f.journal
         .acknowledge_execution(instance.id, instance.attempt, removed.sequence)?;
-    assert!(f.journal.list_execution_observations()?.is_empty());
+    assert_eq!(
+        f.journal.list_execution_observations()?,
+        [] as [Observation; 0]
+    );
     Ok(())
 }
 

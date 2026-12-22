@@ -1,9 +1,5 @@
 use std::{collections::BTreeSet, time::Duration};
 
-use capsid_egress::{
-    access::Destination,
-    grants::{Allowance, Usage},
-};
 use capsid_model::{
     AttemptId, CallId, CheckpointId, CustomObjectId, FunctionId, InstanceId, LedgerId, Name,
     NodeId, RequestId, VolumeId,
@@ -428,24 +424,6 @@ impl GuestOperation {
             _ => Duration::ZERO,
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Broker {
-    pub name: String,
-
-    pub url: String,
-
-    pub upstream: Destination,
-
-    pub methods: Vec<String>,
-
-    pub paths: Vec<String>,
-
-    pub usage: Usage,
-
-    pub remaining: Allowance,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

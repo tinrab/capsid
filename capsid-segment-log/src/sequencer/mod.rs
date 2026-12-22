@@ -56,6 +56,8 @@ use capsid_model::NodeId;
 use capsid_quorum::{
     CLAIM_GRACE, ClaimAnswers, Peers, Quorum, REQUEST_TIMEOUT, ask, majority, send,
 };
+#[cfg(not(test))]
+use tokio::task::spawn_blocking;
 use tokio::{
     sync::{Mutex as AsyncMutex, Notify, watch},
     task::AbortHandle,
@@ -701,7 +703,7 @@ impl Sequencer {
         #[cfg(test)]
         return async move { work() }.await;
         #[cfg(not(test))]
-        tokio::task::spawn_blocking(work).await?
+        spawn_blocking(work).await?
     }
 
     async fn send(&self, node: NodeId, request: Request) -> Result<Reply> {

@@ -5,11 +5,12 @@ use capsid_egress::{
     access::Definition,
     grants::{
         Grant, Handle, Issue, OperationState, Outcome, Reservation, Scope, Snapshot, State, Target,
-        Usage,
     },
 };
 use capsid_host::secret::{Keyring, Value};
-use capsid_model::{EgressGrantId, RequestId, api::valid_credential, time::UnixMillis};
+use capsid_model::{
+    EgressGrantId, RequestId, api::valid_credential, egress::Usage, time::UnixMillis,
+};
 use rusqlite::{Connection, params};
 
 use crate::{
@@ -320,7 +321,11 @@ fn revoke_terminated(
 }
 
 fn close_pending(connection: &Connection, grant: &mut Grant) -> Result<()> {
-    let pending: Vec<Reservation> = records::list(connection, PENDING_OPERATIONS, [grant.id])?;
+    let pending: Vec<Reservation> = records::list(
+        connection,
+        PENDING_OPERATIONS,
+        params![grant.id, MAX_PENDING_OPERATIONS + 1],
+    )?;
     if pending.len() > MAX_PENDING_OPERATIONS {
         return Err(StoreError::conflict(
             "network handler accounting exceeds its bound",

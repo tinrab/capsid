@@ -95,7 +95,7 @@ fn test_rejected_certificates_do_not_consume_tokens_or_leave_partial_node_owners
     *corrupt.csr.last_mut().ok_or("missing CSR")? ^= 1;
     assert!(registry.enroll(&corrupt, current).is_err());
     registry.connection.execute_batch_unreplicated(
-        "CREATE TRIGGER deny_acceptance BEFORE UPDATE ON tokens BEGIN SELECT
+        "CREATE TRIGGER deny_acceptance BEFORE UPDATE ON enrollment_tokens BEGIN SELECT
         RAISE(ABORT,'injected receipt failure'); END;",
     )?;
     assert!(registry.enroll(&request, current).is_err());

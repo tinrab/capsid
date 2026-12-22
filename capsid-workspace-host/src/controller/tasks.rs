@@ -110,6 +110,7 @@ mod tests {
     use std::time::Duration;
 
     use capsid_core::testing::Result;
+    use tokio::task;
 
     use super::*;
 
@@ -125,7 +126,7 @@ mod tests {
                 break finished;
             }
 
-            tokio::task::yield_now().await;
+            task::yield_now().await;
         };
         assert!(matches!(finished[..], [(1, "work", Ok(7))]));
         assert!(tasks.ready(&1, now));

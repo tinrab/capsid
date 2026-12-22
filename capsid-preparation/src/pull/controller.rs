@@ -187,7 +187,8 @@ impl Puller {
     pub fn poll(&mut self, images: &mut Controller, mut launch: Launch<'_>) -> Result<()> {
         let mut result = Ok(());
         for job in in_turns(self.queued()?, |job| job.project) {
-            result = result.and(self.advance(images, launch.reborrow(), job));
+            let advanced = self.advance(images, launch.reborrow(), job);
+            result = result.and(advanced);
         }
         result
     }

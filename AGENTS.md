@@ -269,7 +269,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 ## The no-slop checker
 
-`cargo xtask no-slop` must report no errors; warn-level rules, set in the root `Cargo.toml`, list sites to review.
+`cargo xtask no-slop` must report nothing.
 It reads written Rust syntax without building the crates.
 Its rules live in `xtask/src/no_slop/rules/`, one module per rule, registered in `rules/mod.rs`; levels and exclusions are in `[workspace.metadata.no-slop]` in the root `Cargo.toml`.
 `xtask/src/no_slop/UPSTREAM.md` records where the copy came from, which rules are off and why, and where it differs from upstream.

@@ -110,7 +110,7 @@ fn session(arguments: &SessionArguments) -> Result<()> {
         "/",
         MountPropagationFlags::REC | MountPropagationFlags::PRIVATE,
     )?;
-    mount_bind("/dev/null", &arguments.root.join("dev/null"))?;
+    mount_bind("/dev/null", arguments.root.join("dev/null"))?;
     chroot(&arguments.root)?;
     chdir("/data")?;
     // A session runs on one thread until it becomes the SFTP server, so the

@@ -5,11 +5,15 @@ use capsid_database::{Result, StoreError, records};
 use capsid_egress::{
     access::{Definition, Limits},
     grants::{
-        Allowance, Authorization, BrokerInspection, Inspection, OperationFilter, OperationPage,
-        Reservation, State, Usage,
+        Authorization, BrokerInspection, Inspection, OperationFilter, OperationPage, Reservation,
+        State,
     },
 };
-use capsid_model::{EgressGrantId, RequestId, time::UnixMillis};
+use capsid_model::{
+    EgressGrantId, RequestId,
+    egress::{Allowance, Usage},
+    time::UnixMillis,
+};
 use rusqlite::{Connection, params};
 
 use crate::controller::{
@@ -23,30 +27,32 @@ use crate::controller::{
 // State and outcome indexes keep closed history out of open and uncertain
 // queries, and ID ranges avoid rescanning preceding pages. The index is named
 // so ORDER BY does not choose a full history scan for the sparse open set;
-// there are at most 64 outstanding operations to sort.
+// there are at most `MAX_PENDING_OPERATIONS` to sort.
+const OPERATION_PAGE: usize = 64;
+
 const ALL_OPERATIONS: &str = "
     SELECT record FROM egress_operations INDEXED BY egress_operations_grant_id
     WHERE grant_id = ?1 AND id > COALESCE(?2, '')
     ORDER BY id
-    LIMIT 65";
+    LIMIT ?3";
 
 const OPEN_OPERATIONS: &str = "
     SELECT record FROM egress_operations INDEXED BY egress_operations_state
     WHERE grant_id = ?1 AND id > COALESCE(?2, '') AND state IN ('admitted', 'dispatched')
     ORDER BY id
-    LIMIT 65";
+    LIMIT ?3";
 
 const CLOSED_OPERATIONS: &str = "
     SELECT record FROM egress_operations INDEXED BY egress_operations_state
     WHERE grant_id = ?1 AND id > COALESCE(?2, '') AND state = 'closed'
     ORDER BY id
-    LIMIT 65";
+    LIMIT ?3";
 
 const UNCERTAIN_OPERATIONS: &str = "
     SELECT record FROM egress_operations INDEXED BY egress_operations_outcome
     WHERE grant_id = ?1 AND id > COALESCE(?2, '') AND outcome = 'uncertain'
     ORDER BY id
-    LIMIT 65";
+    LIMIT ?3";
 
 fn balances(limits: &Limits, usage: &Usage) -> Allowance {
     Allowance {
@@ -72,10 +78,13 @@ fn page(
         }
     }
 
-    let mut operations: Vec<Reservation> =
-        records::list(connection, operation_query(filter), params![grant, after])?;
-    let next = if operations.len() > 64 {
-        operations.truncate(64);
+    let mut operations: Vec<Reservation> = records::list(
+        connection,
+        operation_query(filter),
+        params![grant, after, OPERATION_PAGE + 1],
+    )?;
+    let next = if operations.len() > OPERATION_PAGE {
+        operations.truncate(OPERATION_PAGE);
         operations.last().map(|operation| operation.id)
     } else {
         None

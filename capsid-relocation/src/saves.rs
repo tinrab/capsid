@@ -54,7 +54,7 @@ fn resume(context: &mut Context<'_>) -> Result<()> {
             Err(error) => {
                 context
                     .store
-                    .explain_resume(instance.id, reason::of(&error), context.wall)?
+                    .explain_resume(instance.id, reason::of(&error), context.wall)?;
             }
             Ok(()) => {}
         }

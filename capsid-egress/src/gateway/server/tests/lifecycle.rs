@@ -2,7 +2,8 @@ use std::{future, num::NonZeroU64, sync::atomic::AtomicUsize};
 
 use capsid_core::testing;
 use capsid_model::{
-    AttemptId, AuthorityEpoch, EgressGrantId, InstanceId, NodeId, PolicyReference, time::UnixMillis,
+    AttemptId, AuthorityEpoch, EgressGrantId, InstanceId, NodeId, PolicyReference, egress::Usage,
+    time::UnixMillis,
 };
 use tokio::{sync::Notify, time};
 use uuid::Uuid;
@@ -15,7 +16,7 @@ use super::{
 use crate::{
     access::{Destination, Operation},
     gateway::Authorized,
-    grants::{Reservation, Response, Scope, Usage},
+    grants::{Reservation, Response, Scope},
 };
 
 // An authority whose grant was revoked: checks and renewals fail, while the

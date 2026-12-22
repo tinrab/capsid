@@ -3,7 +3,7 @@ use capsid_database::records;
 use capsid_model::{
     DesiredState, InstanceSpec, ObservedState, OperationKind, ProjectId, RequestId, RevisionId,
     RunSpec, Valid, VolumeMount, checkpoint,
-    kms::{KeySpec, KeyType},
+    kms::{KeySpec, KeyType, KmsKey},
     ledger, pool, private_network,
     profile::{Ceiling, LimitsUpdate, ProfileUpdate},
     project::{CreateRequest, Limit, Project, Suspension, UpdateRequest},
@@ -1010,8 +1010,8 @@ fn test_a_project_with_only_keys_is_not_empty_and_a_purge_removes_what_names_sec
     store.set_scope(Scope::All);
     store.begin_project_removal(project, RequestId::new(), UnixMillis::from_ms(2))?;
     assert_eq!(purge_pass(&mut store, 10)?.len(), 1);
-    assert!(store.list_kms_keys()?.is_empty());
-    assert!(store.list_registry_logins()?.is_empty());
+    assert_eq!(store.list_kms_keys()?, [] as [KmsKey; 0]);
+    assert_eq!(store.list_registry_logins()?, [] as [RegistryLogin; 0]);
     Ok(())
 }
 

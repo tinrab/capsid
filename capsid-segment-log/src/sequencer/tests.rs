@@ -8,12 +8,14 @@
 // It checks that no acknowledged entry is lost or replaced, that every
 // replica's committed prefix is the same, that no replica trims past its
 // snapshot, and that appends complete once faults stop. Each weakened rule
-// of `crate::mutation` must make it fail.
+// of `crate::mutation` must make it fail, except `LastEntry`, which few seeds
+// reach and `adopted_second` plays by hand.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     mem,
     path::{Path, PathBuf},
+    slice,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -748,11 +750,6 @@ fn test_adopting_the_highest_index_is_caught() {
 }
 
 #[test]
-fn test_adopting_by_the_last_entry_generation_is_caught() {
-    assert!(caught(Mutation::LastEntry));
-}
-
-#[test]
 fn test_messages_round_trip() -> Result {
     let entry = |index| Entry {
         index,
@@ -900,8 +897,8 @@ impl Replicas {
     }
 }
 
-fn down() -> Option<Result<Reply, Error>> {
-    Some(Err(Error::busy("the worker is down")))
+fn down() -> Result<Reply, Error> {
+    Err(Error::busy("the worker is down"))
 }
 
 fn write_snapshot(
@@ -937,11 +934,11 @@ async fn test_part_of_an_adopted_log_on_a_majority_is_not_committed() -> Result 
     }
     // One replica takes half of the log and fails, the other is down.
     replicas.script(|node, request| match request {
-        _ if node == node_id(2) => down(),
+        _ if node == node_id(2) => Some(down()),
         Request::Append { entries, .. } if entries.len() == 4 => {
             Some(Ok(Reply::Appended { through: 2 }))
         }
-        Request::Append { .. } => down(),
+        Request::Append { .. } => Some(down()),
         _ => None,
     });
     assert!(replicas.start().await.is_err());
@@ -953,13 +950,68 @@ async fn test_part_of_an_adopted_log_on_a_majority_is_not_committed() -> Result 
     Ok(())
 }
 
+// Generation 1 left its second entry on worker 1 alone. Generation 2 adopted
+// the log without it, and wrote its own second entry on worker 0 alone.
+// Generation 3 adopted worker 1's log, which commits it, and lost worker 0.
+// Returns the second entry that generation 4 serves.
+async fn adopted_second() -> Result<Vec<u8>> {
+    let entry = |index, generation, data: &[u8]| Entry {
+        index,
+        generation,
+        data: data.to_vec(),
+    };
+    let first = entry(1, 1, b"first");
+    let after = |index| {
+        Some(Position {
+            index,
+            generation: 1,
+        })
+    };
+    let replicas = Arc::new(Replicas::create(4)?);
+    {
+        let mut store = lock(replicas.store(0));
+        store.accept(1)?;
+        store.append(1, None, slice::from_ref(&first), 0, 1)?;
+        store.accept(2)?;
+        store.append(2, after(1), &[entry(2, 2, b"abandoned")], 0, 1)?;
+    }
+    {
+        let mut store = lock(replicas.store(1));
+        store.accept(1)?;
+        store.append(1, None, &[first, entry(2, 1, b"committed")], 0, 2)?;
+        store.accept(3)?;
+        store.append(3, after(2), &[], 2, 2)?;
+    }
+    replicas.script(|node, _| {
+        if node == node_id(2) {
+            Some(down())
+        } else {
+            None
+        }
+    });
+    let _sequencer = replicas.start().await?;
+    let mut entries = lock(replicas.store(0)).read(2, 2, usize::MAX, u64::MAX)?;
+    Ok(entries.pop().ok_or("the log lost its second entry")?.data)
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_a_claim_adopts_by_the_log_generation_not_the_last_entrys() -> Result {
+    assert_eq!(adopted_second().await?, b"committed");
+
+    mutation::set(Mutation::LastEntry);
+    let weakened = adopted_second().await;
+    mutation::set(Mutation::None);
+    assert_eq!(weakened?, b"abandoned");
+    Ok(())
+}
+
 #[tokio::test(start_paused = true)]
 async fn test_a_waiting_append_fails_once_its_generation_is_refused() -> Result {
     let replicas = Arc::new(Replicas::create(1)?);
     let sequencer = replicas.start().await?;
     replicas.script(|_, request| match request {
         Request::Confirm { .. } => Some(Ok(Reply::Refused { generation: 2 })),
-        _ => down(),
+        _ => Some(down()),
     });
     let placed = sequencer.append(|_| Ok(((), vec![b"entry".to_vec()])))?;
     let started = Instant::now();
@@ -983,7 +1035,7 @@ async fn test_a_seed_that_reached_no_majority_is_finished_by_a_retry() -> Result
     let replicas = Arc::new(Replicas::create(1)?);
     let sequencer = replicas.start().await?;
     let snapshot = write_snapshot(replicas.store(0), 7, 1)?;
-    replicas.script(|_, _| down());
+    replicas.script(|_, _| Some(down()));
     assert!(sequencer.seed(&snapshot).await.is_err());
     assert_eq!(sequencer.committed(), 0);
 
@@ -1021,7 +1073,7 @@ async fn test_a_snapshot_that_reached_no_majority_is_sent_again_by_a_retry() -> 
     let snapshot = write_snapshot(replicas.store(0), 1, 1)?;
     replicas.script(|_, request| {
         if matches!(request, Request::Install { .. }) {
-            down()
+            Some(down())
         } else {
             None
         }

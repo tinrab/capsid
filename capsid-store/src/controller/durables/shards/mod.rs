@@ -827,15 +827,22 @@ pub(crate) fn owner(class: &DurableClass) -> Owner {
     )
 }
 
-// The routes of the shards that `node` owns or keeps; marked as only for
-// calling, those of every other shard of the script classes of projects that
-// have a script host on `node` or an instance that may call durables, and
-// those of the shards of the sandboxes that run there; the classes whose
-// storage workers delete; and the sandboxes that run there.
-pub(crate) fn durable_routes(
-    connection: &Connection,
-    node: NodeId,
-) -> Result<(Vec<DurableRoute>, Vec<DurableClassId>, Vec<Seat>)> {
+// What a worker's route table says about durables.
+pub(crate) struct NodeRoutes {
+    // The shards that the worker owns or keeps, and marked as only for calling,
+    // every other shard of the script classes of projects that have a script
+    // host there or an instance that may call durables, and the shards of the
+    // sandboxes that run there.
+    pub(crate) routes: Vec<DurableRoute>,
+
+    // The classes whose storage workers delete.
+    pub(crate) removed: Vec<DurableClassId>,
+
+    // The sandboxes that run there.
+    pub(crate) seats: Vec<Seat>,
+}
+
+pub(crate) fn durable_routes(connection: &Connection, node: NodeId) -> Result<NodeRoutes> {
     let classes: BTreeMap<DurableClassId, DurableClass> =
         records::list::<DurableClass>(connection, LIST_STORAGE_CLASSES, [])?
             .into_iter()
@@ -910,8 +917,11 @@ pub(crate) fn durable_routes(
         }
     }
 
-    let removed = records::values(connection, LIST_REMOVED_STORAGE_CLASSES, [])?;
-    Ok((routes.into_values().collect(), removed, seats))
+    Ok(NodeRoutes {
+        routes: routes.into_values().collect(),
+        removed: records::values(connection, LIST_REMOVED_STORAGE_CLASSES, [])?,
+        seats,
+    })
 }
 
 // The class's shards as an edge routes to them: their generations and

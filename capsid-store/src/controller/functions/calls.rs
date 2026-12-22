@@ -119,7 +119,10 @@ const LIST_TIMED_OUT_CALLS: &str = "
     SELECT record FROM function_calls WHERE function = ?1 AND state = 'running' AND due_at <= ?2";
 
 const LIST_EXPIRED_CALLS: &str = "
-    SELECT record FROM function_calls WHERE state = 'finished' AND due_at <= ?1 LIMIT 500";
+    SELECT record FROM function_calls WHERE state = 'finished' AND due_at <= ?1 LIMIT ?2";
+
+// What one pass expires, so that its transaction stays short.
+const MAX_EXPIRED_CALLS: usize = 500;
 
 const DELETE_EXPIRED_CALLS: &str =
     "DELETE FROM function_calls WHERE state = 'expired' AND due_at <= ?1";
@@ -1092,7 +1095,9 @@ impl ControllerStore {
     pub fn expire_calls(&mut self, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         let mut changed = records::execute(&tx, DELETE_EXPIRED_CALLS, [now])?;
-        for mut call in records::list::<Call>(&tx, LIST_EXPIRED_CALLS, [now])? {
+        let expired: Vec<Call> =
+            records::list(&tx, LIST_EXPIRED_CALLS, params![now, MAX_EXPIRED_CALLS])?;
+        for mut call in expired {
             steps::forget(&tx, call.id)?;
             call.state = CallState::Expired { expired_at: now };
             update_call(&tx, &call, 0)?;

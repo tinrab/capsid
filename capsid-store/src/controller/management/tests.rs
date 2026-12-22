@@ -522,7 +522,7 @@ fn test_stale_application_and_unproven_cleanup_are_rejected_before_a_grant_or_up
     let request = f.request()?;
     // A terminal guest observation without worker cleanup proof is insufficient.
     let mut message = f.worker.list_execution_observations()?;
-    assert!(message.is_empty());
+    assert_eq!(message, [] as [execution::Observation; 0]);
     let parent = f.worker.find_execution_instance(request.instance)?;
     f.worker.put_attempt(
         &WorkerRecord {

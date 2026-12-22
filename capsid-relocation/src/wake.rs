@@ -82,7 +82,7 @@ pub fn wake_or_explain(context: &mut Context<'_>, instance: &Instance) -> Result
         Err(error) => {
             context
                 .store
-                .explain_sleep(instance.id, Some(reason::of(&error)), context.wall)?
+                .explain_sleep(instance.id, Some(reason::of(&error)), context.wall)?;
         }
         Ok(_) => {}
     }

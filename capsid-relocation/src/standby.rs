@@ -17,7 +17,7 @@ pub(crate) fn sweep(context: &mut Context<'_>) -> Result<()> {
             Err(error) => {
                 context
                     .store
-                    .explain_standby(instance.id, reason::of(&error), context.wall)?
+                    .explain_standby(instance.id, reason::of(&error), context.wall)?;
             }
             Ok(()) => {}
         }

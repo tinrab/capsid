@@ -54,7 +54,7 @@ fn test_profile_and_restriction_flags_parse() -> Result {
         Cli::try_parse_from([
             "capsid",
             "profile",
-            "set",
+            "put",
             "team",
             "--requests-per-minute",
             rate,
@@ -170,7 +170,7 @@ fn test_nested_project_commands_parse() -> Result {
         ][..],
         &["project", "set", "x/acme", "--no-profile", "--kind", "team"],
         &["project", "ls", "--depth", "2"],
-        &["profile", "--owner", "x", "set", "small", "--projects", "3"],
+        &["profile", "--owner", "x", "put", "small", "--projects", "3"],
         &["profile", "ls", "--owner", "x/acme"],
         &[
             "role",

@@ -1,12 +1,16 @@
 use std::collections::BTreeMap;
 
 use capsid_core::named_enum;
-use capsid_model::{PolicyReference, RequestId, time::UnixMillis};
+use capsid_model::{
+    PolicyReference, RequestId,
+    egress::{Allowance, Usage},
+    time::UnixMillis,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     access::{BrokerRoute, Policy},
-    grants::{Grant, Reservation, Usage},
+    grants::{Grant, Reservation},
 };
 
 named_enum! {
@@ -18,16 +22,6 @@ named_enum! {
         ExecutionChanged = "execution_changed",
         ClockInvalid = "clock_invalid",
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Allowance {
-    pub concurrent: u16,
-
-    pub requests: u64,
-
-    pub bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

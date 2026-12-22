@@ -4,10 +4,12 @@ use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_egress::{
     access::{BrokerRoute, Destination},
-    grants::{Allowance, Authorization, Issue, OperationFilter, OperationState, Outcome},
+    grants::{Authorization, Issue, OperationFilter, OperationState, Outcome},
 };
 use capsid_host::StateRoot;
-use capsid_model::{EgressPolicy, InstanceSpec, OperationKind, Valid, time::UnixMillis};
+use capsid_model::{
+    EgressPolicy, InstanceSpec, OperationKind, Valid, egress::Allowance, time::UnixMillis,
+};
 
 use crate::{
     controller::egress::grants::{
@@ -240,7 +242,7 @@ fn test_operation_pages_are_scoped_filtered_bounded_and_indexed() -> Result {
             .connection
             .prepare(&format!("EXPLAIN QUERY PLAN {}", operation_query(filter)))?;
         let plan = query
-            .query_map(params![grant.id, None::<RequestId>], |row| {
+            .query_map(params![grant.id, None::<RequestId>, 1], |row| {
                 row.get::<_, String>(3)
             })?
             .collect::<result::Result<Vec<_>, _>>()?

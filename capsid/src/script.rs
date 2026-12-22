@@ -771,7 +771,15 @@ mod tests {
         let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/scripts");
         let mut checked = 0;
         for directory in fs::read_dir(examples)? {
-            let deploy = read(&directory?.path(), RequestId::new())?;
+            let directory = directory?.path();
+            // `pnpm build` writes the modules of a package.
+            if directory.join("package.json").try_exists()?
+                && !directory.join("dist").try_exists()?
+            {
+                continue;
+            }
+
+            let deploy = read(&directory, RequestId::new())?;
             canonical_modules(&deploy.spec, deploy.modules)?;
             checked += 1;
         }

@@ -6,6 +6,7 @@ use capsid_host::StateRoot;
 use capsid_model::AttemptId;
 use capsid_runtime::host;
 use capsid_task::{AttemptTask, Invocation};
+use rustix::fs;
 
 // Has `task` unpack an image into `staging`, inside a user namespace, and moves
 // the image's root to `target`.
@@ -32,7 +33,7 @@ pub(crate) fn unpack_image(
 
     // Once the root has its name nothing checks it again, so its files have to
     // be on the disk first.
-    rustix::fs::syncfs(File::open(staging)?)?;
+    fs::syncfs(File::open(staging)?)?;
     capsid_host::rename_durable(&host::unpacked(staging), target)?;
     Ok(host::remove_root(staging)?)
 }

@@ -8,11 +8,9 @@ use capsid_core::{
 };
 use capsid_model::{
     AttemptId, AuthorityEpoch, ClusterId, EgressGrantId, InstanceId, NodeId, PolicyReference,
-    RequestId, time::UnixMillis,
+    RequestId, egress::Usage, time::UnixMillis,
 };
-pub use inspection::{
-    Allowance, Authorization, BrokerInspection, Inspection, OperationFilter, OperationPage,
-};
+pub use inspection::{Authorization, BrokerInspection, Inspection, OperationFilter, OperationPage};
 use serde::{Deserialize, Serialize};
 
 use crate::access::{BrokerRoute, Destination, Operation, Policy};
@@ -124,16 +122,6 @@ pub enum State {
     Active,
 
     Revoked { at: UnixMillis },
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Usage {
-    pub requests: u64,
-
-    pub bytes: u64,
-
-    pub active: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

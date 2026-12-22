@@ -14,8 +14,9 @@ use capsid_core::{
 };
 use capsid_error::{Error, Result};
 use capsid_model::{
-    AttemptId, ChildBudget, EgressPolicy, InstanceId, Name, NodeId, Resources, ca,
+    Name, ca,
     event::{Page as EventPage, Query as EventQuery},
+    guest_api::{Broker, Identity},
     kms,
     private_network::ServiceView,
     run::MAX_RESULT_BYTES,
@@ -41,11 +42,10 @@ use serde::{Deserialize, Serialize};
 use tokio::task;
 
 use crate::{
-    Broker, CaOperation, GuestOperation,
+    CaOperation, GuestOperation,
     gateway::{
         Context, MAX_DEFINITION_BYTES, UNKNOWN_ENDPOINT, api, ask, buckets, calls, children,
-        durables, kinds,
-        ledgers::{self, LedgerBinding},
+        durables, kinds, ledgers,
         request::{Parameters, Reply, deadline, json_body, long_poll, parameters},
         s3, scripts, storage,
     },
@@ -202,31 +202,6 @@ async fn acting(
 
 async fn unknown() -> Error {
     Error::not_found(UNKNOWN_ENDPOINT)
-}
-
-#[derive(Serialize)]
-struct Identity {
-    instance: InstanceId,
-
-    attempt: AttemptId,
-
-    name: String,
-
-    workload: Option<String>,
-
-    replica: Option<String>,
-
-    ordinal: Option<u16>,
-
-    node: NodeId,
-
-    resources: Resources,
-
-    egress: EgressPolicy,
-
-    ledgers: Vec<LedgerBinding>,
-
-    children: Option<ChildBudget>,
 }
 
 async fn answer_stop(State(context): State<Arc<Context>>) -> Reply<Handover> {

@@ -52,7 +52,7 @@ pub(crate) enum Handling {
     Tunnel,
 
     // Forwards it over TLS with the credential of the route.
-    Broker(BrokerRoute),
+    Broker(Box<BrokerRoute>),
 }
 
 fn ambiguous() -> Error {
@@ -185,7 +185,7 @@ pub(crate) fn prepare_broker(
         origin: origin
             .parse()
             .map_err(|error| ambiguous().with_source(error))?,
-        handling: Handling::Broker(route.clone()),
+        handling: Handling::Broker(Box::new(route.clone())),
     })
 }
 

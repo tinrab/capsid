@@ -6,6 +6,7 @@ use capsid_protocol::{
     AttemptId, CheckpointId, VERSION,
     boot::Platform,
     checkpoint::{Action, Phase, Status},
+    guest::LifecycleEventKind,
 };
 use rustix::time::{self, ClockId, Timespec};
 
@@ -13,7 +14,6 @@ use crate::{
     agent::{Agent, MainProcess},
     barrier::Barrier,
     platform,
-    wakefulness::EventKind,
 };
 
 const URANDOM: &str = "/dev/urandom";
@@ -65,7 +65,7 @@ impl Agent {
                 let announced = self.checkpoint.as_ref().is_some_and(Barrier::announced);
                 let status = self.release_checkpoint(checkpoint, true)?;
                 if captured && announced {
-                    self.wakefulness.record(EventKind::Resumed);
+                    self.wakefulness.record(LifecycleEventKind::Resumed);
                 }
                 Ok(status)
             }
@@ -126,11 +126,11 @@ impl Agent {
         // A bind the host asks for again finds the attempt already bound.
         if attempt != self.attempt {
             self.wakefulness.record(match (fork, announced) {
-                (true, _) => EventKind::Forked,
-                (false, true) => EventKind::Woke {
+                (true, _) => LifecycleEventKind::Forked,
+                (false, true) => LifecycleEventKind::Woke {
                     slept_ms: missed_ms,
                 },
-                (false, false) => EventKind::Restored { lost_ms: missed_ms },
+                (false, false) => LifecycleEventKind::Restored { lost_ms: missed_ms },
             });
         }
 

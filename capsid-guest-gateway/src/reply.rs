@@ -6,6 +6,7 @@ use capsid_model::{
     durable::SandboxCall,
     event,
     function::{Answer, KeptPart, Next, Part, Payload, Receipt, Slept, StreamPage, Submitted},
+    guest_api::{Broker, Child, ChildCommand, ChildLogs},
     kind::{CustomObject, Work},
     kms, ledger,
     private_network::ServiceView,
@@ -19,10 +20,7 @@ use capsid_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    Broker,
-    children::{self, Child, ChildCommand, ChildLogs},
-};
+use crate::children;
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]

@@ -295,21 +295,20 @@ impl ControllerStore {
             &Target::Name(name.to_string()),
         )?
         .filter(|named: &Ledger| named.fork == fork);
-        let ledger = match unfinished {
-            Some(ledger) => ledger,
-            None => {
-                named::ensure_free::<Ledger>(&tx, source.project, name.as_str())?;
-                quota::admit_record(&tx, self.home, source.project, Limit::Ledgers)?;
-                let ledger = Ledger {
-                    max_mib: source.max_mib,
-                    spread: source.spread.clone(),
-                    keep_snapshots: source.keep_snapshots,
-                    fork,
-                    ..new_ledger(source.project, name.clone())
-                };
-                insert(&tx, &ledger, now)?;
-                ledger
-            }
+        let ledger = if let Some(ledger) = unfinished {
+            ledger
+        } else {
+            named::ensure_free::<Ledger>(&tx, source.project, name.as_str())?;
+            quota::admit_record(&tx, self.home, source.project, Limit::Ledgers)?;
+            let ledger = Ledger {
+                max_mib: source.max_mib,
+                spread: source.spread.clone(),
+                keep_snapshots: source.keep_snapshots,
+                fork,
+                ..new_ledger(source.project, name.clone())
+            };
+            insert(&tx, &ledger, now)?;
+            ledger
         };
         let receipt = Receipt::Fork {
             source: source.id,

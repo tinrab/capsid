@@ -2,7 +2,7 @@ use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
-    Valid,
+    ProjectId, Valid,
     profile::{Ceiling, LimitsUpdate, PolicyUpdate, ProfileUpdate},
     time::UnixMillis,
     workload::{Spec, State},
@@ -119,8 +119,8 @@ fn test_automatic_decision_and_deployment_reapply_preserve_count_and_revision() 
 #[test]
 fn test_a_project_finds_the_automatic_decisions_of_its_workloads() -> Result {
     let mut store = testing::store()?;
-    let team = testing::project(&mut store, "team")?;
-    store.set_scope(Scope::Project(team));
+    let project = Scope::Project(ProjectId::DEFAULT);
+    store.set_scope(project);
     let original =
         store.deploy_workload(RequestId::new(), Valid::create(spec()?)?, UnixMillis::now())?;
     let control = store.get_autoscale(original.id)?.ok_or("missing policy")?;
@@ -128,7 +128,7 @@ fn test_a_project_finds_the_automatic_decisions_of_its_workloads() -> Result {
     // The control actor acts in every project.
     store.set_scope(Scope::All);
     assert_eq!(scale(&mut store, &original, &control, 2)?, Scaled::Applied);
-    store.set_scope(Scope::Project(team));
+    store.set_scope(project);
     let decision = store
         .get_autoscale(original.id)?
         .and_then(|control| control.last_decision)

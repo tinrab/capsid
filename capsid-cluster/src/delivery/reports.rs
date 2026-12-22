@@ -359,7 +359,7 @@ fn busy(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::{slice, sync::Arc};
 
     use capsid_core::testing::Result;
     use capsid_durable_storage::Shards;
@@ -379,9 +379,9 @@ mod tests {
             generation: 1,
             due_at: Some(UnixMillis::from_ms(1)),
         };
-        shards.keys().restore(&[], std::slice::from_ref(&alarm));
+        shards.keys().restore(&[], slice::from_ref(&alarm));
         let drained = Drained::take(shards.keys());
-        assert_eq!(drained.alarms, [alarm.clone()]);
+        assert_eq!(drained.alarms, slice::from_ref(&alarm));
         drop(drained);
         let drained = Drained::take(shards.keys());
         assert_eq!(drained.alarms, [alarm]);

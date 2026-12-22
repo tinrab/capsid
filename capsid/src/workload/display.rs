@@ -10,6 +10,7 @@ use capsid_model::{
     autoscale::Status,
     job::{Outcome, Run, State as JobState},
     placement::Blocked,
+    time::UnixMillis,
     workload::{
         AcquisitionState, Change, DeployPlan, Inspection, Lifecycle, RevisionInspection, State,
         UpdatePhase, UpdateSettings, UpdateState, UpdateStatus, Workload,
@@ -239,7 +240,7 @@ fn describe(out: &mut impl Write, inspection: &Inspection) -> io::Result<()> {
             "schedule\t{pattern}\ttimezone={}\tlast_slot_ms={}\tnext_slot_ms={}\tstarted={}\tskipped={}\tpending={}",
             job.timezone.as_deref().unwrap_or("UTC"),
             state.last_slot.as_ms(),
-            or_dash(state.next_slot.map(|slot| slot.as_ms())),
+            or_dash(state.next_slot.map(UnixMillis::as_ms)),
             state.started,
             state.skipped,
             state.pending,

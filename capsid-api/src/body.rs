@@ -1,4 +1,4 @@
-use std::error::Error as _;
+use std::error::Error as StdError;
 
 use axum::body::{self, Body, Bytes};
 use capsid_error::{Error, Result};
@@ -14,7 +14,7 @@ pub(crate) async fn read_body(body: Body, limit: u64, what: &str) -> Result<Byte
         .map_err(|error| {
             let too_long = error
                 .source()
-                .is_some_and(|source| source.is::<LengthLimitError>());
+                .is_some_and(<dyn StdError + 'static>::is::<LengthLimitError>);
             let refusal = if too_long {
                 Error::quota_exceeded(format!("{what} holds at most {limit} bytes"))
             } else {
