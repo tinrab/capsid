@@ -265,7 +265,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 ## The no-slop checker
 
-`cargo xtask no-slop` must report no errors; warn-level rules, such as `no-discarded-error`, list sites to review.
+`cargo xtask no-slop` must report no errors; warn-level rules, set in the root `Cargo.toml`, list sites to review.
 It reads written Rust syntax without building the crates.
 Its rules live in `xtask/src/no_slop/rules/`, one module per rule, registered in `rules/mod.rs`; levels and exclusions are in `[workspace.metadata.no-slop]` in the root `Cargo.toml`.
 `xtask/src/no_slop/UPSTREAM.md` records where the copy came from, which rules are off and why, and where it differs from upstream.
@@ -290,8 +290,15 @@ The rules include:
 - a failed integer conversion returns the out-of-range error, never `try_from(..).unwrap_or(X::MAX)` (`no-saturating-try-from`);
 - `lock`, `IgnoreNotFound`, `is_default` (also for zero), the test `Result` alias, and the `KIB`, `MIB`, and `GIB` constants come from `capsid-core`, never a copy (`no-shared-helper-copies`);
 - Tokio runtimes are built in `main` or through `capsid-daemon`'s `runtime::block_on`, outside tests and examples (`no-runtime-builder`);
-- unit conversions scale by named constants such as `SECOND_MS`, never a written `1000`, `1_000_000`, or `1_000_000_000` (`no-unit-literal-math`);
-- `map_err(|_| ..)` keeps the original error as a source or says why it carries nothing (`no-discarded-error`, a warning).
+- unit conversions scale by named constants such as `SECOND_MS` and `MIB`, never a written `1000` or `1024` or a power of either (`no-unit-literal-math`);
+- a `Duration` constant's name ends in its kind: `_TIMEOUT`, `_INTERVAL`, `_DELAY`, `_GRACE`, `_TTL`, or `_MARGIN` (`no-unnamed-duration-kind`);
+- `map_err(|_| ..)` keeps the original error as a source or says why it carries nothing (`no-discarded-error`), and an error is attached with `with_source`, never printed into another error's message; elsewhere it becomes text through `report()` (`no-printed-error`);
+- types that derive `Deserialize` refuse unknown fields, except documents of other parties, whose exception says whose they are (`require-deny-unknown-fields`);
+- an enum of unit variants that is serialized is a `named_enum!` (`require-named-enum`);
+- SQL statements are named constants, except `PRAGMA` and transactions (`no-inline-sql`);
+- `try_exists()?` instead of `exists()` (`no-unchecked-exists`);
+- an inline test module over 120 lines moves to `name/tests.rs` (`no-long-inline-tests`);
+- a blank line separates the fields of a struct (`require-field-spacing`, with a fix).
 
 Exceptions take the form `// no-slop-allow: <rule> -- <reason>` on the line before the target.
 

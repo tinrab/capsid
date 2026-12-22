@@ -1,26 +1,11 @@
 use syn::{
-    Expr, ExprMethodCall, File, Pat, Stmt,
+    Expr, ExprMethodCall, File, Pat,
     ext::IdentExt as _,
     visit::{self, Visit},
 };
 
+use super::error_support::unwrapped;
 use crate::no_slop::{context::Context, diagnostic::Diagnostic};
-
-fn unwrapped(mut expr: &Expr) -> &Expr {
-    loop {
-        expr = match expr {
-            Expr::Paren(paren) => &paren.expr,
-            Expr::Group(group) => &group.expr,
-            Expr::Block(block) if block.block.stmts.len() == 1 => {
-                let Stmt::Expr(tail, None) = &block.block.stmts[0] else {
-                    return expr;
-                };
-                tail
-            }
-            _ => return expr,
-        };
-    }
-}
 
 fn stringifies_error(call: &ExprMethodCall) -> bool {
     if call.method != "map_err" || call.args.len() != 1 {

@@ -45,11 +45,7 @@ pub(crate) fn scan(options: &Options) -> Result<Report> {
         let source = match fs::read_to_string(&file.path) {
             Ok(source) => source,
             Err(error) => {
-                report.failures.push(Failure {
-                    path: path.to_owned(),
-                    message: error.to_string(),
-                    position: None,
-                });
+                report.failures.push(Failure::new(path, error));
                 continue;
             }
         };
@@ -150,10 +146,10 @@ pub(crate) fn parse_source(path: &Path, source: &str, report: &mut Report) -> Op
                 items: Vec::new(),
             };
             let context = Context::new(path, source, &empty, false);
+            let position = context.position(error.span().byte_range().start);
             report.failures.push(Failure {
-                path: path.to_owned(),
-                message: error.to_string(),
-                position: Some(context.position(error.span().byte_range().start)),
+                position: Some(position),
+                ..Failure::new(path, error)
             });
             return None;
         }

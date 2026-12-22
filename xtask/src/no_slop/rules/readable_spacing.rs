@@ -1,7 +1,7 @@
 use proc_macro2::Span;
 use syn::{
-    Attribute, Block, File, ForeignItem, ImplItem, Item, ItemForeignMod, ItemImpl, ItemMod,
-    ItemTrait, Stmt, TraitItem,
+    Attribute, Block, Fields, File, ForeignItem, ImplItem, Item, ItemForeignMod, ItemImpl, ItemMod,
+    ItemStruct, ItemTrait, Stmt, TraitItem,
     spanned::Spanned,
     visit::{self, Visit},
 };
@@ -162,6 +162,48 @@ pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     check.findings
 }
 
+pub(crate) fn check_fields(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
+    struct Check<'a> {
+        context: &'a Context<'a>,
+        findings: Vec<Diagnostic>,
+    }
+
+    impl<'ast> Visit<'ast> for Check<'_> {
+        fn visit_item_struct(&mut self, item: &'ast ItemStruct) {
+            if let Fields::Named(fields) = &item.fields {
+                for (previous, current) in fields.named.iter().zip(fields.named.iter().skip(1)) {
+                    let edit = separating_edit(
+                        self.context,
+                        previous.span().byte_range().end,
+                        current.span().byte_range().start,
+                    );
+                    if let Some((start, end, replacement)) = edit {
+                        self.findings.push(
+                            self.context
+                                .report(
+                                    "require-field-spacing",
+                                    current.span(),
+                                    "missing blank line between struct fields",
+                                    "Insert a blank line before this field and its attributes or leading comments; `cargo xtask no-slop --fix` does it.",
+                                )
+                                .with_fix(start, end, replacement),
+                        );
+                    }
+                }
+            }
+
+            visit::visit_item_struct(self, item);
+        }
+    }
+
+    let mut check = Check {
+        context,
+        findings: Vec::new(),
+    };
+    check.visit_file(file);
+    check.findings
+}
+
 fn item_group(item: &Item) -> Option<Group> {
     match item {
         Item::Use(item) => compact_group(item.span(), &item.attrs, Group::Imports),
@@ -184,4 +226,26 @@ fn compact_group(span: Span, attrs: &[Attribute], group: Group) -> Option<Group>
         return None;
     }
     Some(group)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_fields;
+    use crate::no_slop::testing::findings;
+
+    #[test]
+    fn test_fields_without_a_blank_line_are_reported() {
+        let code = r"
+struct Record {
+    id: u64, // the key
+    // Text for people.
+    name: String,
+
+    state: State,
+}
+enum Reply { Found { id: u64, name: String } }
+struct Pair(u64, u64);
+";
+        assert_eq!(findings(check_fields, code).len(), 1);
+    }
 }

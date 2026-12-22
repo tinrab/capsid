@@ -3,6 +3,7 @@ mod derive_order;
 mod discarded_errors;
 mod doc_comments;
 mod duplicate_context;
+mod duration_kinds;
 mod duration_literals;
 mod eager_context;
 mod error_display;
@@ -12,18 +13,23 @@ mod error_support;
 mod fallible_constructors;
 mod grouped_imports;
 mod inline_crate_paths;
+mod inline_sql;
 mod library_printing;
 mod lint_suppressions;
 mod literal_io_errors;
 mod literal_routes;
 mod log_and_return;
+mod long_inline_tests;
 mod mods_before_imports;
 mod module_layout;
+mod named_enums;
 mod path_attributes;
 mod poison_propagation;
+mod printed_errors;
 mod readable_spacing;
 mod runtime_builders;
 mod saturating_conversions;
+mod serde_support;
 mod shared_helper_copies;
 mod statement_spacing;
 mod store_results;
@@ -33,14 +39,16 @@ mod super_paths;
 mod test_names;
 mod test_prefix;
 mod tests_module_last;
+mod unchecked_exists;
 mod unit_literal_math;
+mod unknown_fields;
 mod vague_errors;
 mod vague_module_names;
 mod vague_type_names;
 mod visibility;
 
 pub(crate) use error_messages::without_trailing_punctuation;
-use syn::{File, Path};
+use syn::{File, Item, Path};
 
 use super::{context::Context, diagnostic::Diagnostic};
 
@@ -289,7 +297,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         id: "no-unit-literal-math",
         fixable: false,
-        description: "Scale units by named constants instead of a written 1000, 1_000_000, or 1_000_000_000.",
+        description: "Scale units by named constants instead of a written 1000 or 1024, or a power of either.",
         check: unit_literal_math::check,
     },
     Rule {
@@ -297,6 +305,54 @@ pub(crate) const RULES: &[Rule] = &[
         fixable: false,
         description: "Keep the original error as a source instead of discarding it with `map_err(|_| ..)`.",
         check: discarded_errors::check,
+    },
+    Rule {
+        id: "no-unnamed-duration-kind",
+        fixable: false,
+        description: "End the name of a `Duration` constant in its kind: timeout, interval, delay, grace, TTL, or margin.",
+        check: duration_kinds::check,
+    },
+    Rule {
+        id: "no-printed-error",
+        fixable: false,
+        description: "Attach an error as a source instead of printing it into another message, and turn it into text with `report()`.",
+        check: printed_errors::check,
+    },
+    Rule {
+        id: "require-deny-unknown-fields",
+        fixable: false,
+        description: "Refuse unknown fields in every type that Capsid deserializes.",
+        check: unknown_fields::check,
+    },
+    Rule {
+        id: "require-named-enum",
+        fixable: false,
+        description: "Declare a serialized enum of unit variants with `named_enum!`.",
+        check: named_enums::check,
+    },
+    Rule {
+        id: "no-inline-sql",
+        fixable: false,
+        description: "Name SQL statements as constants instead of writing them where they run.",
+        check: inline_sql::check,
+    },
+    Rule {
+        id: "no-unchecked-exists",
+        fixable: false,
+        description: "Ask for a file with `try_exists()?` instead of `exists()`, which hides errors.",
+        check: unchecked_exists::check,
+    },
+    Rule {
+        id: "no-long-inline-tests",
+        fixable: false,
+        description: "Move an inline test module over 120 lines to `name/tests.rs`.",
+        check: long_inline_tests::check,
+    },
+    Rule {
+        id: "require-field-spacing",
+        fixable: true,
+        description: "Separate the fields of a struct with blank lines.",
+        check: readable_spacing::check_fields,
     },
 ];
 
@@ -310,4 +366,16 @@ pub(crate) fn path_name(path: &Path) -> String {
         .map(|segment| segment.ident.to_string())
         .collect::<Vec<_>>()
         .join("::")
+}
+
+// Calls `inspect` with the items of the file and of each inline module.
+pub(crate) fn visit_modules<'ast>(items: &'ast [Item], inspect: &mut impl FnMut(&'ast [Item])) {
+    inspect(items);
+    for item in items {
+        if let Item::Mod(module) = item
+            && let Some((_, items)) = &module.content
+        {
+            visit_modules(items, inspect);
+        }
+    }
 }

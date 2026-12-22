@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use syn::{
     BinOp, Expr, ExprBinary, ExprMethodCall, File, Lit,
     spanned::Spanned as _,
@@ -6,7 +8,17 @@ use syn::{
 
 use crate::no_slop::{context::Context, diagnostic::Diagnostic};
 
-const UNIT_FACTORS: &[u64] = &[1_000, 1_000_000, 1_000_000_000];
+const UNIT_FACTORS: &[u64] = &[
+    1_000,
+    1_000_000,
+    1_000_000_000,
+    1_024,
+    1_048_576,
+    1_073_741_824,
+];
+
+// Defines the units.
+const UNITS: &str = "capsid-core/src/units.rs";
 
 const SCALING_METHODS: &[&str] = &[
     "saturating_mul",
@@ -20,7 +32,7 @@ const SCALING_METHODS: &[&str] = &[
     "div_euclid",
 ];
 
-const HELP: &str = "Scale by a named unit, such as `capsid_core::units::SECOND_MS`, or keep the value a `Duration` and convert it with `capsid_core::millis`.";
+const HELP: &str = "Scale by a named unit, such as `SECOND_MS` or `MIB` from `capsid_core::units`, or keep the value a `Duration` and convert it with `capsid_core::millis`.";
 
 pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     struct Check<'a> {
@@ -70,6 +82,10 @@ pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
         }
     }
 
+    if context.path == Path::new(UNITS) {
+        return Vec::new();
+    }
+
     let mut check = Check {
         context,
         findings: Vec::new(),
@@ -105,9 +121,11 @@ fn convert(seconds: u64, millis: u64, nanos: i64) {
     let c = 1_000_000_000 * nanos;
     let mut d = seconds;
     d *= 1000u64;
+    let e = millis / 1024;
+    let f = 64 * 1024 * 1024;
 }
 ";
-        assert_eq!(findings(check, code).len(), 5);
+        assert_eq!(findings(check, code).len(), 8);
     }
 
     #[test]
@@ -115,9 +133,9 @@ fn convert(seconds: u64, millis: u64, nanos: i64) {
         let code = r"
 fn convert(seconds: u64, bytes: u64) {
     let a = seconds.saturating_mul(SECOND_MS);
-    let b = bytes / 1024;
+    let b = 64 * KIB;
     let c = seconds + 1000;
-    let d = 64 * 1024;
+    let d = 1024;
 }
 
 #[cfg(test)]

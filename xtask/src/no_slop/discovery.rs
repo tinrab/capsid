@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Error, Result, ensure};
 use cargo_metadata::{MetadataCommand, Package, TargetKind};
 use globset::GlobSet;
 use walkdir::WalkDir;
@@ -111,16 +111,13 @@ fn collect_package(
     for target in &package.targets {
         match target.src_path.as_std_path().canonicalize() {
             Ok(path) => targets.push((path, target.kind.contains(&TargetKind::Test))),
-            Err(error) => index.report.failures.push(Failure {
-                path: target
-                    .src_path
-                    .as_std_path()
-                    .strip_prefix(root)
-                    .unwrap_or(target.src_path.as_std_path())
-                    .to_owned(),
-                message: format!("locating target source: {error}"),
-                position: None,
-            }),
+            Err(error) => {
+                let path = target.src_path.as_std_path();
+                index.report.failures.push(Failure::new(
+                    path.strip_prefix(root).unwrap_or(path),
+                    Error::from(error).context("locating target source"),
+                ));
+            }
         }
     }
 
@@ -202,16 +199,9 @@ fn collect_directory(
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
-                index.report.failures.push(Failure {
-                    path: error
-                        .path()
-                        .unwrap_or(scan_root)
-                        .strip_prefix(root)
-                        .unwrap_or_else(|_| error.path().unwrap_or(scan_root))
-                        .to_owned(),
-                    message: error.to_string(),
-                    position: None,
-                });
+                let path = error.path().unwrap_or(scan_root);
+                let path = path.strip_prefix(root).unwrap_or(path).to_owned();
+                index.report.failures.push(Failure::new(&path, error));
                 continue;
             }
         };

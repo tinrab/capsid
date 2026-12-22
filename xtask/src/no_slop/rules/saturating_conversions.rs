@@ -3,6 +3,7 @@ use syn::{
     visit::{self, Visit},
 };
 
+use super::error_support::unwrapped;
 use crate::no_slop::{context::Context, diagnostic::Diagnostic};
 
 pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
@@ -74,16 +75,6 @@ fn is_limit(expr: &Expr) -> bool {
             .segments
             .last()
             .is_some_and(|last| last.ident == "MAX" || last.ident == "MIN")
-}
-
-fn unwrapped(mut expr: &Expr) -> &Expr {
-    loop {
-        expr = match expr {
-            Expr::Paren(paren) => &paren.expr,
-            Expr::Group(group) => &group.expr,
-            _ => return expr,
-        };
-    }
 }
 
 #[cfg(test)]

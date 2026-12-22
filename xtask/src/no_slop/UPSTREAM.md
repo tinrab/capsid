@@ -28,8 +28,8 @@ The `xtask` package is a workspace member left out of `default-members`.
 
 Policy in the root `Cargo.toml`:
 
-- `no-inline-crate-paths`, `no-saturating-try-from`, `no-shared-helper-copies`, `no-runtime-builder`, and `no-unit-literal-math` are `error`.
-- `no-discarded-error` is `warn`.
+- `no-inline-crate-paths`, `no-saturating-try-from`, `no-shared-helper-copies`, and `no-runtime-builder` are `error`.
+- `no-discarded-error` is `warn`, and so are, until the workspace follows them, `no-inline-sql`, `no-long-inline-tests`, `no-printed-error`, `no-unchecked-exists`, `no-unit-literal-math`, `no-unnamed-duration-kind`, `require-deny-unknown-fields`, `require-field-spacing`, and `require-named-enum`.
 
 `just lint` runs the scanner after the formatting checks and before Clippy, passing its `--fix` and `--package` on.
 
@@ -63,7 +63,21 @@ Local deviations to keep:
       It replaces `require-shared-test-result`, which kept one test alias per crate; the alias now lives only in `capsid_core::testing`.
     - `no-runtime-builder` (`rules/runtime_builders.rs`) rejects `Builder::new_current_thread`, `Builder::new_multi_thread`, and `Runtime::new` calls outside `capsid-daemon/src/runtime.rs`, `main.rs` files, `tests/`, `examples/`, `benches/`, and test code.
       The other runtimes each carry a local exception that says why the code owns one.
-    - `no-unit-literal-math` (`rules/unit_literal_math.rs`) rejects `*`, `/`, `*=`, `/=`, and the checked, saturating, wrapping, and rounding multiply and divide methods with a literal `1000`, `1_000_000`, or `1_000_000_000`, outside tests.
-    - `no-discarded-error` (`rules/discarded_errors.rs`) reports `map_err(|_| ..)` outside tests; the sites in `capsid-host/src/secret`, whose aws-lc-rs errors carry no detail, keep local exceptions.
-- `no-log-and-return` also recognizes `capsid_host::diagnostic::error!` and `warning!`, the workspace's only logging.
+    - `no-unit-literal-math` (`rules/unit_literal_math.rs`) rejects `*`, `/`, `*=`, `/=`, and the checked, saturating, wrapping, and rounding multiply and divide methods with a literal `1000` or `1024`, or the second or third power of either, outside tests.
+      A `1024` that is not multiplied, such as a count, is accepted.
+    - `no-discarded-error` (`rules/discarded_errors.rs`) reports `map_err(|_| ..)` outside tests.
+    - `no-printed-error` (`rules/printed_errors.rs`) follows the names that `Err(name)` patterns and the closures of `map_err` and its siblings bind, and reports where one is printed with `{name}` or `name.to_string()`, outside tests.
+      Inside an error's constructor it also reports `name.report()`, since the error belongs in `with_source`.
+      `{name:?}` and `{name:#}` are accepted.
+    - `no-unnamed-duration-kind` (`rules/duration_kinds.rs`) rejects a `Duration` constant or static whose name does not end in `_TIMEOUT`, `_INTERVAL`, `_DELAY`, `_GRACE`, `_TTL`, or `_MARGIN` after a subject, tests included.
+    - `require-deny-unknown-fields` (`rules/unknown_fields.rs`) reports a type with named fields that derives `Deserialize` without `deny_unknown_fields`, outside tests and `capsid-oci-spec`.
+      Containers with `transparent`, `from`, or `try_from`, and those with a flattened field, are accepted.
+      A type that another one flattens needs a local exception, which syntax in one file cannot see, and so does a document that another party writes.
+    - `require-named-enum` (`rules/named_enums.rs`) reports an enum of unit variants that derives `Serialize` or `Deserialize` instead of coming from `named_enum!`, outside tests, `capsid-oci-spec`, and `xtask`.
+    - `no-inline-sql` (`rules/inline_sql.rs`) rejects a string literal that holds an SQL statement in a function body, outside tests.
+      `PRAGMA` and transaction statements are accepted, and so is text inside `format!` or `concat!`.
+    - `no-unchecked-exists` (`rules/unchecked_exists.rs`) rejects `exists()` without arguments, outside tests.
+    - `no-long-inline-tests` (`rules/long_inline_tests.rs`) rejects an inline test module over 120 lines.
+    - `require-field-spacing` (`rules/readable_spacing.rs`) asks for a blank line between the fields of a struct, and has a fix.
+- `no-log-and-return` also recognizes `capsid_core::diagnostic::error!` and `warning!`, the workspace's only logging.
 - Upstream's `no-dense-statement-runs` is removed: it found 974 runs, had no fix, and was off from the start.

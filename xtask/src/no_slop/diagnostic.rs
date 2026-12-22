@@ -71,6 +71,16 @@ pub(crate) struct Failure {
     pub position: Option<Position>,
 }
 
+impl Failure {
+    pub(crate) fn new(path: &Path, error: impl Into<anyhow::Error>) -> Self {
+        Self {
+            path: path.to_owned(),
+            message: format!("{:#}", error.into()),
+            position: None,
+        }
+    }
+}
+
 fn serialize_path<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.collect_str(&path.display())
 }
