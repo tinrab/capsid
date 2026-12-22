@@ -1,10 +1,15 @@
 use capsid_core::len_u64;
-use capsid_database::{Result, records};
-use capsid_model::time::UnixMillis;
+use capsid_database::{Result, StoreError, records};
+use capsid_model::{ProjectId, time::UnixMillis};
 use rusqlite::{Connection, params};
+use uuid::Uuid;
 
 use crate::{
-    controller::{ControllerStore, access, volumes::keys as volume_keys},
+    controller::{
+        ControllerStore, access,
+        bindings::{self, Bound},
+        volumes::keys as volume_keys,
+    },
     receipts,
 };
 
@@ -17,6 +22,9 @@ pub(crate) const REMOVED_RETENTION_MS: u64 = receipts::RETENTION_MS;
 // The most records of each kind one pass deletes, so that no pass holds the
 // controller database for long after a large removal.
 const REAP_BATCH: u32 = 64;
+
+// The newest revisions a live workload keeps to roll back to.
+const REVISIONS_KEPT: u32 = 16;
 
 // Marks when each record's removal finished. The reaper sees a removal within
 // one pass of it, so the time is that close.
@@ -40,26 +48,63 @@ const STAMPS: [&str; 16] = [
     "UPDATE operations SET removed_at = ?1 WHERE removed_at IS NULL AND state <> 'pending'",
 ];
 
-// One kind of record the reaper deletes: the IDs whose retention ended and
-// that nothing live refers to, the rows that hang off one of them, and the
-// record's own row. Each statement after `expired` takes the record's ID.
-struct Kind {
-    expired: &'static str,
-
+// The statements that delete one record by its ID: those for the rows that hang
+// off it, then the one for its own row.
+struct Rows {
     children: &'static [&'static str],
 
     parent: &'static str,
 }
 
+// One kind of record the reaper deletes: the IDs whose retention ended and
+// that nothing live refers to.
+struct Kind {
+    expired: &'static str,
+
+    rows: Rows,
+}
+
+// The revisions of live workloads past the newest, but for those that the
+// workload's record, a launch, or a job run still names.
+const OLD_REVISIONS: &str = "
+    SELECT r.id FROM workload_revisions r
+    JOIN workload_records w ON w.id = r.workload
+    WHERE w.state <> 'removed'
+        AND (SELECT COUNT(*) FROM workload_revisions newer
+            WHERE newer.workload = r.workload AND newer.number > r.number) >= ?1
+        AND instr(w.record, r.id) = 0
+        AND NOT EXISTS (SELECT 1 FROM workload_launches l WHERE l.revision = r.id)
+        AND NOT EXISTS (
+            SELECT 1 FROM job_runs j
+            WHERE j.workload = r.workload AND instr(j.record, r.id) > 0)
+    LIMIT ?2";
+
+const REVISION: Rows = Rows {
+    children: &["DELETE FROM workload_sources WHERE revision = ?1"],
+    parent: "DELETE FROM workload_revisions WHERE id = ?1",
+};
+
+const EXPIRED_EGRESS: &str = "
+    SELECT id, project FROM egress_catalog e
+    WHERE removed_at <= ?1
+        AND NOT EXISTS (SELECT 1 FROM egress_grants g WHERE instr(g.record, e.id) > 0)";
+
+const EGRESS: Rows = Rows {
+    children: &["DELETE FROM egress_revisions WHERE id = ?1"],
+    parent: "DELETE FROM egress_catalog WHERE id = ?1",
+};
+
 // In an order where a record goes before the records it refers to: a durable
 // sandbox before its class, a job group before its member workloads, a
 // workspace before its storage instance and volume, a checkpoint before its
 // source instance.
-const KINDS: [Kind; 19] = [
+const KINDS: [Kind; 17] = [
     Kind {
         expired: "SELECT id FROM durables WHERE removed_at <= ?1 LIMIT ?2",
-        children: &[],
-        parent: "DELETE FROM durables WHERE id = ?1",
+        rows: Rows {
+            children: &[],
+            parent: "DELETE FROM durables WHERE id = ?1",
+        },
     },
     Kind {
         expired: "
@@ -67,18 +112,24 @@ const KINDS: [Kind; 19] = [
             WHERE removed_at <= ?1
                 AND NOT EXISTS (SELECT 1 FROM durables d WHERE d.class = c.id)
             LIMIT ?2",
-        children: &["DELETE FROM durable_shards WHERE class = ?1"],
-        parent: "DELETE FROM durable_classes WHERE id = ?1",
+        rows: Rows {
+            children: &["DELETE FROM durable_shards WHERE class = ?1"],
+            parent: "DELETE FROM durable_classes WHERE id = ?1",
+        },
     },
     Kind {
         expired: "SELECT id FROM scripts WHERE removed_at <= ?1 LIMIT ?2",
-        children: &["DELETE FROM script_versions WHERE script = ?1"],
-        parent: "DELETE FROM scripts WHERE id = ?1",
+        rows: Rows {
+            children: &["DELETE FROM script_versions WHERE script = ?1"],
+            parent: "DELETE FROM scripts WHERE id = ?1",
+        },
     },
     Kind {
         expired: "SELECT id FROM job_groups WHERE removed_at <= ?1 LIMIT ?2",
-        children: &["DELETE FROM job_group_members WHERE group_id = ?1"],
-        parent: "DELETE FROM job_groups WHERE id = ?1",
+        rows: Rows {
+            children: &["DELETE FROM job_group_members WHERE group_id = ?1"],
+            parent: "DELETE FROM job_groups WHERE id = ?1",
+        },
     },
     // A removed member leaves its live group, which frees its place in the
     // group's membership; then its workload goes as any other.
@@ -88,27 +139,10 @@ const KINDS: [Kind; 19] = [
             JOIN workloads w ON w.id = m.workload
             WHERE w.removed_at <= ?1
             LIMIT ?2",
-        children: &[],
-        parent: "DELETE FROM job_group_members WHERE workload = ?1",
-    },
-    // A live workload keeps its 16 newest revisions for rollbacks, and any
-    // older one that its record, a launch, or a job run still names. Live
-    // records are not removed, so the query leaves out the horizon.
-    Kind {
-        expired: "
-            SELECT r.id FROM workload_revisions r
-            JOIN workload_records w ON w.id = r.workload
-            WHERE w.state <> 'removed'
-                AND (SELECT COUNT(*) FROM workload_revisions newer
-                    WHERE newer.workload = r.workload AND newer.number > r.number) >= 16
-                AND instr(w.record, r.id) = 0
-                AND NOT EXISTS (SELECT 1 FROM workload_launches l WHERE l.revision = r.id)
-                AND NOT EXISTS (
-                    SELECT 1 FROM job_runs j
-                    WHERE j.workload = r.workload AND instr(j.record, r.id) > 0)
-            LIMIT ?2",
-        children: &["DELETE FROM workload_sources WHERE revision = ?1"],
-        parent: "DELETE FROM workload_revisions WHERE id = ?1",
+        rows: Rows {
+            children: &[],
+            parent: "DELETE FROM job_group_members WHERE workload = ?1",
+        },
     },
     Kind {
         expired: "
@@ -116,27 +150,31 @@ const KINDS: [Kind; 19] = [
             WHERE removed_at <= ?1
                 AND NOT EXISTS (SELECT 1 FROM job_group_members m WHERE m.workload = w.id)
             LIMIT ?2",
-        children: &[
-            "DELETE FROM autoscale_policies WHERE workload = ?1",
-            "DELETE FROM autoscale_queues WHERE workload = ?1",
-            "DELETE FROM publication_routes WHERE workload = ?1",
-            "DELETE FROM guest_children WHERE workload = ?1",
-            "DELETE FROM workload_launches WHERE workload = ?1",
-            "DELETE FROM workload_replicas WHERE workload = ?1",
-            "DELETE FROM job_runs WHERE workload = ?1",
-            "DELETE FROM workload_sources
+        rows: Rows {
+            children: &[
+                "DELETE FROM autoscale_policies WHERE workload = ?1",
+                "DELETE FROM autoscale_queues WHERE workload = ?1",
+                "DELETE FROM publication_routes WHERE workload = ?1",
+                "DELETE FROM guest_children WHERE workload = ?1",
+                "DELETE FROM workload_launches WHERE workload = ?1",
+                "DELETE FROM workload_replicas WHERE workload = ?1",
+                "DELETE FROM job_runs WHERE workload = ?1",
+                "DELETE FROM workload_sources
             WHERE revision IN (SELECT id FROM workload_revisions WHERE workload = ?1)",
-            "DELETE FROM workload_revisions WHERE workload = ?1",
-        ],
-        parent: "DELETE FROM workloads WHERE id = ?1",
+                "DELETE FROM workload_revisions WHERE workload = ?1",
+            ],
+            parent: "DELETE FROM workloads WHERE id = ?1",
+        },
     },
     Kind {
         expired: "SELECT id FROM sandbox_pools WHERE removed_at <= ?1 LIMIT ?2",
-        children: &[
-            "DELETE FROM pool_claims WHERE pool = ?1",
-            "DELETE FROM pool_members WHERE pool = ?1",
-        ],
-        parent: "DELETE FROM sandbox_pools WHERE id = ?1",
+        rows: Rows {
+            children: &[
+                "DELETE FROM pool_claims WHERE pool = ?1",
+                "DELETE FROM pool_members WHERE pool = ?1",
+            ],
+            parent: "DELETE FROM sandbox_pools WHERE id = ?1",
+        },
     },
     Kind {
         expired: "
@@ -144,25 +182,31 @@ const KINDS: [Kind; 19] = [
             WHERE removed_at <= ?1
                 AND NOT EXISTS (SELECT 1 FROM function_calls c WHERE c.function = f.id)
             LIMIT ?2",
-        children: &[
-            "DELETE FROM counters WHERE object = ?1",
-            "DELETE FROM function_runners WHERE function = ?1",
-            "DELETE FROM function_revisions WHERE function = ?1",
-        ],
-        parent: "DELETE FROM functions WHERE id = ?1",
+        rows: Rows {
+            children: &[
+                "DELETE FROM counters WHERE object = ?1",
+                "DELETE FROM function_runners WHERE function = ?1",
+                "DELETE FROM function_revisions WHERE function = ?1",
+            ],
+            parent: "DELETE FROM functions WHERE id = ?1",
+        },
     },
     Kind {
         expired: "SELECT id FROM workspaces WHERE removed_at <= ?1 LIMIT ?2",
-        children: &["DELETE FROM workspace_attachments WHERE workspace = ?1"],
-        parent: "DELETE FROM workspaces WHERE id = ?1",
+        rows: Rows {
+            children: &["DELETE FROM workspace_attachments WHERE workspace = ?1"],
+            parent: "DELETE FROM workspaces WHERE id = ?1",
+        },
     },
     Kind {
         expired: "SELECT id FROM checkpoints WHERE removed_at <= ?1 LIMIT ?2",
-        children: &[
-            "DELETE FROM checkpoint_keys WHERE checkpoint = ?1",
-            "DELETE FROM checkpoint_volume_keys WHERE checkpoint = ?1",
-        ],
-        parent: "DELETE FROM checkpoints WHERE id = ?1",
+        rows: Rows {
+            children: &[
+                "DELETE FROM checkpoint_keys WHERE checkpoint = ?1",
+                "DELETE FROM checkpoint_volume_keys WHERE checkpoint = ?1",
+            ],
+            parent: "DELETE FROM checkpoints WHERE id = ?1",
+        },
     },
     // A backup outlives its volume, and finding it needs the volume's row.
     Kind {
@@ -172,8 +216,10 @@ const KINDS: [Kind; 19] = [
                 AND NOT EXISTS (SELECT 1 FROM volume_backups b WHERE b.volume = v.id)
                 AND NOT EXISTS (SELECT 1 FROM workspaces w WHERE w.volume = v.id)
             LIMIT ?2",
-        children: &["DELETE FROM workspace_storage_uids WHERE volume = ?1"],
-        parent: "DELETE FROM volumes WHERE id = ?1",
+        rows: Rows {
+            children: &["DELETE FROM workspace_storage_uids WHERE volume = ?1"],
+            parent: "DELETE FROM volumes WHERE id = ?1",
+        },
     },
     Kind {
         expired: "
@@ -186,34 +232,36 @@ const KINDS: [Kind; 19] = [
                     SELECT 1 FROM relocations r
                     WHERE r.instance = i.id AND r.state NOT IN ('moved', 'failed'))
             LIMIT ?2",
-        children: &[
-            "DELETE FROM copy_requests WHERE instance = ?1",
-            "DELETE FROM attempt_history WHERE instance = ?1",
-            "DELETE FROM completion_logs WHERE instance = ?1",
-            "DELETE FROM remote_attempt_logs WHERE instance = ?1",
-            "DELETE FROM remote_management WHERE instance = ?1",
-            "DELETE FROM relocations WHERE instance = ?1",
-            "DELETE FROM workspace_attachments WHERE instance = ?1",
-            "DELETE FROM workspace_storage_uids WHERE storage = ?1",
-            "DELETE FROM egress_operations
+        rows: Rows {
+            children: &[
+                "DELETE FROM copy_requests WHERE instance = ?1",
+                "DELETE FROM attempt_history WHERE instance = ?1",
+                "DELETE FROM completion_logs WHERE instance = ?1",
+                "DELETE FROM remote_attempt_logs WHERE instance = ?1",
+                "DELETE FROM remote_management WHERE instance = ?1",
+                "DELETE FROM relocations WHERE instance = ?1",
+                "DELETE FROM workspace_attachments WHERE instance = ?1",
+                "DELETE FROM workspace_storage_uids WHERE storage = ?1",
+                "DELETE FROM egress_operations
             WHERE grant_id IN (SELECT id FROM egress_grants WHERE instance = ?1)",
-            "DELETE FROM egress_grants WHERE instance = ?1",
-            "DELETE FROM egress_terminated WHERE instance = ?1",
-            "DELETE FROM operations WHERE instance = ?1",
-            "DELETE FROM execution_assignments WHERE instance = ?1",
-            // A pool forgets a removed member once its instance is gone.
-            "DELETE FROM pool_members
+                "DELETE FROM egress_grants WHERE instance = ?1",
+                "DELETE FROM egress_terminated WHERE instance = ?1",
+                "DELETE FROM operations WHERE instance = ?1",
+                "DELETE FROM execution_assignments WHERE instance = ?1",
+                // A pool forgets a removed member once its instance is gone.
+                "DELETE FROM pool_members
             WHERE request = (SELECT creation_request FROM instances WHERE id = ?1)
                 AND json_extract(record, '$.state.kind') = 'removed'",
-            // A workload forgets a launch once no replica names it.
-            "DELETE FROM workload_launches
+                // A workload forgets a launch once no replica names it.
+                "DELETE FROM workload_launches
             WHERE request = (SELECT creation_request FROM instances WHERE id = ?1)
                 AND NOT EXISTS (
                     SELECT 1 FROM workload_replicas r
                     WHERE r.workload = workload_launches.workload
                         AND json_extract(r.record, '$.run_request') = workload_launches.request)",
-        ],
-        parent: "DELETE FROM instances WHERE id = ?1",
+            ],
+            parent: "DELETE FROM instances WHERE id = ?1",
+        },
     },
     // A run is the receipt of the instance it made, so it stays while that
     // instance does.
@@ -223,8 +271,10 @@ const KINDS: [Kind; 19] = [
             WHERE removed_at <= ?1
                 AND NOT EXISTS (SELECT 1 FROM instances i WHERE i.creation_request = r.request)
             LIMIT ?2",
-        children: &[],
-        parent: "DELETE FROM run_intents WHERE request = ?1",
+        rows: Rows {
+            children: &[],
+            parent: "DELETE FROM run_intents WHERE request = ?1",
+        },
     },
     // An instance names its latest operation, which stays with it.
     Kind {
@@ -235,37 +285,24 @@ const KINDS: [Kind; 19] = [
                     SELECT 1 FROM instances i
                     WHERE i.id = o.instance AND json_extract(i.record, '$.operation') = o.id)
             LIMIT ?2",
-        children: &[],
-        parent: "DELETE FROM operations WHERE id = ?1",
+        rows: Rows {
+            children: &[],
+            parent: "DELETE FROM operations WHERE id = ?1",
+        },
     },
     Kind {
         expired: "SELECT id FROM ledgers WHERE removed_at <= ?1 LIMIT ?2",
-        children: &[],
-        parent: "DELETE FROM ledgers WHERE id = ?1",
+        rows: Rows {
+            children: &[],
+            parent: "DELETE FROM ledgers WHERE id = ?1",
+        },
     },
     Kind {
         expired: "SELECT id FROM private_networks WHERE removed_at <= ?1 LIMIT ?2",
-        children: &[],
-        parent: "DELETE FROM private_networks WHERE id = ?1",
-    },
-    // A removed policy's revisions stay while anything still resolves them.
-    Kind {
-        expired: "
-            SELECT id FROM egress_catalog e
-            WHERE removed_at <= ?1
-                AND NOT EXISTS (
-                    SELECT 1 FROM instances i
-                    WHERE i.state <> 'removed' AND instr(i.record, e.id) > 0)
-                AND NOT EXISTS (
-                    SELECT 1 FROM run_intents r
-                    WHERE r.name IS NOT NULL AND instr(r.record, e.id) > 0)
-                AND NOT EXISTS (
-                    SELECT 1 FROM workload_revisions v JOIN workloads w ON w.id = v.workload
-                    WHERE w.state <> 'removed' AND instr(v.record, e.id) > 0)
-                AND NOT EXISTS (SELECT 1 FROM egress_grants g WHERE instr(g.record, e.id) > 0)
-            LIMIT ?2",
-        children: &["DELETE FROM egress_revisions WHERE id = ?1"],
-        parent: "DELETE FROM egress_catalog WHERE id = ?1",
+        rows: Rows {
+            children: &[],
+            parent: "DELETE FROM private_networks WHERE id = ?1",
+        },
     },
     // Members of a live pool whose run never made an instance. They wait for
     // nothing, so the query leaves out the horizon.
@@ -276,8 +313,10 @@ const KINDS: [Kind; 19] = [
                 AND NOT EXISTS (SELECT 1 FROM instances i WHERE i.creation_request = m.request)
                 AND NOT EXISTS (SELECT 1 FROM run_intents r WHERE r.request = m.request)
             LIMIT ?2",
-        children: &[],
-        parent: "DELETE FROM pool_members WHERE request = ?1",
+        rows: Rows {
+            children: &[],
+            parent: "DELETE FROM pool_members WHERE request = ?1",
+        },
     },
 ];
 
@@ -293,10 +332,16 @@ impl ControllerStore {
 
         let horizon = now.before(REMOVED_RETENTION_MS);
         let mut reaped = 0;
+        let revisions: Vec<String> =
+            records::values(&tx, OLD_REVISIONS, params![REVISIONS_KEPT, REAP_BATCH])?;
+        reaped += delete(&tx, &REVISION, &revisions)?;
         for kind in &KINDS {
-            reaped += reap(&tx, kind, horizon)?;
+            let expired: Vec<String> =
+                records::values(&tx, kind.expired, params![horizon, REAP_BATCH])?;
+            reaped += delete(&tx, &kind.rows, &expired)?;
         }
 
+        reaped += delete(&tx, &EGRESS, &expired_egress(&tx, horizon)?)?;
         reaped += len_u64(records::execute(&tx, volume_keys::SWEEP, [])?);
 
         receipts::prune(&tx, now)?;
@@ -306,14 +351,32 @@ impl ControllerStore {
     }
 }
 
-fn reap(connection: &Connection, kind: &Kind, horizon: UnixMillis) -> Result<u64> {
-    let ids: Vec<String> = records::values(connection, kind.expired, params![horizon, REAP_BATCH])?;
-    for id in &ids {
-        for child in kind.children {
+// The removed network policies and broker routes that no launch and no policy
+// resolves any more.
+fn expired_egress(connection: &Connection, horizon: UnixMillis) -> Result<Vec<String>> {
+    let removed: Vec<(String, ProjectId)> =
+        records::rows(connection, EXPIRED_EGRESS, [horizon], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+    let mut expired = Vec::new();
+    for (id, project) in removed {
+        let entry = Uuid::parse_str(&id).map_err(|error| {
+            StoreError::corrupt("a stored network entry has no valid ID").with_source(error)
+        })?;
+        if bindings::users(connection, project, Bound::Egress(entry))?.is_empty() {
+            expired.push(id);
+        }
+    }
+    Ok(expired)
+}
+
+fn delete(connection: &Connection, rows: &Rows, ids: &[String]) -> Result<u64> {
+    for id in ids {
+        for child in rows.children {
             records::execute(connection, child, [id])?;
         }
 
-        records::execute(connection, kind.parent, [id])?;
+        records::execute(connection, rows.parent, [id])?;
     }
     Ok(len_u64(ids.len()))
 }

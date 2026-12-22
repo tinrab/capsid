@@ -191,3 +191,50 @@ fn test_a_removed_job_group_member_leaves_its_live_group_after_a_day() -> Result
     assert_eq!(count(&store, "SELECT COUNT(*) FROM job_groups")?, 1);
     Ok(())
 }
+
+#[test]
+fn test_a_removed_network_entry_stays_while_a_pool_or_a_policy_names_it() -> Result {
+    let mut store = testing::store()?;
+    let [policy, route, idle] = [(); 3].map(|()| Uuid::new_v4().to_string());
+    let tx = store.connection.write()?;
+    for id in [&policy, &route, &idle] {
+        tx.execute(
+            "INSERT INTO egress_catalog (id, project, name, revision) VALUES (?1, ?2, NULL, 1)",
+            params![id, ProjectId::DEFAULT],
+        )?;
+    }
+
+    tx.execute(
+        "INSERT INTO egress_revisions (id, revision, record) VALUES (?1, 1, json_object(
+            'definition', json_object('spec', json_object(
+                'brokers', json_object('api', json_object('id', ?2, 'revision', 1))))))",
+        [&policy, &route],
+    )?;
+    tx.execute(
+        "INSERT INTO sandbox_pools (id, name, record, project) VALUES ('p', 'agents', json_object(
+            'spec', json_object(
+                'egress', json_object('restricted', json_object('id', ?1, 'revision', 1)))), ?2)",
+        params![policy, ProjectId::DEFAULT],
+    )?;
+    tx.commit()?;
+    let kept = |store: &ControllerStore| -> Result<Vec<String>> {
+        Ok(records::values(
+            &store.connection,
+            "SELECT id FROM egress_catalog ORDER BY rowid",
+            [],
+        )?)
+    };
+
+    store.reap_removed(at(0))?;
+    store.reap_removed(at(REMOVED_RETENTION_MS))?;
+    assert_eq!(kept(&store)?, [policy, route]);
+
+    let tx = store.connection.write()?;
+    tx.execute("DELETE FROM sandbox_pools", [])?;
+    tx.commit()?;
+    // The route goes once no policy names it any more.
+    store.reap_removed(at(REMOVED_RETENTION_MS))?;
+    store.reap_removed(at(REMOVED_RETENTION_MS))?;
+    assert!(kept(&store)?.is_empty());
+    Ok(())
+}
