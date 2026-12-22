@@ -1,26 +1,38 @@
-use std::error::Error as StdError;
+use std::{error::Error as StdError, str::FromStr, time::Duration};
 
+use capsid_core::units::{KIB, MIB, bytes_usize};
+use capsid_host::with_deadline;
 use capsid_model::api;
+use capsid_protocol::Hasher;
 use http_body_util::{BodyExt as _, Limited};
 use hyper::{
     Method, Request, Response, StatusCode,
     body::{Body, Bytes, Incoming},
     client::conn::http1,
-    header::{AUTHORIZATION, HOST, UPGRADE},
+    header::{AUTHORIZATION, AsHeaderName, HOST, UPGRADE},
     http::request,
     upgrade,
 };
 use hyper_util::rt::TokioIo;
-use tokio::task::AbortHandle;
+use tokio::{
+    io::{AsyncWrite, AsyncWriteExt as _},
+    task::AbortHandle,
+};
 
 use crate::{Attachment, Client, Error, Result, client::Endpoint};
 
 // What a request names when the connection says which daemon it reaches.
 const DAEMON_HOST: &str = "capsid";
 
-pub(crate) const MAX_DELEGATION_BYTES: usize = 64 * 1024;
-pub(crate) const MAX_ERROR_BYTES: usize = 64 * 1024;
-pub(crate) const MAX_REPLY_BYTES: usize = 8 * 1024 * 1024;
+const MAX_DELEGATION_BYTES: usize = bytes_usize(64 * KIB);
+
+const MAX_ERROR_BYTES: usize = bytes_usize(64 * KIB);
+
+pub(crate) const MAX_REPLY_BYTES: usize = bytes_usize(8 * MIB);
+
+// How long a streamed body, such as an export or a ledger snapshot, may go
+// without a chunk.
+const BODY_STALL_TIMEOUT: Duration = Duration::from_secs(60);
 
 // A response together with the task that drives its connection. Dropping the
 // reply, or the call that holds it, drops the connection.
@@ -106,6 +118,24 @@ impl Reply {
         self.response.status()
     }
 
+    pub(crate) fn header(&self, name: impl AsHeaderName) -> Option<&str> {
+        header(&self.response, name)
+    }
+
+    // The value of a header that a successful reply always has.
+    pub(crate) fn parsed<T>(&self, name: &str) -> Result<T>
+    where
+        T: FromStr<Err: StdError + Send + Sync + 'static>,
+    {
+        self.header(name)
+            .ok_or_else(|| Error::internal(format!("the daemon's reply has no {name} header")))?
+            .parse()
+            .map_err(|error| {
+                Error::internal(format!("the daemon's reply has a malformed {name} header"))
+                    .with_source(error)
+            })
+    }
+
     // Whether the daemon handed the operation to a peer worker instead of
     // answering it.
     pub(crate) fn delegated(&self) -> bool {
@@ -121,6 +151,29 @@ impl Reply {
             .await
             .map_err(|error| Error::internal("daemon reply body failed").with_source(error))?
             .to_bytes())
+    }
+
+    // Writes the body to `sink` as it arrives, and returns its digest and
+    // length.
+    pub(crate) async fn copy_to(
+        self,
+        what: &str,
+        sink: &mut (impl AsyncWrite + Unpin),
+    ) -> Result<Hasher> {
+        let what = format!("{what} body");
+        let mut hasher = Hasher::default();
+        let mut body = self.response.into_body();
+        while let Some(frame) = with_deadline(BODY_STALL_TIMEOUT, &what, body.frame()).await? {
+            let frame = frame
+                .map_err(|error| Error::internal(format!("{what} failed")).with_source(error))?;
+            if let Ok(data) = frame.into_data() {
+                hasher.update(&data);
+                sink.write_all(&data).await?;
+            }
+        }
+
+        sink.flush().await?;
+        Ok(hasher)
     }
 
     pub(crate) async fn delegation(self) -> Result<Bytes> {
@@ -156,6 +209,11 @@ impl Reply {
             .map_err(|error| Error::internal("daemon stream upgrade failed").with_source(error))?;
         Ok(Box::new(TokioIo::new(stream)))
     }
+}
+
+// The text of a header, unless it is absent or isn't text.
+pub(crate) fn header<T>(response: &Response<T>, name: impl AsHeaderName) -> Option<&str> {
+    response.headers().get(name)?.to_str().ok()
 }
 
 // Builds a request, reporting a malformed one as an internal error.

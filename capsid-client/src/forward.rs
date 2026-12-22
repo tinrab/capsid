@@ -1,7 +1,7 @@
 use std::sync::Mutex;
 
 use capsid_core::sync::lock;
-use capsid_model::{NodeId, api, durable::METHOD_HEADER};
+use capsid_model::{api, durable::METHOD_HEADER};
 use http_body_util::Full;
 use hyper::{
     Request, Response,
@@ -13,7 +13,7 @@ use hyper_util::rt::TokioIo;
 
 use crate::{
     Client, Error, Result,
-    client::{Endpoint, header_error},
+    client::{Endpoint, leader_node},
     exchange,
 };
 
@@ -41,10 +41,7 @@ impl Forwarder {
     }
 
     pub async fn forward(&self, request: Request<Bytes>) -> Result<Response<Incoming>> {
-        let attempts = match &self.client.endpoint {
-            Endpoint::Https(https) => https.attempts(),
-            _ => 1,
-        };
+        let attempts = self.client.endpoint.attempts();
         let mut attempt = 1;
         loop {
             let response = self.send(&request).await?;
@@ -57,12 +54,7 @@ impl Forwarder {
                 return Ok(response);
             }
 
-            let leader = response
-                .headers()
-                .get(api::LEADER_NODE_HEADER)
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.parse::<NodeId>().ok());
-            https.follow(leader);
+            https.follow(leader_node(&response));
             // They lead to the controller that refused.
             lock(&self.kept).clear();
             attempt += 1;
@@ -106,15 +98,11 @@ impl Forwarder {
         let protocol = request
             .headers()
             .get(UPGRADE)
-            .and_then(|value| value.to_str().ok())
             .ok_or_else(|| Error::invalid("an upgrade names its protocol"))?;
         let mut upgraded = self.copy(request)?;
         let headers = upgraded.headers_mut();
         headers.insert(CONNECTION, HeaderValue::from_static("upgrade"));
-        headers.insert(
-            UPGRADE,
-            HeaderValue::from_str(protocol).map_err(header_error)?,
-        );
+        headers.insert(UPGRADE, protocol.clone());
         let stream = self.client.connect().await?;
         let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
             .await

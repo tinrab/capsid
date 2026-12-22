@@ -17,6 +17,11 @@ use tokio::{
 
 use crate::{Error, Result};
 
+// A Unix socket's address holds little more.
+const MAX_SOCKET_BYTES: usize = 100;
+
+const MAX_EXECUTABLE_BYTES: usize = 4096;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Endpoint {
@@ -72,21 +77,21 @@ impl Endpoint {
             .to_str()
             .ok_or_else(|| Error::invalid("remote socket must be UTF-8"))?;
         if !self.socket.is_absolute()
-            || socket.len() > 100
+            || socket.len() > MAX_SOCKET_BYTES
             || socket.bytes().any(|c| c.is_ascii_control())
         {
-            return Err(Error::invalid(
-                "remote socket must be an absolute path of at most 100 bytes without control characters",
-            ));
+            return Err(Error::invalid(format!(
+                "remote socket must be an absolute path of at most {MAX_SOCKET_BYTES} bytes without control characters"
+            )));
         }
 
         if (self.remote_capsid != "capsid" && !Path::new(&self.remote_capsid).is_absolute())
-            || self.remote_capsid.len() > 4096
+            || self.remote_capsid.len() > MAX_EXECUTABLE_BYTES
             || self.remote_capsid.bytes().any(|c| c.is_ascii_control())
         {
-            return Err(Error::invalid(
-                "remote capsid executable must be 'capsid' or an absolute path without control characters",
-            ));
+            return Err(Error::invalid(format!(
+                "remote capsid executable must be 'capsid' or an absolute path of at most {MAX_EXECUTABLE_BYTES} bytes without control characters"
+            )));
         }
         Ok(())
     }

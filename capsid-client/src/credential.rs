@@ -34,16 +34,9 @@ impl Client {
                 return Err(reply.rejection().await);
             }
 
-            let headers = reply.response.headers();
-            if headers
-                .get(CONTENT_TYPE)
-                .and_then(|value| value.to_str().ok())
-                != Some("application/octet-stream")
-                || headers
-                    .get(CREDENTIAL_VERSION_HEADER)
-                    .and_then(|value| value.to_str().ok())
-                    != Some(CREDENTIAL_VERSION)
-                || headers.contains_key(CONTENT_ENCODING)
+            if reply.header(CONTENT_TYPE) != Some("application/octet-stream")
+                || reply.header(CREDENTIAL_VERSION_HEADER) != Some(CREDENTIAL_VERSION)
+                || reply.response.headers().contains_key(CONTENT_ENCODING)
             {
                 return Err(Error::internal("invalid credential authority response"));
             }

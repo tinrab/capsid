@@ -1,35 +1,38 @@
 use std::{
-    io::{self, Seek},
+    io::Seek,
     num::{NonZeroU16, NonZeroU32},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-use capsid_core::{Category, io_category, len_u64, sync::lock};
-use capsid_host::{net, with_deadline};
+use capsid_core::{Category, io_category, len_u64, sync::lock, units::MIB};
+use capsid_host::{
+    net::{
+        self,
+        body::{self, Body},
+    },
+    with_deadline,
+};
 use capsid_image::{MAX_SOURCE_BYTES, pack_layout};
 use capsid_model::{
-    InstanceId, NodeId, RequestId, SecretName, SecretReference, TransferId, WAKE_WAIT_MS,
+    InstanceId, NodeId, RequestId, SecretName, SecretReference, TransferId,
     api::{self, SecretMetadata, route},
     bucket,
-    durable::MAX_READY_TIMEOUT_MS,
-    function::MAX_WAIT_MS,
-    ledger,
 };
-use capsid_protocol::{ContentDigest, Hasher, copy, guest};
+use capsid_protocol::{ContentDigest, guest};
 use futures_util::TryStreamExt;
-use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
+use http_body_util::{BodyExt, Full, StreamBody};
 use hyper::{
-    Method, StatusCode,
-    body::{Bytes, Frame},
+    Method, Response, StatusCode,
+    body::{Bytes, Frame, Incoming},
     header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderValue, InvalidHeaderValue},
 };
 use rustix::fs::{self, Mode, OFlags};
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::{
     fs::{File, OpenOptions, hard_link, remove_file},
-    io::{AsyncWrite, AsyncWriteExt},
+    io::AsyncWrite,
     net::UnixStream,
     task, time,
 };
@@ -39,37 +42,16 @@ use zeroize::Zeroizing;
 
 use crate::{
     Attachment, Connect, Delegate, Error, Query, Result,
+    call::{CONTROL_TIMEOUT, Call, WAKE_TIMEOUT},
     conversion::to_u32,
-    exchange::{self, Reply},
+    exchange::{self, Reply, header},
     https::{self, Credentials},
     ssh,
 };
 
-pub(crate) type Body = UnsyncBoxBody<Bytes, io::Error>;
-
 const ATTACH_TIMEOUT: Duration = Duration::from_secs(5);
 
 const ATTACH_RETRY_DELAY: Duration = Duration::from_millis(50);
-
-pub(crate) const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
-
-// The daemon holds a call to a sleeping sandbox until that is awake.
-pub(crate) const WAKE_TIMEOUT: Duration =
-    Duration::from_millis(WAKE_WAIT_MS).saturating_add(CONTROL_TIMEOUT);
-
-const IMAGE_TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
-
-// A commit reads the sandbox's layer and packs the image before it answers,
-// and a push uploads every layer.
-const COMMIT_TIMEOUT: Duration = copy::LAYER_DEADLINE.saturating_add(Duration::from_secs(300));
-
-// How long a streamed body, such as an export or a ledger snapshot, may go
-// without a chunk.
-pub(crate) const BODY_STALL_TIMEOUT: Duration = Duration::from_secs(60);
-
-// A ledger snapshot, or a fork's copy, moves in parts, each held by a
-// majority of the replicas before the next.
-pub(crate) const LEDGER_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Clone, Copy)]
 enum Upgrade {
@@ -115,6 +97,16 @@ pub(crate) enum Endpoint {
     },
 }
 
+impl Endpoint {
+    // How many controllers a request may try.
+    pub(crate) fn attempts(&self) -> usize {
+        match self {
+            Self::Https(https) => https.attempts(),
+            _ => 1,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Client {
     pub(crate) endpoint: Endpoint,
@@ -131,11 +123,26 @@ pub(crate) struct Buffered {
     next: Option<String>,
 }
 
-pub(crate) struct Sent {
-    pub(crate) result: Result<Buffered>,
+impl Buffered {
+    pub(crate) fn json<T: DeserializeOwned>(&self) -> Result<T> {
+        Ok(serde_json::from_slice(&self.bytes)?)
+    }
+}
+
+struct Refusal {
+    error: Error,
 
     // A follower refused the request, so it can go to the next controller.
-    refused_by_follower: bool,
+    by_follower: bool,
+}
+
+impl From<Error> for Refusal {
+    fn from(error: Error) -> Self {
+        Self {
+            error,
+            by_follower: false,
+        }
+    }
 }
 
 enum Answer {
@@ -368,7 +375,7 @@ impl Client {
             if !metadata.is_file() || length == 0 || length > MAX_SOURCE_BYTES {
                 return Err(Error::invalid(format!(
                     "select an OCI layout directory or archive between 1 byte and {} MiB",
-                    MAX_SOURCE_BYTES / (1024 * 1024)
+                    MAX_SOURCE_BYTES / MIB
                 )));
             }
 
@@ -377,11 +384,12 @@ impl Client {
             Ok((file, digest, length))
         })
         .await??;
-        self.seek_leader().await?;
-        let body = StreamBody::new(ReaderStream::new(File::from_std(file)).map_ok(Frame::data))
-            .boxed_unsync();
-        self.send(Method::PUT, &route::artifact(&digest), body, length)
-            .await?;
+        self.send_file(
+            &Call::new(Method::PUT, &route::artifact(&digest)),
+            File::from_std(file),
+            length,
+        )
+        .await?;
         Ok(digest)
     }
 
@@ -405,46 +413,23 @@ impl Client {
     }
 
     async fn receive_archive(&self, name: &str, partial: &Path) -> Result<ContentDigest> {
-        self.seek_leader().await?;
-        let request = exchange::build(
-            self.request(Method::GET, &route::image_archive(name)),
-            Full::new(Bytes::new()),
-        )?;
-        let reply = with_deadline(CONTROL_TIMEOUT, "image export response", async {
-            self.exchange(request).await
-        })
-        .await??;
-        if !reply.status().is_success() {
-            return Err(reply.rejection().await);
-        }
-
-        let expected: ContentDigest = reply
-            .response
-            .headers()
-            .get(api::ARCHIVE_DIGEST_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.parse().ok())
-            .ok_or_else(|| Error::internal("an image export has no archive digest"))?;
+        let reply = self
+            .open(
+                &route::image_archive(name),
+                HeaderMap::new(),
+                CONTROL_TIMEOUT,
+                "image export",
+            )
+            .await?;
+        let expected: ContentDigest = reply.parsed(api::ARCHIVE_DIGEST_HEADER)?;
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(partial)
             .await?;
-        let mut hasher = Hasher::default();
-        let mut body = reply.response.into_body();
-        while let Some(frame) =
-            with_deadline(BODY_STALL_TIMEOUT, "image export body", body.frame()).await?
-        {
-            let frame = frame
-                .map_err(|error| Error::internal("image export body failed").with_source(error))?;
-            if let Ok(data) = frame.into_data() {
-                hasher.update(&data);
-                file.write_all(&data).await?;
-            }
-        }
-
+        let copied = reply.copy_to("image export", &mut file).await?;
         file.sync_all().await?;
-        if hasher.digest() != expected {
+        if copied.digest() != expected {
             return Err(Error::conflict(
                 "the exported archive differs from its digest",
             ));
@@ -454,19 +439,6 @@ impl Client {
 
     pub fn leader_notice(&self) -> LeaderNotice {
         self.leader.clone()
-    }
-
-    pub(crate) async fn send(
-        &self,
-        method: Method,
-        path: &str,
-        body: Body,
-        length: u64,
-    ) -> Result<Vec<u8>> {
-        self.send_with_headers(method, path, body, length, HeaderMap::new(), None)
-            .await
-            .result
-            .map(|reply| reply.bytes)
     }
 
     // Moves to the leading controller before a request that cannot be sent
@@ -482,196 +454,119 @@ impl Client {
             )?;
             let reply =
                 with_deadline(CONTROL_TIMEOUT, "daemon health", self.exchange(request)).await??;
-            if !reply.response.headers().contains_key(api::FOLLOWER_HEADER) {
+            if reply.header(api::FOLLOWER_HEADER).is_none() {
                 break;
             }
 
-            https.follow(leader_node(&reply));
+            https.follow(leader_node(&reply.response));
         }
         Ok(())
+    }
+
+    // Starts a GET whose body the caller copies out of the reply.
+    pub(crate) async fn open(
+        &self,
+        path: &str,
+        headers: HeaderMap,
+        timeout: Duration,
+        what: &str,
+    ) -> Result<Reply> {
+        self.seek_leader().await?;
+        let mut request =
+            exchange::build(self.request(Method::GET, path), Full::new(Bytes::new()))?;
+        request.headers_mut().extend(headers);
+        let reply =
+            with_deadline(timeout, &format!("{what} response"), self.exchange(request)).await??;
+        if !reply.status().is_success() && reply.status() != StatusCode::NOT_MODIFIED {
+            return Err(reply.rejection().await);
+        }
+        Ok(reply)
     }
 
     // Sends a buffered request, and again to the next controller each time a
     // follower refuses it; request IDs make the repeats safe.
     pub(crate) async fn send_buffered(
         &self,
-        method: Method,
-        path: &str,
-        bytes: Bytes,
-        headers: HeaderMap,
+        call: &Call<'_>,
+        bytes: impl Into<Bytes>,
     ) -> Result<Buffered> {
-        self.send_buffered_within(method, path, bytes, headers, None)
-            .await
-    }
-
-    // As `send_buffered`, with a deadline for the answer in place of the one
-    // the route implies.
-    async fn send_buffered_within(
-        &self,
-        method: Method,
-        path: &str,
-        bytes: Bytes,
-        headers: HeaderMap,
-        deadline: Option<Duration>,
-    ) -> Result<Buffered> {
-        let attempts = match &self.endpoint {
-            Endpoint::Https(https) => https.attempts(),
-            _ => 1,
-        };
-        let mut attempt = 1;
+        let bytes = bytes.into();
+        let length = len_u64(bytes.len());
+        let mut attempts = self.endpoint.attempts();
         loop {
-            let length = len_u64(bytes.len());
-            let body = Full::new(bytes.clone())
-                .map_err(|never| match never {})
-                .boxed_unsync();
-            let sent = self
-                .send_with_headers(
-                    method.clone(),
-                    path,
-                    body,
-                    length,
-                    headers.clone(),
-                    deadline,
-                )
-                .await;
-            if sent.result.is_ok() || attempt >= attempts || !sent.refused_by_follower {
-                return sent.result;
+            attempts = attempts.saturating_sub(1);
+            match self
+                .send_once(call, body::full(bytes.clone()), length)
+                .await
+            {
+                Err(refusal) if refusal.by_follower && attempts > 0 => {}
+                sent => return sent.map_err(|refusal| refusal.error),
             }
-
-            attempt += 1;
         }
     }
 
-    pub(crate) async fn send_with_headers(
+    // Streams a file, which can't be sent twice, to the leading controller.
+    pub(crate) async fn send_file(
         &self,
-        method: Method,
-        path: &str,
-        body: Body,
+        call: &Call<'_>,
+        file: File,
         length: u64,
-        headers: HeaderMap,
-        deadline: Option<Duration>,
-    ) -> Sent {
-        let mut refused_by_follower = false;
-        let result = self
-            .exchange_with_headers(
-                method,
-                path,
-                body,
-                length,
-                headers,
-                deadline,
-                &mut refused_by_follower,
-            )
-            .await;
-        Sent {
-            result,
-            refused_by_follower,
-        }
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the request's parts, its deadline, and the follower flag the retry reads"
-    )]
-    async fn exchange_with_headers(
-        &self,
-        method: Method,
-        path: &str,
-        body: Body,
-        length: u64,
-        headers: HeaderMap,
-        deadline: Option<Duration>,
-        refused_by_follower: &mut bool,
     ) -> Result<Buffered> {
-        // An artifact upload verifies bounded image data. Give it the upload
-        // protocol's deadline rather than the short control RPC deadline;
-        // neither a timeout nor reconnect replays the mutation.
-        let image_transfer = method == Method::PUT && route::within(route::ARTIFACTS, path);
-        let commit = method == Method::POST
-            && (route::within(route::INSTANCES, path) && path.ends_with("/commit")
-                || path == route::IMAGE_PUSHES
-                || path == route::BUNDLE_PUSHES
-                || path == route::BUNDLE_PULLS
-                || path == route::SCRIPT_PUSHES
-                || path == route::SCRIPT_PULLS);
-        let wakes = method == Method::POST && route::within(route::INSTANCES, path);
-        let activation = route::within(route::DURABLE_CLASSES, path) && path.ends_with("/activate");
-        let waits = route::within(route::FUNCTIONS, path) && path.ends_with("/answers");
-        let ledger_snapshot = route::within(route::LEDGERS, path)
-            && (path.contains("/snapshots/") || path.ends_with("/fork"));
-        let ledger_wait = method == Method::GET
-            && route::within(route::LEDGERS, path)
-            && path.contains("/entries");
-        let deadline = if let Some(deadline) = deadline {
-            deadline
-        } else if commit {
-            COMMIT_TIMEOUT
-        } else if wakes {
-            WAKE_TIMEOUT
-        } else if activation {
-            // The daemon answers within the class's own ready timeout.
-            Duration::from_millis(MAX_READY_TIMEOUT_MS) + CONTROL_TIMEOUT
-        } else if waits {
-            Duration::from_millis(MAX_WAIT_MS) + CONTROL_TIMEOUT
-        } else if ledger_snapshot {
-            LEDGER_SNAPSHOT_TIMEOUT
-        } else if ledger_wait {
-            Duration::from_millis(ledger::MAX_WAIT_MS) + CONTROL_TIMEOUT
-        } else if image_transfer {
-            IMAGE_TRANSFER_TIMEOUT
-        } else {
-            CONTROL_TIMEOUT
-        };
+        self.seek_leader().await?;
+        let body = StreamBody::new(ReaderStream::new(file).map_ok(Frame::data)).boxed_unsync();
+        self.send_once(call, body, length)
+            .await
+            .map_err(|refusal| refusal.error)
+    }
+
+    async fn send_once(
+        &self,
+        call: &Call<'_>,
+        body: Body,
+        length: u64,
+    ) -> Result<Buffered, Refusal> {
         let mut request = exchange::build(
-            self.request(method, path)
+            self.request(call.method.clone(), call.path)
                 .header(api::TRANSFER_HEADER, self.transfer.to_string())
                 .header(CONTENT_TYPE, "application/json")
                 .header(CONTENT_LENGTH, length),
             body,
         )?;
-        request.headers_mut().extend(headers);
+        request.headers_mut().extend(call.headers.clone());
         let answer = with_deadline(
-            deadline,
+            call.timeout,
             "daemon response (the mutation outcome may be uncertain)",
             async {
                 let reply = self.exchange(request).await?;
-                let follower = reply
-                    .response
-                    .headers()
-                    .get(api::FOLLOWER_HEADER)
-                    .and_then(|value| value.to_str().ok())
-                    .map(str::to_owned);
-                if let Some(leader) = &follower {
-                    self.leader.set(leader.clone());
+                let leader = reply.header(api::FOLLOWER_HEADER).map(str::to_owned);
+                let by_follower = leader.is_some();
+                if let Some(leader) = leader {
+                    self.leader.set(leader);
                 }
 
                 if !reply.status().is_success() {
-                    if follower.is_some()
-                        && let Endpoint::Https(https) = &self.endpoint
-                    {
-                        https.follow(leader_node(&reply));
-                        *refused_by_follower = true;
+                    if by_follower && let Endpoint::Https(https) = &self.endpoint {
+                        https.follow(leader_node(&reply.response));
                     }
-                    return Err(reply.rejection().await);
+                    return Err(Refusal {
+                        error: reply.rejection().await,
+                        by_follower,
+                    });
                 }
 
                 if reply.delegated() {
                     return Ok(Answer::Delegated(reply.delegation().await?));
                 }
 
-                let next = reply
-                    .response
-                    .headers()
-                    .get(api::NEXT_HEADER)
-                    .and_then(|value| value.to_str().ok())
-                    .map(str::to_owned);
+                let next = reply.header(api::NEXT_HEADER).map(str::to_owned);
                 Ok(Answer::Reply {
                     bytes: reply.body(exchange::MAX_REPLY_BYTES).await?,
                     next,
                 })
             },
         )
-        .await??;
+        .await
+        .map_err(Error::from)??;
         match answer {
             Answer::Reply { bytes, next } => Ok(Buffered {
                 bytes: bytes.to_vec(),
@@ -685,8 +580,9 @@ impl Client {
     }
 
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        let bytes = self.get_bytes(path).await?;
-        Ok(serde_json::from_slice(&bytes)?)
+        self.send_buffered(&Call::new(Method::GET, path), Bytes::new())
+            .await?
+            .json()
     }
 
     // `None` when the daemon answers that there is no such record.
@@ -700,17 +596,15 @@ impl Client {
 
     pub async fn get_bytes(&self, path: &str) -> Result<Vec<u8>> {
         Ok(self
-            .send_buffered(Method::GET, path, Bytes::new(), HeaderMap::new())
+            .send_buffered(&Call::new(Method::GET, path), Bytes::new())
             .await?
             .bytes)
     }
 
     pub async fn delete<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        let bytes = self
-            .send_buffered(Method::DELETE, path, Bytes::new(), HeaderMap::new())
+        self.send_buffered(&Call::new(Method::DELETE, path), Bytes::new())
             .await?
-            .bytes;
-        Ok(serde_json::from_slice(&bytes)?)
+            .json()
     }
 
     // Streams the body of a GET into `sink`; a 304 has no body.
@@ -720,31 +614,11 @@ impl Client {
         headers: HeaderMap,
         sink: &mut (impl AsyncWrite + Unpin),
     ) -> Result<StatusCode> {
-        self.seek_leader().await?;
-        let mut request =
-            exchange::build(self.request(Method::GET, path), Full::new(Bytes::new()))?;
-        request.headers_mut().extend(headers);
-        let reply = with_deadline(CONTROL_TIMEOUT, "download response", async {
-            self.exchange(request).await
-        })
-        .await??;
+        let reply = self
+            .open(path, headers, CONTROL_TIMEOUT, "download")
+            .await?;
         let status = reply.status();
-        if !status.is_success() && status != StatusCode::NOT_MODIFIED {
-            return Err(reply.rejection().await);
-        }
-
-        let mut body = reply.response.into_body();
-        while let Some(frame) =
-            with_deadline(BODY_STALL_TIMEOUT, "download body", body.frame()).await?
-        {
-            let frame = frame
-                .map_err(|error| Error::internal("download body failed").with_source(error))?;
-            if let Ok(data) = frame.into_data() {
-                sink.write_all(&data).await?;
-            }
-        }
-
-        sink.flush().await?;
+        reply.copy_to("download", sink).await?;
         Ok(status)
     }
 
@@ -754,9 +628,9 @@ impl Client {
         let mut page = path.to_owned();
         loop {
             let reply = self
-                .send_buffered(Method::GET, &page, Bytes::new(), HeaderMap::new())
+                .send_buffered(&Call::new(Method::GET, &page), Bytes::new())
                 .await?;
-            records.extend(serde_json::from_slice::<Vec<T>>(&reply.bytes)?);
+            records.extend(reply.json::<Vec<T>>()?);
             let Some(next) = reply.next else {
                 return Ok(records);
             };
@@ -781,28 +655,16 @@ impl Client {
         body: Vec<u8>,
         bytes: u64,
     ) -> Result<T> {
-        let deadline = bucket::majority_wait(bytes) + CONTROL_TIMEOUT;
-        Ok(serde_json::from_slice(
-            &self
-                .send_buffered_within(
-                    Method::PUT,
-                    path,
-                    Bytes::from(body),
-                    HeaderMap::new(),
-                    Some(deadline),
-                )
-                .await?
-                .bytes,
-        )?)
+        let timeout = bucket::majority_wait(bytes) + CONTROL_TIMEOUT;
+        self.send_buffered(&Call::new(Method::PUT, path).within(timeout), body)
+            .await?
+            .json()
     }
 
     pub async fn put_bytes<T: DeserializeOwned>(&self, path: &str, bytes: Vec<u8>) -> Result<T> {
-        Ok(serde_json::from_slice(
-            &self
-                .send_buffered(Method::PUT, path, Bytes::from(bytes), HeaderMap::new())
-                .await?
-                .bytes,
-        )?)
+        self.send_buffered(&Call::new(Method::PUT, path), bytes)
+            .await?
+            .json()
     }
 
     pub async fn put_secret(
@@ -829,10 +691,12 @@ impl Client {
             );
         }
 
-        let reply = self
-            .send_buffered(Method::POST, &path, Bytes::copy_from_slice(value), headers)
-            .await?;
-        Ok(serde_json::from_slice(&reply.bytes)?)
+        self.send_buffered(
+            &Call::new(Method::POST, &path).with_headers(headers),
+            value.to_vec(),
+        )
+        .await?
+        .json()
     }
 
     // A POST of a form, such as a request to the OAuth token endpoint.
@@ -849,10 +713,9 @@ impl Client {
             CONTENT_TYPE,
             HeaderValue::from_static("application/x-www-form-urlencoded"),
         );
-        let reply = self
-            .send_buffered(Method::POST, path, Bytes::from(body), headers)
-            .await?;
-        Ok(serde_json::from_slice(&reply.bytes)?)
+        self.send_buffered(&Call::new(Method::POST, path).with_headers(headers), body)
+            .await?
+            .json()
     }
 
     // A POST to a route whose path names everything it acts on.
@@ -864,32 +727,15 @@ impl Client {
     // snapshot file.
     pub async fn post_empty_for_bytes(&self, path: &str) -> Result<Vec<u8>> {
         Ok(self
-            .send_buffered(Method::POST, path, Bytes::new(), HeaderMap::new())
+            .send_buffered(&Call::new(Method::POST, path), Bytes::new())
             .await?
             .bytes)
     }
 
     async fn post_bytes<T: DeserializeOwned>(&self, path: &str, bytes: Vec<u8>) -> Result<T> {
-        Ok(serde_json::from_slice(
-            &self
-                .send_buffered(Method::POST, path, Bytes::from(bytes), HeaderMap::new())
-                .await?
-                .bytes,
-        )?)
-    }
-
-    pub async fn upload_artifact(
-        &self,
-        digest: &ContentDigest,
-        path: &Path,
-        length: u64,
-    ) -> Result<()> {
-        let file = File::open(path).await?;
-        self.seek_leader().await?;
-        let body = StreamBody::new(ReaderStream::new(file).map_ok(Frame::data)).boxed_unsync();
-        self.send(Method::PUT, &route::artifact(digest), body, length)
-            .await?;
-        Ok(())
+        self.send_buffered(&Call::new(Method::POST, path), bytes)
+            .await?
+            .json()
     }
 }
 
@@ -903,13 +749,9 @@ async fn unix(socket: &Path) -> Result<UnixStream> {
     })
 }
 
-fn leader_node(reply: &Reply) -> Option<NodeId> {
-    reply
-        .response
-        .headers()
-        .get(api::LEADER_NODE_HEADER)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse().ok())
+// The leader that a follower's response names.
+pub(crate) fn leader_node(response: &Response<Incoming>) -> Option<NodeId> {
+    header(response, api::LEADER_NODE_HEADER)?.parse().ok()
 }
 
 pub(crate) fn header_error(error: InvalidHeaderValue) -> Error {

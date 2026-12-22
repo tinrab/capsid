@@ -215,9 +215,10 @@ async fn test_an_upload_finds_the_leader_before_it_streams() -> Result {
     let content = br#"{"a":1}"#;
     let file = tempfile::NamedTempFile::new()?;
     fs::write(file.path(), content)?;
-    client
-        .upload_artifact(&ContentDigest::of(content), file.path(), 7)
-        .await?;
+    assert_eq!(
+        client.upload_image(file.path()).await?,
+        ContentDigest::of(content)
+    );
     assert_eq!(follower_requests.load(Ordering::SeqCst), 1);
     assert_eq!(leader_requests.load(Ordering::SeqCst), 1);
     Ok(())

@@ -8,7 +8,6 @@ use std::{
     task::{Context, Poll},
 };
 
-use capsid_core::len_u64;
 use capsid_file::{Durability, Root, Snapshot, send_with_reply};
 use capsid_host::{net, with_deadline};
 use capsid_model::{
@@ -21,7 +20,7 @@ use capsid_protocol::{
     copy::{Ack, Action, Receipt, Response},
     read_frame, write_frame,
 };
-use http_body_util::{BodyExt, Full};
+use http_body_util::Full;
 use hyper::{
     Method, StatusCode,
     body::Bytes,
@@ -36,7 +35,11 @@ use tokio_util::{
     sync::{CancellationToken, WaitForCancellationFutureOwned},
 };
 
-use crate::{Attachment, Client, DelegatedCopy, Error, Result, client::WAKE_TIMEOUT, exchange};
+use crate::{
+    Attachment, Client, DelegatedCopy, Error, Result,
+    call::{Call, WAKE_TIMEOUT},
+    exchange,
+};
 
 enum Connection {
     Stream { stream: Attachment, drain: bool },
@@ -56,14 +59,9 @@ impl Client {
         })
         .await??;
         let identity = ContentDigest::of(&archive);
-        let length = len_u64(archive.len());
-        let body = Full::new(Bytes::from(archive))
-            .map_err(|never| match never {})
-            .boxed_unsync();
-        let reply = self
-            .send(Method::PUT, &route::bundle(&identity), body, length)
-            .await?;
-        Ok(serde_json::from_slice(&reply)?)
+        self.send_buffered(&Call::new(Method::PUT, &route::bundle(&identity)), archive)
+            .await?
+            .json()
     }
 
     pub async fn copy_into(

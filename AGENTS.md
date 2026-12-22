@@ -126,6 +126,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   Its `Error` carries a `Category` and the Docker client's errors, classified by HTTP status.
 - `capsid-task`: the command line of the internal helper tasks, `Task`, `AttemptTask` for the tasks that take only an attempt, and `Invocation`, with which the binary re-executes itself as a supervisor, a preparer, a network helper, or the `join` task that a user unit starts in the worker's namespaces, and `spawn_helper`, which launches one.
 - `capsid-client`: the HTTP client for the daemon API over its Unix socket or SSH, with the `Stream` and `Attachment` types it returns.
+  Its `call` module says how long the daemon may take to answer each route.
   The CLI completes operations the daemon delegates to a peer worker through the `Delegate` trait, which `capsid_attachment::direct::delegated::Delegator` implements.
 - `capsid-egress`: guest egress: access policies and their validation, grants and their wire types, the egress gateway with its broker credentials and byte credit, and the DNS resolver that pins destinations.
   The gateway reaches its accounting authority through the `Authority` trait, which the egress helper process in `capsid-daemon` implements.

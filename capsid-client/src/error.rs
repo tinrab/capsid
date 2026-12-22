@@ -31,9 +31,6 @@ pub enum Error {
     Protocol(#[from] capsid_protocol::Error),
 
     #[error(transparent)]
-    Digest(#[from] capsid_protocol::DigestError),
-
-    #[error(transparent)]
     Files(#[from] capsid_file::Error),
 
     #[error(transparent)]
@@ -48,7 +45,9 @@ impl Error {
             Self::Failure(failure) => failure.category(),
             Self::NotLeader => Category::Busy,
             Self::Io(error) => io_category(error),
-            Self::Json(_) | Self::Digest(_) => Category::InvalidInput,
+            // The JSON that this crate reads is what the daemon wrote, except a
+            // credentials file, which has an error of its own.
+            Self::Json(_) => Category::Internal,
             Self::Host(error) => error.category(),
             Self::Model(error) => error.category(),
             Self::Protocol(error) => error.category(),
