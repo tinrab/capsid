@@ -60,12 +60,17 @@ struct Counts {
 pub(crate) struct Lease {
     shared: Arc<Shared>,
     attempt: AttemptId,
+    // A slot whose replica took no request wakes no one: the request that tried
+    // it would wake itself, again and again.
+    open: bool,
 }
 
 impl Drop for Lease {
     fn drop(&mut self) {
         release(&mut lock(&self.shared.counts).active, &self.attempt);
-        self.shared.freed.send_replace(());
+        if self.open {
+            self.shared.freed.send_replace(());
+        }
     }
 }
 
@@ -154,12 +159,15 @@ impl Admission {
         limits: &Limits,
     ) -> Option<Admitted> {
         for backend in backends {
-            let Some(lease) = self.take(backend.attempt, limits.max_concurrency) else {
+            let Some(mut lease) = self.take(backend.attempt, limits.max_concurrency) else {
                 continue;
             };
             // Nothing was sent yet, so another replica can take the request.
             match upstream.connect(backend, port).await {
-                Ok(Connected::Open(stream)) => return Some(Admitted { stream, lease }),
+                Ok(Connected::Open(stream)) => {
+                    lease.open = true;
+                    return Some(Admitted { stream, lease });
+                }
                 Ok(Connected::Full | Connected::Moved) => {}
                 Err(error) => self.report(&error),
             }
@@ -182,6 +190,7 @@ impl Admission {
         Some(Lease {
             shared: Arc::clone(&self.0),
             attempt,
+            open: false,
         })
     }
 

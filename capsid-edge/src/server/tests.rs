@@ -58,6 +58,7 @@ use tokio_rustls::TlsConnector;
 use super::*;
 use crate::{
     Calling, Challenging, Connected, Connecting, Entering, Managed, Opening, Syncing, Waiting,
+    admission::RETRY_INTERVAL, refusal::Refusal,
 };
 
 const SECRET: &str = "csk_test";
@@ -67,6 +68,7 @@ const SECRET: &str = "csk_test";
 struct Fake {
     table: watch::Sender<Arc<Table>>,
     replicas: Mutex<HashMap<AttemptId, u32>>,
+    connects: AtomicU32,
     released: Arc<Notify>,
     held: Arc<AtomicU32>,
     waiting: Arc<AtomicU32>,
@@ -170,6 +172,7 @@ impl Upstream for Fake {
 
     fn connect(&self, backend: Endpoint, _port: NonZeroU16) -> Connecting<'_> {
         Box::pin(async move {
+            self.connects.fetch_add(1, Ordering::SeqCst);
             if lock(&self.full).contains(&backend.attempt) {
                 return Ok(Connected::Full);
             }
@@ -400,6 +403,7 @@ impl World {
         let fake = Arc::new(Fake {
             table: watch::Sender::new(Arc::new(table)),
             replicas: Mutex::new(numbered.collect()),
+            connects: AtomicU32::new(0),
             released: Arc::default(),
             held: Arc::default(),
             waiting: Arc::default(),
@@ -902,6 +906,20 @@ async fn test_a_replica_gets_no_more_than_its_limit_and_the_rest_wait() -> Resul
         [read(first).await?, read(second).await?].map(|answer| answer.contains("replica 0\n"));
     replicas.sort_unstable();
     assert_eq!(replicas, [false, true]);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_a_request_tries_a_full_replica_again_only_after_a_while() -> Result {
+    let world = World::create(1, Limits::default()).await?;
+    world.fill(&[0]);
+    let route = world.fake.table.borrow().routes[0].clone();
+    let patience = RETRY_INTERVAL * 10;
+    let refused = Admission::default()
+        .enter(&*world.fake, &route, None, Some(Instant::now() + patience))
+        .await;
+    assert!(matches!(refused, Err(Refusal::TimedOut)));
+    assert!(world.fake.connects.load(Ordering::SeqCst) <= 11);
     Ok(())
 }
 
