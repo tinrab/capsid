@@ -6,18 +6,15 @@ running. Everything runs in a disposable user and network namespace, where a
 second one plays the internet.
 """
 
-import argparse
-import json
-import subprocess
 import time
 
 from acceptance_arguments import suite_parser
-from acceptance_network import namespaced
+from acceptance_network import reenter_namespace
 from acceptance_suite import suite
 from cli_session import CliSession
 from committed_image import commit
-from host_prerequisites import block, prerequisites
 from local_internet import DNS, WEB, LocalInternet, site
+from manifest import write_manifest
 
 FETCH = f"/bin/busybox wget -T 5 -q -O - {site(1)}"
 FETCH_BY_ADDRESS = (
@@ -30,69 +27,43 @@ PROGRAM = (
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout")
-    parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
-    args = parser.parse_args()
-    if args.inside:
-        return claims(args)
-    if reason := prerequisites():
-        return block(reason)
-    argv, env = namespaced(
-        __file__,
-        [
-            "--inside",
-            *("--capsid", args.capsid),
-            *("--assets", args.assets),
-            *("--layout", args.layout),
-            *("--report-dir", args.report_dir),
-        ],
-    )
-    return subprocess.run(argv, env=env, check=False).returncode
-
-
-def claims(args):
-    with suite(args, requires=None) as report:
+    args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
+    reenter_namespace()
+    with suite(args) as report:
+        root = report.state()
         internet = LocalInternet(report.directory / "internet.log")
         report.defer(internet.close)
         session = CliSession(
             args.capsid,
-            report.root,
+            root,
             report.directory,
             args.assets,
             default_egress=None,
             daemon_args=("--dns-upstream", DNS),
         )
         report.defer(session.stop_daemon)
+        report.defer(session.remove_everything)
         session.start()
-
-        # Sandboxes outlive the daemon, so they go before it does.
-        def clear():
-            for instance in session.json("ps"):
-                session.execute("stop", instance["id"], expected=None)
-            session.execute("pool", "rm", "warm", "--force", expected=None)
-            session.wait(
-                lambda: not list(report.root.glob("attempts/*/vm/api.sock")), 60
-            )
-
-        report.defer(clear)
         session.import_image(args.layout, "base")
         # The layout's own entrypoint would print the program instead of running it.
         session.command(
             *("run", "-d", "--name", "source", "--memory-mib", "128"),
             *("--writable-mib", "32", "--egress", "none"),
             *("--entrypoint", "/bin/sh", "base", "--", "-c", "sleep 3600"),
-            timeout=120,
         )
         commit(session, "source", "prepared")
-        session.command("stop", "source", timeout=60)
-        session.command("rm", "source", timeout=60)
-        pool = report.root / "pool.toml"
-        pool.write_text(
-            'name = "warm"\nimage = "prepared"\nready = 2\nmax_total = 2\n'
-            f'egress = "public"\nargv = {json.dumps(["/bin/sh", "-c", PROGRAM])}\n'
-            "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
-        )
-        session.json("pool", "deploy", pool)
+        session.command("stop", "source")
+        session.command("rm", "source")
+        spec = {
+            "name": "warm",
+            "image": "prepared",
+            "ready": 2,
+            "max_total": 2,
+            "egress": "public",
+            "argv": ["/bin/sh", "-c", PROGRAM],
+            "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32},
+        }
+        session.command("pool", "deploy", write_manifest(root, spec))
 
         def filled():
             report["pool"] = session.json("pool", "inspect", "warm")
@@ -101,7 +72,7 @@ def claims(args):
         session.wait(filled, 120)
 
         def claim(*options):
-            claimed = session.json("pool", "claim", "warm", *options, timeout=120)
+            claimed = session.json("pool", "claim", "warm", *options)
             return claimed["state"]["selection"]["instance"]
 
         def shell(sandbox, command, expected=0):

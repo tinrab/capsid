@@ -30,43 +30,61 @@ def title(number, page):
     return f"Site {number}, page {page}" if page else f"Site {number}"
 
 
-class LocalInternet:
-    def __init__(self, log):
+class World:
+    """A network namespace that has `addresses` of the internet, and the default
+    route of the suite's own namespace."""
+
+    def __init__(self, *addresses):
         command("ip", "link", "set", "lo", "up")
         command("sysctl", "-q", "-w", "net.ipv4.ip_forward=1")
-        self.world = Namespace()
-        self.server = None
+        self.namespace = Namespace()
+        self.servers = []
         try:
-            self._connect()
-            with open(log, "wb") as errors:
-                self.server = self.world.start(
-                    sys.executable, __file__, stdout=subprocess.PIPE, stderr=errors
-                )
-            ready(self.server)
+            self._connect(addresses)
         except BaseException:
             self.close()
             raise
 
-    def _connect(self):
+    def _connect(self, addresses):
         command(
             "ip", "link", "add", "world0", "type", "veth", "peer", "name", "internet0"
         )
-        command("ip", "link", "set", "internet0", "netns", self.world.process.pid)
+        command("ip", "link", "set", "internet0", "netns", self.namespace.process.pid)
         command("ip", "addr", "add", "192.0.2.254/30", "dev", "world0")
         command("ip", "link", "set", "world0", "up")
         command("ip", "route", "add", "default", "via", "192.0.2.253")
-        self.world.run("ip", "link", "set", "lo", "up")
-        self.world.run("ip", "addr", "add", "192.0.2.253/30", "dev", "internet0")
-        self.world.run("ip", "link", "set", "internet0", "up")
-        self.world.run("ip", "route", "add", "default", "via", "192.0.2.254")
-        for address in (DNS, WEB):
-            self.world.run("ip", "addr", "add", f"{address}/32", "dev", "lo")
+        run = self.namespace.run
+        run("ip", "link", "set", "lo", "up")
+        run("ip", "addr", "add", "192.0.2.253/30", "dev", "internet0")
+        run("ip", "link", "set", "internet0", "up")
+        run("ip", "route", "add", "default", "via", "192.0.2.254")
+        for address in addresses:
+            run("ip", "addr", "add", f"{address}/32", "dev", "lo")
+
+    def serve(self, log, *argv):
+        """Run the Python script `argv` there, once it printed that it is ready."""
+        with open(log, "wb") as errors:
+            server = self.namespace.start(
+                sys.executable, *argv, stdout=subprocess.PIPE, stderr=errors
+            )
+        self.servers.append(server)
+        ready(server)
 
     def close(self):
-        if self.server is not None:
-            stop(self.server)
-            self.server.stdout.close()
-        self.world.close()
+        for server in self.servers:
+            stop(server)
+            server.stdout.close()
+        self.namespace.close()
+
+
+class LocalInternet(World):
+    def __init__(self, log):
+        super().__init__(DNS, WEB)
+        try:
+            self.serve(log, __file__)
+        except BaseException:
+            self.close()
+            raise
 
 
 class Site(http.server.BaseHTTPRequestHandler):

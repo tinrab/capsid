@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
 """Exercise declared replica counts, routing, draining, and recovery through real KVM."""
 
-import errno
 import http.client
-import json
 import socket
-import time
 import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -13,9 +10,11 @@ from concurrent.futures import ThreadPoolExecutor
 from acceptance_arguments import IDENTITY_LAYOUT, LAYOUT, suite_parser
 from acceptance_http import fetch_ready as fetch
 from acceptance_http import unused_port
-from acceptance_process import kill, process, remember, wait_until
+from acceptance_process import kill, process, terminal, wait_until
 from acceptance_suite import suite
 from cli_session import FAILURE, CliSession
+from manifest import write_manifest
+from node_observer import NodeObserver
 from registry_fixture import RegistryFixture
 from service_programs import PROGRAM
 
@@ -31,10 +30,8 @@ PROGRAM = PROGRAM.replace(
 def main():
     parser = suite_parser(__doc__, "capsid", "assets")
     args = parser.parse_args()
-    with suite(
-        args,
-    ) as report:
-        root = report.root
+    with suite(args) as report:
+        root = report.state()
         registry = RegistryFixture(LAYOUT, IDENTITY_LAYOUT)
         report.defer(registry.close)
         session = CliSession(
@@ -44,23 +41,10 @@ def main():
             args.assets,
             daemon_args=("--registry-http-loopback", registry.authority),
         )
-        identities, clients = {}, []
-
-        @report.defer
-        def no_process_remains():
-            report["observed_processes"] = list(identities.values())
-            live = [record for record in identities.values() if process(record)]
-            assert not live, f"observed processes outlived the suite: {live}"
-
+        report.defer(NodeObserver(session).close)
         report.defer(session.stop_daemon)
-
-        @report.defer
-        def remove_workloads():
-            if not session.running:
-                session.start()
-            remember(root, identities)
-            for workload in session.json("workload", "ls"):
-                session.command("workload", "rm", workload["id"])
+        report.defer(session.remove_everything)
+        clients = []
 
         @report.defer
         def close_clients():
@@ -69,24 +53,38 @@ def main():
                 connection.close()
 
         def inspect(name="web"):
-            remember(root, identities)
             return session.json("workload", "inspect", name)
 
-        def definition(count, value="first", name="web", volume=None, read_only=False):
-            path = root / f"{name}-{value}-{count}.toml"
-            text = (
-                f'name="{name}"\nkind="service"\nimage="{registry.authority}/test/app:latest"\nreplicas={count}\n'
-                f'entrypoint="/bin/sh"\nargv=["-c",{json.dumps(PROGRAM)}]\n'
-                f'published_ports=["{port if name == "web" else unused_port()}:8080"]\nuser="0:0"\negress="none"\nrestart="never"\n'
-                f'[environment]\nVALUE="{value}"\n'
-                "[resources]\nvcpus=1\nmemory_mib=128\nwritable_mib=32\n"
-                "[update]\nready_timeout_ms=30000\ndrain_timeout_ms=10000\n"
-                '[readiness]\nkind="http"\nport=8080\npath="/data"\ninterval_ms=100\ntimeout_ms=100\nsuccess_threshold=1\nfailure_threshold=1\n'
-            )
+        def definition(count, name="web", volume=None, read_only=False):
+            spec = {
+                "name": name,
+                "kind": "service",
+                "image": f"{registry.authority}/test/app:latest",
+                "replicas": count,
+                "entrypoint": "/bin/sh",
+                "argv": ["-c", PROGRAM],
+                "published_ports": [f"{port if name == 'web' else unused_port()}:8080"],
+                "user": "0:0",
+                "egress": "none",
+                "restart": "never",
+                "environment": {"VALUE": "first"},
+                "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32},
+                "update": {"ready_timeout_ms": 30000, "drain_timeout_ms": 10000},
+                "readiness": {
+                    "kind": "http",
+                    "port": 8080,
+                    "path": "/data",
+                    "interval_ms": 100,
+                    "timeout_ms": 100,
+                    "success_threshold": 1,
+                    "failure_threshold": 1,
+                },
+            }
             if volume:
-                text += f'[[mounts]]\nvolume="{volume}"\ntarget="/data"\nread_only={str(read_only).lower()}\n'
-            path.write_text(text)
-            return path
+                spec["mounts"] = [
+                    {"volume": volume, "target": "/data", "read_only": read_only}
+                ]
+            return write_manifest(root, spec)
 
         def deploy(path, *options):
             return session.json("deploy", path, *options)
@@ -127,7 +125,7 @@ def main():
         assert registry.records == []
         assert fetch(port) is None
         report.check(
-            "zero replica declaration reserves listener without image acquisition or vm"
+            "declaring no replicas holds the port without pulling an image or starting a VM"
         )
 
         first = scale(1)
@@ -152,7 +150,7 @@ def main():
         counts = Counter(fetch(port) for _ in range(18))
         assert len(counts) == 3 and set(counts.values()) == {6}, counts
         report.check(
-            "scale one to three keeps original attempt and pinned revision and round robins ready vms"
+            "scaling from one to three keeps the first attempt and the revision, and requests go to the VMs in turn"
         )
 
         # Replayed deploy/scale receipts return their historical selection only.
@@ -168,7 +166,7 @@ def main():
         )
         assert len(inspect()["replicas"]) == 3
         report.check(
-            "concurrent receipt replay does not reassert old count or allocate duplicate replicas"
+            "repeating a request at once from four clients changes no count and starts no replica"
         )
 
         for _ in range(3):
@@ -223,7 +221,7 @@ def main():
         clients = [item for item in clients if item[2] == survivor_boot]
         session.wait(lambda: settled(1), timeout=20)
         report.check(
-            "scale down withdraws new routes and preserves existing streams until clients close"
+            "scaling down takes no new requests on the retired replicas, whose streams go on until clients close them"
         )
 
         scale(0, "-d")
@@ -248,7 +246,7 @@ def main():
         session.wait(lambda: settled(0), timeout=20)
         assert session.json("ps") == []
         report.check(
-            "scale to zero recovers same drain deadline and listener after controller loss then removes all vms"
+            "after a daemon crash, scaling to zero keeps its drain deadline and its publisher, then removes every VM"
         )
 
         registry.selected = registry.other
@@ -268,7 +266,7 @@ def main():
         assert len(registry.records) == before
         assert two["publication"]["process"] == publisher
         report.check(
-            "scale up after zero prune tag movement and recovery reuses pinned image with fresh incarnations"
+            "scaling up from zero after a prune, a moved tag, and a crash uses the pinned image in new instances"
         )
 
         stopped = two["replicas"][0]["instance"]
@@ -283,7 +281,7 @@ def main():
         session.command("start", stopped["id"])
         session.wait(lambda: settled(2), timeout=30)
         report.check(
-            "manual stop remains a suspended logical replica across reconcile and controller recovery"
+            "a replica stopped by hand stays stopped through a scale and a daemon crash"
         )
 
         session.command("volume", "create", "data", "--size", "32MiB")
@@ -312,10 +310,9 @@ def main():
             session.command("workload", "rm", name)
         session.command("volume", "rm", "--yes", "data")
         report.check(
-            "exclusive writable and read only volumes reject multi replica scale before acquisition or vm creation"
+            "a workload that mounts a volume, also read-only, can't scale to two replicas"
         )
 
-        remember(root, identities)
         old_publisher = inspect()["publication"]["process"]
         session.stop_daemon()
         assert kill(old_publisher), old_publisher
@@ -324,20 +321,11 @@ def main():
         )
         with socket.socket() as foreign:
             foreign.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            # Observe listener release directly. A dead process leader can be
-            # visible before its last thread releases the shared descriptor table.
-            released_by = time.monotonic() + 5
-            while True:
-                try:
-                    foreign.bind(("127.0.0.1", port))
-                    break
-                except OSError as error:
-                    if (
-                        error.errno != errno.EADDRINUSE
-                        or time.monotonic() >= released_by
-                    ):
-                        raise
-                    time.sleep(0.02)
+            # A dead process leader can be visible before its last thread
+            # releases the shared descriptor table.
+            wait_until(
+                lambda: not foreign.bind(("127.0.0.1", port)), 5, ignored=(OSError,)
+            )
             foreign.listen()
             session.start()
 
@@ -360,22 +348,13 @@ def main():
             assert session.json("ps") == []
             assert foreign.getsockname()[1] == port
         session.wait(lambda: inspect()["publication"]["bound"])
-        report.check(
-            "scale to zero completes with fenced withdrawal when recovering publisher cannot bind"
-        )
+        report.check("scaling to zero completes while another process holds the port")
 
-        remember(root, identities)
         session.command("workload", "rm", "web")
-        session.wait(
-            lambda: all(not process(record) for record in identities.values()),
-            timeout=20,
-        )
+        session.wait(lambda: terminal(root, ["attempts", "publishers"]), timeout=20)
         assert session.json("ps") == []
-        report.check(
-            "removal terminates every observed publisher builder and application process"
-        )
+        report.check("removing the workload ends every process it had")
         report.succeed()
-        print(f"PASS: {len(report.checks)} scaling checks through real CLI and KVM")
 
 
 if __name__ == "__main__":

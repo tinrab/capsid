@@ -93,6 +93,13 @@ def docker(socket):
     return None if result.returncode == 0 else result.stderr.strip()
 
 
+def runtime(name, docker_socket):
+    """What a suite that runs its sandboxes under runtime `name` is missing."""
+    if name == "docker":
+        return docker(docker_socket)
+    return runsc() if name == "gvisor" else prerequisites()
+
+
 def stop_unit(unit):
     # This exact randomly named unit belongs to this test. Never stop other VMs.
     subprocess.run(

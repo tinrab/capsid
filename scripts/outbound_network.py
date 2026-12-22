@@ -159,66 +159,6 @@ class OutboundNetwork:
         finally:
             worker.run("nft", "delete", "table", "inet", "capsid_worker_fault")
 
-    @contextmanager
-    def control_partition(self, index):
-        """Drop new control connections; preserve already-established data TCP."""
-        worker = self.workers[index]
-        evidence = {
-            "worker": index,
-            "controller": self.controller,
-            "port": self.control_port,
-            "scope": "drop new TCP connections to controller; established streams remain allowed",
-        }
-        worker.run(
-            "nft",
-            "-f",
-            "-",
-            input=f"""table inet capsid_control_fault {{
-            counter established_allowed {{ }}
-            counter new_denied {{ }}
-            chain output {{
-                type filter hook output priority -10; policy accept;
-                ip daddr {self.controller} tcp dport {self.control_port} ct state established counter name established_allowed accept
-                ip daddr {self.controller} tcp dport {self.control_port} ct state new counter name new_denied drop
-            }}
-        }}""",
-        )
-        try:
-            yield evidence
-        finally:
-            try:
-                evidence["rules"] = json.loads(
-                    worker.run(
-                        "nft", "-json", "list", "table", "inet", "capsid_control_fault"
-                    )
-                )
-            finally:
-                worker.run("nft", "delete", "table", "inet", "capsid_control_fault")
-
-    @contextmanager
-    def relay_partition(self, index):
-        """Silently drop this worker's relay packets while control stays reachable."""
-        worker = self.workers[index]
-        worker.run(
-            "nft",
-            "-f",
-            "-",
-            input=f"""table inet capsid_relay_fault {{
-            chain input {{
-                type filter hook input priority -10; policy accept;
-                ip saddr {self.relay} tcp sport {self.relay_port} counter drop
-            }}
-            chain output {{
-                type filter hook output priority -10; policy accept;
-                ip daddr {self.relay} tcp dport {self.relay_port} counter drop
-            }}
-        }}""",
-        )
-        try:
-            yield
-        finally:
-            worker.run("nft", "delete", "table", "inet", "capsid_relay_fault")
-
     def close(self):
         for worker in reversed(self.workers):
             worker.close()
