@@ -51,6 +51,7 @@ pub mod profile;
 pub mod project;
 pub mod publication;
 mod reference;
+pub mod release;
 pub mod relocation;
 pub mod restart;
 mod revision;

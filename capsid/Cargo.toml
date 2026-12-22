@@ -51,9 +51,11 @@ globset.workspace = true
 ignore.workspace = true
 rmcp = { workspace = true, features = ["transport-streamable-http-server"] }
 rustix = { workspace = true, features = ["fs", "process", "termios"] }
+ruzstd.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tar.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = [
     "rt-multi-thread",

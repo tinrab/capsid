@@ -32,6 +32,7 @@ Run Python through `uv`; the justfile does this for every script.
 | Formatting, links, Ruff, no-slop, the API schema, the TypeScript workspace, then Clippy with denied lints | `just lint` (`--fix`, `--package <crate>`)                                        |
 | Workspace tests and doctests, host-only Python tests, then the TypeScript tests                           | `just test` (a filter runs only matching Rust tests)                              |
 | Build the binaries                                                                                        | `just build`                                                                      |
+| Build a release archive in `dist/`                                                                        | `just release`                                                                    |
 | Run the CLI from the checkout                                                                             | `just run <args>`, such as `just run doctor`                                      |
 | An acceptance suite                                                                                       | `just test-cli --report-dir <dir>`                                                |
 | Every acceptance suite, after building fixtures                                                           | `just test-all <report-dir>` (`--only <suite or group>`)                          |
@@ -77,6 +78,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   Its `fs` module has the operations of `capsid fs` on one file at a time, which travel as a copy action, with their limits and replies.
 - `capsid-model`: the instance specs, lifecycle types, API request and reply types, API route table, time types, and IDs that the CLI, the host, and manifests share, with their validation; it re-exports the IDs from `capsid-protocol`.
   Its `dev` module has `capsid.toml` and `capsid.lock`, and `image::steps` the steps that `capsid image build-steps` and `capsid dev build` commit as `step-<key>` images.
+  Its `release` module has `release.json`, which names a release's files by digest and the formats it reads and writes.
 - `capsid-nix`: what Capsid reads of Nix without Nix, written from the specifications in Nix's manual: nix32, store paths, signed `.narinfo` files, and a streaming reader of Nix archives that writes tar entries.
 - `capsid-image`, `capsid-registry`, `capsid-oci-spec`: OCI image selection and validation, applying layers to a root directory, registry pulls and pushes, the OCI data models, and in `capsid-image`'s `artifact` the shapes of the bundle and script artifacts that `capsid-registry` pushes and pulls.
   `capsid-oci-spec` derives in part from oci-spec-rs; `capsid-oci-spec/tools/generate_models.py` regenerates its models from the pinned sources in `capsid-oci-spec/tests/spec/`.
@@ -222,6 +224,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 - `capsid-daemon`: the host service's wiring: the control actor's periodic work, with the leader's ACME orders in `certificates`, the daemon, the internal task dispatcher, helper processes, and `capsid doctor`.
 - `capsid`: the executable: the CLI and the entry points of the daemon, the VM supervisor, and the internal helper tasks.
+  `capsid install`, in `install/`, sets up the host it runs on from a release: the packages, the release under `/opt/capsid`, the seal file, the systemd unit of a controller or a worker, and `/etc/capsid/host.json`, which says what it did; `capsid uninstall` undoes it.
   `capsid build` runs in the CLI: it imports the context as a bundle, starts a sandbox of the build image, streams `capsid-build` through exec, and copies the result out to import it.
   `capsid dev`, in `dev/`, runs a repository's code from its `capsid.toml`: `lock` evaluates the packages in a sandbox of Nix and walks their closure over the binary caches, `build` stores the archives in the `nix-store` dataset and asks the controller (`POST /v1/nix-layers`, in `capsid-api`) for the layer before running the steps, runs mount a snapshot of the tree from the `dev-src-NAME` dataset, and an instance is a child project with the file's services and a box that each push brings up to date.
   `capsid mcp`, in `mcp/`, serves sandboxes, their files, and checkpoints as MCP tools over standard input and output with `rmcp`, through the same client and helpers as the commands; a failed tool answers with the failure body, and `exit.rs` gives each failure category its exit code.
@@ -321,5 +324,7 @@ Keep these out of commits:
 - **Unsafe code:** the workspace denies `unsafe_code`; system calls go through `rustix` and `nix`.
   The few exceptions, such as the `pre_exec` hooks in `capsid-agent`, allow it on one function and explain the invariant in a `// SAFETY:` comment.
 - **One sentence per line:** write new Markdown prose with each sentence on its own line.
+- **Formats:** a change to a stored or wire format bumps its constant: in `capsid-model/src/versions.rs`, or the crate's own `VERSION`, such as the guest protocol's.
+  `capsid version --json` and a release's `release.json` list them as `formats`, and `capsid cluster up` refuses to upgrade a cluster in place across a release whose formats differ, since nothing migrates old state.
 - **Lock files:** `Cargo.lock` is checked in, and the justfile builds with `--locked`; let cargo manage it.
 - **Work files:** temporary work files, notes, and todo lists go in `wip/`.

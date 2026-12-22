@@ -11,10 +11,10 @@ use clap::{Args, Parser, Subcommand};
 use crate::{
     access, activity, api, bucket, build, bundle, ca, certificate, checkpoint, cluster, context,
     daemon, dataset, dev, doctor, durable, egress, events, fault, function, hook, identity, image,
-    instance, issuer, job_group, keyring, kind, kms, ledger, limits, log_sink, mcp, node, oidc,
-    output::Output, peer, pending, pool, price, private_network, profile, project, proxy, recovery,
-    registry, route, script, secret, service, session, sign_in, ssh, token, top, usage, volume,
-    workload, workspace,
+    install, instance, issuer, job_group, keyring, kind, kms, ledger, limits, log_sink, mcp, node,
+    oidc, output::Output, peer, pending, pool, price, private_network, profile, project, proxy,
+    recovery, registry, route, script, secret, service, session, sign_in, ssh, token, top, usage,
+    volume, workload, workspace,
 };
 
 const CONCEPTS: &str = "\
@@ -26,8 +26,8 @@ Commands are listed by concept:
   Repositories         dev
   Resources            volume dataset bucket network route key certificate secret kms ca issuer
                        keyring identity egress workspace ledger hook kind object log-sink
-  Hosts and clusters   up daemon context ssh node worker proxy cluster peer recovery
-                       top pending doctor version
+  Hosts and clusters   install uninstall up daemon context ssh node worker proxy cluster
+                       peer recovery top pending doctor version
   People               login logout whoami session oidc token access role
   Agents               mcp api";
 
@@ -78,6 +78,16 @@ pub(crate) enum Commands {
         about = "The cluster's keyring, which seals every secret value: its seals, unsealing, and rotation"
     )]
     Keyring(keyring::Command),
+
+    #[command(
+        about = "Set up this host from an unpacked release: its packages, the seal file, and capsid.service, which it starts"
+    )]
+    Install(install::InstallArgs),
+
+    #[command(
+        about = "Stop Capsid on this host, and with --purge remove its sandboxes, state, and releases"
+    )]
+    Uninstall(install::UninstallArgs),
 
     Up(service::UpArgs),
 
@@ -447,6 +457,8 @@ impl Commands {
             | Self::Peer(_)
             | Self::Recovery(_)
             | Self::Doctor(_)
+            | Self::Install(_)
+            | Self::Uninstall(_)
             | Self::Version
             | Self::Internal(_) => Scope::Host,
         }

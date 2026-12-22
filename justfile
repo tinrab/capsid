@@ -342,6 +342,11 @@ test-crawler-swarm *args:
 test-guest-protocol *args:
     {{ python }} scripts/test_guest_protocol.py "$@"
 
+# Build a release archive of capsid, Firecracker, and the guest assets in dist/; --version names it otherwise, for suites.
+[positional-arguments]
+release *args:
+    {{ python }} scripts/release.py "$@"
+
 # List the crates whose version crates.io does not have; --dry-run builds them as crates.io would, --publish publishes them.
 [positional-arguments]
 publish *args:

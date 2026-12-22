@@ -715,6 +715,9 @@ fn connect_builder(
             return Ok(Some(None));
         }
 
+        // Until the guest's vsock driver is up, Firecracker holds a CONNECT
+        // without an answer, so a slow boot on a loaded host times out the
+        // handshake; the preparation's own deadline bounds the retries.
         match channel.connect(ports::BUILDER, CONNECT_TIMEOUT.min(remaining(deadline))) {
             Ok(stream) => Ok(Some(Some(stream))),
             Err(error)
@@ -725,6 +728,7 @@ fn connect_builder(
                         | io::ErrorKind::ConnectionReset
                         | io::ErrorKind::UnexpectedEof
                         | io::ErrorKind::BrokenPipe
+                        | io::ErrorKind::TimedOut
                 ) =>
             {
                 Ok(None)

@@ -29,6 +29,7 @@ mod hook;
 mod http;
 mod identity;
 mod image;
+mod install;
 mod instance;
 mod issuer;
 mod job_group;
@@ -162,6 +163,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Logout => block_on(sign_in::logout(context, output)),
         Commands::Transport(args) => block_on(ssh::transport(args, socket)),
         Commands::Up(args) => block_on(service::up(args, socket, output)),
+        Commands::Install(args) => block_on(install::install(args, output)),
+        Commands::Uninstall(args) => block_on(install::uninstall(args, output)),
         Commands::Daemon(args) => block_on(daemon::run(*args, socket)),
         Commands::Worker(args) => block_on(daemon::worker(*args)),
         Commands::Peer(command) => block_on(peer::run(command, output)),

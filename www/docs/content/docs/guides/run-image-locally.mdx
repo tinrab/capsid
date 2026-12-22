@@ -6,13 +6,13 @@ description: Run an OCI image in a Firecracker VM on your own machine with capsi
 With `capsid run --local`, an image runs right here, in a Firecracker VM of its own.
 That's how an agent on a laptop or a CI runner can run code it doesn't trust, without root.
 
-It needs the guest assets from [Installation](/docs/installation), Firecracker on your `PATH`, and what [Run without root](/docs/installation#run-without-root) lists: access to `/dev/kvm`, unprivileged user namespaces, and your user's systemd manager.
+It needs a release from [Installation](/docs/installation), unpacked as `~/capsid` with its `bin` on your `PATH` for Firecracker, and what [Run without root](/docs/installation#run-without-root) lists: access to `/dev/kvm`, unprivileged user namespaces, and your user's systemd manager.
 `capsid doctor` checks all of it.
 
 ## Run an image
 
 ```sh
-export CAPSID_GUEST_ASSETS=/opt/capsid/guest/builder.json
+export CAPSID_GUEST_ASSETS=~/capsid/guest/builder.json
 capsid run --local docker.io/library/python:3.13-alpine -- python -c 'print("hello")'
 ```
 
@@ -73,7 +73,7 @@ You can allow the host runtime for some projects on a server too.
 The daemon has to offer it, and the project's profile has to list it:
 
 ```sh
-capsid daemon --guest-assets /opt/capsid/guest/builder.json --allow-host-runtime
+capsid install -- --allow-host-runtime
 capsid profile set trusted --runtimes host --host-ports 8000-8999
 capsid project create tools --profile trusted
 capsid --project tools run -d --runtime host --egress public -p 8000:8000 \

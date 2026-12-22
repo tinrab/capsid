@@ -90,7 +90,7 @@ def trusted_formatter():
 
 
 def build_guest_packages(
-    repo, packages, target="x86_64-unknown-linux-musl", examples=()
+    repo, packages, target="x86_64-unknown-linux-musl", examples=(), jobs=2
 ):
     """Build with the host Rust toolchain without embedding checkout/cache paths."""
     target_dir = Path(os.environ.get("CARGO_TARGET_DIR", repo / "target"))
@@ -114,7 +114,7 @@ def build_guest_packages(
         "--release",
         "--locked",
         "--jobs",
-        "2",
+        str(jobs),
         "--target",
         target,
     ]
