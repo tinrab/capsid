@@ -43,7 +43,7 @@ fn ledger(store: &mut ControllerStore) -> Result<Ledger> {
         spread: None,
         keep_snapshots: None,
     };
-    let ledger = store.create_ledger(RequestId::new(), Valid::create(spec)?)?;
+    let ledger = store.create_ledger(RequestId::new(), Valid::create(spec)?, NOW)?;
     let contacts: Vec<WorkerContact> = (0..3)
         .map(|_| WorkerContact {
             node: NodeId::new(),
@@ -62,6 +62,7 @@ fn ledger(store: &mut ControllerStore) -> Result<Ledger> {
             generation: assigned.generation,
             end: 0,
         }],
+        NOW,
     )?;
     Ok(store.find_ledger(ledger.id)?)
 }
@@ -214,7 +215,7 @@ fn test_a_ledger_move_gives_its_next_replica_a_new_generation() -> Result {
     let events = store.list_events(&EventFilter {
         scope: Scope::All,
         after: None,
-        kinds: vec![EventKind::LedgerSegment],
+        kinds: vec![EventKind::Ledger],
         name: None,
         limit: 10,
     })?;

@@ -44,6 +44,7 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
             spread: None,
             keep_snapshots: None,
         })?,
+        UnixMillis::now(),
     )?;
     let parent = parent(&mut store, Some(budget()))?;
     let request = RequestId::new();
@@ -147,6 +148,7 @@ fn test_children_run_on_their_parents_runtime() -> Result {
             spread: None,
             keep_snapshots: None,
         })?,
+        UnixMillis::now(),
     )?;
     let parent = parent_on(&mut store, Some(budget()), Runtime::Gvisor)?;
     let Child {
@@ -168,6 +170,7 @@ fn test_a_sandbox_without_a_budget_cannot_start_children() -> Result {
             spread: None,
             keep_snapshots: None,
         })?,
+        UnixMillis::now(),
     )?;
     let parent = parent(&mut store, None)?;
     assert!(denied(spawn(
@@ -190,6 +193,7 @@ fn test_children_outlive_a_running_parent_but_not_a_stopped_one() -> Result {
             spread: None,
             keep_snapshots: None,
         })?,
+        UnixMillis::now(),
     )?;
     let parent = parent(&mut store, Some(budget()))?;
     let Child {
@@ -234,6 +238,7 @@ fn test_nested_budgets_are_carved_from_the_parents_and_narrow_down_the_tree() ->
             spread: None,
             keep_snapshots: None,
         })?,
+        UnixMillis::now(),
     )?;
     let parent = parent(&mut store, Some(budget_of(4, 4096)))?;
     let mut wider = lead("wider", budget_of(1, 256))?;
@@ -300,6 +305,7 @@ fn test_trees_stop_four_levels_below_the_operators_sandbox() -> Result {
             spread: None,
             keep_snapshots: None,
         })?,
+        UnixMillis::now(),
     )?;
     let mut current = parent(&mut store, Some(budget_of(100, 100 * 1024)))?;
     for (level, cpu) in [50, 20, 10, 5].into_iter().enumerate() {
@@ -366,6 +372,7 @@ fn test_children_draw_on_their_parents_budget_not_the_project_quota() -> Result 
             spread: None,
             keep_snapshots: None,
         })?,
+        UnixMillis::now(),
     )?;
     let parent = parent(&mut store, Some(budget()))?;
     let Child { workload, .. } = spawn(&mut store, &parent, RequestId::new(), child("a")?)?;
@@ -390,6 +397,7 @@ fn test_a_child_cannot_widen_its_projects_policy() -> Result {
             spread: None,
             keep_snapshots: None,
         })?,
+        UnixMillis::now(),
     )?;
     let parent = parent_on(&mut store, Some(budget()), Runtime::Gvisor)?;
     let mut gpu = child("gpu")?;
@@ -429,6 +437,7 @@ fn test_a_scripts_sandboxes_belong_to_the_script_on_every_host_until_it_is_remov
             spread: None,
             keep_snapshots: None,
         })?,
+        UnixMillis::now(),
     )?;
     // Two replicas of the script host act for the same script.
     let first = parent(&mut store, None)?;

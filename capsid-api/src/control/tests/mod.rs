@@ -469,6 +469,7 @@ impl World {
                 spread: None,
                 keep_snapshots: None,
             })?,
+            UnixMillis::now(),
         )?;
         let entry =
             core.store

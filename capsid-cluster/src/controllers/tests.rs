@@ -137,6 +137,7 @@ fn chain(store: &mut ControllerStore, digest: String) -> Result<Ledger> {
             generation: assigned.generation,
             end: 0,
         }],
+        UnixMillis::now(),
     )?;
     let report = LedgerReport {
         sequence: 1,
@@ -173,6 +174,7 @@ fn create(store: &mut ControllerStore) -> Result {
             spread: None,
             keep_snapshots: None,
         })?,
+        UnixMillis::now(),
     )?;
     Ok(())
 }
@@ -222,7 +224,9 @@ async fn test_three_controllers_keep_a_ledgers_chain_after_the_leader_stops() ->
     a.service()?.start(node).await?;
     // Whether it still claims its old term or already follows, it refuses
     // writes with a certain answer and never leads from its stale state.
-    let refused = a.store_mut()?.remove_ledger("tasks", RequestId::new());
+    let refused = a
+        .store_mut()?
+        .remove_ledger("tasks", RequestId::new(), UnixMillis::now());
     assert!(matches!(refused, Err(StoreError::NotLeader)), "{refused:?}");
     wait(|| Ok(ledger(a.store()?).is_ok_and(|seen| seen == expected))).await?;
     assert!(!a.store()?.is_leader());

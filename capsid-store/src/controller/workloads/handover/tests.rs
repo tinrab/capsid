@@ -137,6 +137,7 @@ fn hold(store: &mut ControllerStore, ledger: LedgerId, instance: &Instance) -> R
             generation: assigned.generation,
             end: 0,
         }],
+        NOW,
     )?;
     let report = LedgerReport {
         sequence: 1,
@@ -169,7 +170,7 @@ fn test_the_replica_that_holds_the_ledger_retires_after_the_others() -> Result {
         spread: None,
         keep_snapshots: None,
     };
-    let ledger = store.create_ledger(RequestId::new(), Valid::create(spec)?)?;
+    let ledger = store.create_ledger(RequestId::new(), Valid::create(spec)?, NOW)?;
     let spec: Spec = serde_json::from_value(serde_json::json!({
         "name": "kv", "kind": "service", "image": "mutable", "egress": "none",
         "replicas": 2, "ledgers": [{"name": "kv", "access": "append"}],

@@ -122,18 +122,15 @@ fn assign(workers: &Workers, ledger: &mut Ledger, now: UnixMillis) {
 }
 
 // Drops a lost worker from every ledger's replicas.
-pub(crate) fn forget(connection: &Connection, node: NodeId) -> Result<()> {
+pub(crate) fn forget(connection: &Connection, node: NodeId, now: UnixMillis) -> Result<()> {
     for mut ledger in active(connection)? {
-        let before = ledger.clone();
         ledger.replicas.retain(|replica| *replica != node);
         ledger.previous.retain(|replica| *replica != node);
         if ledger.sequencer == Some(node) {
             ledger.sequencer = None;
         }
 
-        if ledger != before {
-            update(connection, &ledger)?;
-        }
+        update(connection, &ledger, now)?;
     }
     Ok(())
 }
@@ -156,7 +153,7 @@ impl ControllerStore {
             assign(&workers, &mut ledger, now);
             if ledger != before {
                 workers.replace(&before.replicas, &ledger.replicas);
-                update(&tx, &ledger)?;
+                update(&tx, &ledger, now)?;
                 if let Some(to) = ledger.sequencer
                     && ledger.generation != before.generation
                 {
@@ -167,7 +164,7 @@ impl ControllerStore {
                         before: before.generation,
                         generation: ledger.generation,
                     };
-                    events::ledger_moved(&tx, &ledger, detail, now)?;
+                    events::noted(&tx, &ledger, detail, now)?;
                 }
             }
         }
@@ -179,7 +176,12 @@ impl ControllerStore {
     // Takes word from worker `node` that it sequences these ledgers at their
     // newest generation: the segment before it ends where the sequencer's
     // claim found the log's end, and the replicas before no longer count.
-    pub fn settle_ledgers(&mut self, node: NodeId, settled: &[LedgerSettled]) -> Result<()> {
+    pub fn settle_ledgers(
+        &mut self,
+        node: NodeId,
+        settled: &[LedgerSettled],
+        now: UnixMillis,
+    ) -> Result<()> {
         if settled.is_empty() {
             return Ok(());
         }
@@ -193,11 +195,8 @@ impl ControllerStore {
                 continue;
             }
 
-            let before = ledger.clone();
             settle(&mut ledger, node, report.end);
-            if ledger != before {
-                update(&tx, &ledger)?;
-            }
+            update(&tx, &ledger, now)?;
         }
 
         tx.commit()?;

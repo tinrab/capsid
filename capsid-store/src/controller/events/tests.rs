@@ -1,6 +1,6 @@
 use capsid_core::testing::Result;
 use capsid_model::{
-    RequestId, Valid,
+    InstanceId, RequestId, Valid,
     event::{Change, Detail, Kind},
     project::CreateRequest,
     time::UnixMillis,

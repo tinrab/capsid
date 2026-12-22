@@ -181,8 +181,7 @@ pub(crate) fn pin(connection: &Connection, project: ProjectId, mounts: &mut [Mou
 
 // What the project and those below it keep in datasets.
 pub(crate) fn stored_mib(connection: &Connection, scope: Scope) -> Result<u64> {
-    let bytes: Option<u64> = records::value(connection, STORED, [scope.glob()])?;
-    Ok(bytes.unwrap_or_default().div_ceil(MIB))
+    quota::stored_mib(connection, STORED, scope)
 }
 
 // Every dataset's size, for the meter. A file that several datasets of a project

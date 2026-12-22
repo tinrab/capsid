@@ -381,6 +381,7 @@ fn test_objects_a_snapshot_keeps_cannot_change_until_no_snapshot_names_them() ->
             spread: None,
             keep_snapshots: Some(2),
         })?,
+        NOW,
     )?;
     store.assign_ledgers(
         NOW,
@@ -460,7 +461,7 @@ fn test_objects_a_snapshot_keeps_cannot_change_until_no_snapshot_names_them() ->
             .delete_object(bucket.id, "page/3", &Conditions::default())
             .is_err()
     );
-    store.remove_ledger(ledger.id, RequestId::new())?;
+    store.remove_ledger(ledger.id, RequestId::new(), NOW)?;
     store.delete_object(bucket.id, "page/3", &Conditions::default())?;
     Ok(())
 }

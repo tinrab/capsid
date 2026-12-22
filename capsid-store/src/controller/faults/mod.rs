@@ -281,7 +281,7 @@ fn move_ledger(connection: &Connection, ledger: &mut Ledger, now: UnixMillis) ->
     ledger.generation += 1;
     ledger.moved_at = now;
     ledger.waiting = Some("its new sequencer has not yet aligned its replicas".to_owned());
-    ledgers::update(connection, ledger)?;
+    ledgers::update(connection, ledger, now)?;
     let detail = Detail::SegmentMoved {
         reason: SegmentReason::Fault,
         from: Some(from),
@@ -289,7 +289,7 @@ fn move_ledger(connection: &Connection, ledger: &mut Ledger, now: UnixMillis) ->
         before,
         generation: ledger.generation,
     };
-    events::ledger_moved(connection, ledger, detail, now)
+    events::noted(connection, ledger, detail, now)
 }
 
 // Starts the fault: marks the instance it names, or moves the ledger. Calls

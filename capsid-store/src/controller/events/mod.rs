@@ -9,7 +9,6 @@ use capsid_model::{
     event::{Change, Detail, Event, Kind, MAX_EVENTS, MAX_SHARE, Page, RETENTION_MS},
     issuer::Credential,
     job::{self, Run},
-    ledger::Ledger,
     time::UnixMillis,
 };
 use rusqlite::{Connection, params};
@@ -273,28 +272,6 @@ pub(crate) fn shard_moved(
             kind: Kind::DurableShard,
             object: class.id.to_string(),
             name: Some(format!("{}/{shard}", class.spec.name)),
-            state: OWNED.to_owned(),
-            details: vec![detail],
-        },
-        at,
-    )
-}
-
-// A ledger got a new generation; the event names the ledger.
-pub(crate) fn ledger_moved(
-    connection: &Connection,
-    ledger: &Ledger,
-    detail: Detail,
-    at: UnixMillis,
-) -> Result<()> {
-    append(
-        connection,
-        Some(OWNED.to_owned()),
-        Draft {
-            project: ledger.project,
-            kind: Kind::LedgerSegment,
-            object: ledger.id.to_string(),
-            name: Some(ledger.name.to_string()),
             state: OWNED.to_owned(),
             details: vec![detail],
         },

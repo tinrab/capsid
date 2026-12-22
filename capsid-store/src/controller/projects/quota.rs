@@ -18,7 +18,7 @@ use crate::{
     controller::{
         metering,
         projects::{
-            path_to, terms_for,
+            path_to, terms, terms_for,
             usage::{count, usage_except},
         },
     },
@@ -361,6 +361,31 @@ pub(crate) fn admit_counted(
     records::ensure_capacity(connection, query, [project], maximum, || {
         StoreError::quota_exceeded(format!("a project has at most {maximum} {kind}"))
     })
+}
+
+// The sum of `bytes` over the projects in `scope`, in MiB.
+pub(crate) fn stored_mib(connection: &Connection, bytes: &str, scope: Scope) -> Result<u64> {
+    let bytes: Option<u64> = records::value(connection, bytes, [scope.glob()])?;
+    Ok(bytes.unwrap_or_default().div_ceil(MIB))
+}
+
+// Whether the project, or a level above it with everything below that, stores
+// as much as the level's `limit` allows, by `stored`.
+pub(crate) fn storage_full(
+    connection: &Connection,
+    project: ProjectId,
+    limit: Limit,
+    stored: fn(&Connection, Scope) -> Result<u64>,
+) -> Result<bool> {
+    let terms = terms(connection, project)?;
+    for (level, at) in terms.levels.iter().enumerate() {
+        if let Some(bound) = terms.level_limit(level, limit)
+            && stored(connection, Scope::Subtree(at.project))? >= bound.value
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(crate) fn admit_cluster_record(connection: &Connection, limit: Limit) -> Result<()> {

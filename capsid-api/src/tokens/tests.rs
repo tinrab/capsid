@@ -45,6 +45,7 @@ fn parent(store: &mut ControllerStore) -> Result<Instance> {
             spread: None,
             keep_snapshots: None,
         })?,
+        NOW,
     )?;
     Ok(children::parent(store, Some(children::budget()))?)
 }

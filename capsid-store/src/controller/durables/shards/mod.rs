@@ -3,7 +3,6 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::units::MIB;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     AttemptId, DURABLE_KEY, DurableClassId, Instance, InstanceId, NodeId, ProjectId,
@@ -29,7 +28,7 @@ use crate::{
         ControllerStore, WorkerContact, durables, events, failure,
         measures::{Counted, Counter},
         metering::{self, Ledger, Owner},
-        projects,
+        projects::{self, quota},
         reach::{Patience, Reach, Workers, list},
         scripts::{NODE_HOST_PROJECTS, host_instances, project_host},
     },
@@ -845,7 +844,12 @@ pub(crate) fn durable_routes(
     let mut full: BTreeMap<ProjectId, bool> = BTreeMap::new();
     for class in classes.values() {
         if let Entry::Vacant(entry) = full.entry(class.project) {
-            entry.insert(storage_full(connection, class.project)?);
+            entry.insert(quota::storage_full(
+                connection,
+                class.project,
+                Limit::DurableMib,
+                stored_mib,
+            )?);
         }
     }
 
@@ -923,27 +927,11 @@ pub(crate) fn shard_routes(
         .collect())
 }
 
-// What the durables of the projects in `scope` store, as the workers that
-// keep their shards last reported.
+// What the durables of the projects in `scope` store. Workers report sizes
+// about every 30 seconds, so a project can go over its quota by what it writes
+// in that time.
 pub(crate) fn stored_mib(connection: &Connection, scope: Scope) -> Result<u64> {
-    let bytes: Option<u64> = records::value(connection, STORED, [scope.glob()])?;
-    Ok(bytes.unwrap_or_default().div_ceil(MIB))
-}
-
-// Whether the durables of the project, or of the subtree of a level above
-// it, hold as much as that level's `durable_mib` quota, so commits that
-// would grow an object are refused. Workers report sizes about every 30
-// seconds, so a project can go over by what it writes in that time.
-fn storage_full(connection: &Connection, project: ProjectId) -> Result<bool> {
-    let terms = projects::terms(connection, project)?;
-    for (level, at) in terms.levels.iter().enumerate() {
-        if let Some(bound) = terms.level_limit(level, Limit::DurableMib)
-            && stored_mib(connection, Scope::Subtree(at.project))? >= bound.value
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    quota::stored_mib(connection, STORED, scope)
 }
 
 // Every live class with storage and what its shards hold, for the meter.

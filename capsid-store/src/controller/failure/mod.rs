@@ -157,7 +157,7 @@ impl ControllerStore {
         )?;
         metering::forget_worker(&tx, node)?;
         durables::forget_shard_replicas(&tx, node)?;
-        ledgers::forget(&tx, node)?;
+        ledgers::forget(&tx, node, now)?;
         departures::forget_worker(&tx, node)?;
         for instance in &instances {
             if instance.asleep() {

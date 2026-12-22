@@ -36,8 +36,9 @@ named_enum! {
         Durable = "durable",
         // A shard of a durable class with storage got a new owner.
         DurableShard = "durable_shard",
-        // A ledger got a new generation, with a new sequencer or replicas.
-        LedgerSegment = "ledger_segment",
+        // A ledger, also when it got a new generation, with a new sequencer or
+        // replicas.
+        Ledger = "ledger",
         JobGroup = "job_group",
         Function = "function",
         Pool = "pool",
@@ -63,7 +64,7 @@ impl Kind {
             Self::Workload | Self::JobRun => ObjectKind::Workload,
             Self::Volume => ObjectKind::Volume,
             Self::Durable | Self::DurableShard => ObjectKind::Durable,
-            Self::LedgerSegment => ObjectKind::Ledger,
+            Self::Ledger => ObjectKind::Ledger,
             Self::JobGroup => ObjectKind::JobGroup,
             Self::Function => ObjectKind::Function,
             Self::Pool => ObjectKind::Pool,

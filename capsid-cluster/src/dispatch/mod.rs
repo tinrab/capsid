@@ -870,7 +870,7 @@ fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
             store.report_durable_shards(node, shards, now.wall)?;
         }
 
-        store.settle_ledgers(node, &request.ledgers_settled)?;
+        store.settle_ledgers(node, &request.ledgers_settled, now.wall)?;
         if let Some(ledgers) = &request.ledgers {
             store.report_ledgers(node, ledgers, now.wall)?;
         }

@@ -395,10 +395,11 @@ const CONTENTS: &[Content] = &[
         held: held!("ledgers", "name", "name IS NOT NULL"),
         record: Some(record!(Ledger, Ledger, "ledgers", "name IS NOT NULL")),
         purge: |store, purge| {
+            let now = purge.now;
             purge.each(
                 store,
                 ids!("ledgers", "id", "name IS NOT NULL"),
-                |store, id: LedgerId, request| store.remove_ledger(id, request),
+                |store, id: LedgerId, request| store.remove_ledger(id, request, now),
             )
         },
     },

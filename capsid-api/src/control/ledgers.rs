@@ -19,7 +19,9 @@ impl Request for Create {
 
     fn run(self, context: Context<'_>) -> Result<Ledger> {
         let spec = Valid::create(self.spec)?;
-        Ok(context.store.create_ledger(self.request_id, spec)?)
+        Ok(context
+            .store
+            .create_ledger(self.request_id, spec, context.wall)?)
     }
 }
 
@@ -59,7 +61,9 @@ impl Request for Remove {
     }
 
     fn run(self, context: Context<'_>) -> Result<Ledger> {
-        Ok(context.store.remove_ledger(&self.target, self.request_id)?)
+        Ok(context
+            .store
+            .remove_ledger(&self.target, self.request_id, context.wall)?)
     }
 }
 
@@ -102,9 +106,13 @@ impl Request for Fork {
     }
 
     fn run(self, context: Context<'_>) -> Result<Ledger> {
-        Ok(context
-            .store
-            .fork_ledger(self.request_id, self.source, &self.name, self.at)?)
+        Ok(context.store.fork_ledger(
+            self.request_id,
+            self.source,
+            &self.name,
+            self.at,
+            context.wall,
+        )?)
     }
 }
 
@@ -116,6 +124,6 @@ impl Request for FinishFork {
     type Reply = Ledger;
 
     fn run(self, context: Context<'_>) -> Result<Ledger> {
-        Ok(context.store.finish_fork(self.ledger)?)
+        Ok(context.store.finish_fork(self.ledger, context.wall)?)
     }
 }

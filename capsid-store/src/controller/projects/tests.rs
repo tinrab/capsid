@@ -449,16 +449,16 @@ fn test_a_receipt_written_without_a_scope_belongs_to_default() -> Result {
     let reused = RequestId::new();
     // A cluster admin who selected every project creates in `default`.
     store.set_scope(Scope::All);
-    let created = store.create_ledger(reused, Valid::create(spec())?)?;
+    let created = store.create_ledger(reused, Valid::create(spec())?, UnixMillis::now())?;
     assert_eq!(created.project, ProjectId::DEFAULT);
     store.set_scope(Scope::Project(ProjectId::DEFAULT));
     assert_eq!(
-        store.create_ledger(reused, Valid::create(spec())?)?,
+        store.create_ledger(reused, Valid::create(spec())?, UnixMillis::now())?,
         created
     );
     store.set_scope(Scope::Project(team.id));
     assert!(matches!(
-        store.create_ledger(reused, Valid::create(spec())?),
+        store.create_ledger(reused, Valid::create(spec())?, UnixMillis::now()),
         Err(ref error) if error.category() == Category::Conflict
     ));
     assert_eq!(store.list_ledgers()?, []);
@@ -548,9 +548,15 @@ fn test_a_project_holds_its_default_share_of_a_cluster_limit() -> Result {
         .ok_or("ledgers have no share")?;
     store.set_scope(Scope::Project(team.id));
     for index in 0..share {
-        store.create_ledger(RequestId::new(), ledger(&format!("ledger-{index}"))?)?;
+        store.create_ledger(
+            RequestId::new(),
+            ledger(&format!("ledger-{index}"))?,
+            UnixMillis::now(),
+        )?;
     }
-    let Err(message) = store.create_ledger(RequestId::new(), ledger("one-more")?) else {
+    let Err(message) =
+        store.create_ledger(RequestId::new(), ledger("one-more")?, UnixMillis::now())
+    else {
         return Err("a ledger past the default share was created".into());
     };
     assert_eq!(message.category(), Category::QuotaExceeded);
@@ -561,10 +567,10 @@ fn test_a_project_holds_its_default_share_of_a_cluster_limit() -> Result {
     // Another project still has its own share, and a removed ledger frees a
     // place in its project.
     store.set_scope(Scope::Project(other.id));
-    store.create_ledger(RequestId::new(), ledger("ledger-0")?)?;
+    store.create_ledger(RequestId::new(), ledger("ledger-0")?, UnixMillis::now())?;
     store.set_scope(Scope::Project(team.id));
-    store.remove_ledger("ledger-0", RequestId::new())?;
-    store.create_ledger(RequestId::new(), ledger("replacement")?)?;
+    store.remove_ledger("ledger-0", RequestId::new(), UnixMillis::now())?;
+    store.create_ledger(RequestId::new(), ledger("replacement")?, UnixMillis::now())?;
 
     // The provider raises the limit up to the cluster's.
     set_limits(
@@ -572,7 +578,7 @@ fn test_a_project_holds_its_default_share_of_a_cluster_limit() -> Result {
         "team-a",
         vec![(Limit::Ledgers, Some(share + 1))],
     )?;
-    store.create_ledger(RequestId::new(), ledger("one-more")?)?;
+    store.create_ledger(RequestId::new(), ledger("one-more")?, UnixMillis::now())?;
     Ok(())
 }
 
@@ -583,10 +589,15 @@ fn test_default_shares_only_the_cluster_limit() -> Result {
     let cap = Limit::Ledgers.cluster_cap().ok_or("ledgers have no cap")?;
     store.set_scope(Scope::Project(ProjectId::DEFAULT));
     for index in 0..cap {
-        store.create_ledger(RequestId::new(), ledger(&format!("ledger-{index}"))?)?;
+        store.create_ledger(
+            RequestId::new(),
+            ledger(&format!("ledger-{index}"))?,
+            UnixMillis::now(),
+        )?;
     }
     store.set_scope(Scope::Project(team.id));
-    let Err(message) = store.create_ledger(RequestId::new(), ledger("first")?) else {
+    let Err(message) = store.create_ledger(RequestId::new(), ledger("first")?, UnixMillis::now())
+    else {
         return Err("a ledger past the cluster cap was created".into());
     };
     assert_eq!(message.category(), Category::QuotaExceeded);
@@ -614,14 +625,14 @@ fn test_a_shared_queue_keeps_room_for_other_projects() -> Result {
     };
     store.set_scope(Scope::Project(team.id));
     admit(&store, team.id)?;
-    store.create_ledger(RequestId::new(), ledger("queued")?)?;
+    store.create_ledger(RequestId::new(), ledger("queued")?, UnixMillis::now())?;
     assert!(matches!(admit(&store, team.id), Err(ref error) if error.is_busy()));
     admit(&store, other.id)?;
 
     store.set_scope(Scope::Project(ProjectId::DEFAULT));
     for name in ["first", "second", "third"] {
         admit(&store, ProjectId::DEFAULT)?;
-        store.create_ledger(RequestId::new(), ledger(name)?)?;
+        store.create_ledger(RequestId::new(), ledger(name)?, UnixMillis::now())?;
     }
     assert!(matches!(
         admit(&store, ProjectId::DEFAULT),
@@ -637,8 +648,12 @@ fn test_an_expired_receipt_frees_its_request_id_and_its_place_in_the_history() -
     let team = store.create_project(&request("team-a"), UnixMillis::from_ms(1))?;
     store.set_scope(Scope::Project(team.id));
     let reused = RequestId::new();
-    let first = store.create_ledger(reused, ledger("first")?)?;
-    assert!(store.create_ledger(reused, ledger("second")?).is_err());
+    let first = store.create_ledger(reused, ledger("first")?, UnixMillis::now())?;
+    assert!(
+        store
+            .create_ledger(reused, ledger("second")?, UnixMillis::now())
+            .is_err()
+    );
     let now = UnixMillis::now();
     let count = |store: &ControllerStore, project| {
         receipts::count(
@@ -678,7 +693,7 @@ fn test_an_expired_receipt_frees_its_request_id_and_its_place_in_the_history() -
     let tx = store.connection.write()?;
     receipts::prune(&tx, now)?;
     tx.commit()?;
-    let second = store.create_ledger(reused, ledger("second")?)?;
+    let second = store.create_ledger(reused, ledger("second")?, UnixMillis::now())?;
     assert_ne!(second.id, first.id);
     let rows = records::count(&store.connection, "SELECT COUNT(*) FROM requests", [])?;
     assert_eq!(rows, 1);
@@ -769,6 +784,7 @@ fn test_a_purge_stops_and_removes_everything_then_the_project() -> Result {
             spread: None,
             keep_snapshots: None,
         })?,
+        UnixMillis::now(),
     )?;
     store.create_private_network(
         RequestId::new(),
@@ -839,6 +855,7 @@ fn test_a_purge_records_what_holds_it_up() -> Result {
             spread: None,
             keep_snapshots: None,
         })?,
+        UnixMillis::now(),
     )?;
     let bound = InstanceSpec {
         ledgers: vec![ledger::Binding {

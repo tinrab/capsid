@@ -105,7 +105,7 @@ impl ControllerStore {
             }
 
             if compared != before {
-                update(&tx, &ledger)?;
+                update(&tx, &ledger, now)?;
             }
         }
 

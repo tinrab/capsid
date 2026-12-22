@@ -275,8 +275,7 @@ fn list(connection: &Connection, bucket: BucketId, query: &ListQuery) -> Result<
 
 // What the project and those below it keep in buckets.
 pub(crate) fn stored_mib(connection: &Connection, scope: Scope) -> Result<u64> {
-    let bytes: Option<u64> = records::value(connection, STORED, [scope.glob()])?;
-    Ok(bytes.unwrap_or_default().div_ceil(MIB))
+    quota::stored_mib(connection, STORED, scope)
 }
 
 // Every bucket with what its objects hold, for the meter. A blob that several

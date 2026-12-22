@@ -41,13 +41,12 @@ const BUCKET_KEEPER: &str = "
     ORDER BY o.object_key
     LIMIT 1";
 
-// The rows of snapshots below the oldest one kept, and of snapshots no
-// report lists whose grace has passed.
 const KEPT: &str = "SELECT snapshot, kept_at FROM ledger_objects WHERE ledger = ?1";
 
-const DROP_SNAPSHOT: &str = "DELETE FROM ledger_objects WHERE ledger = ?1 AND snapshot = ?2";
+const DELETE_SNAPSHOT_OBJECTS: &str =
+    "DELETE FROM ledger_objects WHERE ledger = ?1 AND snapshot = ?2";
 
-const DROP_LEDGER: &str = "DELETE FROM ledger_objects WHERE ledger = ?1";
+const DELETE_LEDGER_OBJECTS: &str = "DELETE FROM ledger_objects WHERE ledger = ?1";
 
 // Refuses to overwrite or delete `key` of `bucket` while a snapshot keeps it.
 pub(crate) fn check_unkept(connection: &Connection, bucket: &Bucket, key: &str) -> Result<()> {
@@ -79,8 +78,9 @@ pub(crate) fn check_bucket_unkept(connection: &Connection, bucket: &Bucket) -> R
     }
 }
 
-// Drops the objects of the snapshots a ledger no longer keeps, by what its
-// sequencer reported at `now`.
+// Lets go of the objects of the snapshots a ledger no longer keeps, by what its
+// sequencer reported at `now`: those of snapshots below the oldest one kept, and
+// of snapshots that no report lists and whose grace has passed.
 pub(crate) fn sweep(
     connection: &Connection,
     ledger: LedgerId,
@@ -88,21 +88,25 @@ pub(crate) fn sweep(
     now: UnixMillis,
 ) -> Result<()> {
     let oldest = snapshots.first().map_or(0, |snapshot| snapshot.index);
-    let kept: Vec<(u64, u64)> = records::rows(connection, KEPT, [ledger], |row| {
+    let kept: Vec<(u64, UnixMillis)> = records::rows(connection, KEPT, [ledger], |row| {
         Ok((row.get(0)?, row.get(1)?))
     })?;
     for (snapshot, kept_at) in kept {
         let listed = snapshots.iter().any(|known| known.index == snapshot);
-        let overdue = now.as_ms().saturating_sub(kept_at) >= UPLOAD_GRACE_MS;
+        let overdue = kept_at.after(UPLOAD_GRACE_MS).reached_by(now);
         if snapshot < oldest || !listed && overdue {
-            records::execute(connection, DROP_SNAPSHOT, params![ledger, snapshot])?;
+            records::execute(
+                connection,
+                DELETE_SNAPSHOT_OBJECTS,
+                params![ledger, snapshot],
+            )?;
         }
     }
     Ok(())
 }
 
 pub(crate) fn forget(connection: &Connection, ledger: LedgerId) -> Result<()> {
-    records::execute(connection, DROP_LEDGER, [ledger])?;
+    records::execute(connection, DELETE_LEDGER_OBJECTS, [ledger])?;
     Ok(())
 }
 
@@ -136,14 +140,7 @@ pub(crate) fn keep(
         records::execute(
             connection,
             KEEP,
-            params![
-                ledger.id,
-                index,
-                found.id,
-                object.key,
-                current.etag(),
-                now.as_ms()
-            ],
+            params![ledger.id, index, found.id, object.key, current.etag(), now],
         )?;
     }
     Ok(())

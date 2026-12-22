@@ -77,8 +77,8 @@ fn test_a_removed_ledger_is_deleted_after_a_day() -> Result {
         spread: None,
         keep_snapshots: None,
     };
-    let ledger = store.create_ledger(RequestId::new(), Valid::create(spec)?)?;
-    store.remove_ledger(ledger.id, RequestId::new())?;
+    let ledger = store.create_ledger(RequestId::new(), Valid::create(spec)?, at(0))?;
+    store.remove_ledger(ledger.id, RequestId::new(), at(0))?;
     let rows = |store: &ControllerStore| {
         records::count(
             &store.connection,

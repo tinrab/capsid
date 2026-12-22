@@ -5,7 +5,7 @@ use capsid_model::{
     ledger::{Holder, HolderState, Ledger, Writer},
     private_network::LedgerRoute,
     profile::{Ceiling, Terms},
-    project::Overrun,
+    project::{Limit, Overrun},
     usage::{Meter, hour_of},
 };
 use rusqlite::Connection;
@@ -13,7 +13,7 @@ use rusqlite::Connection;
 use crate::{
     controller::{
         faults, instances,
-        ledgers::{active, segments::settled, storage_full},
+        ledgers::{active, segments::settled, stored_mib},
         metering::{self, prices},
         projects::{self, quota},
     },
@@ -103,7 +103,12 @@ fn route(
         append_rate: to_u32(limit(Ceiling::LedgerAppendRate), "ledger append rate")?,
         snapshot_bytes: limit(Ceiling::LedgerSnapshotMib) * MIB,
         keep_snapshots: ledger.keep_snapshots,
-        storage_full: storage_full(connection, ledger.project)?,
+        storage_full: quota::storage_full(
+            connection,
+            ledger.project,
+            Limit::LedgerMib,
+            stored_mib,
+        )?,
         spent,
         holder: holder(connection, ledger)?,
         settled: settled(ledger),

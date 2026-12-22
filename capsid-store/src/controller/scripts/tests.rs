@@ -529,6 +529,7 @@ fn test_one_host_delivers_a_scripts_events_from_the_newest_and_moves_their_curso
             spread: None,
             keep_snapshots: None,
         })?,
+        UnixMillis::now(),
     )?;
     testing::children::parent(&mut store, None)?;
     let newest = store
@@ -618,6 +619,7 @@ fn test_a_deploy_pins_the_ledgers_it_binds_and_its_hosts_get_their_routes() -> R
                 spread: None,
                 keep_snapshots: None,
             })?,
+            UnixMillis::now(),
         )?
         .id;
     let version = store.deploy_script(
@@ -629,7 +631,9 @@ fn test_a_deploy_pins_the_ledgers_it_binds_and_its_hosts_get_their_routes() -> R
     let loaded = store.load_script_version(&Keyring::default(), version.id)?;
     assert_eq!(loaded.ledgers["TASKS"].ledger, Some(ledger));
     assert!(
-        store.remove_ledger("tasks", RequestId::new()).is_err(),
+        store
+            .remove_ledger("tasks", RequestId::new(), UnixMillis::now())
+            .is_err(),
         "a ledger a script binds was removed"
     );
 
@@ -656,6 +660,6 @@ fn test_a_deploy_pins_the_ledgers_it_binds_and_its_hosts_get_their_routes() -> R
     drop(tx);
 
     store.remove_script("hello")?;
-    store.remove_ledger("tasks", RequestId::new())?;
+    store.remove_ledger("tasks", RequestId::new(), UnixMillis::now())?;
     Ok(())
 }

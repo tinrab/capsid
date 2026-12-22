@@ -205,6 +205,6 @@ Make a new one before that.
 - **The age of your last [snapshot](/docs/guides/back-up-the-controllers).** `capsid cluster snapshot inspect` prints it.
 - **Failed requests.** Look at `capsid_api_requests_total` with a status of 500 or higher.
 - **Durables that fail over or break.** `capsid events --kind durable_shard` shows shards that changed owner and why, and `capsid_durable_resets_total` counts script objects that were reset.
-- **Ledgers that move or wait.** `capsid events --kind ledger_segment` shows each move and its reason, and `capsid ledger inspect NAME` says under `waiting` why a ledger can't move yet.
+- **Ledgers that move or wait.** `capsid events --kind ledger` shows each move and its reason beside ledgers that were created or removed, and `capsid ledger inspect NAME` says under `waiting` why a ledger can't move yet.
 
 `capsid activity` shows who changed what, and `capsid usage` who uses how much.
