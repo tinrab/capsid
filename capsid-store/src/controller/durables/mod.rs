@@ -1150,9 +1150,7 @@ impl ControllerStore {
         ready_until: UnixMillis,
         pass: &Pass<'_>,
     ) -> Result<Option<String>> {
-        let Pass {
-            now, ..
-        } = *pass;
+        let Pass { now, .. } = *pass;
         let Some(current) = instance else {
             durable.state = State::Creating;
             return self.create(durable, class, None, pass);
