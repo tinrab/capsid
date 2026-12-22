@@ -56,7 +56,7 @@ from uuid import uuid4
 from acceptance_arguments import LAYOUT, PYTHON_LAYOUT, suite_parser
 from acceptance_http import unused_port
 from acceptance_suite import REPO, suite
-from cli_session import CliSession
+from cli_session import CliSession, seal_key
 from cluster_fixture import enroll
 from registry_fixture import RegistryFixture
 
@@ -73,20 +73,19 @@ def main():
         python_layout=PYTHON_LAYOUT,
     )
     args = parser.parse_args()
-    with suite(args, "csc") as report:
+    with suite(args) as report:
         base, output = report.root, report.directory
-        root = base / "state"
-        root.mkdir(mode=0o700)
+        root = report.state()
         key = base / "seal.key"
         edge = unused_port()
         api = f"127.0.0.1:{unused_port()}"
         registry = RegistryFixture(LAYOUT)
         report.defer(registry.close)
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             root,
             output,
-            args.assets.resolve(),
+            args.assets,
             daemon_args=[
                 "--seal-file",
                 key,
@@ -114,7 +113,7 @@ def main():
         # supervisors outlive the daemon.
         @report.defer
         def stop_instances():
-            if session.daemon is None or session.daemon.poll() is not None:
+            if not session.running:
                 return
             for instance in session.json("--all-projects", "ps", expected=None) or []:
                 if not report.passed:
@@ -140,12 +139,7 @@ def main():
                 timeout=180,
             )
 
-        subprocess.run(
-            [session.capsid, "keyring", "keygen", "--output", key],
-            capture_output=True,
-            check=True,
-            timeout=10,
-        )
+        seal_key(session.capsid, key)
 
         def scoped(project):
             return ["--project", project] if project else []
@@ -960,10 +954,7 @@ def typed(report, deploy, known, fetch, base):
 
 def operator(report, session, script, deploy, known, fetch, args):
     """Scripts act on the cluster with their own roles, sandboxes, and events."""
-    session.command(
-        "image", "import", args.python_layout.resolve(), "--name", "python",
-        timeout=600,
-    )  # fmt: skip
+    session.import_image(args.python_layout, "python")  # fmt: skip
     deploy(script("operator", OPERATOR, settings=OPERATOR_SETTINGS))
     known("operator")
     whoami = json.loads(fetch("operator", "/whoami").stdout)

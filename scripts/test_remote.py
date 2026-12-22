@@ -56,14 +56,11 @@ def main():
     args = parser.parse_args()
     with suite(
         args,
-        "capsid-remote-",
         requires=ordinary_user,
         topology="real loopback SSH server and two separate daemon stores on one host",
         forwarding_readiness_probe=args.readiness_probe,
     ) as report:
         root, directory = report.root, report.directory
-        report["guest_assets"] = json.loads(args.assets.read_bytes())
-        shutil.copyfile(__file__, directory / "driver.py")
         for name in ["node", "decoy", "client-bin", "config"]:
             (root / name).mkdir(mode=0o700)
         identities, clients = {}, []
@@ -88,7 +85,7 @@ def main():
                 raise AssertionError("SSH transport processes outlived the suite")
             if report.passed:
                 report.check(
-                    "ssh_children_remote_helpers_and_private_connection_masters_terminate_after_cli_cleanup"
+                    "ssh children remote helpers and private connection masters terminate after cli cleanup"
                 )
             assert not any(process(record) for record in identities.values()), (
                 "an owned process outlived the suite"
@@ -201,7 +198,7 @@ def main():
         command("--context", "server", "--socket", decoy.socket_path, "ps", expected=2)
         command("--context", "server", "doctor", expected=FAILURE)
         report.check(
-            "explicit_context_overrides_active_default_and_conflicting_or_host_local_targets_fail_explicitly"
+            "explicit context overrides active default and conflicting or host local targets fail explicitly"
         )
 
         quoted = root / "remote ' executable"
@@ -221,7 +218,7 @@ def main():
         )
         assert json.loads(command("--context", "quoted", "--json", "ps").stdout) == []
         report.check(
-            "remote_helper_executes_a_literal_quoted_executable_path_through_the_actual_login_shell"
+            "remote helper executes a literal quoted executable path through the actual login shell"
         )
 
         with ThreadPoolExecutor(max_workers=4) as pool:
@@ -241,24 +238,24 @@ def main():
             len(json.loads(command("--json", "context", "ls").stdout)["contexts"]) == 12
         )
         report.check(
-            "concurrent_cli_context_updates_preserve_all_entries_and_private_file_permissions"
+            "concurrent cli context updates preserve all entries and private file permissions"
         )
 
         assert remote("ssh", "--", "printf host-session").stdout == "host-session"
         assert decoy.json("ps") == []
         report.check(
-            "host_ssh_uses_the_context_identity_without_a_daemon_or_guest_shell"
+            "host ssh uses the context identity without a daemon or guest shell"
         )
 
         # Import a caller-owned layout through the byte-upload API.
         source = root / "client-only-image"
-        shutil.copytree(args.layout.resolve(strict=True), source)
+        shutil.copytree(args.layout, source)
         remote("image", "import", source, "--name", "app")
         assert node.json("image", "ls")
         assert decoy.json("image", "ls") == []
         assert not shutil.which("firecracker", path=env["PATH"])
         report.check(
-            "caller_oci_layout_transfers_to_selected_server_with_no_local_vmm_tools_or_daemon_selection"
+            "caller oci layout transfers to selected server with no local vmm tools or daemon selection"
         )
 
         request = str(uuid.uuid4())
@@ -304,7 +301,7 @@ def main():
             == "guest-session"
         )
         report.check(
-            "run_inspect_logs_and_noninteractive_exec_use_real_remote_vm_and_preserve_exit_status"
+            "run inspect logs and noninteractive exec use real remote vm and preserve exit status"
         )
 
         trace = directory / "client.strace"
@@ -336,7 +333,7 @@ def main():
         assert str(decoy.socket_path) not in calls
         assert '"ssh"' in calls or '/ssh"' in calls
         report.check(
-            "traced_remote_cli_opens_neither_local_kvm_nor_node_database_nor_decoy_socket"
+            "traced remote cli opens neither local kvm nor node database nor decoy socket"
         )
 
         payload = (bytes(range(256)) + b"\x00ssh-stream\xff") * 8192
@@ -345,7 +342,7 @@ def main():
         )
         assert streamed.stdout == payload
         report.check(
-            "binary_stdin_stdout_http_upgrade_preserves_backpressure_and_eof_over_ssh"
+            "binary stdin stdout http upgrade preserves backpressure and eof over ssh"
         )
 
         import fcntl
@@ -385,7 +382,7 @@ def main():
             os.close(master)
             os.close(slave)
         report.check(
-            "interactive_guest_pty_receives_laptop_terminal_dimensions_and_restores_local_terminal"
+            "interactive guest pty receives laptop terminal dimensions and restores local terminal"
         )
 
         session_id = str(uuid.uuid4())
@@ -429,7 +426,7 @@ def main():
             == "once\n"
         )
         report.check(
-            "actual_ssh_session_loss_disconnects_attachment_and_same_request_reattaches_without_reexecuting_guest_command"
+            "actual ssh session loss disconnects attachment and same request reattaches without reexecuting guest command"
         )
 
         source_file = root / "caller-file"
@@ -441,7 +438,7 @@ def main():
         assert destination.read_bytes() == payload
         remote("cp", source_file, "remote:/tmp/remote-file", "--request-id", upload)
         report.check(
-            "bidirectional_file_copy_and_upload_receipts_transfer_caller_bytes_over_remote_http_upgrade"
+            "bidirectional file copy and upload receipts transfer caller bytes over remote http upgrade"
         )
 
         node_port = unused_port()
@@ -544,7 +541,7 @@ def main():
         remote("stop", "http")
         remote("rm", "http")
         report.check(
-            "explicit_laptop_loopback_forwarding_preserves_large_half_closed_streams_and_cannot_retarget_a_reused_instance_name"
+            "explicit laptop loopback forwarding preserves large half closed streams and cannot retarget a reused instance name"
         )
 
         command("context", "use", "server")
@@ -560,7 +557,7 @@ def main():
             == live["attempt"]
         )
         report.check(
-            "active_remote_context_and_explicit_local_socket_remain_distinct_across_controller_restart"
+            "active remote context and explicit local socket remain distinct across controller restart"
         )
 
         # A new CLI must authenticate again and reject a changed host key.
@@ -574,7 +571,7 @@ def main():
             == live["attempt"]
         )
         report.check(
-            "changed_host_keys_fail_verification_without_fallback_or_workload_restart"
+            "changed host keys fail verification without fallback or workload restart"
         )
 
         fixture.authorized.write_text("")
@@ -585,7 +582,7 @@ def main():
             json.loads(remote("--json", "ps").stdout)[0]["attempt"] == live["attempt"]
         )
         report.check(
-            "failed_ssh_authentication_does_not_fall_back_to_active_or_local_daemon"
+            "failed ssh authentication does not fall back to active or local daemon"
         )
 
         # The same process identity lacks permission; rootless sshd uses this account.
@@ -596,7 +593,7 @@ def main():
         )
         node.socket_path.chmod(0o600)
         report.check(
-            "remote_unix_socket_permissions_fail_with_an_actionable_server_path"
+            "remote unix socket permissions fail with an actionable server path"
         )
 
         # An unavailable target must not redirect a mutation to the decoy daemon.
@@ -612,7 +609,7 @@ def main():
         remember(node.root, identities, ("attempts",))
         node.wait(lambda: all(not process(record) for record in identities.values()))
         report.check(
-            "ssh_outage_preserves_workload_and_target_then_stopped_copy_and_removal_confirm_cleanup"
+            "ssh outage preserves workload and target then stopped copy and removal confirm cleanup"
         )
         report.succeed()
 

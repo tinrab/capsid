@@ -5,16 +5,15 @@ the leader fail."""
 import concurrent.futures
 import http.client
 import json
-import os
 import signal
 import socket
 import subprocess
 import time
 from types import SimpleNamespace
 
-from acceptance_arguments import suite_parser
+from acceptance_arguments import LAYOUT, suite_parser
 from acceptance_http import unused_port
-from acceptance_suite import REPO, suite
+from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import Cluster
 from service_programs import SERVER
@@ -25,16 +24,14 @@ DOWN_WINDOW = 4
 def main():
     parser = suite_parser(__doc__, "capsid", "assets")
     args = parser.parse_args()
-    with suite(args, "capsid-sz-") as report:
+    with suite(args) as report:
         root, output = report.root, report.directory
-        os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
-        state = root / "s"
-        state.mkdir(mode=0o700)
+        state = report.state()
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             state,
             output,
-            args.assets.resolve(),
+            args.assets,
             worker=False,
         )
         cluster = Cluster(report, session, 2, cpus=4, shared=True)
@@ -151,16 +148,14 @@ connections_per_replica = 1
             return status.exists() and json.loads(status.read_bytes())["bound"]
 
         session.start()
-        session.command("cluster", "init", "--endpoint", f"127.0.0.1:{unused_port()}")
+        session.initialize_cluster()
         for index in range(2):
             cluster.join(index, timeout=90)
             cluster.start(
                 index,
                 ingress=f"127.0.0.{index + 2}:{unused_port()}",
             )
-        session.command(
-            "image", "import", REPO / "fixtures/oci/hello", "--name", "base"
-        )
+        session.import_image(LAYOUT, "base")
         web_port, raw_port = unused_port(), unused_port()
         deploy("web", web_port)
         deploy("raw", raw_port)

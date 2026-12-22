@@ -53,7 +53,7 @@ from acceptance_http import unused_port
 from acceptance_suite import suite
 from acceptance_websocket import Closed, Refused, WebSocket
 from cli_session import CliSession
-from cluster_fixture import Cluster, free_endpoint
+from cluster_fixture import Cluster
 
 SHARDS = 4
 
@@ -206,30 +206,24 @@ def stored_version(root, class_id, key):
 
 
 def cluster_suite(args):
-    with suite(args, "cdsc") as report:
+    with suite(args) as report:
         base, output = report.root, report.directory
-        root = base / "state"
-        root.mkdir(mode=0o700)
+        root = report.state()
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             root,
             output,
-            args.assets.resolve(),
+            args.assets,
             worker=False,
         )
         cluster = Cluster(report, session, 3, cpus=None)
 
-        @report.defer
-        def diagnose():
-            if report.passed or session.daemon is None or session.daemon.poll():
-                return
-            for key, argv in (
-                ("shards", ("durable", "shards", "counters")),
-                ("nodes", ("cluster", "nodes")),
-                ("instances", ("--all-projects", "ps")),
-            ):
-                result = session.execute(*argv, expected=None)
-                report[key] = result.stdout + result.stderr
+        report.diagnose(
+            session,
+            {
+                "shards": ("durable", "shards", "counters"),
+            },
+        )
 
         def shards():
             return session.json("durable", "shards", "counters")
@@ -243,7 +237,7 @@ def cluster_suite(args):
             return int(text) if result.returncode == 0 and text.isdigit() else None
 
         session.start()
-        session.command("cluster", "init", "--endpoint", free_endpoint())
+        session.initialize_cluster()
         nodes = [cluster.join(index) for index in range(3)]
         for index in range(3):
             cluster.start(index)
@@ -437,16 +431,15 @@ def main():
     if args.cluster:
         cluster_suite(args)
         return
-    with suite(args, "cds") as report:
+    with suite(args) as report:
         base, output = report.root, report.directory
-        root = base / "state"
-        root.mkdir(mode=0o700)
+        root = report.state()
         edge = unused_port()
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             root,
             output,
-            args.assets.resolve(),
+            args.assets,
             daemon_args=["--edge", f"127.0.0.1:{edge}"],
         )
         report.defer(session.stop_daemon)
@@ -455,7 +448,7 @@ def main():
         # whose supervisor outlives the daemon.
         @report.defer
         def stop_instances():
-            if session.daemon is None or session.daemon.poll() is not None:
+            if not session.running:
                 return
             for instance in session.json("--all-projects", "ps", expected=None) or []:
                 if not report.passed:

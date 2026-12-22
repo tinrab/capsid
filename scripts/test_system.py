@@ -9,11 +9,7 @@ it, `scale` refuses the workload, an action runs in every replica, and an
 update replaces the replicas in place.
 """
 
-import os
-import traceback
-
 from acceptance_arguments import suite_parser
-from acceptance_http import unused_port
 from acceptance_suite import suite
 from cli_session import FAILURE, CliSession
 from cluster_fixture import Cluster
@@ -39,33 +35,24 @@ def manifest(path, value="one"):
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
-    with suite(args, "capsid-sys-") as report:
+    with suite(args) as report:
         root, output = report.root, report.directory
-        os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
-        state = root / "s"
-        state.mkdir(mode=0o700)
+        state = report.state()
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             state,
             output,
-            args.assets.resolve(),
+            args.assets,
             worker=False,
         )
         cluster = Cluster(report, session, len(LABELS), cpus=CPUS_PER_WORKER)
 
-        @report.defer
-        def diagnose():
-            if report.passed:
-                return
-            for key, argv in (
-                ("agent", ("workload", "inspect", "agent")),
-                ("nodes", ("cluster", "nodes")),
-                ("instances", ("ps",)),
-            ):
-                try:
-                    report[key] = session.json(*argv)
-                except Exception:
-                    report[key] = traceback.format_exc()
+        report.diagnose(
+            session,
+            {
+                "agent": ("workload", "inspect", "agent"),
+            },
+        )
 
         def inspect():
             return session.json("workload", "inspect", "agent")
@@ -100,35 +87,35 @@ def main():
             return placed
 
         session.start()
-        session.command("cluster", "init", "--endpoint", f"127.0.0.1:{unused_port()}")
+        session.initialize_cluster()
         nodes = []
         for index, label in enumerate(LABELS):
             nodes.append(cluster.join(index))
             cluster.start(index, [label])
-        layout = args.layout.resolve()
-        session.command("image", "import", layout, "--name", "base", timeout=300)
+        layout = args.layout
+        session.import_image(layout, "base")
 
         plan = session.json("deploy", "--plan", manifest(root / "agent.toml"))
         planned = sorted(
             r["worker"] for r in plan["replicas"] if r["change"] == "launch"
         )
         assert planned == sorted(nodes[:2]), plan
-        report.check("a_plan_names_each_covered_worker")
+        report.check("a plan names each covered worker")
 
         session.command("deploy", manifest(root / "agent.toml"), timeout=300)
         inspection = session.wait(running(nodes[:2]), timeout=300)
         assert inspection["workload"]["desired_replicas"] == 2, inspection["workload"]
-        report.check("a_replica_runs_on_each_worker_with_the_labels")
+        report.check("a replica runs on each worker with the labels")
 
         refused = session.execute("scale", "agent", "--replicas", "3", expected=FAILURE)
         assert "system workloads" in refused.stderr, refused.stderr
         refused = session.execute("workload", "move", "agent", "-d", expected=FAILURE)
         assert "does not move" in refused.stderr, refused.stderr
-        report.check("scale_and_move_refuse_a_system_workload")
+        report.check("scale and move refuse a system workload")
 
         cluster.restart(2, ["role=edge"])
         session.wait(running(nodes), timeout=300)
-        report.check("a_worker_that_gains_the_labels_gains_a_replica")
+        report.check("a worker that gains the labels gains a replica")
 
         session.json("cluster", "drain", nodes[0], "--timeout", "60s", "-d")
         session.wait(
@@ -139,7 +126,7 @@ def main():
         )
         assert running(nodes)(), inspect()
         session.command("cluster", "resume", nodes[0])
-        report.check("a_drain_neither_moves_nor_waits_on_a_system_replica")
+        report.check("a drain neither moves nor waits on a system replica")
 
         ran = session.execute("workload", "action", "agent", "value", "--all")
         assert ran.stdout.split() == ["one"] * 3, ran.stdout
@@ -152,7 +139,7 @@ def main():
             if detail.get("kind") == "action"
         ]
         assert len(actions) == 3, events
-        report.check("an_action_runs_in_every_replica_and_is_an_event")
+        report.check("an action runs in every replica and is an event")
 
         session.command("deploy", manifest(root / "two.toml", "two"), timeout=600)
 
@@ -164,11 +151,11 @@ def main():
         session.wait(updated, timeout=600)
         ran = session.execute("workload", "action", "agent", "value", "--all")
         assert ran.stdout.split() == ["two"] * 3, ran.stdout
-        report.check("an_update_replaces_each_replica_on_its_worker")
+        report.check("an update replaces each replica on its worker")
 
         cluster.restart(1, ["role=batch"])
         session.wait(running([nodes[0], nodes[2]]), timeout=300)
-        report.check("a_worker_that_loses_the_labels_loses_its_replica")
+        report.check("a worker that loses the labels loses its replica")
 
         session.command("workload", "rm", "agent", timeout=300)
         session.wait(lambda: not session.json("workload", "ls"), timeout=120)

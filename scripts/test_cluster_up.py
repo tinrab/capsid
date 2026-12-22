@@ -127,13 +127,13 @@ def main():
             return f"nothing to upgrade to; run just release --version {next_version}"
         return missing(COUNT)
 
-    with suite(args, "cup", requires=requires) as report:
+    with suite(args, requires=requires) as report:
         hosts = Hosts(report.root, report.directory, COUNT)
         report.defer(hosts.stop)
         hosts.boot()
         report.defer(hosts.collect)
         first, second, third = hosts.all
-        operator = Operator(report, hosts, args.release.resolve())
+        operator = Operator(report, hosts, args.release)
 
         def member(*arguments):
             """`capsid` with the operator's token on a host, not as root: only
@@ -290,7 +290,7 @@ def main():
         asleep = answer("inspect", "nap")["sleep"]
         attempt = answer("inspect", "box")["attempt"]
         before = [pid(host, "capsid") for host in hosts.all]
-        upgrader = Operator(report, hosts, args.next_release.resolve())
+        upgrader = Operator(report, hosts, args.next_release)
         unasked = upgrader.cluster("up", check=False)
         report.check(
             "a later release is refused without --upgrade",

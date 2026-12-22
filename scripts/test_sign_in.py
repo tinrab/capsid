@@ -19,14 +19,13 @@ grants and sessions.
 import json
 import os
 import shutil
-import socket
 import subprocess
 import time
 
 from acceptance_arguments import suite_parser
-from acceptance_http import unused_port
+from acceptance_http import listening, unused_port
 from acceptance_suite import Blocked, suite
-from cli_session import EXIT_CODES, CliSession
+from cli_session import EXIT_CODES, CliSession, seal_key
 from cluster_fixture import free_endpoint
 from oidc_fixture import OidcProvider
 
@@ -98,12 +97,6 @@ class Person:
         )
 
 
-def listening(endpoint):
-    host, port = endpoint.rsplit(":", 1)
-    with socket.socket() as probe:
-        return probe.connect_ex((host, int(port))) == 0
-
-
 def ssh(person, gateway, login, command, config):
     return subprocess.run(
         [
@@ -122,33 +115,27 @@ def ssh(person, gateway, login, command, config):
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
-    with suite(args, "capsid-si-") as report:
+    with suite(args) as report:
         if shutil.which("ssh") is None or shutil.which("ssh-keygen") is None:
             raise Blocked("OpenSSH's ssh and ssh-keygen are not on PATH")
         if shutil.which("openssl") is None:
             raise Blocked("openssl is not on PATH")
 
         root = report.root
-        state = root / "s"
-        state.mkdir(mode=0o700)
+        state = report.state()
         fixture = root / "provider"
         fixture.mkdir()
         provider = OidcProvider(fixture, CLIENT_ID, CLIENT_SECRET)
         report.defer(provider.close)
         seal = root / "seal.key"
-        subprocess.run(
-            [args.capsid, "keyring", "keygen", "--output", seal],
-            capture_output=True,
-            check=True,
-            timeout=10,
-        )
+        seal_key(args.capsid, seal)
         api = free_endpoint()
         ssh_port = unused_port()
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             state,
             report.directory,
-            args.assets.resolve(),
+            args.assets,
             daemon_args=(
                 *("--seal-file", seal, "--api-listen", api),
                 *("--ssh-listen", f"127.0.0.1:{ssh_port}"),
@@ -157,7 +144,7 @@ def main():
         report.defer(session.stop_daemon)
         session.start()
         # Controllers name their network API once the cluster is initialized.
-        session.initialize_cluster(free_endpoint())
+        session.initialize_cluster()
         session.wait(lambda: listening(api), 30)
         session.command("project", "create", "shop")
         shop = ("--project", "shop")
@@ -196,7 +183,7 @@ def main():
         written = json.loads(sign_in_file.read_text())
         assert "token" not in written, written
         assert written["sign_in"] == {"provider": "corp", "project": "shop"}, written
-        report.check("a_provider_keeps_its_client_secret_and_writes_a_sign_in_file")
+        report.check("a provider keeps its client secret and writes a sign in file")
 
         # Bob signs in first through a provider whose sessions last the
         # shortest lifetime, so his has expired by the end of the suite.
@@ -218,7 +205,7 @@ def main():
         assert "groups" not in bob_session, bob_session
         assert bob.json("inspect", "box")["observed"]["kind"] == "running"
         assert [role["role"] for role in bob.json("whoami")["roles"]] == ["viewer"]
-        report.check("a_grant_to_a_person_lets_them_in_without_a_group")
+        report.check("a grant to a person lets them in without a group")
 
         alice = Person(session.capsid, root, "alice")
         claims = {"email": "alice@acme.example", "groups": ["devs"], "sub": "alice"}
@@ -240,7 +227,7 @@ def main():
         declined = alice.login(provider, sign_in_file, "--context", "alice", deny=True)
         assert declined.returncode == EXIT_CODES["permission_denied"], declined
         assert "declined" in declined.stderr, declined.stderr
-        report.check("a_person_without_a_role_or_outside_the_domains_is_refused")
+        report.check("a person without a role or outside the domains is refused")
 
         session.command(*shop, "access", "grant", "member", "--to", "group/corp/devs")
         signed_in = alice.login(
@@ -259,7 +246,7 @@ def main():
         assert [role["role"] for role in whoami["roles"]] == ["member"], whoami
         ran = alice.execute("exec", "box", "--", "echo", "from alice")
         assert ran.stdout == "from alice\n", ran
-        report.check("a_group_grant_lets_the_person_run_commands_in_a_sandbox")
+        report.check("a group grant lets the person run commands in a sandbox")
 
         entries = session.json(*shop, "activity")
         [entry] = [
@@ -275,7 +262,7 @@ def main():
         assert listed["id"] == opened["id"], listed
         everyone = {s["id"] for s in session.json(*shop, "session", "ls")}
         assert everyone == {opened["id"], bob_session["id"]}, everyone
-        report.check("the_sign_in_is_in_the_activity_log_and_session_ls_lists_it")
+        report.check("the sign in is in the activity log and session ls lists it")
 
         config = root / "ssh_config"
         config.write_text(
@@ -292,14 +279,14 @@ def main():
             and entry["route"] == "/v1/sessions/current/ssh-certificate"
             for entry in session.json(*shop, "activity")
         )
-        report.check("ssh_setup_certifies_a_key_that_signs_in_to_the_gateway")
+        report.check("ssh setup certifies a key that signs in to the gateway")
 
         session.command(*shop, "session", "revoke", opened["id"])
         stopped = alice.execute("ps", expected=EXIT_CODES["unauthenticated"])
         assert "; run capsid login" in stopped.stderr, stopped.stderr
         after = ssh(alice, "127.0.0.1", "box", "true", config)
         assert after.returncode != 0, after
-        report.check("a_revoked_session_stops_requests_and_ssh_with_a_hint_to_sign_in")
+        report.check("a revoked session stops requests and ssh with a hint to sign in")
 
         again = alice.login(provider, approve=claims)
         assert again.returncode == 0, again
@@ -312,13 +299,13 @@ def main():
             s for s in session.json(*shop, "session", "ls") if s.get("revoked_at")
         ]
         assert len(revoked) == 2, revoked
-        report.check("login_again_renews_the_certificate_and_logout_ends_the_session")
+        report.check("login again renews the certificate and logout ends the session")
 
         left = (bob_session["expires_at"] - time.time() * 1000) / 1000
         time.sleep(max(left, 0) + 2)
         expired = bob.execute("ps", expected=EXIT_CODES["unauthenticated"])
         assert "; run capsid login" in expired.stderr, expired.stderr
-        report.check("an_expired_session_fails_with_a_hint_to_sign_in")
+        report.check("an expired session fails with a hint to sign in")
 
         session.command(*shop, "oidc", "rm", "corp")
         session.command(*shop, "oidc", "rm", "brief")
@@ -327,7 +314,7 @@ def main():
             grant["subject"]["kind"] in ("person", "group") for grant in grants
         ), grants
         assert session.json(*shop, "session", "ls") == []
-        report.check("removing_the_provider_removes_its_grants_and_sessions")
+        report.check("removing the provider removes its grants and sessions")
 
         session.command(*shop, "stop", "box", timeout=120)
         session.command(*shop, "rm", "box", timeout=120)

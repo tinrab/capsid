@@ -14,14 +14,13 @@ with `--failure deny` refuses while one with `--failure allow` admits and
 records the failure.
 """
 
-import subprocess
 import sys
 import uuid
 
 from acceptance_arguments import suite_parser
 from acceptance_process import terminal
 from acceptance_suite import REPO, suite
-from cli_session import FAILURE, CliSession
+from cli_session import FAILURE, CliSession, seal_key
 
 sys.path.insert(0, str(REPO / "sdk/python"))
 
@@ -64,16 +63,15 @@ def main():
     parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument("--image", default=DEFAULT_IMAGE)
     args = parser.parse_args()
-    with suite(args, "cad", image=args.image) as report:
+    with suite(args, image=args.image) as report:
         base = report.root
-        root = base / "state"
-        root.mkdir(mode=0o700)
+        root = report.state()
         key = base / "seal.key"
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             root,
             report.directory,
-            args.assets.resolve(),
+            args.assets,
             daemon_args=["--seal-file", key],
         )
         report.defer(session.stop_daemon)
@@ -81,7 +79,7 @@ def main():
         # Hosts and replicas have supervisors that outlive the daemon.
         @report.defer
         def remove_instances():
-            if session.daemon is None or session.daemon.poll() is not None:
+            if not session.running:
                 return
             for workload in (
                 session.json("--all-projects", "workload", "ls", expected=None) or []
@@ -100,12 +98,7 @@ def main():
                 )
                 session.execute("--all-projects", "rm", instance["id"], expected=None)
 
-        subprocess.run(
-            [session.capsid, "keyring", "keygen", "--output", key],
-            capture_output=True,
-            check=True,
-            timeout=10,
-        )
+        seal_key(session.capsid, key)
 
         def host(project):
             """The ID of a serving replica of the project's script host."""
@@ -203,7 +196,7 @@ def main():
             )
             for event in events
         ), events
-        report.check("a_validating_hook_refuses_and_an_admission_event_names_it")
+        report.check("a validating hook refuses and an admission event names it")
 
         web = manifest("web", args.image)
         plan = session.json("--project", TEAM, "deploy", "--plan", web)
@@ -216,7 +209,7 @@ def main():
             (TEAM, "order", {"kind": "changed", "paths": ["environment"]}),
             (PLATFORM, "order", {"kind": "changed", "paths": ["environment.ORDER"]}),
         ], plan["admission"]
-        report.check("a_plan_shows_each_hooks_change")
+        report.check("a plan shows each hooks change")
 
         request_id = str(uuid.uuid4())
         deploy(web, "--request-id", request_id)
@@ -227,14 +220,14 @@ def main():
         ).strip()
         assert seen == "team,platform", seen
         report.check(
-            "mutating_hooks_run_from_the_project_up_and_the_replica_sees_the_result"
+            "mutating hooks run from the project up and the replica sees the result"
         )
 
         calls = policy_calls(request_id)
         assert calls == 1, calls
         deploy(web, "--request-id", request_id)
         assert policy_calls(request_id) == 1
-        report.check("a_retry_under_the_same_request_id_calls_no_hook")
+        report.check("a retry under the same request id calls no hook")
 
         session.command("--project", PLATFORM, "stop", host(PLATFORM), timeout=120)
         unreachable = deploy(manifest("late", args.image), expected=FAILURE)
@@ -261,7 +254,7 @@ def main():
         assert any(
             event["name"] == "late" and event["state"] == "admitted" for event in events
         ), events
-        report.check("an_unanswered_hook_refuses_with_deny_and_admits_with_allow")
+        report.check("an unanswered hook refuses with deny and admits with allow")
         report.succeed()
 
 

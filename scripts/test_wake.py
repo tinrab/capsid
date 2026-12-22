@@ -25,9 +25,9 @@ import socket
 import time
 from pathlib import Path
 
-from acceptance_arguments import suite_parser
+from acceptance_arguments import LAYOUT, suite_parser
 from acceptance_http import unused_port
-from acceptance_suite import REPO, suite
+from acceptance_suite import suite
 from cli_session import CliSession
 from service_programs import SERVER
 
@@ -117,21 +117,21 @@ WAKE_WAIT = 150
 def main():
     parser = suite_parser(__doc__, "capsid", "assets")
     args = parser.parse_args()
-    with suite(args, "cwk") as report:
+    with suite(args) as report:
         root, output = report.root, report.directory
         edge, published, box_port = unused_port(), unused_port(), unused_port()
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             root,
             output,
-            args.assets.resolve(),
+            args.assets,
             daemon_args=["--edge", f"127.0.0.1:{edge}"],
         )
         report.defer(session.stop_daemon)
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=10)
         report.defer(lambda: pool.shutdown(wait=False, cancel_futures=True))
         session.start()
-        session.import_image(REPO / "fixtures/oci/hello", "base")
+        session.import_image(LAYOUT, "base")
         network = session.json(
             "network",
             "create",
@@ -191,7 +191,7 @@ def main():
         session.command("profile", "set", "team", "--memory", "128")
         session.command("project", "create", "team", "--profile", "team")
         team = ("--project", "team")
-        session.import_image(REPO / "fixtures/oci/hello", "base", *team)
+        session.import_image(LAYOUT, "base", *team)
         database = root / "db.toml"
 
         def deploy_database(value):

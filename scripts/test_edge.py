@@ -6,17 +6,16 @@ routes for people, who come in with a link from `capsid open`."""
 import concurrent.futures
 import http.client
 import json
-import os
 import shlex
 import socket
 import ssl
 import subprocess
 import time
 
-from acceptance_arguments import suite_parser
+from acceptance_arguments import LAYOUT, suite_parser
 from acceptance_http import follow, unused_port
-from acceptance_suite import REPO, suite
-from cli_session import CliSession
+from acceptance_suite import suite
+from cli_session import CliSession, seal_key
 from cluster_fixture import Cluster, free_endpoint
 from service_programs import SERVER
 
@@ -59,27 +58,20 @@ def certificate(directory, name):
 def main():
     parser = suite_parser(__doc__, "capsid", "assets")
     args = parser.parse_args()
-    with suite(args, "capsid-eg-") as report:
+    with suite(args) as report:
         root, output = report.root, report.directory
-        os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
-        state = root / "s"
-        state.mkdir(mode=0o700)
+        state = report.state()
         certificates = root / "certificates"
         certificates.mkdir(mode=0o700)
         certificate(certificates, "acme.apps.example")
         plain, secure = unused_port(), unused_port()
         seal = root / "seal.key"
-        subprocess.run(
-            [args.capsid, "keyring", "keygen", "--output", seal],
-            capture_output=True,
-            check=True,
-            timeout=10,
-        )
+        seal_key(args.capsid, seal)
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             state,
             output,
-            args.assets.resolve(),
+            args.assets,
             daemon_args=["--edge", f"127.0.0.1:{plain}"]
             + ["--api-listen", free_endpoint(), "--seal-file", seal],
         )
@@ -181,7 +173,7 @@ port = 8080
                 project,
                 "image",
                 "import",
-                REPO / "fixtures/oci/hello",
+                LAYOUT,
                 "--name",
                 "base",
             )
@@ -237,7 +229,7 @@ port = 8080
         )
 
         # Tokens reach the network API, which a cluster names.
-        session.command("cluster", "init", "--endpoint", free_endpoint())
+        session.initialize_cluster()
 
         def member(name, role):
             credentials = root / f"{name}.json"

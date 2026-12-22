@@ -32,7 +32,7 @@ import subprocess
 
 from acceptance_arguments import PYTHON_LAYOUT, suite_parser
 from acceptance_suite import REPO, suite
-from cli_session import CliSession
+from cli_session import CliSession, seal_key
 from cluster_fixture import Cluster, free_endpoint
 from host_prerequisites import runsc
 
@@ -389,10 +389,7 @@ def objects_and_cli(report, session, root):
 
 def python_and_packages(session, root, args):
     """The gVisor Python image and the dataset of boto3 and the SDK."""
-    session.command(
-        "image", "import", "--runtime", "gvisor", args.python_layout.resolve(),
-        "--name", "python", timeout=600,
-    )  # fmt: skip
+    session.import_image(args.python_layout, "python", runtime="gvisor")  # fmt: skip
     packages = root / "packages"
     shutil.copytree(S3_CLIENTS, packages, symlinks=True)
     shutil.copytree(REPO / "sdk/python/capsid", packages / "capsid")
@@ -458,14 +455,14 @@ def sandboxes(report, session, root, args):
 
 
 def single(args):
-    with suite(args, "capsid-bk-", requires=runsc) as report:
+    with suite(args, requires=runsc) as report:
         root = report.root
         (root / "state").mkdir(mode=0o700)
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             root / "state",
             report.directory,
-            args.assets.resolve(),
+            args.assets,
         )
         report.defer(session.stop_daemon)
         session.start()
@@ -481,22 +478,17 @@ def single(args):
 
 
 def cluster(args):
-    with suite(args, "capsid-bkc-", requires=runsc) as report:
+    with suite(args, requires=runsc) as report:
         root = report.root
         seal = root / "seal.key"
-        subprocess.run(
-            [args.capsid, "keyring", "keygen", "--output", seal],
-            capture_output=True,
-            check=True,
-            timeout=10,
-        )
+        seal_key(args.capsid, seal)
         # Each controller keeps its own worker, without an ingress, through
         # which its API reaches the workers that hold blobs.
         controllers = []
         for index in range(3):
             state = root / f"c{index}"
             state.mkdir(mode=0o700)
-            logs = args.report_dir / f"c{index}"
+            logs = report.directory / f"c{index}"
             logs.mkdir(mode=0o700)
             controller = CliSession(
                 args.capsid,

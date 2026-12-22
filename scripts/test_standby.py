@@ -14,7 +14,6 @@ in a save costs that save only. A service from a manifest and a box from a
 
 import contextlib
 import json
-import os
 import signal
 import threading
 import time
@@ -23,7 +22,7 @@ from acceptance_arguments import suite_parser
 from acceptance_process import terminal
 from acceptance_suite import suite
 from cli_session import EXIT_CODES, CliSession, UnixHTTP, vm_directory
-from cluster_fixture import Cluster, free_endpoint
+from cluster_fixture import Cluster
 
 IMAGE = "docker.io/library/python:3.13-slim"
 
@@ -439,31 +438,18 @@ def main():
     parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument("--image", default=IMAGE)
     args = parser.parse_args()
-    with suite(args, "cst", image=args.image) as report:
-        os.environ["CAPSID_CONFIG_DIR"] = str(report.root / "client")
+    with suite(args, image=args.image) as report:
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             report.root,
             report.directory,
-            args.assets.resolve(),
+            args.assets,
             worker=False,
         )
         workers = Cluster(report, session, 3, cpus=2)
 
-        @report.defer
-        def diagnose():
-            if report.passed or session.daemon is None or session.daemon.poll():
-                return
-            for key, argv in (
-                ("nodes", ("cluster", "nodes")),
-                ("instances", ("--all-projects", "ps")),
-                ("moves", ("moves",)),
-            ):
-                result = session.execute(*argv, expected=None)
-                report[key] = result.stdout + result.stderr
-
         session.start()
-        session.initialize_cluster(free_endpoint())
+        session.initialize_cluster()
         for index in range(3):
             workers.join(index)
             workers.start(index)

@@ -10,7 +10,6 @@ Requires a fault-injection build.
 
 import http.client
 import json
-import shutil
 import sqlite3
 import subprocess
 from collections import Counter
@@ -36,9 +35,8 @@ def main():
     args = parser.parse_args()
     replicas, settle = args.replicas, args.settle_timeout
     total = SERVICES * replicas
-    with suite(args, "capsid-scale-", workers=WORKERS, sandboxes=total) as report:
+    with suite(args, workers=WORKERS, sandboxes=total) as report:
         root = report.root
-        shutil.copyfile(__file__, args.report_dir / "driver.py")
         controllers, workers, states = [], [], []
 
         @report.defer
@@ -53,7 +51,7 @@ def main():
         for index in range(3):
             state = root / f"c{index}"
             state.mkdir(mode=0o700)
-            logs = args.report_dir / f"c{index}"
+            logs = report.directory / f"c{index}"
             logs.mkdir(mode=0o700)
             controller = CliSession(
                 args.capsid,
@@ -129,16 +127,14 @@ def main():
                 start_worker(
                     current,
                     state,
-                    args.report_dir / f"worker{index}.log",
+                    report.directory / f"worker{index}.log",
                     node=nodes[-1],
                     ingress=False,
                     arguments=("--control-only",),
                 )
             )
-        current.command(
-            "image", "import", args.layout.resolve(), "--name", "base", timeout=300
-        )
-        report.check("eight_workers_join_three_controllers")
+        current.command("image", "import", args.layout, "--name", "base", timeout=300)
+        report.check("eight workers join three controllers")
 
         def instances(controller):
             return controller.json("ps", timeout=ANSWER_TIMEOUT)
@@ -165,7 +161,7 @@ def main():
         old = current
         old.crash_daemon()
         current = leader(excluding=old)
-        report.check("requests_are_answered_while_replicas_start")
+        report.check("requests are answered while replicas start")
 
         current.wait(lambda: running(current) == total, settle, interval=0.5)
         listed = instances(current)
@@ -175,7 +171,7 @@ def main():
             workload = current.json("workload", "inspect", f"many-{index}")["workload"]
             ordinals = {replica["ordinal"] for replica in workload["replicas"]}
             assert ordinals == set(range(replicas)), (index, len(ordinals))
-        report.check("every_replica_runs_once_under_the_new_leader")
+        report.check("every replica runs once under the new leader")
 
         # What the controllers list is what the workers hold.
         held = {}
@@ -189,12 +185,12 @@ def main():
         spread = Counter(held.values())
         report["sandboxes_by_worker"] = sorted(spread.values())
         assert len(spread) == WORKERS, spread
-        report.check("workers_hold_exactly_the_listed_sandboxes")
+        report.check("workers hold exactly the listed sandboxes")
 
         for index in range(SERVICES):
             current.command("workload", "rm", f"many-{index}", timeout=settle)
         current.wait(lambda: instances(current) == [], settle, interval=0.5)
-        report.check("every_replica_is_removed")
+        report.check("every replica is removed")
         report.succeed()
 
 

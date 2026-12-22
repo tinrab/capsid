@@ -18,11 +18,11 @@ import ssl
 import subprocess
 import urllib.request
 
-from acceptance_arguments import suite_parser
+from acceptance_arguments import LAYOUT, suite_parser
 from acceptance_http import unused_port
-from acceptance_suite import REPO, suite
-from cli_session import CliSession
-from cluster_fixture import Cluster, free_endpoint
+from acceptance_suite import suite
+from cli_session import CliSession, seal_key
+from cluster_fixture import Cluster
 from host_prerequisites import prerequisites
 from service_programs import SERVER
 
@@ -102,11 +102,9 @@ def main():
                 return f"{tool} is not on PATH; it comes with the dev shell"
         return prerequisites()
 
-    with suite(args, "capsid-acme-", requires=missing) as report:
+    with suite(args, requires=missing) as report:
         root, output = report.root, report.directory
-        os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
-        state = root / "s"
-        state.mkdir(mode=0o700)
+        state = report.state()
         files = root / "files"
         files.mkdir(mode=0o700)
         own = root / "own"
@@ -175,10 +173,10 @@ def main():
 
         key = root / "seal.key"
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             state,
             output,
-            args.assets.resolve(),
+            args.assets,
             daemon_args=[
                 *("--seal-file", key),
                 *("--edge", f"127.0.0.1:{edge}", "--edge-acme"),
@@ -186,12 +184,7 @@ def main():
             ],
         )
         cluster = Cluster(report, session, 1, cpus=None)
-        subprocess.run(
-            [session.capsid, "keyring", "keygen", "--output", key],
-            capture_output=True,
-            check=True,
-            timeout=10,
-        )
+        seal_key(session.capsid, key)
         session.start()
         session.wait(lambda: listening(acme), timeout=30)
         pebble = ssl.create_default_context(cafile=str(files / "ca.crt"))
@@ -214,7 +207,7 @@ def main():
         session.command("project", "create", "acme", "--profile", "customer")
         session.command(
             *("--project", "acme", "image", "import"),
-            *(REPO / "fixtures/oci/hello", "--name", "base"),
+            *(LAYOUT, "--name", "base"),
         )
         manifest = root / "web.toml"
         manifest.write_text(
@@ -324,7 +317,7 @@ port = 8080
         )
 
         # A second edge, on a worker.
-        session.command("cluster", "init", "--endpoint", free_endpoint())
+        session.initialize_cluster()
         node = cluster.join(0, timeout=90)
         worker_edge = ["--edge", f"127.0.0.1:{second}", "--edge-acme"]
         cluster.start(0, arguments=worker_edge)

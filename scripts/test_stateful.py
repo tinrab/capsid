@@ -12,8 +12,8 @@ replicas start from the checkpoint with copies of its volume.
 
 import json
 
-from acceptance_arguments import suite_parser
-from acceptance_suite import REPO, suite
+from acceptance_arguments import LAYOUT, suite_parser
+from acceptance_suite import suite
 from cli_session import FAILURE, CliSession
 from registry_fixture import RegistryFixture
 
@@ -30,9 +30,9 @@ PROGRAM = (
 def main():
     parser = suite_parser(__doc__, "capsid", "assets")
     args = parser.parse_args()
-    with suite(args, "capsid-st-") as report:
+    with suite(args) as report:
         root = report.root
-        registry = RegistryFixture(REPO / "fixtures/oci/hello")
+        registry = RegistryFixture(LAYOUT)
         report.defer(registry.close)
         session = CliSession(
             args.capsid,
@@ -42,15 +42,7 @@ def main():
             daemon_args=("--registry-http-loopback", registry.authority),
         )
         report.defer(session.stop_daemon)
-
-        # Leave no VM behind when a check failed midway.
-        @report.defer
-        def remove_workloads():
-            if not report.passed and session.daemon and session.daemon.poll() is None:
-                for workload in session.json("workload", "ls"):
-                    session.command(
-                        "workload", "rm", workload["id"], "--volumes", timeout=300
-                    )
+        report.defer(session.remove_everything)
 
         def manifest(name, *, replicas=2, delay=0, value="one", seed=None):
             path = root / f"{name}-{value}.toml"
@@ -134,7 +126,7 @@ def main():
                 "ordinal": ordinal,
             }, volume
             assert read(live[ordinal], "/data/ordinal") == str(ordinal)
-        report.check("ordered_replicas_start_in_turn_and_each_owns_its_volume")
+        report.check("ordered replicas start in turn and each owns its volume")
 
         session.command(
             "exec",
@@ -152,7 +144,7 @@ def main():
         session.command("--json", "scale", "db", "--replicas", "2")
         live = ready("db", 2)
         assert read(live[1], "/data/marker") == "kept"
-        report.check("volumes_outlive_scale_down_and_return_with_their_ordinal")
+        report.check("volumes outlive scale down and return with their ordinal")
 
         updated = session.json("deploy", manifest("db", value="two"), timeout=300)
         revision = updated["workload"]["revision"]
@@ -168,7 +160,7 @@ def main():
         assert preparing and preparing[0] == 1, preparing
         live = ready("db", 2)
         assert read(live[1], "/data/marker") == "kept"
-        report.check("an_update_replaces_the_highest_ordinal_first_and_keeps_its_data")
+        report.check("an update replaces the highest ordinal first and keeps its data")
 
         session.command("workload", "rm", "db", timeout=300)
         assert {v["state"]["kind"] for v in volumes().values()} == {"ready"}
@@ -177,7 +169,7 @@ def main():
         assert read(live[1], "/data/marker") == "kept"
         session.command("workload", "rm", "db", "--volumes", timeout=300)
         session.wait(lambda: not volumes(), 60)
-        report.check("workload_rm_keeps_the_volumes_and_a_redeploy_adopts_them")
+        report.check("workload rm keeps the volumes and a redeploy adopts them")
 
         session.command("volume", "create", "web-data-0", "--size", "32MiB")
         refused = session.execute(
@@ -185,7 +177,7 @@ def main():
         )
         assert "is not this workload's" in refused.stderr, refused.stderr
         session.command("volume", "rm", "web-data-0")
-        report.check("a_volume_with_a_claimed_name_and_another_owner_is_refused")
+        report.check("a volume with a claimed name and another owner is refused")
 
         # A replica's checkpoint seeds another workload: each new replica
         # starts from it, with a copy of its volume.
@@ -215,7 +207,7 @@ def main():
             assert read(live[ordinal], "/data/marker") == "warm"
             assert owned[f"copy-data-{ordinal}"]["owner"]["ordinal"] == ordinal
         assert replicas("src")[0]["instance"]["id"] == source
-        report.check("a_replica_checkpoint_seeds_the_replicas_of_another_workload")
+        report.check("a replica checkpoint seeds the replicas of another workload")
 
         session.command("workload", "rm", "copy", "--volumes", timeout=300)
         session.command("checkpoint", "rm", "warm", timeout=300)

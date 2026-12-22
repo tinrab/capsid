@@ -10,15 +10,14 @@ every fault has ended and left nothing behind.
 """
 
 import json
-import os
 import random
 import threading
 import time
 
-from acceptance_arguments import suite_parser
+from acceptance_arguments import DATABASE_IMAGE, suite_parser
 from acceptance_suite import REPO, suite
 from cli_session import CliSession
-from cluster_fixture import Cluster, free_endpoint
+from cluster_fixture import Cluster
 from history import Operation, check
 
 FIXTURES = REPO / "fixtures"
@@ -158,30 +157,23 @@ class Clients:
 def main():
     parser = suite_parser(__doc__, "capsid", "assets")
     args = parser.parse_args()
-    with suite(args, "cft") as report:
+    with suite(args) as report:
         root, output = report.root, report.directory
-        os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
-        state = root / "state"
-        state.mkdir(mode=0o700)
-        session = CliSession(
-            args.capsid.resolve(), state, output, args.assets.resolve()
-        )
+        state = report.state()
+        session = CliSession(args.capsid, state, output, args.assets)
         cluster = Cluster(report, session, 3, cpus=None)
 
-        @report.defer
-        def diagnose():
-            if report.passed or session.daemon is None or session.daemon.poll():
-                return
-            for key, argv in (
-                ("faults", ("fault", "ls")),
-                ("kv", ("workload", "inspect", "kv")),
-                ("ledger", ("ledger", "inspect", "kv")),
-            ):
-                result = session.execute("--json", *argv, expected=None)
-                report[key] = result.stdout + result.stderr
+        report.diagnose(
+            session,
+            {
+                "faults": ("fault", "ls"),
+                "kv": ("workload", "inspect", "kv"),
+                "ledger": ("ledger", "inspect", "kv"),
+            },
+        )
 
         session.start()
-        session.command("cluster", "init", "--endpoint", free_endpoint())
+        session.initialize_cluster()
         nodes = [cluster.join(index) for index in range(3)]
         for index in range(3):
             cluster.start(index)
@@ -198,7 +190,7 @@ def main():
             "import",
             "--name",
             "database-examples",
-            FIXTURES / "oci/database.oci.tar",
+            DATABASE_IMAGE,
             timeout=600,
         )
         session.command("ledger", "create", "kv")

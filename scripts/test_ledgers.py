@@ -25,7 +25,7 @@ import time
 from acceptance_arguments import suite_parser
 from acceptance_suite import suite
 from cli_session import CliSession
-from cluster_fixture import Cluster, free_endpoint
+from cluster_fixture import Cluster
 
 # How long a new ledger may take to get a sequencer that serves.
 SETTLE_TIMEOUT = 60
@@ -93,13 +93,13 @@ class Writer:
 
 
 def single(args):
-    with suite(args, "cl") as report:
+    with suite(args) as report:
         root = report.root
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             root,
             report.directory,
-            args.assets.resolve(),
+            args.assets,
         )
         report.defer(session.stop_daemon)
         session.start()
@@ -151,7 +151,7 @@ def single(args):
         binary = bytes(range(256))
         result = subprocess.run(
             [
-                str(args.capsid.resolve()),
+                str(args.capsid),
                 "--socket",
                 str(session.socket_path),
                 "--json",
@@ -184,7 +184,7 @@ def single(args):
 
         follower = subprocess.Popen(
             [
-                str(args.capsid.resolve()),
+                str(args.capsid),
                 "--socket",
                 str(session.socket_path),
                 "ledger",
@@ -394,34 +394,29 @@ def single(args):
 
 
 def cluster_suite(args):
-    with suite(args, "clc") as report:
+    with suite(args) as report:
         root, output = report.root, report.directory
-        state = root / "state"
-        state.mkdir(mode=0o700)
+        state = report.state()
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             state,
             output,
-            args.assets.resolve(),
+            args.assets,
         )
         cluster = Cluster(report, session, 3, cpus=None)
 
         def ledger(*argv):
             return session.json("ledger", *argv, timeout=90)
 
-        @report.defer
-        def diagnose():
-            if report.passed or session.daemon is None or session.daemon.poll():
-                return
-            for key, argv in (
-                ("ledger", ("--json", "ledger", "inspect", "events")),
-                ("nodes", ("cluster", "nodes")),
-            ):
-                result = session.execute(*argv, expected=None)
-                report[key] = result.stdout + result.stderr
+        report.diagnose(
+            session,
+            {
+                "ledger": ("ledger", "inspect", "events"),
+            },
+        )
 
         session.start()
-        session.command("cluster", "init", "--endpoint", free_endpoint())
+        session.initialize_cluster()
         nodes = [cluster.join(index) for index in range(3)]
         labels = {
             node: [f"zone={zone}"] for node, zone in zip(nodes, ZONES, strict=True)

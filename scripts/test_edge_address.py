@@ -3,7 +3,6 @@
 for its host: by BGP with a router that spreads connections over both, or with
 `--floating` by VRRP on a common network."""
 
-import argparse
 import collections
 import concurrent.futures
 import contextlib
@@ -17,16 +16,15 @@ import subprocess
 import sys
 import threading
 import time
-import traceback
 from pathlib import Path
 
-from acceptance_arguments import suite_parser
+from acceptance_arguments import LAYOUT, suite_parser
 from acceptance_http import unused_port
-from acceptance_network import Namespace, command, namespaced, stop
-from acceptance_suite import REPO, suite
-from cli_session import CliSession
+from acceptance_network import Namespace, command, reenter_namespace
+from acceptance_process import stop
+from acceptance_suite import suite
+from cli_session import CliSession, seal_key
 from cluster_fixture import Cluster
-from host_prerequisites import jailed
 from service_programs import SERVER
 
 PORT = 80
@@ -243,10 +241,8 @@ class Lab:
         self.report = report
         self.namespaces = []
         report.defer(self.close_namespaces)
-        state = report.root / "c"
-        state.mkdir(mode=0o700)
-        seal = report.root / "seal.key"
-        subprocess.run([args.capsid, "keyring", "keygen", "--output", seal], check=True)
+        state = report.state()
+        seal = seal_key(args.capsid, report.root / "seal.key")
         self.session = CliSession(
             args.capsid,
             state,
@@ -287,9 +283,7 @@ class Lab:
             self.cluster.join(index, timeout=90)
             self.start_edge(index)
             session.command("node", "allow-edge", self.node(index))
-        session.command(
-            "image", "import", REPO / "fixtures/oci/hello", "--name", "base"
-        )
+        session.import_image(LAYOUT, "base")
         self.deploy("web", "host")
         for name, port, host in (("web", 8080, HOST), ("echo", 8081, "echo.localhost")):
             self.route(name, "web", port, host)
@@ -1042,32 +1036,13 @@ def main():
     parser.add_argument(
         "--floating", action="store_true", help="by VRRP instead of BGP"
     )
-    parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    for field in ("capsid", "assets", "report_dir"):
-        setattr(args, field, getattr(args, field).resolve())
-    if not args.inside:
-        argv, env = namespaced(
-            __file__,
-            [
-                "--inside",
-                *(["--floating"] if args.floating else []),
-                *("--capsid", args.capsid, "--assets", args.assets),
-                *("--report-dir", args.report_dir),
-            ],
-            map_root=not jailed(),
-        )
-        return subprocess.run(argv, env=env).returncode
-    with suite(args, "capsid-ea-") as report:
+    reenter_namespace()
+    with suite(args) as report:
         lab = Lab(args, report)
         (floating if args.floating else routed)(lab)
         report.succeed()
-    return 0
 
 
 if __name__ == "__main__":
-    try:
-        raise SystemExit(main())
-    except (Exception, KeyboardInterrupt):
-        traceback.print_exc()
-        raise SystemExit(1) from None
+    main()

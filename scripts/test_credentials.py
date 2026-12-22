@@ -8,12 +8,10 @@ A restart replaces the user, a revocation the database refuses shows on the
 instance until it succeeds, and removing the sandbox drops its last user.
 """
 
-import subprocess
-
 from acceptance_arguments import POSTGRES_LAYOUT, suite_parser
 from acceptance_http import unused_port
 from acceptance_suite import suite
-from cli_session import CliSession
+from cli_session import CliSession, seal_key
 
 DIRECTORY = "/run/capsid/credentials/db"
 
@@ -40,10 +38,9 @@ def main():
         postgres_layout=POSTGRES_LAYOUT,
     )
     args = parser.parse_args()
-    with suite(args, "capsid-k-") as report:
+    with suite(args) as report:
         base = report.root
-        root = base / "s"
-        root.mkdir(mode=0o700)
+        root = report.state()
         key = base / "seal.key"
         session = CliSession(
             args.capsid,
@@ -57,16 +54,11 @@ def main():
         # Leave no VM behind when a check failed midway.
         @report.defer
         def remove_sandboxes():
-            if not report.passed and session.daemon and session.daemon.poll() is None:
+            if not report.passed and session.running:
                 for name in ("app", "db"):
                     remove(name, expected=None)
 
-        subprocess.run(
-            [session.capsid, "keyring", "keygen", "--output", key],
-            capture_output=True,
-            check=True,
-            timeout=10,
-        )
+        seal_key(session.capsid, key)
         port = unused_port()
         admin = f"postgres://postgres:{ADMIN_PASSWORD}@127.0.0.1:{port}/postgres"
 
@@ -105,9 +97,7 @@ def main():
             return f"{reference['id']}:{reference['revision']}"
 
         session.start()
-        session.command(
-            "image", "import", args.postgres_layout, "--name", "postgres", timeout=300
-        )
+        session.import_image(args.postgres_layout, "postgres")
         session.command(
             "run", "-d", "--name", "db", "--memory-mib", 256, "--writable-mib", 128,
             "--egress", "none", "-p", f"{port}:5432",
@@ -162,7 +152,7 @@ def main():
         assert "password authentication failed" in wrong.stderr, wrong.stderr
         refused = sql("INSERT INTO orders VALUES (2)", url=url, expected=1)
         assert "permission denied" in refused.stderr, refused.stderr
-        report.check("an_attempt_logs_in_as_its_own_user_with_only_the_roles_grants")
+        report.check("an attempt logs in as its own user with only the roles grants")
 
         session.command("stop", "app", timeout=120)
         session.wait(lambda: username not in users(), 60)
@@ -176,7 +166,7 @@ def main():
             for credential in credentials("app")
         }
         assert states == {username: "revoked", replacement: "issued"}, states
-        report.check("a_new_attempt_gets_a_new_user_and_the_old_one_is_dropped")
+        report.check("a new attempt gets a new user and the old one is dropped")
 
         reference = put_admin(admin.replace(ADMIN_PASSWORD, "wrong"), reference)
         session.command("stop", "app", timeout=120)
@@ -199,7 +189,7 @@ def main():
         put_admin(admin, reference)
         # The retry waits out its backoff, ten seconds after the first failure.
         session.wait(lambda: replacement not in users(), 90)
-        report.check("a_refused_revocation_shows_on_the_instance_and_is_retried")
+        report.check("a refused revocation shows on the instance and is retried")
 
         session.command("start", "app", timeout=300)
         session.wait(lambda: running("app"), 120)
@@ -214,7 +204,7 @@ def main():
             60,
         )
         assert session.json("issuer", "ls") == []
-        report.check("removing_the_sandbox_drops_its_user_and_frees_the_issuer")
+        report.check("removing the sandbox drops its user and frees the issuer")
 
         remove("db")
         report.succeed()

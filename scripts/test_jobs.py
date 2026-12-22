@@ -2,12 +2,11 @@
 """Prove finite job results, bounded retry, uncertainty, and recovery with real KVM."""
 
 import json
-import shutil
 import uuid
 
-from acceptance_arguments import suite_parser
+from acceptance_arguments import IDENTITY_LAYOUT, LAYOUT, suite_parser
 from acceptance_process import kill, process, remember
-from acceptance_suite import REPO, suite
+from acceptance_suite import suite
 from cli_session import FAILURE, CliSession
 from registry_fixture import RegistryFixture
 
@@ -37,7 +36,6 @@ def main():
     # A run with deferred checks passes only partially; `deferred_checks` says which.
     with suite(
         args,
-        "capsid-jobs-",
         runs=results,
         faults_injected=args.faults,
         deferred_checks=["named_volume_persistence"]
@@ -45,8 +43,6 @@ def main():
         else [],
     ) as report:
         root = report.root
-        shutil.copyfile(__file__, report.directory / "driver.py")
-        report["guest_assets"] = json.loads(args.assets.read_bytes())
 
         @report.defer
         def observed():
@@ -55,9 +51,7 @@ def main():
                 "an observed process outlived the suite"
             )
 
-        registry = RegistryFixture(
-            REPO / "fixtures/oci/hello", REPO / "fixtures/oci/identity"
-        )
+        registry = RegistryFixture(LAYOUT, IDENTITY_LAYOUT)
         report.defer(registry.close)
         session = CliSession(
             args.capsid,
@@ -75,7 +69,7 @@ def main():
             for flag in faults.iterdir():
                 if not flag.name.endswith(".reached"):
                     flag.unlink()
-            if session.daemon is None or session.daemon.poll() is not None:
+            if not session.running:
                 session.start()
             remember(root, identities, ("attempts",))
             for workload in session.json("workload", "ls"):
@@ -151,7 +145,7 @@ def main():
             )
         assert session.json("workload", "ls") == []
         assert not registry.records
-        report.check("invalid_job_policies_fail_before_acquisition_or_declaration")
+        report.check("invalid job policies fail before acquisition or declaration")
 
         path = definition(
             "survivor", COUNTER + "while [ ! -e /tmp/finish ]; do sleep 1; done; exit 0"
@@ -184,7 +178,7 @@ def main():
         assert completed["job_submission"]["attempts"] == 1
         remove("survivor")
         report.check(
-            "live_job_survives_controller_loss_and_lost_response_with_one_attempt_and_no_duplicate_execution"
+            "live job survives controller loss and lost response with one attempt and no duplicate execution"
         )
         if args.recovery_only:
             session.wait(
@@ -214,7 +208,7 @@ def main():
         assert again["instance"]["attempt"] == instance["attempt"]
         assert len(registry.records) == requests_before
         report.check(
-            "successful_job_retains_exit_logs_and_identity_across_reapply_and_controller_loss"
+            "successful job retains exit logs and identity across reapply and controller loss"
         )
 
         changed = definition("once", "exit 1")
@@ -249,7 +243,7 @@ def main():
             == retried["job_submission"]
         )
         report.check(
-            "explicit_retry_retains_private_disk_and_pinned_image_with_separate_replayable_run_results"
+            "explicit retry retains private disk and pinned image with separate replayable run results"
         )
         remove("once")
         replacement = deploy(definition("once", "exit 41"), expected=41)
@@ -260,7 +254,7 @@ def main():
         assert inspect("once")["job"] == replacement["job_submission"]
         remove("once")
         report.check(
-            "old_deploy_receipt_returns_original_result_without_retargeting_a_reused_name"
+            "old deploy receipt returns original result without retargeting a reused name"
         )
 
         for name, command, code in [
@@ -273,7 +267,7 @@ def main():
             wait_job(name, expected=code)
             remove(name)
         report.check(
-            "foreground_deploy_and_later_wait_preserve_nonzero_and_signal_exit_results"
+            "foreground deploy and later wait preserve nonzero and signal exit results"
         )
 
         missing = definition("startup", "unused")
@@ -289,7 +283,7 @@ def main():
         wait_job("startup", expected=125)
         remove("startup")
         report.check(
-            "failed_process_creation_is_retained_as_failure_without_inventing_an_application_exit"
+            "failed process creation is retained as failure without inventing an application exit"
         )
 
         settings = 'retry = "on_failure"\nmax_attempts = 3\nbackoff_ms = 100'
@@ -300,7 +294,7 @@ def main():
         assert "attempt-3" in session.command("logs", value["instance"]["id"])
         assert len(session.json("attempts", value["instance"]["id"])) == 3
         report.check(
-            "known_failures_retry_to_success_with_bounded_attempts_and_retained_writable_state"
+            "known failures retry to success with bounded attempts and retained writable state"
         )
         remove("eventual")
 
@@ -313,7 +307,7 @@ def main():
             == exhausted["job_submission"]
         )
         remove("exhausted")
-        report.check("exhausted_retry_budget_is_terminal_and_reapply_never_resets_it")
+        report.check("exhausted retry budget is terminal and reapply never resets it")
 
         timed = deploy(
             definition("timed", LOOP, settings="timeout_ms = 2000"), expected=124
@@ -328,7 +322,7 @@ def main():
         )
         assert snapshot["runtime"]["kind"] != "running"
         remove("timed")
-        report.check("attempt_timeout_reports_124_only_after_actual_vm_termination")
+        report.check("attempt timeout reports 124 only after actual vm termination")
 
         definition_path = definition("uncertain", COUNTER + LOOP, settings=settings)
         deploy(definition_path, "-d")
@@ -401,7 +395,7 @@ def main():
         wait_job("uncertain", expected=130)
         remove("uncertain")
         report.check(
-            "unknown_never_autoretries_stops_orphaned_vm_and_acknowledged_retry_retains_uncertainty"
+            "unknown never autoretries stops orphaned vm and acknowledged retry retains uncertainty"
         )
 
         if args.defer_persistent_storage:
@@ -424,7 +418,7 @@ def main():
             remove("reader")
             session.command("volume", "rm", "results")
             report.check(
-                "finite_job_named_volume_result_survives_instance_removal_and_is_readable_by_another_job"
+                "finite job named volume result survives instance removal and is readable by another job"
             )
 
         if args.faults:
@@ -455,7 +449,7 @@ def main():
             assert retry["job_submission"]["id"] == inspect("paused")["job"]["id"]
             remove("paused")
             report.check(
-                "durable_backoff_manual_stop_and_capacity_wait_survive_controller_loss_without_spending_attempts"
+                "durable backoff manual stop and capacity wait survive controller loss without spending attempts"
             )
 
             finished = deploy(definition("storage", COUNTER + "exit 0"))
@@ -485,13 +479,13 @@ def main():
             assert "attempt-2" in session.command("logs", finished["instance"]["id"])
             remove("storage")
             report.check(
-                "missing_retained_disk_blocks_only_its_job_without_recreating_empty_storage_or_starving_other_jobs"
+                "missing retained disk blocks only its job without recreating empty storage or starving other jobs"
             )
 
         assert session.json("workload", "ls") == []
         assert session.json("ps") == []
         session.wait(lambda: all(not process(record) for record in identities.values()))
-        report.check("all_owned_instances_and_observed_processes_are_removed")
+        report.check("all owned instances and observed processes are removed")
         report.succeed()
 
 

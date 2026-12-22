@@ -2,48 +2,33 @@
 """Save a snapshot of the controllers, lose them, and restore the cluster from it."""
 
 import json
-import os
 import shutil
 import subprocess
-import traceback
 
 from acceptance_arguments import suite_parser
-from acceptance_http import unused_port
 from acceptance_suite import suite
-from cli_session import FAILURE, CliSession
+from cli_session import FAILURE, CliSession, seal_key
 from cluster_fixture import Cluster, free_endpoint
 
 
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
-    with suite(args, "capsid-snapshots-") as report:
+    with suite(args) as report:
         root, output = report.root, report.directory
-        os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
         seal = root / "seal.key"
-        state = root / "s"
-        state.mkdir(mode=0o700)
+        state = report.state()
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             state,
             output,
-            args.assets.resolve(),
+            args.assets,
             daemon_args=("--seal-file", seal),
             worker=False,
         )
         capsid = session.capsid
         cluster = Cluster(report, session, 1, cpus=None)
         worker = cluster.workers[0]
-
-        @report.defer
-        def diagnose():
-            if report.passed:
-                return
-            for key, argv in (("instances", ("ps",)), ("nodes", ("cluster", "nodes"))):
-                try:
-                    report[key] = session.json(*argv)
-                except Exception:
-                    report[key] = traceback.format_exc()
 
         def sandbox(name, node):
             session.command(
@@ -88,20 +73,13 @@ def main():
                 return None
             return json.loads(path.read_bytes()).get("runtime", {}).get("kind")
 
-        subprocess.run(
-            [capsid, "keyring", "keygen", "--output", seal],
-            capture_output=True,
-            check=True,
-            timeout=30,
-        )
+        seal_key(capsid, seal)
         session.start()
-        session.initialize_cluster(f"127.0.0.1:{unused_port()}")
+        session.initialize_cluster()
         session.json("secret", "put", "kept", input="before the snapshot")
         node = cluster.join(0)
         cluster.start(0)
-        session.command(
-            "image", "import", args.layout.resolve(), "--name", "base", timeout=300
-        )
+        session.import_image(args.layout, "base")
         before = sandbox("before", node)
 
         snapshot = root / "cluster.snapshot"
@@ -110,7 +88,7 @@ def main():
         assert header["index"] == saved["header"]["index"] > 0, (saved, header)
         assert header["root_seal"], "a keyring with a seal file puts it in the snapshot"
         assert b"before the snapshot" not in snapshot.read_bytes()
-        report.check("the_leader_saves_an_encrypted_snapshot")
+        report.check("the leader saves an encrypted snapshot")
 
         # Changes after the snapshot: the restore loses them.
         session.json("secret", "put", "later", input="after the snapshot")
@@ -149,7 +127,7 @@ def main():
             expected=FAILURE,
         )
         assert "already holds a controller" in refused, refused
-        report.check("a_restore_writes_only_into_an_empty_controller")
+        report.check("a restore writes only into an empty controller")
 
         session.start()
         session.wait(lambda: not session.json("keyring", "inspect")["sealed"], 60)
@@ -157,7 +135,7 @@ def main():
         assert controllers["voters"] == [1] and controllers["leader"] == 1, controllers
         names = {secret["name"] for secret in session.json("secret", "ls")}
         assert names == {"kept"}, names
-        report.check("the_restored_controller_holds_the_snapshot_state")
+        report.check("the restored controller holds the snapshot state")
 
         # The worker outlived the restore: it keeps the instance the snapshot
         # knew, and stops the one made after it.
@@ -168,17 +146,17 @@ def main():
         current = session.inspect("before")
         assert current["observed"]["kind"] == "running", current
         assert current["attempt"] == before["attempt"], current
-        report.check("the_worker_stops_instances_the_snapshot_never_held")
+        report.check("the worker stops instances the snapshot never held")
 
         session.command("stop", "before")
         session.wait(
             lambda: session.inspect("before")["observed"]["kind"] == "stopped", 120
         )
-        report.check("the_worker_takes_new_commands_from_the_restored_controller")
+        report.check("the worker takes new commands from the restored controller")
 
         # The restored controller grows back into a group with the usual join.
         (root / "c2").mkdir(mode=0o700)
-        second = CliSession(capsid, root / "c2", output / "c2", args.assets.resolve())
+        second = CliSession(capsid, root / "c2", output / "c2", args.assets)
         (output / "c2").mkdir(exist_ok=True)
         enrollment = root / "c2.json"
         session.command(
@@ -210,13 +188,13 @@ def main():
         )
         second.wait(lambda: not second.json("keyring", "inspect")["sealed"], 60)
         assert {s["name"] for s in second.json("secret", "ls")} == {"kept"}
-        report.check("a_controller_joins_the_restored_one")
+        report.check("a controller joins the restored one")
 
         # The leader can't record the worker's departure without its peer.
         second.stop_daemon()
         cluster.stop(0)
         session.stop_daemon()
-        report.check("a_controller_without_a_quorum_stops")
+        report.check("a controller without a quorum stops")
         report.succeed()
 
 

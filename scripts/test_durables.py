@@ -31,7 +31,7 @@ from acceptance_arguments import suite_parser
 from acceptance_process import terminal
 from acceptance_suite import REPO, suite
 from cli_session import CliSession
-from cluster_fixture import Cluster, free_endpoint
+from cluster_fixture import Cluster
 
 sys.path.insert(0, str(REPO / "sdk/python"))
 
@@ -211,30 +211,24 @@ def storage_checks(session, report, root, image, pool):
 
 
 def cluster_suite(args):
-    with suite(args, "cduc", image=args.image) as report:
+    with suite(args, image=args.image) as report:
         root, output = report.root, report.directory
-        state = root / "state"
-        state.mkdir(mode=0o700)
+        state = report.state()
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             state,
             output,
-            args.assets.resolve(),
+            args.assets,
         )
         cluster = Cluster(report, session, 3, cpus=None)
 
-        @report.defer
-        def diagnose():
-            if report.passed or session.daemon is None or session.daemon.poll():
-                return
-            for key, argv in (
-                ("shards", ("durable", "shards", "notes")),
-                ("durables", ("durable", "ls", "notes")),
-                ("nodes", ("cluster", "nodes")),
-                ("instances", ("--all-projects", "ps")),
-            ):
-                result = session.execute(*argv, expected=None)
-                report[key] = result.stdout + result.stderr
+        report.diagnose(
+            session,
+            {
+                "shards": ("durable", "shards", "notes"),
+                "durables": ("durable", "ls", "notes"),
+            },
+        )
 
         def fetch(path, *arguments, timeout=240):
             result = session.execute(
@@ -251,7 +245,7 @@ def cluster_suite(args):
         session.start()
         session.command("pull", args.image, timeout=900)
         session.wait(lambda: terminal(state, ["preparations"]), timeout=60)
-        session.command("cluster", "init", "--endpoint", free_endpoint())
+        session.initialize_cluster()
         nodes = [cluster.join(index) for index in range(3)]
         for index in range(3):
             cluster.start(index, ["pool=durables"] if index < 2 else [])
@@ -345,20 +339,20 @@ def main():
     if args.cluster:
         cluster_suite(args)
         return
-    with suite(args, "cdu", image=args.image) as report:
+    with suite(args, image=args.image) as report:
         root = report.root
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             root,
             report.directory,
-            args.assets.resolve(),
+            args.assets,
         )
         report.defer(session.stop_daemon)
 
         # Supervisors outlive the daemon, so stop what the suite left running.
         @report.defer
         def stop_instances():
-            if session.daemon is None or session.daemon.poll() is not None:
+            if not session.running:
                 return
             for instance in session.json("--all-projects", "ps", expected=None) or []:
                 session.execute(

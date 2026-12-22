@@ -9,13 +9,11 @@ and when the worker is killed right after it assigned one.
 Requires a fault-injection build and `runsc`.
 """
 
-import os
 import signal
 import subprocess
 from collections import Counter
 
 from acceptance_arguments import suite_parser
-from acceptance_http import unused_port
 from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import Cluster
@@ -28,15 +26,11 @@ SILENCE = 150
 
 def main():
     args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
-    with suite(args, "capsid-gpc-", requires=runsc) as report:
+    with suite(args, requires=runsc) as report:
         root = report.root
-        os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
-        state = root / "s"
-        state.mkdir(mode=0o700)
-        assets = args.assets.resolve()
-        session = CliSession(
-            args.capsid.resolve(), state, report.directory, assets, worker=False
-        )
+        state = report.state()
+        assets = args.assets
+        session = CliSession(args.capsid, state, report.directory, assets, worker=False)
         cluster = Cluster(report, session, 3, cpus=4, shared=True)
 
         def pretend_on(index, text):
@@ -105,7 +99,7 @@ def main():
             return child, session.wait(reason, timeout=60)
 
         session.start()
-        session.command("cluster", "init", "--endpoint", f"127.0.0.1:{unused_port()}")
+        session.initialize_cluster()
         for index in range(3):
             cluster.join(index)
         pretend_on(0, listing(0, [H100] * 4))
@@ -114,24 +108,16 @@ def main():
         for index in range(3):
             start(index)
         big, small, plain = cluster.nodes
-        session.command(
-            "image",
-            "import",
-            "--runtime",
-            "gvisor",
-            args.layout.resolve(),
-            "--name",
-            "base",
-        )
+        session.import_image(args.layout, "base", runtime="gvisor")
         session.wait(lambda: len(gpus()) == 6, timeout=60)
         assert {gpu["kind"] for gpu in gpus().values()} == {"h100-80gb"}
-        report.check("workers_report_their_gpus")
+        report.check("workers report their gpus")
 
         assert run("cpu") == plain
         assert run("one", "--gpu", "h100-80gb") == small
         assert run("four", "--gpu", "h100-80gb:4") == big
         session.wait(lambda: sorted(held().values()) == [1, 4], timeout=60)
-        report.check("work_is_packed_and_leaves_whole_hosts_free")
+        report.check("work is packed and leaves whole hosts free")
 
         def shown():
             """The GPUs that `capsid top` counts for the workers."""
@@ -154,7 +140,7 @@ def main():
             if name.startswith("capsid_gpu_busy_percent{")
         ]
         assert busy == [50] * 6, busy
-        report.check("top_and_metrics_show_gpus_held_and_used")
+        report.check("top and metrics show gpus held and used")
 
         assert run("second-choice", "--gpu", "a100-80gb,h100-80gb") == small
         child, reason = waiting("patient", "--gpu", "a100-80gb,h100-80gb")
@@ -164,10 +150,10 @@ def main():
         pretend_on(2, listing(2, [A100]))
         assert session.wait(lambda: running("patient"), timeout=90)["worker"] == plain
         assert child.wait(timeout=30) == 0
-        report.check("a_refusal_names_the_kinds_and_a_new_gpu_ends_the_wait")
+        report.check("a refusal names the kinds and a new gpu ends the wait")
         remove("four", "second-choice", "patient", "one", "cpu")
         session.wait(lambda: not held(), timeout=60)
-        report.check("removed_sandboxes_give_their_gpus_back")
+        report.check("removed sandboxes give their gpus back")
 
         service = root / "model.toml"
         service.write_text(
@@ -220,14 +206,14 @@ def main():
             event["object"] == broken and event["state"] == "unhealthy"
             for event in listed
         ), listed
-        report.check("a_replica_on_a_failed_gpu_is_replaced")
+        report.check("a replica on a failed gpu is replaced")
         session.command("workload", "rm", "model", timeout=120)
         session.wait(lambda: not held(), timeout=60)
 
         pretend_on(1, listing(1, [H100]))
         session.wait(lambda: states()["GPU-1-1"] == "unhealthy", timeout=60)
         assert "no longer" in gpus()["GPU-1-1"]["state"]["reason"]
-        report.check("a_gpu_that_disappears_takes_no_work")
+        report.check("a gpu that disappears takes no work")
 
         pretend_on(1, listing(1, [H100] * 2))
         session.wait(lambda: states()["GPU-1-1"] == "ready", timeout=60)
@@ -238,7 +224,7 @@ def main():
         assert run("elsewhere", "--gpu", "h100-80gb") == big
         pretend_on(1, listing(1, [H100] * 2))
         session.wait(lambda: states()["GPU-1-0"] == "ready", timeout=60)
-        report.check("a_driver_that_hangs_stops_new_work_only")
+        report.check("a driver that hangs stops new work only")
         remove("steady", "elsewhere")
         session.wait(lambda: not held(), timeout=60)
 
@@ -255,7 +241,7 @@ def main():
         session.wait(lambda: held() == {crashed["id"]: 1}, timeout=60)
         remove("crashed")
         session.wait(lambda: not held(), timeout=60)
-        report.check("a_crash_after_an_assignment_neither_loses_nor_doubles_it")
+        report.check("a crash after an assignment neither loses nor doubles it")
         report.succeed()
 
 

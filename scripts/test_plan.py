@@ -22,15 +22,14 @@ def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
     # Short enough for the guest channel sockets of a jailed attempt.
-    with suite(args, "capsid-p-") as report:
+    with suite(args) as report:
         root, output = report.root, report.directory
-        state = root / "s"
-        state.mkdir(mode=0o700)
+        state = report.state()
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             state,
             output,
-            args.assets.resolve(),
+            args.assets,
         )
         report.defer(session.stop_daemon)
         workers = []
@@ -60,8 +59,8 @@ def main():
             )
 
         session.start()
-        session.command("image", "import", args.layout, "--name", "base", timeout=300)
-        nodes = start_cluster(session, root, output, args.assets.resolve(), workers)
+        session.import_image(args.layout, "base")
+        nodes = start_cluster(session, root, output, args.assets, workers)
 
         write(128)
         planned = plan()
@@ -74,7 +73,7 @@ def main():
         placed = {replica.get("worker") for replica in planned["replicas"]}
         assert placed == set(nodes), planned
         assert session.json("workload", "ls") == []
-        report.check("a_plan_spreads_a_new_service_over_the_workers_and_writes_nothing")
+        report.check("a plan spreads a new service over the workers and writes nothing")
 
         write(TOO_LARGE_MIB)
         refused = plan()
@@ -89,7 +88,7 @@ def main():
         human = session.command("deploy", "--plan", manifest)
         assert "not enough unreserved memory" in human, human
         assert f"capsid deploy --expect new {manifest}" in human, human
-        report.check("a_plan_names_why_each_worker_refuses_a_replica")
+        report.check("a plan names why each worker refuses a replica")
 
         created = deploy("new")["workload"]
         session.refused(
@@ -114,7 +113,7 @@ def main():
         session.wait(blocked, 120)
         inspected = session.command("workload", "inspect", "web")
         assert "lack unreserved memory" in inspected, inspected
-        report.check("a_replica_no_worker_has_room_for_says_why")
+        report.check("a replica no worker has room for says why")
 
         write(128)
         update = plan()
@@ -130,7 +129,7 @@ def main():
             manifest,
             contains="changed since the plan",
         )
-        report.check("a_deploy_against_a_stale_plan_fails")
+        report.check("a deploy against a stale plan fails")
 
         def serving():
             replicas = [
@@ -146,7 +145,7 @@ def main():
             )
 
         session.wait(serving, 300)
-        report.check("a_smaller_revision_places_the_replicas_and_clears_the_reason")
+        report.check("a smaller revision places the replicas and clears the reason")
         session.command("workload", "rm", "web", timeout=300)
         session.wait(lambda: session.json("ps") == [], 120)
         report.succeed()

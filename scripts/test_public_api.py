@@ -21,10 +21,10 @@ import time
 import urllib.request
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
-from acceptance_arguments import suite_parser
+from acceptance_arguments import LAYOUT, suite_parser
 from acceptance_http import unused_port
-from acceptance_suite import REPO, suite
-from cli_session import FAILURE, CliSession
+from acceptance_suite import suite
+from cli_session import FAILURE, CliSession, seal_key
 from cluster_fixture import free_endpoint
 from oidc_fixture import OidcProvider, b64url
 
@@ -167,24 +167,19 @@ def echoed(port, line):
 def main():
     parser = suite_parser(__doc__, "capsid", "assets")
     args = parser.parse_args()
-    with suite(args, "capsid-pa-") as report:
+    with suite(args) as report:
         root = report.root
         certificates = root / "certificates"
         certificates.mkdir(mode=0o700)
         trusted = certificate(certificates, PROJECT_DOMAIN)
         seal = root / "seal.key"
-        subprocess.run(
-            [args.capsid, "keyring", "keygen", "--output", seal],
-            capture_output=True,
-            check=True,
-            timeout=10,
-        )
+        seal_key(args.capsid, seal)
         # Three controllers, each with its worker and an edge on it.
         controllers = []
         for index in range(3):
             state = root / f"c{index}"
             state.mkdir(mode=0o700)
-            logs = args.report_dir / f"c{index}"
+            logs = report.directory / f"c{index}"
             logs.mkdir(mode=0o700)
             port = unused_port()
             controller = CliSession(
@@ -265,7 +260,7 @@ def main():
         current = leader()
         current.command("profile", "set", "operators", "--hosts", DOMAIN)
         current.command("project", "create", "ops", "--profile", "operators")
-        current.import_image(REPO / "fixtures/oci/hello", "base", "--project", "ops")
+        current.import_image(LAYOUT, "base", "--project", "ops")
         current.command(
             "--project", "ops", "route", "put", "api", "--api",
             "--access", "public", "--host", HOST,

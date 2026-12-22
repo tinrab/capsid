@@ -391,13 +391,13 @@ def main():
     parser.add_argument("--image", default=IMAGE)
     parser.add_argument("--cluster", action="store_true")
     args = parser.parse_args()
-    with suite(args, "csl", image=args.image) as report:
+    with suite(args, image=args.image) as report:
         root, output = report.root, report.directory
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             root,
             output,
-            args.assets.resolve(),
+            args.assets,
             worker=not args.cluster,
         )
         report.defer(session.stop_daemon)

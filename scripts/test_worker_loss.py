@@ -2,13 +2,9 @@
 """Lose a worker for good and bring its sandbox, service, and job back on another."""
 
 import json
-import os
-import shutil
 import subprocess
-import traceback
 
 from acceptance_arguments import suite_parser
-from acceptance_http import unused_port
 from acceptance_suite import suite
 from cli_session import FAILURE, CliSession
 from cluster_fixture import Cluster
@@ -18,36 +14,26 @@ from committed_image import commit
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
-    with suite(args, "capsid-loss-") as report:
+    with suite(args) as report:
         root, output = report.root, report.directory
-        shutil.copyfile(__file__, output / "driver.py")
-        os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
-        state = root / "s"
-        state.mkdir(mode=0o700)
+        state = report.state()
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             state,
             output,
-            args.assets.resolve(),
+            args.assets,
             worker=False,
         )
         cluster = Cluster(report, session, 2, cpus=4)
 
-        @report.defer
-        def diagnose():
-            if report.passed:
-                return
-            for key, argv in (
-                ("moves", ("moves",)),
-                ("stateful", ("workload", "inspect", "stateful")),
-                ("batch", ("workload", "inspect", "batch")),
-                ("volumes", ("volume", "ls")),
-                ("instances", ("ps",)),
-            ):
-                try:
-                    report[key] = session.json(*argv)
-                except Exception:
-                    report[key] = traceback.format_exc()
+        report.diagnose(
+            session,
+            {
+                "stateful": ("workload", "inspect", "stateful"),
+                "batch": ("workload", "inspect", "batch"),
+                "volumes": ("volume", "ls"),
+            },
+        )
 
         def workload(name):
             return session.json("workload", "inspect", name)
@@ -79,12 +65,10 @@ def main():
             return path
 
         session.start()
-        session.command("cluster", "init", "--endpoint", f"127.0.0.1:{unused_port()}")
+        session.initialize_cluster()
         nodes = [cluster.join(index) for index in range(2)]
         cluster.start(0, ["pool=compute"])
-        session.command(
-            "image", "import", args.layout.resolve(), "--name", "base", timeout=300
-        )
+        session.import_image(args.layout, "base")
 
         # On the first worker: a sandbox and a service that each write to a
         # volume, and a job that is still running when the worker goes.
@@ -187,7 +171,7 @@ def main():
         session.wait(lambda: serving_on(nodes[0], "batch"), timeout=120)
         cluster.start(1, ["pool=compute"])
         report.check(
-            "first_worker_runs_a_sandbox_and_service_with_backed_up_volumes_and_a_job"
+            "first worker runs a sandbox and service with backed up volumes and a job"
         )
 
         originals = {
@@ -205,7 +189,7 @@ def main():
         listed = session.json("cluster", "nodes")
         assert next(node for node in listed if node["id"] == nodes[0])["lost"]
         report.check(
-            "forget_records_the_worker_as_lost_with_its_executions_and_volumes"
+            "forget records the worker as lost with its executions and volumes"
         )
 
         def held_back():
@@ -232,7 +216,7 @@ def main():
             and entry["volumes"][0]["restored"]["backup"] == backups["data"]["id"]
             for entry in moves
         ), moves
-        report.check("a_sandbox_on_the_lost_worker_comes_back_with_its_newest_backup")
+        report.check("a sandbox on the lost worker comes back with its newest backup")
 
         def durable_back():
             current = session.json("durable", "inspect", "rooms/r1")
@@ -251,7 +235,7 @@ def main():
         assert recovered["durable"]["instance"] == durable["durable"]["instance"]
         assert recovered["durable"]["generation"] == 1
         assert "durable" in shell(sandbox, "/bin/busybox cat /data/marker")
-        report.check("a_durable_sandbox_on_the_lost_worker_follows_its_restored_volume")
+        report.check("a durable sandbox on the lost worker follows its restored volume")
 
         moved = session.wait(lambda: serving_on(nodes[1], "stateful"), timeout=400)
         assert moved["revision"]["id"] == service["revision"]["id"]
@@ -262,11 +246,11 @@ def main():
         state_volume = session.json("volume", "inspect", "state")
         assert state_volume["volume"]["worker"] == nodes[1]
         assert state_volume["restored_from"]["id"] == backups["state"]["id"]
-        report.check("a_service_with_a_volume_comes_back_on_a_remapped_revision")
+        report.check("a service with a volume comes back on a remapped revision")
 
         result = session.json("workload", "wait", "batch", timeout=300)
         assert workload("batch")["instance"]["worker"] == nodes[1], result
-        report.check("a_running_job_retries_on_the_other_worker_and_finishes")
+        report.check("a running job retries on the other worker and finishes")
 
         returned = cluster.start(0, ["pool=compute"], expect_online=False)
         returned.wait(timeout=60)
@@ -291,7 +275,7 @@ def main():
             node["id"] == nodes[0] and node["availability"] == "online"
             for node in session.json("cluster", "nodes")
         )
-        report.check("the_forgotten_worker_is_refused_and_told_to_enroll_again")
+        report.check("the forgotten worker is refused and told to enroll again")
 
         state = cluster.workers[0].root
         journal = (state / "worker.db").read_bytes()
@@ -301,7 +285,7 @@ def main():
         log = report.directory / f"agent-0-{len(cluster.agents) - 1}.log"
         assert "state recovery is incomplete" in log.read_text()
         assert (state / "worker.db").read_bytes() == journal
-        report.check("a_worker_with_unfinished_recovery_does_not_start")
+        report.check("a worker with unfinished recovery does not start")
 
         session.command("stop", "held")
         session.command("rm", "held")

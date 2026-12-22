@@ -9,13 +9,10 @@ scale-down stops it, and the stop goes on as soon as it answers.
 """
 
 import json
-import os
 import time
-import traceback
 import uuid
 
 from acceptance_arguments import suite_parser
-from acceptance_http import unused_port
 from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import Cluster
@@ -43,34 +40,25 @@ HANDOVER_MS = 120_000
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
-    with suite(args, "cstc") as report:
+    with suite(args) as report:
         root, output = report.root, report.directory
-        os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
-        state = root / "s"
-        state.mkdir(mode=0o700)
+        state = report.state()
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             state,
             output,
-            args.assets.resolve(),
+            args.assets,
             worker=False,
         )
         cluster = Cluster(report, session, 2)
 
-        @report.defer
-        def diagnose():
-            if report.passed:
-                return
-            for key, argv in (
-                ("moves", ("moves",)),
-                ("db", ("workload", "inspect", "db")),
-                ("volumes", ("volume", "ls")),
-                ("instances", ("ps",)),
-            ):
-                try:
-                    report[key] = session.json(*argv)
-                except Exception:
-                    report[key] = traceback.format_exc()
+        report.diagnose(
+            session,
+            {
+                "db": ("workload", "inspect", "db"),
+                "volumes": ("volume", "ls"),
+            },
+        )
 
         # The running replicas by ordinal, once there are `count` of them.
         def running(count):
@@ -93,13 +81,13 @@ def main():
             return session.json("volume", "inspect", f"db-data-{ordinal}")["volume"]
 
         session.start()
-        session.command("cluster", "init", "--endpoint", f"127.0.0.1:{unused_port()}")
+        session.initialize_cluster()
         nodes = []
         for index in range(2):
             nodes.append(cluster.join(index))
             cluster.start(index, ["pool=compute"])
-        layout = args.layout.resolve()
-        session.command("image", "import", layout, "--name", "base", timeout=300)
+        layout = args.layout
+        session.import_image(layout, "base")
 
         manifest = root / "db.toml"
         manifest.write_text(
@@ -119,7 +107,7 @@ def main():
             assert shell(instance, "/bin/busybox cat /data/ordinal").strip() == str(
                 ordinal
             )
-        report.check("each_replica_and_its_volume_are_placed_together_and_spread")
+        report.check("each replica and its volume are placed together and spread")
 
         drained = next(o for o, i in live.items() if i["worker"] == nodes[0])
         probe = f"capsid-plaintext-probe-{uuid.uuid4()}"
@@ -153,7 +141,7 @@ def main():
             timeout=120,
         )
         report.check(
-            "a_drain_moves_the_replica_with_its_volume_as_ciphertext_and_keeps_its_ordinal"
+            "a drain moves the replica with its volume as ciphertext and keeps its ordinal"
         )
 
         # The drained worker's replica moved beside the other, which leaves
@@ -198,7 +186,7 @@ def main():
             timeout=120,
         )
         assert time.monotonic() - started < HANDOVER_MS / 1000, told
-        report.check("a_replica_hears_stopping_and_its_answer_lets_the_stop_go_on")
+        report.check("a replica hears stopping and its answer lets the stop go on")
 
         session.command("workload", "rm", "kv", timeout=300)
         report.succeed()

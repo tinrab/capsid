@@ -10,11 +10,8 @@ allow, and a project that fills a worker with jobs does not keep another out.
 """
 
 import json
-import os
-import traceback
 
 from acceptance_arguments import suite_parser
-from acceptance_http import unused_port
 from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import Cluster
@@ -105,34 +102,25 @@ def share_a_full_worker(session, root, layout):
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
-    with suite(args, "capsid-plc-") as report:
+    with suite(args) as report:
         root, output = report.root, report.directory
-        os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
-        state = root / "s"
-        state.mkdir(mode=0o700)
+        state = report.state()
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             state,
             output,
-            args.assets.resolve(),
+            args.assets,
             worker=False,
         )
         cluster = Cluster(report, session, len(WORKERS), cpus=CPUS_PER_WORKER)
 
-        @report.defer
-        def diagnose():
-            if report.passed:
-                return
-            for key, argv in (
-                ("workloads", ("workload", "ls")),
-                ("instances", ("ps",)),
-                ("nodes", ("cluster", "nodes")),
-                ("events", ("events",)),
-            ):
-                try:
-                    report[key] = session.json(*argv)
-                except Exception:
-                    report[key] = traceback.format_exc()
+        report.diagnose(
+            session,
+            {
+                "workloads": ("workload", "ls"),
+                "events": ("events",),
+            },
+        )
 
         def deploy(name, replicas, placement, priority=None):
             path = root / f"{name}.toml"
@@ -171,7 +159,7 @@ def main():
             )
 
         session.start()
-        session.command("cluster", "init", "--endpoint", f"127.0.0.1:{unused_port()}")
+        session.initialize_cluster()
         nodes = []
         for index, spec in enumerate(WORKERS):
             nodes.append(cluster.join(index))
@@ -181,8 +169,8 @@ def main():
             cluster.start(index, spec["labels"], arguments=arguments)
         listed = session.command("cluster", "nodes")
         assert "pool=x" in listed and "zone=b" in listed, listed
-        layout = args.layout.resolve()
-        session.command("image", "import", layout, "--name", "base", timeout=300)
+        layout = args.layout
+        session.import_image(layout, "base")
 
         deploy("web", 2, 'spread = "zone"\nmax_per_worker = 1')
         live = session.wait(lambda: running("web", 2), timeout=300)
@@ -192,7 +180,7 @@ def main():
         assert any("most replicas" in reason for reason in reasons), reasons
         assert sorted(running("web", 2)) == sorted(nodes[:2])
         deploy("web", 2, 'spread = "zone"\nmax_per_worker = 1')
-        report.check("replicas_spread_over_zones_and_never_exceed_max_per_worker")
+        report.check("replicas spread over zones and never exceed max per worker")
 
         deploy("plain", 1, '[placement.labels]\npool = "x"')
         reasons = session.wait(lambda: blocked("plain"), timeout=120)
@@ -204,7 +192,7 @@ def main():
             '[placement.labels]\npool = "x"\n[placement.tolerate]\npool = "x"',
         )
         assert session.wait(lambda: running("dedicated", 1), timeout=300) == [nodes[2]]
-        report.check("only_tolerating_work_lands_on_the_tainted_worker")
+        report.check("only tolerating work lands on the tainted worker")
 
         deploy(
             "preferred",
@@ -212,7 +200,7 @@ def main():
             '[[placement.prefer]]\nweight = 50\n[placement.prefer.labels]\nzone = "b"',
         )
         assert session.wait(lambda: running("preferred", 1), timeout=300) == [nodes[1]]
-        report.check("a_preferred_label_wins_while_it_has_room")
+        report.check("a preferred label wins while it has room")
 
         deploy(
             "apart",
@@ -221,7 +209,7 @@ def main():
             '[placement.prefer.labels]\nzone = "b"',
         )
         assert session.wait(lambda: running("apart", 1), timeout=300) == [nodes[0]]
-        report.check("avoid_keeps_two_workloads_apart_over_a_preference")
+        report.check("avoid keeps two workloads apart over a preference")
 
         # The pool worker has four CPUs: `dedicated` holds one and `batch`
         # the other three, so `urgent` needs a preemption.
@@ -238,7 +226,7 @@ def main():
         assert session.wait(preempted, timeout=120) == [nodes[2]] * 2
         events = json.dumps(session.json("events", "--kind", "instance"))
         assert "preempted for" in events, events
-        report.check("a_higher_priority_service_preempts_a_lower_replica")
+        report.check("a higher priority service preempts a lower replica")
         for name in ("batch", "urgent", "dedicated", "preferred", "apart"):
             remove(name)
 
@@ -259,11 +247,11 @@ def main():
         assert session.json("cluster", "drain-status", nodes[0])["phase"] != "drained"
         assert sorted(running("web", 2)) == sorted(nodes[:2])
         session.command("cluster", "resume", nodes[0])
-        report.check("a_drain_moves_a_replica_only_where_its_rules_allow")
+        report.check("a drain moves a replica only where its rules allow")
 
         remove("web")
         report["shared"] = share_a_full_worker(session, root, layout)
-        report.check("two_projects_share_a_full_worker")
+        report.check("two projects share a full worker")
         report.succeed()
 
 

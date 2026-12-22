@@ -5,8 +5,6 @@ import argparse
 import datetime
 import http.client
 import json
-import os
-import shutil
 import socket
 import ssl
 import struct
@@ -15,12 +13,12 @@ import time
 import uuid
 from types import SimpleNamespace
 
-from acceptance_arguments import suite_parser
+from acceptance_arguments import LAYOUT, suite_parser
 from acceptance_http import fetch as fetch_from
 from acceptance_http import fetch_ready as fetch
 from acceptance_http import unused_port
 from acceptance_process import process
-from acceptance_suite import REPO, suite
+from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import Cluster
 from service_programs import SERVER
@@ -36,21 +34,16 @@ def main():
     endpoints = [f"127.0.0.{index + 2}:{unused_port()}" for index in range(2)]
     with suite(
         args,
-        "capsid-ri-",
         actual_separate_machine=False,
         scope="one Linux kernel and routing table; workers and proxy on distinct loopback addresses; actual direct and proxy-to-worker mTLS and Firecracker",
         worker_ingress_endpoints=endpoints,
         proxy_endpoint=f"{proxy_address}:{proxy_port}",
     ) as report:
         root, report_dir = report.root, report.directory
-        shutil.copyfile(__file__, report_dir / "driver.py")
-        os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
-        state = root / "s"
-        state.mkdir(mode=0o700)
-        guest_assets = args.assets.resolve()
-        report["guest_assets"] = json.loads(guest_assets.read_bytes())
+        state = report.state()
+        guest_assets = args.assets
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             state,
             report_dir,
             guest_assets,
@@ -294,15 +287,13 @@ def main():
             return {"certificate": certificate.read_text(), "key": key.read_text()}
 
         session.start()
-        session.command("cluster", "init", "--endpoint", f"127.0.0.1:{unused_port()}")
+        session.initialize_cluster()
         ids = [cluster.join(i, timeout=90) for i in range(2)]
         control_only = start_agent(0, ingress=False)
         before = json.loads((workers[0].root / "membership.json").read_bytes())[
             "certificate"
         ]["member"]
-        session.command(
-            "image", "import", REPO / "fixtures/oci/hello", "--name", "base"
-        )
+        session.import_image(LAYOUT, "base")
         file = definition("v1")
         session.command("deploy", file, "-d")
         session.wait(
@@ -311,7 +302,7 @@ def main():
         )
         assert not any(r["instance"] for r in inspect()["replicas"])
         report.check(
-            "published_cluster_service_waits_for_a_worker_with_direct_ingress_without_binding_an_application"
+            "published cluster service waits for a worker with direct ingress without binding an application"
         )
         control_only.terminate()
         control_only.wait(timeout=20)
@@ -331,7 +322,7 @@ def main():
         assert not (workers[0].root / "controller.db").exists()
         producer = publisher()["process"]
         report.check(
-            "agent_renewal_adds_its_scoped_server_identity_and_the_independent_publisher_serves_http_from_the_worker_vm"
+            "agent renewal adds its scoped server identity and the independent publisher serves http from the worker vm"
             if report["worker_certificate_renewed"]
             else "existing_worker_server_identity_supports_enabled_ingress_and_the_independent_publisher_serves_http_from_the_worker_vm"
         )
@@ -353,7 +344,7 @@ def main():
             (node + "\n").encode() for node in ids
         }
         report.check(
-            "manual_scale_spreads_two_remote_replicas_behind_one_stable_round_robin_listener"
+            "manual scale spreads two remote replicas behind one stable round robin listener"
         )
         grant = root / "proxy-grant.json"
         session.command("cluster", "token", "--role", "proxy", "--output", grant)
@@ -391,7 +382,7 @@ def main():
             (node + "\n").encode() for node in ids
         }
         report.check(
-            "enrolled_proxy_on_a_distinct_loopback_address_routes_to_both_workers_using_mtls"
+            "enrolled proxy on a distinct loopback address routes to both workers using mtls"
         )
         connection, response = new_stream()
         vmms = [snapshot(i)["runtime"]["process"] for i in current]
@@ -415,13 +406,13 @@ def main():
         streams.remove(response)
         streams.remove(connection)
         report.check(
-            "controller_sigkill_and_restart_preserve_new_http_requests_existing_streams_the_publisher_and_actual_vms"
+            "controller sigkill and restart preserve new http requests existing streams the publisher and actual vms"
         )
         proxy.daemon.terminate()
         proxy.daemon.wait(timeout=30)
         run("proxy", "release", "--state-dir", proxy.root)
         report.check(
-            "proxy_cached_routes_serve_during_controller_outage_and_release_without_losing_worker_execution"
+            "proxy cached routes serve during controller outage and release without losing worker execution"
         )
         selected = current[0]
         config = json.loads(
@@ -455,7 +446,7 @@ def main():
         reject(config, signed(config, guest_port=8081))
         reject(config, signed(config, attempt=str(uuid.uuid4())))
         report.check(
-            "worker_identity_undeclared_ports_and_stale_attempt_grants_cannot_receive_application_bytes"
+            "worker identity undeclared ports and stale attempt grants cannot receive application bytes"
         )
         limit = session.json("limits")["connections_per_replica"]
         held = []
@@ -489,7 +480,7 @@ def main():
                 streams.remove(stream)
         session.wait(lambda: direct_ready(config), timeout=10)
         report.check(
-            "a_saturated_replica_rejects_excess_connections_without_blocking_exec_and_reclaims_admission_after_disconnect"
+            "a saturated replica rejects excess connections without blocking exec and reclaims admission after disconnect"
         )
         short = signed(config, seconds=5)
         stream = direct(config, short)
@@ -510,7 +501,7 @@ def main():
         stream.close()
         streams.remove(stream)
         report.check(
-            "an_admitted_stream_survives_its_admission_certificate_expiry_while_new_channels_are_rejected"
+            "an admitted stream survives its admission certificate expiry while new channels are rejected"
         )
         connection, response = new_stream()
         old_targets = publisher()["targets"]
@@ -530,7 +521,7 @@ def main():
         session.wait(lambda: len(publisher()["targets"]) == 1, timeout=120)
         assert publisher()["process"] == producer
         report.check(
-            "rolling_revision_replacement_advances_routes_preserves_captured_old_streams_and_keeps_the_listener"
+            "rolling revision replacement advances routes preserves captured old streams and keeps the listener"
         )
         session.command("scale", "web", "--replicas", 0, "-d")
         session.wait(lambda: not publisher()["targets"], timeout=90)
@@ -549,7 +540,7 @@ def main():
         )
         assert not list((directory / "ingress").glob("*.json"))
         report.check(
-            "scale_to_zero_withdraws_routes_and_workload_removal_collects_workers_disks_and_the_stable_listener"
+            "scale to zero withdraws routes and workload removal collects workers disks and the stable listener"
         )
         report.succeed()
 

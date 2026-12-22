@@ -38,7 +38,7 @@ import subprocess
 
 from acceptance_arguments import PYTHON_LAYOUT, suite_parser
 from acceptance_suite import REPO, suite
-from cli_session import CliSession
+from cli_session import CliSession, seal_key
 from host_prerequisites import runsc
 
 ENCRYPTER = """
@@ -150,10 +150,7 @@ def cli(report, session):
 
 def sandboxes(report, session, root, args, ciphertext):
     """Sandboxes bound with each access."""
-    session.command(
-        "image", "import", "--runtime", "gvisor", args.python_layout.resolve(),
-        "--name", "python", timeout=600,
-    )  # fmt: skip
+    session.import_image(args.python_layout, "python", runtime="gvisor")  # fmt: skip
     packages = root / "packages"
     packages.mkdir()
     shutil.copytree(REPO / "sdk/python/capsid", packages / "capsid")
@@ -450,21 +447,16 @@ def main():
                 return f"{tool} is not on PATH; it comes with the dev shell"
         return runsc()
 
-    with suite(args, "capsid-kms-", requires=missing) as report:
+    with suite(args, requires=missing) as report:
         root = report.root
         (root / "state").mkdir(mode=0o700)
         seal = root / "seal.key"
-        subprocess.run(
-            [args.capsid, "keyring", "keygen", "--output", seal],
-            capture_output=True,
-            check=True,
-            timeout=10,
-        )
+        seal_key(args.capsid, seal)
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             root / "state",
             report.directory,
-            args.assets.resolve(),
+            args.assets,
             daemon_args=("--seal-file", seal),
         )
         report.defer(session.stop_daemon)

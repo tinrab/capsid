@@ -10,12 +10,11 @@ sandbox stops its last token expires and nothing replaces it.
 
 import base64
 import json
-import subprocess
 import time
 
 from acceptance_arguments import suite_parser
 from acceptance_suite import suite
-from cli_session import CliSession
+from cli_session import CliSession, seal_key
 
 ISSUER = "https://issuer.example"
 AUDIENCE = "sts.example"
@@ -34,10 +33,9 @@ def main():
     parser = suite_parser(__doc__, "capsid", "app", "assets")
     args = parser.parse_args()
     # Short enough for the guest channel sockets of a jailed attempt.
-    with suite(args, "capsid-i-") as report:
+    with suite(args) as report:
         base = report.root
-        root = base / "s"
-        root.mkdir(mode=0o700)
+        root = report.state()
         key = base / "seal.key"
         session = CliSession(
             args.capsid,
@@ -50,17 +48,12 @@ def main():
 
         @report.defer
         def remove_instances():
-            if session.daemon is not None and session.daemon.poll() is None:
+            if session.running:
                 for instance in session.json("ps"):
                     session.command("stop", instance["id"], timeout=120)
                     session.command("rm", instance["id"])
 
-        subprocess.run(
-            [session.capsid, "keyring", "keygen", "--output", key],
-            capture_output=True,
-            check=True,
-            timeout=10,
-        )
+        seal_key(session.capsid, key)
 
         def keys():
             time.sleep(1)
@@ -99,7 +92,7 @@ def main():
             f"{LIFETIME_SECONDS}s",
         )
         assert settings["issuer"] == ISSUER, settings
-        report.check("the_leader_creates_signing_keys_once_unsealed")
+        report.check("the leader creates signing keys once unsealed")
 
         session.command(
             "run",
@@ -138,10 +131,10 @@ def main():
             "identity", "verify", "--audience", "other", token, expected=None
         )
         assert wrong.returncode != 0 and "audience" in wrong.stderr, wrong.stderr
-        report.check("the_sandbox_reads_a_token_that_verifies_for_its_attempt")
+        report.check("the sandbox reads a token that verifies for its attempt")
 
         session.wait(lambda: renewed(token), LIFETIME_SECONDS)
-        report.check("the_agent_renews_the_token_before_it_expires")
+        report.check("the agent renews the token before it expires")
 
         discovery = session.request("GET", "/.well-known/openid-configuration")
         assert discovery["issuer"] == ISSUER, discovery
@@ -149,7 +142,7 @@ def main():
         published = session.request("GET", "/.well-known/jwks.json")
         assert [key["kid"] for key in published["keys"]] == [kid(token)], published
         assert json.loads(session.command("identity", "jwks")) == published
-        report.check("discovery_documents_answer_without_a_credential")
+        report.check("discovery documents answer without a credential")
 
         before = read("aws.jwt")
         session.json("identity", "rotate", "--kind", "token", "--now")
@@ -157,7 +150,7 @@ def main():
         verify(before)
         session.wait(lambda: kid(read("aws.jwt")) != kid(before), LIFETIME_SECONDS)
         verify(read("aws.jwt"))
-        report.check("a_rotation_keeps_earlier_tokens_verifiable")
+        report.check("a rotation keeps earlier tokens verifiable")
 
         last = read("aws.jwt")
         session.command("stop", "app", timeout=120)
@@ -168,7 +161,7 @@ def main():
             "identity", "verify", "--audience", AUDIENCE, last, expected=None
         )
         assert expired.returncode != 0 and "expired" in expired.stderr, expired.stderr
-        report.check("credentials_end_with_the_attempt")
+        report.check("credentials end with the attempt")
         report.succeed()
 
 

@@ -3,8 +3,6 @@
 
 import http.client
 import json
-import os
-import shutil
 import uuid
 
 from acceptance_arguments import suite_parser
@@ -23,23 +21,18 @@ def main():
     args = parser.parse_args()
     with suite(
         args,
-        "cdrain",
         actual_separate_machine=False,
         scope="one Linux kernel; two actual worker agents, mTLS ingress and Firecracker; confined",
     ) as report:
         root, output = report.root, report.directory
-        shutil.copyfile(__file__, output / "driver.py")
-        os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
-        state = root / "s"
-        state.mkdir(mode=0o700)
+        state = report.state()
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             state,
             output,
-            args.assets.resolve(),
+            args.assets,
             worker=False,
         )
-        report["guest_assets"] = json.loads(session.guest_assets.read_bytes())
         cluster = Cluster(report, session, 2, shared=True)
         streams = []
 
@@ -123,16 +116,10 @@ def main():
             )
 
         session.start()
-        session.command("cluster", "init", "--endpoint", f"127.0.0.1:{unused_port()}")
+        session.initialize_cluster()
         nodes = [cluster.join(index) for index in range(2)]
         cluster.start(0, ["pool=compute", "host=source"])
-        session.command(
-            "image",
-            "import",
-            args.layout.resolve(),
-            "--name",
-            "base",
-        )
+        session.import_image(args.layout, "base")
         volume = session.json(
             "volume",
             "create",
@@ -206,7 +193,7 @@ def main():
         )
         assert workload("waiting")["instance"] is None
         report.check(
-            "drain_disables_explicit_and_scheduled_admission_and_exposes_retained_volume_and_instance"
+            "drain disables explicit and scheduled admission and exposes retained volume and instance"
         )
 
         session.crash_daemon()
@@ -222,7 +209,7 @@ def main():
         # nowhere to go, so it keeps running.
         assert session.json("inspect", "held")["attempt"] == held["attempt"]
         report.check(
-            "controller_loss_preserves_drain_receipt_candidate_identity_publisher_and_captured_stream"
+            "controller loss preserves drain receipt candidate identity publisher and captured stream"
         )
 
         # The target worker has two CPUs: one for the service, one for the
@@ -285,7 +272,7 @@ def main():
         )
         session.wait(lambda: status()["phase"] == "drained", timeout=120)
         report.check(
-            "drain_moves_the_service_and_the_sandbox_with_its_volume_and_keeps_listener_stream_and_data"
+            "drain moves the service and the sandbox with its volume and keeps listener stream and data"
         )
 
         resume = str(uuid.uuid4())
@@ -303,7 +290,7 @@ def main():
         assert workload("job")["instance"]["observed"]["kind"] == "running"
         assert "retained-data" in shell("held", "/bin/busybox cat /data/marker")
         report.check(
-            "old_drain_replay_cannot_undo_resume_and_deadline_expiry_never_discards_jobs_or_volume_data"
+            "old drain replay cannot undo resume and deadline expiry never discards jobs or volume data"
         )
 
         session.command("workload", "rm", "job")
@@ -316,7 +303,7 @@ def main():
         session.command("stop", "resumed")
         session.command("rm", "resumed")
         report.check(
-            "drained_requires_worker_removal_proof_and_only_explicit_resume_reenables_admission"
+            "drained requires worker removal proof and only explicit resume reenables admission"
         )
 
         # An explicit move takes the sandbox and its volume back, and then
@@ -338,7 +325,7 @@ def main():
         session.command("volume", "rm", "data")
         session.command("workload", "rm", "web")
         report.check(
-            "capsid_move_takes_a_sandbox_and_its_volume_back_and_moves_a_detached_volume"
+            "capsid move takes a sandbox and its volume back and moves a detached volume"
         )
 
         # The replica of a service with a volume moves as a sandbox does, and
@@ -386,7 +373,7 @@ def main():
         assert session.json("inspect", "napper")["id"] == napper["id"]
         session.command("stop", "napper", timeout=120)
         session.command("rm", "napper", timeout=120)
-        report.check("a_drain_moves_a_sleeping_sandbox_without_waking_it")
+        report.check("a drain moves a sleeping sandbox without waking it")
         session.command("workload", "move", "stateful", "--node", nodes[0], timeout=700)
         third = session.wait(lambda: serving_on(nodes[0], "stateful"), timeout=120)
         assert "service-data" in shell(
@@ -396,7 +383,7 @@ def main():
         session.command("workload", "rm", "stateful")
         session.command("volume", "rm", "state")
         report.check(
-            "drain_and_workload_move_take_a_service_with_its_volume_and_memory"
+            "drain and workload move take a service with its volume and memory"
         )
 
         # A drain moves a durable sandbox with its volume, and the next request
@@ -450,7 +437,7 @@ def main():
         session.wait(lambda: session.json("durable", "ls", "rooms") == [], timeout=180)
         session.json("durable", "class", "rm", "rooms")
         report.check(
-            "drain_moves_a_durable_sandbox_with_its_volume_and_keeps_its_generation"
+            "drain moves a durable sandbox with its volume and keeps its generation"
         )
         report.succeed()
 

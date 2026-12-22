@@ -16,18 +16,16 @@ Requires a fault-injection build.
 
 import http.client
 import json
-import shutil
 import signal
-import socket
 import subprocess
 import threading
 import uuid
 
 from acceptance_arguments import suite_parser
-from acceptance_http import fetch_ready, unused_port
+from acceptance_http import fetch_ready, listening, unused_port
 from acceptance_process import process, remember, wait_until
 from acceptance_suite import suite
-from cli_session import FAILURE, CliSession
+from cli_session import FAILURE, CliSession, seal_key
 from cluster_fixture import enroll, free_endpoint
 from committed_image import commit
 from registry_fixture import RegistryFixture
@@ -56,30 +54,17 @@ READINESS = (
 )
 
 
-def listening(endpoint):
-    host, port = endpoint.rsplit(":", 1)
-    with socket.socket() as probe:
-        return probe.connect_ex((host, int(port))) == 0
-
-
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
     failovers = []
-    with suite(args, "capsid-ha-", failovers=failovers) as report:
+    with suite(args, failovers=failovers) as report:
         root = report.root
-        shutil.copyfile(__file__, args.report_dir / "driver.py")
-        report["guest_assets"] = json.loads(args.assets.read_bytes())
         registry = RegistryFixture(args.layout)
         report.defer(registry.close)
         # Only the first controller has a seal file; the others unseal from it.
         seal = root / "seal.key"
-        subprocess.run(
-            [args.capsid, "keyring", "keygen", "--output", seal],
-            capture_output=True,
-            check=True,
-            timeout=10,
-        )
+        seal_key(args.capsid, seal)
         controllers = []
         for index in range(3):
             state = root / f"c{index}"
@@ -88,7 +73,7 @@ def main():
             # Three hosts' clocks never agree exactly.
             offset = CLOCK_OFFSETS_MS[index]
             (state / "faults" / "clock_offset_ms").write_text(str(offset))
-            logs = args.report_dir / f"c{index}"
+            logs = report.directory / f"c{index}"
             logs.mkdir(mode=0o700)
             api = free_endpoint()
             controller = CliSession(
@@ -294,11 +279,11 @@ def main():
         first.wait(lambda: len(status(first)["voters"]) == 3, 120)
         for controller in controllers:
             status_member[controller.root] = status(controller)["member"]
-        report.check("three_controllers_form_one_group")
+        report.check("three controllers form one group")
 
         for controller in controllers:
             controller.wait(lambda controller=controller: unsealed(controller), 60)
-        report.check("controllers_without_a_seal_file_unseal_from_a_peer")
+        report.check("controllers without a seal file unseal from a peer")
 
         current = leader()
         follower = next(c for c in controllers if c is not current)
@@ -310,7 +295,7 @@ def main():
         assert "not the leader" in refused.stderr, refused.stderr
         assert f"the leader is {current.address}" in refused.stderr, refused.stderr
         assert current.json("workload", "ls") == []
-        report.check("follower_reads_warn_and_writes_name_the_leader")
+        report.check("follower reads warn and writes name the leader")
 
         # A cluster token whose credentials list every controller's network
         # API, followers first, so a change starts at a follower.
@@ -341,7 +326,7 @@ def main():
         with_token("project", "create", "before-failover")
         assert "before-failover" in projects(current)
         report.check(
-            "a_change_sent_to_a_follower_over_the_network_api_reaches_the_leader"
+            "a change sent to a follower over the network api reaches the leader"
         )
 
         # A context made from credentials that name one controller learns
@@ -388,7 +373,7 @@ def main():
         kept = json.loads(next((config / "credentials").glob("*.json")).read_text())
         assert len(kept["servers"]) == 3, kept["servers"]
         report.check(
-            "controllers_store_their_api_addresses_and_whoami_refreshes_a_context"
+            "controllers store their api addresses and whoami refreshes a context"
         )
 
         worker, node = enroll(
@@ -421,11 +406,11 @@ def main():
         current.command("deploy", "-d", definition("dispatch", COUNTER + "sleep 5"))
         old, current = fail_over("workload_created")
         assert current.json("identity", "jwks") == published
-        report.check("the_new_leader_publishes_the_same_identity_keys")
+        report.check("the new leader publishes the same identity keys")
         with_token("project", "create", "after-failover")
         assert "after-failover" in projects(current)
         report.check(
-            "a_token_created_before_the_leader_died_works_against_the_new_leader"
+            "a token created before the leader died works against the new leader"
         )
         result = current.json("workload", "wait", "dispatch", timeout=300)
         remember(execution, identities, ("attempts",))
@@ -435,8 +420,8 @@ def main():
         assert "attempt-1" in logs and "attempt-2" not in logs, logs
         rejoin(old, current)
         assert inspect(current, "dispatch")["job"]["attempts"] == 1
-        report.check("job_dispatch_survives_leader_loss_with_one_execution")
-        report.check("restarted_leader_follows_without_dispatching")
+        report.check("job dispatch survives leader loss with one execution")
+        report.check("restarted leader follows without dispatching")
 
         current.command("deploy", definition("service", LOOP, kind="service"))
         remember(execution, identities, ("attempts",))
@@ -468,7 +453,7 @@ def main():
         assert after["instance"]["id"] != before["instance"]["id"]
         rejoin(old, current)
         assert live_vmms() == 1
-        report.check("rollout_survives_leader_loss_with_one_candidate_and_old_removed")
+        report.check("rollout survives leader loss with one candidate and old removed")
 
         # The candidate has been ready for part of `min_healthy_ms` when its
         # leader dies, and the next leader counts on from there.
@@ -499,7 +484,7 @@ def main():
         remember(execution, identities, ("attempts",))
         current.wait(lambda: live_vmms() == 1, 60)
         rejoin(old, current)
-        report.check("a_rollout_keeps_its_healthy_time_and_deadline_under_a_new_leader")
+        report.check("a rollout keeps its healthy time and deadline under a new leader")
 
         # The only worker that may run the service drains, so the drain waits.
         current.command("cluster", "drain", node, "--timeout", "600s", "-d")
@@ -512,7 +497,7 @@ def main():
         current.command("cluster", "resume", node)
         assert inspect(current, "service")["instance"]["observed"]["kind"] == "running"
         rejoin(old, current)
-        report.check("a_drain_keeps_its_deadline_under_a_new_leader")
+        report.check("a drain keeps its deadline under a new leader")
 
         pause("workload_deleting")
         removal = subprocess.Popen(
@@ -538,8 +523,8 @@ def main():
         )
         current.wait(lambda: live_vmms() == 0 or None, 60)
         rejoin(old, current)
-        report.check("cleanup_survives_leader_loss_and_finishes_on_the_new_leader")
-        report.check("worker_follows_each_new_leader_with_a_new_session_epoch")
+        report.check("cleanup survives leader loss and finishes on the new leader")
+        report.check("worker follows each new leader with a new session epoch")
 
         # A bundle that no workload names yet runs on the worker from whichever
         # controller leads next.
@@ -574,7 +559,7 @@ def main():
         )
         assert logs.split() == ["bundled"], logs
         rejoin(old, current)
-        report.check("an_unnamed_bundle_runs_from_the_new_leader")
+        report.check("an unnamed bundle runs from the new leader")
 
         # A durable sandbox activated before the leader dies is the one the
         # next leader reaches, and the next leader stops it when it goes idle.
@@ -582,9 +567,7 @@ def main():
         # whose command is the shell rather than the base image's echo. A
         # commit extends a source archive in the leader's own cache, which an
         # import puts there.
-        current.command(
-            "image", "import", args.layout.resolve(), "--name", "base", timeout=300
-        )
+        current.command("image", "import", args.layout, "--name", "base", timeout=300)
         current.command(
             "run",
             "-d",
@@ -644,7 +627,7 @@ def main():
 
         current.wait(lambda: {"base", "prepared"} <= named(), 30)
         current.command("pool", "deploy", warm)
-        report.check("an_image_committed_on_the_old_leader_has_its_name_on_the_new_one")
+        report.check("an image committed on the old leader has its name on the new one")
         again = current.json("durable", "activate", "rooms/r1", timeout=300)
         assert again["instance"]["id"] == first["instance"]["id"], (first, again)
         current.wait(
@@ -659,7 +642,7 @@ def main():
         current.wait(lambda: current.json("durable", "ls", "rooms") == [], 180)
         current.json("durable", "class", "rm", "rooms")
         rejoin(old, current)
-        report.check("a_durable_sandbox_serves_from_the_new_leader_and_stops_when_idle")
+        report.check("a durable sandbox serves from the new leader and stops when idle")
 
         current.wait(
             lambda: current.json("pool", "inspect", "warm")["counts"]["ready"] == 1, 180
@@ -686,7 +669,7 @@ def main():
         assert claimed["state"]["selection"] == reserved["state"]["selection"]
         rejoin(old, current)
         report.check(
-            "a_claim_the_old_leader_reserved_gets_its_sandbox_from_the_new_one"
+            "a claim the old leader reserved gets its sandbox from the new one"
         )
         sandbox = claimed["state"]["selection"]["instance"]
         current.command("exec", sandbox, "--", "/bin/sh", "-c", "echo mine > /tmp/mark")
@@ -699,7 +682,7 @@ def main():
         current.command("pool", "rm", "warm")
         rejoin(old, current)
         current.wait(lambda: current.json("pool", "ls") == [], 120)
-        report.check("a_claimed_sandbox_stays_with_its_caller_under_a_new_leader")
+        report.check("a claimed sandbox stays with its caller under a new leader")
 
         # A checkpoint exported to the controllers forks from the next leader.
         current.command(
@@ -770,7 +753,7 @@ def main():
         current.command("checkpoint", "rm", "saved", timeout=120)
         current.command("rm", "saved", timeout=120)
         rejoin(old, current)
-        report.check("an_exported_checkpoint_forks_from_the_new_leader")
+        report.check("an exported checkpoint forks from the new leader")
 
         # A volume backup that reached every controller restores from the
         # next leader.
@@ -853,7 +836,7 @@ def main():
         current.command("volume", "rm", "kept", timeout=300)
         current.command("volume", "backup", "rm", backup["id"], timeout=120)
         rejoin(old, current)
-        report.check("a_volume_backup_restores_from_the_new_leader")
+        report.check("a volume backup restores from the new leader")
 
         # A purge one leader started finishes on the next.
         current = leader()
@@ -901,7 +884,7 @@ def main():
         ]
         assert not leftover, leftover
         rejoin(old, current)
-        report.check("a_purge_one_leader_started_finishes_on_the_next")
+        report.check("a purge one leader started finishes on the next")
 
         host = leader()
         host_node = host.json("whoami")["controller"]
@@ -968,7 +951,7 @@ def main():
         host.command("stop", "resident", timeout=120)
         host.command("rm", "resident", timeout=120)
         report.check(
-            "a_sandbox_on_a_controllers_host_runs_on_while_it_loses_and_regains_the_lead"
+            "a sandbox on a controllers host runs on while it loses and regains the lead"
         )
 
         port, public = unused_port(), unused_port()
@@ -983,7 +966,7 @@ def main():
             )
 
         current.command("deploy", web("one"), timeout=300)
-        proxy = serve_proxy(current, root, args.report_dir, public)
+        proxy = serve_proxy(current, root, report.directory, public)
         current.wait(lambda: fetch_ready(public) == b"one\n", 120)
         old = leader()
         old.crash_daemon()
@@ -998,7 +981,7 @@ def main():
         remember(execution, identities, ("attempts",))
         current.wait(lambda: fetch_ready(public) == b"two\n", 120)
         assert fetch_ready(port) == b"two\n"
-        report.check("published_service_keeps_serving_and_proxy_follows_the_new_leader")
+        report.check("published service keeps serving and proxy follows the new leader")
 
         # The worker's heartbeats keep a write pending on the leader while the
         # others stand still.
@@ -1015,7 +998,7 @@ def main():
         current = leader(excluding=old)
         rejoin(old, current)
         assert fetch_ready(public) == b"two\n"
-        report.check("a_leader_whose_write_went_unanswered_exits_and_follows_again")
+        report.check("a leader whose write went unanswered exits and follows again")
 
         for workload in current.json("workload", "ls"):
             current.command("workload", "rm", workload["id"])
@@ -1023,7 +1006,7 @@ def main():
         current.wait(
             lambda: all(not process(record) for record in identities.values()), 60
         )
-        report.check("all_owned_instances_and_observed_processes_are_removed")
+        report.check("all owned instances and observed processes are removed")
         report.succeed()
 
 
