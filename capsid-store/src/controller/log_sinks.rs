@@ -10,7 +10,7 @@ use capsid_model::{
 use rusqlite::{Connection, params};
 
 use crate::{
-    controller::{ControllerStore, instances, metering::Owner, projects, secrets::metadata},
+    controller::{ControllerStore, instances, metering::Owner, projects, secrets},
     scope::Scope,
 };
 
@@ -69,7 +69,7 @@ impl ControllerStore {
         match sink {
             Some(sink) => {
                 for secret in sink.headers.values() {
-                    if metadata(&tx, project, secret)?.is_none() {
+                    if secrets::get(&tx, project, secret)?.is_none() {
                         return Err(StoreError::conflict(format!(
                             "secret {secret} does not exist"
                         )));
@@ -131,7 +131,7 @@ impl ControllerStore {
         };
         let mut headers = BTreeMap::new();
         for (name, secret) in sink.headers {
-            let reference = metadata(&self.connection, project, &secret)?
+            let reference = secrets::get(&self.connection, project, &secret)?
                 .ok_or_else(|| StoreError::conflict(format!("secret {secret} does not exist")))?
                 .reference;
             let value = self.resolve_secret(keyring, Scope::Project(project), reference)?;

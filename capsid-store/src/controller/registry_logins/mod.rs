@@ -7,7 +7,7 @@ use capsid_model::{
 use rusqlite::{Connection, Row, params};
 
 use crate::{
-    controller::{ControllerStore, projects::quota, secrets::metadata},
+    controller::{ControllerStore, projects::quota, secrets},
     scope::{Scope, in_scope},
 };
 
@@ -58,7 +58,7 @@ impl ControllerStore {
     pub fn put_registry_login(&mut self, login: &Valid<RegistryLogin>) -> Result<()> {
         let project = self.project();
         let tx = self.connection.write()?;
-        if metadata(&tx, project, &login.secret)?.is_none() {
+        if secrets::get(&tx, project, &login.secret)?.is_none() {
             return Err(StoreError::conflict(format!(
                 "secret {} does not exist",
                 login.secret
@@ -110,7 +110,7 @@ impl ControllerStore {
         let Some(login) = get_login(&self.connection, project, registry)? else {
             return Ok(None);
         };
-        let reference = metadata(&self.connection, project, &login.secret)?
+        let reference = secrets::get(&self.connection, project, &login.secret)?
             .ok_or_else(|| StoreError::conflict(format!("secret {} does not exist", login.secret)))?
             .reference;
         Ok(Some((

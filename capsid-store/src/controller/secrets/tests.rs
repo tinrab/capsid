@@ -572,6 +572,42 @@ fn test_delivery_follows_the_newest_revision_or_keeps_a_pinned_one() -> Result {
 }
 
 #[test]
+fn test_a_secret_keeps_its_newest_revisions_and_those_a_binding_pins() -> Result {
+    let mut store = testing::store()?;
+    let key = keyring(&mut store)?;
+    let mut references = Vec::new();
+    for _ in 0..MAX_REVISIONS + 2 {
+        let stored = store.put_secret(
+            RequestId::new(),
+            &key,
+            "credential",
+            references.last().copied(),
+            b"value",
+            UnixMillis::now(),
+        )?;
+        references.push(stored.reference);
+        if references.len() == 2 {
+            bound_instance(&mut store, "web", &[("PINNED", "credential@2")], &[])?;
+        }
+    }
+    assert!(
+        store
+            .resolve_secret(&key, Scope::All, references[0])
+            .is_err()
+    );
+    for reference in &references[1..] {
+        store.resolve_secret(&key, Scope::All, *reference)?;
+    }
+    assert!(
+        store
+            .check_secret_bindings([&binding("credential@1")?])
+            .is_err()
+    );
+    store.check_secret_bindings([&binding("credential@2")?])?;
+    Ok(())
+}
+
+#[test]
 fn test_delivery_needs_a_key_only_when_a_value_is_sent() -> Result {
     let mut store = testing::store()?;
     let key = keyring(&mut store)?;
@@ -691,7 +727,15 @@ fn test_removal_names_the_instances_that_bind_a_secret_until_they_are_removed() 
 }
 
 // One record of each kind that binds a secret, and how to retire it.
-const RECORDS: [(&str, &[&str], &str); 6] = [
+const RECORDS: [(&str, &[&str], &str); 7] = [
+    (
+        "registry logins",
+        &[
+            "INSERT INTO registry_logins (project, registry, username, secret)
+            VALUES (?1, 'registry.example', 'operator', 'database')",
+        ],
+        "DELETE FROM registry_logins",
+    ),
     (
         "pending runs",
         &["INSERT INTO run_intents (request, project, name, record)

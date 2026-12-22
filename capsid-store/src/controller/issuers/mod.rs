@@ -248,7 +248,7 @@ impl ControllerStore {
         spec.validate()?;
         let project = self.project();
         let tx = self.connection.write()?;
-        if secrets::metadata(&tx, project, spec.admin_secret())?.is_none() {
+        if secrets::get(&tx, project, spec.admin_secret())?.is_none() {
             return Err(StoreError::conflict(format!(
                 "secret {} does not exist in the project",
                 spec.admin_secret()

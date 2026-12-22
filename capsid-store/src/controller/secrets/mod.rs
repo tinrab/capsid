@@ -9,6 +9,7 @@ use capsid_host::secret::{
 use capsid_model::{
     Instance, ProjectId, RequestId, SECRET_NAME, SecretBindings, SecretReference, WorkloadId,
     api::{Dependents, SecretInspection, SecretMetadata},
+    project::Limit,
     time::UnixMillis,
     validate_secret_bindings,
 };
@@ -25,7 +26,7 @@ use crate::{
         ControllerStore,
         keyring::{current_project_key, project_key},
         pools,
-        projects::{self, path_ids},
+        projects::{self, path_ids, quota},
         workloads::restart_for_secret,
     },
     receipts::{self, RequestKind},
@@ -42,17 +43,21 @@ const REVISION_ENVELOPE: &str = concat!(
     ")"
 );
 
+const REVISION_EXISTS: &str = "
+    SELECT EXISTS(SELECT 1 FROM managed_secret_revisions WHERE secret = ?1 AND revision = ?2)";
+
 const PUT_SECRET: &str = "
     INSERT INTO managed_secrets (id, name, revision, project) VALUES (?1, ?2, ?3, ?4)
     ON CONFLICT(id) DO UPDATE SET revision = excluded.revision";
 
-const METADATA: &str =
+const SECRET_BY_NAME: &str =
     "SELECT id, revision, shared FROM managed_secrets WHERE name = ?1 AND project = ?2";
 
-const SHARE: &str = "UPDATE managed_secrets SET shared = ?2 WHERE id = ?1";
+const UPDATE_SECRET_SHARED: &str = "UPDATE managed_secrets SET shared = ?2 WHERE id = ?1";
 
 // The projects below ?2, whose ancestry matches the subtree pattern ?1.
-const BELOW: &str = "SELECT id FROM projects WHERE ancestry GLOB ?1 AND id <> ?2 ORDER BY path";
+const LIST_PROJECTS_BELOW: &str =
+    "SELECT id FROM projects WHERE ancestry GLOB ?1 AND id <> ?2 ORDER BY path";
 
 const LIST_SECRETS: &str = concat!(
     "
@@ -78,12 +83,18 @@ macro_rules! binds {
 // What still binds a secret, by kind: a query for up to ten records of the
 // project ?1 that bind the secret named ?2. Every revision of a live workload
 // counts, since a rollback can return to it.
-const USERS: [(&str, &str); 9] = [
+const USERS: [(&str, &str); 10] = [
     (
         "log sinks",
         "SELECT json_extract(record, '$.url') FROM log_sinks
         WHERE project = ?1 AND EXISTS (
-            SELECT 1 FROM json_each(record, '$.headers') WHERE value = ?2)",
+            SELECT 1 FROM json_each(record, '$.headers') WHERE value = ?2)
+        ORDER BY 1 LIMIT 10",
+    ),
+    (
+        "registry logins",
+        "SELECT registry FROM registry_logins WHERE project = ?1 AND secret = ?2
+        ORDER BY 1 LIMIT 10",
     ),
     (
         "instances",
@@ -173,7 +184,7 @@ const EGRESS_USERS: &str = "
 
 // The live services of the project ?1 whose current revision binds the
 // secret named ?2, in any way.
-const BINDING_SERVICES: &str = concat!(
+const LIST_BINDING_SERVICES: &str = concat!(
     "SELECT w.id FROM workloads w
     JOIN workload_revisions r ON r.id = w.revision
     WHERE w.project = ?1 AND w.state <> 'removed' AND w.job IS NULL AND r.id IN (
@@ -186,6 +197,52 @@ const DELETE_SECRET: &str = "DELETE FROM managed_secrets WHERE id = ?1";
 
 const DELETE_REVISIONS: &str = "DELETE FROM managed_secret_revisions WHERE secret = ?1";
 
+const DELETE_REVISION: &str =
+    "DELETE FROM managed_secret_revisions WHERE secret = ?1 AND revision = ?2";
+
+// The newest revisions a secret keeps. An older one stays while a binding or
+// an egress broker names it.
+const MAX_REVISIONS: u64 = 16;
+
+const LIST_OLD_REVISIONS: &str = "
+    SELECT revision FROM managed_secret_revisions WHERE secret = ?1 AND revision <= ?2";
+
+// Whether a record names the pinned selector ?1, alone or with what to do on a
+// change. A secret of the same name in another project counts too, which only
+// keeps a revision longer.
+macro_rules! pins {
+    ($table:literal) => {
+        concat!(
+            "EXISTS(SELECT 1 FROM ",
+            $table,
+            " WHERE instr(record, '\"' || ?1 || '\"') > 0
+                OR instr(record, '\"' || ?1 || ':') > 0)"
+        )
+    };
+}
+
+const REVISION_PINNED: &str = concat!(
+    "SELECT ",
+    pins!("instances"),
+    " OR ",
+    pins!("run_intents"),
+    " OR ",
+    pins!("workload_revisions"),
+    " OR ",
+    pins!("sandbox_pools"),
+    " OR ",
+    pins!("function_revisions"),
+    " OR ",
+    pins!("durable_classes"),
+    " OR ",
+    pins!("script_versions"),
+    " OR EXISTS(
+        SELECT 1 FROM egress_revisions r, json_tree(r.record) named
+        WHERE instr(r.record, ?2) > 0 AND named.type = 'object'
+            AND json_extract(named.value, '$.id') = ?2
+            AND json_extract(named.value, '$.revision') = ?3)"
+);
+
 const INSERT_REVISION: &str = "
     INSERT INTO managed_secret_revisions (secret, revision, generation, envelope)
     VALUES (?1, ?2, ?3, ?4)";
@@ -197,37 +254,40 @@ struct Receipt {
     result: SecretMetadata,
 }
 
-pub(crate) fn metadata(
+pub(crate) fn get(
     connection: &Connection,
     project: ProjectId,
     name: &str,
 ) -> Result<Option<SecretMetadata>> {
-    let row = records::row(connection, METADATA, params![name, project], |row| {
+    let row = records::row(connection, SECRET_BY_NAME, params![name, project], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?, row.get(2)?))
     })?;
     row.map(|(id, revision, shared)| {
-        stored_metadata(project, name.to_owned(), id, revision, shared)
+        Ok(SecretMetadata {
+            project,
+            name: name.to_owned(),
+            reference: reference(&id, revision)?,
+            shared,
+        })
     })
     .transpose()
 }
 
-fn stored_metadata(
+pub(crate) fn find(
+    connection: &Connection,
     project: ProjectId,
-    name: String,
-    id: String,
-    revision: u64,
-    shared: bool,
+    name: &str,
 ) -> Result<SecretMetadata> {
-    Ok(SecretMetadata {
-        project,
-        name,
-        reference: SecretReference {
-            id: Uuid::parse_str(&id)
-                .map_err(|_| StoreError::corrupt("stored secret identity is corrupt"))?,
-            revision: NonZeroU64::new(revision)
-                .ok_or_else(|| StoreError::corrupt("stored secret revision is corrupt"))?,
-        },
-        shared,
+    get(connection, project, name)?.ok_or_else(|| StoreError::missing(Resource::Secret, name))
+}
+
+fn reference(id: &str, revision: u64) -> Result<SecretReference> {
+    Ok(SecretReference {
+        id: Uuid::parse_str(id).map_err(|error| {
+            StoreError::corrupt("stored secret identity is corrupt").with_source(error)
+        })?,
+        revision: NonZeroU64::new(revision)
+            .ok_or_else(|| StoreError::corrupt("stored secret revision is corrupt"))?,
     })
 }
 
@@ -239,7 +299,7 @@ fn inherited(
     name: &str,
 ) -> Result<Option<SecretMetadata>> {
     for level in path_ids(connection, project)?.into_iter().rev() {
-        if let Some(found) = metadata(connection, level, name)?
+        if let Some(found) = get(connection, level, name)?
             && (level == project || found.shared)
         {
             return Ok(Some(found));
@@ -256,7 +316,7 @@ fn heirs(connection: &Connection, secret: &SecretMetadata) -> Result<Vec<Project
 
     let below: Vec<ProjectId> = records::values(
         connection,
-        BELOW,
+        LIST_PROJECTS_BELOW,
         params![Scope::Subtree(secret.project).glob(), secret.project],
     )?;
     let mut heirs = Vec::new();
@@ -310,7 +370,7 @@ pub(crate) fn open_secret(
     project: ProjectId,
     name: &str,
 ) -> Result<Value> {
-    let current = metadata(connection, project, name)?.ok_or_else(|| {
+    let current = get(connection, project, name)?.ok_or_else(|| {
         StoreError::conflict(format!("secret {name} does not exist in the project"))
     })?;
     resolve(
@@ -337,16 +397,21 @@ fn bound(
         ))
     })?;
     let reference = match binding.revision {
-        Some(revision) if revision > current.reference.revision => {
-            return Err(StoreError::conflict(format!(
-                "secret {} has no revision {revision}",
-                binding.secret
-            )));
+        Some(revision) => {
+            let id = current.reference.id;
+            if !records::exists(
+                connection,
+                REVISION_EXISTS,
+                params![id.to_string(), revision],
+            )? {
+                return Err(StoreError::conflict(format!(
+                    "secret {} has no revision {revision}",
+                    binding.secret
+                )));
+            }
+
+            SecretReference { id, revision }
         }
-        Some(revision) => SecretReference {
-            id: current.reference.id,
-            revision,
-        },
         None => current.reference,
     };
     Ok((current.project, reference))
@@ -376,7 +441,7 @@ fn heir_services(connection: &Connection, secret: &SecretMetadata) -> Result<Vec
     for heir in heirs(connection, secret)? {
         services.extend(records::values::<WorkloadId>(
             connection,
-            BINDING_SERVICES,
+            LIST_BINDING_SERVICES,
             params![heir, secret.name],
         )?);
     }
@@ -423,6 +488,20 @@ fn described(users: &[Dependents]) -> String {
         .map(|used| format!("{} {}", used.kind, used.names.join(", ")))
         .collect::<Vec<_>>()
         .join("; ")
+}
+
+// Drops the revisions past the newest `MAX_REVISIONS` that nothing names.
+fn prune_revisions(connection: &Connection, name: &str, newest: SecretReference) -> Result<()> {
+    let id = newest.id.to_string();
+    let last = newest.revision.get().saturating_sub(MAX_REVISIONS);
+    let old: Vec<u64> = records::values(connection, LIST_OLD_REVISIONS, params![id, last])?;
+    for revision in old {
+        let selector = format!("{name}@{revision}");
+        if !records::exists(connection, REVISION_PINNED, params![selector, id, revision])? {
+            records::execute(connection, DELETE_REVISION, params![id, revision])?;
+        }
+    }
+    Ok(())
 }
 
 impl ControllerStore {
@@ -537,7 +616,12 @@ impl ControllerStore {
         })?;
         rows.into_iter()
             .map(|(project, name, id, revision, shared)| {
-                stored_metadata(project, name, id, revision, shared)
+                Ok(SecretMetadata {
+                    project,
+                    name,
+                    reference: reference(&id, revision)?,
+                    shared,
+                })
             })
             .collect()
     }
@@ -549,7 +633,7 @@ impl ControllerStore {
         name: &str,
         expected: Option<SecretReference>,
         plaintext: &[u8],
-        wall: UnixMillis,
+        now: UnixMillis,
     ) -> Result<SecretMetadata> {
         let project = self.project();
         SECRET_NAME.validate(name)?;
@@ -560,29 +644,37 @@ impl ControllerStore {
         let root = keyring.root()?;
         let authority = self.authority_epoch()?.uuid();
         let tx = self.connection.write()?;
-        if let Some(receipt) =
-            receipts::get::<Receipt>(&tx, self.scope, RequestKind::ManagedSecret, request)?
-        {
-            if receipt.result.name != name
-                || receipt.expected != expected
-                || !resolve(
-                    &tx,
-                    &root,
-                    authority,
-                    Scope::Project(project),
-                    receipt.result.reference,
-                )?
-                .matches(plaintext)
-            {
+        if let Some(stored) = receipts::replay(
+            &tx,
+            self.scope,
+            RequestKind::ManagedSecret,
+            request,
+            |old: Receipt| {
+                (old.result.name == name && old.expected == expected).then_some(old.result)
+            },
+        )? {
+            // The receipt holds no digest of the value, so the stored one is
+            // compared.
+            let value = resolve(
+                &tx,
+                &root,
+                authority,
+                Scope::Project(project),
+                stored.reference,
+            )?;
+            if !value.matches(plaintext) {
                 return Err(RequestKind::ManagedSecret.reused());
             }
-            return Ok(receipt.result);
+            return Ok(stored);
         }
 
-        let current = metadata(&tx, project, name)?;
+        let current = get(&tx, project, name)?;
         let shared = current.as_ref().is_some_and(|current| current.shared);
         let (id, revision) = match (current, expected) {
-            (None, None) => (Uuid::new_v4(), 1),
+            (None, None) => {
+                quota::admit_record(&tx, self.home, project, Limit::Secrets)?;
+                (Uuid::new_v4(), 1)
+            }
             (Some(current), Some(expected)) if current.reference == expected => {
                 let next = records::next_sequence(expected.revision.get(), "secret revision")?;
                 (expected.id, next)
@@ -620,6 +712,7 @@ impl ControllerStore {
             INSERT_REVISION,
             params![id.to_string(), revision, generation, envelope],
         )?;
+        prune_revisions(&tx, name, reference)?;
         let receipt = Receipt {
             expected,
             result: result.clone(),
@@ -633,9 +726,9 @@ impl ControllerStore {
             wall,
         )?;
         let mut following: Vec<WorkloadId> =
-            records::values(&tx, BINDING_SERVICES, params![project, name])?;
+            records::values(&tx, LIST_BINDING_SERVICES, params![project, name])?;
         following.extend(heir_services(&tx, &result)?);
-        restart_for_secret(&tx, &following, name, wall)?;
+        restart_for_secret(&tx, &following, name, now)?;
         tx.secret_changed();
         tx.commit()?;
         Ok(result)
@@ -645,8 +738,7 @@ impl ControllerStore {
     pub fn remove_secret(&mut self, name: &str) -> Result<SecretMetadata> {
         let project = self.project();
         let tx = self.connection.write()?;
-        let current = metadata(&tx, project, name)?
-            .ok_or_else(|| StoreError::missing(Resource::Secret, name))?;
+        let current = find(&tx, project, name)?;
         let users = users(&tx, &current)?;
         if !users.is_empty() {
             return Err(StoreError::conflict(format!(
@@ -669,12 +761,11 @@ impl ControllerStore {
         &mut self,
         name: &str,
         shared: bool,
-        wall: UnixMillis,
+        now: UnixMillis,
     ) -> Result<SecretMetadata> {
         let project = self.project();
         let tx = self.connection.write()?;
-        let mut current = metadata(&tx, project, name)?
-            .ok_or_else(|| StoreError::missing(Resource::Secret, name))?;
+        let mut current = find(&tx, project, name)?;
         if current.shared == shared {
             return Ok(current);
         }
@@ -690,12 +781,14 @@ impl ControllerStore {
         }
 
         current.shared = shared;
-        records::execute(
+        records::update(
             &tx,
-            SHARE,
+            UPDATE_SECRET_SHARED,
             params![current.reference.id.to_string(), shared],
+            Resource::Secret,
+            name,
         )?;
-        restart_for_secret(&tx, &heir_services(&tx, &current)?, name, wall)?;
+        restart_for_secret(&tx, &heir_services(&tx, &current)?, name, now)?;
         tx.secret_changed();
         tx.commit()?;
         Ok(current)
@@ -703,20 +796,19 @@ impl ControllerStore {
 
     pub fn get_secret(&self, name: &str) -> Result<Option<SecretMetadata>> {
         SECRET_NAME.validate(name)?;
-        metadata(&self.connection, self.project(), name)
+        get(&self.connection, self.project(), name)
     }
 
     pub fn inspect_secret(&self, name: &str) -> Result<SecretInspection> {
-        let metadata = self
-            .get_secret(name)?
-            .ok_or_else(|| StoreError::missing(Resource::Secret, name))?;
+        let tx = self.connection.snapshot()?;
+        let metadata = find(&tx, self.project(), name)?;
         Ok(SecretInspection {
-            users: users(&self.connection, &metadata)?,
+            users: users(&tx, &metadata)?,
             metadata,
         })
     }
 
-    pub fn resolve_secret(
+    pub(crate) fn resolve_secret(
         &self,
         keyring: &Keyring,
         scope: Scope,
