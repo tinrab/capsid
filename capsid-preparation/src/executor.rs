@@ -40,10 +40,10 @@ use capsid_protocol::{
     write_frame,
 };
 use capsid_runtime::{
-    Artifact, Channel, DeadlineStream, Firecracker,
+    Artifact, Channel, DeadlineStream,
     firecracker::{
-        APPLICATION_DISK, CONFIG, Drive, JAIL_ROOT, KERNEL, RUNTIME_DISK, VSOCK_SOCKET, VmConfig,
-        VmmFiles, guest_path,
+        APPLICATION_DISK, CONFIG, Drive, Firecracker, JAIL_ROOT, KERNEL, RUNTIME_DISK,
+        VSOCK_SOCKET, VmConfig, VmmFiles, guest_path,
     },
 };
 use serde::{Deserialize, Serialize};

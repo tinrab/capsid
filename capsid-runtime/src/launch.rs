@@ -8,14 +8,16 @@ use capsid_protocol::boot::{self, BootConfig, Network, Platform};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Artifact, Error, Firecracker, Gvisor, Host, Result,
-    docker::{self, Docker},
-    firecracker,
+    Artifact, Error, Result,
+    docker::Docker,
+    firecracker::{self, Firecracker},
     gpu::Assignment,
+    gvisor::Gvisor,
+    host::Host,
 };
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Purpose {
     #[default]
     Application,
@@ -74,13 +76,13 @@ pub fn directory(state: &StateRoot, launch: &LaunchSpec<'_>) -> PathBuf {
     match launch.runtime {
         RuntimeConfig::Firecracker(_) => firecracker::directory(state, launch),
         RuntimeConfig::Gvisor(_) | RuntimeConfig::Docker(_) | RuntimeConfig::Host(_) => {
-            docker::channel_directory(state, launch.instance)
+            state.instance(launch.instance).channel()
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RuntimeConfig {
     Firecracker(Firecracker),
 

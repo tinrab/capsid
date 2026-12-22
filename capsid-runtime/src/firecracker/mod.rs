@@ -21,7 +21,8 @@ use capsid_protocol::{
 };
 use capsid_task::{Invocation, Task};
 pub use config::{Drive, VmConfig};
-pub use confine::{DEVICES, TUN, USERFAULTFD, confine};
+pub use confine::confine;
+use confine::{DEVICES, TUN, USERFAULTFD};
 use rustix::fs::{Mode, OFlags, open};
 use serde::{Deserialize, Serialize};
 
@@ -167,7 +168,7 @@ pub fn stage(state: &StateRoot, launch: &LaunchSpec<'_>, files: &BootFiles) -> R
         (&files.application, APPLICATION_DISK),
     ] {
         let target = root.join(name);
-        if !target.exists() {
+        if !target.try_exists()? {
             artifact.install(&target)?;
         }
     }
@@ -182,7 +183,7 @@ pub fn configure(
     disk: &Path,
 ) -> Result<()> {
     let private = root.join(PRIVATE_DISK);
-    if !private.exists() {
+    if !private.try_exists()? {
         fs::hard_link(disk, private)?;
     }
     vm_config(launch, files, root)?.write(&root.join(CONFIG))

@@ -8,8 +8,8 @@ use capsid_host::StateRoot;
 use capsid_image::Owners;
 use capsid_model::AttemptId;
 use capsid_runtime::{
-    DiskSource, Host, LaunchSpec, RuntimeConfig,
-    host::{self, Sandbox},
+    DiskSource, LaunchSpec, RuntimeConfig,
+    host::{self, Host, Sandbox},
 };
 use capsid_task::{Invocation, Task};
 

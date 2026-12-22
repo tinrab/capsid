@@ -16,8 +16,8 @@ use capsid_model::{
 };
 use capsid_protocol::image::ImageDefaults;
 use capsid_runtime::{
-    Firecracker, Purpose, RuntimeConfig,
-    firecracker::{Guest, GuestBundle},
+    Purpose, RuntimeConfig,
+    firecracker::{Firecracker, Guest, GuestBundle},
     testing,
 };
 use capsid_store::testing::{new_instance, valid_name};

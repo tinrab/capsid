@@ -129,7 +129,7 @@ pub struct Exit {
 }
 
 impl Exit {
-    pub fn from_code(code: Option<i32>) -> Self {
+    pub(crate) fn from_code(code: Option<i32>) -> Self {
         Self {
             description: code.map_or_else(
                 || "exit status unknown".to_owned(),

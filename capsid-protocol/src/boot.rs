@@ -7,12 +7,21 @@ use crate::{AttemptId, Error, Result};
 
 pub const KERNEL_ARGUMENT: &str = "capsid.boot";
 
+// Where the agent's binary is in a guest that is laid out as a container.
+pub const CONTAINER_AGENT: &str = "/.capsid/agent";
+
 pub const CONTAINER_CHANNEL: &str = "/.capsid/channel";
 
 pub const CONTAINER_DATA: &str = "/.capsid/data";
 
 // What a gVisor sandbox changed on top of its image, read-only.
 pub const CONTAINER_UPPER: &str = "/.capsid/upper";
+
+// Every guest has a tmpfs here for its sockets, its identity files, and up to 16
+// secret files of 64 KiB.
+pub const RUN_DIRECTORY: &str = "/run/capsid";
+
+pub const RUN_OPTIONS: &str = "mode=0755,size=2m";
 
 pub const BOOT_FILE: &str = "boot.json";
 

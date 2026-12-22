@@ -1,3 +1,4 @@
+mod directory;
 mod session;
 
 use std::{
@@ -21,6 +22,8 @@ use capsid_protocol::{
     stream::RESUME_TIMEOUT,
     write_frame,
 };
+pub use directory::check_channel;
+pub(crate) use directory::reset_channel;
 use rustix::fs::{self, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 pub use session::attached;

@@ -7,8 +7,8 @@ use capsid_model::{
 };
 use capsid_protocol::ContentDigest;
 use capsid_runtime::{
-    Firecracker, Purpose, RuntimeConfig,
-    firecracker::{Guest, GuestBundle},
+    Purpose, RuntimeConfig,
+    firecracker::{Firecracker, Guest, GuestBundle},
 };
 use capsid_store::testing::{image_id, valid_name};
 

@@ -25,8 +25,8 @@ use capsid_model::{
 use capsid_placement::node::Capability;
 use capsid_protocol::{ContentDigest, copy};
 use capsid_runtime::{
-    Channel, Drivers, Firecracker,
-    firecracker::{Guest, GuestBundle},
+    Channel, Drivers,
+    firecracker::{Firecracker, Guest, GuestBundle},
 };
 use capsid_store::{ControllerStore, testing::new_instance};
 use capsid_worker::{Host, WorkerConfig};

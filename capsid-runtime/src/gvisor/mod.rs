@@ -19,9 +19,10 @@ use serde::{Deserialize, Serialize};
 pub(crate) use self::launcher::SAVE_REQUEST;
 pub use self::launcher::{Saved, init, launch, save};
 use crate::{
-    Error, Host, LaunchSpec, Result, boot_config,
-    docker::reset_channel,
+    Error, LaunchSpec, Result, boot_config,
     gpu::{self, Assignment},
+    host::Host,
+    reset_channel,
 };
 
 const PROGRAM: &str = "runsc";

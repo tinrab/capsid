@@ -33,8 +33,7 @@ use capsid_protocol::{
 };
 use capsid_publication::TcpPorts;
 use capsid_runtime::{
-    Channel, Exit, Process, RuntimeConfig, docker::check_channel, firecracker::CHECKPOINT_STAGE,
-    label,
+    Channel, Exit, Process, RuntimeConfig, check_channel, firecracker::CHECKPOINT_STAGE, label,
 };
 use capsid_transfer::MANIFEST;
 

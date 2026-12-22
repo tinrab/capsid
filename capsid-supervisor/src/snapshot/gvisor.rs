@@ -21,9 +21,9 @@ use capsid_protocol::{
     ports,
 };
 use capsid_runtime::{
-    Channel, Gvisor, Process,
+    Channel, Process,
     firecracker::PRIVATE_DISK,
-    gvisor::{Sandbox, Saved},
+    gvisor::{Gvisor, Sandbox, Saved},
     host::remove_root,
 };
 use rustix::fs::sync;

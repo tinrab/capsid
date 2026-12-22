@@ -18,7 +18,7 @@ use capsid_host::{
 use capsid_model::{RuntimeMode, versions};
 use capsid_placement::reservation::Reservations;
 use capsid_preparation::{self as preparation, pull::ACQUISITION_RESERVATION};
-use capsid_runtime::{Gvisor, Host, docker::Engine, firecracker};
+use capsid_runtime::{docker::Engine, firecracker, gvisor::Gvisor, host::Host};
 use rustix::{
     fs::{Access, StatVfsMountFlags, access, statvfs},
     process,

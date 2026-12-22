@@ -16,8 +16,8 @@ use capsid_image::Owners;
 use capsid_model::{AttemptId, RuntimeMode};
 use capsid_network::NetworkLease;
 use capsid_runtime::{
-    DiskSource, Gvisor, LaunchSpec, Launcher, RuntimeConfig,
-    gvisor::{self, Sandbox, Writable},
+    DiskSource, LaunchSpec, Launcher, RuntimeConfig,
+    gvisor::{self, Gvisor, Sandbox, Writable},
     host,
 };
 use capsid_task::{Invocation, Task};

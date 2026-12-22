@@ -30,9 +30,6 @@ pub enum Error {
     Protocol(#[from] capsid_protocol::Error),
 
     #[error(transparent)]
-    Digest(#[from] capsid_protocol::DigestError),
-
-    #[error(transparent)]
     Host(capsid_host::Error),
 
     #[error(transparent)]
@@ -53,7 +50,6 @@ impl Error {
             Self::Failure(failure) => failure.category(),
             Self::Pending(_) => Category::Busy,
             Self::Io(error) => io_category(error),
-            Self::Json(_) | Self::Digest(_) => Category::InvalidInput,
             Self::Model(error) => error.category(),
             Self::Protocol(error) => error.category(),
             Self::Host(error) => error.category(),
@@ -65,7 +61,8 @@ impl Error {
                     _ => Category::Internal,
                 }
             }
-            Self::Docker(_) => Category::Internal,
+            // Only what this crate writes itself is JSON.
+            Self::Docker(_) | Self::Json(_) => Category::Internal,
             Self::Image(error) => error.category(),
         }
     }

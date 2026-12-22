@@ -24,8 +24,7 @@ const FIXED: [&str; 4] = ["580.196.11", "595.112.13", "620.70.10", "620.73.04"];
 // 2026-12-10.
 const FIXED_AT: UnixMillis = UnixMillis::from_ms(1_796_860_800_000);
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version {
     numbers: Vec<u32>,
 
@@ -65,19 +64,7 @@ impl FromStr for Version {
     }
 }
 
-impl TryFrom<String> for Version {
-    type Error = Error;
-
-    fn try_from(text: String) -> Result<Self> {
-        text.parse()
-    }
-}
-
-impl From<Version> for String {
-    fn from(version: Version) -> Self {
-        version.text
-    }
-}
+capsid_core::text_serde!(Version);
 
 impl fmt::Display for Version {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {

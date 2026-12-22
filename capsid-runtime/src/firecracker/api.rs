@@ -5,14 +5,16 @@ use std::{
     time::Duration,
 };
 
-use serde::Serialize;
-use serde_json::Value;
+use capsid_core::units::{KIB, bytes_usize};
+use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 
-const TIMEOUT: Duration = Duration::from_secs(120);
-const MAX_RESPONSE_BYTES: u64 = 64 * 1024;
-const MAX_RESPONSE_BODY_BYTES: usize = 32 * 1024;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+
+const MAX_RESPONSE_BYTES: u64 = 64 * KIB;
+
+const MAX_RESPONSE_BODY_BYTES: usize = bytes_usize(32 * KIB);
 
 // Firecracker spells its states in PascalCase.
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -72,6 +74,12 @@ struct SnapshotLoad<'a> {
     vsock_override: VsockOverride<'a>,
 }
 
+// Firecracker's own document, which may gain fields.
+#[derive(Deserialize)]
+struct Fault {
+    fault_message: String,
+}
+
 // Whether the API takes requests. Firecracker's socket exists a moment before
 // it listens.
 pub fn listens(socket: &Path) -> io::Result<bool> {
@@ -90,17 +98,15 @@ pub fn listens(socket: &Path) -> io::Result<bool> {
 }
 
 pub fn set_state(socket: &Path, state: VmState) -> Result<()> {
-    set_state_within(socket, state, TIMEOUT)
+    set_state_within(socket, state, REQUEST_TIMEOUT)
 }
 
 pub fn set_state_within(socket: &Path, state: VmState, timeout: Duration) -> Result<()> {
-    let body = serde_json::to_vec(&VmStateBody { state })?;
-    send(socket, "PATCH", "/vm", Some(body), timeout)?;
-    Ok(())
+    send(socket, "PATCH", "/vm", &VmStateBody { state }, timeout)
 }
 
 pub fn create_snapshot(socket: &Path, machine: &str, memory: &str) -> Result<()> {
-    send_json(
+    send(
         socket,
         "PUT",
         "/snapshot/create",
@@ -109,6 +115,7 @@ pub fn create_snapshot(socket: &Path, machine: &str, memory: &str) -> Result<()>
             snapshot_path: machine,
             mem_file_path: memory,
         },
+        REQUEST_TIMEOUT,
     )
 }
 
@@ -122,7 +129,7 @@ pub fn load_snapshot(
         MemorySource::File(path) => (BackendType::File, path),
         MemorySource::PageServer(path) => (BackendType::Uffd, path),
     };
-    send_json(
+    send(
         socket,
         "PUT",
         "/snapshot/load",
@@ -135,28 +142,18 @@ pub fn load_snapshot(
             resume_vm: false,
             vsock_override: VsockOverride { uds_path: vsock },
         },
+        REQUEST_TIMEOUT,
     )
-}
-
-fn send_json(socket: &Path, method: &str, path: &str, body: &impl Serialize) -> Result<()> {
-    send(
-        socket,
-        method,
-        path,
-        Some(serde_json::to_vec(body)?),
-        TIMEOUT,
-    )?;
-    Ok(())
 }
 
 fn send(
     socket: &Path,
     method: &str,
     path: &str,
-    body: Option<Vec<u8>>,
+    body: &impl Serialize,
     timeout: Duration,
-) -> Result<Value> {
-    let bytes = body.unwrap_or_default();
+) -> Result<()> {
+    let bytes = serde_json::to_vec(body)?;
     let mut socket = UnixStream::connect(socket)?;
     socket.set_read_timeout(Some(timeout))?;
     socket.set_write_timeout(Some(timeout))?;
@@ -167,19 +164,34 @@ fn send(
     )?;
     socket.write_all(&bytes)?;
     socket.flush()?;
-    let mut reader = io::BufReader::new(socket.take(MAX_RESPONSE_BYTES));
+    let (status, body) = read_response(socket)?;
+    if (200..300).contains(&status) {
+        return Ok(());
+    }
+
+    let rejected = format!("the Firecracker API rejected {method} {path} with status {status}");
+    Err(Error::internal(
+        match serde_json::from_slice::<Fault>(&body) {
+            Ok(fault) => format!("{rejected}: {}", fault.fault_message),
+            Err(_) => rejected,
+        },
+    ))
+}
+
+fn read_response(input: impl io::Read) -> Result<(u16, Vec<u8>)> {
+    let mut reader = io::BufReader::new(input.take(MAX_RESPONSE_BYTES));
     let mut line = String::new();
     reader.read_line(&mut line)?;
-    let status: u16 = line
+    let status = line
         .split_whitespace()
         .nth(1)
         .and_then(|status| status.parse().ok())
-        .ok_or_else(|| Error::invalid("invalid Firecracker API status"))?;
+        .ok_or_else(|| Error::internal("invalid Firecracker API status"))?;
     let mut length = 0;
     loop {
         line.clear();
         if reader.read_line(&mut line)? == 0 {
-            return Err(Error::invalid("incomplete Firecracker API headers"));
+            return Err(Error::internal("incomplete Firecracker API headers"));
         }
 
         if line == "\r\n" {
@@ -188,27 +200,60 @@ fn send(
         if let Some((name, value)) = line.split_once(':')
             && name.eq_ignore_ascii_case("content-length")
         {
-            length = value
-                .trim()
-                .parse::<usize>()
-                .map_err(|_| Error::invalid("invalid Firecracker API content length"))?;
+            length = value.trim().parse::<usize>().map_err(|error| {
+                Error::internal("invalid Firecracker API content length").with_source(error)
+            })?;
         }
     }
 
     if length > MAX_RESPONSE_BODY_BYTES {
-        return Err(Error::invalid("oversized Firecracker API response"));
+        return Err(Error::internal("oversized Firecracker API response"));
     }
 
     let mut body = vec![0; length];
     reader.read_exact(&mut body)?;
-    if !(200..300).contains(&status) {
-        return Err(Error::internal(format!(
-            "the Firecracker API rejected {method} {path} with status {status}"
-        )));
-    }
-    if body.is_empty() {
-        Ok(Value::Null)
-    } else {
-        Ok(serde_json::from_slice(&body)?)
+    Ok((status, body))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{os::unix::net::UnixListener, thread};
+
+    use capsid_core::{testing::Result, thread::JoinExt as _};
+
+    use super::*;
+
+    #[test]
+    fn test_a_rejected_request_says_why() -> Result {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("api.sock");
+        let listener = UnixListener::bind(&path)?;
+        let vmm = thread::spawn(move || -> io::Result<()> {
+            let (mut stream, _) = listener.accept()?;
+            let mut request = io::BufReader::new(stream.try_clone()?);
+            let mut line = String::new();
+            while line != "\r\n" {
+                line.clear();
+                request.read_line(&mut line)?;
+            }
+
+            // Closing the socket with bytes unread would reset the reply.
+            request.read_exact(&mut [0; br#"{"state":"Resumed"}"#.len()])?;
+            let body = r#"{"fault_message":"the VM runs already"}"#;
+            write!(
+                stream,
+                "HTTP/1.1 400 \r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+        });
+        let error = set_state(&path, VmState::Resumed)
+            .err()
+            .ok_or("a rejected request succeeded")?;
+        assert_eq!(
+            error.to_string(),
+            "the Firecracker API rejected PATCH /vm with status 400: the VM runs already"
+        );
+        vmm.join_named("VMM")??;
+        Ok(())
     }
 }

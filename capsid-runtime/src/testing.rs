@@ -2,8 +2,8 @@ use capsid_model::Name;
 use capsid_protocol::ContentDigest;
 
 use crate::{
-    Drivers, Firecracker,
-    firecracker::{Guest, GuestBundle},
+    Drivers,
+    firecracker::{Firecracker, Guest, GuestBundle},
 };
 
 pub fn valid_name(value: impl Into<String>) -> Name {

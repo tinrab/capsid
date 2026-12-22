@@ -18,9 +18,11 @@ pub use capsid_placement::node::{DEFAULT_CPU_OVERCOMMIT, MAX_CPU_OVERCOMMIT};
 use capsid_preparation as preparation;
 pub use capsid_runtime::gpu::{DEFAULT_HEADROOM_PERCENT, Version};
 use capsid_runtime::{
-    Drivers, GuestAssets, Gvisor, Host as HostRuntime,
+    Drivers, GuestAssets,
     docker::Docker,
     gpu::{DriverList, Options},
+    gvisor::Gvisor,
+    host::Host as HostRuntime,
 };
 use capsid_worker::Host;
 
