@@ -92,9 +92,9 @@ async fn test_a_checkpoint_uploads_to_a_controller_and_a_worker_fetches_it() -> 
     )?);
     let other = StateRoot::new(other.path());
     assert!(other.checkpoint(id).join(FETCHED).is_file());
-    assert_eq!(sweep(&other, &BTreeSet::from([id]))?, 0);
+    sweep(&other, &BTreeSet::from([id]))?;
     assert!(present(&other, id));
-    assert_eq!(sweep(&other, &BTreeSet::new())?, 1);
+    sweep(&other, &BTreeSet::new())?;
     assert!(!present(&other, id));
 
     discard(&StateRoot::new(controller.path()), id)?;

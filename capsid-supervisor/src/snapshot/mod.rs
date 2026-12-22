@@ -826,16 +826,15 @@ pub(crate) fn fail(state: &StateRoot, restore: &Restore, reason: &str) -> Result
 // Removes snapshots that no attempt restored within IDLE_TTL and staging that a
 // dead capture left behind. A clone links what it uses, so removal never
 // pulls files from under a running VM.
-pub fn sweep(state: &StateRoot) -> Result<usize> {
+pub fn sweep(state: &StateRoot) -> Result<()> {
     let now = SystemTime::now();
-    let mut removed = 0;
     for stored in list(state)? {
         if now.duration_since(stored.used).unwrap_or_default() >= stored.idle {
-            removed += usize::from(remove(&stored.path)?);
+            remove(&stored.path)?;
         } else if stored.path.join(FAILURE).try_exists()? {
             empty(&stored.path)?;
         } else if !stored.path.join(MANIFEST).try_exists()? {
-            removed += usize::from(remove(&stored.path)?);
+            remove(&stored.path)?;
         } else {
             drop_unused_opened(&stored.path)?;
         }
@@ -850,7 +849,7 @@ pub fn sweep(state: &StateRoot) -> Result<usize> {
             remove_root(&path)?;
         }
     }
-    Ok(removed)
+    Ok(())
 }
 
 #[cfg(test)]

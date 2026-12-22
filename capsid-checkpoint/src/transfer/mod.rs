@@ -148,7 +148,7 @@ pub fn discard(root: &StateRoot, id: CheckpointId) -> Result<()> {
 
 // Removes fetched checkpoints that no restore names, and staging that a
 // failed transfer left.
-pub fn sweep(root: &StateRoot, referenced: &BTreeSet<CheckpointId>) -> Result<usize> {
+pub fn sweep(root: &StateRoot, referenced: &BTreeSet<CheckpointId>) -> Result<()> {
     sweep_fetched(&root.checkpoints(), referenced)
 }
 

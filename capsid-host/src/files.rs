@@ -317,16 +317,17 @@ pub fn read_record_optional<T: Versioned>(path: &Path) -> Result<Option<T>> {
     read_record(path).ignore_not_found()
 }
 
+// What the last part of a path names, if it parses as `T`.
+pub fn parsed_name<T: FromStr>(path: &Path) -> Option<T> {
+    path.file_name()?.to_str()?.parse().ok()
+}
+
 // The entries of a directory whose names parse as `T`, sorted by path; a
 // missing directory has none.
 pub fn named_entries<T: FromStr>(path: &Path, entries: Entries) -> Result<Vec<(T, PathBuf)>> {
     let mut named = Vec::new();
     for path in sorted_entries(path)? {
-        let parsed = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(|name| name.parse::<T>().ok());
-        match (parsed, entries) {
+        match (parsed_name(&path), entries) {
             (Some(id), _) => named.push((id, path)),
             (None, Entries::Skip) => {}
             (None, Entries::Strict) => {

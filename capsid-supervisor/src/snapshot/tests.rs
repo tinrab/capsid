@@ -119,7 +119,7 @@ fn test_a_sweep_removes_idle_snapshots_and_dead_staging() -> Result {
     File::open(&staging)?.set_modified(now - STAGING_GRACE - Duration::from_secs(1))?;
     let live = state_root.snapshots().join(".live.capture");
     fs::create_dir_all(&live)?;
-    assert_eq!(sweep(&state_root)?, 1);
+    sweep(&state_root)?;
     assert!(!idle.exists());
     assert!(used.exists());
     assert!(!staging.exists());
@@ -141,7 +141,7 @@ fn test_a_snapshot_stays_while_a_sandbox_loads_it_and_goes_whatever_its_modes() 
     assert!(closed.exists());
     assert!(!path.join(MANIFEST).exists());
     drop(hold);
-    assert_eq!(sweep(&state_root)?, 1);
+    sweep(&state_root)?;
     assert!(!path.exists());
     Ok(())
 }

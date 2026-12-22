@@ -250,11 +250,10 @@ pub fn sweep(root: &StateRoot, dropped: &BTreeSet<HeldBlob>, grace: Duration) ->
         let blobs = Blobs::of(root, project);
         for directory in [blobs.directory.blobs(), blobs.directory.uploads()] {
             for path in capsid_host::sorted_entries(&directory)? {
-                let digest = path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .and_then(|name| ContentDigest::from_hex(name).ok());
-                if digest.is_some_and(|digest| !dropped.contains(&HeldBlob { project, digest })) {
+                let digest = capsid_host::parsed_name::<HexDigest>(&path);
+                if digest.is_some_and(|HexDigest(digest)| {
+                    !dropped.contains(&HeldBlob { project, digest })
+                }) {
                     continue;
                 }
 

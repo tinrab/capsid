@@ -45,19 +45,17 @@ pub fn sweep_staging(directory: &Path) -> Result<()> {
 // Removes the fetched copies in directory that referenced does not name, and
 // the staging a failed transfer left. Whoever calls it also starts the fetches,
 // so a copy was named before it was fetched.
-pub fn sweep_fetched<Id>(directory: &Path, referenced: &BTreeSet<Id>) -> Result<usize>
+pub fn sweep_fetched<Id>(directory: &Path, referenced: &BTreeSet<Id>) -> Result<()>
 where
     Id: FromStr + Ord,
 {
     sweep_staging(directory)?;
-    let mut removed = 0;
     for (id, path) in capsid_host::named_entries::<Id>(directory, Entries::Skip)? {
         if referenced.contains(&id) || !path.join(FETCHED).is_file() {
             continue;
         }
 
         fs::remove_dir_all(&path).ignore_not_found()?;
-        removed += 1;
     }
-    Ok(removed)
+    Ok(())
 }

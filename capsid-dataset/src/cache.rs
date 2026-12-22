@@ -99,12 +99,9 @@ fn remove_unnamed(root: &StateRoot, before: SystemTime) -> Result<()> {
     for project in projects(root)? {
         let named = named(root, project)?;
         for path in capsid_host::sorted_entries(&root.datasets_of(project).objects())? {
-            let digest = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(|name| name.split('.').next())
-                .and_then(|name| ContentDigest::from_hex(name).ok());
-            if digest.is_some_and(|digest| named.contains(&digest))
+            // An executable copy goes with the file that it copies.
+            let digest = capsid_host::parsed_name::<HexDigest>(&path.with_extension(""));
+            if digest.is_some_and(|HexDigest(digest)| named.contains(&digest))
                 || fs::metadata(&path)?.modified()? >= before
             {
                 continue;

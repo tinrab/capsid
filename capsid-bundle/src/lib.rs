@@ -78,23 +78,19 @@ pub fn read_chunk(
 }
 
 // Removes stored bundles that nothing references and that are older than
-// STAGING_GRACE, with what an interrupted import left, and returns how many
-// bundles it removed. A pushed bundle is unreferenced until the run that names
-// it is created.
-pub fn sweep(root: &StateRoot, referenced: &BTreeSet<ContentDigest>) -> Result<usize> {
+// STAGING_GRACE, with what an interrupted import left. A pushed bundle is
+// unreferenced until the run that names it is created.
+pub fn sweep(root: &StateRoot, referenced: &BTreeSet<ContentDigest>) -> Result<()> {
     let directory = root.bundles();
     capsid_host::sweep_temporaries(&directory)?;
-    let mut removed = 0;
     for (HexDigest(id), path) in capsid_host::named_entries(&directory, Entries::Skip)? {
         if referenced.contains(&id) || !capsid_host::older_than(&path, STAGING_GRACE)? {
             continue;
         }
 
-        if fs::remove_file(path).ignore_not_found()?.is_some() {
-            removed += 1;
-        }
+        fs::remove_file(path).ignore_not_found()?;
     }
-    Ok(removed)
+    Ok(())
 }
 
 pub fn remove(root: &StateRoot, id: &ContentDigest) -> Result<()> {

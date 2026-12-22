@@ -111,7 +111,7 @@ fn test_a_sweep_removes_only_old_unreferenced_bundles() -> Result {
     }
 
     let referenced = BTreeSet::from([kept.clone()]);
-    assert_eq!(sweep(&state, &referenced)?, 1);
+    sweep(&state, &referenced)?;
     assert!(state.bundle(&kept).is_file());
     assert!(!state.bundle(&swept).exists());
     assert!(state.bundle(&fresh).is_file());
