@@ -297,7 +297,7 @@ def main():
                 [
                     "/bin/sh",
                     "-c",
-                    "while :; do /bin/capsid-workspace serve /storage /dev/vdd /bin/sftp-server & "
+                    "while :; do /bin/capsid-workspace serve /storage /bin/sftp-server & "
                     "server=$!; echo $server > /state/workspace-service.pid; "
                     "wait $server || :; /bin/busybox sleep 1; done",
                 ]
@@ -306,7 +306,6 @@ def main():
                     "/bin/capsid-workspace",
                     "serve",
                     "/storage",
-                    "/dev/vdd",
                     "/bin/sftp-server",
                 ]
             ),

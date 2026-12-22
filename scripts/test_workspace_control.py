@@ -81,7 +81,6 @@ def main():
             "/bin/capsid-workspace",
             "serve",
             "/storage",
-            "/dev/vdd",
             "/bin/sftp-server",
         )
         storage = session.inspect("storage")

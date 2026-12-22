@@ -106,7 +106,7 @@ def main():
                 "--",
                 "/bin/workspace-probe",
                 "quota-status",
-                "/dev/vdd",
+                "/storage",
             )
             == "0 0\n"
         )

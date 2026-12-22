@@ -163,14 +163,17 @@ def sshfs_probe(storage, parent, child, bridges, report):
     assert execute(parent, "cat /mnt/alpha/result") == "second"
     report.check("atomic replacement visible to live reader")
     if report["workspace_quotas"]:
-        execute(storage, "/bin/workspace-probe quota /dev/vdd 65536 16")
+        execute(storage, "/bin/workspace-probe quota /state/storage 65536 16")
         execute(
             child,
             "/bin/busybox dd if=/dev/zero of=/mnt/alpha/quota-large bs=4096 count=256",
             success=False,
         )
         byte_usage, inode_usage = map(
-            int, execute(storage, "/bin/workspace-probe quota-status /dev/vdd").split()
+            int,
+            execute(
+                storage, "/bin/workspace-probe quota-status /state/storage"
+            ).split(),
         )
         assert 0 < byte_usage <= 65536, (byte_usage, inode_usage)
         execute(storage, "echo receipt > /state/storage/control-receipt")
@@ -182,7 +185,10 @@ def sshfs_probe(storage, parent, child, bridges, report):
             success=False,
         )
         byte_usage, inode_usage = map(
-            int, execute(storage, "/bin/workspace-probe quota-status /dev/vdd").split()
+            int,
+            execute(
+                storage, "/bin/workspace-probe quota-status /state/storage"
+            ).split(),
         )
         assert inode_usage == 16, (byte_usage, inode_usage)
         execute(child, "/bin/busybox rm /mnt/alpha/quota-*")

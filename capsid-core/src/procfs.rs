@@ -1,9 +1,18 @@
 use std::{
-    collections::HashMap, error::Error as StdError, fmt, fs, io, path::Path, str::FromStr,
-    sync::OnceLock, time::Duration,
+    collections::HashMap,
+    error::Error as StdError,
+    fmt, fs, io,
+    os::unix::fs::MetadataExt as _,
+    path::{Path, PathBuf},
+    str::FromStr,
+    sync::OnceLock,
+    time::Duration,
 };
 
-use rustix::param;
+use rustix::{
+    fs::{major, minor},
+    param,
+};
 use uuid::Uuid;
 
 use crate::units::{KIB, MIB, SECOND_MS};
@@ -271,6 +280,22 @@ fn number<T: FromStr>(text: &str, name: &'static str) -> io::Result<T> {
 
 fn malformed(name: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, Malformed(name))
+}
+
+// The block device that the filesystem at `path` is on. A mount may name an
+// alias, or have another filesystem's options; the device number can't.
+pub fn block_device(path: &Path) -> io::Result<PathBuf> {
+    let device = fs::metadata(path)?.dev();
+    let uevent = fs::read_to_string(format!(
+        "/sys/dev/block/{}:{}/uevent",
+        major(device),
+        minor(device)
+    ))?;
+    uevent
+        .lines()
+        .find_map(|line| line.strip_prefix("DEVNAME="))
+        .map(|name| Path::new("/dev").join(name))
+        .ok_or_else(|| io::ErrorKind::NotFound.into())
 }
 
 #[cfg(test)]

@@ -66,13 +66,10 @@ pub(crate) struct Service {
 }
 
 impl Service {
-    pub(crate) fn open(
-        root: &Path,
-        device: &Path,
-        sftp: &Path,
-        attempt: AttemptId,
-    ) -> Result<Self> {
-        let capacity = storage_capacity(root, device)?;
+    pub(crate) fn open(root: &Path, sftp: &Path, attempt: AttemptId) -> Result<Self> {
+        // An encrypted volume is mounted from its device-mapper device.
+        let device = procfs::block_device(root)?;
+        let capacity = storage_capacity(root, &device)?;
         let metadata = root.join(METADATA_DIRECTORY);
         files::directory(&metadata, 0o700)?;
         files::directory(&root.join(WORKSPACES_DIRECTORY), 0o755)?;
@@ -101,7 +98,7 @@ impl Service {
         Ok(Self {
             root: root.to_owned(),
             metadata,
-            device: device.to_owned(),
+            device,
             sftp: sftp.to_owned(),
             attempt,
             capacity,

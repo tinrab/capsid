@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::{ErrorReport, thread::JoinExt as _};
+use capsid_core::{ErrorReport, procfs::block_device, thread::JoinExt as _};
 use capsid_protocol::{
     ports,
     workspace::{ClientRequest, DataResponse, GrantStatus, StorageGrantState},
@@ -217,7 +217,11 @@ fn main() -> io::Result<()> {
     }
 
     if args.len() == 3 && args[1] == "quota-status" {
-        let limit = quota::quotactl_get(QuotaType::USRQUOTA, args[2].as_str(), 65534)?;
+        let limit = quota::quotactl_get(
+            QuotaType::USRQUOTA,
+            &block_device(Path::new(&args[2]))?,
+            65534,
+        )?;
         println!(
             "{} {}",
             limit
@@ -237,7 +241,7 @@ fn main() -> io::Result<()> {
         limit.set_inodes_hard_limit(args[4].parse().map_err(io::Error::other)?);
         quota::quotactl_set(
             QuotaType::USRQUOTA,
-            args[2].as_str(),
+            &block_device(Path::new(&args[2]))?,
             65534,
             &limit,
             QuotaValidFlags::QIF_LIMITS,
