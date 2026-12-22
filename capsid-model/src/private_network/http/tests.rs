@@ -1,7 +1,7 @@
-use crate::testing::valid_name;
 use capsid_core::testing;
 
 use super::*;
+use crate::testing::valid_name;
 
 #[test]
 fn test_paths_decode_unreserved_characters_and_refuse_ambiguous_forms() {
