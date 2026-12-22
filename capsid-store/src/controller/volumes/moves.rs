@@ -58,7 +58,7 @@ fn remap_mounts(
 // Records the allocation that takes the place of `old`, which gives up its
 // name first.
 pub(crate) fn replace(
-    tx: &Connection,
+    connection: &Connection,
     old: &mut Volume,
     new: NewVolume,
     export: Export,
@@ -71,8 +71,8 @@ pub(crate) fn replace(
         purpose,
     });
     old.move_error = None;
-    update_volume(tx, old, now)?;
-    provision(tx, new, now)
+    update_volume(connection, old, now)?;
+    provision(connection, new, now)
 }
 
 fn moved(

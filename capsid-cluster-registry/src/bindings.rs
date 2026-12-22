@@ -237,14 +237,16 @@ impl Registry {
 }
 
 fn retained_receipt(
-    tx: &Connection,
+    connection: &Connection,
     request: &BindRequest,
     hash: &ContentDigest,
 ) -> Result<Option<Binding>> {
-    let retained: Option<(ContentDigest, String)> =
-        records::row(tx, RECEIPT_BY_REQUEST, [request.request_id], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })?;
+    let retained: Option<(ContentDigest, String)> = records::row(
+        connection,
+        RECEIPT_BY_REQUEST,
+        [request.request_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
     let Some((retained_hash, record)) = retained else {
         return Ok(None);
     };
@@ -256,10 +258,10 @@ fn retained_receipt(
     Ok(Some(records::decode(&record)?))
 }
 
-fn reserve_receipt(tx: &Connection, node: NodeId, now: UnixMillis) -> Result<()> {
-    records::execute(tx, DELETE_EXPIRED_RECEIPTS, [now])?;
+fn reserve_receipt(connection: &Connection, node: NodeId, now: UnixMillis) -> Result<()> {
+    records::execute(connection, DELETE_EXPIRED_RECEIPTS, [now])?;
     ensure_capacity(
-        tx,
+        connection,
         COUNT_PEER_BINDING_RECEIPTS_BY_NODE,
         [node],
         MAX_RECEIPTS_PER_NODE,
@@ -267,14 +269,14 @@ fn reserve_receipt(tx: &Connection, node: NodeId, now: UnixMillis) -> Result<()>
     )
 }
 
-fn previous_binding(tx: &Connection, node: NodeId) -> Result<Option<Binding>> {
-    let previous = records::get(tx, PEER_BINDING_BY_NODE, [node])?;
+fn previous_binding(connection: &Connection, node: NodeId) -> Result<Option<Binding>> {
+    let previous = records::get(connection, PEER_BINDING_BY_NODE, [node])?;
     if previous.is_some() {
         return Ok(previous);
     }
 
     ensure_capacity(
-        tx,
+        connection,
         COUNT_PEER_BINDINGS,
         [],
         MAX_BINDINGS,
@@ -284,7 +286,7 @@ fn previous_binding(tx: &Connection, node: NodeId) -> Result<Option<Binding>> {
 }
 
 fn retire(
-    tx: &Connection,
+    connection: &Connection,
     previous: Option<&Binding>,
     expected: PeerId,
     request: &BindRequest,
@@ -297,7 +299,7 @@ fn retire(
     }
 
     ensure_capacity(
-        tx,
+        connection,
         COUNT_RETIRED_PEER_KEYS,
         [],
         MAX_BINDINGS,
@@ -305,20 +307,20 @@ fn retire(
     )?;
 
     records::execute(
-        tx,
+        connection,
         INSERT_RETIRED_PEER_KEY,
         params![expected.to_string(), node],
     )?;
     Ok(())
 }
 
-fn check_peer_key(tx: &Connection, peer: PeerId, node: NodeId) -> Result<()> {
-    let retired: bool = records::exists(tx, PEER_KEY_RETIRED, [peer.to_string()])?;
+fn check_peer_key(connection: &Connection, peer: PeerId, node: NodeId) -> Result<()> {
+    let retired: bool = records::exists(connection, PEER_KEY_RETIRED, [peer.to_string()])?;
     if retired {
         return Err(Error::denied("peer key has been retired"));
     }
 
-    let owner: Option<NodeId> = records::value(tx, NODE_BY_PEER, [peer.to_string()])?;
+    let owner: Option<NodeId> = records::value(connection, NODE_BY_PEER, [peer.to_string()])?;
     if owner.is_some_and(|owner| owner != node) {
         return Err(Error::denied("peer key is already bound to another node"));
     }

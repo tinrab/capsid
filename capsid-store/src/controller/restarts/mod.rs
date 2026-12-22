@@ -112,21 +112,22 @@ impl ControllerStore {
 // Starts a stopped instance again: on its own worker, or on another when that
 // worker was lost.
 pub(crate) fn start_again(
-    tx: &Connection,
+    connection: &Connection,
     instance: &Instance,
     candidates: &[Candidate],
     request: RequestId,
     origin: Origin<'_>,
     now: UnixMillis,
 ) -> Result<()> {
-    let Choice { node: target, gpu } = placement::admit_restart(tx, instance, candidates, now)?;
-    placement::admit_node(tx, target)?;
+    let Choice { node: target, gpu } =
+        placement::admit_restart(connection, instance, candidates, now)?;
+    placement::admit_node(connection, target)?;
     if target != instance.worker {
-        departures::hand_over(tx, instance.id, target, now)?;
+        departures::hand_over(connection, instance.id, target, now)?;
     }
 
     request_in_transaction(
-        tx,
+        connection,
         None,
         instance.id,
         request,
@@ -135,12 +136,12 @@ pub(crate) fn start_again(
         now,
     )?;
     // It may get another kind of GPU than the last time, or another speed.
-    let network_mib = policy::network_mib(tx, instance.project)?;
+    let network_mib = policy::network_mib(connection, instance.project)?;
     if gpu != instance.gpu_kind || network_mib != instance.network_mib {
-        let mut started = instances::find(tx, instance.id)?;
+        let mut started = instances::find(connection, instance.id)?;
         started.gpu_kind = gpu;
         started.network_mib = network_mib;
-        update_instance(tx, &started, now)?;
+        update_instance(connection, &started, now)?;
     }
     Ok(())
 }

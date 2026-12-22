@@ -117,7 +117,7 @@ impl ControllerStore {
     }
 }
 
-fn planned_replicas(tx: &Connection, after: &Workload) -> Result<Vec<PlannedReplica>> {
+fn planned_replicas(connection: &Connection, after: &Workload) -> Result<Vec<PlannedReplica>> {
     let mut replicas = Vec::with_capacity(after.replicas.len());
     for replica in &after.replicas {
         let change = match replica.state {
@@ -130,7 +130,7 @@ fn planned_replicas(tx: &Connection, after: &Workload) -> Result<Vec<PlannedRepl
         let instance = match replica.state {
             State::Bound { instance } => Some(instance),
             State::Retiring { .. } | State::Deleting { .. } => {
-                get_created(tx, replica.run_request)?.map(|instance| instance.id)
+                get_created(connection, replica.run_request)?.map(|instance| instance.id)
             }
             _ => None,
         };
@@ -165,7 +165,7 @@ impl Preview<'_> {
     // Where each launching replica would go, or why it could not.
     fn place(
         &self,
-        tx: &Connection,
+        connection: &Connection,
         replicas: &mut [PlannedReplica],
         now: UnixMillis,
     ) -> Result<()> {
@@ -188,7 +188,7 @@ impl Preview<'_> {
             mounts: &self.revision.mounts,
             replacing: &replacing,
         };
-        let placed = placement::preview(tx, &launches, self.candidates, now)?;
+        let placed = placement::preview(connection, &launches, self.candidates, now)?;
         for (replica, Planned { choice, preemption }) in launching.into_iter().zip(placed) {
             match choice {
                 Ok(choice) => replica.worker = Some(choice.node),

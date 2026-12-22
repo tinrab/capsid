@@ -55,18 +55,18 @@ fn list_saved(connection: &Connection) -> Result<Vec<Instance>> {
 
 // Gives up the save that is taken or copied now, if there is one, for something
 // that can't wait for it.
-pub(crate) fn give_way(tx: &Connection, instance: &mut Instance) -> Result<()> {
+pub(crate) fn give_way(connection: &Connection, instance: &mut Instance) -> Result<()> {
     if let Some(next) = instance.saves.next.take() {
-        checkpoints::drop_save(tx, next.checkpoint)?;
+        checkpoints::drop_save(connection, next.checkpoint)?;
     }
     Ok(())
 }
 
 // Gives up all saves of a sandbox that won't go on from one.
-pub(crate) fn discard(tx: &Connection, instance: &mut Instance) -> Result<()> {
-    give_way(tx, instance)?;
+pub(crate) fn discard(connection: &Connection, instance: &mut Instance) -> Result<()> {
+    give_way(connection, instance)?;
     if let Some(latest) = instance.saves.latest.take() {
-        checkpoints::drop_save(tx, latest.checkpoint)?;
+        checkpoints::drop_save(connection, latest.checkpoint)?;
     }
 
     instance.saves = Saves::default();
@@ -231,17 +231,17 @@ fn save_every_ms(connection: &Connection, instance: &Instance) -> Result<u64> {
     Ok(every_ms(instance.spec.standby_every_ms, shortest))
 }
 
-fn advance(tx: &Connection, instance: &mut Instance, now: UnixMillis) -> Result<()> {
+fn advance(connection: &Connection, instance: &mut Instance, now: UnixMillis) -> Result<()> {
     if let Some(latest) = instance.saves.latest {
-        if failure::lost(tx, latest.node)? && latest.node != instance.worker {
-            checkpoints::drop_save(tx, latest.checkpoint)?;
+        if failure::lost(connection, latest.node)? && latest.node != instance.worker {
+            checkpoints::drop_save(connection, latest.checkpoint)?;
             instance.saves.latest = None;
         }
 
         // The next one goes to another worker, and doesn't wait.
         if instance.saves.failures == 0
             && latest.node != instance.worker
-            && placement::refusal(check_save_worker(tx, latest.node))?.is_some()
+            && placement::refusal(check_save_worker(connection, latest.node))?.is_some()
         {
             instance.saves.due_at = None;
         }
@@ -251,11 +251,11 @@ fn advance(tx: &Connection, instance: &mut Instance, now: UnixMillis) -> Result<
         return Ok(());
     };
     // The take-over decides once its own worker is gone.
-    if failure::unavailable(tx, instance.worker)?.is_some() {
+    if failure::unavailable(connection, instance.worker)?.is_some() {
         return Ok(());
     }
 
-    let record = checkpoints::find(tx, next.checkpoint)?;
+    let record = checkpoints::find(connection, next.checkpoint)?;
     let copied = record.copy.as_ref().is_some_and(|copy| copy.whole);
     let error = match &record.state {
         checkpoint::State::Failed { error, .. } => Some(error.clone()),
@@ -264,7 +264,7 @@ fn advance(tx: &Connection, instance: &mut Instance, now: UnixMillis) -> Result<
         | checkpoint::State::Captured
         | checkpoint::State::Ready
         | checkpoint::State::Restoring { .. } => {
-            match placement::refusal(check_save_worker(tx, next.node))? {
+            match placement::refusal(check_save_worker(connection, next.node))? {
                 Some(refusal) => Some(refusal.to_string()),
                 None => return Ok(()),
             }
@@ -273,15 +273,15 @@ fn advance(tx: &Connection, instance: &mut Instance, now: UnixMillis) -> Result<
             Some("the save was removed".to_owned())
         }
     };
-    let every = save_every_ms(tx, instance)?;
+    let every = save_every_ms(connection, instance)?;
     if let Some(error) = error {
-        give_way(tx, instance)?;
+        give_way(connection, instance)?;
         instance.saves.failed(error, every, now);
         return Ok(());
     }
 
     if let Some(latest) = instance.saves.latest {
-        checkpoints::drop_save(tx, latest.checkpoint)?;
+        checkpoints::drop_save(connection, latest.checkpoint)?;
     }
 
     instance.saves = Saves {

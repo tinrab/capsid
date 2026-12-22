@@ -133,19 +133,19 @@ impl Registry {
     // Authorizes the caller and loads the session it reports under.
     fn authorize_session(
         identity: &Identity,
-        tx: &Connection,
+        connection: &Connection,
         peer: &PeerDigest,
         session: WorkerSession,
         epoch: NonZeroU64,
         now: UnixMillis,
     ) -> Result<(MemberInfo, Stored)> {
-        check_epoch(tx, epoch)?;
-        let member = authorize(tx, peer, now, Role::Worker)?;
+        check_epoch(connection, epoch)?;
+        let member = authorize(connection, peer, now, Role::Worker)?;
         if session.node != member.node {
             return Err(Error::denied("worker session belongs to another node"));
         }
 
-        let stored = load(tx, member.node)?
+        let stored = load(connection, member.node)?
             .ok_or_else(|| Error::conflict("worker must establish a session before reporting"))?;
         if session != Self::worker_session(identity, member.node, stored.agent, epoch)
             || stored.controller_epoch != epoch
@@ -346,7 +346,7 @@ impl Registry {
 
     fn check_report(
         identity: &Identity,
-        tx: &Connection,
+        connection: &Connection,
         peer: &PeerDigest,
         member: &MemberInfo,
         stored: &Stored,
@@ -358,7 +358,7 @@ impl Registry {
             ..
         }) = report.ingress
         {
-            let binding = authorize_peer(tx, identity.info.id, transport_peer, peer, now)?;
+            let binding = authorize_peer(connection, identity.info.id, transport_peer, peer, now)?;
             if binding.node != member.node || binding.role != Role::Worker {
                 return Err(Error::invalid(
                     "reported peer destination belongs to another worker",

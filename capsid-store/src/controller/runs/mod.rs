@@ -564,7 +564,12 @@ struct Creator {
 }
 
 impl Creator {
-    fn create(&self, tx: &Connection, queue: &Queue, new: NewInstance<'_>) -> Result<Outcome> {
+    fn create(
+        &self,
+        connection: &Connection,
+        queue: &Queue,
+        new: NewInstance<'_>,
+    ) -> Result<Outcome> {
         let NewInstance {
             request,
             mut spec,
@@ -577,16 +582,16 @@ impl Creator {
             now,
         } = new;
         let scope = self.scope;
-        let project = launch_project(tx, request, replaces, project, scope)?;
-        ledgers::pin(tx, project, &mut spec.ledgers)?;
-        buckets::pin(tx, project, &mut spec.buckets)?;
-        datasets::pin(tx, project, &mut spec.datasets)?;
+        let project = launch_project(connection, request, replaces, project, scope)?;
+        ledgers::pin(connection, project, &mut spec.ledgers)?;
+        buckets::pin(connection, project, &mut spec.buckets)?;
+        datasets::pin(connection, project, &mut spec.datasets)?;
         let lookup = match &input {
             Some(input) => CreationLookup::Named(&input.run),
             None if fork.is_some() => CreationLookup::Forked(&spec),
             None => CreationLookup::Resolved(&spec),
         };
-        if let Some(creation) = get_creation(tx, scope, request, lookup)? {
+        if let Some(creation) = get_creation(connection, scope, request, lookup)? {
             return replayed(creation, placement).map(Outcome::Replayed);
         }
 
@@ -596,19 +601,19 @@ impl Creator {
             request,
             replaces,
         };
-        admission.admit(tx, &spec, input.as_ref())?;
-        let publisher = workloads::publisher(tx, request)?;
-        let script_host = workloads::get_launched(tx, request)?
+        admission.admit(connection, &spec, input.as_ref())?;
+        let publisher = workloads::publisher(connection, request)?;
+        let script_host = workloads::get_launched(connection, request)?
             .is_some_and(|workload| workload.script_host.is_some());
         let id = InstanceId::new();
         if let Some(source) = replaces {
-            take_name(tx, source, id, &spec, now)?;
+            take_name(connection, source, id, &spec, now)?;
         }
 
         // A fork's volumes are made from the checkpoint on the worker it lands
         // on, so the volumes its mounts name don't pin it, and may be gone.
         let source_mounts = fork.map(|_| mem::take(&mut spec.mounts));
-        let choice = match place(tx, queue, project, request, &spec, placement, now)? {
+        let choice = match place(connection, queue, project, request, &spec, placement, now)? {
             Placed::Worker(choice) => choice,
             Placed::Refused(mut refused) => {
                 if replaces.is_some() {
@@ -622,7 +627,7 @@ impl Creator {
             }
         };
         let worker = choice.node;
-        placement::release(tx, request, now)?;
+        placement::release(connection, request, now)?;
         if let Some(mounts) = source_mounts {
             spec.mounts = mounts;
         }
@@ -633,24 +638,24 @@ impl Creator {
                 project,
                 request,
                 checkpoint,
-                captured: checkpoints::captured_volumes(tx, checkpoint)?,
+                captured: checkpoints::captured_volumes(connection, checkpoint)?,
                 claims,
                 worker,
                 created_by: self.actor.as_ref(),
             };
-            create_fork_volumes(tx, fork, &mut spec, now)?;
+            create_fork_volumes(connection, fork, &mut spec, now)?;
         }
 
-        let intent = admit_creation(tx, project, request, &spec, worker, fork)?;
+        let intent = admit_creation(connection, project, request, &spec, worker, fork)?;
         let lifetime_ends_at = instances::lifetime_ends_at(&spec, now);
         let mut instance = Instance {
             created_by: self.actor.clone(),
             project,
             startup_workspaces: Vec::new(),
-            job_group: job_groups::group_for_launch(tx, request)?,
+            job_group: job_groups::group_for_launch(connection, request)?,
             worker,
             gpu_kind: choice.gpu,
-            network_mib: policy::network_mib(tx, project)?,
+            network_mib: policy::network_mib(connection, project)?,
             publisher,
             script_host,
             pruned_attempts: 0,
@@ -676,7 +681,7 @@ impl Creator {
             handover: None,
             fault: None,
         };
-        let operation = record_creation(tx, request, &mut instance, fork, intent, now)?;
+        let operation = record_creation(connection, request, &mut instance, fork, intent, now)?;
         Ok(Outcome::Created(Creation {
             instance,
             operation,
@@ -708,7 +713,7 @@ struct Admission {
 impl Admission {
     fn admit(
         &self,
-        tx: &Connection,
+        connection: &Connection,
         spec: &InstanceSpec,
         input: Option<&NamedCreation>,
     ) -> Result<()> {
@@ -718,18 +723,18 @@ impl Admission {
             ));
         }
 
-        egress::validate_selection(tx, self.project, spec.egress)?;
+        egress::validate_selection(connection, self.project, spec.egress)?;
         // A replacement moves an instance the project already pays for and
         // allowed; only its new worker is checked, in placement.
         if self.replaces.is_some() {
             return Ok(());
         }
 
-        policy::check(tx, self.home, self.project, spec)?;
-        bundles::check(tx, self.project, &spec.bundles)?;
-        if !quota::is_child(tx, self.request)? {
+        policy::check(connection, self.home, self.project, spec)?;
+        bundles::check(connection, self.project, &spec.bundles)?;
+        if !quota::is_child(connection, self.request)? {
             quota::admit_launch(
-                tx,
+                connection,
                 self.home,
                 self.project,
                 Some(self.request),
@@ -742,13 +747,13 @@ impl Admission {
 
 // A replacement takes the name of an instance that nothing replaced yet.
 fn take_name(
-    tx: &Connection,
+    connection: &Connection,
     source: InstanceId,
     id: InstanceId,
     spec: &InstanceSpec,
     now: UnixMillis,
 ) -> Result<()> {
-    let mut source = instances::find(tx, source)?;
+    let mut source = instances::find(connection, source)?;
     if source.spec.name != spec.name || source.replaced_by.is_some() {
         return Err(StoreError::conflict(
             "a replacement takes the name of an instance nothing replaced yet",
@@ -756,11 +761,11 @@ fn take_name(
     }
 
     source.replaced_by = Some(id);
-    update_instance(tx, &source, now)
+    update_instance(connection, &source, now)
 }
 
 fn record_creation(
-    tx: &Connection,
+    connection: &Connection,
     request: RequestId,
     instance: &mut Instance,
     fork: Option<CheckpointId>,
@@ -776,25 +781,25 @@ fn record_creation(
         action: OperationKind::Create,
         state: OperationState::Pending,
     };
-    insert_instance(tx, request, instance, now)?;
-    insert_operation(tx, &operation)?;
-    workspaces::declarations::attach_declared(tx, instance)?;
-    update_instance(tx, instance, now)?;
+    insert_instance(connection, request, instance, now)?;
+    insert_operation(connection, &operation)?;
+    workspaces::declarations::attach_declared(connection, instance)?;
+    update_instance(connection, instance, now)?;
     if let Some(checkpoint) = fork {
-        checkpoints::admit_fork(tx, checkpoint, instance)?;
+        checkpoints::admit_fork(connection, checkpoint, instance)?;
     }
 
     if let Some(mut intent) = intent {
         intent.state = run::State::Created {
             instance: instance.id,
         };
-        update_intent(tx, &intent, now)?;
+        update_intent(connection, &intent, now)?;
     }
     Ok(operation)
 }
 
 fn place(
-    tx: &Connection,
+    connection: &Connection,
     queue: &Queue,
     project: ProjectId,
     request: RequestId,
@@ -808,7 +813,7 @@ fn place(
         (None, Some(node)) => Choice { node, gpu: None },
         (candidates, _) => {
             let candidates = candidates.unwrap_or_default();
-            let allowed = policy::placement(tx, project, candidates, target)?
+            let allowed = policy::placement(connection, project, candidates, target)?
                 .into_iter()
                 .map(|candidate| candidate.node)
                 .filter(|node| target.is_none_or(|target| *node == target))
@@ -819,7 +824,7 @@ fn place(
                 spec,
                 allowed,
             };
-            match placement::select(tx, queue, incoming, candidates, now)? {
+            match placement::select(connection, queue, incoming, candidates, now)? {
                 Placed::Worker(choice) => choice,
                 Placed::Refused(mut refused) => {
                     // A worker named outright is not one to make room on.
@@ -832,9 +837,9 @@ fn place(
         }
     };
     let worker = choice.node;
-    placement::admit_node(tx, worker)?;
+    placement::admit_node(connection, worker)?;
     records::ensure_capacity(
-        tx,
+        connection,
         COUNT_ACTIVE_ON_WORKER,
         [worker],
         ACTIVE_CAPACITY,
@@ -844,32 +849,45 @@ fn place(
             ))
         },
     )?;
-    records::ensure_capacity(tx, COUNT_KEPT_ON_WORKER, [worker], KEPT_CAPACITY, || {
-        StoreError::quota_exceeded(format!(
-            "worker keeps {KEPT_CAPACITY} instances, the most it may; remove stopped ones"
-        ))
-    })?;
+    records::ensure_capacity(
+        connection,
+        COUNT_KEPT_ON_WORKER,
+        [worker],
+        KEPT_CAPACITY,
+        || {
+            StoreError::quota_exceeded(format!(
+                "worker keeps {KEPT_CAPACITY} instances, the most it may; remove stopped ones"
+            ))
+        },
+    )?;
     Ok(Placed::Worker(choice))
 }
 
 fn admit_creation(
-    tx: &Connection,
+    connection: &Connection,
     project: ProjectId,
     request: RequestId,
     spec: &InstanceSpec,
     worker: NodeId,
     fork: Option<CheckpointId>,
 ) -> Result<Option<RunIntent>> {
-    if !workloads::launch_allowed(tx, request)? {
+    if !workloads::launch_allowed(connection, request)? {
         return Err(StoreError::conflict(
             "replica launch was cancelled or superseded",
         ));
     }
 
-    private_network::validate_attachment(tx, project, spec.private_network.as_ref())?;
-    validate_placed_mounts(tx, project, spec.runtime, &spec.mounts, worker, fork)?;
-    workspaces::declarations::validate(tx, project, &spec.workspaces, &spec.mounts)?;
-    let intent = get_intent(tx, request)?;
+    private_network::validate_attachment(connection, project, spec.private_network.as_ref())?;
+    validate_placed_mounts(
+        connection,
+        project,
+        spec.runtime,
+        &spec.mounts,
+        worker,
+        fork,
+    )?;
+    workspaces::declarations::validate(connection, project, &spec.workspaces, &spec.mounts)?;
+    let intent = get_intent(connection, request)?;
     if intent.as_ref().is_some_and(|intent| {
         intent.run.launch.egress != spec.egress
             || intent.mounts != spec.mounts
@@ -888,8 +906,8 @@ fn admit_creation(
         return Err(StoreError::conflict("run request is already terminal"));
     }
 
-    ensure_name_free(tx, project, request, &spec.name)?;
-    if records::exists(tx, OPERATION_EXISTS, [request])? {
+    ensure_name_free(connection, project, request, &spec.name)?;
+    if records::exists(connection, OPERATION_EXISTS, [request])? {
         return Err(receipts::reused());
     }
     Ok(intent)
@@ -899,7 +917,7 @@ fn admit_creation(
 // workload, a pool, a function, or the instance it replaces. Only an operator's direct
 // creation takes the request's project.
 fn launch_project(
-    tx: &Connection,
+    connection: &Connection,
     request: RequestId,
     replaces: Option<InstanceId>,
     explicit: Option<ProjectId>,
@@ -911,17 +929,17 @@ fn launch_project(
             break;
         }
 
-        derived = records::value(tx, query, [request])?;
+        derived = records::value(connection, query, [request])?;
     }
 
     if derived.is_none()
         && let Some(source) = replaces
     {
-        derived = Some(instances::find(tx, source)?.project);
+        derived = Some(instances::find(connection, source)?.project);
     }
 
     if let Some(derived) = derived
-        && !projects::visible(tx, scope, derived)?
+        && !projects::visible(connection, scope, derived)?
     {
         return Err(StoreError::conflict(
             "the launch belongs to another project",

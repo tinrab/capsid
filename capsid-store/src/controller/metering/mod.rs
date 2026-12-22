@@ -377,14 +377,19 @@ impl ControllerStore {
 
 // Whether a numbered report of a source is new. One that arrives twice, since
 // its sender heard no answer, is counted once.
-pub(crate) fn first(tx: &Connection, source: &str, sequence: u64, now: UnixMillis) -> Result<bool> {
-    let last: Option<u64> = records::value(tx, REPORTED_SEQUENCE, [source])?;
+pub(crate) fn first(
+    connection: &Connection,
+    source: &str,
+    sequence: u64,
+    now: UnixMillis,
+) -> Result<bool> {
+    let last: Option<u64> = records::value(connection, REPORTED_SEQUENCE, [source])?;
     if last.is_some_and(|last| last >= sequence) {
         return Ok(false);
     }
 
-    records::execute(tx, PUT_REPORT, params![source, sequence, now])?;
-    records::execute(tx, DELETE_OLD_REPORTS, [now.before(RETENTION_MS)])?;
+    records::execute(connection, PUT_REPORT, params![source, sequence, now])?;
+    records::execute(connection, DELETE_OLD_REPORTS, [now.before(RETENTION_MS)])?;
     Ok(true)
 }
 

@@ -90,16 +90,16 @@ impl ControllerStore {
 
 // Stops the workload's replicas; the workload goes once they are gone.
 pub(crate) fn begin_removal(
-    tx: &Connection,
+    connection: &Connection,
     workload: &mut Workload,
     volumes: bool,
     now: UnixMillis,
 ) -> Result<()> {
-    job_groups::admit_member_removal(tx, workload.id, now)?;
+    job_groups::admit_member_removal(connection, workload.id, now)?;
     if workload.state == Lifecycle::Active {
-        access::remove_subject(tx, &Subject::Workload { id: workload.id })?;
-        jobs::deleting(tx, workload, now)?;
-        autoscale::pause(tx, workload.id, "declaration removal")?;
+        access::remove_subject(connection, &Subject::Workload { id: workload.id })?;
+        jobs::deleting(connection, workload, now)?;
+        autoscale::pause(connection, workload.id, "declaration removal")?;
         workload.state = Lifecycle::Deleting;
         workload.remove_volumes = volumes;
         for replica in &mut workload.replicas {
@@ -112,7 +112,7 @@ pub(crate) fn begin_removal(
             }
         }
 
-        update_workload(tx, workload, now)?;
+        update_workload(connection, workload, now)?;
     }
 
     for replica in &workload.replicas {
@@ -125,7 +125,7 @@ pub(crate) fn begin_removal(
             launches.push((rollout.previous.run_request, rollout.stop));
         }
         for (request, stop) in launches {
-            stop_launch(tx, request, stop, now)?;
+            stop_launch(connection, request, stop, now)?;
         }
     }
     Ok(())

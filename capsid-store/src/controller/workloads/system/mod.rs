@@ -46,13 +46,13 @@ impl ControllerStore {
 }
 
 pub(crate) fn follow_workers(
-    tx: &Connection,
+    connection: &Connection,
     workload: &mut Workload,
     candidates: &[Candidate],
     now: UnixMillis,
 ) -> Result<()> {
-    let template = find_revision(tx, workload.revision)?.spec;
-    let covered = covered(tx, workload, &template, candidates)?;
+    let template = find_revision(connection, workload.revision)?.spec;
+    let covered = covered(connection, workload, &template, candidates)?;
     let online: BTreeSet<NodeId> = candidates.iter().map(|candidate| candidate.node).collect();
     for replica in &mut workload.replicas {
         if !active(replica) {
@@ -61,12 +61,12 @@ pub(crate) fn follow_workers(
 
         let leaves = match replica.node {
             Some(node) if covered.contains(&node) => false,
-            Some(node) if failure::lost(tx, node)? => true,
-            Some(node) => online.contains(&node) && drain::draining(tx, node)?.is_none(),
+            Some(node) if failure::lost(connection, node)? => true,
+            Some(node) => online.contains(&node) && drain::draining(connection, node)?.is_none(),
             None => true,
         };
         if leaves {
-            retire(tx, replica, workload.update.drain_timeout_ms, now)?;
+            retire(connection, replica, workload.update.drain_timeout_ms, now)?;
         }
     }
 
@@ -79,7 +79,7 @@ pub(crate) fn follow_workers(
             continue;
         }
 
-        add_replica(tx, workload, RequestId::new(), None)?;
+        add_replica(connection, workload, RequestId::new(), None)?;
         if let Some(replica) = workload.replicas.last_mut() {
             replica.node = Some(node);
         }
@@ -93,18 +93,18 @@ pub(crate) fn follow_workers(
 // that are not draining or unavailable, and that pass `covers`, up to
 // `MAX_SYSTEM_REPLICAS` in node order.
 fn covered(
-    tx: &Connection,
+    connection: &Connection,
     workload: &Workload,
     template: &Template,
     candidates: &[Candidate],
 ) -> Result<BTreeSet<NodeId>> {
     let rules = &template.launch.placement;
     let demand = Demand::from(&template.launch);
-    let tolerate = policy::tolerations(tx, workload.project)?.under(&rules.tolerate);
+    let tolerate = policy::tolerations(connection, workload.project)?.under(&rules.tolerate);
     let mut covered = BTreeSet::new();
-    for candidate in policy::placement(tx, workload.project, candidates, None)? {
-        if drain::draining(tx, candidate.node)?.is_none()
-            && failure::unavailable(tx, candidate.node)?.is_none()
+    for candidate in policy::placement(connection, workload.project, candidates, None)? {
+        if drain::draining(connection, candidate.node)?.is_none()
+            && failure::unavailable(connection, candidate.node)?.is_none()
             && covers(candidate, &demand, &rules.labels, &tolerate).is_ok()
         {
             covered.insert(candidate.node);

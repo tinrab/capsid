@@ -92,13 +92,13 @@ fn find(connection: &Connection, id: RelocationId) -> Result<Relocation> {
 }
 
 pub(crate) fn insert_relocation(
-    tx: &Connection,
+    connection: &Connection,
     instance: &Instance,
     request_id: RequestId,
     node: Option<NodeId>,
     cause: Option<RequestId>,
 ) -> Result<Relocation> {
-    let workload = workloads::get_owner(tx, instance.id)?;
+    let workload = workloads::get_owner(connection, instance.id)?;
     let record = Relocation {
         id: RelocationId::new(),
         request_id,
@@ -118,7 +118,7 @@ pub(crate) fn insert_relocation(
         blocked: None,
     };
     records::execute(
-        tx,
+        connection,
         INSERT_RELOCATION,
         params![record.id, record.instance, records::encode(&record)?],
     )?;
@@ -159,14 +159,14 @@ pub(crate) fn carries(connection: &Connection, volume: VolumeId) -> Result<bool>
 
 // Takes a sleeping sandbox to its standby, whose copies are whole, as the worker
 // it sleeps on is lost.
-pub(crate) fn fail_over(tx: &Connection, instance: &Instance) -> Result<()> {
+pub(crate) fn fail_over(connection: &Connection, instance: &Instance) -> Result<()> {
     let Some(sleep) = &instance.sleep else {
         return Ok(());
     };
     let Some(standby) = sleep.whole_standby() else {
         return Ok(());
     };
-    let pending = moving(tx, instance.id)?;
+    let pending = moving(connection, instance.id)?;
     if pending
         .as_ref()
         .is_some_and(|record| record.state != State::Placing)
@@ -176,10 +176,10 @@ pub(crate) fn fail_over(tx: &Connection, instance: &Instance) -> Result<()> {
 
     let record = match pending {
         Some(record) => record,
-        None => insert_relocation(tx, instance, RequestId::new(), None, None)?,
+        None => insert_relocation(connection, instance, RequestId::new(), None, None)?,
     };
     update_relocation(
-        tx,
+        connection,
         &Relocation {
             node: Some(standby.node),
             checkpoint: Some(sleep.checkpoint),
@@ -266,7 +266,7 @@ fn replay(
 // Accepts the move of a sandbox. Nothing happens to the sandbox before the move
 // has found another worker for it.
 fn accept(
-    tx: &Connection,
+    connection: &Connection,
     instance: &Instance,
     request: &MoveRequest,
     cause: Option<RequestId>,
@@ -285,22 +285,28 @@ fn accept(
         )));
     }
 
-    if moving(tx, instance.id)?.is_some() {
+    if moving(connection, instance.id)?.is_some() {
         return Err(StoreError::busy("the sandbox is already moving"));
     }
 
-    check_movable(tx, instance)?;
+    check_movable(connection, instance)?;
     // A replica that is down already, with its worker or asleep, takes nothing
     // from the budget.
-    if let Some(workload) = workloads::get_owner(tx, instance.id)?
+    if let Some(workload) = workloads::get_owner(connection, instance.id)?
         && instance.desired == DesiredState::Running
-        && !failure::lost(tx, instance.worker)?
+        && !failure::lost(connection, instance.worker)?
         && !request.force
     {
-        budget::admit(tx, &workload, instance)?;
+        budget::admit(connection, &workload, instance)?;
     }
 
-    insert_relocation(tx, instance, request.request_id, request.node, cause)
+    insert_relocation(
+        connection,
+        instance,
+        request.request_id,
+        request.node,
+        cause,
+    )
 }
 
 // The replica of a service that moves when a person asks to move the service.

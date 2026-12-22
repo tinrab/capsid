@@ -51,7 +51,7 @@ pub(crate) fn insert_launch(
 // Puts a replica whose rollout aborts back on the instance it had, and
 // cancels the candidate.
 fn restore_previous(
-    tx: &Connection,
+    connection: &Connection,
     replica: &mut Replica,
     rollout: &Rollout,
     now: UnixMillis,
@@ -65,13 +65,18 @@ fn restore_previous(
         };
     }
 
-    stop_launch(tx, rollout.selection.run_request, rollout.cancel_stop, now)
+    stop_launch(
+        connection,
+        rollout.selection.run_request,
+        rollout.cancel_stop,
+        now,
+    )
 }
 
 // Aborts a replica's rollout that has not yet stopped the instance it
 // replaces; one already retiring finishes.
 pub(crate) fn abort_rollout(
-    tx: &Connection,
+    connection: &Connection,
     replica: &mut Replica,
     reason: &str,
     now: UnixMillis,
@@ -90,7 +95,7 @@ pub(crate) fn abort_rollout(
         return Ok(());
     }
 
-    restore_previous(tx, replica, &rollout, now)?;
+    restore_previous(connection, replica, &rollout, now)?;
     replica.rollout = Some(Rollout {
         phase: UpdatePhase::Aborting {
             reason: reason.to_owned(),
@@ -101,7 +106,7 @@ pub(crate) fn abort_rollout(
 }
 
 pub(crate) fn begin_rollout(
-    tx: &Connection,
+    connection: &Connection,
     workload: &mut Workload,
     replica_id: ReplicaId,
     selected: Selection,
@@ -117,7 +122,7 @@ pub(crate) fn begin_rollout(
     let State::Bound { instance } = replica.state else {
         return Err(StoreError::conflict("service has no serving instance"));
     };
-    insert_launch(tx, workload.id, &selected)?;
+    insert_launch(connection, workload.id, &selected)?;
     workload.revision = selected.revision;
     replica.rollout = Some(Rollout {
         migration,
@@ -136,24 +141,24 @@ pub(crate) fn begin_rollout(
         cancel_stop: RequestId::new(),
         cancel_remove: RequestId::new(),
     });
-    update_workload(tx, workload, now)
+    update_workload(connection, workload, now)
 }
 
 // Replaces each workload's replicas one at a time, as a rollout of the same
 // template does, when its revision restarts on a new revision of `secret`.
 pub(crate) fn restart_for_secret(
-    tx: &Connection,
+    connection: &Connection,
     workloads: &[WorkloadId],
     secret: &str,
     now: UnixMillis,
 ) -> Result<()> {
     for id in workloads {
-        let mut workload = find(tx, *id)?;
+        let mut workload = find(connection, *id)?;
         if workload.state != Lifecycle::Active {
             continue;
         }
 
-        let current = find_revision(tx, workload.revision)?;
+        let current = find_revision(connection, workload.revision)?;
         if !current.spec.launch.secrets.bindings().any(|binding| {
             binding.secret.as_str() == secret
                 && binding.follows()
@@ -162,9 +167,9 @@ pub(crate) fn restart_for_secret(
             continue;
         }
 
-        renew_revision(tx, &mut workload, &current)?;
-        start_rollout(tx, &mut workload, now)?;
-        update_workload(tx, &workload, now)?;
+        renew_revision(connection, &mut workload, &current)?;
+        start_rollout(connection, &mut workload, now)?;
+        update_workload(connection, &workload, now)?;
     }
     Ok(())
 }
@@ -172,13 +177,19 @@ pub(crate) fn restart_for_secret(
 // Moves a workload to a new revision of `current`'s spec that runs the same
 // image, for a rollout that replaces every replica.
 pub(crate) fn renew_revision(
-    tx: &Connection,
+    connection: &Connection,
     workload: &mut Workload,
     current: &Revision,
 ) -> Result<()> {
     let next = RevisionId::new();
-    insert_revision(tx, workload.project, next, workload.id, &current.spec)?;
-    workload_sources::carry(tx, current.id, &find_revision(tx, next)?)?;
+    insert_revision(
+        connection,
+        workload.project,
+        next,
+        workload.id,
+        &current.spec,
+    )?;
+    workload_sources::carry(connection, current.id, &find_revision(connection, next)?)?;
     workload.revision = next;
     workload.template_generation = increment(workload.template_generation)?;
     workload.generation = increment(workload.generation)?;
@@ -261,16 +272,21 @@ fn migration_target(
     Ok(None)
 }
 
-fn start_node_migration(tx: &Connection, workload: &mut Workload, now: UnixMillis) -> Result<()> {
-    if migration_blocked(tx, workload)? {
+fn start_node_migration(
+    connection: &Connection,
+    workload: &mut Workload,
+    now: UnixMillis,
+) -> Result<()> {
+    if migration_blocked(connection, workload)? {
         return Ok(());
     }
 
-    let Some(MigrationTarget { replica, cause }) = migration_target(tx, workload, now)? else {
+    let Some(MigrationTarget { replica, cause }) = migration_target(connection, workload, now)?
+    else {
         return Ok(());
     };
     begin_rollout(
-        tx,
+        connection,
         workload,
         replica,
         Selection {
@@ -284,7 +300,7 @@ fn start_node_migration(tx: &Connection, workload: &mut Workload, now: UnixMilli
 }
 
 pub(crate) fn retire_selected(
-    tx: &Connection,
+    connection: &Connection,
     workload: &mut Workload,
     target: &PublicationTarget,
     now: UnixMillis,
@@ -300,17 +316,17 @@ pub(crate) fn retire_selected(
                 && replica.revision == target.revision
         })
         .ok_or_else(|| StoreError::conflict("selected idle replica is no longer current"))?;
-    let instance = instances::find(tx, target.instance)?;
+    let instance = instances::find(connection, target.instance)?;
     if instance.attempt != target.attempt || instance.desired != DesiredState::Running {
         return Err(StoreError::conflict(
             "selected idle attempt is no longer current",
         ));
     }
-    scaling::retire(tx, replica, workload.update.drain_timeout_ms, now)
+    scaling::retire(connection, replica, workload.update.drain_timeout_ms, now)
 }
 
 pub(crate) fn scale_in_transaction(
-    tx: &Connection,
+    connection: &Connection,
     workload: &mut Workload,
     replicas: u16,
     busy: &BTreeMap<AttemptId, u32>,
@@ -322,17 +338,17 @@ pub(crate) fn scale_in_transaction(
         ));
     }
 
-    let template = find_revision(tx, workload.revision)?;
+    let template = find_revision(connection, workload.revision)?;
     validate_count(replicas, &template.spec)?;
     if workload.desired_replicas != replicas {
         workload.generation = increment(workload.generation)?;
     }
 
     workload.desired_replicas = replicas;
-    scaling::retire_excess(tx, workload, busy, now)?;
-    reconcile_slots(tx, workload, now)?;
-    start_rollout(tx, workload, now)?;
-    update_workload(tx, workload, now)
+    scaling::retire_excess(connection, workload, busy, now)?;
+    reconcile_slots(connection, workload, now)?;
+    start_rollout(connection, workload, now)?;
+    update_workload(connection, workload, now)
 }
 
 impl ControllerStore {

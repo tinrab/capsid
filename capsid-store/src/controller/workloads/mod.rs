@@ -363,16 +363,16 @@ pub(crate) fn manual_stop(connection: &Connection, instance: &Instance) -> Resul
 }
 
 fn cleanup_request(
-    tx: &Connection,
+    connection: &Connection,
     instance: InstanceId,
     request: RequestId,
     action: OperationKind,
     now: UnixMillis,
 ) -> Result<Operation> {
-    let old = get_operation_for_request(tx, request)?;
+    let old = get_operation_for_request(connection, request)?;
     let operator = old.is_some_and(|operation| operation.source.is_operator());
     request_in_transaction(
-        tx,
+        connection,
         None,
         instance,
         request,
@@ -389,17 +389,17 @@ fn cleanup_request(
 // Stops the instance that `request` made, if it made one, and otherwise cancels
 // its run.
 fn stop_launch(
-    tx: &Connection,
+    connection: &Connection,
     request: RequestId,
     stop: RequestId,
     now: UnixMillis,
 ) -> Result<()> {
-    if let Some(instance) = get_created(tx, request)?
+    if let Some(instance) = get_created(connection, request)?
         && instance.desired != DesiredState::Absent
     {
-        cleanup_request(tx, instance.id, stop, OperationKind::Stop, now)?;
+        cleanup_request(connection, instance.id, stop, OperationKind::Stop, now)?;
     }
-    cancel_intent(tx, request, now)
+    cancel_intent(connection, request, now)
 }
 
 impl ControllerStore {

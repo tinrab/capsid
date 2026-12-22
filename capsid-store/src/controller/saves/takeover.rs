@@ -52,32 +52,36 @@ pub(crate) fn lapsed(connection: &Connection, instance: &Instance) -> Result<boo
 }
 
 // Takes an attempt that is over, though no worker says so, for one that failed.
-pub(crate) fn write_off(tx: &Connection, instance: &mut Instance, now: UnixMillis) -> Result<()> {
+pub(crate) fn write_off(
+    connection: &Connection,
+    instance: &mut Instance,
+    now: UnixMillis,
+) -> Result<()> {
     instance.desired = DesiredState::Stopped;
     instance.observed = ObservedState::Failed {
         stage: StartupStage::Application,
         category: None,
         reason: UNREACHABLE.to_owned(),
     };
-    update_instance(tx, instance, now)
+    update_instance(connection, instance, now)
 }
 
 // Ends what the sandbox was about to do on its old worker: a move that has not
 // taken it away, and a sleep.
-fn cancel_pending(tx: &Connection, instance: &mut Instance, now: UnixMillis) -> Result<()> {
-    if let Some(record) = relocations::moving(tx, instance.id)? {
+fn cancel_pending(connection: &Connection, instance: &mut Instance, now: UnixMillis) -> Result<()> {
+    if let Some(record) = relocations::moving(connection, instance.id)? {
         steps::give_up(
-            tx,
+            connection,
             &record,
             &format!("{UNREACHABLE}; it goes on from a save"),
             now,
         )?;
     }
 
-    saves::give_way(tx, instance)?;
+    saves::give_way(connection, instance)?;
     if let Some(checkpoint) = instance.sleep.as_ref().map(|sleep| sleep.checkpoint) {
-        standby::discard(tx, instance, now)?;
-        checkpoints::drop_sleep(tx, checkpoint)?;
+        standby::discard(connection, instance, now)?;
+        checkpoints::drop_sleep(connection, checkpoint)?;
         instance.sleep = None;
     }
     Ok(())
@@ -261,7 +265,7 @@ impl ControllerStore {
 
 // New volumes on the save's worker, which the restore fills from it.
 fn spares_of(
-    tx: &Connection,
+    connection: &Connection,
     instance: &Instance,
     checkpoint: &Checkpoint,
     save: Save,
@@ -270,9 +274,16 @@ fn spares_of(
     let mut moves = Vec::with_capacity(instance.spec.mounts.len());
     for (index, mount) in (0..).zip(&instance.spec.mounts) {
         let request_id = RequestId::internal();
-        let old = volumes::find(tx, mount.volume)?;
-        let spare =
-            spares::from_checkpoint(tx, &old, request_id, save.node, checkpoint.id, index, now)?;
+        let old = volumes::find(connection, mount.volume)?;
+        let spare = spares::from_checkpoint(
+            connection,
+            &old,
+            request_id,
+            save.node,
+            checkpoint.id,
+            index,
+            now,
+        )?;
         moves.push(VolumeMove {
             from: old.id,
             request_id,

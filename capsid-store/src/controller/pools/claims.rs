@@ -205,7 +205,7 @@ pub(crate) fn delivered_secrets(
 
 // Takes a worker's answer to `arm`, or its word that the lease ended.
 pub(crate) fn observe_lease(
-    tx: &Connection,
+    connection: &Connection,
     instance: InstanceId,
     lease: Option<&Lease>,
 ) -> Result<()> {
@@ -215,11 +215,11 @@ pub(crate) fn observe_lease(
     let Some(Member {
         state: MemberState::Assigned { claim },
         ..
-    }) = get_owning_member(tx, instance)?
+    }) = get_owning_member(connection, instance)?
     else {
         return Ok(());
     };
-    let mut claim = find_claim(tx, Scope::All, claim.into())?;
+    let mut claim = find_claim(connection, Scope::All, claim.into())?;
     let (ClaimState::Reserved { selection, .. } | ClaimState::Active { selection, .. }) =
         &claim.state
     else {
@@ -252,27 +252,31 @@ pub(crate) fn observe_lease(
             claim.detail = None;
         }
         LeaseState::Expired if lease.lease == claim.id => {
-            retire_claim(tx, &mut claim, End::Expired)?;
+            retire_claim(connection, &mut claim, End::Expired)?;
         }
-        _ => give_up(tx, &mut claim, "the member stopped before it was claimed")?,
+        _ => give_up(
+            connection,
+            &mut claim,
+            "the member stopped before it was claimed",
+        )?,
     }
-    update_claim(tx, &claim)
+    update_claim(connection, &claim)
 }
 
 // Retires the member that a claim holds.
-fn retire_claim(tx: &Connection, claim: &mut Claim, reason: End) -> Result<()> {
+fn retire_claim(connection: &Connection, claim: &mut Claim, reason: End) -> Result<()> {
     let (ClaimState::Reserved { selection, .. } | ClaimState::Active { selection, .. }) =
         claim.state.clone()
     else {
         return Ok(());
     };
-    retire_assigned(tx, claim, &selection)?;
+    retire_assigned(connection, claim, &selection)?;
     claim.state = ClaimState::Retiring { selection, reason };
     Ok(())
 }
 
-fn retire_assigned(tx: &Connection, claim: &Claim, selection: &Selection) -> Result<()> {
-    let mut owned = find_member(tx, selection.member)?;
+fn retire_assigned(connection: &Connection, claim: &Claim, selection: &Selection) -> Result<()> {
+    let mut owned = find_member(connection, selection.member)?;
     if owned.state
         != (MemberState::Assigned {
             claim: claim.request.request_id,
@@ -282,14 +286,14 @@ fn retire_assigned(tx: &Connection, claim: &Claim, selection: &Selection) -> Res
     }
 
     owned.state = MemberState::Retiring;
-    update_member(tx, &owned)
+    update_member(connection, &owned)
 }
 
 // The claim looks for another member. The one it reserved goes, since its
 // worker may hold it for this claim.
-fn give_up(tx: &Connection, claim: &mut Claim, detail: &str) -> Result<()> {
+fn give_up(connection: &Connection, claim: &mut Claim, detail: &str) -> Result<()> {
     if let Some(selection) = claim.selection().cloned() {
-        retire_assigned(tx, claim, &selection)?;
+        retire_assigned(connection, claim, &selection)?;
     }
 
     claim.state = ClaimState::Waiting;

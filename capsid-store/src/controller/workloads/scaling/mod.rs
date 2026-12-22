@@ -166,7 +166,7 @@ impl Replacement {
     // Why `replica`, which runs `instance`, keeps its place for now.
     fn hindrance(
         &self,
-        tx: &Connection,
+        connection: &Connection,
         replica: &Replica,
         instance: &Instance,
     ) -> Result<Option<&'static str>> {
@@ -174,8 +174,8 @@ impl Replacement {
         let has_volumes = !instance.spec.mounts.is_empty() || !definition.mounts.is_empty();
         // A lost worker stopped its executions itself; nothing there can be
         // retained or waited for.
-        let lost = failure::lost(tx, instance.worker)?;
-        let reason = if relocations::under_way(tx, instance.id)?.is_some() {
+        let lost = failure::lost(connection, instance.worker)?;
+        let reason = if relocations::under_way(connection, instance.id)?.is_some() {
             "worker unavailable: the replica moves to another worker"
         } else if lost && has_volumes {
             "worker lost: the replica comes back through a move that restores its volumes"
@@ -185,7 +185,9 @@ impl Replacement {
             || definition.spec.launch.has_exclusive_storage()
         {
             "worker unavailable: workspace writer requires confirmed fencing before replacement"
-        } else if !lost && instance.desired != DesiredState::Running || manual_stop(tx, instance)? {
+        } else if !lost && instance.desired != DesiredState::Running
+            || manual_stop(connection, instance)?
+        {
             "worker unavailable: manually stopped or retained execution is not replaced"
         } else if definition.spec.launch.placement.node.is_some() {
             "worker unavailable: the workload is pinned to it"
@@ -203,7 +205,7 @@ impl Replacement {
 }
 
 pub(crate) fn retire_unavailable(
-    tx: &Connection,
+    connection: &Connection,
     workload: &mut Workload,
     now: UnixMillis,
 ) -> Result<()> {
@@ -214,7 +216,7 @@ pub(crate) fn retire_unavailable(
     }
 
     let replacement = Replacement {
-        definition: find_revision(tx, workload.revision)?,
+        definition: find_revision(connection, workload.revision)?,
         generation: workload.template_generation,
         failover: workload.failover,
     };
@@ -223,9 +225,9 @@ pub(crate) fn retire_unavailable(
         let State::Bound { instance } = replica.state else {
             continue;
         };
-        let instance = instances::find(tx, instance)?;
+        let instance = instances::find(connection, instance)?;
         let node = instance.worker;
-        let Some(cause) = failure::unavailable(tx, node)? else {
+        let Some(cause) = failure::unavailable(connection, node)? else {
             if replica.failure.take().is_some() {
                 replica.blocked = None;
             }
@@ -233,7 +235,7 @@ pub(crate) fn retire_unavailable(
             continue;
         };
         replica.failure = Some(cause);
-        let blocked = match replacement.hindrance(tx, replica, &instance)? {
+        let blocked = match replacement.hindrance(connection, replica, &instance)? {
             None if room == 0 => {
                 Some("worker unavailable: retained replica cleanup has reached the ownership bound")
             }
@@ -244,7 +246,7 @@ pub(crate) fn retire_unavailable(
             continue;
         }
 
-        retire(tx, replica, workload.update.drain_timeout_ms, now)?;
+        retire(connection, replica, workload.update.drain_timeout_ms, now)?;
         replica.blocked = Some(Blocked::new(
             "worker unavailable: replacement proceeds while old execution awaits removal proof",
             None,
@@ -255,7 +257,7 @@ pub(crate) fn retire_unavailable(
 }
 
 pub(crate) fn retire(
-    tx: &Connection,
+    connection: &Connection,
     replica: &mut Replica,
     drain_timeout_ms: u64,
     now: UnixMillis,
@@ -267,21 +269,27 @@ pub(crate) fn retire(
         phase: RetirementPhase::Withdrawing,
     };
     for launch in replica.retirement_launches() {
-        if let Some(mut instance) = get_created(tx, launch.run)? {
+        if let Some(mut instance) = get_created(connection, launch.run)? {
             if !instance.spec.restart.is_never() {
                 instance.restart.phase = Phase::Suspended;
-                update_instance(tx, &instance, now)?;
+                update_instance(connection, &instance, now)?;
             }
             // A sleeping one gives up its checkpoint first (`remove_launch`).
             if instance.desired != DesiredState::Absent
                 && instance.sleep.is_none()
                 && !matches!(instance.observed, ObservedState::Running { .. })
             {
-                cleanup_request(tx, instance.id, launch.stop, OperationKind::Stop, now)?;
+                cleanup_request(
+                    connection,
+                    instance.id,
+                    launch.stop,
+                    OperationKind::Stop,
+                    now,
+                )?;
             }
         }
 
-        cancel_intent(tx, launch.run, now)?;
+        cancel_intent(connection, launch.run, now)?;
     }
     Ok(())
 }
@@ -315,7 +323,7 @@ struct Preference {
 
 // For a stateful workload the ordinals alone decide, and the holder only waits.
 fn preference(
-    tx: &Connection,
+    connection: &Connection,
     replica: &Replica,
     stateful: bool,
     holder: Option<InstanceId>,
@@ -333,9 +341,9 @@ fn preference(
         });
     }
 
-    let instance = get_created(tx, replica.run_request)?;
+    let instance = get_created(connection, replica.run_request)?;
     let staying = match &instance {
-        Some(instance) => !placement::leaving(tx, instance.worker)?,
+        Some(instance) => !placement::leaving(connection, instance.worker)?,
         None => true,
     };
     Ok(Preference {
@@ -356,13 +364,15 @@ fn preference(
 // ordinals left are 0 to N - 1 and keep their volumes. The holder of the
 // workload's ledger goes last, once the others are gone.
 pub(crate) fn retire_excess(
-    tx: &Connection,
+    connection: &Connection,
     workload: &mut Workload,
     busy: &BTreeMap<AttemptId, u32>,
     now: UnixMillis,
 ) -> Result<()> {
-    let stateful = find_revision(tx, workload.revision)?.spec.stateful();
-    let holder = handover::holder(tx, workload)?;
+    let stateful = find_revision(connection, workload.revision)?
+        .spec
+        .stateful();
+    let holder = handover::holder(connection, workload)?;
     let mut candidates = Vec::new();
     for (index, replica) in workload
         .replicas
@@ -370,7 +380,10 @@ pub(crate) fn retire_excess(
         .enumerate()
         .filter(|(_, replica)| active(replica))
     {
-        candidates.push((preference(tx, replica, stateful, holder, busy)?, index));
+        candidates.push((
+            preference(connection, replica, stateful, holder, busy)?,
+            index,
+        ));
     }
 
     candidates.sort();
@@ -395,7 +408,7 @@ pub(crate) fn retire_excess(
 
     for index in leaving {
         retire(
-            tx,
+            connection,
             &mut workload.replicas[index],
             workload.update.drain_timeout_ms,
             now,
@@ -425,7 +438,7 @@ fn free_ordinal(workload: &Workload) -> Result<u16> {
 
 // Adds a pending replica with `ordinal`, or with the lowest free one.
 pub(crate) fn add_replica(
-    tx: &Connection,
+    connection: &Connection,
     workload: &mut Workload,
     run_request: RequestId,
     ordinal: Option<u16>,
@@ -447,7 +460,7 @@ pub(crate) fn add_replica(
         rollout: None,
     };
     insert_launch(
-        tx,
+        connection,
         workload.id,
         &Selection {
             revision: replica.revision,
@@ -459,7 +472,7 @@ pub(crate) fn add_replica(
 }
 
 pub(crate) fn reconcile_slots(
-    tx: &Connection,
+    connection: &Connection,
     workload: &mut Workload,
     now: UnixMillis,
 ) -> Result<()> {
@@ -473,7 +486,7 @@ pub(crate) fn reconcile_slots(
         if matches!(replica.state, State::Pending | State::Failed { .. })
             && replica.generation != workload.template_generation
         {
-            retire(tx, replica, workload.update.drain_timeout_ms, now)?;
+            retire(connection, replica, workload.update.drain_timeout_ms, now)?;
         }
     }
 
@@ -482,7 +495,7 @@ pub(crate) fn reconcile_slots(
         return Ok(());
     }
 
-    retire_excess(tx, workload, &BTreeMap::new(), now)?;
+    retire_excess(connection, workload, &BTreeMap::new(), now)?;
     let count = workload
         .replicas
         .iter()
@@ -496,7 +509,7 @@ pub(crate) fn reconcile_slots(
     }
 
     for _ in 0..add {
-        add_replica(tx, workload, RequestId::new(), None)?;
+        add_replica(connection, workload, RequestId::new(), None)?;
     }
     Ok(())
 }
@@ -506,7 +519,7 @@ pub(crate) fn reconcile_slots(
 // and no more than the canaries until the update is promoted. A paused,
 // failed, or reverting update starts none.
 pub(crate) fn start_rollout(
-    tx: &Connection,
+    connection: &Connection,
     workload: &mut Workload,
     now: UnixMillis,
 ) -> Result<()> {
@@ -514,7 +527,7 @@ pub(crate) fn start_rollout(
         return Ok(());
     }
 
-    progress::track(tx, workload, now)?;
+    progress::track(connection, workload, now)?;
     let halted = workload
         .update_status
         .as_ref()
@@ -529,9 +542,9 @@ pub(crate) fn start_rollout(
         return Ok(());
     }
 
-    for replica in eligible_for_rollout(tx, workload)? {
+    for replica in eligible_for_rollout(connection, workload)? {
         begin_rollout(
-            tx,
+            connection,
             workload,
             replica,
             Selection {
@@ -580,13 +593,13 @@ fn rollout_room(workload: &Workload) -> usize {
 }
 
 // The bound replicas on an older generation that may roll out now.
-fn eligible_for_rollout(tx: &Connection, workload: &Workload) -> Result<Vec<ReplicaId>> {
+fn eligible_for_rollout(connection: &Connection, workload: &Workload) -> Result<Vec<ReplicaId>> {
     let room = rollout_room(workload);
     // A rollout that stops a ready replica before replacing it spends the
     // workload's disruption budget.
     let mut spare = match workload.update.strategy {
         UpdateStrategy::StopBeforeStart => {
-            budget::allowance(tx, workload)?.map(|allowance| allowance.spare())
+            budget::allowance(connection, workload)?.map(|allowance| allowance.spare())
         }
         UpdateStrategy::Rolling => None,
     };
@@ -594,11 +607,14 @@ fn eligible_for_rollout(tx: &Connection, workload: &Workload) -> Result<Vec<Repl
     // A stateful workload updates its highest ordinal first, and the holder of
     // its ledger goes once every other replica is updated.
     let mut order: Vec<&Replica> = workload.replicas.iter().collect();
-    if find_revision(tx, workload.revision)?.spec.stateful() {
+    if find_revision(connection, workload.revision)?
+        .spec
+        .stateful()
+    {
         order.sort_by_key(|replica| Reverse(replica.ordinal));
     }
 
-    let holder = handover::holder(tx, workload)?;
+    let holder = handover::holder(connection, workload)?;
     order.sort_by_key(|replica| handover::holds(replica, holder));
     let others_updating = workload.replicas.iter().any(|replica| {
         !handover::holds(replica, holder)
@@ -622,13 +638,13 @@ fn eligible_for_rollout(tx: &Connection, workload: &Workload) -> Result<Vec<Repl
         let State::Bound { instance } = replica.state else {
             continue;
         };
-        let instance = instances::find(tx, instance)?;
-        if instance.desired == DesiredState::Absent || manual_stop(tx, &instance)? {
+        let instance = instances::find(connection, instance)?;
+        if instance.desired == DesiredState::Absent || manual_stop(connection, &instance)? {
             continue;
         }
 
         if let Some(spare) = &mut spare
-            && budget::instance_ready(tx, &instance)?
+            && budget::instance_ready(connection, &instance)?
         {
             if *spare == 0 {
                 continue;

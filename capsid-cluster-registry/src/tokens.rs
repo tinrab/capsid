@@ -67,8 +67,8 @@ struct Accepted {
     certificate: Option<String>,
 }
 
-fn token_record(tx: &Connection, hash: &ContentDigest) -> Result<Option<TokenRecord>> {
-    Ok(records::row(tx, TOKEN_BY_SHA256, [hash], |r| {
+fn token_record(connection: &Connection, hash: &ContentDigest) -> Result<Option<TokenRecord>> {
+    Ok(records::row(connection, TOKEN_BY_SHA256, [hash], |r| {
         let accepted = match r.get::<_, Option<NodeId>>(2)? {
             Some(node) => Some(Accepted {
                 node,
@@ -214,11 +214,11 @@ impl Registry {
 
     fn issue_enrollment(
         identity: &Identity,
-        tx: &Connection,
+        connection: &Connection,
         request: &Enrollment,
         now: UnixMillis,
     ) -> Result<Certificate> {
-        let exists: bool = records::exists(tx, NODE_EXISTS, [request.node])?;
+        let exists: bool = records::exists(connection, NODE_EXISTS, [request.node])?;
         if exists || request.node == identity.node {
             return Err(Error::conflict(
                 "node identity is already owned by this cluster",
@@ -226,7 +226,7 @@ impl Registry {
         }
 
         ensure_capacity(
-            tx,
+            connection,
             COUNT_NODES,
             [],
             MAX_NODES,
@@ -234,13 +234,13 @@ impl Registry {
         )?;
         let certificate =
             capsid_identity::sign(identity, request.node, request.role, &request.csr, now)?;
-        records::execute(tx, INSERT_NODE, params![request.node, request.role])?;
+        records::execute(connection, INSERT_NODE, params![request.node, request.role])?;
         Ok(certificate)
     }
 }
 
 fn replay_enrollment(
-    tx: &Connection,
+    connection: &Connection,
     request: &Enrollment,
     csr: &ContentDigest,
     accepted: Accepted,
@@ -251,7 +251,11 @@ fn replay_enrollment(
         ));
     }
 
-    let revoked: bool = records::one(tx, NODE_REVOKED, params![accepted.node, request.role])?;
+    let revoked: bool = records::one(
+        connection,
+        NODE_REVOKED,
+        params![accepted.node, request.role],
+    )?;
     if revoked {
         return Err(Error::denied("node enrollment was revoked"));
     }

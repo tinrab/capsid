@@ -19,17 +19,21 @@ use crate::controller::{
 };
 
 // Gives up the copies of what a sandbox sleeps in, if it has some.
-pub(crate) fn discard(tx: &Connection, instance: &mut Instance, now: UnixMillis) -> Result<()> {
+pub(crate) fn discard(
+    connection: &Connection,
+    instance: &mut Instance,
+    now: UnixMillis,
+) -> Result<()> {
     let Some(sleep) = &mut instance.sleep else {
         return Ok(());
     };
     sleep.standby_error = None;
     if let Some(standby) = sleep.standby.take() {
         for to in standby.volumes.iter().filter_map(|volume| volume.to) {
-            spares::discard(tx, to, now)?;
+            spares::discard(connection, to, now)?;
         }
 
-        checkpoints::copy_to(tx, sleep.checkpoint, None)?;
+        checkpoints::copy_to(connection, sleep.checkpoint, None)?;
     }
     Ok(())
 }

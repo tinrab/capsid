@@ -103,11 +103,11 @@ pub(crate) fn check_bound(workload: &Workload, instance: InstanceId) -> Result<(
 // Points a service's revisions at the volumes that took the place of others,
 // as `(old, new)`. Claims resolve by name and need nothing.
 pub(crate) fn remap_mounts(
-    tx: &Connection,
+    connection: &Connection,
     workload: WorkloadId,
     pairs: &[(VolumeId, VolumeId)],
 ) -> Result<()> {
-    for mut revision in records::list::<Revision>(tx, LIST_REVISIONS, [workload])? {
+    for mut revision in records::list::<Revision>(connection, LIST_REVISIONS, [workload])? {
         let before = revision.mounts.clone();
         for mount in &mut revision.mounts {
             if let Some((_, new)) = pairs.iter().find(|(old, _)| *old == mount.volume) {
@@ -117,7 +117,7 @@ pub(crate) fn remap_mounts(
 
         if revision.mounts != before {
             records::update(
-                tx,
+                connection,
                 UPDATE_REVISION,
                 params![revision.id, records::encode(&revision)?],
                 Resource::Revision,

@@ -36,7 +36,7 @@ struct Survey {
     complete: bool,
 }
 
-fn survey(tx: &Connection, workload: &Workload) -> Result<Survey> {
+fn survey(connection: &Connection, workload: &Workload) -> Result<Survey> {
     let generation = workload.template_generation;
     let mut survey = Survey {
         updated: 0,
@@ -64,7 +64,7 @@ fn survey(tx: &Connection, workload: &Workload) -> Result<Survey> {
         let serving = match replica.state {
             State::Bound { instance } if replica.generation == generation => {
                 survey.updated += 1;
-                instances::find(tx, instance)?.serves_traffic()
+                instances::find(connection, instance)?.serves_traffic()
             }
             _ => false,
         };
@@ -102,7 +102,11 @@ fn deadline(settings: &UpdateSettings, from: UnixMillis) -> Option<UnixMillis> {
 // replicas: an update succeeds once every replica serves the revision,
 // pauses after its canaries, and fails on a failed replica or a missed
 // progress deadline. A new template generation starts a new status.
-pub(crate) fn track(tx: &Connection, workload: &mut Workload, now: UnixMillis) -> Result<()> {
+pub(crate) fn track(
+    connection: &Connection,
+    workload: &mut Workload,
+    now: UnixMillis,
+) -> Result<()> {
     if workload.job.is_some() || workload.state != Lifecycle::Active {
         return Ok(());
     }
@@ -118,7 +122,7 @@ pub(crate) fn track(tx: &Connection, workload: &mut Workload, now: UnixMillis) -
         workload.update_status = Some(status);
     }
 
-    let survey = survey(tx, workload)?;
+    let survey = survey(connection, workload)?;
     let settings = &workload.update;
     let Some(status) = workload.update_status.as_mut() else {
         return Ok(());
@@ -128,7 +132,7 @@ pub(crate) fn track(tx: &Connection, workload: &mut Workload, now: UnixMillis) -
     }
 
     if let Some(reason) = survey.failure {
-        return fail(tx, workload, reason, now);
+        return fail(connection, workload, reason, now);
     }
 
     if survey.complete {
@@ -155,7 +159,7 @@ pub(crate) fn track(tx: &Connection, workload: &mut Workload, now: UnixMillis) -
             "no replica finished updating within {} ms; {} of {} are on the revision",
             settings.progress_deadline_ms, survey.updated, workload.desired_replicas
         );
-        return fail(tx, workload, reason, now);
+        return fail(connection, workload, reason, now);
     }
 
     if settings.canary > 0
@@ -207,7 +211,12 @@ pub(crate) fn set_traffic(workload: &mut Workload, percent: u8) -> Result<()> {
 // Halts the update and aborts the rollouts it started. With `auto_revert`,
 // the workload goes back to its last healthy revision once those rollouts
 // settle, unless this update is itself a revert.
-fn fail(tx: &Connection, workload: &mut Workload, reason: String, now: UnixMillis) -> Result<()> {
+fn fail(
+    connection: &Connection,
+    workload: &mut Workload,
+    reason: String,
+    now: UnixMillis,
+) -> Result<()> {
     let healthy = workload.healthy;
     let auto_revert = workload.update.auto_revert;
     let Some(status) = workload.update_status.as_mut() else {
@@ -229,7 +238,7 @@ fn fail(tx: &Connection, workload: &mut Workload, reason: String, now: UnixMilli
             .as_ref()
             .is_some_and(|rollout| rollout.migration.is_none())
         {
-            abort_rollout(tx, replica, &aborted, now)?;
+            abort_rollout(connection, replica, &aborted, now)?;
         }
     }
     Ok(())
@@ -237,7 +246,11 @@ fn fail(tx: &Connection, workload: &mut Workload, reason: String, now: UnixMilli
 
 // Rolls a workload whose update is reverting back to its healthy revision,
 // once no replica is mid-rollout.
-pub(crate) fn revert(tx: &Connection, workload: &mut Workload, now: UnixMillis) -> Result<()> {
+pub(crate) fn revert(
+    connection: &Connection,
+    workload: &mut Workload,
+    now: UnixMillis,
+) -> Result<()> {
     let Some(UpdateStatus {
         template_generation,
         revision: failed,
@@ -256,7 +269,7 @@ pub(crate) fn revert(tx: &Connection, workload: &mut Workload, now: UnixMillis) 
     }
 
     let before = workload.clone();
-    if let Err(error) = roll_back(tx, workload, revision, now) {
+    if let Err(error) = roll_back(connection, workload, revision, now) {
         if error.is_infrastructure() {
             return Err(error);
         }
@@ -281,7 +294,7 @@ pub(crate) fn revert(tx: &Connection, workload: &mut Workload, now: UnixMillis) 
         reason,
     });
     workload.update_status = Some(status);
-    start_rollout(tx, workload, now)
+    start_rollout(connection, workload, now)
 }
 
 #[cfg(test)]

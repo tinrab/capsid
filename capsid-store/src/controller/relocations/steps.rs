@@ -57,8 +57,8 @@ fn target(record: &Relocation) -> Result<NodeId> {
 }
 
 // The record, if nothing changed it since `expected` was read.
-fn unchanged(tx: &Connection, expected: &Relocation) -> Result<Relocation> {
-    let record = find(tx, expected.id)?;
+fn unchanged(connection: &Connection, expected: &Relocation) -> Result<Relocation> {
+    let record = find(connection, expected.id)?;
     if record != *expected {
         return Err(StoreError::busy("the move advanced meanwhile"));
     }
@@ -71,7 +71,7 @@ fn unchanged(tx: &Connection, expected: &Relocation) -> Result<Relocation> {
 // Puts the copies of the volumes in the place of the originals, or `back`, in
 // the instance and in the revisions of its service.
 pub(crate) fn change_over(
-    tx: &Connection,
+    connection: &Connection,
     record: &Relocation,
     instance: &mut Instance,
     back: bool,
@@ -89,30 +89,30 @@ pub(crate) fn change_over(
         }
     }
 
-    spares::swap(tx, instance, &copied, now)?;
+    spares::swap(connection, instance, &copied, now)?;
     if let Some(workload) = record.workload {
-        moves::remap_mounts(tx, workload, &all)?;
+        moves::remap_mounts(connection, workload, &all)?;
     }
     Ok(())
 }
 
 // The sandbox belongs to the target for good, and the worker it left removes
 // what it has.
-fn land(tx: &Connection, record: &mut Relocation, now: UnixMillis) -> Result<()> {
+fn land(connection: &Connection, record: &mut Relocation, now: UnixMillis) -> Result<()> {
     let left = record
         .checkpoint
-        .map(|id| checkpoints::land(tx, id))
+        .map(|id| checkpoints::land(connection, id))
         .transpose()?;
-    departures::release(tx, record.instance, left.as_ref())?;
+    departures::release(connection, record.instance, left.as_ref())?;
     // What it was before the move lies behind it.
     if record.saved_at.is_none() {
-        let mut instance = instances::find(tx, record.instance)?;
-        saves::discard(tx, &mut instance)?;
-        update_instance(tx, &instance, now)?;
+        let mut instance = instances::find(connection, record.instance)?;
+        saves::discard(connection, &mut instance)?;
+        update_instance(connection, &instance, now)?;
     }
 
     for (from, _) in copied_volumes(record)? {
-        spares::discard(tx, from, now)?;
+        spares::discard(connection, from, now)?;
     }
 
     record.state = State::Moved;
@@ -120,44 +120,44 @@ fn land(tx: &Connection, record: &mut Relocation, now: UnixMillis) -> Result<()>
 }
 
 // The checkpoint of a move, if the target has all of it.
-fn whole_copy(tx: &Connection, record: &Relocation) -> Result<Option<CheckpointId>> {
+fn whole_copy(connection: &Connection, record: &Relocation) -> Result<Option<CheckpointId>> {
     let Some(id) = record.checkpoint else {
         return Ok(None);
     };
-    let copy = checkpoints::find(tx, id)?.copy;
+    let copy = checkpoints::find(connection, id)?.copy;
     Ok(copy.is_some_and(|copy| copy.whole).then_some(id))
 }
 
 // Gives up the copies on the target worker.
-fn discard_copies(tx: &Connection, record: &Relocation, now: UnixMillis) -> Result<()> {
+fn discard_copies(connection: &Connection, record: &Relocation, now: UnixMillis) -> Result<()> {
     for id in record
         .volumes
         .iter()
         .flat_map(|volume| [Some(volume.from), volume.to])
         .flatten()
     {
-        spares::discard(tx, id, now)?;
+        spares::discard(connection, id, now)?;
     }
 
     // A save stays what the sandbox may go on from.
     if let Some(id) = record.checkpoint
         && record.saved_at.is_none()
     {
-        checkpoints::copy_to(tx, id, None)?;
+        checkpoints::copy_to(connection, id, None)?;
     }
     Ok(())
 }
 
 // Ends a move that hasn't taken the sandbox away.
 pub(crate) fn give_up(
-    tx: &Connection,
+    connection: &Connection,
     record: &Relocation,
     reason: &str,
     now: UnixMillis,
 ) -> Result<()> {
-    discard_copies(tx, record, now)?;
+    discard_copies(connection, record, now)?;
     update_relocation(
-        tx,
+        connection,
         &Relocation {
             state: State::Failed {
                 reason: reason.to_owned(),
@@ -171,7 +171,7 @@ pub(crate) fn give_up(
 // Starts the sandbox on the worker it is on now, from its memory if it brought
 // that along.
 fn start(
-    tx: &Connection,
+    connection: &Connection,
     home: Option<ProjectId>,
     record: &Relocation,
     instance: &Instance,
@@ -180,38 +180,46 @@ fn start(
 ) -> Result<()> {
     let Some(checkpoint) = record.checkpoint else {
         let request = RequestId::derived(record.request_id, "start");
-        return start_again(tx, instance, candidates, request, Origin::Rollout, now);
+        return start_again(
+            connection,
+            instance,
+            candidates,
+            request,
+            Origin::Rollout,
+            now,
+        );
     };
-    let checkpoint = checkpoints::find(tx, checkpoint)?;
-    placement::admit_restart(tx, instance, candidates, now)?;
-    placement::admit_node(tx, instance.worker)?;
+    let checkpoint = checkpoints::find(connection, checkpoint)?;
+    placement::admit_restart(connection, instance, candidates, now)?;
+    placement::admit_node(connection, instance.worker)?;
     let request = wake_request(&checkpoint);
-    checkpoints::restore_in(tx, home, checkpoint, request, Origin::Rollout, now)?;
+    checkpoints::restore_in(connection, home, checkpoint, request, Origin::Rollout, now)?;
     Ok(())
 }
 
 // Runs the sandbox again where it was before the move.
 fn resume(
-    tx: &Connection,
+    connection: &Connection,
     home: Option<ProjectId>,
     record: &Relocation,
     instance: &Instance,
     now: UnixMillis,
 ) -> Result<()> {
-    if !record.wake || lifetime_ended(instance, now) || failure::lost(tx, instance.worker)? {
+    if !record.wake || lifetime_ended(instance, now) || failure::lost(connection, instance.worker)?
+    {
         return Ok(());
     }
 
     let request = RequestId::derived(record.request_id, "return");
-    let resumable = checkpoints::resumable(tx, instance)?
+    let resumable = checkpoints::resumable(connection, instance)?
         .filter(|checkpoint| matches!(checkpoint.state, checkpoint::State::Ready));
     match resumable {
         Some(checkpoint) => {
-            checkpoints::restore_in(tx, home, checkpoint, request, Origin::Rollout, now)?;
+            checkpoints::restore_in(connection, home, checkpoint, request, Origin::Rollout, now)?;
         }
         None => {
             request_in_transaction(
-                tx,
+                connection,
                 home,
                 instance.id,
                 request,

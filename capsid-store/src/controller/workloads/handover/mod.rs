@@ -22,11 +22,11 @@ use crate::{
 // The instance whose attempt holds the claim of the ledger that `workload`'s
 // `[disruption]` names, as the ledger's sequencer last reported; it stops
 // after the other replicas.
-pub(crate) fn holder(tx: &Connection, workload: &Workload) -> Result<Option<InstanceId>> {
+pub(crate) fn holder(connection: &Connection, workload: &Workload) -> Result<Option<InstanceId>> {
     let Some(name) = &workload.disruption.ledger else {
         return Ok(None);
     };
-    let ledger: Option<Ledger> = named::get_in(tx, workload.project, name)?;
+    let ledger: Option<Ledger> = named::get_in(connection, workload.project, name)?;
     Ok(match ledger.and_then(|ledger| ledger.reported?.holder) {
         Some(Writer::Attempt { instance, .. }) => Some(instance),
         _ => None,
@@ -62,19 +62,19 @@ fn reason(workload: &Workload, request: RequestId) -> Option<StopReason> {
 // workload. The first time it may not, the instance records the handover,
 // which its worker tells it of.
 fn gate(
-    tx: &Connection,
+    connection: &Connection,
     id: InstanceId,
     now: UnixMillis,
     reason: impl FnOnce(&Workload) -> Option<StopReason>,
 ) -> Result<bool> {
-    let mut instance = instances::find(tx, id)?;
+    let mut instance = instances::find(connection, id)?;
     if instance.desired != DesiredState::Running
         || !matches!(instance.observed, ObservedState::Running { .. })
     {
         return Ok(true);
     }
 
-    let Some(workload) = get_owner(tx, id)? else {
+    let Some(workload) = get_owner(connection, id)? else {
         return Ok(true);
     };
     let handover_ms = workload.disruption.handover_ms;
@@ -82,7 +82,7 @@ fn gate(
         return Ok(true);
     };
     // Nobody there can answer.
-    if handover_ms == 0 || failure::unavailable(tx, instance.worker)?.is_some() {
+    if handover_ms == 0 || failure::unavailable(connection, instance.worker)?.is_some() {
         return Ok(true);
     }
 
@@ -95,7 +95,7 @@ fn gate(
         deadline: now.after(handover_ms),
         answered: false,
     });
-    update_instance(tx, &instance, now)?;
+    update_instance(connection, &instance, now)?;
     Ok(false)
 }
 

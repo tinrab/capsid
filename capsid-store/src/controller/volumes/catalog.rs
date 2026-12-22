@@ -186,9 +186,13 @@ impl NewVolume {
 }
 
 // Records an allocation on a worker that takes new ones.
-pub(crate) fn insert_new(tx: &Connection, new: NewVolume, now: UnixMillis) -> Result<Volume> {
-    placement::admit_node(tx, new.worker)?;
-    records::ensure_capacity(tx, COUNT_ON_WORKER, [new.worker], CAPACITY, || {
+pub(crate) fn insert_new(
+    connection: &Connection,
+    new: NewVolume,
+    now: UnixMillis,
+) -> Result<Volume> {
+    placement::admit_node(connection, new.worker)?;
+    records::ensure_capacity(connection, COUNT_ON_WORKER, [new.worker], CAPACITY, || {
         StoreError::quota_exceeded(
             "worker volume catalogue is full, including retained removal records",
         )
@@ -210,22 +214,26 @@ pub(crate) fn insert_new(tx: &Connection, new: NewVolume, now: UnixMillis) -> Re
         spec: new.spec,
         state: State::Creating,
     };
-    insert_volume(tx, &volume, now)?;
+    insert_volume(connection, &volume, now)?;
     Ok(volume)
 }
 
 // Records an allocation under a free name that its worker formats, or fills
 // from a backup.
-pub(crate) fn provision(tx: &Connection, new: NewVolume, now: UnixMillis) -> Result<Volume> {
-    named::ensure_free::<Volume>(tx, new.project, new.spec.name.as_str())?;
+pub(crate) fn provision(
+    connection: &Connection,
+    new: NewVolume,
+    now: UnixMillis,
+) -> Result<Volume> {
+    named::ensure_free::<Volume>(connection, new.project, new.spec.name.as_str())?;
     records::ensure_capacity(
-        tx,
+        connection,
         COUNT_PROVISIONING,
         [new.worker],
         MAX_PROVISIONING_JOBS,
         || StoreError::busy("volume provisioning capacity is busy"),
     )?;
-    insert_new(tx, new, now)
+    insert_new(connection, new, now)
 }
 
 fn admit_size(
@@ -475,7 +483,7 @@ pub(crate) struct Fork<'a> {
 // replica, after the claim each mount is for; the fork's restore fills them. A
 // name in use refuses the fork.
 pub(crate) fn create_fork_volumes(
-    tx: &Connection,
+    connection: &Connection,
     fork: Fork<'_>,
     spec: &mut InstanceSpec,
     now: UnixMillis,
@@ -494,14 +502,14 @@ pub(crate) fn create_fork_volumes(
             Some(claim) => claim.owner.volume_name()?,
             None => Name::create(format!("{}-{}", spec.name, volume.name))?,
         };
-        admit_size(tx, fork.home, fork.project, volume.size_mib)?;
+        admit_size(connection, fork.home, fork.project, volume.size_mib)?;
         let (owner, backups) = match claim {
             Some(claim) => (Some(claim.owner), claim.backups),
             None => (None, None),
         };
-        named::ensure_free::<Volume>(tx, fork.project, volume.name.as_str())?;
+        named::ensure_free::<Volume>(connection, fork.project, volume.name.as_str())?;
         let created = insert_new(
-            tx,
+            connection,
             NewVolume {
                 id: VolumeId::new(),
                 project: fork.project,
