@@ -266,6 +266,7 @@ const CONTENTS: &[Content] = &[
         held: held!("sandbox_pools", "name", "name IS NOT NULL"),
         record: Some(record!(Pool, Pool, "sandbox_pools", "name IS NOT NULL")),
         purge: |store, purge| {
+            let now = purge.now;
             purge.each(
                 store,
                 ids!(
@@ -278,7 +279,7 @@ const CONTENTS: &[Content] = &[
                         request_id,
                         change: Change::Remove { force: true },
                     };
-                    store.put_pool(id, change)
+                    store.change_pool(id, &change, now)
                 },
             )
         },

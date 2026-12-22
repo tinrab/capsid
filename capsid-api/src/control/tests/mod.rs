@@ -544,13 +544,14 @@ impl World {
             "name":"agents","image":"python","resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
         }))?;
         core.store.deploy_pool(
-            &pool::DeployRequest {
+            Valid::create(pool::DeployRequest {
                 request_id: RequestId::new(),
                 spec: pool_spec.clone(),
                 recreate: false,
-            },
+            })?,
             format!("sha256:{}", "c".repeat(64)).parse()?,
             spec("agents"),
+            UnixMillis::now(),
         )?;
         let claim_request = ClaimRequest {
             wait_ms: Some(5000),
@@ -558,7 +559,7 @@ impl World {
         };
         let claim = core.store.claim_pool(
             "agents",
-            claim_request.clone(),
+            Valid::create(claim_request.clone())?,
             &BTreeSet::new(),
             UnixMillis::now(),
         )?;

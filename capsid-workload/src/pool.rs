@@ -103,7 +103,7 @@ fn poll_member(context: &mut Context<'_>, record: &Pool, mut member: Member) -> 
             next.failures = 0;
             next.blocked = None;
             next.retry_at = None;
-            context.store.observe_pool(&current, &next)?;
+            context.store.observe_pool(&current, &next, context.wall)?;
         }
         return Ok(());
     }
@@ -226,7 +226,7 @@ fn finish(context: &mut Context<'_>, record: &Pool) -> Result<()> {
         let mut next = current.clone();
         next.state = State::Removed;
         next.blocked = None;
-        context.store.observe_pool(&current, &next)?;
+        context.store.observe_pool(&current, &next, context.wall)?;
     } else if current.state == State::Active {
         for _ in 0..MAX_STARTING {
             if context
@@ -255,7 +255,7 @@ fn fail_member(context: &mut Context<'_>, record: &Pool, member: &Member) -> Res
     } else {
         "member launch or readiness failed; replenishment backing off".to_owned()
     });
-    context.store.observe_pool(&current, &next)?;
+    context.store.observe_pool(&current, &next, context.wall)?;
     Ok(())
 }
 
@@ -264,7 +264,7 @@ mod tests {
     use capsid_controller::testing;
     use capsid_core::testing::Result;
     use capsid_host::StateRoot;
-    use capsid_model::{RequestId, pool::DeployRequest};
+    use capsid_model::{RequestId, Valid, pool::DeployRequest};
     use capsid_store::testing::{image_id, spec};
 
     use super::*;
@@ -282,9 +282,12 @@ mod tests {
             }))?,
             recreate: false,
         };
-        let pool = core
-            .store
-            .deploy_pool(&request, image_id('c'), spec("agents"))?;
+        let pool = core.store.deploy_pool(
+            Valid::create(request)?,
+            image_id('c'),
+            spec("agents"),
+            UnixMillis::now(),
+        )?;
         for _ in 0..2 {
             poll(&mut core.context()?)?;
         }

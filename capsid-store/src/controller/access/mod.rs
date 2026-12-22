@@ -720,7 +720,7 @@ impl ControllerStore {
 
     // The pool a claim belongs to: a claim is reached through its pool.
     pub fn resolve_claim(&self, target: &str) -> Result<Resolved> {
-        self.resolve_record(ObjectKind::Pool, Resource::Pool, CLAIM, target)
+        self.resolve_record(ObjectKind::Pool, Resource::PoolClaim, CLAIM, target)
     }
 
     fn resolve_record(

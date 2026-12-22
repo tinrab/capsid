@@ -2,11 +2,11 @@ mod catalogue;
 mod claims;
 mod members;
 
-use capsid_database::{Resource, Result, StoreError, records};
+use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     PoolId, ProjectId, RequestId,
     event::{Detail, Kind as EventKind},
-    pool::{self, Pool, State},
+    pool::{self, Change, Pool, State},
     time::UnixMillis,
 };
 use rusqlite::{Connection, params};
@@ -27,17 +27,30 @@ pub(crate) use self::{
 
 const UPDATE_POOL: &str = "UPDATE sandbox_pools SET name = ?2, record = ?3 WHERE id = ?1";
 
-const CLAIMS: &str = "
+const COUNT_PROJECT_CLAIMS: &str = "
     SELECT COUNT(*) FROM pool_claims c JOIN sandbox_pools p ON p.id = c.pool
     WHERE p.project = ?1";
 
 const CLAIM_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM pool_claims WHERE request = ?1)";
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Receipt {
-    pool: PoolId,
-    input: String,
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Receipt {
+    Deploy {
+        pool: PoolId,
+
+        spec: Box<pool::Spec>,
+
+        recreate: bool,
+    },
+
+    Change {
+        pool: PoolId,
+
+        target: String,
+
+        change: Change,
+    },
 }
 
 named::named!(Pool {
@@ -99,7 +112,7 @@ fn find(connection: &Connection, id: PoolId) -> Result<Pool> {
     named::find_id::<Pool>(connection, &id)
 }
 
-fn update_pool(connection: &Connection, record: &Pool) -> Result<()> {
+fn update_pool(connection: &Connection, record: &Pool, now: UnixMillis) -> Result<()> {
     let before: Pool = named::find_id(connection, &record.id)?;
     records::update(
         connection,
@@ -112,45 +125,68 @@ fn update_pool(connection: &Connection, record: &Pool) -> Result<()> {
         Resource::Pool,
         record.id,
     )?;
-    events::record(connection, Some(&before), record, UnixMillis::now())
+    events::record(connection, Some(&before), record, now)
 }
 
 // A project's pool receipts and the claims on its pools share one request
 // budget.
-fn budget(connection: &Connection, project: ProjectId) -> Result<()> {
-    let claims = records::count(connection, CLAIMS, [project])?;
+fn check_budget(connection: &Connection, project: ProjectId, now: UnixMillis) -> Result<()> {
+    let claims = records::count(connection, COUNT_PROJECT_CLAIMS, [project])?;
     receipts::ensure_capacity(
         connection,
         RequestKind::Pool,
         Scope::Project(project),
         claims,
         u64::from(pool::MAX_REQUESTS),
+        now,
     )
 }
 
-fn previous(
+fn replay(
     connection: &Connection,
     scope: Scope,
     request: RequestId,
-    input: &str,
+    select: impl FnOnce(Receipt) -> Option<PoolId>,
 ) -> Result<Option<Pool>> {
-    let replayed = receipts::replay(
-        connection,
-        scope,
-        RequestKind::Pool,
-        request,
-        |old: Receipt| (old.input == input).then_some(old.pool),
-    )?;
-    if let Some(pool) = replayed {
+    if let Some(pool) = receipts::replay(connection, scope, RequestKind::Pool, request, select)? {
         return find(connection, pool).map(Some);
     }
 
     if records::exists(connection, CLAIM_EXISTS, [request])? {
-        return Err(StoreError::conflict(
-            "request ID already belongs to a pool claim",
-        ));
+        return Err(RequestKind::Pool.reused());
     }
     Ok(None)
+}
+
+fn replay_deploy(
+    connection: &Connection,
+    scope: Scope,
+    request: &pool::DeployRequest,
+) -> Result<Option<Pool>> {
+    replay(connection, scope, request.request_id, |old| match old {
+        Receipt::Deploy {
+            pool,
+            spec,
+            recreate,
+        } => (*spec == request.spec && recreate == request.recreate).then_some(pool),
+        Receipt::Change { .. } => None,
+    })
+}
+
+fn replay_change(
+    connection: &Connection,
+    scope: Scope,
+    target: &Target<PoolId>,
+    request: &pool::ChangeRequest,
+) -> Result<Option<Pool>> {
+    replay(connection, scope, request.request_id, |old| match old {
+        Receipt::Change {
+            pool,
+            target: original,
+            change,
+        } => (target.matches(&pool, &original) && change == request.change).then_some(pool),
+        Receipt::Deploy { .. } => None,
+    })
 }
 
 #[cfg(test)]

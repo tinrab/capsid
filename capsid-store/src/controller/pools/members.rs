@@ -20,9 +20,9 @@ use crate::controller::{
     runs::OwnedLaunch,
 };
 
-const MEMBERS: &str = "SELECT record FROM pool_members WHERE pool = ?1 ORDER BY rowid";
+const LIST_MEMBERS: &str = "SELECT record FROM pool_members WHERE pool = ?1 ORDER BY rowid";
 
-const MEMBER: &str = "SELECT record FROM pool_members WHERE request = ?1";
+const MEMBER_BY_REQUEST: &str = "SELECT record FROM pool_members WHERE request = ?1";
 
 const MEMBER_POOL: &str = "SELECT pool FROM pool_members WHERE request = ?1";
 
@@ -33,13 +33,13 @@ const UPDATE_MEMBER: &str = "UPDATE pool_members SET record = ?2 WHERE request =
 const COMPARE_MEMBER: &str =
     "UPDATE pool_members SET record = ?2 WHERE request = ?1 AND record = ?3";
 
-const LIVE_MEMBERS: &str =
+const COUNT_LIVE_MEMBERS: &str =
     "SELECT COUNT(*) FROM pool_members WHERE json_extract(record, '$.state.kind') <> 'removed'";
 
 const INSERT_MEMBER: &str = "INSERT INTO pool_members (request, pool, record) VALUES (?1, ?2, ?3)";
 
 pub(crate) fn members(connection: &Connection, pool: PoolId) -> Result<Vec<Member>> {
-    records::list(connection, MEMBERS, [pool])
+    records::list(connection, LIST_MEMBERS, [pool])
 }
 
 pub(crate) fn update_member(connection: &Connection, member: &Member) -> Result<()> {
@@ -47,7 +47,7 @@ pub(crate) fn update_member(connection: &Connection, member: &Member) -> Result<
         connection,
         UPDATE_MEMBER,
         params![member.run_request, records::encode(member)?],
-        Resource::Pool,
+        Resource::PoolMember,
         member.run_request,
     )
 }
@@ -71,7 +71,13 @@ fn compare_member(connection: &Connection, old: &Member, next: &Member) -> Resul
 }
 
 pub(crate) fn member(connection: &Connection, request: RequestId) -> Result<Member> {
-    records::find(connection, MEMBER, [request], Resource::Pool, request)
+    records::find(
+        connection,
+        MEMBER_BY_REQUEST,
+        [request],
+        Resource::PoolMember,
+        request,
+    )
 }
 
 fn waits(member: &Member) -> bool {
@@ -267,7 +273,7 @@ impl ControllerStore {
             return Ok(None);
         }
 
-        records::ensure_capacity(&tx, LIVE_MEMBERS, [], pool::MAX_LIVE_MEMBERS, || {
+        records::ensure_capacity(&tx, COUNT_LIVE_MEMBERS, [], pool::MAX_LIVE_MEMBERS, || {
             StoreError::quota_exceeded("the cluster holds its maximum of pool members")
         })?;
 
@@ -361,8 +367,7 @@ impl ControllerStore {
         next.state = state;
         let tx = self.connection.write()?;
         compare_member(&tx, old, &next)?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     pub fn pool_readiness_deadline(

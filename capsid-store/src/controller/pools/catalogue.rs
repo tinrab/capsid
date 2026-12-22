@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
-    InstanceSpec, ObservedState, PoolId, Validate,
+    InstanceSpec, ObservedState, PoolId, Valid, Validate as _,
     pool::{self, Change, ClaimState, Inspection, MemberInspection, MemberState, Pool, State},
     project::Limit,
     run::{self, RunStage},
@@ -15,13 +15,15 @@ use crate::{
     controller::{
         ControllerStore, datasets, events,
         instances::{INSTANCE_BY_CREATION, get_intent},
-        pools::{Receipt, budget, claims, find, members, previous, update_pool},
+        pools::{
+            Receipt, check_budget, claims, find, members, replay_change, replay_deploy, update_pool,
+        },
         projects::{policy, quota},
     },
     conversion::to_u32,
     named,
     receipts::{self, RequestKind},
-    scope::in_scope,
+    scope::{Scope, in_scope},
 };
 
 const LIST_POOLS: &str = concat!(
@@ -33,15 +35,9 @@ const LIST_POOLS: &str = concat!(
     ORDER BY rowid"
 );
 
-const NAMED_POOL: &str = "SELECT record FROM sandbox_pools WHERE name = ?1 AND project = ?2";
-
 const INSERT_POOL: &str = "
     INSERT INTO sandbox_pools (id, name, record, project)
     VALUES (?1, ?2, ?3, json_extract(?3, '$.project'))";
-
-fn deploy_input(request: &pool::DeployRequest) -> Result<String> {
-    records::encode(&(&request.spec, request.recreate))
-}
 
 impl ControllerStore {
     pub fn list_pools(&self) -> Result<Vec<Pool>> {
@@ -53,35 +49,34 @@ impl ControllerStore {
     }
 
     pub fn replay_deploy_pool(&self, request: &pool::DeployRequest) -> Result<Option<Pool>> {
-        previous(
-            &self.connection,
-            self.scope,
-            request.request_id,
-            &deploy_input(request)?,
-        )
+        replay_deploy(&self.connection, self.scope, request)
     }
 
     // Creates the pool, or changes the one with its name. Members that wait are
     // replaced when the change concerns what they run.
     pub fn deploy_pool(
         &mut self,
-        request: &pool::DeployRequest,
+        request: Valid<pool::DeployRequest>,
         manifest: ContentDigest,
         mut sandbox: InstanceSpec,
+        now: UnixMillis,
     ) -> Result<Pool> {
-        request.spec.validate()?;
+        let request = request.into_inner();
         let project = self.project();
-        let input = deploy_input(request)?;
         let tx = self.connection.write()?;
-        if let Some(record) = previous(&tx, self.scope, request.request_id, &input)? {
+        if let Some(record) = replay_deploy(&tx, self.scope, &request)? {
             return Ok(record);
         }
 
-        budget(&tx, project)?;
+        check_budget(&tx, project, now)?;
         policy::check(&tx, self.home, project, &sandbox)?;
         datasets::pin(&tx, project, &mut sandbox.datasets)?;
         let spec = request.spec.clone();
-        let existing: Option<Pool> = records::get(&tx, NAMED_POOL, params![&spec.name, project])?;
+        let existing: Option<Pool> = named::get_named(
+            &tx,
+            Scope::Project(project),
+            &Target::Name(spec.name.to_string()),
+        )?;
         let record = if let Some(mut record) = existing {
             if matches!(record.state, State::Removing | State::Removed) {
                 return Err(StoreError::conflict(
@@ -102,7 +97,7 @@ impl ControllerStore {
             record.failures = 0;
             record.retry_at = None;
             record.blocked = None;
-            update_pool(&tx, &record)?;
+            update_pool(&tx, &record, now)?;
             if request.recreate {
                 for member in members::members(&tx, record.id)? {
                     if matches!(member.state, MemberState::Starting | MemberState::Ready) {
@@ -133,13 +128,14 @@ impl ControllerStore {
                 INSERT_POOL,
                 params![record.id, record.spec.name, records::encode(&record)?],
             )?;
-            events::record(&tx, None, &record, UnixMillis::now())?;
+            events::record(&tx, None, &record, now)?;
             record
         };
 
-        let receipt = Receipt {
+        let receipt = Receipt::Deploy {
             pool: record.id,
-            input,
+            spec: Box::new(request.spec),
+            recreate: request.recreate,
         };
         receipts::insert(
             &tx,
@@ -147,25 +143,26 @@ impl ControllerStore {
             RequestKind::Pool,
             request.request_id,
             &receipt,
+            now,
         )?;
         tx.commit()?;
         Ok(record)
     }
 
-    pub fn put_pool(
+    pub fn change_pool(
         &mut self,
         target: impl Into<Target<PoolId>>,
-        request: pool::ChangeRequest,
+        request: &pool::ChangeRequest,
+        now: UnixMillis,
     ) -> Result<Pool> {
         let target = target.into();
-        let input = records::encode(&(target.to_string(), &request.change))?;
         let tx = self.connection.write()?;
-        if let Some(record) = previous(&tx, self.scope, request.request_id, &input)? {
+        if let Some(record) = replay_change(&tx, self.scope, &target, request)? {
             return Ok(record);
         }
 
         let mut record: Pool = named::find_named(&tx, self.scope, &target)?;
-        budget(&tx, record.project)?;
+        check_budget(&tx, record.project, now)?;
         if matches!(record.state, State::Removing | State::Removed)
             && !matches!(request.change, Change::Remove { .. })
         {
@@ -198,10 +195,11 @@ impl ControllerStore {
             }
         }
 
-        update_pool(&tx, &record)?;
-        let receipt = Receipt {
+        update_pool(&tx, &record, now)?;
+        let receipt = Receipt::Change {
             pool: record.id,
-            input,
+            target: target.to_string(),
+            change: request.change.clone(),
         };
         receipts::insert(
             &tx,
@@ -209,6 +207,7 @@ impl ControllerStore {
             RequestKind::Pool,
             request.request_id,
             &receipt,
+            now,
         )?;
         tx.commit()?;
         Ok(record)
@@ -288,14 +287,13 @@ impl ControllerStore {
         })
     }
 
-    pub fn observe_pool(&mut self, old: &Pool, next: &Pool) -> Result<()> {
+    pub fn observe_pool(&mut self, old: &Pool, next: &Pool, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         if records::encode(&find(&tx, old.id)?)? != records::encode(old)? {
             return Err(StoreError::conflict("pool observation was superseded"));
         }
 
-        update_pool(&tx, next)?;
-        tx.commit()?;
-        Ok(())
+        update_pool(&tx, next, now)?;
+        tx.commit()
     }
 }

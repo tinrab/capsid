@@ -507,13 +507,14 @@ fn test_a_pool_member_runs_in_its_pools_project() -> Result {
     }))?;
     let sandbox = testing::spec("agents");
     let pool = store.deploy_pool(
-        &pool::DeployRequest {
+        Valid::create(pool::DeployRequest {
             request_id: RequestId::new(),
             spec,
             recreate: false,
-        },
+        })?,
         format!("sha256:{}", "c".repeat(64)).parse()?,
         sandbox,
+        UnixMillis::from_ms(1),
     )?;
 
     // The controller loop that fills the pool has no project of its own.

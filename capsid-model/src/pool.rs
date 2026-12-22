@@ -214,6 +214,12 @@ pub struct DeployRequest {
     pub recreate: bool,
 }
 
+impl Validate for DeployRequest {
+    fn validate(&self) -> Result<()> {
+        self.spec.validate()
+    }
+}
+
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
