@@ -8,9 +8,9 @@ use std::{
 };
 
 use capsid_authority::{Authority, Commits};
-use capsid_core::testing::Result;
+use capsid_core::{testing::Result, uuid::Uuid};
 use capsid_host::{StateRoot, secret::Keyring};
-use capsid_model::{OperationKind, RequestId, time::UnixMillis};
+use capsid_model::{OperationKind, RequestId, SecretId, time::UnixMillis};
 use capsid_protocol::secrets::{HeldSecret, SecretValue, SecretValues, SecretsRequest};
 use capsid_store::testing::{keyring, new_instance, node, spec};
 use tokio::time;
@@ -100,7 +100,7 @@ fn delivered(stored: bool) -> GuestReply {
             "token".to_owned(),
             SecretValue {
                 held: HeldSecret {
-                    id: Default::default(),
+                    id: SecretId::from_uuid(Uuid::nil()),
                     revision: NonZeroU64::MIN,
                 },
                 value: b"value".to_vec(),

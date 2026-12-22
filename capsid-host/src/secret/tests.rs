@@ -21,8 +21,12 @@ fn project(id: u128) -> ProjectId {
     ProjectId::from_uuid(Uuid::from_u128(id))
 }
 
+fn secret(id: u128) -> SecretId {
+    SecretId::from_uuid(Uuid::from_u128(id))
+}
+
 fn context() -> Result<Context> {
-    Context::value(authority(1), project(5), Uuid::from_u128(2), 1, 1)
+    Context::value(authority(1), project(5), secret(2), 1, 1)
 }
 
 fn key() -> Result<SealingKey> {
@@ -76,13 +80,14 @@ fn test_every_changed_envelope_byte_is_rejected() -> testing::Result {
 #[test]
 fn test_every_context_field_and_purpose_is_authenticated_independently() -> testing::Result {
     let key = key()?;
-    let (authority, stranger, secret) = (authority(1), authority(3), Uuid::from_u128(2));
+    let (authority, stranger) = (authority(1), authority(3));
+    let (secret, another) = (secret(2), secret(3));
     let (project, other) = (project(5), project(3));
     let envelope = key.seal(context()?, b"credential")?;
     for changed in [
         Context::value(stranger, project, secret, 1, 1)?,
         Context::value(authority, other, secret, 1, 1)?,
-        Context::value(authority, project, Uuid::from_u128(3), 1, 1)?,
+        Context::value(authority, project, another, 1, 1)?,
         Context::value(authority, project, secret, 2, 1)?,
         Context::value(authority, project, secret, 1, 2)?,
         Context::project_key(authority, project, 1, 1)?,
@@ -203,7 +208,8 @@ fn test_empty_and_maximum_binary_values_round_trip_and_oversize_is_rejected() ->
 
 #[test]
 fn test_zero_context_identities_and_numbers_are_rejected() {
-    let (authority, secret) = (authority(1), Uuid::from_u128(2));
+    let authority = authority(1);
+    let (secret, unset) = (secret(2), secret(0));
     let (project, zero) = (project(5), project(0));
     assert!(
         Context::value(
@@ -216,7 +222,7 @@ fn test_zero_context_identities_and_numbers_are_rejected() {
         .is_err()
     );
     assert!(Context::value(authority, zero, secret, 1, 1).is_err());
-    assert!(Context::value(authority, project, Uuid::nil(), 1, 1).is_err());
+    assert!(Context::value(authority, project, unset, 1, 1).is_err());
     assert!(Context::value(authority, project, secret, 0, 1).is_err());
     assert!(Context::value(authority, project, secret, 1, 0).is_err());
     assert!(Context::term(authority, 0).is_err());
@@ -317,7 +323,7 @@ fn test_explicit_key_creation_is_private_random_and_never_replaces_existing_path
 fn test_reference_text_round_trips_and_rejects_invalid_or_unsupported_selections() -> testing::Result
 {
     let reference = SecretReference {
-        id: Uuid::from_u128(4),
+        id: secret(4),
         revision: NonZeroU64::MIN,
     };
     assert_eq!(reference.to_string().parse::<SecretReference>()?, reference);

@@ -1,10 +1,9 @@
 use std::{fmt, num::NonZeroU64, str::FromStr};
 
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::{
-    Name,
+    EgressId, Name,
     error::{Error, Result},
     revision,
 };
@@ -39,7 +38,7 @@ pub struct Allowance {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PolicyReference {
-    pub id: Uuid,
+    pub id: EgressId,
 
     pub revision: NonZeroU64,
 }
@@ -55,13 +54,16 @@ impl FromStr for PolicyReference {
 
     fn from_str(value: &str) -> Result<Self> {
         let (id, revision) = revision::parse(value, "egress policy")?;
-        Ok(Self { id, revision })
+        Ok(Self {
+            id: EgressId::from_uuid(id),
+            revision,
+        })
     }
 }
 
 impl PolicyReference {
     pub fn is_valid(&self) -> bool {
-        revision::is_valid(self.id, self.revision)
+        revision::is_valid(self.id.as_uuid(), self.revision)
     }
 }
 
@@ -177,9 +179,10 @@ mod tests {
 
     #[test]
     fn test_private_backends_never_reach_more_than_their_caller() {
+        let id = EgressId::new();
         let reference = |revision| {
             EgressPolicy::Restricted(PolicyReference {
-                id: Uuid::from_u128(1),
+                id,
                 revision: NonZeroU64::new(revision).unwrap_or(NonZeroU64::MIN),
             })
         };
@@ -209,7 +212,7 @@ mod tests {
     #[test]
     fn test_a_policy_parses_from_its_display() -> Result {
         let reference = PolicyReference {
-            id: Uuid::from_u128(1),
+            id: EgressId::new(),
             revision: NonZeroU64::MIN,
         };
         for policy in [

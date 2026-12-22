@@ -5,8 +5,8 @@ use capsid_core::testing::Result;
 use capsid_egress::access::{BrokerRoute, Destination, Limits, Operation, Permission, Policy};
 use capsid_host::StateRoot;
 use capsid_model::{
-    EgressPolicy, InstanceSpec, NamedCreation, PolicyReference, PreparationId, RunSpec,
-    SecretReference,
+    EgressId, EgressPolicy, InstanceSpec, NamedCreation, PolicyReference, PreparationId, RunSpec,
+    SecretId, SecretReference,
     run::RunSource,
     time::UnixMillis,
     workload::{AcquisitionState, Spec},
@@ -199,7 +199,7 @@ fn test_broker_publication_requires_a_retained_secret_and_pins_its_revision() ->
         methods: vec!["POST".into()],
         paths: vec!["/v1/messages".into()],
         secret: SecretReference {
-            id: Uuid::new_v4(),
+            id: SecretId::new(),
             revision: NonZeroU64::MIN,
         },
         credential_header: "authorization".into(),
@@ -390,7 +390,7 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
 fn test_missing_or_wrong_kind_policies_cannot_reserve_run_or_workload_intent() -> Result {
     let mut store = testing::store()?;
     let selected = PolicyReference {
-        id: Uuid::new_v4(),
+        id: EgressId::new(),
         revision: NonZeroU64::MIN,
     };
     let run: RunSpec = serde_json::from_value(serde_json::json!({

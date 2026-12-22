@@ -7,8 +7,8 @@ use capsid_host::secret::{
     Context, Keyring, LaunchEnvironment, MAX_SECRET_BYTES, SealingKey, Value,
 };
 use capsid_model::{
-    AuthorityEpoch, Instance, ProjectId, RequestId, SECRET_NAME, SecretBindings, SecretReference,
-    WorkloadId,
+    AuthorityEpoch, Instance, ProjectId, RequestId, SECRET_NAME, SecretBindings, SecretId,
+    SecretReference, WorkloadId,
     api::{Dependents, SecretInspection, SecretMetadata},
     project::Limit,
     time::UnixMillis,
@@ -20,7 +20,6 @@ use capsid_protocol::secrets::{
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::{
     controller::{
@@ -137,13 +136,17 @@ pub(crate) fn get(
     name: &str,
 ) -> Result<Option<SecretMetadata>> {
     let row = records::row(connection, SECRET_BY_NAME, params![name, project], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?, row.get(2)?))
+        Ok((
+            row.get::<_, SecretId>(0)?,
+            row.get::<_, u64>(1)?,
+            row.get(2)?,
+        ))
     })?;
     row.map(|(id, revision, shared)| {
         Ok(SecretMetadata {
             project,
             name: name.to_owned(),
-            reference: reference(&id, revision)?,
+            reference: reference(id, revision)?,
             shared,
         })
     })
@@ -158,11 +161,9 @@ pub(crate) fn find(
     get(connection, project, name)?.ok_or_else(|| StoreError::missing(Resource::Secret, name))
 }
 
-fn reference(id: &str, revision: u64) -> Result<SecretReference> {
+fn reference(id: SecretId, revision: u64) -> Result<SecretReference> {
     Ok(SecretReference {
-        id: Uuid::parse_str(id).map_err(|error| {
-            StoreError::corrupt("stored secret identity is corrupt").with_source(error)
-        })?,
+        id,
         revision: NonZeroU64::new(revision)
             .ok_or_else(|| StoreError::corrupt("stored secret revision is corrupt"))?,
     })
@@ -218,7 +219,7 @@ fn resolve(
     let (project, generation, envelope) = records::row(
         connection,
         GET_REVISION_ENVELOPE,
-        params![reference.id.to_string(), reference.revision, scope.glob()],
+        params![reference.id, reference.revision, scope.glob()],
         |row| {
             Ok((
                 row.get::<_, ProjectId>(0)?,
@@ -276,11 +277,7 @@ fn bound(
     let reference = match binding.revision {
         Some(revision) => {
             let id = current.reference.id;
-            if !records::exists(
-                connection,
-                REVISION_EXISTS,
-                params![id.to_string(), revision],
-            )? {
+            if !records::exists(connection, REVISION_EXISTS, params![id, revision])? {
                 return Err(StoreError::conflict(format!(
                     "secret {} has no revision {revision}",
                     binding.secret
@@ -337,7 +334,7 @@ fn heir_services(connection: &Connection, secret: &SecretMetadata) -> Result<Vec
 
 // Drops the revisions past the newest `MAX_REVISIONS` that nothing names.
 fn prune_revisions(connection: &Connection, name: &str, newest: SecretReference) -> Result<()> {
-    let id = newest.id.to_string();
+    let id = newest.id;
     let last = newest.revision.get().saturating_sub(MAX_REVISIONS);
     let old: Vec<u64> = records::values(connection, LIST_OLD_REVISIONS, params![id, last])?;
     for revision in old {
@@ -455,7 +452,7 @@ impl ControllerStore {
             Ok((
                 row.get::<_, ProjectId>(0)?,
                 row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
+                row.get::<_, SecretId>(2)?,
                 row.get::<_, u64>(3)?,
                 row.get::<_, bool>(4)?,
             ))
@@ -465,7 +462,7 @@ impl ControllerStore {
                 Ok(SecretMetadata {
                     project,
                     name,
-                    reference: reference(&id, revision)?,
+                    reference: reference(id, revision)?,
                     shared,
                 })
             })
@@ -484,7 +481,9 @@ impl ControllerStore {
         let project = self.project();
         SECRET_NAME.validate(name)?;
         if plaintext.len() > MAX_SECRET_BYTES {
-            return Err(StoreError::invalid("secret exceeds 64 KiB"));
+            return Err(StoreError::invalid(format!(
+                "a secret holds at most {MAX_SECRET_BYTES} bytes"
+            )));
         }
 
         let root = keyring.root()?;
@@ -519,7 +518,7 @@ impl ControllerStore {
         let (id, revision) = match (current, expected) {
             (None, None) => {
                 quota::admit_record(&tx, self.home, project, Limit::Secrets)?;
-                (Uuid::new_v4(), 1)
+                (SecretId::new(), 1)
             }
             (Some(current), Some(expected)) if current.reference == expected => {
                 let next = records::next_sequence(expected.revision.get(), "secret revision")?;
@@ -548,15 +547,11 @@ impl ControllerStore {
             plaintext,
         )?;
 
-        records::execute(
-            &tx,
-            PUT_SECRET,
-            params![id.to_string(), name, revision, project],
-        )?;
+        records::execute(&tx, PUT_SECRET, params![id, name, revision, project])?;
         records::execute(
             &tx,
             INSERT_REVISION,
-            params![id.to_string(), revision, generation, envelope],
+            params![id, revision, generation, envelope],
         )?;
         prune_revisions(&tx, name, reference)?;
         let receipt = Receipt {
@@ -587,9 +582,9 @@ impl ControllerStore {
         bindings::ensure_unused(&tx, project, bound_by(&current))?;
         ensure_no_heir_uses(&tx, &current)?;
 
-        let id = current.reference.id.to_string();
-        records::execute(&tx, DELETE_REVISIONS, [&id])?;
-        records::execute(&tx, DELETE_SECRET, [&id])?;
+        let id = current.reference.id;
+        records::execute(&tx, DELETE_REVISIONS, [id])?;
+        records::execute(&tx, DELETE_SECRET, [id])?;
         tx.commit()?;
         Ok(current)
     }
@@ -618,7 +613,7 @@ impl ControllerStore {
         records::update(
             &tx,
             UPDATE_SECRET_SHARED,
-            params![current.reference.id.to_string(), shared],
+            params![current.reference.id, shared],
             Resource::Secret,
             name,
         )?;

@@ -2,11 +2,11 @@ use std::collections::BTreeSet;
 
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    BucketId, DatasetId, IssuerId, LedgerId, ProjectId, WorkloadId, api::Dependents,
+    BucketId, DatasetId, EgressId, IssuerId, LedgerId, ProjectId, SecretId, WorkloadId,
+    api::Dependents,
 };
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params, types::FromSql};
-use uuid::Uuid;
 
 // Whether the record of `r` names what ?2 names or ?3 identifies at one of the
 // places in ?4, which are patterns over the path and the key of a value. A
@@ -208,10 +208,10 @@ const BINDING_SERVICES: &str = binding!(
 // Something that other records bind, by its ID.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Bound {
-    Secret(Uuid),
+    Secret(SecretId),
 
     // A network policy or a broker route.
-    Egress(Uuid),
+    Egress(EgressId),
 
     Bucket(BucketId),
 
@@ -237,7 +237,8 @@ impl Bound {
 
     fn id(self) -> String {
         match self {
-            Self::Secret(id) | Self::Egress(id) => id.to_string(),
+            Self::Secret(id) => id.to_string(),
+            Self::Egress(id) => id.to_string(),
             Self::Bucket(id) => id.to_string(),
             Self::Ledger(id) => id.to_string(),
             Self::Issuer(id) => id.to_string(),

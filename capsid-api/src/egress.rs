@@ -11,7 +11,8 @@ use capsid_egress::{
 };
 use capsid_error::Result;
 use capsid_model::{
-    EgressGrantId, IdempotentRequest, PolicyReference, RequestId, access::ObjectKind, api::route,
+    EgressGrantId, EgressId, IdempotentRequest, PolicyReference, RequestId, access::ObjectKind,
+    api::route,
 };
 use serde::Deserialize;
 
@@ -87,7 +88,7 @@ async fn inspect(state: ApiState, Path(name): Path<String>) -> Result<Json<Entry
 
 async fn revision(
     state: ApiState,
-    Path((id, revision)): Path<(uuid::Uuid, NonZeroU64)>,
+    Path((id, revision)): Path<(EgressId, NonZeroU64)>,
 ) -> Result<Json<Entry>> {
     state
         .reply(control::Revision {

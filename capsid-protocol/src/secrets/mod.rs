@@ -9,14 +9,13 @@ use std::{
 
 use capsid_core::units::{KIB, bytes_usize};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 use zeroize::Zeroize;
 
 pub use self::credentials::{
     CredentialBinding, CredentialValue, CredentialValues, CredentialsRequest, Part,
 };
 use crate::{
-    MAX_ENVIRONMENT_VALUE_BYTES, SecretName, Signal,
+    MAX_ENVIRONMENT_VALUE_BYTES, SecretId, SecretName, Signal,
     error::{Error, Result},
     name::FILE_NAME,
 };
@@ -207,7 +206,7 @@ pub fn validate_environment_value(value: &[u8]) -> Result<()> {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct HeldSecret {
-    pub id: Uuid,
+    pub id: SecretId,
 
     pub revision: NonZeroU64,
 }

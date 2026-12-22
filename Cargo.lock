@@ -1354,7 +1354,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-util",
- "uuid",
  "zeroize",
 ]
 
@@ -2218,7 +2217,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
- "uuid",
 ]
 
 [[package]]

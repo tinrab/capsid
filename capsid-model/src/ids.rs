@@ -18,6 +18,7 @@ capsid_core::uuid_id!(
     BucketId,
     UploadId,
     DatasetId,
+    EgressId,
     EgressGrantId,
     OperationId,
     ReplicaId,

@@ -1,8 +1,7 @@
 use capsid_core::len_u64;
-use capsid_database::{Result, StoreError, records};
-use capsid_model::{ProjectId, time::UnixMillis};
+use capsid_database::{Result, records};
+use capsid_model::{EgressId, ProjectId, time::UnixMillis};
 use rusqlite::{Connection, params};
-use uuid::Uuid;
 
 use crate::{
     controller::{
@@ -354,17 +353,14 @@ impl ControllerStore {
 // The removed network policies and broker routes that no launch and no policy
 // resolves any more.
 fn expired_egress(connection: &Connection, horizon: UnixMillis) -> Result<Vec<String>> {
-    let removed: Vec<(String, ProjectId)> =
+    let removed: Vec<(EgressId, ProjectId)> =
         records::rows(connection, EXPIRED_EGRESS, [horizon], |row| {
             Ok((row.get(0)?, row.get(1)?))
         })?;
     let mut expired = Vec::new();
     for (id, project) in removed {
-        let entry = Uuid::parse_str(&id).map_err(|error| {
-            StoreError::corrupt("a stored network entry has no valid ID").with_source(error)
-        })?;
-        if bindings::users(connection, project, Bound::Egress(entry))?.is_empty() {
-            expired.push(id);
+        if bindings::users(connection, project, Bound::Egress(id))?.is_empty() {
+            expired.push(id.to_string());
         }
     }
     Ok(expired)

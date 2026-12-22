@@ -9,11 +9,11 @@ use capsid_database::{
 };
 use capsid_egress::access::{Definition, Entry, Policy};
 use capsid_model::{
-    EgressPolicy, NAME, PolicyReference, ProjectId, RequestId, Valid, Validate, time::UnixMillis,
+    EgressId, EgressPolicy, NAME, PolicyReference, ProjectId, RequestId, Valid, Validate,
+    time::UnixMillis,
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::{
     controller::ControllerStore,
@@ -90,7 +90,7 @@ fn resolve(connection: &Connection, scope: Scope, reference: PolicyReference) ->
     let entry: Entry = records::get(
         connection,
         REVISION,
-        params![reference.id.to_string(), reference.revision, scope.glob()],
+        params![reference.id, reference.revision, scope.glob()],
     )?
     .ok_or_else(|| StoreError::conflict("network catalogue revision unavailable"))?;
     entry.definition.validate().map_err(|error| {
@@ -166,7 +166,7 @@ fn next_reference(
 ) -> Result<PolicyReference> {
     match (current, expected) {
         (None, None) => Ok(PolicyReference {
-            id: Uuid::new_v4(),
+            id: EgressId::new(),
             revision: NonZeroU64::MIN,
         }),
         (Some(entry), Some(expected)) if entry.reference == expected => {
@@ -259,16 +259,12 @@ impl ControllerStore {
         records::execute(
             &tx,
             PUT_CATALOG,
-            params![reference.id.to_string(), name, reference.revision, project],
+            params![reference.id, name, reference.revision, project],
         )?;
         records::execute(
             &tx,
             INSERT_REVISION,
-            params![
-                reference.id.to_string(),
-                reference.revision,
-                records::encode(&entry)?
-            ],
+            params![reference.id, reference.revision, records::encode(&entry)?],
         )?;
         let receipt = Receipt {
             mutation,
@@ -300,11 +296,8 @@ impl ControllerStore {
         }
 
         let entry = find_revision(&tx, self.scope, reference)?;
-        let changed = records::execute(
-            &tx,
-            RELEASE_NAME,
-            params![reference.id.to_string(), reference.revision],
-        )?;
+        let changed =
+            records::execute(&tx, RELEASE_NAME, params![reference.id, reference.revision])?;
         if changed != 1 {
             return Err(StoreError::conflict(
                 "network revision is not current or name is already removed",

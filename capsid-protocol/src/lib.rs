@@ -45,7 +45,7 @@ pub use frame::{
     read_frame_body, write_frame,
 };
 pub use ids::{
-    AttemptId, CheckpointId, DurableClassId, InstanceId, RequestId, StreamId,
+    AttemptId, CheckpointId, DurableClassId, InstanceId, RequestId, SecretId, StreamId,
     WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
 };
 pub use name::{Name, SecretName, Selector};

@@ -6,11 +6,10 @@ use std::{
 };
 
 use capsid_protocol::{
-    MAX_ENVIRONMENT, is_environment_name,
+    MAX_ENVIRONMENT, SecretId, is_environment_name,
     secrets::{Delivery, OnChange, SecretBinding},
 };
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::{
     error::{Error, Result},
@@ -24,7 +23,7 @@ pub const MAX_SECRETS: u64 = 16_384;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SecretReference {
-    pub id: Uuid,
+    pub id: SecretId,
 
     pub revision: NonZeroU64,
 }
@@ -40,13 +39,16 @@ impl FromStr for SecretReference {
 
     fn from_str(value: &str) -> Result<Self> {
         let (id, revision) = revision::parse(value, "secret")?;
-        Ok(Self { id, revision })
+        Ok(Self {
+            id: SecretId::from_uuid(id),
+            revision,
+        })
     }
 }
 
 impl SecretReference {
     pub fn is_valid(&self) -> bool {
-        revision::is_valid(self.id, self.revision)
+        revision::is_valid(self.id.as_uuid(), self.revision)
     }
 }
 

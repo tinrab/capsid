@@ -334,9 +334,9 @@ fn test_trees_stop_four_levels_below_the_operators_sandbox() -> Result {
 
 #[test]
 fn test_children_never_reach_policies_or_brokers_their_parent_lacks() {
-    use capsid_model::{EgressPolicy, PolicyReference};
+    use capsid_model::{EgressId, EgressPolicy, PolicyReference};
     let reference = |id| PolicyReference {
-        id: uuid::Uuid::from_u128(id),
+        id: EgressId::from_uuid(uuid::Uuid::from_u128(id)),
         revision: NonZeroU64::MIN,
     };
     let (none, public) = (EgressPolicy::None, EgressPolicy::Public);

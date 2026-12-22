@@ -81,8 +81,8 @@ pub mod workspace;
 use serde::{Deserialize, Serialize};
 
 pub use capsid_protocol::{
-    AttemptId, CheckpointId, DurableClassId, InstanceId, Name, RequestId, SecretName, Selector,
-    WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
+    AttemptId, CheckpointId, DurableClassId, InstanceId, Name, RequestId, SecretId, SecretName,
+    Selector, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
     name::{DURABLE_KEY, IMAGE_ALIAS, NAME, SECRET_NAME, SELECTOR},
 };
 pub use egress::{EgressPolicy, EgressSelector, PolicyReference};
@@ -90,11 +90,11 @@ pub use error::{Error, Result};
 pub use ids::{
     AgentId, AgentTag, ApiKeyId, AuthorityEpoch, AuthorityId, BackupId, BucketId, CallId,
     ClusterId, CredentialId, CustomObjectId, DatasetId, DiskStagingId, DurableId, EgressGrantId,
-    FaultId, FunctionId, HookId, IssuerId, JobGroupId, JobRunId, KindId, KmsKeyId, LeaseId,
-    LeaseToken, LedgerId, NetworkId, NodeId, OidcId, OperationId, PassId, PoolId, PreparationId,
-    ProjectId, RelocationId, ReplicaId, ReporterEpoch, ReporterId, RevisionId, RouteId, ScriptId,
-    ServiceId, SessionId, SharedAddressId, TicketId, TokenId, TransferId, UploadId, VolumeId,
-    VolumeKeyId, WorkloadId,
+    EgressId, FaultId, FunctionId, HookId, IssuerId, JobGroupId, JobRunId, KindId, KmsKeyId,
+    LeaseId, LeaseToken, LedgerId, NetworkId, NodeId, OidcId, OperationId, PassId, PoolId,
+    PreparationId, ProjectId, RelocationId, ReplicaId, ReporterEpoch, ReporterId, RevisionId,
+    RouteId, ScriptId, ServiceId, SessionId, SharedAddressId, TicketId, TokenId, TransferId,
+    UploadId, VolumeId, VolumeKeyId, WorkloadId,
 };
 pub use instance::{
     Attempt, Completion, DesiredState, Instance, ObservedState, ObservedStateKind, PendingReason,

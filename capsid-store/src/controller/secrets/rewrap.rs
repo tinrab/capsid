@@ -1,9 +1,8 @@
 use capsid_core::len_u64;
-use capsid_database::{Result, StoreError, records};
+use capsid_database::{Result, records};
 use capsid_host::secret::{Context, SealingKey};
-use capsid_model::{AuthorityEpoch, ProjectId};
+use capsid_model::{AuthorityEpoch, ProjectId, SecretId};
 use rusqlite::{Connection, params};
-use uuid::Uuid;
 
 use crate::controller::keyring::{current_project_key, project_key};
 
@@ -25,7 +24,7 @@ const REWRAP_REVISION: &str = "
 struct Stored {
     project: ProjectId,
 
-    secret: String,
+    secret: SecretId,
 
     revision: u64,
 
@@ -57,10 +56,7 @@ pub(crate) fn rewrap(
     })?;
     let moved = len_u64(stale.len());
     for stored in stale {
-        let project = stored.project;
-        let secret = Uuid::parse_str(&stored.secret).map_err(|error| {
-            StoreError::corrupt("stored secret identity is corrupt").with_source(error)
-        })?;
+        let (project, secret) = (stored.project, stored.secret);
         let context =
             |generation| Context::value(authority, project, secret, stored.revision, generation);
         let value = project_key(connection, root, authority, project, stored.generation)?
@@ -70,7 +66,7 @@ pub(crate) fn rewrap(
         records::execute(
             connection,
             REWRAP_REVISION,
-            params![stored.secret, stored.revision, newest, envelope],
+            params![secret, stored.revision, newest, envelope],
         )?;
     }
     Ok(moved)

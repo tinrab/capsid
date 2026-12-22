@@ -1,14 +1,13 @@
 use std::num::NonZeroU64;
 
-use capsid_model::PolicyReference;
-use uuid::Uuid;
+use capsid_model::{EgressId, PolicyReference};
 
 use super::*;
 
 #[test]
 fn test_only_restricted_and_brokered_egress_go_through_the_gateway() {
     let reference = PolicyReference {
-        id: Uuid::from_u128(1),
+        id: EgressId::new(),
         revision: NonZeroU64::MIN,
     };
     for (egress, expected) in [

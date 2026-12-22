@@ -25,7 +25,7 @@ use aws_lc_rs::{
 use capsid_core::len_u64;
 use capsid_model::{
     AuthorityEpoch, AuthorityId, CheckpointId, CredentialId, KmsKeyId, LedgerId, OidcId, ProjectId,
-    SharedAddressId, VolumeKeyId,
+    SecretId, SharedAddressId, VolumeKeyId,
 };
 use rustix::{
     fs::{AtFlags, Mode, OFlags, linkat, open, openat, unlinkat},
@@ -140,7 +140,7 @@ impl Context {
     pub fn value(
         authority: AuthorityEpoch,
         project: ProjectId,
-        secret: Uuid,
+        secret: SecretId,
         revision: u64,
         generation: u64,
     ) -> Result<Self> {
@@ -148,7 +148,7 @@ impl Context {
             Purpose::Value,
             authority,
             project,
-            secret,
+            secret.as_uuid(),
             [revision, generation],
         )
     }

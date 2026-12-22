@@ -2,11 +2,10 @@ use std::{future, num::NonZeroU64, sync::atomic::AtomicUsize};
 
 use capsid_core::testing;
 use capsid_model::{
-    AttemptId, AuthorityEpoch, EgressGrantId, InstanceId, NodeId, PolicyReference, egress::Usage,
-    time::UnixMillis,
+    AttemptId, AuthorityEpoch, EgressGrantId, EgressId, InstanceId, NodeId, PolicyReference,
+    egress::Usage, time::UnixMillis,
 };
 use tokio::{sync::Notify, time};
-use uuid::Uuid;
 
 use super::{
     Action, Arc, AtomicBool, Authority, Duration, Error, Grant, Instant, Mutex, OperationState,
@@ -92,7 +91,7 @@ fn fixture() -> Result<Fixture> {
             attempt: AttemptId::new(),
         },
         policy: PolicyReference {
-            id: Uuid::new_v4(),
+            id: EgressId::new(),
             revision: NonZeroU64::MIN,
         },
         issued_at: UnixMillis::from_ms(1000),

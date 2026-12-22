@@ -1,7 +1,7 @@
 use std::num::NonZeroU64;
 
 use capsid_core::testing::Result;
-use uuid::Uuid;
+use capsid_model::SecretId;
 
 use super::*;
 
@@ -131,7 +131,7 @@ fn test_broker_routes_reject_path_aliases_and_header_injection() -> Result {
         methods: vec!["POST".into()],
         paths: vec!["/v1/messages".into()],
         secret: SecretReference {
-            id: Uuid::new_v4(),
+            id: SecretId::new(),
             revision: NonZeroU64::MIN,
         },
         credential_header: "authorization".into(),
