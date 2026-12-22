@@ -1,4 +1,3 @@
-
 use std::{
     io::{self, Read, Write},
     net::{TcpListener, TcpStream, ToSocketAddrs, UdpSocket},
@@ -308,7 +307,7 @@ fn main() -> io::Result<()> {
         }
         _ => {
             return Err(io::Error::other(
-                "expected resolve, connect, query, or serve and HOST:PORT, echo and a variable, reflect, request METHOD HOST:PORT PATH, api PATH, or srv NAME",
+                "expected resolve, connect, query, http, or serve and HOST:PORT, saturate HOST:PORT COUNT, echo and a variable, reflect, request METHOD HOST:PORT PATH, api PATH, or srv NAME",
             ));
         }
     }
