@@ -26,6 +26,7 @@ pub const RELAY_BUFFER_BYTES: usize = 8192;
 #[derive(Clone)]
 pub struct Activity {
     last: watch::Sender<Instant>,
+
     idle: Duration,
 }
 
@@ -85,6 +86,7 @@ impl Activity {
 // A stream that touches `activity` whenever bytes move through it.
 pub struct Tracked<T> {
     inner: T,
+
     activity: Activity,
 }
 

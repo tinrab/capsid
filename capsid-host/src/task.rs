@@ -5,8 +5,11 @@ use crate::error::{Error, Result};
 
 pub struct ServiceTask<E> {
     name: &'static str,
+
     stop: CancellationToken,
+
     finished: CancellationToken,
+
     task: JoinHandle<Result<(), E>>,
 }
 

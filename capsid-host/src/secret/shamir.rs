@@ -16,6 +16,7 @@ pub const MAX_SHARE_TEXT: usize = 1024;
 #[derive(Clone)]
 pub struct Share {
     index: u8,
+
     values: Zeroizing<Vec<u8>>,
 }
 

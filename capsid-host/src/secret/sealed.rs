@@ -19,6 +19,7 @@ const LAST: u8 = 1;
 #[derive(Debug, Clone, Copy)]
 pub struct StreamBinding {
     pub authority: Uuid,
+
     pub snapshot: Uuid,
 }
 
@@ -34,9 +35,13 @@ impl StreamBinding {
 // shows whether it is the last.
 pub struct SealedWriter<'a, W> {
     out: W,
+
     key: &'a SealingKey,
+
     binding: StreamBinding,
+
     index: u64,
+
     pending: Option<Zeroizing<Vec<u8>>>,
 }
 
@@ -89,9 +94,13 @@ impl<'a, W: Write> SealedWriter<'a, W> {
 // Reads what a `SealedWriter` wrote, one chunk at a time.
 pub struct SealedReader<'a, R> {
     input: R,
+
     key: &'a SealingKey,
+
     binding: StreamBinding,
+
     index: u64,
+
     done: bool,
 }
 

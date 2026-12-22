@@ -62,7 +62,9 @@ impl Accept for UnixListener {
 // as one out of descriptors, is logged, and tried again after a pause.
 pub struct Acceptor<L> {
     listener: L,
+
     what: String,
+
     failures: Repeated,
 }
 
@@ -97,11 +99,13 @@ impl<L: Accept> Acceptor<L> {
 // that a peer which keeps failing can't flood the log.
 pub struct ErrorLog {
     context: &'static str,
+
     logged: Mutex<Logged>,
 }
 
 struct Logged {
     interval: Every,
+
     count: usize,
 }
 

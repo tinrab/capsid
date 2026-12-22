@@ -26,7 +26,9 @@ impl LayerEncoding {
 // layer write many frames, with an index in skippable ones.
 struct ZstdReader<R> {
     source: BufReader<R>,
+
     decoder: FrameDecoder,
+
     in_frame: bool,
 }
 

@@ -7,7 +7,10 @@ use std::{
     str,
 };
 
-use capsid_core::len_u64;
+use capsid_core::{
+    len_u64,
+    units::{KIB, bytes_usize},
+};
 use capsid_protocol::ContentDigest;
 use rustix::{
     fd::{AsFd, OwnedFd},
@@ -15,8 +18,12 @@ use rustix::{
 };
 
 use crate::{
-    BLOBS_DIR, Error, INDEX_FILE, ImageLimits, LAYOUT_FILE, Result, archive, error::Limit,
+    BLOBS_DIR, Error, ImageLimits, Result, archive,
+    error::Limit,
+    oci_layout::{INDEX_FILE, LAYOUT_FILE},
 };
+
+const COPY_BUFFER_BYTES: usize = bytes_usize(64 * KIB);
 
 // Packs an OCI layout directory into the tar transport that `unpack_transport`
 // reads, writing at most `limit` bytes. Fixed ordering and headers give an
@@ -39,8 +46,9 @@ pub fn pack_layout(path: &Path, output: &mut File, limit: u64) -> Result<()> {
             return Err(Error::Limit(Limit::LayoutFiles));
         }
 
-        let name = str::from_utf8(name)
-            .map_err(|_| Error::invalid("OCI layout blob name is not UTF-8"))?;
+        let name = str::from_utf8(name).map_err(|error| {
+            Error::invalid("OCI layout blob name is not UTF-8").with_source(error)
+        })?;
         ContentDigest::from_hex(name)?;
         names.push(name.to_owned());
     }
@@ -111,7 +119,9 @@ fn written(archive: &tar::Builder<BoundedWriter<'_>>, error: io::Error) -> Error
 
 struct BoundedWriter<'a> {
     output: &'a mut File,
+
     remaining: u64,
+
     exceeded: bool,
 }
 
@@ -186,7 +196,7 @@ pub fn unpack_transport(source: impl Read, destination: &Path, limits: &ImageLim
         }
 
         let mut output = File::options().write(true).create_new(true).open(target)?;
-        let mut buffer = vec![0_u8; 64 * 1024];
+        let mut buffer = vec![0; COPY_BUFFER_BYTES];
         loop {
             let count = match body.read(&mut buffer) {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,

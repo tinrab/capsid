@@ -6,6 +6,7 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 // when the value is created, so a signal that arrives mid-request is kept.
 pub struct Shutdown {
     terminate: Signal,
+
     interrupt: Signal,
 }
 

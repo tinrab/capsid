@@ -92,9 +92,13 @@ enum Purpose {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Context {
     purpose: Purpose,
+
     authority: Uuid,
+
     project: Uuid,
+
     secret: Uuid,
+
     numbers: [u64; 2],
 }
 

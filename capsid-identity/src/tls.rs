@@ -25,6 +25,7 @@ const HTTP_1: &[u8] = b"http/1.1";
 #[derive(Clone, Copy)]
 pub struct Credentials<'a> {
     pub certificate: &'a str,
+
     pub key: &'a str,
 }
 

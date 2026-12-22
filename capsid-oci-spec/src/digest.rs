@@ -19,6 +19,7 @@ pub enum DigestAlgorithm<'a> {
 #[serde(try_from = "String", into = "String")]
 pub struct Digest {
     value: Box<str>,
+
     separator: usize,
 }
 

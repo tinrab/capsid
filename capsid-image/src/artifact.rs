@@ -1,12 +1,13 @@
 use capsid_core::len_u64;
 use capsid_oci_spec::{
-    DescriptorSize,
     image::{Descriptor, ImageManifest, MediaType},
     json,
 };
 use capsid_protocol::ContentDigest;
 
-use crate::{Error, MAX_DOCUMENT_BYTES, Result, selection::check_descriptor};
+use crate::{
+    Error, MAX_DOCUMENT_BYTES, Result, oci_layout::descriptor, selection::check_descriptor,
+};
 
 const BUNDLE_TYPE: &str = "application/vnd.capsid.bundle.v1";
 
@@ -131,17 +132,6 @@ impl ArtifactKind {
         check_descriptor(layer, max_layer_bytes)?;
         Ok((manifest.config.clone(), layer.clone()))
     }
-}
-
-fn descriptor(media: MediaType, digest: &ContentDigest, bytes: u64) -> Result<Descriptor> {
-    Ok(Descriptor::new(
-        media,
-        digest
-            .to_string()
-            .parse()
-            .map_err(capsid_oci_spec::Error::from)?,
-        DescriptorSize::try_from(bytes).map_err(capsid_oci_spec::Error::from)?,
-    ))
 }
 
 #[cfg(test)]

@@ -20,7 +20,7 @@ pub use layout::VerifiedImage;
 pub use limits::{
     ImageLimits, MAX_DOCUMENT_BYTES, MAX_INDEX_DEPTH, MAX_INDEX_DESCRIPTORS, MAX_SOURCE_BYTES,
 };
-pub use oci_layout::{BLOBS_DIR, INDEX_FILE, LAYOUT_FILE, blob_path, layout_files};
+pub use oci_layout::{BLOBS_DIR, blob_path, descriptor, layout_files};
 pub use platform::descriptor_matches;
 pub use root::{LayerFile, Owners, apply_layer, remove_root};
 pub use transport::{pack_layout, unpack_transport};

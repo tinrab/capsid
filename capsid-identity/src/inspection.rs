@@ -20,9 +20,13 @@ pub enum SubjectName {
 #[derive(Debug, Clone)]
 pub struct Inspection {
     pub is_ca: bool,
+
     pub client_auth: bool,
+
     pub server_auth: bool,
+
     pub names: Vec<SubjectName>,
+
     pub expires_at: UnixMillis,
 }
 

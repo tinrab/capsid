@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use capsid_core::units::{KIB, bytes_usize};
 use capsid_oci_spec::image::ImageConfiguration;
 use capsid_protocol::{
     MAX_ARG_BYTES, MAX_ARGS, MAX_ENVIRONMENT, MAX_ENVIRONMENT_NAME_BYTES,
@@ -10,7 +11,7 @@ use crate::{Error, Result};
 
 const MAX_SIGNAL_BYTES: usize = 32;
 
-const MAX_ENCODED_BYTES: usize = 32 * 1024;
+const MAX_ENCODED_BYTES: usize = bytes_usize(32 * KIB);
 
 pub(crate) fn image_defaults(configuration: &ImageConfiguration) -> Result<ImageDefaults> {
     let config = configuration.config.clone().unwrap_or_default();

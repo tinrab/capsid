@@ -2,8 +2,9 @@ use std::{io, result};
 
 use capsid_core::{Categorized, Category, Failure};
 use capsid_image::Limit;
-use capsid_protocol::image::FailureCategory;
+use capsid_protocol::image::{FailureCategory, ImageFailure};
 use reqwest::header::{InvalidHeaderValue, ToStrError};
+use tokio::time::error::Elapsed;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -43,7 +44,7 @@ pub enum Error {
     #[error(transparent)]
     Image(#[from] capsid_image::Error),
 
-    #[error("registry staging")]
+    #[error(transparent)]
     Io(#[from] io::Error),
 }
 
@@ -76,7 +77,7 @@ impl Error {
                 FailureCategory::ContentUnavailable
             }
             Self::Image(error) => error.image_category(),
-            Self::Io(_) => FailureCategory::Unclassified,
+            Self::Io(error) => ImageFailure::from_io(error, FailureCategory::Unclassified).category,
         }
     }
 
@@ -106,10 +107,16 @@ impl From<capsid_protocol::DigestError> for Error {
     }
 }
 
+impl From<Elapsed> for Error {
+    fn from(error: Elapsed) -> Self {
+        Self::deadline().with_source(error)
+    }
+}
+
 impl From<reqwest::Error> for Error {
     fn from(error: reqwest::Error) -> Self {
         if error.is_timeout() {
-            Self::deadline()
+            Self::deadline().with_source(error)
         } else {
             Self::Transport(error)
         }

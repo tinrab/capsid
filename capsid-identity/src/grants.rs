@@ -51,6 +51,7 @@ pub trait ScopedGrant: Sized {
 
 pub(crate) struct CertificateGrant {
     pub uri: String,
+
     pub expires_at: UnixMillis,
 }
 

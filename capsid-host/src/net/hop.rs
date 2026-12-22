@@ -132,6 +132,7 @@ pub fn strip(headers: &mut HeaderMap) -> Result<()> {
 // that `strip` accepts the rest and the next hop can be asked for it.
 pub struct Switch {
     protocol: HeaderValue,
+
     client: OnUpgrade,
 }
 
@@ -153,6 +154,7 @@ impl Switch {
 // joined after the client has its response.
 pub struct Switched {
     client: OnUpgrade,
+
     server: OnUpgrade,
 }
 

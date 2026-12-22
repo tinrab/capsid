@@ -1,7 +1,10 @@
 use std::{collections::HashSet, path::Path, sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use capsid_core::{len_u64, units::KIB};
+use capsid_core::{
+    len_u64,
+    units::{KIB, bytes_usize},
+};
 use capsid_image::Limit;
 use capsid_model::RegistryReference;
 use capsid_oci_spec::image::MediaType;
@@ -10,30 +13,30 @@ use reqwest::{Body, Client, Method, Response, StatusCode, Url, header, redirect}
 use serde::Deserialize;
 use tokio::{
     fs::File,
-    time::{self, Instant},
+    time::{self, Instant, error::Elapsed},
 };
 use tokio_util::io::ReaderStream;
 use zeroize::Zeroizing;
 
 use crate::{Error, Result};
 
-const MAX_TOKEN_RESPONSE_BYTES: u64 = 64 * 1024;
+const MAX_TOKEN_RESPONSE_BYTES: u64 = 64 * KIB;
 
-const MAX_TOKEN_BYTES: usize = 16 * 1024;
+const MAX_TOKEN_BYTES: usize = bytes_usize(16 * KIB);
 
 const MAX_REDIRECTS: usize = 5;
 
-const MAX_REDIRECT_LOCATION_BYTES: usize = 8 * 1024;
+const MAX_REDIRECT_LOCATION_BYTES: usize = bytes_usize(8 * KIB);
 
 pub(crate) const MAX_RETRIES: u32 = 2;
 
-const MAX_RETRY_AFTER: Duration = Duration::from_secs(2);
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(2);
 
-pub(crate) const RETRY_BACKOFF: Duration = Duration::from_millis(200);
+pub(crate) const RETRY_DELAY: Duration = Duration::from_millis(200);
 
 const MAX_POLICY_ENTRIES: usize = 16;
 
-const MAX_DEADLINE: Duration = Duration::from_secs(180);
+const MAX_TRANSFER_TIMEOUT: Duration = Duration::from_secs(180);
 
 // A blob may take this much longer for its size, so that a registry that sends
 // a byte now and then cannot hold a transfer open.
@@ -47,7 +50,7 @@ const MAX_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 const USER_AGENT: &str = concat!("capsid-registry/", env!("CARGO_PKG_VERSION"));
 
-const MAX_CERTIFICATE_BYTES: usize = 64 * 1024;
+const MAX_CERTIFICATE_BYTES: usize = bytes_usize(64 * KIB);
 
 const MANIFEST_TYPES: [MediaType; 4] = [
     MediaType::ImageIndex,
@@ -106,7 +109,7 @@ impl Default for RegistryOptions {
         Self {
             insecure_registries: HashSet::new(),
             root_certificates: Vec::new(),
-            deadline: MAX_DEADLINE,
+            deadline: MAX_TRANSFER_TIMEOUT,
             request_timeout: MAX_REQUEST_TIMEOUT,
             idle_timeout: MAX_IDLE_TIMEOUT,
             connect_timeout: MAX_CONNECT_TIMEOUT,
@@ -117,6 +120,7 @@ impl Default for RegistryOptions {
 #[derive(Clone)]
 pub struct RegistryClient {
     pub(crate) client: Client,
+
     options: Arc<RegistryOptions>,
 }
 
@@ -144,11 +148,17 @@ impl Credentials {
 
 pub struct RegistrySession {
     pub(crate) client: RegistryClient,
+
     pub(crate) reference: RegistryReference,
+
     origin: Url,
+
     pub(crate) deadline: Instant,
+
     access: Access,
+
     token: Option<header::HeaderValue>,
+
     login: Option<header::HeaderValue>,
 }
 
@@ -205,7 +215,7 @@ enum Authorization {
 impl RegistryClient {
     pub fn create(mut options: RegistryOptions) -> Result<Self> {
         for (duration, maximum) in [
-            (options.deadline, MAX_DEADLINE),
+            (options.deadline, MAX_TRANSFER_TIMEOUT),
             (options.request_timeout, MAX_REQUEST_TIMEOUT),
             (options.idle_timeout, MAX_IDLE_TIMEOUT),
             (options.connect_timeout, MAX_CONNECT_TIMEOUT),
@@ -424,24 +434,9 @@ impl RegistrySession {
                 None => request.header(header::CONTENT_LENGTH, 0),
             };
 
-            let result = time::timeout_at(self.deadline, request.send())
-                .await
-                .map_err(|_| Error::deadline())?;
-            let backoff = RETRY_BACKOFF * (attempt + 1);
-            match result {
-                Ok(response) if retryable(response.status()) && attempt < MAX_RETRIES => {
-                    let delay = retry_after(&response);
-                    if delay.is_some_and(|delay| delay > MAX_RETRY_AFTER) {
-                        return Err(Error::Status(response.status().as_u16()));
-                    }
-
-                    self.pause(delay.unwrap_or(backoff)).await?;
-                }
-                Ok(response) => return Ok(response),
-                Err(error) if attempt < MAX_RETRIES && error.is_connect() => {
-                    self.pause(backoff).await?;
-                }
-                Err(error) => return Err(error.into()),
+            let sent = time::timeout_at(self.deadline, request.send()).await;
+            if let Some(response) = self.settled(attempt, sent, false).await? {
+                return Ok(response);
             }
 
             attempt += 1;
@@ -548,42 +543,49 @@ impl RegistrySession {
                 .options
                 .request_timeout
                 .min(self.deadline.saturating_duration_since(Instant::now()));
-            let backoff = RETRY_BACKOFF * (attempt + 1);
-            let Ok(result) = time::timeout(wait, request.send()).await else {
-                if attempt == MAX_RETRIES {
-                    return Err(Error::deadline());
-                }
-
-                self.pause(backoff).await?;
-                attempt += 1;
-                continue;
-            };
-            match result {
-                Ok(response) if retryable(response.status()) && attempt < MAX_RETRIES => {
-                    let delay = retry_after(&response);
-                    if delay.is_some_and(|delay| delay > MAX_RETRY_AFTER) {
-                        return Err(Error::Status(response.status().as_u16()));
-                    }
-
-                    self.pause(delay.unwrap_or(backoff)).await?;
-                }
-                Ok(response) => return Ok(response),
-                Err(error)
-                    if attempt < MAX_RETRIES && (error.is_connect() || error.is_timeout()) =>
-                {
-                    self.pause(backoff).await?;
-                }
-                Err(error) => return Err(error.into()),
+            let sent = time::timeout(wait, request.send()).await;
+            if let Some(response) = self.settled(attempt, sent, true).await? {
+                return Ok(response);
             }
 
             attempt += 1;
         }
     }
 
+    // The response of try number `attempt`, or `None` after a pause for the
+    // next try. Only a request that is `safe` to repeat goes again after a
+    // timeout, when the registry may have acted on it.
+    async fn settled(
+        &self,
+        attempt: u32,
+        sent: Result<reqwest::Result<Response>, Elapsed>,
+        safe: bool,
+    ) -> Result<Option<Response>> {
+        let more = attempt < MAX_RETRIES;
+        let mut delay = RETRY_DELAY * (attempt + 1);
+        match sent {
+            Ok(Ok(response)) if more && retryable(response.status()) => {
+                if let Some(asked) = retry_after(&response) {
+                    if asked > MAX_RETRY_DELAY {
+                        return Err(Error::Status(response.status().as_u16()));
+                    }
+
+                    delay = asked;
+                }
+            }
+            Ok(Ok(response)) => return Ok(Some(response)),
+            Ok(Err(error)) if more && (error.is_connect() || safe && error.is_timeout()) => {}
+            Ok(Err(error)) => return Err(error.into()),
+            Err(_) if more && safe => {}
+            Err(elapsed) => return Err(elapsed.into()),
+        }
+
+        self.pause(delay).await?;
+        Ok(None)
+    }
+
     pub(crate) async fn pause(&self, duration: Duration) -> Result<()> {
-        time::timeout_at(self.deadline, time::sleep(duration))
-            .await
-            .map_err(|_| Error::deadline())
+        Ok(time::timeout_at(self.deadline, time::sleep(duration)).await?)
     }
 
     pub(crate) async fn next_chunk<T>(
@@ -594,7 +596,7 @@ impl RegistrySession {
         let idle = self.client.options.idle_timeout;
         match time::timeout(idle.min(remaining), stream.next()).await {
             Ok(chunk) => Ok(chunk.transpose()?),
-            Err(_) if remaining <= idle => Err(Error::deadline()),
+            Err(elapsed) if remaining <= idle => Err(elapsed.into()),
             Err(_) => Err(Error::Stalled),
         }
     }
@@ -682,16 +684,18 @@ pub(crate) fn check_length(response: &Response, maximum: u64) -> Result<()> {
     Ok(())
 }
 
+// no-slop-allow: require-deny-unknown-fields -- the registry writes it, and says more
 #[derive(Deserialize)]
 struct Token {
     token: Option<String>,
+
     access_token: Option<String>,
 }
 
 fn challenge(headers: &header::HeaderMap) -> Result<(String, Option<String>)> {
     for value in headers.get_all(header::WWW_AUTHENTICATE) {
         for parsed in http_auth::ChallengeParser::new(value.to_str()?) {
-            // The parser borrows its input, so its error cannot be kept as a source.
+            // no-slop-allow: no-discarded-error -- the parser borrows its input, so its error can't be kept as a source
             let parsed =
                 parsed.map_err(|_| Error::invalid("invalid registry authentication challenge"))?;
             if !parsed.scheme.eq_ignore_ascii_case("Bearer") {

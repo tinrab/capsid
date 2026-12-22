@@ -1,22 +1,22 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fs::File,
     io::{self, SeekFrom},
     path::Path,
     slice,
 };
 
-use capsid_core::len_u64;
+use capsid_core::{
+    len_u64,
+    units::{MIB, bytes_usize},
+};
 use capsid_image::{
-    BLOBS_DIR, Limit, MAX_DOCUMENT_BYTES, MAX_INDEX_DEPTH, MAX_INDEX_DESCRIPTORS, MAX_SOURCE_BYTES,
-    descriptor_matches, layout_files,
+    Limit, MAX_DOCUMENT_BYTES, MAX_INDEX_DEPTH, MAX_INDEX_DESCRIPTORS, MAX_SOURCE_BYTES,
+    descriptor, descriptor_matches,
     selection::{self, Document, Documents},
 };
 use capsid_model::RegistryReference;
-use capsid_oci_spec::{
-    DescriptorSize,
-    image::{Descriptor, ImageIndex, ImageManifest, MediaType},
-};
+use capsid_oci_spec::image::{Descriptor, ImageIndex, ImageManifest, MediaType};
 use capsid_protocol::ContentDigest;
 use reqwest::{
     StatusCode,
@@ -31,10 +31,10 @@ use tokio::{
 
 use crate::{
     Error, RegistrySession, Result,
-    transport::{Endpoint, MAX_RETRIES, RETRY_BACKOFF, check_length},
+    transport::{Endpoint, MAX_RETRIES, RETRY_DELAY, check_length},
 };
 
-const MAX_METADATA_BYTES: usize = 8 * 1024 * 1024;
+const MAX_METADATA_BYTES: usize = bytes_usize(8 * MIB);
 
 const MAX_METADATA_OBJECTS: usize = 256;
 
@@ -45,6 +45,7 @@ const DIGEST_HEADER: &str = "docker-content-digest";
 pub struct Metadata {
     pub descriptor: Descriptor,
 
+    #[serde(with = "capsid_core::encoding")]
     pub bytes: Vec<u8>,
 }
 
@@ -52,8 +53,11 @@ pub struct Metadata {
 #[serde(try_from = "ResolutionWire", into = "ResolutionWire")]
 pub struct ResolvedImage {
     reference: RegistryReference,
+
     root: Descriptor,
+
     manifest: Descriptor,
+
     metadata: Vec<Metadata>,
 }
 
@@ -61,8 +65,11 @@ pub struct ResolvedImage {
 #[serde(deny_unknown_fields)]
 struct ResolutionWire {
     reference: RegistryReference,
+
     root: Descriptor,
+
     manifest: Descriptor,
+
     metadata: Vec<Metadata>,
 }
 
@@ -182,12 +189,13 @@ impl RegistrySession {
             .map(|value| value.split(';').next().unwrap_or("").trim().to_owned());
         let header_digest = header(DIGEST_HEADER).filter(|value| !value.is_empty());
         let bytes = self.bytes(response, MAX_DOCUMENT_BYTES).await?;
-        let digest = ContentDigest::of(&bytes).to_string();
+        let digest = ContentDigest::of(&bytes);
+        let text = digest.to_string();
         if self
             .reference
             .digest()
-            .is_some_and(|expected| expected != digest)
-            || header_digest.is_some_and(|expected| expected != digest)
+            .is_some_and(|expected| expected != text)
+            || header_digest.is_some_and(|expected| expected != text)
         {
             return Err(Error::integrity());
         }
@@ -203,12 +211,10 @@ impl RegistrySession {
             return Err(Error::invalid("unsupported registry manifest media type"));
         }
 
-        let descriptor = Descriptor::new(
-            media,
-            digest.parse()?,
-            DescriptorSize::try_from(len_u64(bytes.len()))?,
-        );
-        Ok(Metadata { descriptor, bytes })
+        Ok(Metadata {
+            descriptor: descriptor(media, &digest, len_u64(bytes.len()))?,
+            bytes,
+        })
     }
 
     async fn collect(&mut self, root: &Descriptor, metadata: &mut Vec<Metadata>) -> Result<()> {
@@ -310,7 +316,7 @@ impl RegistrySession {
                 Ok(()) => {}
                 Err(error) if error.interrupted() && (now > held || failures < MAX_RETRIES) => {
                     failures = if now > held { 0 } else { failures + 1 };
-                    self.pause(RETRY_BACKOFF * (failures + 1)).await?;
+                    self.pause(RETRY_DELAY * (failures + 1)).await?;
                 }
                 Err(error) => return Err(error),
             }
@@ -371,37 +377,6 @@ impl RegistrySession {
 
         if count != size {
             return Err(Error::integrity());
-        }
-        Ok(())
-    }
-
-    pub async fn fetch_layout(&mut self, image: &ResolvedImage, root: &Path) -> Result<()> {
-        if &self.reference != image.reference() {
-            return Err(Error::invalid(
-                "resolution belongs to a different reference",
-            ));
-        }
-
-        fs::create_dir(root).await?;
-        let blobs = root.join(BLOBS_DIR);
-        fs::create_dir_all(&blobs).await?;
-        let mut written = HashSet::new();
-        for metadata in &image.metadata {
-            let digest = ContentDigest::try_from(&metadata.descriptor.digest)?;
-            if written.insert(digest.clone()) {
-                fs::write(blobs.join(digest.hex()), &metadata.bytes).await?;
-            }
-        }
-
-        for layer in image.layers()? {
-            let digest = ContentDigest::try_from(&layer.digest)?;
-            if written.insert(digest.clone()) {
-                self.download(&layer, &blobs.join(digest.hex())).await?;
-            }
-        }
-
-        for (name, bytes) in layout_files(image.manifest.clone())? {
-            fs::write(root.join(name), bytes).await?;
         }
         Ok(())
     }

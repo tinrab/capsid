@@ -34,6 +34,7 @@ const SLOT_BYTES: u64 = PIECE_BYTES + OVERHEAD;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileBinding {
     pub artifact: Uuid,
+
     pub file: u8,
 }
 
@@ -191,9 +192,13 @@ fn next_data(file: &File, offset: u64) -> Result<Option<u64>> {
 // a time.
 pub struct SealedFile {
     file: File,
+
     key: SealingKey,
+
     binding: FileBinding,
+
     layout: Layout,
+
     map: Vec<u8>,
 }
 

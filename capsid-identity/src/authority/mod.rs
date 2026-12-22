@@ -56,6 +56,7 @@ pub(crate) fn issuer(identity: &Identity) -> Result<Issuer<'static, KeyPair>> {
 
 pub struct SigningRequest {
     pub csr: Vec<u8>,
+
     pub key: String,
 }
 
@@ -112,6 +113,7 @@ pub fn sign(
 #[serde(deny_unknown_fields)]
 pub struct Issued {
     pub certificate: String,
+
     pub key: String,
 }
 

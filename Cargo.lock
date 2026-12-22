@@ -1987,7 +1987,6 @@ dependencies = [
  "capsid-model",
  "capsid-oci-spec",
  "capsid-protocol",
- "clap",
  "futures-util",
  "http-auth",
  "reqwest",

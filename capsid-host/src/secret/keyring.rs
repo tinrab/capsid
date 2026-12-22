@@ -16,8 +16,11 @@ pub struct Keyring(Arc<Mutex<State>>);
 #[derive(Default)]
 struct State {
     root: Option<SealingKey>,
+
     file: Option<SealingKey>,
+
     shares: Vec<Share>,
+
     missing: bool,
 }
 

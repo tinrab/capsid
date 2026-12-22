@@ -209,7 +209,9 @@ pub enum Selector {
 #[serde(try_from = "String", into = "String")]
 pub struct Reference {
     registry: Option<Registry>,
+
     repository: RepositoryName,
+
     selector: Selector,
 }
 

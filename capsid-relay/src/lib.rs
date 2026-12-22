@@ -52,6 +52,7 @@ impl StopFlag {
 
 pub struct Handshake {
     socket: Socket,
+
     deadline: Instant,
 }
 
@@ -101,7 +102,9 @@ impl Write for Handshake {
 
 pub struct Connections {
     stop: StopFlag,
+
     jobs: Vec<JoinHandle<()>>,
+
     limit: usize,
 }
 
@@ -160,8 +163,11 @@ impl Drop for Connections {
 
 struct Activity {
     origin: Instant,
+
     last: AtomicU64,
+
     failed: AtomicBool,
+
     stop: StopFlag,
 }
 

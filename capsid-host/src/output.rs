@@ -89,6 +89,7 @@ mod tests {
     // Output of three lines, during which the log's directory is missing.
     struct Child {
         lines: u8,
+
         directory: PathBuf,
     }
 

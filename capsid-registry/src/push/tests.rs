@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use capsid_core::len_u64;
+use capsid_core::{len_u64, testing::Result};
 use capsid_model::RegistryReference;
 use capsid_oci_spec::image::MediaType;
 use capsid_protocol::ContentDigest;
@@ -15,7 +15,7 @@ use tokio::{
     net::{TcpListener, TcpStream},
 };
 
-use crate::{RegistryClient, RegistryOptions, testing::Result};
+use crate::{RegistryClient, RegistryOptions};
 
 const TOKEN: &str = "push-token";
 

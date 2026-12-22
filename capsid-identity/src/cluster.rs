@@ -88,6 +88,7 @@ pub struct MemberInfo {
 #[serde(deny_unknown_fields)]
 pub struct Identity {
     pub info: Info,
+
     pub ca_key: String,
 
     pub node: NodeId,
@@ -119,5 +120,6 @@ impl Identity {
 #[serde(deny_unknown_fields)]
 pub struct Certificate {
     pub member: MemberInfo,
+
     pub certificate: String,
 }

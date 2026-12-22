@@ -1,14 +1,17 @@
 use std::{error::Error as StdError, fmt, io, result};
 
 use capsid_core::{Categorized, Category, Failure};
-use capsid_protocol::{DigestError, image::FailureCategory};
+use capsid_protocol::{
+    DigestError,
+    image::{FailureCategory, ImageFailure},
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
     Failure(Failure),
 
-    #[error("image I/O")]
+    #[error(transparent)]
     Io(#[from] io::Error),
 
     #[error("image JSON")]
@@ -118,11 +121,7 @@ impl Error {
                 io::ErrorKind::InvalidData
                 | io::ErrorKind::InvalidInput
                 | io::ErrorKind::UnexpectedEof => FailureCategory::InvalidInput,
-                io::ErrorKind::StorageFull | io::ErrorKind::OutOfMemory => {
-                    FailureCategory::ResourceLimit
-                }
-                io::ErrorKind::TimedOut => FailureCategory::DeadlineExceeded,
-                _ => FailureCategory::ConversionFailed,
+                _ => ImageFailure::from_io(error, FailureCategory::ConversionFailed).category,
             },
         }
     }
