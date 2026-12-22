@@ -1,5 +1,5 @@
 use std::{
-    sync::{Arc, OnceLock, PoisonError, RwLock},
+    sync::{Arc, OnceLock, RwLock},
     time::{Duration, Instant},
 };
 
@@ -13,7 +13,7 @@ use capsid_cluster_protocol::{
 };
 use capsid_cluster_registry::{Moment, Registry, relay};
 use capsid_controller::ExecutionHandle;
-use capsid_core::sync::lock;
+use capsid_core::sync::{self, lock};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::blobs::Holders;
 use capsid_host::{
@@ -117,9 +117,7 @@ impl Service {
     }
 
     fn identity(&self) -> Result<Arc<Identity>> {
-        self.identity
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
+        sync::read(&self.identity)
             .clone()
             .ok_or_else(|| Error::busy("the controller is starting"))
     }
@@ -286,10 +284,7 @@ impl Service {
             previous.shutdown().await;
         }
 
-        *self
-            .identity
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&identity));
+        *sync::write(&self.identity) = Some(Arc::clone(&identity));
         *listener = Some(
             Listener::start(
                 self.root.clone(),

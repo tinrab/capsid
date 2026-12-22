@@ -109,16 +109,11 @@ async fn admit<T: Stream>(
 
 // Claims the ticket from the controller, retrying until it is ready.
 async fn claim(link: &MemberLink, request: &DirectRequest) -> Result<()> {
-    let claiming = async {
-        loop {
-            if control(link, request).await?.ready {
-                return Ok::<(), Error>(());
-            }
-
-            time::sleep(CLAIM_INTERVAL).await;
-        }
-    };
-    capsid_host::with_deadline(CLAIM_TIMEOUT, "attachment claim", claiming).await?
+    capsid_host::poll_until_async(CLAIM_TIMEOUT, CLAIM_INTERVAL, || async {
+        Ok::<_, Error>(control(link, request).await?.ready.then_some(()))
+    })
+    .await?
+    .ok_or_else(|| Error::timed_out("attachment claim timed out"))
 }
 
 async fn caller_left(socket: &impl AsFd) -> Result<()> {

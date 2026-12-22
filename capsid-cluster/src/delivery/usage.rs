@@ -13,7 +13,7 @@ use capsid_host::StateRoot;
 use capsid_model::{AttemptId, Instance, ObservedState, Runtime, load::Usage};
 
 // Long enough for a steady number.
-const INTERVAL: Duration = Duration::from_secs(5);
+const SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
 
 // What the running attempts of this worker use of its CPUs and memory.
 #[derive(Default)]
@@ -25,7 +25,7 @@ pub(crate) struct UsageSampler {
 
 impl UsageSampler {
     pub(crate) fn due(&self) -> bool {
-        self.at.is_none_or(|at| at.elapsed() >= INTERVAL)
+        self.at.is_none_or(|at| at.elapsed() >= SAMPLE_INTERVAL)
     }
 
     // An attempt has a rate from its second sample on.

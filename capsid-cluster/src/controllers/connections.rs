@@ -33,7 +33,7 @@ type Sender = SendRequest<Full<Bytes>>;
 
 // Controller client certificates outlive many Raft messages; reissue one shortly
 // before it expires.
-const CREDENTIAL_REFRESH: Duration = Duration::from_secs(60);
+const CREDENTIAL_REFRESH_MARGIN: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 struct Cached {
@@ -155,7 +155,7 @@ impl ControllerConnections {
         let current = UnixMillis::now();
         let mut cached = sync::lock(&self.credentials);
         if let Some(cached) = cached.as_ref()
-            && cached.expires_at > current + CREDENTIAL_REFRESH
+            && cached.expires_at > current + CREDENTIAL_REFRESH_MARGIN
         {
             return Ok(cached.issued.clone());
         }

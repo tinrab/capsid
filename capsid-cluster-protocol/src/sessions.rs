@@ -1,6 +1,6 @@
 use std::num::NonZeroU64;
 
-use capsid_core::is_default;
+use capsid_core::{is_default, named_enum};
 use capsid_model::{
     AgentTag, AttemptId, NodeId,
     cluster::{Endpoint, Role, WorkerSession},
@@ -92,19 +92,18 @@ impl Ack {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Availability {
-    NeverConnected,
-
-    Online,
-
-    Offline,
-
-    Revoked,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Availability {
+        NeverConnected = "never_connected",
+        Online = "online",
+        Offline = "offline",
+        Revoked = "revoked",
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Node {
     // Never ended its session, and is not heard from in this one yet or any
     // more; `report` is the last it sent.

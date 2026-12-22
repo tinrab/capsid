@@ -2,7 +2,10 @@ use std::{sync::Arc, time::Duration};
 
 use capsid_authority::Authority;
 use capsid_cluster_protocol::Route;
-use capsid_core::{ErrorReport, diagnostic};
+use capsid_core::{
+    ErrorReport as _,
+    diagnostic::{self, Level, Repeated},
+};
 use capsid_error::{Error, Result};
 use capsid_host::{
     StateRoot,
@@ -15,7 +18,7 @@ use zeroize::Zeroizing;
 
 use crate::controllers::{ControllerConnections, controller_address};
 
-const INTERVAL: Duration = Duration::from_secs(2);
+const UNSEAL_INTERVAL: Duration = Duration::from_secs(2);
 
 // The root key, for a controller of the cluster that asks while this one is
 // unsealed.
@@ -31,21 +34,17 @@ pub async fn run(
     connections: Arc<ControllerConnections>,
     keyring: Keyring,
 ) {
-    let mut last = None;
+    let mut failure = Repeated::at(Level::Warning);
     loop {
         if keyring.is_sealed() {
-            let error = unseal(&root, &authority, &connections, &keyring)
-                .await
-                .err()
-                .map(|error| error.report().to_string());
-            if error.is_some() && error != last {
-                diagnostic::warning!("keyring: {}", error.as_deref().unwrap_or_default());
-            }
-
-            last = error;
+            let unsealed = unseal(&root, &authority, &connections, &keyring).await;
+            failure.update(
+                "keyring",
+                unsealed.err().map(|error| error.report().to_string()),
+            );
         }
 
-        time::sleep(INTERVAL).await;
+        time::sleep(UNSEAL_INTERVAL).await;
     }
 }
 

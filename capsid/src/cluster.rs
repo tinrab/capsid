@@ -11,8 +11,7 @@ use capsid_authority::ControllerStatus;
 use capsid_client::Client;
 use capsid_cluster_protocol::{
     BindRequest, Binding, Grant, InitRequest, RecoveryCertificate, RecoveryRequest, ReplaceRequest,
-    TokenRequest,
-    sessions::{Availability, Node},
+    TokenRequest, sessions::Node,
 };
 use capsid_cluster_registry::relay;
 use capsid_core::{Category, millis, units::GIB};
@@ -569,12 +568,10 @@ fn list_nodes(out: &mut impl Write, nodes: &[Node]) -> io::Result<()> {
         "NODE\tSTATE\tSCHEDULING\tARCH\tMODE\tCPUS\tCHECKPOINTS\tLABELS\tTAINTS"
     )?;
     for node in nodes {
-        let state = match node.availability {
-            _ if node.lost => "lost",
-            Availability::NeverConnected => "never_connected",
-            Availability::Online => "online",
-            Availability::Offline => "offline",
-            Availability::Revoked => "revoked",
+        let state = if node.lost {
+            "lost"
+        } else {
+            node.availability.as_str()
         };
         let (arch, mode, cpus, checkpoints) = node.report.as_ref().map_or_else(
             || {

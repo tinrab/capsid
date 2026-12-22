@@ -75,9 +75,9 @@ const PING_TIMEOUT: Duration = Duration::from_secs(10);
 // Connections of other hosts to the worker on this one.
 const MAX_INGRESS: usize = 1024;
 
-const LEADERSHIP_RETRY: Duration = Duration::from_millis(250);
+const LEADERSHIP_RETRY_DELAY: Duration = Duration::from_millis(250);
 
-const CONTROLLER_IDLE: Duration = Duration::from_secs(30);
+const CONTROLLER_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) struct Listener {
     artifacts: ServiceTask<Error>,
@@ -287,7 +287,7 @@ impl Accepting {
                 }
                 // A new leader fences the previous leader's worker sessions;
                 // a failed attempt is retried while this controller leads.
-                () = time::sleep(LEADERSHIP_RETRY), if wanted && !leading => {
+                () = time::sleep(LEADERSHIP_RETRY_DELAY), if wanted && !leading => {
                     self.lead().await;
                 }
                 stream = local.next() => self.serve(&mut clients, stream, None),
@@ -539,7 +539,7 @@ pub(crate) async fn serve_connection<T: Stream + 'static>(
         http1::Builder::new()
             .keep_alive(controller)
             .timer(TokioTimer::new())
-            .header_read_timeout(CONTROLLER_IDLE)
+            .header_read_timeout(CONTROLLER_IDLE_TIMEOUT)
             .serve_connection(stream, service)
             .with_upgrades()
             .await

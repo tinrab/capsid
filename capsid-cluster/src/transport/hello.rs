@@ -1,14 +1,15 @@
 use std::io::Cursor;
 
 use capsid_client::Stream;
+use capsid_core::units::{KIB, bytes_usize};
 use capsid_error::{Error, Result};
 use tokio::io::{self, AsyncReadExt};
 use tokio_rustls::rustls::server::Acceptor;
 
-const READ_BYTES: usize = 4096;
+const READ_BYTES: usize = bytes_usize(4 * KIB);
 
 // A TLS hello with every extension in use is a few kilobytes.
-const MAX_HELLO_BYTES: usize = 64 * 1024;
+const MAX_HELLO_BYTES: usize = bytes_usize(64 * KIB);
 
 // The protocols a TLS client offers, and its connection as it was before they
 // were read.

@@ -18,6 +18,7 @@ use capsid_model::{
     edge::addresses::{AddressReport, AddressState, AddressStatus},
     time::UnixMillis,
 };
+use capsid_protocol::reason;
 use capsid_task::{Invocation, Task};
 use futures_util::future::join_all;
 use tokio::{
@@ -34,7 +35,7 @@ use crate::edge::{
 };
 
 // The helper withdraws every address after a few seconds without a word.
-const INTERVAL: Duration = Duration::from_secs(1);
+const TELL_INTERVAL: Duration = Duration::from_secs(1);
 
 // It runs a few commands, each with a limit of its own.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(15);
@@ -53,10 +54,7 @@ impl Announcer {
     pub(crate) fn start(root: StateRoot, shares: &Shares, edge: SharedAddresses) -> Result<Self> {
         capsid_announce::check_tools()?;
         capsid_announce::check_capabilities()?;
-        let node = load_membership(&root, Role::Worker)?
-            .certificate
-            .member
-            .node;
+        let node = load_membership(&root, Role::Worker)?.node();
         let report = Arc::default();
         let keeper = Keeper {
             root,
@@ -113,14 +111,14 @@ impl Absence {
         diagnostic::error!("shared addresses: {}", error.report());
         Self {
             until: Instant::now() + RESTART_DELAY,
-            reason: error.to_string(),
+            reason: reason::of(&error),
         }
     }
 }
 
 impl Keeper {
     async fn run(mut self, stop: CancellationToken) -> Result<()> {
-        let mut interval = time::interval(INTERVAL);
+        let mut interval = time::interval(TELL_INTERVAL);
         interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             tokio::select! {
@@ -315,23 +313,21 @@ impl UpkeepProcess {
     async fn tell(&mut self, plan: &Plan) -> Result<()> {
         let mut line = serde_json::to_vec(plan)?;
         line.push(b'\n');
-        let answered = time::timeout(ANSWER_TIMEOUT, async {
+        let answered = async {
             self.input.write_all(&line).await?;
             self.output.next_line().await
-        });
-        let answer = answered.await.map_err(|elapsed| {
-            Error::timed_out("the helper of shared addresses doesn't answer").with_source(elapsed)
-        })?;
-        match answer {
-            Ok(Some(line)) => {
-                self.told = serde_json::from_str(&line)?;
-                Ok(())
-            }
-            Ok(None) => Err(Error::internal("the helper of shared addresses ended")),
-            Err(error) => {
-                Err(Error::internal("the helper of shared addresses ended").with_source(error))
-            }
-        }
+        };
+        let ended = || Error::internal("the helper of shared addresses ended");
+        let answer = capsid_host::with_deadline(
+            ANSWER_TIMEOUT,
+            "the answer of the helper of shared addresses",
+            answered,
+        )
+        .await?
+        .map_err(|error| ended().with_source(error))?
+        .ok_or_else(ended)?;
+        self.told = serde_json::from_str(&answer)?;
+        Ok(())
     }
 
     async fn stop(self) -> Result<()> {
