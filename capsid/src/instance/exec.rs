@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_client::Client;
+use capsid_client::{Attachment, Client, Query};
 use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_model::{
@@ -91,17 +91,36 @@ struct Detached {
 }
 
 pub(crate) async fn run(args: ExecArgs, client: &Client, output: Output) -> Result<ExitCode> {
-    // A sleeping sandbox wakes first, so the command runs in the attempt it
-    // wakes in.
-    let instance: Instance = client
-        .post_empty(&route::instance_wake(&args.target))
-        .await?;
     if args.tty && output.json {
         return Err(Error::invalid(
             "--json reports output as events and cannot use -t",
         ));
     }
 
+    // Bundles are delivered before a captured command; every other command
+    // streams, so its output is not cut to the captured limit.
+    let captures = !args.bundles.is_empty();
+    if captures && args.output_offset != 0 {
+        return Err(Error::invalid(
+            "--output-offset does not apply with --bundle",
+        ));
+    }
+
+    bundle::Mount::validate_all(&args.bundles)?;
+    let mut overrides = ExecOverrides {
+        user: args.user,
+        working_directory: args.working_directory,
+        environment: Default::default(),
+    };
+    overrides.validate()?;
+    overrides.environment = parse::pairs("--env", "NAME=VALUE", args.environment, |value| {
+        Ok(value.to_owned())
+    })?;
+    // A sleeping sandbox wakes first, so the command runs in the attempt it
+    // wakes in.
+    let instance: Instance = client
+        .post_empty(&route::instance_wake(&args.target))
+        .await?;
     if let Some(request) = args.attach {
         let selected = Selected {
             instance: instance.id,
@@ -112,15 +131,6 @@ pub(crate) async fn run(args: ExecArgs, client: &Client, output: Output) -> Resu
         return reattach(client, &selected, terminal, args.output_offset).await;
     }
 
-    let mut overrides = ExecOverrides {
-        user: args.user,
-        working_directory: args.working_directory,
-        environment: Default::default(),
-    };
-    overrides.validate()?;
-    overrides.environment = parse::pairs("--env", "NAME=VALUE", args.environment, |value| {
-        Ok(value.to_owned())
-    })?;
     let attempt = args.attempt.unwrap_or(instance.attempt);
     // A detached exec prints its request on stdout instead.
     let request = if args.detach {
@@ -135,16 +145,7 @@ pub(crate) async fn run(args: ExecArgs, client: &Client, output: Output) -> Resu
         request,
     };
 
-    // Bundles are delivered before a captured command; every other command
-    // streams, so its output is not cut to the captured limit.
-    if !args.bundles.is_empty() {
-        if args.output_offset != 0 {
-            return Err(Error::invalid(
-                "--output-offset does not apply with --bundle",
-            ));
-        }
-
-        bundle::Mount::validate_all(&args.bundles)?;
+    if captures {
         return captured(client, selected, args.argv, overrides, args.bundles, output).await;
     }
 
@@ -159,7 +160,8 @@ pub(crate) async fn run(args: ExecArgs, client: &Client, output: Output) -> Resu
         offset: args.output_offset,
     };
     if args.detach {
-        start(client, &selected, &exec, args.argv, overrides).await?;
+        let request = session_request(&selected, &exec, args.argv, overrides)?;
+        start(client, selected.instance, &request).await?;
         let detached = Detached {
             instance: selected.instance,
             attempt: selected.attempt,
@@ -194,31 +196,52 @@ pub(crate) async fn terminal(
     attach(client, selected, exec, argv, ExecOverrides::default()).await
 }
 
-async fn start(
-    client: &Client,
+fn session_request(
     selected: &Selected,
     exec: &Session,
     argv: Vec<String>,
     overrides: ExecOverrides,
-) -> Result<()> {
-    let request = ExecSessionRequest {
+) -> Result<ExecSessionRequest> {
+    Ok(ExecSessionRequest {
         expected_attempt: Some(selected.attempt),
         request_id: selected.request,
         argv,
         overrides,
         options: exec.options,
         initial_size: exec.terminal.size()?,
-    };
+    })
+}
+
+// Starts a command whose output `open` streams.
+pub(crate) async fn start(
+    client: &Client,
+    instance: InstanceId,
+    request: &ExecSessionRequest,
+) -> Result<()> {
     let result: GuestResult = client
-        .post(&route::instance_exec_sessions(selected.instance), &request)
+        .post(&route::instance_exec_sessions(instance), request)
         .await?;
     match result {
         GuestResult::ExecSession { version } if version == VERSION => Ok(()),
-        GuestResult::Error { category, message } => Err(Error::failure(category, message)),
         _ => Err(Error::unsupported(
             "unsupported streaming exec response; command was not rerun",
         )),
     }
+}
+
+// The stream of a started command, with its output from `offset`.
+pub(crate) async fn open(
+    client: &Client,
+    instance: InstanceId,
+    attempt: AttemptId,
+    request: RequestId,
+    offset: u64,
+) -> Result<Attachment> {
+    let path = Query::new(route::instance_exec_session_attach(instance, request))
+        .with("offset", offset)
+        .with("attempt", attempt)
+        .into_path();
+    Ok(client.attach_exec(&path).await?)
 }
 
 async fn reattach(
@@ -227,13 +250,14 @@ async fn reattach(
     terminal: Terminal,
     offset: u64,
 ) -> Result<ExitCode> {
-    let stream = client
-        .attach_exec(&format!(
-            "{}?offset={offset}&attempt={}",
-            route::instance_exec_session_attach(selected.instance, selected.request),
-            selected.attempt
-        ))
-        .await?;
+    let stream = open(
+        client,
+        selected.instance,
+        selected.attempt,
+        selected.request,
+        offset,
+    )
+    .await?;
     Ok(exit::outcome(terminal.run(stream, offset).await?))
 }
 
@@ -244,7 +268,8 @@ async fn attach(
     argv: Vec<String>,
     overrides: ExecOverrides,
 ) -> Result<ExitCode> {
-    start(client, &selected, &exec, argv, overrides).await?;
+    let request = session_request(&selected, &exec, argv, overrides)?;
+    start(client, selected.instance, &request).await?;
     reattach(client, &selected, exec.terminal, exec.offset).await
 }
 
@@ -266,25 +291,25 @@ async fn captured(
     let first: GuestResult = client
         .post(&route::instance_exec(selected.instance), &request)
         .await?;
-    let status = format!(
-        "{}?attempt={}",
-        route::instance_exec_status(selected.instance, selected.request),
-        selected.attempt,
-    );
+    let status = Query::new(route::instance_exec_status(
+        selected.instance,
+        selected.request,
+    ))
+    .with("attempt", selected.attempt);
     finish(client, status, first, selected.request, output).await
 }
 
 // Follows a captured command from its first result to its exit, asking
-// `status`, a status URL that takes `wait_ms`, while it runs, then writes its
+// `status`, a status route that takes `wait_ms`, while it runs, then writes its
 // output and returns its exit code.
 pub(crate) async fn finish(
     client: &Client,
-    status: String,
+    status: Query,
     first: GuestResult,
     request: RequestId,
     output: Output,
 ) -> Result<ExitCode> {
-    let status = format!("{status}&wait_ms={}", millis(STATUS_WAIT));
+    let status = status.with("wait_ms", millis(STATUS_WAIT)).into_path();
     let mut observed = wait::Observed::new(client, status, first);
     let mut asked = Instant::now();
     loop {
@@ -326,7 +351,7 @@ pub(crate) async fn finish(
                 }
 
                 if truncated {
-                    eprintln!("exec output exceeded retained history and was truncated");
+                    output.progress("exec output exceeded retained history and was truncated");
                 }
                 return Ok(exit::outcome(outcome));
             }
@@ -336,9 +361,6 @@ pub(crate) async fn finish(
                 return Err(Error::internal(format!(
                     "exec {request} outcome is unknown; it was not rerun"
                 )));
-            }
-            GuestResult::Error { category, message } => {
-                return Err(Error::failure(category, message));
             }
             _ => return Err(Error::internal("unexpected exec response")),
         }

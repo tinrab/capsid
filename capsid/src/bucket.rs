@@ -5,7 +5,7 @@ use std::{
     process::ExitCode,
 };
 
-use capsid_client::Client;
+use capsid_client::{Client, Query};
 use capsid_error::{Error, Result};
 use capsid_model::{
     Name, RequestId, Selector,
@@ -22,7 +22,6 @@ use hyper::{
     StatusCode,
     header::{HeaderMap, HeaderValue, IF_MATCH, RANGE},
 };
-use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::{
     fs,
     io::{AsyncWrite, stdout},
@@ -224,7 +223,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         } => return get(client, &bucket, &key, file, range, if_match).await,
         Command::Head { bucket, key } => {
             let object: Object = client
-                .get(&keyed(route::bucket_head(&bucket), &key))
+                .get(&keyed(route::bucket_head(&bucket), &key).into_path())
                 .await?;
             output.describe(&object)?;
         }
@@ -260,12 +259,8 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             key,
             if_match,
         } => {
-            let mut path = keyed(route::bucket_objects(&bucket), &key);
-            if let Some(expected) = if_match {
-                path = format!("{path}&if_match={}", encode(&expected));
-            }
-
-            let deleted: Option<Object> = client.delete(&path).await?;
+            let query = keyed(route::bucket_objects(&bucket), &key).with_some("if_match", if_match);
+            let deleted: Option<Object> = client.delete(&query.into_path()).await?;
             output.show(&deleted, |out| match &deleted {
                 Some(object) => writeln!(out, "{}", object.key),
                 None => Ok(()),
@@ -289,12 +284,8 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
     Ok(ExitCode::SUCCESS)
 }
 
-fn encode(text: &str) -> String {
-    utf8_percent_encode(text, NON_ALPHANUMERIC).to_string()
-}
-
-fn keyed(path: String, key: &str) -> String {
-    format!("{path}?key={}", encode(key))
+fn keyed(path: String, key: &str) -> Query {
+    Query::new(path).with("key", key)
 }
 
 fn conditions(if_match: Option<&str>, if_absent: bool) -> Result<Conditions> {
@@ -354,10 +345,11 @@ async fn put(
     let mut piece = Vec::new();
     // The first, empty piece asks how much the first holder has.
     loop {
-        let target = format!(
-            "{blobs}?digest={}&bytes={bytes}&offset={offset}",
-            write.digest
-        );
+        let target = Query::new(blobs.as_str())
+            .with("digest", write.digest)
+            .with("bytes", bytes)
+            .with("offset", offset)
+            .into_path();
         let held: u64 = client.put_bytes(&target, piece).await?;
         if held >= bytes {
             break;
@@ -408,7 +400,7 @@ async fn get(
         headers.insert(IF_MATCH, header(&etag(&parse_etag(&expected)?))?);
     }
 
-    let path = keyed(route::bucket_objects(bucket), key);
+    let path = keyed(route::bucket_objects(bucket), key).into_path();
     if file.as_os_str() == STANDARD {
         download(client, &path, headers, &mut stdout()).await?;
         return Ok(ExitCode::SUCCESS);
@@ -448,23 +440,12 @@ async fn objects(
 ) -> Result<()> {
     let mut listing = Listing::default();
     loop {
-        let mut path = format!(
-            "{}?prefix={}",
-            route::bucket_list(bucket),
-            encode(&query.prefix)
-        );
-        if let Some(delimiter) = &query.delimiter {
-            path = format!("{path}&delimiter={}", encode(delimiter));
-        }
-
-        if let Some(after) = &query.after {
-            path = format!("{path}&after={}", encode(after));
-        }
-
-        if let Some(limit) = query.limit {
-            path = format!("{path}&limit={limit}");
-        }
-
+        let path = Query::new(route::bucket_list(bucket))
+            .with("prefix", &query.prefix)
+            .with_some("delimiter", query.delimiter.as_ref())
+            .with_some("after", query.after.as_ref())
+            .with_some("limit", query.limit)
+            .into_path();
         let page: Listing = client.get(&path).await?;
         listing.objects.extend(page.objects);
         listing.prefixes.extend(page.prefixes);

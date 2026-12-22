@@ -38,7 +38,7 @@ use url::form_urlencoded;
 use zeroize::Zeroizing;
 
 use crate::{
-    Attachment, Connect, Delegate, Error, Result,
+    Attachment, Connect, Delegate, Error, Query, Result,
     conversion::to_u32,
     exchange::{self, Reply},
     https::{self, Credentials},
@@ -689,6 +689,15 @@ impl Client {
         Ok(serde_json::from_slice(&bytes)?)
     }
 
+    // `None` when the daemon answers that there is no such record.
+    pub async fn find<T: DeserializeOwned>(&self, path: &str) -> Result<Option<T>> {
+        match self.get(path).await {
+            Ok(value) => Ok(Some(value)),
+            Err(error) if error.is_not_found() => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     pub async fn get_bytes(&self, path: &str) -> Result<Vec<u8>> {
         Ok(self
             .send_buffered(Method::GET, path, Bytes::new(), HeaderMap::new())
@@ -751,7 +760,7 @@ impl Client {
             let Some(next) = reply.next else {
                 return Ok(records);
             };
-            page = format!("{path}?after={next}");
+            page = Query::new(path).with("after", next).into_path();
         }
     }
 

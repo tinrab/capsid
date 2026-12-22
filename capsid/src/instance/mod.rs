@@ -5,12 +5,12 @@ pub(crate) mod files;
 pub(crate) mod forward;
 mod group_logs;
 pub(crate) mod local;
-mod logs;
+pub(crate) mod logs;
 mod terminal;
 
 use std::{fmt::Display, io::Write, process::ExitCode, time::Duration};
 
-use capsid_client::Client;
+use capsid_client::{Client, Query};
 use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_model::{
@@ -26,6 +26,7 @@ use clap::Subcommand;
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
+    instance::terminal::Sink,
     output::{self, Output, Table},
     wait,
 };
@@ -171,7 +172,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
     match command {
         Command::Run(args) if args.local => local::run(*args, output).await,
         Command::Run(args) => create::run(*args, client, output).await,
-        Command::Logs(args) => logs::run(args, client).await,
+        Command::Logs(args) => logs::run(args, client, output).await,
         Command::Result { target, attempt } => result(client, &target, attempt).await,
         Command::Exec(args) => exec::run(args, client, output).await,
         Command::Cp(args) => copy::run(args, client, output).await,
@@ -238,12 +239,8 @@ async fn result(
     target: &Selector,
     attempt: Option<AttemptId>,
 ) -> Result<ExitCode> {
-    let mut path = route::instance_result(target);
-    if let Some(attempt) = attempt {
-        path = format!("{path}?attempt={attempt}");
-    }
-
-    let bytes = client.get_bytes(&path).await?;
+    let query = Query::new(route::instance_result(target)).with_some("attempt", attempt);
+    let bytes = client.get_bytes(&query.into_path()).await?;
     output::stdout().lock().write_all(&bytes)?;
     Ok(ExitCode::SUCCESS)
 }
@@ -468,6 +465,7 @@ async fn start(
                 serial: false,
                 stop_on_interrupt: true,
                 attempt: operation.attempt,
+                sink: Sink::Streams,
                 output,
             },
         )

@@ -1,6 +1,6 @@
 use std::{process::ExitCode, time::Duration};
 
-use capsid_client::Client;
+use capsid_client::{Client, Query};
 use capsid_error::{Error, Result};
 use capsid_model::{
     access::Whoami,
@@ -269,11 +269,8 @@ async fn list(
     depth: Option<usize>,
     output: Output,
 ) -> Result<ExitCode> {
-    let path = match selector {
-        Some(selector) => format!("{}?selector={selector}", route::PROJECTS),
-        None => route::PROJECTS.to_owned(),
-    };
-    let projects = tree(client.get(&path).await?, depth);
+    let query = Query::new(route::PROJECTS).with_some("selector", selector);
+    let projects = tree(client.get(&query.into_path()).await?, depth);
     let mut table = Table::new("PROJECT\tKIND\tPROFILE\tSTATE");
     let top = projects.iter().map(Project::depth).min().unwrap_or(1);
     for project in &projects {

@@ -1,9 +1,12 @@
 use std::time::Duration;
 
-use capsid_client::Client;
+use capsid_client::{Client, Query};
 use capsid_core::millis;
 use capsid_error::{Error, Result};
-use capsid_model::{api::route, event::Page};
+use capsid_model::{
+    api::route,
+    event::{MAX_LIMIT, Page},
+};
 use serde::de::DeserializeOwned;
 use tokio::time::{Instant, sleep};
 
@@ -33,15 +36,12 @@ impl<'a> Cursor<'a> {
     }
 
     async fn read(&mut self, wait: Duration) -> Result<()> {
-        let page: Page = self
-            .client
-            .get(&format!(
-                "{}?limit=1000&after={}&wait_ms={}",
-                route::EVENTS,
-                self.after,
-                millis(wait)
-            ))
-            .await?;
+        let path = Query::new(route::EVENTS)
+            .with("limit", MAX_LIMIT)
+            .with("after", self.after)
+            .with("wait_ms", millis(wait))
+            .into_path();
+        let page: Page = self.client.get(&path).await?;
         self.after = page.next;
         Ok(())
     }

@@ -8,6 +8,7 @@ pub mod forward;
 mod https;
 mod ledger;
 mod peer_data;
+mod query;
 mod sign_in;
 pub mod ssh;
 
@@ -22,6 +23,7 @@ pub use crate::{
     error::{Error, Result},
     https::{Credentials, Server, SignIn},
     ledger::Snapshot as LedgerSnapshot,
+    query::Query,
 };
 
 pub trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}

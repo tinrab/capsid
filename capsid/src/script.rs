@@ -22,7 +22,7 @@ use capsid_model::{
         RollbackRequest, SCRIPT_HEADER, Script, Spec, Version, VersionState,
     },
 };
-use capsid_protocol::{ContentDigest, GuestResult, LOG_RETENTION_BYTES};
+use capsid_protocol::{ContentDigest, LOG_RETENTION_BYTES};
 use clap::{Args, Subcommand};
 use http_body_util::Full;
 use hyper::{Request, body::Bytes, header::HOST};
@@ -33,6 +33,7 @@ use crate::{
     cli::{RequestArgs, TargetArgs, parse},
     definition::MAX_DEFINITION_BYTES,
     egress, http, image,
+    instance::logs::Log,
     output::{self, Output, Table},
     wait,
 };
@@ -694,28 +695,21 @@ async fn logs(client: &Client, name: &str, follow: bool, durable: Option<&str>) 
     loop {
         for host in script_hosts(client).await? {
             let (offset, pending) = cursors.entry((host.id, host.attempt)).or_default();
+            let log = Log {
+                instance: host.id,
+                attempt: host.attempt,
+                serial: false,
+            };
             let mut read = 0;
             while read < LOG_RETENTION_BYTES {
-                let result: GuestResult = client
-                    .get(&format!(
-                        "{}?offset={offset}&attempt={}",
-                        route::instance_logs(host.id),
-                        host.attempt
-                    ))
-                    .await?;
-                let GuestResult::Logs {
-                    next_offset, bytes, ..
-                } = result
-                else {
-                    return Err(Error::internal("unexpected log response"));
-                };
-                if bytes.is_empty() {
+                let page = log.read(client, *offset, Duration::ZERO).await?;
+                if page.bytes.is_empty() {
                     break;
                 }
 
-                pending.extend_from_slice(&bytes);
-                read += bytes.len();
-                *offset = next_offset;
+                pending.extend_from_slice(&page.bytes);
+                read += page.bytes.len();
+                *offset = page.next;
             }
 
             let complete = pending

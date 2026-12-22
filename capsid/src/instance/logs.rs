@@ -6,8 +6,8 @@ use std::{
 };
 
 use capsid_attachment::MAX_LOG_WAIT as FOLLOW_WAIT;
-use capsid_client::Client;
-use capsid_core::millis;
+use capsid_client::{Client, Query};
+use capsid_core::{len_u64, millis};
 use capsid_error::{Error, Result};
 use capsid_model::{
     Attempt, AttemptId, Instance, InstanceId, ObservedState, RequestId, api::route,
@@ -25,6 +25,7 @@ use crate::{
         Change, change,
         group_logs::{self, Target},
         startup_error,
+        terminal::{self, OutputEvent, Sink},
     },
     output::{self, Output},
     wait,
@@ -51,96 +52,127 @@ pub(crate) struct LogsArgs {
 #[derive(Clone, Copy)]
 pub(crate) struct Follow {
     pub(crate) offset: u64,
+
     pub(crate) serial: bool,
+
     pub(crate) stop_on_interrupt: bool,
+
     pub(crate) attempt: Option<AttemptId>,
+
+    pub(crate) sink: Sink,
+
     pub(crate) output: Output,
 }
 
-struct Page {
-    next: u64,
-    count: usize,
+// The output that one attempt wrote, or its serial console.
+#[derive(Clone, Copy)]
+pub(crate) struct Log {
+    pub(crate) instance: InstanceId,
+
+    pub(crate) attempt: AttemptId,
+
+    pub(crate) serial: bool,
 }
 
-pub(crate) async fn run(args: LogsArgs, client: &Client) -> Result<ExitCode> {
+pub(crate) struct Page {
+    // Where the bytes end and the next page starts.
+    pub(crate) next: u64,
+
+    // What the offset named is gone, so the page starts after it.
+    pub(crate) truncated: bool,
+
+    pub(crate) bytes: Vec<u8>,
+}
+
+impl Log {
+    // What the log holds from `offset`; the worker waits up to `wait` for
+    // more when it holds nothing.
+    pub(crate) async fn read(self, client: &Client, offset: u64, wait: Duration) -> Result<Page> {
+        let path = Query::new(route::instance_logs(self.instance))
+            .with("offset", offset)
+            .with("serial", self.serial)
+            .with("attempt", self.attempt)
+            .with("wait_ms", millis(wait))
+            .into_path();
+        match client.get(&path).await? {
+            GuestResult::Logs {
+                next_offset: next,
+                truncated,
+                bytes,
+                ..
+            } => Ok(Page {
+                next,
+                truncated,
+                bytes,
+            }),
+            _ => Err(Error::internal("unexpected log response")),
+        }
+    }
+}
+
+pub(crate) async fn run(args: LogsArgs, client: &Client, output: Output) -> Result<ExitCode> {
     let Target::Instance(target) = &args.target else {
         if args.attempt.is_some() || args.offset > 0 || args.serial {
             return Err(Error::invalid(
                 "--attempt, --offset, and --serial are for the logs of one instance",
             ));
         }
-        return group_logs::run(client, &args.target, args.follow).await;
+        return group_logs::run(client, &args.target, args.follow, output).await;
     };
+    let sink = Sink::of(output);
     if args.follow {
         let options = Follow {
             offset: args.offset,
             serial: args.serial,
             stop_on_interrupt: false,
             attempt: args.attempt,
-            output: Output { json: false },
+            sink,
+            output,
         };
         return follow(client, target, options).await;
     }
 
     let instance: Instance = client.get(&route::instance(target)).await?;
-    let attempt = args.attempt.unwrap_or(instance.attempt);
+    let log = Log {
+        instance: instance.id,
+        attempt: args.attempt.unwrap_or(instance.attempt),
+        serial: args.serial,
+    };
     let mut offset = args.offset;
     let mut read = 0;
     while read < LOG_RETENTION_BYTES {
-        let page = print(
-            client,
-            instance.id,
-            offset,
-            args.serial,
-            attempt,
-            Duration::ZERO,
-        )
-        .await?;
-        if page.count == 0 {
+        let page = log.read(client, offset, Duration::ZERO).await?;
+        print(&page, sink)?;
+        if page.bytes.is_empty() {
             break;
         }
 
         offset = page.next;
-        read += page.count;
+        read += page.bytes.len();
     }
     Ok(ExitCode::SUCCESS)
 }
 
-async fn print(
-    client: &Client,
-    instance: InstanceId,
-    offset: u64,
-    serial: bool,
-    attempt: AttemptId,
-    wait: Duration,
-) -> Result<Page> {
-    let result: GuestResult = client
-        .get(&format!(
-            "{}?offset={offset}&serial={serial}&attempt={attempt}&wait_ms={}",
-            route::instance_logs(instance),
-            millis(wait)
-        ))
-        .await?;
-    let GuestResult::Logs {
-        next_offset,
-        truncated,
-        bytes,
-        ..
-    } = result
-    else {
-        return Err(Error::internal("unexpected log response"));
-    };
-    if truncated {
+fn print(page: &Page, sink: Sink) -> Result<()> {
+    if page.truncated {
         eprintln!("log history was truncated before the requested offset");
     }
 
     let mut stdout = output::stdout();
-    stdout.write_all(&bytes)?;
+    if sink == Sink::Events {
+        if !page.bytes.is_empty() {
+            let offset = page.next - len_u64(page.bytes.len());
+            terminal::write_event(
+                &mut stdout,
+                &OutputEvent::data(false, offset, page.bytes.clone()),
+            )?;
+        }
+        return Ok(());
+    }
+
+    stdout.write_all(&page.bytes)?;
     stdout.flush()?;
-    Ok(Page {
-        next: next_offset,
-        count: bytes.len(),
-    })
+    Ok(())
 }
 
 // Prints an attempt's output until it ends and returns its exit status. An
@@ -152,22 +184,18 @@ pub(crate) async fn follow(
     options: Follow,
 ) -> Result<ExitCode> {
     let instance: Instance = client.get(&route::instance(target)).await?;
-    let attempt = options.attempt.unwrap_or(instance.attempt);
+    let log = Log {
+        instance: instance.id,
+        attempt: options.attempt.unwrap_or(instance.attempt),
+        serial: options.serial,
+    };
     let mut offset = options.offset;
     let mut interrupt = signal(SignalKind::interrupt())?;
     loop {
         // The worker answers when there is more output or the attempt ends.
         let started = Instant::now();
-        let reading = print(
-            client,
-            instance.id,
-            offset,
-            options.serial,
-            attempt,
-            FOLLOW_WAIT,
-        );
         let page = tokio::select! {
-            page = reading => Some(page?),
+            page = log.read(client, offset, FOLLOW_WAIT) => Some(page?),
             _ = interrupt.recv() => None,
         };
         let Some(page) = page else {
@@ -177,22 +205,23 @@ pub(crate) async fn follow(
 
             change(
                 client,
-                instance.id,
+                log.instance,
                 Change::Stop,
                 RequestId::new(),
-                Some(attempt),
+                Some(log.attempt),
                 options.output,
             )
             .await?;
             continue;
         };
+        print(&page, options.sink)?;
         offset = page.next;
         let record: Attempt = client
-            .get(&route::instance_attempt(instance.id, attempt))
+            .get(&route::instance_attempt(log.instance, log.attempt))
             .await?;
         match record.observed {
             ObservedState::Stopped { outcome } => {
-                drain(client, instance.id, offset, options.serial, attempt).await?;
+                drain(client, log, offset, options.sink).await?;
                 return Ok(outcome.map_or_else(|| ExitCode::from(exit::NO_OUTCOME), exit::outcome));
             }
             ObservedState::Failed {
@@ -214,22 +243,17 @@ pub(crate) async fn follow(
         }
 
         // The controller hears of the end a moment after the worker.
-        if page.count == 0 && started.elapsed() < FOLLOW_WAIT {
+        if page.bytes.is_empty() && started.elapsed() < FOLLOW_WAIT {
             time::sleep(wait::INTERVAL).await;
         }
     }
 }
 
-async fn drain(
-    client: &Client,
-    instance: InstanceId,
-    mut offset: u64,
-    serial: bool,
-    attempt: AttemptId,
-) -> Result<()> {
+async fn drain(client: &Client, log: Log, mut offset: u64, sink: Sink) -> Result<()> {
     loop {
-        let page = print(client, instance, offset, serial, attempt, Duration::ZERO).await?;
-        if page.next == offset || page.count == 0 {
+        let page = log.read(client, offset, Duration::ZERO).await?;
+        print(&page, sink)?;
+        if page.next == offset || page.bytes.is_empty() {
             return Ok(());
         }
 

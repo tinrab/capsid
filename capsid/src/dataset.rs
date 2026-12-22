@@ -6,7 +6,7 @@ use std::{
     process::ExitCode,
 };
 
-use capsid_client::Client;
+use capsid_client::{Client, Query};
 use capsid_core::{IgnoreNotFound, Scratch, len_u64};
 use capsid_dataset::scan;
 use capsid_error::{Error, Result};
@@ -249,13 +249,11 @@ pub(crate) async fn send_file(
             )));
         }
 
-        let target = format!(
-            "{}?digest={}&bytes={}&offset={}",
-            route::dataset_files(dataset),
-            file.digest,
-            file.bytes,
-            file.offset
-        );
+        let target = Query::new(route::dataset_files(dataset))
+            .with("digest", file.digest)
+            .with("bytes", file.bytes)
+            .with("offset", file.offset)
+            .into_path();
         file.offset = client.put_bytes(&target, piece).await?;
         if file.offset >= file.bytes {
             break;
@@ -384,14 +382,11 @@ fn piece_path(
     file: Option<&ContentDigest>,
     offset: u64,
 ) -> String {
-    let target = format!(
-        "{}?manifest={manifest}&offset={offset}",
-        route::dataset_files(dataset)
-    );
-    match file {
-        Some(file) => format!("{target}&file={file}"),
-        None => target,
-    }
+    Query::new(route::dataset_files(dataset))
+        .with("manifest", manifest)
+        .with("offset", offset)
+        .with_some("file", file)
+        .into_path()
 }
 
 async fn read_manifest(

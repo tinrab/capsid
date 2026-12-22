@@ -65,7 +65,8 @@ pub(crate) async fn run(args: CopyArgs, client: &Client, output: Output) -> Resu
     else {
         return Err(Error::invalid(ONE_GUEST_ENDPOINT));
     };
-    let instance: Instance = client.get(&route::instance(target)).await?;
+    // A sleeping sandbox wakes into a new attempt, which the copy names.
+    let instance: Instance = client.post_empty(&route::instance_wake(target)).await?;
     let attempt = args.attempt.unwrap_or(instance.attempt);
     let request_id = args.request.announce_with(
         "copy",

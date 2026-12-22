@@ -4,7 +4,7 @@ pub(crate) mod follow;
 
 use std::{path::PathBuf, process::ExitCode};
 
-use capsid_client::Client;
+use capsid_client::{Client, Query};
 use capsid_error::{Error, Result};
 use capsid_model::{
     JobRunId, Name, NodeId, RequestId, RevisionId, Selector,
@@ -446,12 +446,9 @@ async fn run_action(
     let started: ActionStarted = client
         .post(&route::workload_action(target, action), &request)
         .await?;
-    let status = format!(
-        "{}?instance={}&attempt={}",
-        route::workload_action_status(target, action, request_id),
-        started.instance,
-        started.attempt,
-    );
+    let status = Query::new(route::workload_action_status(target, action, request_id))
+        .with("instance", started.instance)
+        .with("attempt", started.attempt);
     exec::finish(client, status, started.result, request_id, output).await
 }
 

@@ -6,7 +6,7 @@ use std::{
     process::ExitCode,
 };
 
-use capsid_client::{Attachment, Client, forward::Forwarder};
+use capsid_client::{Attachment, Client, Query, forward::Forwarder};
 use capsid_core::ErrorReport;
 use capsid_error::{Error, Result};
 use capsid_host::Shutdown;
@@ -21,7 +21,6 @@ use capsid_model::{
 use clap::Subcommand;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use hyper::{Method, body::Bytes};
-use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::{
     io,
     net::{TcpListener, TcpStream},
@@ -328,11 +327,9 @@ async fn fetch(
 ) -> Result<ExitCode> {
     http::check_request(method, path)?;
     let (class, key) = parse_target(target)?;
-    let uri = format!(
-        "{}?path={}",
-        route::durable_fetch(class, key),
-        utf8_percent_encode(path, NON_ALPHANUMERIC)
-    );
+    let uri = Query::new(route::durable_fetch(class, key))
+        .with("path", path)
+        .into_path();
     let method = Method::from_bytes(method.as_bytes())
         .map_err(|error| Error::invalid("invalid request method").with_source(error))?;
     let request = hyper::Request::builder()

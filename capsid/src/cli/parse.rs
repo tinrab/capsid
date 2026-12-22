@@ -1,8 +1,11 @@
 use std::{collections::BTreeMap, ops::RangeInclusive, time::Duration};
 
-use capsid_core::units::{DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS};
+use capsid_core::{
+    millis,
+    units::{DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS},
+};
 use capsid_error::{Error, Result};
-use capsid_model::cluster::Labels;
+use capsid_model::{cluster::Labels, time::UnixMillis};
 use capsid_protocol::fs::MAX_MODE;
 
 const MILLISECOND_MS: u64 = 1;
@@ -51,6 +54,12 @@ pub(crate) fn mode(value: &str) -> Result<u32> {
                 "invalid mode {value:?}: a mode is octal permission bits, such as 640 or 4755"
             ))
         })
+}
+
+// When a span such as `--since 2h` began, in milliseconds; one longer than the
+// epoch reads from its start.
+pub(crate) fn since(span: Duration) -> u64 {
+    UnixMillis::now().as_ms().saturating_sub(millis(span))
 }
 
 // Whole seconds of a duration flag whose wire field counts seconds, within

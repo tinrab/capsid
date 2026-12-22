@@ -7,10 +7,7 @@ use std::{
 };
 
 use capsid_client::Client;
-use capsid_core::{
-    len_u64, millis,
-    units::{HOUR_MS, SECOND_MS},
-};
+use capsid_core::{len_u64, millis, units::HOUR_MS};
 use capsid_error::{Error, Result};
 use capsid_model::{
     AttemptId, CallId, FunctionId, Name, RequestId, Selector,
@@ -22,7 +19,6 @@ use capsid_model::{
         SubmitRequest, Submitted, Summary,
     },
 };
-use capsid_protocol::GuestResult;
 use clap::Subcommand;
 use serde_json::{Map, Value, json};
 use tokio::time::sleep;
@@ -32,11 +28,14 @@ use crate::{
     cli::{PlacementArgs, RequestArgs, TargetArgs, parse},
     conversion::to_usize,
     definition::read_definition,
-    instance,
+    instance::{
+        self,
+        logs::{Log, Page},
+    },
     output::{self, Output, Table},
 };
 
-const COPY_WAIT_MS: u64 = 2 * SECOND_MS;
+const COPY_WAIT: Duration = Duration::from_secs(2);
 
 // The main process of a sandbox that only a shell uses.
 const IDLE_SCRIPT: &str = "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done";
@@ -575,30 +574,24 @@ async fn print_output(
         ..
     } = place;
     // The host copies the output a moment after the call ended.
-    let wait_ms = output_to.map_or(0, |_| COPY_WAIT_MS);
+    let wait = output_to.map_or(Duration::ZERO, |_| COPY_WAIT);
+    let log = Log {
+        instance,
+        attempt,
+        serial: false,
+    };
     let mut out = output::stdout();
     while output_to.is_none_or(|end| offset < end) {
-        let page: GuestResult = client
-            .get(&format!(
-                "{}?offset={offset}&serial=false&attempt={attempt}&wait_ms={wait_ms}",
-                route::instance_logs(instance)
-            ))
-            .await?;
-        let GuestResult::Logs {
-            next_offset, bytes, ..
-        } = page
-        else {
-            return Err(Error::internal("unexpected log response"));
-        };
+        let Page { next, bytes, .. } = log.read(client, offset, wait).await?;
         if bytes.is_empty() {
             break;
         }
 
         // Another call of the same sandbox wrote what follows.
-        let beyond = output_to.map_or(0, |end| next_offset.saturating_sub(end));
+        let beyond = output_to.map_or(0, |end| next.saturating_sub(end));
         let kept = len_u64(bytes.len()).saturating_sub(beyond);
         shown.write(&bytes[..to_usize(kept, "output length")?], &mut out)?;
-        offset = next_offset;
+        offset = next;
     }
 
     out.flush()?;

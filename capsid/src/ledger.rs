@@ -1,5 +1,4 @@
 use std::{
-    fmt::Write as _,
     future::Future,
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -9,7 +8,7 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use capsid_client::{Client, LedgerSnapshot};
+use capsid_client::{Client, LedgerSnapshot, Query};
 use capsid_core::{Category, len_u64, units::KIB};
 use capsid_error::{Error, Result};
 use capsid_model::{
@@ -255,10 +254,10 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             request,
         } => {
             let batch = batch(input(data)?, lines)?;
-            let path = with_query(
-                &route::ledger_entries(&target),
-                &[("expect_next", expect_next), ("epoch", epoch)],
-            );
+            let path = Query::new(route::ledger_entries(&target))
+                .with_some("expect_next", expect_next)
+                .with_some("epoch", epoch)
+                .into_path();
             let id = request.announce("ledger append", output);
             let appended: Appended = write(client, &path, id, &batch).await?;
             output.show(&appended, |out| {
@@ -275,11 +274,8 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             target,
             linearizable,
         } => {
-            let path = format!(
-                "{}?linearizable={linearizable}",
-                route::ledger_tail(&target)
-            );
-            let tail: Tail = client.get(&path).await?;
+            let query = Query::new(route::ledger_tail(&target)).with("linearizable", linearizable);
+            let tail: Tail = client.get(&query.into_path()).await?;
             output.describe(&tail)?;
         }
         Command::Claim {
@@ -287,10 +283,9 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             expect_next,
             request,
         } => {
-            let path = with_query(
-                &route::ledger_claim(&target),
-                &[("expect_next", expect_next)],
-            );
+            let path = Query::new(route::ledger_claim(&target))
+                .with_some("expect_next", expect_next)
+                .into_path();
             let id = request.announce("ledger claim", output);
             let claimed: Claimed = write(client, &path, id, &[]).await?;
             output.show(&claimed, |out| writeln!(out, "epoch {}", claimed.epoch))?;
@@ -300,7 +295,9 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             epoch,
             request,
         } => {
-            let path = with_query(&route::ledger_release(&target), &[("epoch", Some(epoch))]);
+            let path = Query::new(route::ledger_release(&target))
+                .with("epoch", epoch)
+                .into_path();
             let id = request.announce("ledger release", output);
             let released: Claimed = write(client, &path, id, &[]).await?;
             output.show(&released, |out| writeln!(out, "epoch {}", released.epoch))?;
@@ -311,10 +308,10 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             epoch,
             request,
         } => {
-            let path = with_query(
-                &route::ledger_trim(&target),
-                &[("through", Some(through)), ("epoch", epoch)],
-            );
+            let path = Query::new(route::ledger_trim(&target))
+                .with("through", through)
+                .with_some("epoch", epoch)
+                .into_path();
             let id = request.announce("ledger trim", output);
             let trimmed: Trimmed = write(client, &path, id, &[]).await?;
             output.show(&trimmed, |out| writeln!(out, "first {}", trimmed.first))?;
@@ -384,18 +381,6 @@ async fn remove(
     let ledger: Ledger = client.post(&route::ledger_remove(target), &request).await?;
     output.show(&ledger, |out| writeln!(out, "{}", ledger.name))?;
     Ok(())
-}
-
-fn with_query(path: &str, parameters: &[(&str, Option<u64>)]) -> String {
-    let query: Vec<String> = parameters
-        .iter()
-        .filter_map(|(name, value)| value.map(|value| format!("{name}={value}")))
-        .collect();
-    if query.is_empty() {
-        path.to_owned()
-    } else {
-        format!("{path}?{}", query.join("&"))
-    }
 }
 
 // Sends again what found the ledger busy or timed out, under the same
@@ -496,11 +481,11 @@ async fn read(
     let base = route::ledger_entries(target);
     let wait_ms = if follow { MAX_WAIT_MS } else { 0 };
     loop {
-        let mut path = format!("{base}?from={from}&wait_ms={wait_ms}");
-        if let Some(limit) = limit {
-            let _ = write!(path, "&limit={limit}");
-        }
-
+        let path = Query::new(base.as_str())
+            .with("from", from)
+            .with("wait_ms", wait_ms)
+            .with_some("limit", limit)
+            .into_path();
         let bytes = retried(|| client.get_bytes(&path)).await?;
         let (header, frames): (PageHeader, _) = entries::decode_message(&bytes)?;
         let mut stdout = output::stdout().lock();
@@ -571,10 +556,9 @@ async fn snapshot(client: &Client, command: SnapshotCommand, output: Output) -> 
             objects,
             request,
         } => {
-            let path = with_query(
-                &route::ledger_snapshot(&target, index.to_string()),
-                &[("epoch", epoch)],
-            );
+            let path = Query::new(route::ledger_snapshot(&target, index.to_string()))
+                .with_some("epoch", epoch)
+                .into_path();
             let id = request.announce("ledger snapshot", output);
             let snapshot =
                 retried(|| client.ledger_put_snapshot(&path, id, &file, objects)).await?;

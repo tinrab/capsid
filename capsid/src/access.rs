@@ -1,6 +1,6 @@
 use std::{process::ExitCode, time::Duration};
 
-use capsid_client::Client;
+use capsid_client::{Client, Query};
 use capsid_core::millis;
 use capsid_error::Result;
 use capsid_model::{
@@ -153,12 +153,10 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             client.post::<_, ()>(route::ACCESS_REVOKE, &request).await?;
         }
         Command::Ls { on, subject } => {
-            let path = match (on, subject) {
-                (Some(on), _) => format!("{}?object={on}", route::ACCESS),
-                (None, Some(subject)) => format!("{}?subject={subject}", route::ACCESS),
-                (None, None) => route::ACCESS.to_owned(),
-            };
-            let relationships: Vec<Relationship> = client.get(&path).await?;
+            let query = Query::new(route::ACCESS)
+                .with_some("object", on)
+                .with_some("subject", subject);
+            let relationships: Vec<Relationship> = client.get(&query.into_path()).await?;
             show(output, &relationships)?;
         }
     }

@@ -1,6 +1,6 @@
-use std::{fmt::Write as _, fs::File, path::PathBuf, process::ExitCode};
+use std::{fs::File, path::PathBuf, process::ExitCode};
 
-use capsid_client::Client;
+use capsid_client::{Client, Query};
 use capsid_egress::{
     access::{Definition, Entry, PutRequest, RemoveRequest},
     grants::{Grant, Inspection, OperationFilter, OperationPage},
@@ -146,14 +146,8 @@ async fn remove(
 }
 
 async fn list(client: &Client, after: Option<String>, output: Output) -> Result<()> {
-    let path = match after {
-        Some(name) => {
-            NAME.validate(&name)?;
-            format!("{}?after={name}", route::EGRESS)
-        }
-        None => route::EGRESS.to_owned(),
-    };
-    let entries: Vec<Entry> = client.get(&path).await?;
+    let query = Query::new(route::EGRESS).with_some("after", after);
+    let entries: Vec<Entry> = client.get(&query.into_path()).await?;
     output.describe(&entries)?;
     Ok(())
 }
@@ -204,12 +198,10 @@ async fn operations(
     state: OperationFilter,
     output: Output,
 ) -> Result<()> {
-    let mut path = format!("{}?state={state}", route::egress_grant_operations(id));
-    if let Some(after) = after {
-        let _ = write!(path, "&after={after}");
-    }
-
-    let page: OperationPage = client.get(&path).await?;
+    let query = Query::new(route::egress_grant_operations(id))
+        .with("state", state)
+        .with_some("after", after);
+    let page: OperationPage = client.get(&query.into_path()).await?;
     output.describe(&page)?;
     Ok(())
 }

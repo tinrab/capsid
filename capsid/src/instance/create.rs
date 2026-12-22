@@ -39,6 +39,7 @@ use crate::{
     instance::{
         Change, change,
         logs::{self, Follow},
+        terminal::Sink,
         wait_operation,
     },
     output::Output,
@@ -650,6 +651,8 @@ async fn follow_to_end(
             serial: false,
             stop_on_interrupt: true,
             attempt,
+            // The application's output is its own, even under `--json`.
+            sink: Sink::Streams,
             output,
         },
     )

@@ -1,6 +1,6 @@
 use std::process::ExitCode;
 
-use capsid_client::Client;
+use capsid_client::{Client, Query};
 use capsid_error::Result;
 use capsid_model::{
     api::route,
@@ -80,11 +80,8 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             vec![client.post(route::PRICES, &request).await?]
         }
         Command::Ls { project } => {
-            let path = match project {
-                Some(project) => format!("{}?project={project}", route::PRICES),
-                None => route::PRICES.to_owned(),
-            };
-            client.get(&path).await?
+            let query = Query::new(route::PRICES).with_some("project", project);
+            client.get(&query.into_path()).await?
         }
     };
     output.table(&levels, table(&levels))?;

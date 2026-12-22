@@ -1,6 +1,7 @@
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
-    io::Write,
+    io::{self, Write},
     process::ExitCode,
     str::FromStr,
     time::Duration,
@@ -12,10 +13,13 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     AttemptId, Instance, InstanceId, Selector, api::route, function, workload, workload::State,
 };
-use capsid_protocol::GuestResult;
+use serde::Serialize;
 use tokio::time;
 
-use crate::output;
+use crate::{
+    instance::logs::Log,
+    output::{self, Output},
+};
 
 const FOLLOW_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -128,13 +132,12 @@ fn short(instance: InstanceId) -> String {
 }
 
 async fn read(client: &Client, writer: Writer, read: &mut Read) -> Result<bool> {
-    let path = format!(
-        "{}?offset={}&serial=false&attempt={}&wait_ms=0",
-        route::instance_logs(writer.instance),
-        read.offset,
-        writer.attempt
-    );
-    let page: GuestResult = match client.get(&path).await {
+    let log = Log {
+        instance: writer.instance,
+        attempt: writer.attempt,
+        serial: false,
+    };
+    let page = match log.read(client, read.offset, Duration::ZERO).await {
         Ok(page) => page,
         // It hasn't started, or its log is gone.
         Err(error)
@@ -145,31 +148,44 @@ async fn read(client: &Client, writer: Writer, read: &mut Read) -> Result<bool> 
         {
             return Ok(false);
         }
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(error),
     };
-    let GuestResult::Logs {
-        next_offset, bytes, ..
-    } = page
-    else {
-        return Err(Error::internal("unexpected log response"));
-    };
-    read.offset = next_offset;
-    read.open.extend_from_slice(&bytes);
-    Ok(!bytes.is_empty())
+    read.offset = page.next;
+    read.open.extend_from_slice(&page.bytes);
+    Ok(!page.bytes.is_empty())
 }
 
-fn print(label: &str, read: &mut Read, rest: bool) -> Result<()> {
+// A line of `capsid logs --json` for the sandboxes of a function or service.
+#[derive(Serialize)]
+struct Line<'a> {
+    sandbox: &'a str,
+
+    line: Cow<'a, str>,
+}
+
+fn write_line(out: &mut impl Write, label: &str, line: &[u8], output: Output) -> io::Result<()> {
+    if output.json {
+        let line = Line {
+            sandbox: label,
+            line: String::from_utf8_lossy(line),
+        };
+        return output::json(out, &line, false);
+    }
+
+    write!(out, "{label} | ")?;
+    out.write_all(line)?;
+    writeln!(out)
+}
+
+fn print(label: &str, read: &mut Read, rest: bool, output: Output) -> Result<()> {
     let mut out = output::stdout();
     while let Some(end) = read.open.iter().position(|byte| *byte == b'\n') {
         let line: Vec<u8> = read.open.drain(..=end).collect();
-        write!(out, "{label} | ")?;
-        out.write_all(&line)?;
+        write_line(&mut out, label, &line[..end], output)?;
     }
 
     if rest && !read.open.is_empty() {
-        write!(out, "{label} | ")?;
-        out.write_all(&read.open)?;
-        writeln!(out)?;
+        write_line(&mut out, label, &read.open, output)?;
         read.open.clear();
     }
 
@@ -177,16 +193,21 @@ fn print(label: &str, read: &mut Read, rest: bool) -> Result<()> {
     Ok(())
 }
 
-pub(crate) async fn run(client: &Client, target: &Target, follow: bool) -> Result<ExitCode> {
+pub(crate) async fn run(
+    client: &Client,
+    target: &Target,
+    follow: bool,
+    output: Output,
+) -> Result<ExitCode> {
     let mut known: BTreeMap<Writer, Read> = BTreeMap::new();
     loop {
         for (writer, label) in writers(client, target).await? {
             let progress = known.entry(writer).or_default();
             while read(client, writer, progress).await? {
-                print(&label, progress, false)?;
+                print(&label, progress, false, output)?;
             }
 
-            print(&label, progress, !follow)?;
+            print(&label, progress, !follow, output)?;
         }
 
         if !follow {

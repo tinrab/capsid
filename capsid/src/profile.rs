@@ -1,6 +1,6 @@
 use std::{process::ExitCode, time::Duration};
 
-use capsid_client::Client;
+use capsid_client::{Client, Query};
 use capsid_core::millis;
 use capsid_error::Result;
 use capsid_model::{
@@ -453,8 +453,5 @@ pub(crate) async fn run(args: ProfileArgs, client: &Client, output: Output) -> R
 
 // A profile or role route for an owner other than the caller's own project.
 pub(crate) fn owned(path: String, owner: Option<&str>) -> String {
-    match owner {
-        Some(owner) => format!("{path}?owner={}", route::project_target(owner)),
-        None => path,
-    }
+    Query::new(path).with_some("owner", owner).into_path()
 }
