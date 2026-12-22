@@ -14,9 +14,7 @@ use capsid_cluster_protocol::{
 use capsid_core::sync;
 use capsid_error::{Error, Result};
 use capsid_host::net::{SESSION_LIFETIME, read_frame, write_frame};
-use capsid_identity::{
-    Credentials, GRANT_CLOCK_SKEW, Identity, Info, PeerDigest, ScopedGrant, grant_live,
-};
+use capsid_identity::{Credentials, Identity, Info, PeerDigest, ScopedGrant, grant_live};
 use capsid_membership::p2p::Origin;
 use capsid_model::{
     AttemptId, ClusterId, InstanceId, NodeId, TicketId, cluster::WorkerSession, time::UnixMillis,
@@ -291,8 +289,8 @@ impl Broker {
         let issued = capsid_identity::issue_grant(
             identity,
             DirectGrant::create(identity.info.id, &ticket, plan.proxy)?.uri(),
-            current - GRANT_CLOCK_SKEW,
-            current + GRANT_TTL,
+            current,
+            GRANT_TTL,
         )?;
         let fingerprint = issued.fingerprint()?;
         let delegation = Delegation {

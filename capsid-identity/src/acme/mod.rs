@@ -5,11 +5,9 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use x509_parser::extensions::{GeneralName, ParsedExtension};
 use zeroize::Zeroizing;
 
-#[cfg(any(test, feature = "testing"))]
-use crate::authority::certificate_time;
 use crate::{
-    authority::unix_millis,
     error::{Error, Result},
+    params::unix_millis,
     pem::leaf,
 };
 
@@ -67,7 +65,7 @@ pub fn challenge_certificate(
 pub fn issued(chain: &str) -> Result<Issued> {
     let leaf = leaf(chain)?;
     let (_, certificate) = x509_parser::parse_x509_certificate(leaf.as_ref())
-        .map_err(|_| Error::invalid("certificate is not valid X.509"))?;
+        .map_err(|error| Error::invalid("certificate is not valid X.509").with_source(error))?;
     let authority_key =
         certificate
             .iter_extensions()
@@ -86,7 +84,7 @@ pub fn issued(chain: &str) -> Result<Issued> {
     });
     let names = certificate
         .subject_alternative_name()
-        .map_err(|_| Error::invalid("certificate has invalid names"))?
+        .map_err(|error| Error::invalid("certificate has invalid names").with_source(error))?
         .map_or_default(|names| {
             names
                 .value
@@ -105,46 +103,6 @@ pub fn issued(chain: &str) -> Result<Issued> {
         renewal_id,
         names,
     })
-}
-
-// A chain for `names` that a throwaway CA signed, valid from `now` for
-// `lifetime_secs`, and its key in PKCS#8, for tests of what keeps
-// certificates.
-#[cfg(any(test, feature = "testing"))]
-pub fn test_chain(
-    names: &[&str],
-    now: UnixMillis,
-    lifetime_secs: i64,
-) -> Result<(String, Zeroizing<Vec<u8>>)> {
-    use rcgen::{BasicConstraints, IsCa, Issuer, KeyUsagePurpose};
-
-    let authority = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
-    let mut params = CertificateParams::default();
-    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
-    let ca = params.self_signed(&authority)?;
-    let issuer = Issuer::from_ca_cert_der(ca.der(), authority)?;
-    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
-    let mut params = CertificateParams::new(
-        names
-            .iter()
-            .map(|name| (*name).to_owned())
-            .collect::<Vec<_>>(),
-    )?;
-    params.use_authority_key_identifier_extension = true;
-    params.not_before = certificate_time(now)?;
-    params.not_after = params.not_before + time::Duration::seconds(lifetime_secs);
-    let leaf = params.signed_by(&key, &issuer)?;
-    Ok((
-        format!("{}{}", leaf.pem(), ca.pem()),
-        Zeroizing::new(key.serialize_der()),
-    ))
-}
-
-// A PKCS#8 key in PEM, for tests that write key files.
-#[cfg(any(test, feature = "testing"))]
-pub fn test_key_pem(key: &[u8]) -> Result<String> {
-    Ok(KeyPair::try_from(key)?.serialize_pem())
 }
 
 #[cfg(test)]

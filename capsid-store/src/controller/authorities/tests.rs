@@ -3,7 +3,7 @@ use capsid_core::{
     testing::Result,
     units::{DAY_MS, HOUR_MS},
 };
-use capsid_identity::project_ca::test_request;
+use capsid_identity::testing::signing_request;
 use capsid_model::{
     RequestId,
     access::{MEMBER, Object, Principal, Relationship, Subject, SubjectKind, SubjectTarget},
@@ -81,14 +81,14 @@ fn test_a_request_is_signed_for_the_names_it_asks() -> Result {
     let (mut store, keyring, project) = testing::keyed_project()?;
     create(&mut store, &keyring)?;
     let request = IssueRequest {
-        csr: Some(test_request(&["db.internal.acme.example"])?),
+        csr: Some(signing_request(&["db.internal.acme.example"])?),
         ..IssueRequest::default()
     };
     let issued = store.issue_ca_certificate(&keyring, project, "internal", &request, NOW)?;
     assert!(issued.key.is_none());
 
     let outside = IssueRequest {
-        csr: Some(test_request(&["db.other.example"])?),
+        csr: Some(signing_request(&["db.other.example"])?),
         ..IssueRequest::default()
     };
     assert!(

@@ -13,8 +13,8 @@ use capsid_client::Attachment;
 use capsid_core::{len_u64, sync::lock, testing::Result};
 use capsid_host::net::{Framed, hop};
 use capsid_identity::{
-    acme::{test_chain, test_key_pem},
     certificates,
+    testing::{self, key_pem},
     workload::{generate_token_key, jwk, sign_pass, sign_token},
 };
 use capsid_model::{
@@ -1433,7 +1433,7 @@ async fn presented(world: &World, connector: &TlsConnector, host: &str) -> Resul
 // A chain for `names` signed by a CA of its own, its key, and the CA's
 // certificate.
 fn chain(names: &[&str]) -> Result<(String, Vec<u8>, String)> {
-    let (chain, key) = test_chain(names, UnixMillis::now(), 3600)?;
+    let (chain, key) = testing::chain(names, UnixMillis::now(), Duration::from_hours(1))?;
     let root = chain
         .rfind("-----BEGIN CERTIFICATE-----")
         .and_then(|start| chain.get(start..))
@@ -1502,7 +1502,7 @@ async fn test_the_operators_certificate_wins_over_acme() -> Result {
     let directory = tempfile::tempdir()?;
     let (own, own_key, own_root) = chain(&["web.example"])?;
     fs::write(directory.path().join("site.crt"), own)?;
-    fs::write(directory.path().join("site.key"), test_key_pem(&own_key)?)?;
+    fs::write(directory.path().join("site.key"), key_pem(&own_key)?)?;
     let world = World::listening(
         1,
         Limits::default(),

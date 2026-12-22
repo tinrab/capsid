@@ -288,11 +288,7 @@ async fn handshake(
     // Not through `with_single_cert`, which refuses the certificate's critical
     // acmeIdentifier extension.
     let challenge = SingleCertAndKey::from(CertifiedKey::new(vec![certificate], key));
-    let mut config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
-        .with_safe_default_protocol_versions()
-        .map_err(|error| {
-            Error::internal("TLS protocol versions are unavailable").with_source(error)
-        })?
+    let mut config = capsid_identity::server_builder()?
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(challenge));
     config.alpn_protocols = vec![ACME_TLS.to_vec()];

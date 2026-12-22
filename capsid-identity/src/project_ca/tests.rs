@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use capsid_core::{testing::Result, units::HOUR_MS};
-use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256, PublicKeyData as _};
+use capsid_core::testing::Result;
+use rcgen::PublicKeyData as _;
 use rustls::{
     RootCertStore,
     client::{WebPkiServerVerifier, danger::ServerCertVerifier},
@@ -20,7 +20,7 @@ fn domains() -> Vec<String> {
 fn spec(names: &[String]) -> LeafSpec<'_> {
     LeafSpec {
         names,
-        lifetime_ms: HOUR_MS,
+        ttl: Duration::from_hours(1),
         now: UnixMillis::now(),
     }
 }

@@ -428,7 +428,7 @@ impl ControllerStore {
             signer.private.expose(),
             &spiffe_id,
             now,
-            lifetime,
+            Duration::from_secs(u64::from(lifetime)),
         )?;
         Ok(Certificate {
             spiffe_id,

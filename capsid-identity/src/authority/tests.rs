@@ -1,6 +1,7 @@
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{net::SocketAddr, sync::Arc};
 
-use capsid_core::testing::Result;
+use capsid_core::{Category, testing::Result};
+use rcgen::{BasicConstraints, IsCa, KeyUsagePurpose};
 use rustls::{crypto::aws_lc_rs, pki_types::UnixTime, server::WebPkiClientVerifier};
 
 use super::*;
@@ -54,7 +55,7 @@ fn test_a_signed_worker_certificate_serves_only_its_own_name() -> Result {
 fn test_a_malformed_signing_request_is_rejected() -> Result {
     let identity = identity()?;
     let error = sign(&identity, NodeId::new(), Role::Worker, b"not a csr", NOW);
-    assert!(matches!(error, Err(Error::Request)));
+    assert!(error.is_err_and(|error| error.category() == Category::InvalidInput));
     Ok(())
 }
 
@@ -63,7 +64,7 @@ fn test_a_grant_round_trips_its_scope_and_fields() -> Result {
     let identity = identity()?;
     let node = NodeId::new();
     let uri = grant_uri(identity.info.id, "enroll", &[&node, &"worker"]);
-    let issued = issue_grant(&identity, uri, NOW, NOW + Duration::from_secs(60))?;
+    let issued = issue_grant(&identity, uri, NOW, Duration::from_secs(60))?;
     let der = certificates(&issued.certificate)?;
     let grant = CertificateGrant::read(der[0].as_ref())?;
     assert_eq!(grant.expires_at, NOW + Duration::from_secs(60));

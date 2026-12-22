@@ -1,6 +1,6 @@
 use std::slice;
 
-use capsid_core::{millis, named_enum};
+use capsid_core::named_enum;
 use capsid_database::{Result, StoreError, records};
 use capsid_host::secret::{Context, Keyring, SealingKey, Value};
 use capsid_identity::ssh;
@@ -141,7 +141,7 @@ impl ControllerStore {
                 public_key,
                 key_id: &session.id.to_string(),
                 principals: slice::from_ref(&session.person),
-                lifetime_ms: millis(session.expires_at.duration_since(now)),
+                ttl: session.expires_at.duration_since(now),
                 now,
             },
         )?;

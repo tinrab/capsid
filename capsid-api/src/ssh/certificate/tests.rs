@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use capsid_core::{testing::Result, units::HOUR_MS};
 use capsid_identity::ssh::{self, CertificateSpec};
 use capsid_model::{ca::CertificateKind, time::UnixMillis};
@@ -22,7 +24,7 @@ fn signed(kind: CertificateKind, principals: &[&str]) -> Result<Signed> {
             public_key: &user.public_key,
             key_id: "ops:alice",
             principals: &principals,
-            lifetime_ms: HOUR_MS,
+            ttl: Duration::from_hours(1),
             now: NOW,
         },
     )?

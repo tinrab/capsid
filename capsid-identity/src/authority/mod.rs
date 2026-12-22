@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use capsid_model::{
     ClusterId, NodeId,
     cluster::{Endpoint, Role},
@@ -5,26 +7,22 @@ use capsid_model::{
     versions,
 };
 use rcgen::{
-    BasicConstraints, CertificateParams, CertificateSigningRequestParams, DistinguishedName,
-    DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose, SanType,
+    CertificateParams, CertificateSigningRequestParams, ExtendedKeyUsagePurpose, Issuer, KeyPair,
+    SanType,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
     cluster::{CERT_TTL, Certificate, ControlTransport, Identity, Info, MemberInfo},
-    conversion::{to_i64, to_u64},
     digest::PeerDigest,
     error::{Error, Result},
     names::{member_uri, server_name},
+    params::{self, whole_seconds},
     pem::leaf,
     tls::Credentials,
 };
 
-// Certificates start a little in the past, so a peer whose clock runs behind
-// still accepts a certificate issued now.
-pub(crate) const CLOCK_SKEW: time::Duration = time::Duration::minutes(5);
-
-const AUTHORITY_TTL: time::Duration = time::Duration::days(365 * 5);
+const AUTHORITY_TTL: Duration = Duration::from_hours(5 * 365 * 24);
 
 pub fn bootstrap(
     node: NodeId,
@@ -32,12 +30,7 @@ pub fn bootstrap(
     current: UnixMillis,
 ) -> Result<Identity> {
     let key = KeyPair::generate()?;
-    let mut params = CertificateParams::default();
-    params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
-    params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-    let current = certificate_time(current)?;
-    params.not_before = current - CLOCK_SKEW;
-    params.not_after = current + AUTHORITY_TTL;
+    let params = params::authority("Capsid cluster CA", current, AUTHORITY_TTL)?;
     let certificate = params.self_signed(&key)?;
     Ok(Identity {
         info: Info {
@@ -87,37 +80,28 @@ pub fn sign(
     csr: &[u8],
     current: UnixMillis,
 ) -> Result<Certificate> {
-    let mut request =
-        CertificateSigningRequestParams::from_der(&csr.into()).map_err(|_| Error::Request)?;
-    let mut params = CertificateParams::default();
-    params.subject_alt_names = vec![SanType::URI(
-        member_uri(identity.info.id, role, node).try_into()?,
-    )];
-    params.distinguished_name = DistinguishedName::new();
-    params
-        .distinguished_name
-        .push(DnType::CommonName, format!("capsid-{role}-{node}"));
-    params.use_authority_key_identifier_extension = true;
-    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
-    params
-        .extended_key_usages
-        .push(ExtendedKeyUsagePurpose::ServerAuth);
-    params
-        .subject_alt_names
-        .push(SanType::DnsName(server_name(role, node).try_into()?));
-    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-    let current = certificate_time(current)?;
-    params.not_before = current - CLOCK_SKEW;
-    params.not_after = current + CERT_TTL;
-    let expires_at = unix_millis(params.not_after)?;
-    request.params = params;
+    let mut request = CertificateSigningRequestParams::from_der(&csr.into())
+        .map_err(|error| Error::invalid("invalid certificate request").with_source(error))?;
+    request.params = params::leaf(
+        Some(&format!("capsid-{role}-{node}")),
+        vec![
+            SanType::URI(member_uri(identity.info.id, role, node).try_into()?),
+            SanType::DnsName(server_name(role, node).try_into()?),
+        ],
+        vec![
+            ExtendedKeyUsagePurpose::ClientAuth,
+            ExtendedKeyUsagePurpose::ServerAuth,
+        ],
+        current,
+        CERT_TTL,
+    )?;
     let certificate = request.signed_by(&issuer(identity)?)?;
     Ok(Certificate {
         member: MemberInfo {
             cluster: identity.info.id,
             node,
             role,
-            expires_at,
+            expires_at: whole_seconds(current + CERT_TTL),
             certificate_sha256: PeerDigest::of(certificate.der()),
         },
         certificate: certificate.pem(),
@@ -144,42 +128,26 @@ impl Issued {
     }
 }
 
+// A client certificate that names one grant.
 pub fn issue_grant(
     identity: &Identity,
     uri: String,
-    not_before: UnixMillis,
-    not_after: UnixMillis,
+    now: UnixMillis,
+    ttl: Duration,
 ) -> Result<Issued> {
     let key = KeyPair::generate()?;
-    let mut params = CertificateParams::default();
-    params.subject_alt_names = vec![SanType::URI(uri.try_into()?)];
-    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
-    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-    params.not_before = certificate_time(not_before)?;
-    params.not_after = certificate_time(not_after)?;
+    let params = params::leaf(
+        None,
+        vec![SanType::URI(uri.try_into()?)],
+        vec![ExtendedKeyUsagePurpose::ClientAuth],
+        now,
+        ttl,
+    )?;
     let certificate = params.signed_by(&key, &issuer(identity)?)?;
     Ok(Issued {
         certificate: certificate.pem(),
         key: key.serialize_pem(),
     })
-}
-
-// X.509 validity has whole-second precision; a caller that records a
-// certificate's expiry next to it records this truncated time.
-pub fn whole_seconds(at: UnixMillis) -> UnixMillis {
-    UnixMillis::from_secs(at.as_secs())
-}
-
-pub(crate) fn certificate_time(at: UnixMillis) -> Result<time::OffsetDateTime> {
-    let seconds = to_i64(at.as_secs(), "certificate time")?;
-    Ok(time::OffsetDateTime::from_unix_timestamp(seconds)?)
-}
-
-pub(crate) fn unix_millis(at: time::OffsetDateTime) -> Result<UnixMillis> {
-    Ok(UnixMillis::from_secs(to_u64(
-        at.unix_timestamp(),
-        "certificate time",
-    )?))
 }
 
 #[cfg(test)]

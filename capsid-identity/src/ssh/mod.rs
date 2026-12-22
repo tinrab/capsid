@@ -1,6 +1,8 @@
+use std::time::Duration;
+
 use aws_lc_rs::{
     encoding::{AsBigEndian as _, Curve25519SeedBin},
-    rand::{SecureRandom as _, SystemRandom},
+    rand::{self, SystemRandom},
     signature::{Ed25519KeyPair, KeyPair as _},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -8,9 +10,9 @@ use capsid_model::{ca::CertificateKind, time::UnixMillis};
 use zeroize::Zeroizing;
 
 use crate::{
-    authority::CLOCK_SKEW,
-    conversion::{to_u32, to_u64},
+    conversion::to_u32,
     error::{Error, Result},
+    params::CLOCK_MARGIN,
 };
 
 const ED25519: &str = "ssh-ed25519";
@@ -56,8 +58,7 @@ pub struct Root {
 }
 
 pub fn generate_root(comment: &str) -> Result<Root> {
-    let document = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())
-        .map_err(|error| Error::internal("SSH key generation failed").with_source(error))?;
+    let document = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())?;
     let key = Zeroizing::new(document.as_ref().to_vec());
     let pair = pair(&key)?;
     let public_key = format!(
@@ -70,12 +71,8 @@ pub fn generate_root(comment: &str) -> Result<Root> {
 // The 32-byte seed of an Ed25519 key in PKCS#8, the form other SSH libraries
 // load a key from.
 pub fn seed(key: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
-    let seed = pair(key)?
-        .seed()
-        .map_err(|error| Error::internal("invalid SSH key").with_source(error))?;
-    let bytes: Curve25519SeedBin<'_> = seed
-        .as_be_bytes()
-        .map_err(|error| Error::internal("invalid SSH key").with_source(error))?;
+    let seed = pair(key)?.seed()?;
+    let bytes: Curve25519SeedBin<'_> = seed.as_be_bytes()?;
     let seed = bytes
         .as_ref()
         .try_into()
@@ -84,8 +81,7 @@ pub fn seed(key: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
 }
 
 fn pair(key: &[u8]) -> Result<Ed25519KeyPair> {
-    Ed25519KeyPair::from_pkcs8(key)
-        .map_err(|error| Error::internal("invalid SSH authority key").with_source(error))
+    Ok(Ed25519KeyPair::from_pkcs8(key)?)
 }
 
 fn public_blob(pair: &Ed25519KeyPair) -> Result<Vec<u8>> {
@@ -137,7 +133,7 @@ pub struct CertificateSpec<'a> {
 
     pub principals: &'a [String],
 
-    pub lifetime_ms: u64,
+    pub ttl: Duration,
 
     pub now: UnixMillis,
 }
@@ -153,18 +149,12 @@ pub struct Certificate {
 pub fn sign(key: &[u8], spec: &CertificateSpec<'_>) -> Result<Certificate> {
     let (key_type, fields) = parse_public_key(spec.public_key)?;
     let pair = pair(key)?;
-    let random = SystemRandom::new();
     let mut nonce = [0; NONCE_BYTES];
     let mut serial = [0; 8];
-    random
-        .fill(&mut nonce)
-        .and_then(|()| random.fill(&mut serial))
-        .map_err(|error| {
-            Error::internal("no randomness for an SSH certificate").with_source(error)
-        })?;
+    rand::fill(&mut nonce)?;
+    rand::fill(&mut serial)?;
     let certificate_type = format!("{key_type}{CERTIFICATE_SUFFIX}");
-    let skew = to_u64(CLOCK_SKEW.whole_milliseconds(), "the clock skew")?;
-    let expires_at = spec.now.after(spec.lifetime_ms);
+    let expires_at = spec.now + spec.ttl;
 
     let mut blob = Wire::default();
     blob.string(certificate_type.as_bytes())?;
@@ -182,7 +172,7 @@ pub fn sign(key: &[u8], spec: &CertificateSpec<'_>) -> Result<Certificate> {
     }
 
     blob.string(&principals.0)?;
-    blob.u64(spec.now.before(skew).as_secs());
+    blob.u64((spec.now - CLOCK_MARGIN).as_secs());
     blob.u64(expires_at.as_secs());
     // No critical options.
     blob.string(&[])?;

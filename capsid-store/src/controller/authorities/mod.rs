@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_host::secret::{Context, Keyring, SealingKey, Value};
 use capsid_identity::{
@@ -280,14 +282,14 @@ impl ControllerStore {
             None => request.names.clone(),
         };
         authority.check_names(&names)?;
-        let lifetime_ms = authority.lifetime(request.lifetime_seconds)?;
+        let ttl = Duration::from_millis(authority.lifetime(request.lifetime_seconds)?);
         let sealing = keyring.root()?;
         let epoch = self.authority_epoch()?.uuid();
         let key = open_key(&self.connection, &sealing, epoch, &authority)?;
         let root = authority.root()?;
         let spec = LeafSpec {
             names: &names,
-            lifetime_ms,
+            ttl,
             now,
         };
         let leaf = match &request.csr {
@@ -327,7 +329,7 @@ impl ControllerStore {
             CertificateKind::Host => authority.check_names(&request.principals)?,
         }
 
-        let lifetime_ms = authority.lifetime(request.lifetime_seconds)?;
+        let ttl = Duration::from_millis(authority.lifetime(request.lifetime_seconds)?);
         let sealing = keyring.root()?;
         let epoch = self.authority_epoch()?.uuid();
         let key = open_key(&self.connection, &sealing, epoch, &authority)?;
@@ -338,7 +340,7 @@ impl ControllerStore {
                 public_key: &request.public_key,
                 key_id: &format!("{}:{}", authority.name, request.principals.join(",")),
                 principals: &request.principals,
-                lifetime_ms,
+                ttl,
                 now,
             },
         )?;

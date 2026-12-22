@@ -47,9 +47,9 @@ fn test_a_wrapped_host_error_keeps_its_category() {
 
 #[test]
 fn test_a_wrapped_identity_error_keeps_its_category() {
-    let wrapped = Failure::wrap(capsid_identity::Error::Request).into_io();
+    let wrapped = Failure::wrap(capsid_identity::Error::invalid("not a request")).into_io();
     assert_eq!(io_category(&wrapped), Category::InvalidInput);
-    let moved = Error::from(capsid_identity::Error::Request);
+    let moved = Error::from(capsid_identity::Error::invalid("not a request"));
     assert_eq!(moved.category(), Category::InvalidInput);
     let io = Error::from(capsid_identity::Error::from(io::Error::from(
         io::ErrorKind::NotFound,

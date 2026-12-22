@@ -5,7 +5,7 @@ use capsid_core::{
     units::{DAY_MS, HOUR_MS, MINUTE_MS},
 };
 use capsid_host::secret::Keyring;
-use capsid_identity::acme::test_chain;
+use capsid_identity::testing::chain;
 use capsid_model::{
     ProjectId, RequestId, RouteId, Valid,
     certificate::{AcmeSpec, Binding, CertificateState, EdgeTls},
@@ -22,7 +22,7 @@ const NOW: UnixMillis = UnixMillis::from_ms(1_000);
 
 const DIRECTORY: &str = "https://acme.example/directory";
 
-const LIFETIME_SECS: i64 = 90 * 24 * 60 * 60;
+const TTL: Duration = Duration::from_hours(90 * 24);
 
 fn spec() -> Result<Valid<AcmeSpec>> {
     Ok(Valid::create(AcmeSpec {
@@ -103,7 +103,7 @@ fn order(host: &str) -> Due {
 }
 
 fn issue(store: &mut ControllerStore, keyring: &Keyring, host: &str, now: UnixMillis) -> Result {
-    let (chain, key) = test_chain(&[host], now, LIFETIME_SECS)?;
+    let (chain, key) = chain(&[host], now, TTL)?;
     store.record_certificate(
         keyring,
         DIRECTORY,
@@ -245,9 +245,8 @@ fn test_an_issued_certificate_reaches_edges_and_renews_by_lifetime() -> Result {
 
     let certificate = store.certificate("shop.example.com")?;
     assert_eq!(certificate.state, CertificateState::Ready);
-    let lifetime_ms = u64::try_from(LIFETIME_SECS)? * 1_000;
     let renew_at = certificate.renew_at.ok_or("no renewal time")?;
-    assert_eq!(renew_at, NOW.after(lifetime_ms / 3 * 2));
+    assert_eq!(renew_at, NOW + TTL / 3 * 2);
 
     let digest = store
         .edge_table(NOW)?
