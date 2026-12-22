@@ -41,7 +41,7 @@ pub const DEFAULT_STORAGE_MIB: u32 = 1024;
 pub const MAX_STORAGE_MIB: u32 = 10_240;
 
 // A class name leaves room in an instance name for the key's hash.
-const MAX_CLASS_NAME_LEN: usize = 50;
+pub const MAX_CLASS_NAME_LEN: usize = 50;
 
 // Hex digits of the key's hash in the instance name.
 const KEY_HASH_LEN: usize = 12;

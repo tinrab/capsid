@@ -1,19 +1,27 @@
-use std::{collections::BTreeMap, ffi::OsString, fs, path::PathBuf, process::ExitCode};
+use std::{
+    collections::BTreeMap, ffi::OsString, fmt::Write as _, fs, path::PathBuf, process::ExitCode,
+};
 
 use anyhow::{Context as _, Result, bail};
 use capsid_model::{
-    IdempotentRequest, Instance, InstanceSpec, Operation, RunSpec, access, api, checkpoint, event,
-    function, kind, project, run, usage,
+    IdempotentRequest, Instance, InstanceSpec, Operation, RunSpec, access, api, bucket, bundle,
+    checkpoint, durable, event, function, kind, ledger, project, run, usage,
 };
-use capsid_protocol::{GuestResult, session};
+use capsid_protocol::{
+    GuestResult, MAX_FRAME_BYTES, VERSION, entries, fs as files, guest, session,
+};
 use schemars::{JsonSchema, SchemaGenerator, generate::SchemaSettings};
 use serde_json::{Value, json};
 
-// Where the TypeScript SDK reads the schema from, relative to the repository.
-const OUTPUT: &str = "sdk/typescript/sdk/schema/api.json";
+// Where the SDKs read what they share with the model, relative to the
+// repository.
+const SCHEMA: &str = "sdk/typescript/sdk/schema/api.json";
+const TYPESCRIPT_CONSTANTS: &str = "sdk/typescript/sdk/src/generated/constants.ts";
+const PYTHON_CONSTANTS: &str = "sdk/python/capsid/constants.py";
 
-// Writes the JSON Schema of the API types that the TypeScript SDK uses, or
-// with `--check` fails when the written one differs from the model.
+// Writes the JSON Schema of the API types that the TypeScript SDK uses and
+// the constants of both SDKs, or with `--check` fails when the written ones
+// differ from the model.
 pub(crate) fn run(args: &[OsString]) -> ExitCode {
     let check = args.iter().any(|arg| arg == "--check");
     match write(check) {
@@ -26,15 +34,21 @@ pub(crate) fn run(args: &[OsString]) -> ExitCode {
 }
 
 fn write(check: bool) -> Result<()> {
+    let mut schema = serde_json::to_string_pretty(&schema())?;
+    schema.push('\n');
+    output(SCHEMA, &schema, check)?;
+    output(TYPESCRIPT_CONSTANTS, &typescript_constants()?, check)?;
+    output(PYTHON_CONSTANTS, &python_constants()?, check)
+}
+
+fn output(name: &str, text: &str, check: bool) -> Result<()> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
-        .join(OUTPUT);
-    let mut text = serde_json::to_string_pretty(&schema())?;
-    text.push('\n');
+        .join(name);
     if check {
         let written = fs::read_to_string(&path).unwrap_or_default();
         if written != text {
-            bail!("{OUTPUT} differs from the model; run `cargo xtask api-schema`");
+            bail!("{name} differs from the model; run `cargo xtask api-schema`");
         }
         return Ok(());
     }
@@ -42,7 +56,75 @@ fn write(check: bool) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(&path, text).with_context(|| format!("write {OUTPUT}"))
+    fs::write(&path, text).with_context(|| format!("write {name}"))
+}
+
+fn typescript_constants() -> Result<String> {
+    let mut text =
+        "// Written by `cargo xtask api-schema` from the model; don't edit by hand.\n\n".to_owned();
+    for (name, value) in constants() {
+        writeln!(text, "export const {name} = {value};")?;
+    }
+    Ok(text)
+}
+
+fn python_constants() -> Result<String> {
+    let mut text =
+        "# Written by `cargo xtask api-schema` from the model; don't edit by hand.\n\n".to_owned();
+    for (name, value) in constants() {
+        writeln!(text, "{name} = {value}")?;
+    }
+    Ok(text)
+}
+
+// What the SDKs repeat of the model and the guest protocol, under the names
+// they have in both SDKs. A number or a string in JSON reads the same in both
+// languages.
+fn constants() -> Vec<(&'static str, Value)> {
+    vec![
+        ("API_VERSION", json!(api::VERSION)),
+        ("GUEST_PROTOCOL_VERSION", json!(VERSION)),
+        ("EXEC_PROTOCOL", json!(api::EXEC_PROTOCOL)),
+        ("VERSION_HEADER", json!(api::VERSION_HEADER)),
+        ("PROJECT_HEADER", json!(api::PROJECT_HEADER)),
+        ("NEXT_HEADER", json!(api::NEXT_HEADER)),
+        ("FOLLOWER_HEADER", json!(api::FOLLOWER_HEADER)),
+        ("LEADER_NODE_HEADER", json!(api::LEADER_NODE_HEADER)),
+        ("GUEST_SOCKET", json!(guest::SOCKET)),
+        ("REQUEST_HEADER", json!(guest::REQUEST_HEADER)),
+        ("MAX_FRAME_BYTES", json!(MAX_FRAME_BYTES)),
+        ("SESSION_CHUNK_BYTES", json!(session::CHUNK)),
+        ("MAX_FILE_PIECE_BYTES", json!(files::MAX_DATA_BYTES)),
+        ("MAX_BUNDLE_BYTES", json!(bundle::MAX_BYTES)),
+        ("MAX_BUNDLE_ENTRIES", json!(bundle::MAX_ENTRIES)),
+        ("MAX_PAYLOAD_BYTES", json!(function::MAX_PAYLOAD_BYTES)),
+        ("MAX_PAYLOAD_PARTS", json!(function::MAX_PARTS)),
+        ("MAX_BATCH", json!(function::MAX_BATCH)),
+        ("MAX_BATCH_BYTES", json!(function::MAX_BATCH_BYTES)),
+        ("MAX_STEP_BYTES", json!(function::MAX_STEP_BYTES)),
+        ("MAX_SLEEP_MS", json!(function::MAX_SLEEP_MS)),
+        ("MAX_WORK_WAIT_MS", json!(kind::MAX_WORK_WAIT_MS)),
+        (
+            "BUCKET_METADATA_PREFIX",
+            json!(bucket::METADATA_HEADER_PREFIX),
+        ),
+        ("LEDGER_ENTRIES_TYPE", json!(entries::CONTENT_TYPE)),
+        (
+            "SNAPSHOT_OBJECTS_TYPE",
+            json!(ledger::SNAPSHOT_OBJECTS_TYPE),
+        ),
+        ("SNAPSHOT_INDEX_HEADER", json!(guest::SNAPSHOT_INDEX_HEADER)),
+        (
+            "SNAPSHOT_DIGEST_HEADER",
+            json!(guest::SNAPSHOT_DIGEST_HEADER),
+        ),
+        ("MAX_LEDGER_WAIT_MS", json!(ledger::MAX_WAIT_MS)),
+        ("MAX_DURABLE_CLASS_NAME", json!(durable::MAX_CLASS_NAME_LEN)),
+        ("DURABLE_METHOD_HEADER", json!(durable::METHOD_HEADER)),
+        ("DURABLE_FAILURE_HEADER", json!(durable::FAILURE_HEADER)),
+        ("DURABLE_KEY_VARIABLE", json!(guest::DURABLE_KEY_VARIABLE)),
+        ("ALARM_DELIVERY_PATH", json!(guest::ALARM_DELIVERY_PATH)),
+    ]
 }
 
 fn schema() -> Value {
@@ -120,4 +202,10 @@ fn roots(generator: &mut SchemaGenerator) {
     root::<access::RevokeRequest>(generator);
     root::<access::Whoami>(generator);
     root::<usage::Total>(generator);
+    root::<ledger::Appended>(generator);
+    root::<ledger::Claimed>(generator);
+    root::<ledger::PageHeader>(generator);
+    root::<ledger::SnapshotObject>(generator);
+    root::<ledger::Tail>(generator);
+    root::<ledger::Trimmed>(generator);
 }
