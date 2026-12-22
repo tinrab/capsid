@@ -33,12 +33,17 @@ pub enum Request {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Chunk {
     vote: Vote<MemberId>,
+
     meta: SnapshotMeta<MemberId, BasicNode>,
+
     offset: u64,
+
     #[serde(with = "capsid_core::encoding")]
     data: Vec<u8>,
+
     done: bool,
 }
 
@@ -118,7 +123,9 @@ impl<T> Network<T> {
 
 pub(crate) struct Connection<T> {
     transport: T,
+
     target: MemberId,
+
     node: BasicNode,
 }
 

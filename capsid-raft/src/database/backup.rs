@@ -9,14 +9,14 @@ use std::{
 use capsid_core::sync::lock;
 use openraft::{LogId, Membership, SnapshotMeta, StoredMembership, Vote};
 
-use super::{Applied, Database, PROGRESS, read_copies, record_applied};
 use crate::{
     BasicNode, Error, MemberId, Raft, Result,
+    database::{Applied, Database, PROGRESS, record_applied, restore_all},
     log::{PURGED, VOTE, connect, write_meta},
     snapshot::{self, Files},
 };
 
-const BACKUP_WAIT: Duration = Duration::from_secs(120);
+const BACKUP_TIMEOUT: Duration = Duration::from_secs(120);
 
 // Builds a snapshot of every database at the member's applied entry, as it
 // does for a peer, and opens it.
@@ -26,7 +26,7 @@ pub async fn backup(raft: &Raft, log: &Path) -> Result<File> {
         .snapshot()
         .await
         .map_err(|error| Error::Fatal(Box::new(error)))?;
-    raft.wait(Some(BACKUP_WAIT))
+    raft.wait(Some(BACKUP_TIMEOUT))
         .metrics(|metrics| metrics.snapshot >= applied, "snapshot")
         .await
         .map_err(Error::Wait)?;
@@ -62,35 +62,15 @@ pub fn restore(databases: &[(&str, &Path)], backup: &mut impl Read) -> Result<Re
     let last_log_id = meta
         .last_log_id
         .ok_or_else(|| Error::corrupt("invalid snapshot: the backup holds no entry"))?;
-    if let Some((_, path)) = databases.iter().find(|(_, path)| path.exists()) {
-        return Err(Error::conflict(format!(
-            "a restore writes only new files; {} exists",
-            path.display()
-        )));
+    for (_, path) in databases {
+        require_new(path)?;
     }
 
     let opened = databases
         .iter()
         .map(|(name, path)| Database::open(name, path))
         .collect::<Result<Vec<_>>>()?;
-    let mut restored = BTreeSet::new();
-    read_copies(backup, |name, size, copy| {
-        if let Some(database) = opened.iter().find(|database| database.name == name) {
-            database.restore(copy, size)?;
-            restored.insert(name.to_owned());
-        }
-        Ok(())
-    })?;
-    if let Some(missing) = opened
-        .iter()
-        .find(|database| !restored.contains(&database.name))
-    {
-        return Err(Error::corrupt(format!(
-            "snapshot lacks database {}",
-            missing.name
-        )));
-    }
-
+    restore_all(&opened, backup)?;
     let nodes = meta
         .last_membership
         .membership()
@@ -98,6 +78,16 @@ pub fn restore(databases: &[(&str, &Path)], backup: &mut impl Read) -> Result<Re
         .map(|(member, node)| (*member, node.clone()))
         .collect();
     Ok(Restored { last_log_id, nodes })
+}
+
+fn require_new(path: &Path) -> Result<()> {
+    if path.try_exists()? {
+        return Err(Error::conflict(format!(
+            "a restore writes only new files; {} exists",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 // Starts a new log at the restored entry with `member` as the only voter,
@@ -109,13 +99,7 @@ pub fn seed(
     restored: &Restored,
     member: MemberId,
 ) -> Result<()> {
-    if log.exists() {
-        return Err(Error::conflict(format!(
-            "a restore writes only new files; {} exists",
-            log.display()
-        )));
-    }
-
+    require_new(log)?;
     let last = restored.last_log_id;
     let node = restored
         .nodes
@@ -129,7 +113,10 @@ pub fn seed(
             BTreeMap::from([(member, node)]),
         ),
     );
-    let applied: Applied = (Some(last), membership.clone());
+    let applied = Applied {
+        log_id: Some(last),
+        membership: membership.clone(),
+    };
     let opened = databases
         .iter()
         .map(|(name, path)| Database::open(name, path))
@@ -140,7 +127,7 @@ pub fn seed(
 
     let meta = SnapshotMeta {
         last_log_id: Some(last),
-        last_membership: membership.clone(),
+        last_membership: membership,
         snapshot_id: format!("{}-{}", last.index, snapshot::unique()),
     };
     Files::new(log).build(&meta, |file: &mut File| {

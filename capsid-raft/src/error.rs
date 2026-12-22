@@ -52,7 +52,7 @@ pub enum Error {
     #[error("raft record")]
     Json(#[from] serde_json::Error),
 
-    #[error("raft storage I/O")]
+    #[error(transparent)]
     Io(#[from] io::Error),
 }
 

@@ -21,6 +21,33 @@ pub(crate) const PURGED: &str = "purged";
 
 pub(crate) const VOTE: &str = "vote";
 
+const SCHEMA: &str = "
+    PRAGMA journal_mode=WAL;
+    PRAGMA synchronous=FULL;
+    CREATE TABLE IF NOT EXISTS raft_log (position INTEGER PRIMARY KEY, record TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS raft_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);";
+
+const META: &str = "SELECT value FROM raft_meta WHERE key=?1";
+
+const PUT_META: &str = "
+    INSERT INTO raft_meta(key, value) VALUES(?1, ?2)
+    ON CONFLICT(key) DO UPDATE SET value=excluded.value";
+
+const DELETE_META: &str = "DELETE FROM raft_meta WHERE key=?1";
+
+const FIRST_POSITION: &str = "SELECT MIN(position) FROM raft_log";
+
+const LAST_POSITION: &str = "SELECT MAX(position) FROM raft_log";
+
+const LIST_ENTRIES: &str =
+    "SELECT record FROM raft_log WHERE position>=?1 AND position<?2 ORDER BY position";
+
+const PUT_ENTRY: &str = "INSERT OR REPLACE INTO raft_log(position, record) VALUES(?1, ?2)";
+
+const DELETE_ENTRIES_THROUGH: &str = "DELETE FROM raft_log WHERE position<=?1";
+
+const DELETE_ENTRIES_FROM: &str = "DELETE FROM raft_log WHERE position>=?1";
+
 #[derive(Clone)]
 pub struct LogStore {
     connection: Arc<Mutex<Connection>>,
@@ -28,12 +55,7 @@ pub struct LogStore {
 
 pub(crate) fn connect(path: &Path) -> Result<Connection> {
     let connection = Connection::open(path)?;
-    connection.execute_batch(
-        "PRAGMA journal_mode=WAL;
-         PRAGMA synchronous=FULL;
-         CREATE TABLE IF NOT EXISTS raft_log (position INTEGER PRIMARY KEY, record TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS raft_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
-    )?;
+    connection.execute_batch(SCHEMA)?;
     Ok(connection)
 }
 
@@ -46,9 +68,7 @@ pub(crate) fn read_meta<T: DeserializeOwned>(
     key: &str,
 ) -> Result<Option<T>> {
     let value = connection
-        .query_row("SELECT value FROM raft_meta WHERE key=?1", [key], |row| {
-            row.get::<_, String>(0)
-        })
+        .query_row(META, [key], |row| row.get::<_, String>(0))
         .optional()?;
     Ok(value
         .map(|value| serde_json::from_str(&value))
@@ -60,20 +80,16 @@ pub(crate) fn write_meta<T: Serialize>(
     key: &str,
     value: &T,
 ) -> Result<()> {
-    connection.execute(
-        "INSERT INTO raft_meta(key,value) VALUES(?1,?2)
-         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        params![key, serde_json::to_string(value)?],
-    )?;
+    connection.execute(PUT_META, params![key, serde_json::to_string(value)?])?;
     Ok(())
 }
 
 pub(crate) fn first_index(connection: &Connection) -> Result<Option<u64>> {
-    Ok(connection.query_row("SELECT MIN(position) FROM raft_log", [], |row| row.get(0))?)
+    Ok(connection.query_row(FIRST_POSITION, [], |row| row.get(0))?)
 }
 
 pub(crate) fn last_index(connection: &Connection) -> Result<Option<u64>> {
-    Ok(connection.query_row("SELECT MAX(position) FROM raft_log", [], |row| row.get(0))?)
+    Ok(connection.query_row(LAST_POSITION, [], |row| row.get(0))?)
 }
 
 pub(crate) fn entries(
@@ -81,9 +97,7 @@ pub(crate) fn entries(
     start: u64,
     end: u64,
 ) -> Result<Vec<Entry<TypeConfig>>> {
-    let mut statement = connection.prepare(
-        "SELECT record FROM raft_log WHERE position>=?1 AND position<?2 ORDER BY position",
-    )?;
+    let mut statement = connection.prepare(LIST_ENTRIES)?;
     let records = statement
         .query_map(
             params![start.min(MAX_POSITION), end.min(MAX_POSITION)],
@@ -112,7 +126,7 @@ impl LogStore {
     }
 
     pub fn remove_label(&self, key: &str) -> Result<()> {
-        lock(&self.connection).execute("DELETE FROM raft_meta WHERE key=?1", [label_key(key)])?;
+        lock(&self.connection).execute(DELETE_META, [label_key(key)])?;
         Ok(())
     }
 
@@ -125,7 +139,7 @@ impl LogStore {
         let transaction = connection.transaction()?;
         for entry in entries {
             transaction.execute(
-                "INSERT OR REPLACE INTO raft_log(position,record) VALUES(?1,?2)",
+                PUT_ENTRY,
                 params![entry.log_id.index, serde_json::to_string(&entry)?],
             )?;
         }
@@ -138,7 +152,7 @@ impl LogStore {
         let mut connection = lock(&self.connection);
         let transaction = connection.transaction()?;
         write_meta(&transaction, PURGED, &log_id)?;
-        transaction.execute("DELETE FROM raft_log WHERE position<=?1", [log_id.index])?;
+        transaction.execute(DELETE_ENTRIES_THROUGH, [log_id.index])?;
         transaction.commit()?;
         Ok(())
     }
@@ -228,7 +242,7 @@ impl RaftLogStorage<TypeConfig> for LogStore {
     ) -> impl Future<Output = result::Result<(), StorageError<MemberId>>> + Send {
         future::ready(
             lock(&self.connection)
-                .execute("DELETE FROM raft_log WHERE position>=?1", [log_id.index])
+                .execute(DELETE_ENTRIES_FROM, [log_id.index])
                 .map(|_| ())
                 .map_err(storage),
         )

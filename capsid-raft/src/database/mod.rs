@@ -1,11 +1,12 @@
 mod backup;
 
 use std::{
+    collections::BTreeSet,
     fs::File,
     future,
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    result,
+    result, slice,
     sync::{Arc, Mutex},
 };
 
@@ -19,6 +20,7 @@ use rusqlite::{
     Connection, Error as SqliteError, ErrorCode, MAIN_DB, OpenFlags, OptionalExtension,
     backup::Progress, params, session::ConflictAction,
 };
+use serde::{Deserialize, Serialize};
 use tokio::fs;
 
 use crate::{
@@ -30,32 +32,58 @@ use crate::{
 
 const APPLIED_TABLE: &str = "raft_applied";
 
+// Follows a database's name in the names of the copies that snapshots pass
+// through.
+const SCRATCH_SUFFIX: &str = ".snapshot-";
+
+const SCHEMA: &str = "
+    PRAGMA journal_mode=WAL;
+    PRAGMA synchronous=NORMAL;
+    CREATE TABLE IF NOT EXISTS raft_applied (id INTEGER PRIMARY KEY CHECK (id = 1),
+        log_id TEXT NOT NULL, membership TEXT NOT NULL);";
+
+const HAS_TABLE: &str = "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)";
+
+const LIST_OTHER_TABLES: &str = "
+    SELECT name FROM sqlite_schema
+    WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>?1";
+
+const APPLIED: &str = "SELECT log_id, membership FROM raft_applied WHERE id=1";
+
+const PUT_APPLIED: &str = "
+    INSERT INTO raft_applied(id, log_id, membership) VALUES(1, ?1, ?2)
+    ON CONFLICT(id) DO UPDATE SET log_id=excluded.log_id, membership=excluded.membership";
+
 const PROGRESS: &str = "progress";
 
 const MAX_NAME_BYTES: usize = 1024;
 
-type Applied = (
-    Option<LogId<MemberId>>,
-    StoredMembership<MemberId, BasicNode>,
-);
+// The last entry that a database, or all of them, applied, with the membership
+// then.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Applied {
+    log_id: Option<LogId<MemberId>>,
+
+    membership: StoredMembership<MemberId, BasicNode>,
+}
+
+impl Applied {
+    fn index(&self) -> u64 {
+        self.log_id.map_or(0, |log_id| log_id.index)
+    }
+}
 
 pub fn applied_index(database: &Connection) -> Result<Option<u64>> {
-    let exists: bool = database.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
-        [APPLIED_TABLE],
-        |row| row.get(0),
-    )?;
+    let exists: bool = database.query_row(HAS_TABLE, [APPLIED_TABLE], |row| row.get(0))?;
     if !exists {
         return Ok(None);
     }
-    Ok(applied(database)?.0.map(|log_id| log_id.index))
+    Ok(applied(database)?.log_id.map(|log_id| log_id.index))
 }
 
 pub fn replicated_tables(database: &Connection) -> Result<Vec<String>> {
-    let mut statement = database.prepare(
-        "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'
-            AND name<>?1",
-    )?;
+    let mut statement = database.prepare(LIST_OTHER_TABLES)?;
     let tables = statement
         .query_map([APPLIED_TABLE], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
@@ -65,8 +93,8 @@ pub fn replicated_tables(database: &Connection) -> Result<Vec<String>> {
 pub fn caught_up(log: &Path, name: &str, database: &Connection) -> Result<bool> {
     let log = Connection::open_with_flags(log, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let progress = read_meta::<Applied>(&log, PROGRESS)?
-        .and_then(|(log_id, _)| log_id)
-        .map_or(0, |log_id| log_id.index);
+        .unwrap_or_default()
+        .index();
     if last_index(&log)?.is_some_and(|last| last > progress) {
         return Ok(false);
     }
@@ -80,30 +108,23 @@ pub fn caught_up(log: &Path, name: &str, database: &Connection) -> Result<bool> 
 
 fn applied(connection: &Connection) -> Result<Applied> {
     let record: Option<(String, String)> = connection
-        .query_row(
-            &format!("SELECT log_id, membership FROM {APPLIED_TABLE} WHERE id=1"),
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
+        .query_row(APPLIED, [], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()?;
     match record {
-        None => Ok((None, StoredMembership::default())),
-        Some((log_id, membership)) => Ok((
-            serde_json::from_str(&log_id)?,
-            serde_json::from_str(&membership)?,
-        )),
+        None => Ok(Applied::default()),
+        Some((log_id, membership)) => Ok(Applied {
+            log_id: serde_json::from_str(&log_id)?,
+            membership: serde_json::from_str(&membership)?,
+        }),
     }
 }
 
 fn record_applied(connection: &Connection, applied: &Applied) -> Result<()> {
     connection.execute(
-        &format!(
-            "INSERT INTO {APPLIED_TABLE}(id,log_id,membership) VALUES(1,?1,?2)
-             ON CONFLICT(id) DO UPDATE SET log_id=excluded.log_id, membership=excluded.membership"
-        ),
+        PUT_APPLIED,
         params![
-            serde_json::to_string(&applied.0)?,
-            serde_json::to_string(&applied.1)?
+            serde_json::to_string(&applied.log_id)?,
+            serde_json::to_string(&applied.membership)?
         ],
     )?;
     Ok(())
@@ -111,22 +132,20 @@ fn record_applied(connection: &Connection, applied: &Applied) -> Result<()> {
 
 struct Database {
     name: String,
+
     path: PathBuf,
+
     connection: Mutex<Connection>,
 }
 
 impl Database {
     fn open(name: &str, path: &Path) -> Result<Self> {
+        snapshot::remove_beside(path, SCRATCH_SUFFIX)?;
         // The log is the durable record. A crash loses only whole transactions
         // with their applied entry, which Raft re-applies, so
         // `synchronous=NORMAL` avoids a second fsync.
         let connection = Connection::open(path)?;
-        connection.execute_batch(&format!(
-            "PRAGMA journal_mode=WAL;
-             PRAGMA synchronous=NORMAL;
-             CREATE TABLE IF NOT EXISTS {APPLIED_TABLE} (id INTEGER PRIMARY KEY CHECK (id = 1),
-                log_id TEXT NOT NULL, membership TEXT NOT NULL);"
-        ))?;
+        connection.execute_batch(SCHEMA)?;
         Ok(Self {
             name: name.to_owned(),
             path: path.to_path_buf(),
@@ -154,7 +173,7 @@ impl Database {
         let mut record = applied(&transaction)?;
         for (log_id, command) in targeted {
             if record
-                .0
+                .log_id
                 .is_some_and(|applied| applied.index >= log_id.index)
             {
                 continue;
@@ -175,7 +194,7 @@ impl Database {
                 Err(error) => return Err(error.into()),
             }
 
-            record.0 = Some(log_id);
+            record.log_id = Some(log_id);
         }
 
         record_applied(&transaction, &record)?;
@@ -184,14 +203,12 @@ impl Database {
     }
 
     fn applied_index(&self) -> Result<u64> {
-        Ok(applied(&lock(&self.connection))?
-            .0
-            .map_or(0, |log_id| log_id.index))
+        Ok(applied(&lock(&self.connection))?.index())
     }
 
     fn scratch(&self) -> Scratch {
         let mut name = self.path.as_os_str().to_owned();
-        name.push(format!(".snapshot-{}", snapshot::unique()));
+        name.push(format!("{SCRATCH_SUFFIX}{}", snapshot::unique()));
         Scratch::new(name)
     }
 
@@ -210,7 +227,7 @@ impl Database {
         Ok(())
     }
 
-    fn restore(&self, input: &mut dyn Read, size: u64) -> Result<()> {
+    fn restore(&self, input: &mut impl Read, size: u64) -> Result<()> {
         let scratch = self.scratch();
         let mut file = File::create_new(scratch.path())?;
         if io::copy(&mut input.take(size), &mut file)? != size {
@@ -225,18 +242,23 @@ impl Database {
     }
 }
 
-fn read_copies(
-    input: &mut impl Read,
-    mut visit: impl FnMut(&str, u64, &mut dyn Read) -> Result<()>,
-) -> Result<()> {
+// Restores each of `databases` from its copy in a snapshot, whose metadata has
+// been read; copies of other databases are passed over.
+fn restore_all(databases: &[Database], input: &mut impl Read) -> Result<()> {
+    let mut restored = BTreeSet::new();
     while let Some(name) = frame::read_prefixed_or_end(input, MAX_NAME_BYTES)? {
-        let name = String::from_utf8(name)
-            .map_err(|_| Error::corrupt("invalid snapshot: database name is not UTF-8"))?;
+        let name = String::from_utf8(name).map_err(|error| {
+            Error::corrupt("invalid snapshot: database name is not UTF-8").with_source(error)
+        })?;
         let mut size = [0; 8];
         input.read_exact(&mut size)?;
         let size = u64::from_be_bytes(size);
         let mut copy = input.take(size);
-        visit(&name, size, &mut copy)?;
+        if let Some(database) = databases.iter().find(|database| database.name == name) {
+            database.restore(&mut copy, size)?;
+            restored.insert(name);
+        }
+
         io::copy(&mut copy, &mut io::sink())?;
         if copy.limit() != 0 {
             return Err(Error::corrupt(
@@ -244,13 +266,25 @@ fn read_copies(
             ));
         }
     }
-    Ok(())
+
+    match databases
+        .iter()
+        .find(|database| !restored.contains(&database.name))
+    {
+        Some(missing) => Err(Error::corrupt(format!(
+            "invalid snapshot: it lacks database {}",
+            missing.name
+        ))),
+        None => Ok(()),
+    }
 }
 
 #[derive(Clone)]
 pub(crate) struct DatabaseStore {
     databases: Arc<Vec<Database>>,
+
     log: Arc<Mutex<Connection>>,
+
     snapshots: Files,
 }
 
@@ -278,14 +312,12 @@ impl DatabaseStore {
     }
 
     fn catch_up(&self) -> Result<()> {
-        let Some(progress) = self.state()?.0 else {
-            return Ok(());
-        };
+        let progress = self.state()?.index();
         let log = lock(&self.log);
-        let first = first_index(&log)?.unwrap_or(progress.index + 1);
+        let first = first_index(&log)?.unwrap_or(progress + 1);
         for database in self.databases.iter() {
             let mut from = database.applied_index()?;
-            if from >= progress.index {
+            if from >= progress {
                 continue;
             }
 
@@ -293,7 +325,7 @@ impl DatabaseStore {
                 from = self.restore_from_snapshot(database)?;
             }
 
-            let entries = log::entries(&log, from + 1, progress.index + 1)?;
+            let entries = log::entries(&log, from + 1, progress + 1)?;
             database.apply(&entries)?;
         }
         Ok(())
@@ -305,20 +337,7 @@ impl DatabaseStore {
             .current()?
             .ok_or_else(|| Error::corrupt("invalid snapshot: purged entries have no snapshot"))?;
         snapshot::read_meta(&mut file)?;
-        let mut found = false;
-        read_copies(&mut file, |name, size, copy| {
-            if name == database.name {
-                found = true;
-                database.restore(copy, size)?;
-            }
-            Ok(())
-        })?;
-        if !found {
-            return Err(Error::corrupt(format!(
-                "snapshot lacks database {}",
-                database.name
-            )));
-        }
+        restore_all(slice::from_ref(database), &mut file)?;
         Ok(meta.last_log_id.map_or(0, |log_id| log_id.index))
     }
 
@@ -334,9 +353,9 @@ impl DatabaseStore {
 
         let mut progress = self.state()?;
         for entry in &entries {
-            progress.0 = Some(entry.log_id);
+            progress.log_id = Some(entry.log_id);
             if let EntryPayload::Membership(membership) = &entry.payload {
-                progress.1 = StoredMembership::new(Some(entry.log_id), membership.clone());
+                progress.membership = StoredMembership::new(Some(entry.log_id), membership.clone());
             }
         }
 
@@ -357,15 +376,11 @@ impl DatabaseStore {
 
     fn build(&self) -> Result<Snapshot<TypeConfig>> {
         // Apply runs on the same task, so every database is at the same entry.
-        let (last_log_id, last_membership) = self.state()?;
+        let progress = self.state()?;
         let meta = SnapshotMeta {
-            last_log_id,
-            last_membership,
-            snapshot_id: format!(
-                "{}-{}",
-                last_log_id.map_or(0, |log_id| log_id.index),
-                snapshot::unique()
-            ),
+            snapshot_id: format!("{}-{}", progress.index(), snapshot::unique()),
+            last_log_id: progress.log_id,
+            last_membership: progress.membership,
         };
         let file = self.snapshots.build(&meta, |file| {
             self.databases
@@ -384,28 +399,14 @@ impl DatabaseStore {
         snapshot: fs::File,
     ) -> Result<()> {
         let mut file = self.snapshots.install(meta, snapshot).await?;
-        let mut restored = Vec::new();
-        read_copies(&mut file, |name, size, copy| {
-            if let Some(database) = self.databases.iter().find(|database| database.name == name) {
-                database.restore(copy, size)?;
-                restored.push(name.to_owned());
-            }
-            Ok(())
-        })?;
-        if let Some(missing) = self
-            .databases
-            .iter()
-            .find(|database| !restored.contains(&database.name))
-        {
-            return Err(Error::corrupt(format!(
-                "snapshot lacks database {}",
-                missing.name
-            )));
-        }
+        restore_all(&self.databases, &mut file)?;
         write_meta(
             &lock(&self.log),
             PROGRESS,
-            &(meta.last_log_id, meta.last_membership.clone()),
+            &Applied {
+                log_id: meta.last_log_id,
+                membership: meta.last_membership.clone(),
+            },
         )
     }
 
@@ -431,8 +432,20 @@ impl RaftStateMachine<TypeConfig> for DatabaseStore {
 
     fn applied_state(
         &mut self,
-    ) -> impl Future<Output = result::Result<Applied, StorageError<MemberId>>> + Send {
-        future::ready(self.state().map_err(storage))
+    ) -> impl Future<
+        Output = result::Result<
+            (
+                Option<LogId<MemberId>>,
+                StoredMembership<MemberId, BasicNode>,
+            ),
+            StorageError<MemberId>,
+        >,
+    > + Send {
+        future::ready(
+            self.state()
+                .map(|applied| (applied.log_id, applied.membership))
+                .map_err(storage),
+        )
     }
 
     fn apply<I>(

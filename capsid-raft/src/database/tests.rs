@@ -191,3 +191,21 @@ fn test_database_storage_passes_the_openraft_conformance_suite() -> Result {
     Suite::test_all(Builder)?;
     Ok(())
 }
+
+#[test]
+fn test_opening_a_member_removes_the_copies_a_crash_left() -> Result {
+    let directory = tempfile::tempdir()?;
+    let database = directory.path().join("main.db");
+    let copies = ["main.db.snapshot-1", "main.db.snapshot-1-journal"];
+    for copy in copies {
+        fs::write(directory.path().join(copy), b"copy")?;
+    }
+    let other = directory.path().join("main.db.snapshots");
+    fs::write(&other, b"other")?;
+    DatabaseStore::open(&[(MAIN, &database)], &directory.path().join("log.db"))?;
+    for copy in copies {
+        assert!(!directory.path().join(copy).try_exists()?, "{copy}");
+    }
+    assert!(other.try_exists()?);
+    Ok(())
+}
