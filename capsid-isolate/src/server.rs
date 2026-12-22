@@ -1,6 +1,6 @@
 use std::{convert::Infallible, sync::Arc, time::Duration};
 
-use capsid_core::ErrorReport;
+use capsid_core::{ErrorReport, diagnostic::Repeated};
 use capsid_model::{
     DurableClassId,
     durable::{CLASS_HEADER, DELETE_HEADER, FAILURE_HEADER, INSPECT_HEADER, KEY_HEADER},
@@ -16,7 +16,7 @@ use hyper::{
     upgrade::{self, OnUpgrade},
 };
 use hyper_util::rt::TokioIo;
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, time};
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 
 use crate::{
@@ -28,6 +28,10 @@ use crate::{
     invocation::{Answer, Event, Failure, HttpRequest, HttpResponse, ObjectEvent, Record, failure},
     sockets::{SOCKET_HEADER, parse_id},
 };
+
+// How long the host waits after a failed accept, such as while it is out of
+// file descriptors.
+const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 // Headers that route a request on this host and never reach a script.
 const ROUTING: [&str; 6] = [
@@ -59,9 +63,21 @@ type Reply = Response<Body>;
 // Serves the control port. A request names its script in the script header,
 // which edges and `capsid script fetch` set, or an object by its class and key
 // in the durable headers, which the worker sets.
-pub(crate) async fn serve(listener: TcpListener, catalog: Arc<Catalog>) -> Result<()> {
+pub(crate) async fn serve(listener: TcpListener, catalog: Arc<Catalog>) {
+    let mut refused = Repeated::default();
     loop {
-        let (stream, _) = listener.accept().await?;
+        let accepted = listener.accept().await;
+        refused.update(
+            "capsid-isolate: accepting a connection failed",
+            accepted
+                .as_ref()
+                .err()
+                .map(|error| error.report().to_string()),
+        );
+        let Ok((stream, _)) = accepted else {
+            time::sleep(ACCEPT_RETRY_DELAY).await;
+            continue;
+        };
         let catalog = Arc::clone(&catalog);
         tokio::spawn(async move {
             let service = service_fn(move |request| {
