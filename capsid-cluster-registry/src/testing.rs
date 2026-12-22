@@ -6,15 +6,23 @@ use capsid_error::Result;
 use capsid_host::StateRoot;
 use capsid_identity::Identity;
 use capsid_model::{AgentId, AgentTag, NodeId, time::UnixMillis};
-use capsid_placement::node::Report;
+use capsid_placement::node::{Capability, Report};
 use capsid_protocol::ContentDigest;
-use capsid_store::ControllerStore;
+use capsid_store::{ControllerStore, testing::reporting};
 
 use crate::{
     Registry, controller_epoch,
     hosts::ADD_WORKER_ROLE,
     sessions::{Phase, Receipt, Stored, save},
 };
+
+// What `node` says of itself when it can run instances.
+pub fn report(node: NodeId) -> Report {
+    Report {
+        id: node,
+        ..reporting(&[Capability::Execution])
+    }
+}
 
 // Records the worker `report` names as online, in the cluster of `root`, which
 // it creates when there is none.

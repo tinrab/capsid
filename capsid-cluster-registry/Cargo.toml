@@ -30,7 +30,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [features]
-testing = []
+testing = ["capsid-store/testing"]
 
 [lints]
 workspace = true

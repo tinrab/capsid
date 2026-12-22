@@ -1,17 +1,16 @@
-use std::{collections::BTreeSet, net::SocketAddr};
+use std::net::SocketAddr;
 
 use capsid_cluster_protocol::{AsNode, Enrollment, Renewal, sessions::Availability};
-use capsid_cluster_registry::{Registry, placement::require_worker};
+use capsid_cluster_registry::{Registry, placement::require_worker, testing::report};
 use capsid_core::{Category, files, testing::Result};
 use capsid_host::{StateRoot, testing::free_address};
 use capsid_identity::{Certificate, ControlTransport, Identity, Membership, SigningRequest};
 use capsid_membership::{RENEW_BEFORE, load_membership};
 use capsid_model::{
-    Runtime as InstanceRuntime, RuntimeMode,
     cluster::{Endpoint, Role},
     time::UnixMillis,
 };
-use capsid_placement::node::{self, Capacity};
+use capsid_placement::node;
 use capsid_protocol::ContentDigest;
 use capsid_store::ControllerStore;
 
@@ -68,34 +67,8 @@ async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, StateRoot
         },
     )?;
     let report = Report {
-        restore: None,
-        peer_network: None,
-        edge: None,
-        edge_tls: None,
-        edge_addresses: None,
-        ingress: None,
-        scheduling: None,
-        capabilities: [Capability::Execution].into(),
-        execution_error: None,
-        id: node,
         boot_id: capsid_host::boot_id()?,
-        architecture: "x86_64".into(),
-        operating_system: "linux".into(),
-        runtimes: BTreeSet::from([InstanceRuntime::Firecracker]),
-        guest_assets: None,
-        mode: RuntimeMode::Confined,
-        settled_at: Default::default(),
-        capacity: Capacity {
-            logical_cpus: 2,
-            vcpus: 2,
-            memory_total_mib: 1024,
-            memory_available_mib: 512,
-            storage_total_bytes: 4096,
-            storage_available_bytes: 2048,
-            checkpoint_total_bytes: 1 << 40,
-            checkpoint_free_bytes: 1 << 40,
-            gpus: Vec::new(),
-        },
+        ..report(node)
     };
     Ok((root, service, worker, report))
 }

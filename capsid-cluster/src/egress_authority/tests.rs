@@ -9,7 +9,7 @@ use capsid_model::{
     AgentId, AgentTag, EgressPolicy, Instance, InstanceSpec, NodeId, ObservedState, OperationKind,
     RequestId, Valid, cluster::WorkerSession, execution::Command, time::UnixMillis, versions,
 };
-use capsid_placement::node::{Capability, Capacity};
+use capsid_placement::node::Capability;
 use capsid_store::testing::{new_instance, reporting, spec, valid_name};
 
 use super::*;
@@ -30,17 +30,6 @@ impl Fixture {
         let cluster = Cluster::create()?;
         let mut report = reporting(&[Capability::Execution, Capability::RestrictedEgress]);
         report.boot_id = capsid_host::boot_id()?;
-        report.capacity = Capacity {
-            logical_cpus: 2,
-            vcpus: 2,
-            memory_total_mib: 2048,
-            memory_available_mib: 1024,
-            storage_total_bytes: 4096,
-            storage_available_bytes: 2048,
-            checkpoint_total_bytes: 1 << 40,
-            checkpoint_free_bytes: 1 << 40,
-            gpus: Vec::new(),
-        };
         let worker = cluster.connected_worker(report)?;
         let node = worker.member.node;
         let mut store = cluster.store()?;

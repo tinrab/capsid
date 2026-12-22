@@ -17,7 +17,7 @@ use capsid_model::{
     time::{BootId, UnixMillis},
     versions,
 };
-use capsid_placement::node::{Capability, Capacity, Ingress, NodeAddress};
+use capsid_placement::node::{Capability, Ingress, NodeAddress};
 use capsid_store::testing::reporting;
 
 use crate::testing::Cluster;
@@ -49,17 +49,6 @@ impl Fixture {
             version: versions::CLUSTER_PROTOCOL,
             endpoint: "127.0.0.1:45556".parse()?,
         });
-        report.capacity = Capacity {
-            logical_cpus: 2,
-            vcpus: 2,
-            memory_total_mib: 1024,
-            memory_available_mib: 512,
-            storage_total_bytes: 4096,
-            storage_available_bytes: 2048,
-            checkpoint_total_bytes: 1 << 40,
-            checkpoint_free_bytes: 1 << 40,
-            gpus: Vec::new(),
-        };
         let worker = cluster.connected_worker(report)?;
         Ok(Self {
             cluster,

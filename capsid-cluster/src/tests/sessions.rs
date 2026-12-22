@@ -1,18 +1,18 @@
-use std::{collections::BTreeSet, num::NonZeroU64};
+use std::num::NonZeroU64;
 
 use capsid_cluster_protocol::{BindRequest, sessions::*};
-use capsid_cluster_registry::Registry;
+use capsid_cluster_registry::{Registry, testing::report};
 use capsid_core::{Category, testing::Result};
 use capsid_error::Error;
 use capsid_host::StateRoot;
 use capsid_identity::PeerDigest;
 use capsid_model::{
-    AgentId, AgentTag, AttemptId, NodeId, RequestId, Runtime, RuntimeMode,
+    AgentId, AgentTag, AttemptId, NodeId, RequestId,
     cluster::{Role, WorkerSession},
     time::{BootId, UnixMillis},
     versions,
 };
-use capsid_placement::node::{self, Capability, Ingress, Report};
+use capsid_placement::node::{Ingress, Report};
 
 use crate::testing::Cluster;
 
@@ -104,34 +104,8 @@ impl Fixture {
             sequence: NonZeroU64::new(sequence)
                 .ok_or_else(|| Error::invalid("test sequence is zero"))?,
             report: Report {
-                restore: None,
-                peer_network: None,
-                edge: None,
-                edge_tls: None,
-                edge_addresses: None,
-                ingress: None,
-                scheduling: None,
-                capabilities: [Capability::Execution].into(),
-                execution_error: None,
-                id: self.node,
                 boot_id: boot.clone(),
-                architecture: "x86_64".into(),
-                operating_system: "linux".into(),
-                runtimes: BTreeSet::from([Runtime::Firecracker]),
-                guest_assets: None,
-                mode: RuntimeMode::Confined,
-                settled_at: Default::default(),
-                capacity: node::Capacity {
-                    logical_cpus: 2,
-                    vcpus: 2,
-                    memory_total_mib: 1024,
-                    memory_available_mib: 512,
-                    storage_total_bytes: 4096,
-                    storage_available_bytes: 2048,
-                    checkpoint_total_bytes: 1 << 40,
-                    checkpoint_free_bytes: 1 << 40,
-                    gpus: Vec::new(),
-                },
+                ..report(self.node)
             },
         })
     }
