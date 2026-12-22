@@ -61,13 +61,19 @@ fn test_inspection_preserves_pins_balances_and_cleanup_ownership_after_revocatio
         "agent",
         Some(grant.policy),
         Valid::create(Definition::Policy(changed.clone()))?,
+        UnixMillis::from_ms(1),
     )?;
-    store.remove_egress(RequestId::new(), replacement.reference)?;
+    store.remove_egress(
+        RequestId::new(),
+        replacement.reference,
+        UnixMillis::from_ms(1),
+    )?;
     let reused = store.put_egress(
         RequestId::new(),
         "agent",
         None,
         Valid::create(Definition::Policy(changed))?,
+        UnixMillis::from_ms(1),
     )?;
     assert_ne!(reused.reference.id, grant.policy.id);
     assert_eq!(
@@ -110,7 +116,7 @@ fn test_inspection_preserves_pins_balances_and_cleanup_ownership_after_revocatio
         }
     );
     assert_eq!(closed.policy, inspection.policy);
-    let page = store.egress_operations(grant.id, OperationFilter::Uncertain, None)?;
+    let page = store.list_egress_operations(grant.id, OperationFilter::Uncertain, None)?;
     assert_eq!(page.operations.len(), 1);
     assert_eq!(page.operations[0].id, id);
     assert!(page.next.is_none());
@@ -144,10 +150,10 @@ fn test_operation_pages_are_scoped_filtered_bounded_and_indexed() -> Result {
         }
     }
     ids.sort();
-    let first = store.egress_operations(grant.id, OperationFilter::All, None)?;
+    let first = store.list_egress_operations(grant.id, OperationFilter::All, None)?;
     assert_eq!(first.operations.len(), 64);
     let last = store
-        .egress_operations(grant.id, OperationFilter::All, first.next)?
+        .list_egress_operations(grant.id, OperationFilter::All, first.next)?
         .operations;
     assert_eq!(last.len(), 6);
     assert_eq!(
@@ -159,24 +165,24 @@ fn test_operation_pages_are_scoped_filtered_bounded_and_indexed() -> Result {
             .collect::<Vec<_>>(),
         ids
     );
-    let uncertain = store.egress_operations(grant.id, OperationFilter::Uncertain, None)?;
+    let uncertain = store.list_egress_operations(grant.id, OperationFilter::Uncertain, None)?;
     assert_eq!(uncertain.operations.len(), 35);
     assert!(uncertain.next.is_none());
-    let open = store.egress_operations(grant.id, OperationFilter::Open, None)?;
+    let open = store.list_egress_operations(grant.id, OperationFilter::Open, None)?;
     assert_eq!(open.operations.len(), 1);
     assert_eq!(open.operations[0].state, OperationState::Admitted);
-    let closed = store.egress_operations(grant.id, OperationFilter::Closed, None)?;
+    let closed = store.list_egress_operations(grant.id, OperationFilter::Closed, None)?;
     assert_eq!(closed.operations.len(), 64);
     assert_eq!(
         store
-            .egress_operations(grant.id, OperationFilter::Closed, closed.next)?
+            .list_egress_operations(grant.id, OperationFilter::Closed, closed.next)?
             .operations
             .len(),
         5
     );
     assert!(
         store
-            .egress_operations(grant.id, OperationFilter::All, Some(RequestId::new()))
+            .list_egress_operations(grant.id, OperationFilter::All, Some(RequestId::new()))
             .is_err()
     );
     let spec = InstanceSpec {
@@ -211,12 +217,12 @@ fn test_operation_pages_are_scoped_filtered_bounded_and_indexed() -> Result {
     )?;
     assert!(
         store
-            .egress_operations(grant.id, OperationFilter::All, Some(cursor))
+            .list_egress_operations(grant.id, OperationFilter::All, Some(cursor))
             .is_err()
     );
     assert!(
         store
-            .egress_operations(EgressGrantId::new(), OperationFilter::All, None)
+            .list_egress_operations(EgressGrantId::new(), OperationFilter::All, None)
             .is_err()
     );
     for filter in [
@@ -283,6 +289,7 @@ fn test_broker_inspection_uses_overall_balances_and_pinned_secret_metadata() -> 
                 idle_seconds: 1,
             },
         }))?,
+        UnixMillis::from_ms(1),
     )?;
     let Definition::Policy(mut policy) = store.find_egress_revision(grant.policy)?.definition
     else {
@@ -294,6 +301,7 @@ fn test_broker_inspection_uses_overall_balances_and_pinned_secret_metadata() -> 
         "with-api",
         None,
         Valid::create(Definition::Policy(policy))?,
+        UnixMillis::from_ms(1),
     )?;
     let spec = InstanceSpec {
         argv: vec!["/bin/true".to_owned()],

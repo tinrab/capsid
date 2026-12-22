@@ -15,7 +15,7 @@ use rusqlite::{Connection, params};
 use crate::controller::{
     ControllerStore,
     egress::{
-        grants::{execution, load, operation, policy},
+        grants::{execution, find, get_operation, policy},
         resolve_any,
     },
 };
@@ -35,7 +35,7 @@ fn page(
     after: Option<RequestId>,
 ) -> Result<OperationPage> {
     if let Some(id) = after {
-        let cursor = operation(connection, id)?
+        let cursor = get_operation(connection, id)?
             .ok_or_else(|| StoreError::conflict("network operation cursor not found"))?;
         if cursor.grant != grant {
             return Err(StoreError::conflict(
@@ -95,7 +95,7 @@ pub(crate) fn operation_query(filter: OperationFilter) -> &'static str {
 impl ControllerStore {
     pub fn inspect_egress_grant(&self, id: EgressGrantId, now: UnixMillis) -> Result<Inspection> {
         let tx = self.connection.snapshot()?;
-        let grant = load(&tx, id)?;
+        let grant = find(&tx, id)?;
         let policy = policy(&tx, &grant)?;
         let authorization = if matches!(grant.state, State::Revoked { .. }) {
             Authorization::Revoked
@@ -156,14 +156,14 @@ impl ControllerStore {
         })
     }
 
-    pub fn egress_operations(
+    pub fn list_egress_operations(
         &self,
         id: EgressGrantId,
         filter: OperationFilter,
         after: Option<RequestId>,
     ) -> Result<OperationPage> {
         let tx = self.connection.snapshot()?;
-        load(&tx, id)?;
+        find(&tx, id)?;
         page(&tx, id, filter, after)
     }
 }

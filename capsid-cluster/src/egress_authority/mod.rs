@@ -200,9 +200,12 @@ impl Owner<'_> {
             return Err(denied());
         }
 
-        let value =
-            self.store
-                .egress_credential(&request.handle, request.operation, keyring, self.now)?;
+        let value = self.store.resolve_egress_credential(
+            &request.handle,
+            request.operation,
+            keyring,
+            self.now,
+        )?;
         Ok(Reply::Credential(value.expose().to_vec()))
     }
 

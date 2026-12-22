@@ -29,7 +29,7 @@ impl Request for Put {
         let definition = Valid::create(definition)?;
         Ok(context
             .store
-            .put_egress(request_id, &self.name, expected, definition)?)
+            .put_egress(request_id, &self.name, expected, definition, context.wall)?)
     }
 }
 
@@ -45,9 +45,11 @@ impl Request for Remove {
     }
 
     fn run(self, context: Context<'_>) -> Result<Entry> {
-        Ok(context
-            .store
-            .remove_egress(self.request.request_id, self.request.reference)?)
+        Ok(context.store.remove_egress(
+            self.request.request_id,
+            self.request.reference,
+            context.wall,
+        )?)
     }
 }
 
@@ -153,7 +155,7 @@ impl Request for Operations {
     fn run(self, context: Context<'_>) -> Result<OperationPage> {
         Ok(context
             .store
-            .egress_operations(self.id, self.filter, self.after)?)
+            .list_egress_operations(self.id, self.filter, self.after)?)
     }
 }
 

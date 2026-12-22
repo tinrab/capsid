@@ -117,6 +117,7 @@ impl Rejection {
     fn of(category: Category) -> Self {
         match category {
             Category::InvalidInput => Self::InvalidRequest,
+            // A revoked or expired grant is a conflict to the authority.
             Category::PermissionDenied | Category::Conflict => Self::PolicyDenied,
             Category::QuotaExceeded => Self::QuotaExceeded,
             Category::Busy => Self::AuthorityUnavailable,

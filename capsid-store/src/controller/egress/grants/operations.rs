@@ -10,18 +10,12 @@ use crate::{
     controller::{
         ControllerStore,
         egress::grants::{
-            Expiry, admit, broker, broker_usage, charge, current, load, operation, owned_operation,
+            Expiry, admit, broker, broker_usage, current, find, get_operation, owned_operation,
             policy, put_grant, put_grant_operation, release, scope, target_limits,
         },
     },
     receipts::RequestKind,
 };
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Credit {
-    Exact,
-    Available,
-}
 
 impl ControllerStore {
     pub fn reserve_egress_operation(
@@ -32,9 +26,9 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<Reservation> {
         let tx = self.connection.write()?;
-        let mut grant = load(&tx, handle.grant)?;
+        let mut grant = find(&tx, handle.grant)?;
         current(&tx, &grant, handle, now, Expiry::Enforced)?;
-        if let Some(old) = operation(&tx, id)? {
+        if let Some(old) = get_operation(&tx, id)? {
             if old.grant != handle.grant || old.target != target {
                 return Err(RequestKind::EgressGrant.reused());
             }
@@ -76,6 +70,8 @@ impl ControllerStore {
         Ok(reservation)
     }
 
+    // Raises the operation's credit to `through_bytes`, or as near to it as the
+    // budgets left allow.
     pub fn reserve_egress_bytes(
         &mut self,
         id: RequestId,
@@ -83,57 +79,26 @@ impl ControllerStore {
         through_bytes: u64,
         now: UnixMillis,
     ) -> Result<Reservation> {
-        self.reserve_bytes(id, handle, through_bytes, now, Credit::Exact)
-    }
-
-    pub fn reserve_available_egress_bytes(
-        &mut self,
-        id: RequestId,
-        handle: &Handle,
-        through_bytes: u64,
-        now: UnixMillis,
-    ) -> Result<Reservation> {
-        self.reserve_bytes(id, handle, through_bytes, now, Credit::Available)
-    }
-
-    fn reserve_bytes(
-        &mut self,
-        id: RequestId,
-        handle: &Handle,
-        through_bytes: u64,
-        now: UnixMillis,
-        credit: Credit,
-    ) -> Result<Reservation> {
         let tx = self.connection.write()?;
-        let mut grant = load(&tx, handle.grant)?;
+        let mut grant = find(&tx, handle.grant)?;
         current(&tx, &grant, handle, now, Expiry::Enforced)?;
         let mut reservation = open_operation(&tx, id, handle, now)?;
 
+        let policy = policy(&tx, &grant)?;
         let mut additional = through_bytes
             .checked_sub(reservation.bytes)
-            .ok_or_else(|| StoreError::conflict("network byte credit cannot move backwards"))?;
-        let policy = policy(&tx, &grant)?;
-        let route_limits = target_limits(&tx, &policy, &reservation.target)?;
-        if credit == Credit::Available {
-            additional = additional.min(policy.limits.bytes.saturating_sub(grant.usage.bytes));
-            if let Some(limits) = &route_limits {
-                let name = route_name(&reservation.target, &policy)?;
-                let usage = broker_usage(&mut grant, name)?;
-                additional = additional.min(limits.bytes.saturating_sub(usage.bytes));
-            }
-        }
-
-        charge(&mut grant.usage, &policy.limits, additional)?;
-        if let Some(limits) = route_limits {
+            .ok_or_else(|| StoreError::conflict("network byte credit cannot move backwards"))?
+            .min(policy.limits.bytes.saturating_sub(grant.usage.bytes));
+        if let Some(limits) = target_limits(&tx, &policy, &reservation.target)? {
             let name = route_name(&reservation.target, &policy)?;
-            charge(broker_usage(&mut grant, name)?, &limits, additional)?;
+            let usage = broker_usage(&mut grant, name)?;
+            additional = additional.min(limits.bytes.saturating_sub(usage.bytes));
+            usage.bytes += additional;
         }
 
+        grant.usage.bytes += additional;
         grant.observed_at = now;
-        reservation.bytes = reservation
-            .bytes
-            .checked_add(additional)
-            .ok_or_else(|| StoreError::conflict("network byte credit overflow"))?;
+        reservation.bytes += additional;
         put_grant(&tx, &grant)?;
         put_grant_operation(&tx, &reservation)?;
         tx.commit()?;
@@ -147,7 +112,7 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<Reservation> {
         let tx = self.connection.write()?;
-        let mut grant = load(&tx, handle.grant)?;
+        let mut grant = find(&tx, handle.grant)?;
         current(&tx, &grant, handle, now, Expiry::Enforced)?;
         let mut reservation = open_operation(&tx, id, handle, now)?;
 
@@ -166,7 +131,7 @@ impl ControllerStore {
         outcome: Outcome,
     ) -> Result<Reservation> {
         let tx = self.connection.write()?;
-        let mut grant = load(&tx, handle.grant)?;
+        let mut grant = find(&tx, handle.grant)?;
         // Cleanup is allowed after expiry or VM stop, but never for another owner.
         if grant.scope != handle.scope {
             return Err(StoreError::conflict("network cleanup scope mismatch"));
@@ -202,9 +167,9 @@ impl ControllerStore {
         target: Target,
     ) -> Result<Reservation> {
         let tx = self.connection.write()?;
-        let mut grant = load(&tx, handle.grant)?;
+        let mut grant = find(&tx, handle.grant)?;
         scope(&grant, handle)?;
-        if let Some(reservation) = operation(&tx, id)? {
+        if let Some(reservation) = get_operation(&tx, id)? {
             if reservation.grant != handle.grant || reservation.target != target {
                 return Err(StoreError::conflict("network cancellation input mismatch"));
             }

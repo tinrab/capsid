@@ -18,8 +18,8 @@ use crate::{
         egress::{
             grants::{
                 Change, Expiry, MAX_PENDING_OPERATIONS, PENDING_OPERATIONS, Receipt, attempt_grant,
-                clock, current, deadline, execution, load, owned_operation, policy, previous,
-                put_grant, put_grant_operation, release, target_limits,
+                clock, current, deadline, execution, find, owned_operation, policy, put_grant,
+                put_grant_operation, release, replayed, target_limits,
             },
             resolve_any, validate_selection,
         },
@@ -34,7 +34,8 @@ const ATTEMPT_HAS_GRANT: &str = "SELECT EXISTS(SELECT 1 FROM egress_grants WHERE
 
 const TERMINATED_SCOPE: &str = "SELECT record FROM egress_terminated WHERE attempt = ?1";
 
-const INSERT_TERMINATED: &str = "INSERT OR IGNORE INTO egress_terminated VALUES (?1, ?2, ?3)";
+const INSERT_TERMINATED: &str = "
+    INSERT OR IGNORE INTO egress_terminated (attempt, instance, record) VALUES (?1, ?2, ?3)";
 
 impl ControllerStore {
     pub fn ensure_egress_grant(&mut self, scope: Scope, now: UnixMillis) -> Result<Grant> {
@@ -58,19 +59,20 @@ impl ControllerStore {
     }
 
     pub fn authorize_egress_grant(&self, handle: &Handle, now: UnixMillis) -> Result<Grant> {
-        let grant = load(&self.connection, handle.grant)?;
-        current(&self.connection, &grant, handle, now, Expiry::Enforced)?;
+        let tx = self.connection.snapshot()?;
+        let grant = find(&tx, handle.grant)?;
+        current(&tx, &grant, handle, now, Expiry::Enforced)?;
         Ok(grant)
     }
 
-    pub fn authorized_egress_snapshot(&self, handle: &Handle, now: UnixMillis) -> Result<Snapshot> {
-        let grant = load(&self.connection, handle.grant)?;
-        current(&self.connection, &grant, handle, now, Expiry::Enforced)?;
-        let policy = policy(&self.connection, &grant)?;
+    pub fn snapshot_egress_grant(&self, handle: &Handle, now: UnixMillis) -> Result<Snapshot> {
+        let tx = self.connection.snapshot()?;
+        let grant = find(&tx, handle.grant)?;
+        current(&tx, &grant, handle, now, Expiry::Enforced)?;
+        let policy = policy(&tx, &grant)?;
         let mut brokers = BTreeMap::new();
         for (name, reference) in &policy.brokers {
-            let Definition::Broker(route) = resolve_any(&self.connection, *reference)?.definition
-            else {
+            let Definition::Broker(route) = resolve_any(&tx, *reference)?.definition else {
                 return Err(StoreError::corrupt("invalid broker revision"));
             };
             brokers.insert(name.clone(), route);
@@ -88,7 +90,7 @@ impl ControllerStore {
             scope: request.scope.clone(),
         };
         let tx = self.connection.write()?;
-        if let Some(grant) = previous(&tx, self.scope, request.request_id, &change)? {
+        if let Some(grant) = replayed(&tx, self.scope, request.request_id, &change)? {
             return Ok(grant);
         }
 
@@ -151,11 +153,11 @@ impl ControllerStore {
             handle: handle.clone(),
         };
         let tx = self.connection.write()?;
-        if let Some(grant) = previous(&tx, self.scope, request, &change)? {
+        if let Some(grant) = replayed(&tx, self.scope, request, &change)? {
             return Ok(grant);
         }
 
-        let mut grant = load(&tx, handle.grant)?;
+        let mut grant = find(&tx, handle.grant)?;
         current(&tx, &grant, handle, now, Expiry::Ignored)?;
         grant.expires_at = deadline(&tx, now, &policy(&tx, &grant)?)?;
         grant.observed_at = now;
@@ -184,11 +186,11 @@ impl ControllerStore {
     ) -> Result<Grant> {
         let change = Change::Revoke { grant: id };
         let tx = self.connection.write()?;
-        if let Some(grant) = previous(&tx, self.scope, request, &change)? {
+        if let Some(grant) = replayed(&tx, self.scope, request, &change)? {
             return Ok(grant);
         }
 
-        let mut grant = load(&tx, id)?;
+        let mut grant = find(&tx, id)?;
         clock(&grant, now)?;
         if grant.state == State::Active {
             grant.state = State::Revoked { at: now };
@@ -209,24 +211,25 @@ impl ControllerStore {
         Ok(grant)
     }
 
-    pub fn egress_credential(
+    pub fn resolve_egress_credential(
         &self,
         handle: &Handle,
         id: RequestId,
         keyring: &Keyring,
         now: UnixMillis,
     ) -> Result<Value> {
-        let grant = load(&self.connection, handle.grant)?;
-        current(&self.connection, &grant, handle, now, Expiry::Enforced)?;
-        let operation = owned_operation(&self.connection, id, handle)?;
+        let tx = self.connection.snapshot()?;
+        let grant = find(&tx, handle.grant)?;
+        current(&tx, &grant, handle, now, Expiry::Enforced)?;
+        let operation = owned_operation(&tx, id, handle)?;
         if operation.state != OperationState::Admitted || operation.expires_at.reached_by(now) {
             return Err(StoreError::conflict(
                 "broker credential requires an active undispatched operation",
             ));
         }
 
-        let policy = policy(&self.connection, &grant)?;
-        target_limits(&self.connection, &policy, &operation.target)?;
+        let policy = policy(&tx, &grant)?;
+        target_limits(&tx, &policy, &operation.target)?;
         let Target::Broker { route, .. } = operation.target else {
             return Err(StoreError::conflict(
                 "proxy operations cannot retrieve broker credentials",
@@ -235,9 +238,8 @@ impl ControllerStore {
         let reference = policy
             .brokers
             .get(&route)
-            .ok_or_else(|| StoreError::conflict("broker route denied"))?;
-        let Definition::Broker(route) = resolve_any(&self.connection, *reference)?.definition
-        else {
+            .ok_or_else(|| StoreError::denied("broker route denied"))?;
+        let Definition::Broker(route) = resolve_any(&tx, *reference)?.definition else {
             return Err(StoreError::corrupt("invalid broker revision"));
         };
         let value = self.resolve_secret(keyring, StoreScope::All, route.secret)?;
@@ -279,7 +281,7 @@ impl ControllerStore {
 }
 
 fn owned_grant(connection: &Connection, id: EgressGrantId, owner: &Scope) -> Result<Grant> {
-    let grant = load(connection, id)?;
+    let grant = find(connection, id)?;
     if &grant.scope != owner {
         return Err(StoreError::conflict(
             "terminated network grant scope mismatch",

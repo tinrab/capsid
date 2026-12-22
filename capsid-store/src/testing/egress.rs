@@ -45,6 +45,7 @@ pub fn fixture_with_requests(authority: &Authority, requests: u64) -> Result<Fix
                 idle_seconds: 1,
             },
         }))?,
+        UnixMillis::from_ms(1),
     )?;
     let spec = InstanceSpec {
         argv: vec!["/bin/true".to_owned()],

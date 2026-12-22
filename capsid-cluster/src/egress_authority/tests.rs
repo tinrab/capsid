@@ -57,6 +57,7 @@ impl Fixture {
                     idle_seconds: 10,
                 },
             }))?,
+            UnixMillis::from_ms(1),
         )?;
         let spec = InstanceSpec {
             argv: vec!["/bin/true".to_owned()],

@@ -216,9 +216,13 @@ fn test_grant_inspection_shows_what_a_stopped_instance_left_uncertain() -> Resul
             "limits":{"concurrent":2,"requests":10,"bytes":1024,"lifetime_seconds":60,"idle_seconds":10}
         }
     }))?;
-    let policy =
-        core.store
-            .put_egress(RequestId::new(), "agent", None, Valid::create(definition)?)?;
+    let policy = core.store.put_egress(
+        RequestId::new(),
+        "agent",
+        None,
+        Valid::create(definition)?,
+        time::UnixMillis::from_ms(1),
+    )?;
     let spec = InstanceSpec {
         argv: vec!["/bin/true".to_owned()],
         egress: EgressPolicy::Restricted(policy.reference),

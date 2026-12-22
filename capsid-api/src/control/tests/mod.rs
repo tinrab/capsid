@@ -474,9 +474,13 @@ impl World {
             })?,
             UnixMillis::now(),
         )?;
-        let entry =
-            core.store
-                .put_egress(RequestId::new(), "agent", None, Valid::create(policy()?)?)?;
+        let entry = core.store.put_egress(
+            RequestId::new(),
+            "agent",
+            None,
+            Valid::create(policy()?)?,
+            UnixMillis::now(),
+        )?;
         let script_spec: script::Spec =
             serde_json::from_value(json!({"name": "hello", "main": "index.js"}))?;
         let hello_version = core.store.deploy_script(

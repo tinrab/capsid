@@ -22,7 +22,7 @@ use crate::{
 };
 
 const PUT_GRANT: &str = "
-    INSERT INTO egress_grants VALUES (?1, ?2, ?3, ?4)
+    INSERT INTO egress_grants (id, instance, attempt, record) VALUES (?1, ?2, ?3, ?4)
     ON CONFLICT(id) DO UPDATE SET record = excluded.record";
 
 const PUT_OPERATION: &str = "
@@ -67,7 +67,7 @@ enum Expiry {
     Ignored,
 }
 
-fn load(connection: &Connection, id: EgressGrantId) -> Result<Grant> {
+fn find(connection: &Connection, id: EgressGrantId) -> Result<Grant> {
     let grant: Grant = records::find(connection, GRANT, [id], Resource::EgressGrant, id)?;
     if grant.id != id {
         return Err(StoreError::corrupt("network grant identity mismatch"));
@@ -93,7 +93,7 @@ fn put_grant(connection: &Connection, grant: &Grant) -> Result<()> {
     Ok(())
 }
 
-fn operation(connection: &Connection, id: RequestId) -> Result<Option<Reservation>> {
+fn get_operation(connection: &Connection, id: RequestId) -> Result<Option<Reservation>> {
     records::get(connection, OPERATION, [id])
 }
 
@@ -110,13 +110,13 @@ fn put_grant_operation(connection: &Connection, reservation: &Reservation) -> Re
     Ok(())
 }
 
-fn previous(
+fn replayed(
     connection: &Connection,
     scope: StoreScope,
     id: RequestId,
     change: &Change,
 ) -> Result<Option<Grant>> {
-    let replayed = receipts::replay(
+    let grant = receipts::replay(
         connection,
         scope,
         RequestKind::EgressGrant,
@@ -124,7 +124,7 @@ fn previous(
         |old: Receipt| (old.change == *change).then_some(old.grant),
     )?;
     // Return present authority: replaying an old receipt cannot resurrect access.
-    replayed.map(|grant| load(connection, grant)).transpose()
+    grant.map(|id| find(connection, id)).transpose()
 }
 
 fn execution(connection: &Connection, scope: &Scope) -> Result<Instance> {
@@ -137,10 +137,8 @@ fn execution(connection: &Connection, scope: &Scope) -> Result<Instance> {
     let instance = instances::find(connection, scope.instance)?;
     if instance.attempt != scope.attempt
         || instance.desired != DesiredState::Running
-        || matches!(
-            instance.observed,
-            ObservedState::Stopped { .. } | ObservedState::Failed { .. } | ObservedState::Removed
-        )
+        || instance.observed.ended()
+        || instance.observed == ObservedState::Removed
         || instance.worker != scope.node
     {
         return Err(StoreError::conflict(
@@ -216,12 +214,12 @@ fn broker<'a>(target: &'a Target, policy: &Policy) -> Result<Option<&'a str>> {
             operation,
         } => {
             if !policy.permits(destination, *operation) {
-                return Err(StoreError::conflict("restricted destination denied"));
+                return Err(StoreError::denied("restricted destination denied"));
             }
             Ok(None)
         }
         Target::Broker { route, .. } if policy.brokers.contains_key(route) => Ok(Some(route)),
-        Target::Broker { .. } => Err(StoreError::conflict("broker route denied")),
+        Target::Broker { .. } => Err(StoreError::denied("broker route denied")),
     }
 }
 
@@ -236,7 +234,7 @@ fn target_limits(
     let reference = policy
         .brokers
         .get(name)
-        .ok_or_else(|| StoreError::conflict("broker route denied"))?;
+        .ok_or_else(|| StoreError::denied("broker route denied"))?;
     let Definition::Broker(route) = resolve_any(connection, *reference)?.definition else {
         return Err(StoreError::corrupt("invalid broker revision"));
     };
@@ -244,7 +242,7 @@ fn target_limits(
         return Err(StoreError::conflict("invalid broker target"));
     };
     if !route.methods.contains(method) || !route.paths.contains(path) {
-        return Err(StoreError::conflict("broker method or path denied"));
+        return Err(StoreError::denied("broker method or path denied"));
     }
     Ok(Some(route.limits))
 }
@@ -261,16 +259,6 @@ fn admit(usage: &mut Usage, limits: &Limits) -> Result<()> {
 
     usage.active += 1;
     usage.requests += 1;
-    Ok(())
-}
-
-fn charge(usage: &mut Usage, limits: &Limits, bytes: u64) -> Result<()> {
-    let total = usage
-        .bytes
-        .checked_add(bytes)
-        .filter(|total| *total <= limits.bytes)
-        .ok_or_else(|| StoreError::quota_exceeded("restricted byte budget exhausted"))?;
-    usage.bytes = total;
     Ok(())
 }
 
@@ -298,7 +286,7 @@ fn release(grant: &mut Grant, target: &Target) -> Result<()> {
 }
 
 fn owned_operation(connection: &Connection, id: RequestId, handle: &Handle) -> Result<Reservation> {
-    let reservation = operation(connection, id)?
+    let reservation = get_operation(connection, id)?
         .ok_or_else(|| StoreError::conflict("network operation unavailable"))?;
     if reservation.grant != handle.grant {
         return Err(StoreError::conflict(
@@ -312,12 +300,12 @@ impl ControllerStore {
     pub fn get_attempt_egress_grant(&self, attempt: AttemptId) -> Result<Option<Grant>> {
         let tx = self.connection.snapshot()?;
         attempt_grant(&tx, attempt)?
-            .map(|id| load(&tx, id))
+            .map(|id| find(&tx, id))
             .transpose()
     }
 
     pub fn find_egress_grant(&self, id: EgressGrantId) -> Result<Grant> {
-        load(&self.connection, id)
+        find(&self.connection, id)
     }
 
     pub fn egress_request(
@@ -328,15 +316,13 @@ impl ControllerStore {
     ) -> Result<Response> {
         let reply = match action {
             Action::Check => Reply::Grant(self.authorize_egress_grant(handle, now)?),
-            Action::Snapshot => {
-                Reply::Snapshot(Box::new(self.authorized_egress_snapshot(handle, now)?))
-            }
+            Action::Snapshot => Reply::Snapshot(Box::new(self.snapshot_egress_grant(handle, now)?)),
             Action::Reserve { id, target } => {
                 Reply::Reservation(self.reserve_egress_operation(id, handle, target, now)?)
             }
-            Action::Credit { id, through_bytes } => Reply::Reservation(
-                self.reserve_available_egress_bytes(id, handle, through_bytes, now)?,
-            ),
+            Action::Credit { id, through_bytes } => {
+                Reply::Reservation(self.reserve_egress_bytes(id, handle, through_bytes, now)?)
+            }
             Action::Dispatch { id } => {
                 Reply::Reservation(self.dispatch_egress_operation(id, handle, now)?)
             }

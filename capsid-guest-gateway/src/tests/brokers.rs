@@ -50,6 +50,7 @@ fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> 
                 idle_seconds: 1,
             },
         }))?,
+        UnixMillis::from_ms(1),
     )?;
     let Definition::Policy(mut policy) = store.find_egress_revision(grant.policy)?.definition
     else {
@@ -61,6 +62,7 @@ fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> 
         "with-model",
         None,
         Valid::create(Definition::Policy(policy))?,
+        UnixMillis::from_ms(1),
     )?;
     let spec = InstanceSpec {
         argv: vec!["/bin/true".to_owned()],

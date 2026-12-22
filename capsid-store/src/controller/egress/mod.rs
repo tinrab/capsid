@@ -8,7 +8,9 @@ use capsid_database::{
     records::{self, Page},
 };
 use capsid_egress::access::{Definition, Entry, Policy};
-use capsid_model::{EgressPolicy, NAME, PolicyReference, ProjectId, RequestId, Valid, Validate};
+use capsid_model::{
+    EgressPolicy, NAME, PolicyReference, ProjectId, RequestId, Valid, Validate, time::UnixMillis,
+};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -55,14 +57,15 @@ const REVISION: &str = concat!(
     ")"
 );
 
-const INSERT_REVISION: &str = "INSERT INTO egress_revisions VALUES (?1, ?2, ?3)";
+const INSERT_REVISION: &str =
+    "INSERT INTO egress_revisions (id, revision, record) VALUES (?1, ?2, ?3)";
 
 const RELEASE_NAME: &str = "
     UPDATE egress_catalog SET name = NULL
     WHERE id = ?1 AND revision = ?2 AND name IS NOT NULL";
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "operation", deny_unknown_fields)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 enum Mutation {
     Put {
         name: String,
@@ -78,7 +81,7 @@ enum Mutation {
 #[serde(deny_unknown_fields)]
 struct Receipt {
     mutation: Mutation,
-    result: Entry,
+    reference: PolicyReference,
 }
 
 // With a project, a revision another project owns is unavailable.
@@ -89,10 +92,9 @@ fn resolve(connection: &Connection, scope: Scope, reference: PolicyReference) ->
         params![reference.id.to_string(), reference.revision, scope.glob()],
     )?
     .ok_or_else(|| StoreError::conflict("network catalogue revision unavailable"))?;
-    entry
-        .definition
-        .validate()
-        .map_err(|_| StoreError::corrupt("stored network catalogue revision is corrupt"))?;
+    entry.definition.validate().map_err(|error| {
+        StoreError::corrupt("stored network catalogue revision is corrupt").with_source(error)
+    })?;
     if entry.reference != reference {
         return Err(StoreError::corrupt(
             "network catalogue revision identity mismatch",
@@ -108,7 +110,11 @@ pub(crate) fn resolve_any(connection: &Connection, reference: PolicyReference) -
 
 // A request that names a revision reads a missing one, or another project's,
 // as not found; specs that pin one see it as unavailable.
-fn named(connection: &Connection, scope: Scope, reference: PolicyReference) -> Result<Entry> {
+fn find_revision(
+    connection: &Connection,
+    scope: Scope,
+    reference: PolicyReference,
+) -> Result<Entry> {
     match resolve(connection, scope, reference) {
         Err(error) if error.category() == Category::Conflict => Err(StoreError::missing(
             Resource::EgressRevision,
@@ -186,7 +192,7 @@ fn current(connection: &Connection, project: ProjectId, name: &str) -> Result<Op
     records::get(connection, CURRENT, params![name, project])
 }
 
-fn previous(
+fn replayed(
     connection: &Connection,
     scope: Scope,
     request: RequestId,
@@ -197,8 +203,10 @@ fn previous(
         scope,
         RequestKind::Egress,
         request,
-        |old: Receipt| (old.mutation == *mutation).then_some(old.result),
-    )
+        |old: Receipt| (old.mutation == *mutation).then_some(old.reference),
+    )?
+    .map(|reference| find_revision(connection, scope, reference))
+    .transpose()
 }
 
 impl ControllerStore {
@@ -212,6 +220,7 @@ impl ControllerStore {
         name: &str,
         expected: Option<PolicyReference>,
         definition: Valid<Definition>,
+        now: UnixMillis,
     ) -> Result<Entry> {
         let project = self.project();
         NAME.validate(name)?;
@@ -222,7 +231,7 @@ impl ControllerStore {
             definition: Box::new(definition.clone()),
         };
         let tx = self.connection.write()?;
-        if let Some(result) = previous(&tx, self.scope, request, &mutation)? {
+        if let Some(result) = replayed(&tx, self.scope, request, &mutation)? {
             return Ok(result);
         }
 
@@ -262,15 +271,15 @@ impl ControllerStore {
         )?;
         let receipt = Receipt {
             mutation,
-            result: entry.clone(),
+            reference: entry.reference,
         };
-        receipts::insert(&tx, self.scope, RequestKind::Egress, request, &receipt)?;
+        receipts::insert(&tx, self.scope, RequestKind::Egress, request, &receipt, now)?;
         tx.commit()?;
         Ok(entry)
     }
 
     pub fn find_egress_revision(&self, reference: PolicyReference) -> Result<Entry> {
-        named(&self.connection, self.scope, reference)
+        find_revision(&self.connection, self.scope, reference)
     }
 
     pub fn get_named_egress(&self, name: &str) -> Result<Option<Entry>> {
@@ -281,14 +290,15 @@ impl ControllerStore {
         &mut self,
         request: RequestId,
         reference: PolicyReference,
+        now: UnixMillis,
     ) -> Result<Entry> {
         let mutation = Mutation::Remove { reference };
         let tx = self.connection.write()?;
-        if let Some(result) = previous(&tx, self.scope, request, &mutation)? {
+        if let Some(result) = replayed(&tx, self.scope, request, &mutation)? {
             return Ok(result);
         }
 
-        let entry = named(&tx, self.scope, reference)?;
+        let entry = find_revision(&tx, self.scope, reference)?;
         let changed = records::execute(
             &tx,
             RELEASE_NAME,
@@ -302,9 +312,9 @@ impl ControllerStore {
 
         let receipt = Receipt {
             mutation,
-            result: entry.clone(),
+            reference: entry.reference,
         };
-        receipts::insert(&tx, self.scope, RequestKind::Egress, request, &receipt)?;
+        receipts::insert(&tx, self.scope, RequestKind::Egress, request, &receipt, now)?;
         tx.commit()?;
         Ok(entry)
     }

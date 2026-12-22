@@ -66,6 +66,7 @@ impl Fixture {
                     idle_seconds: 1,
                 },
             }))?,
+            UnixMillis::from_ms(1),
         )?;
         let spec: workload::Spec = serde_json::from_value(serde_json::json!({
             "name":"batch", "kind":"job", "image":"hello",
@@ -451,12 +452,13 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
     fixture
         .core
         .store
-        .remove_egress(RequestId::new(), grant.policy)?;
+        .remove_egress(RequestId::new(), grant.policy, UnixMillis::from_ms(1))?;
     let reused = fixture.core.store.put_egress(
         RequestId::new(),
         "agent",
         None,
         Valid::create(Definition::Policy(replacement))?,
+        UnixMillis::from_ms(1),
     )?;
     assert_ne!(reused.reference.id, grant.policy.id);
     fixture.observe(ObservedState::Stopped {
