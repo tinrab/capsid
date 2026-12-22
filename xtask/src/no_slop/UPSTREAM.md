@@ -28,8 +28,7 @@ The `xtask` package is a workspace member left out of `default-members`.
 
 Policy in the root `Cargo.toml`:
 
-- `no-inline-crate-paths`, `no-saturating-try-from`, `no-shared-helper-copies`, and `no-runtime-builder` are `error`.
-- `no-discarded-error` is `warn`, and so are, until the workspace follows them, `no-inline-sql`, `no-long-inline-tests`, `no-printed-error`, `no-unchecked-exists`, `no-unit-literal-math`, `no-unnamed-duration-kind`, `require-deny-unknown-fields`, `require-field-spacing`, and `require-named-enum`.
+- `no-discarded-error`, `no-inline-crate-paths`, `no-inline-sql`, `no-long-inline-tests`, `no-printed-error`, `no-runtime-builder`, `no-saturating-try-from`, `no-shared-helper-copies`, `no-unchecked-exists`, `no-unit-literal-math`, `no-unnamed-duration-kind`, `require-deny-unknown-fields`, `require-field-spacing`, and `require-named-enum` are `error`.
 
 `just lint` runs the scanner after the formatting checks and before Clippy, passing its `--fix` and `--package` on.
 

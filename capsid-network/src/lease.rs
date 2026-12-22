@@ -178,8 +178,8 @@ impl LeaseRecord {
     // The lease that a helper process works for. The helper ends with the
     // supervisor that spawned it, which must still own the lease.
     pub(crate) fn of_helper(root: &StateRoot, attempt: AttemptId) -> Result<Self> {
-        let lease = Self::load(root, attempt)?
-            .ok_or_else(|| Error::not_found("network lease is missing"))?;
+        let lease =
+            Self::load(root, attempt)?.ok_or_else(|| Error::corrupt("network lease is missing"))?;
         if lease.supervisor.boot != capsid_host::boot_id()?
             || !capsid_host::bind_to_owner(&lease.supervisor.process)?
         {

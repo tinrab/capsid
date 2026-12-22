@@ -99,7 +99,7 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
     let restore = config
         .restore
         .as_ref()
-        .ok_or_else(|| Error::invalid("missing restore intent"))?;
+        .ok_or_else(|| Error::internal("missing restore intent"))?;
     validate(config)?;
     // A copy that is still arriving runs from its staging.
     let lazy =
@@ -281,7 +281,7 @@ pub fn load(
     let restore = config
         .restore
         .as_ref()
-        .ok_or_else(|| Error::invalid("missing restore intent"))?;
+        .ok_or_else(|| Error::internal("missing restore intent"))?;
     let server = match memory {
         Memory::Linked => None,
         Memory::Served(pieces) => Some(PageServer::start(pieces, vm, config.mode)?),

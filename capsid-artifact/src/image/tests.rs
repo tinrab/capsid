@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use capsid_core::testing::Result;
+use capsid_core::{Category, testing::Result};
 use capsid_model::TransferId;
 use capsid_runtime::ArtifactError;
 
@@ -118,6 +118,19 @@ fn test_manifest_check_does_not_open_artifacts_but_full_loading_still_requires_t
         PreparedImage::load(&path),
         Err(ImageError::Artifact(ArtifactError::Io { .. }))
     ));
+    Ok(())
+}
+
+#[test]
+fn test_a_damaged_manifest_is_the_hosts_fault() -> Result {
+    let root = tempfile::tempdir()?;
+    let path = fixture(&StateRoot::new(root.path()))?;
+    fs::write(&path, b"{")?;
+    let error = PreparedImage::load(&path)
+        .err()
+        .ok_or("a damaged manifest was loaded")?;
+    assert!(matches!(error, ImageError::Damaged { .. }), "{error:?}");
+    assert_eq!(error.category(), Category::Internal);
     Ok(())
 }
 

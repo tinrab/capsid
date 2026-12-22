@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, str::FromStr, time::Duration};
 
 use capsid_core::{
-    named_enum,
+    OCTET_STREAM, named_enum, range,
     units::{MIB, SECOND_MS},
 };
 use capsid_protocol::{ContentDigest, name::NameRule};
@@ -39,7 +39,7 @@ pub const MAX_PARTS: u32 = 10_000;
 // What one request of an upload carries.
 pub const PIECE_BYTES: u64 = 8 * MIB;
 
-pub const DEFAULT_CONTENT_TYPE: &str = "application/octet-stream";
+pub const DEFAULT_CONTENT_TYPE: &str = OCTET_STREAM;
 
 // User metadata travels in headers with this prefix, as S3's does with
 // `x-amz-meta-`.
@@ -460,13 +460,8 @@ impl Validate for ListQuery {
             )));
         }
 
-        if self
-            .limit
-            .is_some_and(|limit| limit == 0 || limit > MAX_LIST)
-        {
-            return Err(Error::invalid(format!(
-                "a listing has 1 to {MAX_LIST} entries"
-            )));
+        if let Some(limit) = self.limit {
+            range::check("limit", limit, 1..=MAX_LIST)?;
         }
         Ok(())
     }

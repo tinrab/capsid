@@ -21,7 +21,7 @@ use rusqlite::{Connection, params, types::FromSql};
 use crate::{
     controller::{
         ControllerStore, oidc,
-        projects::{self, contents, owner_column},
+        projects::{self, contents, owner_column, quota},
         workloads,
     },
     named,
@@ -1047,11 +1047,21 @@ impl ControllerStore {
         let column = owner_column(owner);
         let exists = records::get::<Role>(&tx, ROLE_BY_NAME, params![column, role.name])?.is_some();
         if !exists {
-            records::ensure_capacity(&tx, COUNT_ROLES, [&column], MAX_ROLES, || {
-                StoreError::quota_exceeded(format!(
-                    "a project or the cluster holds at most {MAX_ROLES} custom roles"
-                ))
-            })?;
+            match owner {
+                Some(owner) => quota::admit_counted(
+                    &tx,
+                    self.home,
+                    owner,
+                    COUNT_ROLES,
+                    MAX_ROLES,
+                    "custom roles",
+                )?,
+                None => records::ensure_capacity(&tx, COUNT_ROLES, [&column], MAX_ROLES, || {
+                    StoreError::quota_exceeded(format!(
+                        "the cluster has at most {MAX_ROLES} custom roles"
+                    ))
+                })?,
+            }
         }
 
         records::execute(

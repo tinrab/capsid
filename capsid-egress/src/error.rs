@@ -53,6 +53,8 @@ impl Categorized for Error {
     }
 }
 
+capsid_core::failure_conversions!(Error);
+
 impl From<capsid_host::Error> for Error {
     fn from(error: capsid_host::Error) -> Self {
         match error {

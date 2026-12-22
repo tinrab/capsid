@@ -310,7 +310,12 @@ impl Provider {
             .send()
             .await
             .map_err(Error::Request)?;
-        if reply.status() != StatusCode::OK {
+        let status = reply.status();
+        if status.is_server_error() {
+            return Err(Error::busy(format!("the provider answered {status}")));
+        }
+
+        if status != StatusCode::OK {
             return Ok(Err(body(reply).await?));
         }
 
@@ -332,8 +337,9 @@ impl Provider {
         let refused = match asked {
             Ok(Ok(token)) => return Ok(Poll::IdToken(token)),
             Ok(Err(refused)) => refused,
-            // RFC 8628 has a client back off and ask again.
-            Err(Error::Request(_)) => return Ok(Poll::Pending { slow_down: true }),
+            // RFC 8628 has a client back off and ask again. A gateway before
+            // the provider may answer with a page that isn't JSON.
+            Err(error) if error.is_busy() => return Ok(Poll::Pending { slow_down: true }),
             Err(error) => return Err(error),
         };
         match refused.error.as_str() {

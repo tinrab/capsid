@@ -402,10 +402,11 @@ pub struct Part {
 
 impl Validate for Part {
     fn validate(&self) -> Result<()> {
-        if self.data.is_empty() || self.data.len() > MAX_PAYLOAD_BYTES {
-            return Err(Error::invalid("a part of a value has 1 byte to 1 MiB"));
-        }
-        Ok(())
+        Ok(range::check(
+            "the size of a value's part in bytes",
+            self.data.len(),
+            1..=MAX_PAYLOAD_BYTES,
+        )?)
     }
 }
 
@@ -996,12 +997,11 @@ impl Validate for CancelRequest {
 }
 
 fn check_batch(calls: usize) -> Result<()> {
-    if calls == 0 || calls > MAX_BATCH {
-        return Err(Error::invalid(format!(
-            "a request names 1 to {MAX_BATCH} calls"
-        )));
-    }
-    Ok(())
+    Ok(range::check(
+        "the number of calls in a request",
+        calls,
+        1..=MAX_BATCH,
+    )?)
 }
 
 // What a runner gets when it asks for a call.

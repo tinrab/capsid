@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{Category, OCTET_STREAM, io_category, len_u64, sync::lock, units::MIB};
+use capsid_core::{Category, OCTET_STREAM, io_category, len_u64, range, sync::lock};
 use capsid_host::{
     net::{
         self,
@@ -376,13 +376,13 @@ impl Client {
             };
             let metadata = file.metadata()?;
             let length = metadata.len();
-            if !metadata.is_file() || length == 0 || length > MAX_SOURCE_BYTES {
-                return Err(Error::invalid(format!(
-                    "select an OCI layout directory or archive between 1 byte and {} MiB",
-                    MAX_SOURCE_BYTES / MIB
-                )));
+            if !metadata.is_file() {
+                return Err(Error::invalid(
+                    "select an OCI layout directory or an archive file",
+                ));
             }
 
+            range::check("archive size in bytes", length, 1..=MAX_SOURCE_BYTES)?;
             let digest = ContentDigest::read(&mut file)?;
             file.rewind()?;
             Ok((file, digest, length))

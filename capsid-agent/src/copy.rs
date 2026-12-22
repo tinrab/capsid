@@ -165,7 +165,9 @@ impl Disk {
         }
 
         let bytes = read_bounded(File::from(fd), len_u64(MAX_FRAME_BYTES))?;
-        let record: Record = serde_json::from_slice(&bytes)?;
+        let record: Record = serde_json::from_slice(&bytes).map_err(|error| {
+            Error::corrupt("a copy journal record does not parse").with_source(error)
+        })?;
         if record.version != capsid_protocol::VERSION {
             return Err(Error::corrupt("unsupported copy journal version"));
         }

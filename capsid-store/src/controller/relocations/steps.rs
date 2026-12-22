@@ -1,6 +1,5 @@
 use std::slice;
 
-use capsid_core::Category;
 use capsid_database::{Result, StoreError};
 use capsid_model::{
     CheckpointId, DesiredState, Instance, InstanceId, NodeId, OperationKind, ProjectId, RequestId,
@@ -561,7 +560,7 @@ impl ControllerStore {
         update_instance(&tx, &instance, now)?;
         if record.wake {
             start(&tx, self.home, &record, &instance, candidates, now).map_err(|error| {
-                if error.category() == Category::Busy {
+                if error.is_busy() {
                     StoreError::conflict(format!("worker {node} can't start it any more"))
                         .with_source(error)
                 } else {

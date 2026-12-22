@@ -115,7 +115,7 @@ impl PreparedImage {
     }
 
     pub fn load(path: &Path) -> Result<Self, ImageError> {
-        let manifest = parse_manifest(&read_manifest_file(path)?)?;
+        let manifest = open_manifest(path, parse_manifest)?;
         let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -218,12 +218,27 @@ fn read_manifest_file(path: &Path) -> Result<Vec<u8>, ImageError> {
     })
 }
 
+// The host wrote the file, so one that doesn't parse is damaged and not a bad
+// request, unlike a manifest that a peer sends.
+fn open_manifest<T>(
+    path: &Path,
+    parse: impl FnOnce(&[u8]) -> Result<T, ImageError>,
+) -> Result<T, ImageError> {
+    parse(&read_manifest_file(path)?).map_err(|error| match error {
+        ImageError::Json(source) => ImageError::Damaged {
+            path: path.to_owned(),
+            source,
+        },
+        error => error,
+    })
+}
+
 pub fn check_prepared(
     state: &StateRoot,
     id: &ContentDigest,
     runtime: Runtime,
 ) -> Result<(), ImageError> {
-    let prepared = Prepared::parse(&read_manifest_file(&state.image(id).manifest())?)?;
+    let prepared = open_manifest(&state.image(id).manifest(), Prepared::parse)?;
     if prepared.runtime() != runtime {
         return Err(ImageError::Runtime(prepared.runtime()));
     }
@@ -235,7 +250,7 @@ pub fn container_image(
     id: &ContentDigest,
 ) -> Result<ContainerImage, ImageError> {
     let directory = state.image(id);
-    match Prepared::parse(&read_manifest_file(&directory.manifest())?)? {
+    match open_manifest(&directory.manifest(), Prepared::parse)? {
         Prepared::Container(container) => Ok(ContainerImage {
             manifest: container.manifest,
             archive: directory.join(container.archive.digest.hex()),
@@ -245,7 +260,7 @@ pub fn container_image(
 }
 
 pub fn cache_objects(path: &Path) -> Result<Vec<ObjectSpec>, ImageError> {
-    let manifest = parse_manifest(&read_manifest_file(path)?)?;
+    let manifest = open_manifest(path, parse_manifest)?;
     [manifest.kernel, manifest.runtime, manifest.application]
         .iter()
         .map(cache_object)

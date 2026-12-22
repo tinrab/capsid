@@ -59,7 +59,9 @@ impl<'a, W: Write> SealedWriter<'a, W> {
 
     pub fn data(&mut self, chunk: &[u8]) -> Result<()> {
         if chunk.len() > MAX_SECRET_BYTES {
-            return Err(Error::invalid("a sealed chunk exceeds 64 KiB"));
+            return Err(Error::invalid(format!(
+                "a sealed chunk holds at most {MAX_SECRET_BYTES} bytes"
+            )));
         }
 
         self.flush(false)?;

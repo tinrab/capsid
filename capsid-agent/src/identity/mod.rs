@@ -88,8 +88,13 @@ pub(crate) fn management_owner(user: &str) -> Result<capsid_file::Owner> {
         return Err(Error::corrupt("invalid retained application identity"));
     }
 
-    let saved: SavedOwner =
-        serde_json::from_slice(&read_bounded(File::from(file), MAX_OWNER_BYTES)?)?;
+    let saved: SavedOwner = serde_json::from_slice(&read_bounded(
+        File::from(file),
+        MAX_OWNER_BYTES,
+    )?)
+    .map_err(|error| {
+        Error::corrupt("the retained application identity does not parse").with_source(error)
+    })?;
     if saved.user != user {
         return Err(Error::conflict(
             "retained identity differs from the original application user",

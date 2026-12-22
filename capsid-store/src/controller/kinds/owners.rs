@@ -1,4 +1,3 @@
-use capsid_core::Category;
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
     CustomObjectId, Name, ProjectId, RequestId, ScriptId,
@@ -71,7 +70,7 @@ impl ControllerStore {
                 Owned::Bucket(id) => self.remove_bucket(id).map(drop),
             };
             match removed {
-                Err(error) if error.category() != Category::NotFound => {
+                Err(error) if !error.is_not_found() => {
                     first.get_or_insert(error);
                 }
                 _ => {

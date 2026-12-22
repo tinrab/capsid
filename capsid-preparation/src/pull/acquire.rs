@@ -119,7 +119,10 @@ fn pinned(
     }
 
     let image: ResolvedImage =
-        serde_json::from_reader(File::open(cas(root, &selection.plan))?.take(PLAN_LIMIT + 1))?;
+        serde_json::from_reader(File::open(cas(root, &selection.plan))?.take(PLAN_LIMIT + 1))
+            .map_err(|error| {
+                Error::corrupt("the pinned registry resolution does not parse").with_source(error)
+            })?;
     if image.reference() != &job.request.reference
         || image.root().digest.as_ref() != selection.root.to_string()
         || image.manifest().digest.as_ref() != selection.manifest.to_string()

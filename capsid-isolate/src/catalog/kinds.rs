@@ -281,7 +281,7 @@ impl Runs {
                         .or_insert_with(|| Retry::new(retry.object, now + again));
                 }
                 // The object went while its handler ran.
-                Err(error) if error.category() == Category::NotFound => {}
+                Err(error) if error.is_not_found() => {}
                 Err(error) => {
                     diagnostic::warning!(
                         "capsid-isolate: reconciling {kind}/{} failed: {}",

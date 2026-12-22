@@ -1,5 +1,6 @@
 use capsid_cluster_registry::placement::restore_candidates;
 use capsid_controller::{Context, Request};
+use capsid_core::range;
 use capsid_database::records::Page;
 use capsid_error::{Error, Result};
 use capsid_model::{
@@ -149,12 +150,11 @@ impl Request for Fork {
             placement,
             network,
         } = self.request;
-        if !(1..=MAX_FORKS).contains(&names.len()) {
-            return Err(Error::invalid(format!(
-                "one request starts 1..{MAX_FORKS} forks"
-            )));
-        }
-
+        range::check(
+            "the number of forks in a request",
+            names.len(),
+            1..=MAX_FORKS,
+        )?;
         let record = context.store.find_forkable_checkpoint(&self.target)?;
         let manifest = record
             .manifest

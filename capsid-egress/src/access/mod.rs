@@ -4,7 +4,7 @@ use std::{
     num::NonZeroU16,
 };
 
-use capsid_core::{Failure, named_enum, string_newtype};
+use capsid_core::{Failure, named_enum, range, string_newtype};
 use capsid_host::net::hop;
 use capsid_model::{NAME, PolicyReference, RequestId, SecretReference, Validate};
 use hyper::{Uri, header::HeaderValue};
@@ -228,16 +228,19 @@ pub struct Limits {
 
 impl Limits {
     pub fn validate(&self) -> Result<()> {
-        if !(1..=MAX_CONCURRENT).contains(&self.concurrent)
-            || !(1..=MAX_REQUESTS).contains(&self.requests)
-            || !(1..=MAX_BYTES).contains(&self.bytes)
-            || !(1..=MAX_LIFETIME_SECONDS).contains(&self.lifetime_seconds)
-            || self.idle_seconds == 0
-            || self.idle_seconds > self.lifetime_seconds
-        {
-            return Err(Error::invalid("invalid restricted-network limits"));
-        }
-        Ok(())
+        range::check("concurrent", self.concurrent, 1..=MAX_CONCURRENT)?;
+        range::check("requests", self.requests, 1..=MAX_REQUESTS)?;
+        range::check("bytes", self.bytes, 1..=MAX_BYTES)?;
+        range::check(
+            "lifetime_seconds",
+            self.lifetime_seconds,
+            1..=MAX_LIFETIME_SECONDS,
+        )?;
+        Ok(range::check(
+            "idle_seconds",
+            self.idle_seconds,
+            1..=self.lifetime_seconds,
+        )?)
     }
 }
 

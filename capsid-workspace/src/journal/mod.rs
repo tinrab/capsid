@@ -102,7 +102,10 @@ impl Journal {
             return Err(Error::corrupt("storage journal exceeds retention limit"));
         }
 
-        let journal: Self = serde_json::from_slice(&read_bounded(file, MAX_BYTES)?)?;
+        let journal: Self =
+            serde_json::from_slice(&read_bounded(file, MAX_BYTES)?).map_err(|error| {
+                Error::corrupt("the storage journal does not parse").with_source(error)
+            })?;
         journal.validate()?;
         Ok(journal)
     }
@@ -168,7 +171,9 @@ impl Journal {
         self.validate()?;
         let bytes = serde_json::to_vec(self)?;
         if len_u64(bytes.len()) > MAX_BYTES {
-            return Err(Error::invalid("storage journal exceeds retention limit"));
+            return Err(Error::quota_exceeded(
+                "storage journal exceeds retention limit",
+            ));
         }
 
         Ok(files::atomic_write(

@@ -32,19 +32,16 @@ capsid_core::named_enum! {
     }
 }
 
-// no-slop-allow: require-named-enum -- only a job's record names it, so the list of names would go unused
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Phase {
-    Open,
-
-    Closing,
-
-    // The supervisor and its runtime are confirmed gone.
-    Terminated,
-
-    // The attempt directory and jail are removed.
-    Collected,
+capsid_core::named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    enum Phase {
+        Open = "open",
+        Closing = "closing",
+        // The supervisor and its runtime are confirmed gone.
+        Terminated = "terminated",
+        // The attempt directory and jail are removed.
+        Collected = "collected",
+    }
 }
 
 struct Boot {

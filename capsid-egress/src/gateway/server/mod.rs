@@ -14,6 +14,7 @@ use std::{
 use capsid_client::Attachment;
 use capsid_core::{
     Category, Failure, find, named_enum,
+    retry::Backoff,
     sync::lock,
     units::{KIB, bytes_usize},
 };
@@ -333,9 +334,9 @@ async fn monitor<A: Authority>(
     mut deadline: Instant,
     available: watch::Sender<bool>,
 ) -> Result<()> {
-    let mut delay = POLL_INTERVAL;
+    let mut delays = Backoff::new(POLL_INTERVAL, MAX_MONITOR_DELAY);
     loop {
-        time::sleep(delay).await;
+        time::sleep(delays.next()).await;
         let renewing = deadline.saturating_duration_since(Instant::now()) < RENEW_MARGIN;
         let action = if renewing {
             Action::Renew {
@@ -366,9 +367,7 @@ async fn monitor<A: Authority>(
         let reachable = update.is_some();
         if let Some(next) = update {
             deadline = next;
-            delay = POLL_INTERVAL;
-        } else {
-            delay = (delay * 2).min(MAX_MONITOR_DELAY);
+            delays.reset();
         }
 
         available.send_if_modified(|value| {
@@ -386,19 +385,21 @@ async fn collect_cleanup<A: Authority>(
     authority: Arc<A>,
     pending: Arc<Mutex<Vec<Pending>>>,
 ) -> Result<()> {
-    let mut delay = POLL_INTERVAL;
+    let mut delays = Backoff::new(POLL_INTERVAL, AUTHORITY_TIMEOUT);
     loop {
-        time::sleep(delay).await;
-        let next = lock(&pending).first().cloned();
-        let Some(next) = next else {
-            delay = POLL_INTERVAL;
-            continue;
-        };
-        if cleanup(authority.as_ref(), &next).await.is_ok() {
+        time::sleep(delays.next()).await;
+        loop {
+            let next = lock(&pending).first().cloned();
+            let Some(next) = next else {
+                delays.reset();
+                break;
+            };
+            if cleanup(authority.as_ref(), &next).await.is_err() {
+                break;
+            }
+
             lock(&pending).retain(|entry| entry.id != next.id);
-            delay = Duration::ZERO;
-        } else {
-            delay = (delay.max(POLL_INTERVAL) * 2).min(AUTHORITY_TIMEOUT);
+            delays.reset();
         }
     }
 }

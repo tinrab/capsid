@@ -9,6 +9,7 @@ use axum::{
     routing::{get, post, put},
 };
 use capsid_artifact::Upload;
+use capsid_core::range;
 use capsid_error::{Error, Result};
 use capsid_host::net;
 use capsid_image::{ImageLimits, MAX_SOURCE_BYTES, blob_path, published, unpack_transport};
@@ -62,10 +63,7 @@ async fn receive_artifact(
 ) -> Result<Json<ArtifactReceipt>> {
     let length: u64 = net::header(&headers, header::CONTENT_LENGTH, "Content-Length")?
         .ok_or_else(|| Error::invalid("artifact uploads require Content-Length"))?;
-    if length == 0 || length > MAX_SOURCE_BYTES {
-        return Err(Error::invalid("artifact must contain 1 byte to 64 GiB"));
-    }
-
+    range::check("artifact size in bytes", length, 1..=MAX_SOURCE_BYTES)?;
     let permit = state.session(&state.uploads, "artifact upload")?;
     let transfer = state.transfer(&headers)?.unwrap_or_else(TransferId::new);
     let object = ObjectSpec {

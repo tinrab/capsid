@@ -118,6 +118,7 @@ Where older code differs, change it to match when you touch it.
 - **SQL.** Statements are named constants (`PUT_X`, `INSERT_X`, `UPDATE_X`, `DELETE_X`, `X_BY_ID`, `LIST_X`), except `PRAGMA` and transaction statements, and run through `capsid_database::records`; schemas live in `.sql` files beside their owner, loaded with `include_str!`.
   An `INSERT` names its columns and binds each one, instead of reading it back out of the record with `json_extract`.
   `u64` and `NonZeroU64` bind directly through rusqlite's `fallible_uint`, and caps compared with `records::count` are `u64`.
+  A list that a program can grow without a person (instances, workloads, job groups, checkpoints, and egress entries) pages by ID through `records::page`; every other list answers whole, and a cap on its records bounds it.
 - **Crate roots.** Modules are private, and `lib.rs` re-exports the crate's API with explicit `pub use`.
   `pub mod` is for a namespace that callers name as one, such as `route::` or `testing`.
   Never expose an item both ways.

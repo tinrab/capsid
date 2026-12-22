@@ -4,7 +4,7 @@ use std::{
 };
 
 use capsid_client::Client;
-use capsid_core::{Category, len_u64};
+use capsid_core::len_u64;
 use capsid_error::{Error, Result};
 use capsid_model::{
     AttemptId, Instance, Selector,
@@ -210,7 +210,7 @@ impl<'a> Files<'a> {
     pub(crate) async fn append_offset(&self, path: &str) -> Result<u64> {
         match self.stat(path, true).await {
             Ok(entry) => Ok(entry.size),
-            Err(error) if error.category() == Category::NotFound => Ok(0),
+            Err(error) if error.is_not_found() => Ok(0),
             Err(error) => Err(error),
         }
     }

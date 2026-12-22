@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use capsid_core::{Category, units::SECOND_MS};
+use capsid_core::{Category, ErrorReport as _, units::SECOND_MS};
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
     FunctionId, Instance, InstanceId, Name, RequestId,
@@ -504,7 +504,7 @@ impl ControllerStore {
             // wait until they allow the sandbox again.
             match policy::check(&tx, None, function.project, &current.sandbox) {
                 Err(error) if error.category() == Category::PermissionDenied => {
-                    pass.refusal = Some(error.to_string());
+                    pass.refusal = Some(error.report().to_string());
                     continue;
                 }
                 checked => checked?,

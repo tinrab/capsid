@@ -508,7 +508,9 @@ impl SealingKey {
 
     pub fn seal(&self, context: Context, plaintext: &[u8]) -> Result<Vec<u8>> {
         if plaintext.len() > MAX_SECRET_BYTES {
-            return Err(Error::invalid("secret exceeds 64 KiB"));
+            return Err(Error::invalid(format!(
+                "a secret holds at most {MAX_SECRET_BYTES} bytes"
+            )));
         }
 
         let mut ciphertext = Zeroizing::new(plaintext.to_vec());

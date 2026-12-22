@@ -12,6 +12,7 @@ use capsid_core::{
     ErrorReport as _,
     diagnostic::{self, Level, Repeated},
     len_u64,
+    retry::Backoff,
     units::{KIB, bytes_usize},
 };
 use capsid_error::{Error, Result};
@@ -172,7 +173,7 @@ struct Destination {
 
     retry_at: Option<Instant>,
 
-    delay: Duration,
+    delays: Backoff,
 
     failure: Repeated,
 }
@@ -349,7 +350,7 @@ impl Exporter {
                     let destination = Destination {
                         access,
                         retry_at: None,
-                        delay: FIRST_RETRY_DELAY,
+                        delays: Backoff::new(FIRST_RETRY_DELAY, MAX_RETRY_DELAY),
                         failure: Repeated::at(Level::Warning),
                     };
                     self.sinks.insert(project, destination);
@@ -442,10 +443,9 @@ impl Exporter {
         };
         if result.is_ok() {
             destination.retry_at = None;
-            destination.delay = FIRST_RETRY_DELAY;
+            destination.delays.reset();
         } else {
-            destination.retry_at = Some(Instant::now() + destination.delay);
-            destination.delay = (destination.delay * 2).min(MAX_RETRY_DELAY);
+            destination.retry_at = Some(Instant::now() + destination.delays.next());
         }
 
         destination.failure.update(

@@ -1,6 +1,7 @@
 use std::{net::SocketAddr, time::Duration};
 
 use capsid_cluster_protocol::{Enrollment, Grant, TOKEN_LENGTH};
+use capsid_core::range;
 use capsid_database::records;
 use capsid_error::{Error, Result};
 use capsid_host::secret::random_hex;
@@ -141,12 +142,7 @@ impl Registry {
     }
 
     pub fn token(&mut self, role: Role, ttl: u32, now: UnixMillis) -> Result<Grant> {
-        if !(1..=MAX_TOKEN_TTL_SECONDS).contains(&ttl) {
-            return Err(Error::invalid(format!(
-                "enrollment TTL must be 1..={MAX_TOKEN_TTL_SECONDS} seconds"
-            )));
-        }
-
+        range::check("enrollment TTL in seconds", ttl, 1..=MAX_TOKEN_TTL_SECONDS)?;
         let mut cluster = self.identity.info.clone();
         cluster.controllers = self.controller_endpoints()?;
         cluster.primary()?;

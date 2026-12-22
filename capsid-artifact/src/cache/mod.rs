@@ -9,7 +9,7 @@ use std::{
 };
 
 use capsid_core::{
-    IgnoreNotFound, files,
+    IgnoreNotFound, files, range,
     units::{GIB, KIB, MIB, MINUTE_MS},
 };
 use capsid_error::{Error, Result};
@@ -232,12 +232,7 @@ impl ArtifactCache {
         let limit = limit_bytes
             .or_else(|| existing.as_ref().map(|config| config.limit_bytes))
             .map_or_else(|| default_limit(root), Ok)?;
-        if limit == 0 || limit > MAX_LIMIT_BYTES {
-            return Err(Error::invalid(
-                "cache limit must be between 1 byte and 1 PiB",
-            ));
-        }
-
+        range::check("cache limit in bytes", limit, 1..=MAX_LIMIT_BYTES)?;
         capsid_host::atomic_json(
             &path,
             &Config {

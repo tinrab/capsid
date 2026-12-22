@@ -136,7 +136,9 @@ impl ControllerStore {
         }
 
         if serde_json::to_vec(&*spec)?.len() > MAX_SUBMISSION_BYTES {
-            return Err(StoreError::invalid("group job definition exceeds 64 KiB"));
+            return Err(StoreError::invalid(format!(
+                "a group's job definition has at most {MAX_SUBMISSION_BYTES} bytes"
+            )));
         }
 
         let by = self.requester();
