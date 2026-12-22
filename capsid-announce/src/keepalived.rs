@@ -55,51 +55,51 @@ impl Config {
 }
 
 impl fmt::Display for Config {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(out, "global_defs {{")?;
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(formatter, "global_defs {{")?;
         // Hosts that missed the first announcement of a new holder learn it
         // from the next.
-        writeln!(out, "  vrrp_garp_master_refresh 10")?;
+        writeln!(formatter, "  vrrp_garp_master_refresh 10")?;
         writeln!(
-            out,
+            formatter,
             "  vrrp_notify_fifo \"{}\"",
             event_file(&self.directory).display()
         )?;
-        writeln!(out, "}}")?;
+        writeln!(formatter, "}}")?;
         for (router_id, group) in &self.groups {
-            writeln!(out, "track_file serving_{router_id} {{")?;
+            writeln!(formatter, "track_file serving_{router_id} {{")?;
             writeln!(
-                out,
+                formatter,
                 "  file \"{}\"",
                 track_file(&self.directory, *router_id).display()
             )?;
-            writeln!(out, "  weight 0")?;
-            writeln!(out, "}}")?;
-            writeln!(out, "vrrp_instance {GROUP}{router_id} {{")?;
-            writeln!(out, "  version 3")?;
-            writeln!(out, "  state BACKUP")?;
-            writeln!(out, "  nopreempt")?;
-            writeln!(out, "  interface {}", group.interface)?;
-            writeln!(out, "  virtual_router_id {router_id}")?;
-            writeln!(out, "  priority 100")?;
+            writeln!(formatter, "  weight 0")?;
+            writeln!(formatter, "}}")?;
+            writeln!(formatter, "vrrp_instance {GROUP}{router_id} {{")?;
+            writeln!(formatter, "  version 3")?;
+            writeln!(formatter, "  state BACKUP")?;
+            writeln!(formatter, "  nopreempt")?;
+            writeln!(formatter, "  interface {}", group.interface)?;
+            writeln!(formatter, "  virtual_router_id {router_id}")?;
+            writeln!(formatter, "  priority 100")?;
             writeln!(
-                out,
+                formatter,
                 "  advert_int {}.{:02}",
                 u64::from(group.interval_ms) / SECOND_MS,
                 u64::from(group.interval_ms) % SECOND_MS / 10
             )?;
-            writeln!(out, "  virtual_ipaddress {{")?;
+            writeln!(formatter, "  virtual_ipaddress {{")?;
             writeln!(
-                out,
+                formatter,
                 "    {} dev {}",
                 IpNet::from(group.address),
                 group.interface
             )?;
-            writeln!(out, "  }}")?;
-            writeln!(out, "  track_file {{")?;
-            writeln!(out, "    serving_{router_id}")?;
-            writeln!(out, "  }}")?;
-            writeln!(out, "}}")?;
+            writeln!(formatter, "  }}")?;
+            writeln!(formatter, "  track_file {{")?;
+            writeln!(formatter, "    serving_{router_id}")?;
+            writeln!(formatter, "  }}")?;
+            writeln!(formatter, "}}")?;
         }
         Ok(())
     }

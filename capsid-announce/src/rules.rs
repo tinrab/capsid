@@ -64,12 +64,12 @@ struct Script<'a> {
 }
 
 impl fmt::Display for Script<'_> {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         for family in FAMILIES {
             // nftables has no command that removes a table only if there is
             // one.
-            writeln!(out, "table {family} {TABLE} {{}}")?;
-            writeln!(out, "delete table {family} {TABLE}")?;
+            writeln!(formatter, "table {family} {TABLE} {{}}")?;
+            writeln!(formatter, "delete table {family} {TABLE}")?;
             let addresses: Vec<_> = self
                 .rules
                 .addresses
@@ -77,7 +77,7 @@ impl fmt::Display for Script<'_> {
                 .filter(|(address, _)| family_of(address) == family)
                 .collect();
             if !addresses.is_empty() {
-                self.table(out, family, &addresses)?;
+                self.table(formatter, family, &addresses)?;
             }
         }
         Ok(())
@@ -87,22 +87,22 @@ impl fmt::Display for Script<'_> {
 impl Script<'_> {
     fn table(
         &self,
-        out: &mut fmt::Formatter<'_>,
+        formatter: &mut fmt::Formatter<'_>,
         family: &str,
         addresses: &[(&IpAddr, &Passing)],
     ) -> fmt::Result {
         let port = self.rules.port;
-        writeln!(out, "table {family} {TABLE} {{")?;
+        writeln!(formatter, "table {family} {TABLE} {{")?;
         for (address, _) in addresses {
             let packets = self.passed.get(address).copied().unwrap_or_default();
-            writeln!(out, "  counter {} {{", counter(**address))?;
-            writeln!(out, "    packets {packets} bytes 0")?;
-            writeln!(out, "  }}")?;
+            writeln!(formatter, "  counter {} {{", counter(**address))?;
+            writeln!(formatter, "    packets {packets} bytes 0")?;
+            writeln!(formatter, "  }}")?;
         }
 
-        writeln!(out, "  chain pass {{")?;
+        writeln!(formatter, "  chain pass {{")?;
         writeln!(
-            out,
+            formatter,
             "    type filter hook prerouting priority mangle; policy accept;"
         )?;
         for (address, passing) in addresses {
@@ -114,44 +114,47 @@ impl Script<'_> {
                 address: next,
                 device,
             } = target;
-            writeln!(out, "    {to} tcp flags & (syn | ack) == syn accept")?;
-            writeln!(out, "    {to} ct state established,related accept")?;
+            writeln!(formatter, "    {to} tcp flags & (syn | ack) == syn accept")?;
+            writeln!(formatter, "    {to} ct state established,related accept")?;
             // A connection from before the rules, which conntrack doesn't know.
-            writeln!(out, "    {to} socket wildcard 0 accept")?;
+            writeln!(formatter, "    {to} socket wildcard 0 accept")?;
             // Passed on once already, so the connection is over.
             let neighbors: Vec<_> = passing.neighbors.iter().map(String::as_str).collect();
             writeln!(
-                out,
+                formatter,
                 "    {to} ether saddr {{ {} }} accept",
                 neighbors.join(", ")
             )?;
             writeln!(
-                out,
+                formatter,
                 "    {to} counter name {} dup to {next} device \"{device}\" drop",
                 counter(**address)
             )?;
         }
 
-        writeln!(out, "  }}")?;
-        writeln!(out, "  chain guard {{")?;
+        writeln!(formatter, "  }}")?;
+        writeln!(formatter, "  chain guard {{")?;
         writeln!(
-            out,
+            formatter,
             "    type filter hook input priority filter; policy accept;"
         )?;
         // The edge checks itself at the address, and the answers go to any port.
-        writeln!(out, "    iif lo accept")?;
+        writeln!(formatter, "    iif lo accept")?;
         let icmp = if family == "ip" { "icmp" } else { "ipv6-icmp" };
         for (address, _) in addresses {
-            writeln!(out, "    {family} daddr {address} tcp dport {port} accept")?;
             writeln!(
-                out,
+                formatter,
+                "    {family} daddr {address} tcp dport {port} accept"
+            )?;
+            writeln!(
+                formatter,
                 "    {family} daddr {address} meta l4proto {icmp} accept"
             )?;
-            writeln!(out, "    {family} daddr {address} drop")?;
+            writeln!(formatter, "    {family} daddr {address} drop")?;
         }
 
-        writeln!(out, "  }}")?;
-        writeln!(out, "}}")
+        writeln!(formatter, "  }}")?;
+        writeln!(formatter, "}}")
     }
 }
 
@@ -160,7 +163,7 @@ fn family_of(address: &IpAddr) -> &'static str {
 }
 
 fn counter(address: IpAddr) -> String {
-    format!("passed_{}", address.to_string().replace(['.', ':'], "_"))
+    format!("passed_{}", name_part(address))
 }
 
 // How many packets of unknown connections went to another edge, by address.

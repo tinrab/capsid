@@ -18,6 +18,7 @@ capsid-error.workspace = true
 capsid-host.workspace = true
 capsid-model.workspace = true
 capsid-network.workspace = true
+capsid-protocol.workspace = true
 ipnet.workspace = true
 rustix = { workspace = true, features = ["fs", "process"] }
 serde.workspace = true

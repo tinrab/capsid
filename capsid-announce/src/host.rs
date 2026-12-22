@@ -80,6 +80,11 @@ struct Route {
     prefsrc: Option<IpAddr>,
 }
 
+// `address` as part of a name in the files of BIRD and nftables.
+pub(crate) fn name_part(address: IpAddr) -> String {
+    address.to_string().replace(['.', ':'], "_")
+}
+
 // The way to another host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Way {
@@ -160,10 +165,8 @@ impl Network {
             .and_then(|neighbor| neighbor.lladdr.clone());
         if known.is_none() {
             // Whether the datagram arrives doesn't matter.
-            drop(
-                UdpSocket::bind((way.local, 0))
-                    .and_then(|socket| socket.send_to(&[], (host, DISCARD_PORT))),
-            );
+            let _ = UdpSocket::bind((way.local, 0))
+                .and_then(|socket| socket.send_to(&[], (host, DISCARD_PORT)));
         }
         known
     }

@@ -774,6 +774,7 @@ dependencies = [
  "capsid-host",
  "capsid-model",
  "capsid-network",
+ "capsid-protocol",
  "ipnet",
  "rustix 1.1.5",
  "serde",
