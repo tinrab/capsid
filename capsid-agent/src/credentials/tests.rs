@@ -5,15 +5,16 @@ use rustix::process::{getgid, getuid};
 use super::*;
 
 #[test]
-fn test_replies_parse_with_a_length_or_to_their_end() -> Result<()> {
-    let reply = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}extra";
-    assert_eq!(parse_reply(reply)?, (200, b"{}".as_slice()));
-    let closed = b"HTTP/1.1 409 Conflict\r\n\r\n{\"error\":\"no\"}";
-    assert_eq!(parse_reply(closed)?.0, 409);
-    assert!(parse_reply(b"HTTP/1.1 200 OK\r\ncontent-length: 9\r\n\r\n{}").is_err());
-    assert!(parse_reply(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n").is_err());
-    assert!(parse_reply(b"HTTP/1.1 200 OK\r\n").is_err());
-    Ok(())
+fn test_a_delivery_says_what_it_waits_for_until_it_has_a_value() {
+    let delivered = Delivered::new("waiting for secrets");
+    assert_eq!(delivered.pending().as_deref(), Some("waiting for secrets"));
+    delivered.failed("secrets", &Error::busy("the host is away"));
+    assert_eq!(
+        delivered.pending().as_deref(),
+        Some("secrets: the host is away")
+    );
+    delivered.deliver(7);
+    assert_eq!((delivered.pending(), delivered.value()), (None, Some(7)));
 }
 
 #[test]

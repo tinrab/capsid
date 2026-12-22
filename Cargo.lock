@@ -1446,7 +1446,6 @@ dependencies = [
  "capsid-file",
  "capsid-protocol",
  "capsid-relay",
- "nix 0.31.3",
  "rustix 1.1.5",
  "serde_json",
  "socket2",

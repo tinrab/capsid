@@ -9,6 +9,7 @@ mod credentials;
 mod crypt;
 mod forwarding;
 mod guest;
+mod guest_api;
 mod identity;
 mod layer;
 mod lifecycle;

@@ -322,11 +322,7 @@ fn test_only_the_storage_paths_stay_in_the_guest() -> Result {
 }
 
 fn wall() -> u64 {
-    millis(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default(),
-    )
+    UnixMillis::now().as_ms()
 }
 
 #[test]
@@ -340,7 +336,7 @@ fn test_an_alarm_is_delivered_when_due_and_retried_with_backoff() -> Result {
     assert_eq!(lock(&fixture.host.replicas).noted, vec![None]);
 
     // Not yet due: the loop sleeps until it is.
-    let mut delivery = Delivery::default();
+    let mut delivery = Delivery::new(None);
     let start = Instant::now();
     let wait = fixture.storage.alarm_step(&mut delivery, start)?;
     assert!(wait > Duration::from_secs(50) && wait <= Duration::from_secs(60));
@@ -350,27 +346,27 @@ fn test_an_alarm_is_delivered_when_due_and_retried_with_backoff() -> Result {
     lock(&fixture.host.replicas).answers = VecDeque::from([500, 503]);
     assert_eq!(
         fixture.storage.alarm_step(&mut delivery, start)?,
-        ALARM_BACKOFF
+        ALARM_DELAY
     );
     // Before the backoff passes, nothing is sent.
     assert_eq!(
         fixture.storage.alarm_step(&mut delivery, start)?,
-        ALARM_BACKOFF
+        ALARM_DELAY
     );
     assert_eq!(
         fixture
             .storage
-            .alarm_step(&mut delivery, start + ALARM_BACKOFF)?,
-        ALARM_BACKOFF * 2
+            .alarm_step(&mut delivery, start + ALARM_DELAY)?,
+        ALARM_DELAY * 2
     );
     fixture
         .storage
-        .alarm_step(&mut delivery, start + ALARM_BACKOFF * 3)?;
+        .alarm_step(&mut delivery, start + ALARM_DELAY * 3)?;
     assert_eq!(lock(&fixture.host.replicas).delivered, 3);
     assert_eq!(fixture.storage.alarm()?, None);
     assert_eq!(
         fixture.storage.alarm_step(&mut delivery, start)?,
-        ALARM_RECHECK
+        ALARM_INTERVAL
     );
     Ok(())
 }
@@ -380,7 +376,7 @@ fn test_an_alarm_the_sandbox_never_takes_is_dropped() -> Result {
     let fixture = Fixture::create()?;
     fixture.storage.set_alarm(Some(wall() - 1))?;
     lock(&fixture.host.replicas).answers = VecDeque::from([500; 6]);
-    let mut delivery = Delivery::default();
+    let mut delivery = Delivery::new(None);
     let mut now = Instant::now();
     for _ in 0..ALARM_ATTEMPTS {
         now += fixture.storage.alarm_step(&mut delivery, now)?;

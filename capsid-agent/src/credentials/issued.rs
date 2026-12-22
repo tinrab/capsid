@@ -1,40 +1,24 @@
-use std::{
-    collections::BTreeMap,
-    path::Path,
-    sync::{Arc, Mutex},
-    thread,
-};
+use std::{collections::BTreeMap, path::Path, sync::Arc, thread};
 
-use capsid_core::{diagnostic, sync::lock};
 use capsid_guest::{Error, Result, transport::Transport};
-use capsid_protocol::{
-    reason,
-    secrets::{
-        CredentialBinding, CredentialValues, CredentialsRequest, Part,
-        credentials::{DIRECTORY, PATH},
-    },
+use capsid_protocol::secrets::{
+    CredentialBinding, CredentialValues, CredentialsRequest, Part,
+    credentials::{DIRECTORY, PATH},
 };
 
 use crate::{
-    credentials::{RETRY, call, guest_directory, open_directory, prepare, replace},
+    credentials::{
+        Delivered, RETRY_DELAY, WAIT_MS, call, guest_directory, open_directory, prepare, replace,
+    },
     identity::Identity,
 };
-
-// How long the host may hold a call until every credential is issued.
-const WAIT_MS: u64 = 5_000;
-
-#[derive(Default)]
-struct Progress {
-    // The variables the credentials set, once every one is written.
-    environment: Option<BTreeMap<String, String>>,
-    waiting: Option<String>,
-}
 
 // Writes the credentials issuers create for this attempt, once the host has
 // issued all of them. Each is written once: a credential lives as long as
 // the attempt.
 pub(crate) struct Issued {
-    progress: Arc<Mutex<Progress>>,
+    // The variables the credentials set, once every one is written.
+    environment: Arc<Delivered<BTreeMap<String, String>>>,
 }
 
 impl Issued {
@@ -45,29 +29,23 @@ impl Issued {
     ) -> Result<Self> {
         let directory = guest_directory(DIRECTORY);
         prepare(&directory, owner)?;
-        let progress = Arc::new(Mutex::new(Progress::default()));
-        let shared = Arc::clone(&progress);
+        let environment = Delivered::new("waiting for credentials");
+        let shared = Arc::clone(&environment);
         let owner = owner.clone();
         thread::Builder::new()
             .name("credentials".into())
             .spawn(move || deliver(&transport, &bindings, &directory, &owner, &shared))?;
-        Ok(Self { progress })
+        Ok(Self { environment })
     }
 
     // Why the application cannot start yet, or `None` once every credential
     // is in place.
     pub(crate) fn pending(&self) -> Option<String> {
-        let progress = lock(&self.progress);
-        progress.environment.is_none().then(|| {
-            progress
-                .waiting
-                .clone()
-                .unwrap_or_else(|| "waiting for credentials".to_owned())
-        })
+        self.environment.pending()
     }
 
     pub(crate) fn environment(&self) -> BTreeMap<String, String> {
-        lock(&self.progress).environment.clone().unwrap_or_default()
+        self.environment.value().unwrap_or_default()
     }
 }
 
@@ -76,7 +54,7 @@ fn deliver(
     bindings: &BTreeMap<String, CredentialBinding>,
     directory: &Path,
     owner: &Identity,
-    progress: &Mutex<Progress>,
+    delivered: &Delivered<BTreeMap<String, String>>,
 ) {
     let request = CredentialsRequest { wait_ms: WAIT_MS };
     loop {
@@ -84,20 +62,14 @@ fn deliver(
             .and_then(|reply: CredentialValues| apply(bindings, &reply, directory, owner));
         match reply {
             Ok(Outcome::Written(environment)) => {
-                let mut progress = lock(progress);
-                progress.waiting = None;
-                progress.environment = Some(environment);
+                delivered.deliver(environment);
                 return;
             }
             // The host held the call as long as it would; ask again.
-            Ok(Outcome::Waiting(waiting)) => {
-                lock(progress).waiting = Some(waiting);
-            }
+            Ok(Outcome::Waiting(waiting)) => delivered.wait(waiting),
             Err(failure) => {
-                let message = format!("credentials: {}", reason::of(&failure));
-                diagnostic::warning!("{message}");
-                lock(progress).waiting = Some(message);
-                thread::sleep(RETRY);
+                delivered.failed("credentials", &failure);
+                thread::sleep(RETRY_DELAY);
             }
         }
     }

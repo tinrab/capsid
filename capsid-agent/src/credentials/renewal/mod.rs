@@ -1,14 +1,13 @@
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc,
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
-use capsid_core::{diagnostic, sync::lock};
 use capsid_guest::{Result, transport::Transport};
 use capsid_protocol::{
     identity::{
@@ -16,25 +15,21 @@ use capsid_protocol::{
         CertificateFile, CertificateRequest, DIRECTORY, Delivery, IssueRequest, Issued, KEY_FILE,
         TOKEN_EXTENSION, TOKEN_PATH, Token, TokenFile, TokenRequest, issue_path,
     },
-    reason,
+    time::UnixMillis,
 };
 
 use crate::{
-    credentials::{RETRY, call, guest_directory, open_directory, prepare, replace},
+    credentials::{
+        Delivered, RETRY_DELAY, call, guest_directory, open_directory, prepare, replace,
+    },
     identity::Identity,
 };
-
-#[derive(Default)]
-struct Progress {
-    // Every credential has been written once.
-    written: bool,
-    error: Option<String>,
-}
 
 // Writes the attempt's credentials under the identity directory and renews
 // each at half its lifetime, for as long as the guest runs.
 pub(crate) struct Renewal {
-    progress: Arc<Mutex<Progress>>,
+    // Filled once every credential has been written.
+    written: Arc<Delivered<()>>,
     refresh: Sender<()>,
 }
 
@@ -50,9 +45,9 @@ impl Renewal {
             prepare(&certificate_directory(file), owner)?;
         }
 
-        let progress = Arc::new(Mutex::new(Progress::default()));
+        let written = Delivered::new("waiting for workload identity credentials");
         let (refresh, refreshed) = mpsc::channel();
-        let shared = Arc::clone(&progress);
+        let shared = Arc::clone(&written);
         let owner = owner.clone();
         thread::Builder::new()
             .name("identity-renewal".into())
@@ -61,7 +56,7 @@ impl Renewal {
                     &transport, &delivery, &directory, &owner, &shared, &refreshed,
                 );
             })?;
-        Ok(Self { progress, refresh })
+        Ok(Self { written, refresh })
     }
 
     // Fetches every credential again at once, since the ones written name an
@@ -73,13 +68,7 @@ impl Renewal {
     // Why the application cannot start yet, or `None` once every credential
     // is in place.
     pub(crate) fn pending(&self) -> Option<String> {
-        let progress = lock(&self.progress);
-        (!progress.written).then(|| {
-            progress
-                .error
-                .clone()
-                .unwrap_or_else(|| "waiting for workload identity credentials".to_owned())
-        })
+        self.written.pending()
     }
 }
 
@@ -105,7 +94,7 @@ fn renew(
     delivery: &Delivery,
     directory: &Path,
     owner: &Identity,
-    progress: &Mutex<Progress>,
+    written: &Delivered<()>,
     refreshed: &Receiver<()>,
 ) {
     let certificate = delivery.certificate.then_some(Credential::Certificate);
@@ -123,45 +112,38 @@ fn renew(
         .collect();
     loop {
         let now = Instant::now();
-        let mut error = None;
         for schedule in schedules
             .iter_mut()
             .filter(|schedule| schedule.due.is_none_or(|due| due <= now))
         {
             match write(transport, &schedule.credential, directory, owner) {
-                Ok(expires_at_ms) => {
+                Ok(expires_at) => {
                     schedule.written = true;
-                    schedule.due = Some(now + renew_after(wall_ms(), expires_at_ms));
+                    schedule.due = Some(now + renew_after(UnixMillis::now(), expires_at));
                 }
                 Err(failure) => {
-                    let message = match schedule.credential {
+                    match schedule.credential {
                         Credential::Authority(file) => {
-                            format!("certificate {}: {}", file.name, reason::of(&failure))
+                            written.failed(&format!("certificate {}", file.name), &failure);
                         }
-                        _ => format!("workload identity: {}", reason::of(&failure)),
-                    };
-                    diagnostic::warning!("{message}");
-                    error = Some(message);
-                    schedule.due = Some(now + RETRY);
+                        Credential::Token(_) | Credential::Certificate => {
+                            written.failed("workload identity", &failure);
+                        }
+                    }
+                    schedule.due = Some(now + RETRY_DELAY);
                 }
             }
         }
 
-        {
-            let mut progress = lock(progress);
-            progress.written = schedules.iter().all(|schedule| schedule.written);
-            // The last failure explains a launch that still waits; a success
-            // clears it only once nothing waits.
-            if error.is_some() || progress.written {
-                progress.error = error;
-            }
+        if schedules.iter().all(|schedule| schedule.written) {
+            written.deliver(());
         }
 
         let next = schedules
             .iter()
             .filter_map(|schedule| schedule.due)
             .min()
-            .unwrap_or(now + RETRY);
+            .unwrap_or(now + RETRY_DELAY);
         match refreshed.recv_timeout(next.saturating_duration_since(Instant::now())) {
             Ok(()) => {
                 for schedule in &mut schedules {
@@ -174,16 +156,10 @@ fn renew(
     }
 }
 
-fn wall_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, capsid_core::millis)
-}
-
 // Half the time a credential has left, so a missed renewal still leaves the
 // other half to retry in.
-fn renew_after(now_ms: u64, expires_at_ms: u64) -> Duration {
-    Duration::from_millis(expires_at_ms.saturating_sub(now_ms) / 2).max(RETRY)
+fn renew_after(now: UnixMillis, expires_at: UnixMillis) -> Duration {
+    (expires_at.duration_since(now) / 2).max(RETRY_DELAY)
 }
 
 // Fetches one credential and replaces its files; returns when it expires.
@@ -192,7 +168,7 @@ fn write(
     credential: &Credential<'_>,
     directory: &Path,
     owner: &Identity,
-) -> Result<u64> {
+) -> Result<UnixMillis> {
     match credential {
         Credential::Token(file) => {
             let request = TokenRequest {
@@ -207,7 +183,7 @@ fn write(
                 token.token.as_bytes(),
                 owner,
             )?;
-            Ok(token.expires_at_ms)
+            Ok(UnixMillis::from_ms(token.expires_at_ms))
         }
         Credential::Certificate => {
             let issued: Certificate =
@@ -218,7 +194,7 @@ fn write(
                 bundle: &issued.bundle,
             };
             files.replace(directory, owner)?;
-            Ok(issued.expires_at_ms)
+            Ok(UnixMillis::from_ms(issued.expires_at_ms))
         }
         Credential::Authority(file) => {
             let request = IssueRequest {
@@ -233,7 +209,7 @@ fn write(
                 bundle: &issued.bundle,
             };
             files.replace(&certificate_directory(file), owner)?;
-            Ok(issued.expires_at_ms)
+            Ok(UnixMillis::from_ms(issued.expires_at_ms))
         }
     }
 }
