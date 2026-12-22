@@ -7,6 +7,7 @@ use crate::{
     api::route::IDENTITY_JWKS,
     error::{Error, Result},
     time::UnixMillis,
+    web_url::{HTTPS, web_url},
 };
 
 pub const ALGORITHM: &str = "ES256";
@@ -133,19 +134,11 @@ fn validate_trust_domain(domain: &str) -> Result<()> {
 }
 
 fn validate_issuer(issuer: &str) -> Result<()> {
-    let Some(rest) = issuer.strip_prefix("https://") else {
-        return Err(Error::invalid("an issuer is an HTTPS URL"));
-    };
-    if rest.is_empty()
-        || issuer.len() > MAX_ISSUER_BYTES
-        || issuer.ends_with('/')
-        || issuer
-            .chars()
-            .any(|character| character.is_control() || matches!(character, ' ' | '?' | '#'))
-    {
-        return Err(Error::invalid(
-            "an issuer is an HTTPS URL without a query, a fragment, or a trailing slash",
-        ));
+    let url = web_url("an issuer", issuer, HTTPS)?;
+    if issuer.len() > MAX_ISSUER_BYTES || issuer.ends_with('/') || url.query().is_some() {
+        return Err(Error::invalid(format!(
+            "an issuer is a URL of at most {MAX_ISSUER_BYTES} bytes, without a query or a trailing slash"
+        )));
     }
     Ok(())
 }
@@ -170,7 +163,7 @@ pub struct SettingsUpdate {
 }
 
 impl SettingsUpdate {
-    pub fn apply(&self, mut settings: Settings) -> Result<Settings> {
+    pub fn apply(&self, settings: &mut Settings) -> Result<()> {
         if let Some(domain) = &self.trust_domain {
             settings.trust_domain.clone_from(domain);
         }
@@ -187,8 +180,7 @@ impl SettingsUpdate {
             settings.default_lifetime_seconds = lifetime;
         }
 
-        settings.validate()?;
-        Ok(settings)
+        settings.validate()
     }
 }
 

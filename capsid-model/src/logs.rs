@@ -8,6 +8,7 @@ use url::Url;
 use crate::{
     SECRET_NAME, Validate,
     error::{Error, Result},
+    web_url::{HTTP_OR_HTTPS, web_url},
 };
 
 pub const LOG_CAPACITY: usize = capsid_protocol::LOG_RETENTION_BYTES;
@@ -21,8 +22,6 @@ pub const KEPT_OVERHEAD_BYTES: u64 = KIB;
 const MAX_HEADERS: usize = 16;
 
 const MAX_HEADER_NAME_BYTES: usize = 64;
-
-const MAX_URL_BYTES: usize = 2048;
 
 // Where workers send the logs of a project and of those below it, as OTLP over
 // HTTP with JSON.
@@ -39,21 +38,7 @@ pub struct Sink {
 
 impl Sink {
     pub fn parse(url: &str) -> Result<Url> {
-        Url::parse(url)
-            .ok()
-            .filter(|parsed| {
-                url.len() <= MAX_URL_BYTES
-                    && matches!(parsed.scheme(), "http" | "https")
-                    && parsed.host_str().is_some_and(|host| !host.is_empty())
-                    && parsed.username().is_empty()
-                    && parsed.password().is_none()
-                    && parsed.fragment().is_none()
-            })
-            .ok_or_else(|| {
-                Error::invalid(
-                    "a log sink is a URL such as https://otel.example/v1/logs, without credentials",
-                )
-            })
+        web_url("a log sink", url, HTTP_OR_HTTPS)
     }
 }
 

@@ -232,7 +232,7 @@ fn finish(
     now: UnixMillis,
 ) -> Result<()> {
     let counted = counted(connection, call.function, call.project);
-    counted.add(Counter::Calls, outcome.kind(), 1)?;
+    counted.add(Counter::Calls, outcome.kind().as_str(), 1)?;
     if let CallState::Running { started_at } = call.state {
         let took = Times::of(now.duration_since(started_at));
         counted.add_times(Counter::CallTimes, &took)?;

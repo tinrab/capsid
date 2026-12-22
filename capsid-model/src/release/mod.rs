@@ -7,7 +7,7 @@ use std::{
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result};
+use crate::{Error, Result, Validate};
 
 pub const RELEASE_FILE: &str = "release.json";
 
@@ -194,8 +194,10 @@ impl Release {
     pub fn archive_name(version: &str) -> String {
         format!("capsid-{version}-{ARCHITECTURE}-linux.tar.zst")
     }
+}
 
-    pub fn validate(&self) -> Result<()> {
+impl Validate for Release {
+    fn validate(&self) -> Result<()> {
         if self.schema_version != RELEASE_SCHEMA {
             return Err(Error::invalid(format!(
                 "release schema {} is not {RELEASE_SCHEMA}",

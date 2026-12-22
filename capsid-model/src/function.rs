@@ -713,14 +713,25 @@ pub enum Outcome<P = Stored> {
     Cancelled,
 }
 
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum OutcomeKind {
+        Returned = "returned",
+        Raised = "raised",
+        TimedOut = "timed_out",
+        Failed = "failed",
+        Cancelled = "cancelled",
+    }
+}
+
 impl<P> Outcome<P> {
-    pub fn kind(&self) -> &'static str {
+    pub fn kind(&self) -> OutcomeKind {
         match self {
-            Self::Returned { .. } => "returned",
-            Self::Raised { .. } => "raised",
-            Self::TimedOut { .. } => "timed out",
-            Self::Failed { .. } => "failed",
-            Self::Cancelled => "cancelled",
+            Self::Returned { .. } => OutcomeKind::Returned,
+            Self::Raised { .. } => OutcomeKind::Raised,
+            Self::TimedOut { .. } => OutcomeKind::TimedOut,
+            Self::Failed { .. } => OutcomeKind::Failed,
+            Self::Cancelled => OutcomeKind::Cancelled,
         }
     }
 

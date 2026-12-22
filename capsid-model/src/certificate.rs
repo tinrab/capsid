@@ -6,15 +6,13 @@ use std::{
 
 use capsid_core::{len_u64, named_enum, units::KIB};
 use serde::{Deserialize, Serialize};
-use url::Url;
 
 use crate::{
     Validate,
     error::{Error, Result},
     time::UnixMillis,
+    web_url::{HTTPS, web_url},
 };
-
-const MAX_URL_BYTES: usize = 2048;
 
 const MAX_CONTACT_BYTES: usize = 254;
 
@@ -63,20 +61,7 @@ pub struct Binding {
 
 impl Validate for AcmeSpec {
     fn validate(&self) -> Result<()> {
-        let valid_directory = self.directory.len() <= MAX_URL_BYTES
-            && Url::parse(&self.directory).is_ok_and(|url| {
-                url.scheme() == "https"
-                    && url.host_str().is_some_and(|host| !host.is_empty())
-                    && url.username().is_empty()
-                    && url.password().is_none()
-                    && url.fragment().is_none()
-            });
-        if !valid_directory {
-            return Err(Error::invalid(
-                "an ACME directory is an HTTPS URL such as https://acme-v02.api.letsencrypt.org/directory",
-            ));
-        }
-
+        web_url("an ACME directory", &self.directory, HTTPS)?;
         let valid_contact = self.contact.len() <= MAX_CONTACT_BYTES
             && self.contact.split_once('@').is_some_and(|(user, domain)| {
                 !user.is_empty() && domain.contains('.') && !domain.contains('@')
@@ -112,16 +97,22 @@ impl Validate for AcmeSpec {
             }
         }
 
-        if let Some(roots) = &self.roots
-            && (len_u64(roots.len()) > MAX_ROOTS_BYTES
-                || !roots.contains("-----BEGIN CERTIFICATE-----"))
-        {
-            return Err(Error::invalid(format!(
-                "ACME roots are certificates in PEM, at most {MAX_ROOTS_BYTES} bytes"
-            )));
+        if let Some(roots) = &self.roots {
+            check_roots(roots)?;
         }
         Ok(())
     }
+}
+
+// The roots in PEM that a server outside Capsid may chain to.
+pub(crate) fn check_roots(roots: &str) -> Result<()> {
+    if len_u64(roots.len()) > MAX_ROOTS_BYTES || !roots.contains("-----BEGIN CERTIFICATE-----") {
+        return Err(Error::invalid(format!(
+            "roots are certificates in PEM of at most {} KiB",
+            MAX_ROOTS_BYTES / KIB
+        )));
+    }
+    Ok(())
 }
 
 // The account as the API shows it, without its keys.

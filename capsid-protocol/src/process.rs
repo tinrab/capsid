@@ -527,8 +527,7 @@ mod tests {
                 .collect();
             validate_process_input(&argv, &environment)
                 .err()
-                .map(|error| error.to_string())
-                .unwrap_or_default()
+                .map_or_default(|error| error.to_string())
         };
         assert_eq!(refusal(&["sh", "-c"], &[("A", "b")]), "");
         assert!(refusal(&["sh", "a\0b"], &[]).contains("argument 1"));

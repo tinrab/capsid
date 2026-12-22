@@ -243,6 +243,28 @@ pub struct AuthorityUpdate {
     pub principals: Option<Vec<String>>,
 }
 
+impl AuthorityUpdate {
+    pub fn apply(&self, authority: &mut Authority) -> Result<()> {
+        let max = self.max_lifetime_ms.unwrap_or(authority.max_lifetime_ms);
+        let default = self
+            .default_lifetime_ms
+            .unwrap_or_else(|| authority.default_lifetime_ms.min(max));
+        validate_lifetimes(authority.kind, default, max)?;
+        if let Some(principals) = &self.principals {
+            if authority.kind != Kind::Ssh {
+                return Err(Error::invalid("only an SSH authority has principals"));
+            }
+
+            validate_principals(principals)?;
+            authority.principals.clone_from(principals);
+        }
+
+        authority.default_lifetime_ms = default;
+        authority.max_lifetime_ms = max;
+        Ok(())
+    }
+}
+
 // One root of an authority: a certificate in PEM, or for SSH a public key
 // as an `authorized_keys` line, which doesn't expire. A root that a rotation
 // replaced stays trusted until the last leaf it could have signed expires.
@@ -379,26 +401,6 @@ impl Authority {
                 )));
             }
         }
-        Ok(())
-    }
-
-    pub fn apply(&mut self, update: &AuthorityUpdate) -> Result<()> {
-        let max = update.max_lifetime_ms.unwrap_or(self.max_lifetime_ms);
-        let default = update
-            .default_lifetime_ms
-            .unwrap_or_else(|| self.default_lifetime_ms.min(max));
-        validate_lifetimes(self.kind, default, max)?;
-        if let Some(principals) = &update.principals {
-            if self.kind != Kind::Ssh {
-                return Err(Error::invalid("only an SSH authority has principals"));
-            }
-
-            validate_principals(principals)?;
-            self.principals.clone_from(principals);
-        }
-
-        self.default_lifetime_ms = default;
-        self.max_lifetime_ms = max;
         Ok(())
     }
 }

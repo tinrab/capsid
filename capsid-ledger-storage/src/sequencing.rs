@@ -1088,7 +1088,7 @@ fn reference(meta: &SnapshotMeta) -> SnapshotRef {
     SnapshotRef {
         index: meta.index,
         size_bytes: meta.size_bytes,
-        digest: meta.digest.to_string(),
+        digest: meta.digest.clone(),
         epoch: note.epoch,
         holder: note.holder,
         objects: note.objects,

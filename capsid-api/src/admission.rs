@@ -9,7 +9,7 @@ use capsid_model::{
     HookId, RequestId,
     admission::{
         Admitted, Decision, Failure, Hook, HookAnswer, HookRequest, MAX_ANSWER_BYTES, Mode,
-        Operation, Outcome, Target, bounded_reason, validate_url,
+        Operation, Outcome, Target, bounded_reason, parse_url,
     },
     script::{CONTROL_PORT, SCRIPT_HEADER},
     workload::changed_paths,
@@ -281,7 +281,7 @@ async fn call(
             exchange(guest, script.as_str(), "/", Some(script.as_str()), body).await?
         }
         Target::Url { url } => {
-            let url = validate_url(url)?;
+            let url = parse_url(url)?;
             let host = url
                 .host_str()
                 .ok_or_else(|| Error::invalid("a hook URL names a host"))?

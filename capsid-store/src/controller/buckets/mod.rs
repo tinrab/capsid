@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use capsid_core::units::MIB;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    BucketId, Name, NodeId, ProjectId, RequestId,
+    BucketId, Name, NodeId, ProjectId, RequestId, Validate as _,
     bucket::{
         self, Binding, Bucket, Conditions, CopyObject, Inspection, ListQuery, Listing, MAX_OBJECTS,
         Object, Write,

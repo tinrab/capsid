@@ -4,6 +4,7 @@ use capsid_core::{
     is_default, named_enum, range, string_newtype,
     units::{MIB, SECOND_MS},
 };
+use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -206,7 +207,7 @@ pub struct SnapshotRef {
 
     pub size_bytes: u64,
 
-    pub digest: String,
+    pub digest: ContentDigest,
 
     pub epoch: u64,
 

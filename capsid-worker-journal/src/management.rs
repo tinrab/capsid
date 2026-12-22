@@ -303,7 +303,7 @@ impl WorkerJournal {
                 receipt: Some(receipt.clone()),
             },
         }
-        .validate(&local.intent)?;
+        .check(&local.intent)?;
         if local.state.terminated() && local.state.receipt() == Some(receipt) {
             return Ok(());
         }
@@ -327,7 +327,7 @@ impl WorkerJournal {
     pub fn observe_management(&mut self, observation: &Observation) -> Result<()> {
         let tx = self.connection.write()?;
         let mut local = find_local(&tx, observation.id)?;
-        observation.validate(&local.intent)?;
+        observation.check(&local.intent)?;
         if !local.state.advances(&observation.state)
             || observation.state.terminated()
                 && observation.state.receipt() != local.receipt.as_ref()

@@ -10,6 +10,7 @@ use crate::{
     HookId, Name, ProjectId, RequestId, Validate,
     error::{Error, Result},
     time::UnixMillis,
+    web_url::{HTTPS, web_url},
 };
 
 pub const MAX_HOOKS: u64 = 16;
@@ -19,8 +20,6 @@ pub const DEFAULT_TIMEOUT_MS: u32 = 2_000;
 const MIN_TIMEOUT_MS: u32 = 100;
 
 const MAX_TIMEOUT_MS: u32 = 10_000;
-
-const MAX_URL_BYTES: usize = 2_048;
 
 // The most of a hook's reason a caller sees, and of a failure a hook keeps.
 pub const MAX_REASON_BYTES: usize = 512;
@@ -117,28 +116,13 @@ impl Validate for HookSpec {
 
         match &self.target {
             Target::Script { .. } => Ok(()),
-            Target::Url { url } => validate_url(url).map(|_| ()),
+            Target::Url { url } => parse_url(url).map(|_| ()),
         }
     }
 }
 
-// An HTTPS URL with a host name or an address, and no credentials.
-pub fn validate_url(url: &str) -> Result<Url> {
-    let invalid = || Error::invalid("a hook URL is https://HOST[:PORT]/PATH, without credentials");
-    if url.len() > MAX_URL_BYTES {
-        return Err(invalid());
-    }
-
-    let parsed = Url::parse(url).map_err(|error| invalid().with_source(error))?;
-    if parsed.scheme() != "https"
-        || parsed.host_str().is_none_or(str::is_empty)
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.fragment().is_some()
-    {
-        return Err(invalid());
-    }
-    Ok(parsed)
+pub fn parse_url(url: &str) -> Result<Url> {
+    web_url("a hook URL", url, HTTPS)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

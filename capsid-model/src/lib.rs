@@ -71,6 +71,7 @@ pub mod usage;
 mod valid;
 pub mod versions;
 pub mod volume;
+mod web_url;
 pub mod worker;
 pub mod workload;
 pub mod workspace;
@@ -93,8 +94,8 @@ pub use ids::{
     SharedAddressId, TicketId, TokenId, TransferId, UploadId, VolumeId, VolumeKeyId, WorkloadId,
 };
 pub use instance::{
-    Attempt, Completion, DesiredState, Instance, ObservedKind, ObservedState, PendingReason, Sleep,
-    SleepCopy, SleepReason, StartupStage,
+    Attempt, Completion, DesiredState, Instance, ObservedState, ObservedStateKind, PendingReason,
+    Sleep, SleepCopy, SleepReason, StartupStage,
 };
 pub use mounts::{VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest};
 pub use operation::{Operation, OperationKind, OperationSource, OperationState};

@@ -9,7 +9,10 @@ use std::{
 
 use capsid_core::{IgnoreNotFound as _, units::GIB};
 use capsid_error::{Error, Result};
-use capsid_model::release::{CAPSID, FormatChange, OtherRelease, RELEASE_FILE, Release};
+use capsid_model::{
+    Validate as _,
+    release::{CAPSID, FormatChange, OtherRelease, RELEASE_FILE, Release},
+};
 use capsid_protocol::ContentDigest;
 use rustix::fs::syncfs;
 use ruzstd::decoding::StreamingDecoder;

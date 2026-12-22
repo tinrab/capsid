@@ -10,6 +10,7 @@ use capsid_model::{
     ledger::{Ledger, LedgerReport, LedgerSettled, LedgerUse, SnapshotRef, Spec, Writer},
     time::UnixMillis,
 };
+use capsid_protocol::ContentDigest;
 use capsid_store::{
     ControllerStore, WorkerContact,
     testing::{new_instance, spec, valid_name},
@@ -118,8 +119,8 @@ fn ledger(store: &ControllerStore) -> capsid_database::Result<Ledger> {
 }
 
 // Gives the ledger "tasks" its first sequencer, settles it, and has the
-// sequencer report a snapshot whose digest holds `digest`.
-fn chain(store: &mut ControllerStore, digest: String) -> Result<Ledger> {
+// sequencer report `snapshots` snapshots, the first at index 3.
+fn chain(store: &mut ControllerStore, snapshots: u64) -> Result<Ledger> {
     let node = NodeId::new();
     let contact = WorkerContact {
         node,
@@ -145,18 +146,20 @@ fn chain(store: &mut ControllerStore, digest: String) -> Result<Ledger> {
             ledger: assigned.id,
             generation: assigned.generation,
             first: 1,
-            next: 5,
+            next: 4 + snapshots,
             epoch: 1,
             holder: Some(Writer::Operator),
             stored_bytes: 64,
-            snapshots: vec![SnapshotRef {
-                index: 3,
-                size_bytes: 10,
-                digest,
-                epoch: 1,
-                holder: Some(Writer::Operator),
-                objects: false,
-            }],
+            snapshots: (3..3 + snapshots)
+                .map(|index| SnapshotRef {
+                    index,
+                    size_bytes: 10,
+                    digest: ContentDigest::of(b"state"),
+                    epoch: 1,
+                    holder: Some(Writer::Operator),
+                    objects: false,
+                })
+                .collect(),
             appends: 4,
             append_bytes: 40,
         }],
@@ -193,7 +196,7 @@ async fn test_three_controllers_keep_a_ledgers_chain_after_the_leader_stops() ->
     .await?;
     // The leader keeps one connection per follower instead of one per message.
     wait(|| Ok(a.running()?.connections.idle() == 2)).await?;
-    let expected = chain(a.store_mut()?, "sha256:00".to_owned())?;
+    let expected = chain(a.store_mut()?, 1)?;
     assert_eq!(expected.segments.len(), 1);
     assert_eq!(
         expected.snapshots.last().map(|snapshot| snapshot.index),
@@ -294,7 +297,7 @@ async fn test_a_change_larger_than_a_member_request_replicates() -> Result {
     .await?;
     // Raft carries the whole changeset, which can exceed the 32 KiB limit
     // of member requests.
-    let large = chain(a.store_mut()?, "x".repeat(48 * 1024))?;
+    let large = chain(a.store_mut()?, 400)?;
     wait(|| Ok(ledger(b.store()?).is_ok_and(|seen| seen == large))).await?;
     for controller in [&mut a, &mut b] {
         controller.stop().await;

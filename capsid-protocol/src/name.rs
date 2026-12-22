@@ -216,8 +216,7 @@ mod tests {
         let message = |rule: NameRule| {
             rule.validate("")
                 .err()
-                .map(|error| error.to_string())
-                .unwrap_or_default()
+                .map_or_default(|error| error.to_string())
         };
         assert_eq!(
             message(NAME),

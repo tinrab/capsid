@@ -283,7 +283,7 @@ impl ControllerStore {
     ) -> Result<Authority> {
         let tx = self.connection.write()?;
         let mut authority: Authority = named::find_named(&tx, self.scope, target)?;
-        authority.apply(change)?;
+        change.apply(&mut authority)?;
         update(&tx, &authority)?;
         tx.commit()?;
         Ok(authority)

@@ -8,7 +8,7 @@ use capsid_protocol::{ContentDigest, name::NameRule};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BucketId, CustomObjectId, Name, NodeId, ProjectId, RequestId,
+    BucketId, CustomObjectId, Name, NodeId, ProjectId, RequestId, Validate,
     access::Principal,
     binding::{check_bindings, parse_binding},
     error::{Error, Result},
@@ -379,8 +379,8 @@ fn default_content_type() -> String {
     DEFAULT_CONTENT_TYPE.to_owned()
 }
 
-impl Write {
-    pub fn validate(&self) -> Result<()> {
+impl Validate for Write {
+    fn validate(&self) -> Result<()> {
         validate_key(&self.key)?;
         validate_metadata(&self.content_type, &self.metadata)
     }
@@ -408,8 +408,8 @@ pub struct CopyObject {
     pub conditions: Conditions,
 }
 
-impl CopyObject {
-    pub fn validate(&self) -> Result<()> {
+impl Validate for CopyObject {
+    fn validate(&self) -> Result<()> {
         validate_key(&self.source_key)?;
         validate_key(&self.key)?;
         validate_metadata(
@@ -437,8 +437,8 @@ pub struct ListQuery {
     pub limit: Option<u32>,
 }
 
-impl ListQuery {
-    pub fn validate(&self) -> Result<()> {
+impl Validate for ListQuery {
+    fn validate(&self) -> Result<()> {
         if self.prefix.len() > MAX_KEY_BYTES
             || self
                 .after
@@ -470,7 +470,9 @@ impl ListQuery {
         }
         Ok(())
     }
+}
 
+impl ListQuery {
     pub fn limit(&self) -> u32 {
         self.limit.unwrap_or(MAX_LIST)
     }

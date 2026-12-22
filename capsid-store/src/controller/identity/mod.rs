@@ -248,7 +248,8 @@ impl ControllerStore {
     pub fn put_identity_settings(&mut self, update: &SettingsUpdate) -> Result<Settings> {
         let authority = self.authority_epoch().uuid();
         let tx = self.connection.write()?;
-        let settings = update.apply(settings(&tx, authority)?)?;
+        let mut settings = settings(&tx, authority)?;
+        update.apply(&mut settings)?;
         records::execute(&tx, PUT_SETTINGS, [records::encode(&settings)?])?;
         tx.commit()?;
         Ok(settings)

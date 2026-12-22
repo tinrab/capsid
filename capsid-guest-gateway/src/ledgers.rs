@@ -430,7 +430,7 @@ impl Ledger {
         headers.insert(CONTENT_TYPE, HeaderValue::from_static(kind));
         headers.insert(SNAPSHOT_INDEX_HEADER, HeaderValue::from(snapshot.index));
 
-        if let Ok(value) = HeaderValue::from_str(&snapshot.digest) {
+        if let Ok(value) = HeaderValue::from_str(&snapshot.digest.to_string()) {
             headers.insert(SNAPSHOT_DIGEST_HEADER, value);
         }
         response

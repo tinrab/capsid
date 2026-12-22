@@ -168,7 +168,7 @@ impl Validate for Intent {
 }
 
 impl Observation {
-    pub fn validate(&self, intent: &Intent) -> Result<()> {
+    pub fn check(&self, intent: &Intent) -> Result<()> {
         let result = match &self.state {
             State::Terminated { error, receipt } | State::Released { error, receipt } => {
                 Some((error, receipt))

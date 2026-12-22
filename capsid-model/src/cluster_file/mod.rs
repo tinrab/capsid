@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Error, Name, Result, Validate, certificate::AcmeSpec, cluster::Labels, edge::validate_host,
+    valid::parse_file,
 };
 
 pub const MAX_FILE_BYTES: u64 = 256 * KIB;
@@ -62,7 +63,7 @@ pub struct Acme {
     // for them.
     pub agree_terms: bool,
 
-    #[serde(default = "lets_encrypt")]
+    #[serde(default = "default_directory")]
     pub directory: String,
 }
 
@@ -88,7 +89,7 @@ pub struct Host {
     pub role: HostRole,
 
     // Whether a controller also runs instances.
-    #[serde(default = "yes")]
+    #[serde(default = "default_worker")]
     pub worker: bool,
 
     #[serde(default)]
@@ -113,11 +114,11 @@ pub struct Host {
     pub args: Vec<String>,
 }
 
-fn yes() -> bool {
+fn default_worker() -> bool {
     true
 }
 
-fn lets_encrypt() -> String {
+fn default_directory() -> String {
     LETS_ENCRYPT.to_owned()
 }
 
@@ -166,7 +167,9 @@ impl Host {
     fn at(&self, port: Option<NonZeroU16>, default: u16) -> SocketAddr {
         SocketAddr::new(self.address, port.map_or(default, NonZeroU16::get))
     }
+}
 
+impl Validate for Host {
     fn validate(&self) -> Result<()> {
         if self.address.is_unspecified()
             || self.address.is_loopback()
@@ -208,16 +211,7 @@ impl Host {
 
 impl ClusterFile {
     pub fn parse(path: &Path, text: &str) -> Result<Self> {
-        let file: Self = toml::from_str(text).map_err(|error| {
-            Error::invalid(format!(
-                "{}: {}",
-                path.display(),
-                error.to_string().trim_end()
-            ))
-        })?;
-        file.validate()
-            .map_err(|error| Error::invalid(format!("{}: {error}", path.display())))?;
-        Ok(file)
+        parse_file(path, text)
     }
 
     pub fn controllers(&self) -> impl Iterator<Item = &Host> {
@@ -243,8 +237,9 @@ impl Validate for ClusterFile {
         let mut addresses = BTreeSet::new();
         let mut destinations = BTreeSet::new();
         for host in &self.hosts {
-            host.validate()
-                .map_err(|error| Error::invalid(format!("host {}: {error}", host.name)))?;
+            host.validate().map_err(|error| {
+                Error::invalid(format!("invalid host {}", host.name)).with_source(error)
+            })?;
             if !names.insert(host.name.as_str())
                 || !addresses.insert(host.address)
                 || !destinations.insert(host.ssh())

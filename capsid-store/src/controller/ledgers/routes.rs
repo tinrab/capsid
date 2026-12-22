@@ -1,7 +1,7 @@
 use capsid_core::units::{KIB, MIB};
 use capsid_database::{Result, records};
 use capsid_model::{
-    DesiredState, LedgerId, NodeId, ObservedKind,
+    DesiredState, LedgerId, NodeId, ObservedStateKind,
     ledger::{Holder, HolderState, Ledger, Writer},
     private_network::LedgerRoute,
     profile::{Ceiling, Terms},
@@ -163,7 +163,7 @@ fn holder(connection: &Connection, ledger: &Ledger) -> Result<Option<Holder>> {
         Writer::Operator => HolderState::Running,
         Writer::Attempt { instance, attempt } => match instances::find(connection, instance) {
             Ok(found) if found.attempt == attempt && found.desired == DesiredState::Running => {
-                if found.observed.kind() == ObservedKind::Unknown {
+                if found.observed.kind() == ObservedStateKind::Unknown {
                     HolderState::Unknown
                 } else {
                     HolderState::Running

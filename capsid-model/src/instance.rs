@@ -147,7 +147,7 @@ pub enum ObservedState {
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-    pub enum ObservedKind {
+    pub enum ObservedStateKind {
         Pending = "pending",
         Running = "running",
         Stopped = "stopped",
@@ -159,15 +159,15 @@ named_enum! {
 }
 
 impl ObservedState {
-    pub fn kind(&self) -> ObservedKind {
+    pub fn kind(&self) -> ObservedStateKind {
         match self {
-            Self::Pending { .. } => ObservedKind::Pending,
-            Self::Running { .. } => ObservedKind::Running,
-            Self::Stopped { .. } => ObservedKind::Stopped,
-            Self::Failed { .. } => ObservedKind::Failed,
-            Self::Unknown { .. } => ObservedKind::Unknown,
-            Self::Deleting => ObservedKind::Deleting,
-            Self::Removed => ObservedKind::Removed,
+            Self::Pending { .. } => ObservedStateKind::Pending,
+            Self::Running { .. } => ObservedStateKind::Running,
+            Self::Stopped { .. } => ObservedStateKind::Stopped,
+            Self::Failed { .. } => ObservedStateKind::Failed,
+            Self::Unknown { .. } => ObservedStateKind::Unknown,
+            Self::Deleting => ObservedStateKind::Deleting,
+            Self::Removed => ObservedStateKind::Removed,
         }
     }
 }

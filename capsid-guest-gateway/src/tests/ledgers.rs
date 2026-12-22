@@ -14,7 +14,7 @@ use capsid_model::{
         Writer,
     },
 };
-use capsid_protocol::{entries, guest::SNAPSHOT_INDEX_HEADER};
+use capsid_protocol::{ContentDigest, entries, guest::SNAPSHOT_INDEX_HEADER};
 use serde_json::Value;
 
 use crate::ledgers::{
@@ -94,7 +94,7 @@ fn snapshot(size_bytes: u64) -> SnapshotRef {
     SnapshotRef {
         index: 4,
         size_bytes,
-        digest: "sha256:00".to_owned(),
+        digest: ContentDigest::of(b"snapshot"),
         epoch: 0,
         holder: None,
         objects: false,

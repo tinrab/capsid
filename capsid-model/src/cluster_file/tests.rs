@@ -1,4 +1,4 @@
-use capsid_core::testing::Result;
+use capsid_core::{ErrorReport, testing::Result};
 
 use super::*;
 
@@ -88,7 +88,8 @@ fn test_a_cluster_file_refuses_what_no_cluster_can_be() -> Result {
         let Err(error) = parse(&text) else {
             return Err(format!("accepted, though: {reason}").into());
         };
-        assert!(error.to_string().contains(reason), "{error}");
+        let message = error.report().to_string();
+        assert!(message.contains(reason), "{message}");
     }
     Ok(())
 }

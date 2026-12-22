@@ -52,7 +52,7 @@ pub struct Step {
     pub inputs: Vec<String>,
 
     // A step is a build, so it may fetch.
-    #[serde(default = "public")]
+    #[serde(default = "default_egress")]
     pub egress: EgressPolicy,
 
     #[serde(default, skip_serializing_if = "SecretBindings::is_empty")]
@@ -150,8 +150,9 @@ pub fn validate_steps(steps: &[Step]) -> Result<()> {
     }
 
     for (index, step) in steps.iter().enumerate() {
-        step.validate()
-            .map_err(|error| Error::invalid(format!("step {}: {error}", index + 1)))?;
+        step.validate().map_err(|error| {
+            Error::invalid(format!("invalid step {}", index + 1)).with_source(error)
+        })?;
     }
     Ok(())
 }
@@ -160,7 +161,7 @@ pub fn step_image(key: &ContentDigest) -> String {
     format!("{STEP_PREFIX}{}", key.hex())
 }
 
-fn public() -> EgressPolicy {
+fn default_egress() -> EgressPolicy {
     EgressPolicy::Public
 }
 

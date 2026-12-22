@@ -151,7 +151,7 @@ pub(crate) fn observed_leases(
             ));
         }
 
-        observation.validate(&lease.intent)?;
+        observation.check(&lease.intent)?;
         if !lease.state.advances(&observation.state) {
             return Err(StoreError::conflict(
                 "management proof moves backwards or changes a retained result",

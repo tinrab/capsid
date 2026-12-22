@@ -13,6 +13,7 @@ use capsid_error::{Error, Result};
 use capsid_guest_gateway::blobs::{self, BlobReply, BlobStep, HolderRequest};
 use capsid_host::net;
 use capsid_model::{
+    Validate as _,
     access::ObjectKind,
     api::route,
     bucket::{

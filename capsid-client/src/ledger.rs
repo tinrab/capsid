@@ -28,7 +28,7 @@ const OCTET_STREAM: &str = "application/octet-stream";
 pub struct Snapshot {
     pub index: u64,
 
-    pub digest: String,
+    pub digest: ContentDigest,
 
     pub size_bytes: u64,
 }
@@ -105,7 +105,7 @@ impl Client {
         }
         Ok(Snapshot {
             index,
-            digest: digest.to_string(),
+            digest,
             size_bytes: copied.length(),
         })
     }

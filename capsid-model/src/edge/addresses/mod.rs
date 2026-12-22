@@ -359,7 +359,7 @@ fn default_interval_ms() -> u32 {
     1_000
 }
 
-impl Floating {
+impl Validate for Floating {
     fn validate(&self) -> Result<()> {
         range::check("router_id", self.router_id, 1..=255)?;
         range::check("interval_ms", self.interval_ms, 100..=10_000)?;

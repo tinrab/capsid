@@ -380,7 +380,7 @@ fn report_snapshots(
                 .map(|index| SnapshotRef {
                     index: *index,
                     size_bytes: 10,
-                    digest: ContentDigest::of(b"list").to_string(),
+                    digest: ContentDigest::of(b"list"),
                     epoch: 0,
                     holder: None,
                     objects: true,
