@@ -606,7 +606,7 @@ async fn approve(
     };
     let callback = format!("{}{}", authorization.issuer, route::OAUTH_CALLBACK);
     let claims = relying
-        .redeem(code, &callback, &browser, UnixMillis::now().as_secs())
+        .redeem(code, &callback, &browser, UnixMillis::now())
         .await?;
     let person = claims.person(&mapping(&provider))?;
     state

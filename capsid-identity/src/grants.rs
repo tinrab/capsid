@@ -1,4 +1,4 @@
-use std::{fmt::Display, str::FromStr, time::Duration};
+use std::{error::Error as StdError, fmt::Display, str::FromStr, time::Duration};
 
 use capsid_model::{ClusterId, time::UnixMillis};
 
@@ -86,8 +86,11 @@ impl CertificateGrant {
     }
 }
 
-pub fn field<T: FromStr>(value: &str) -> Result<T> {
+pub fn field<T>(value: &str) -> Result<T>
+where
+    T: FromStr<Err: StdError + Send + Sync + 'static>,
+{
     value
         .parse()
-        .map_err(|_| Error::denied("grant field is malformed"))
+        .map_err(|error| Error::denied("grant field is malformed").with_source(error))
 }

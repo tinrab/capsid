@@ -28,8 +28,9 @@ named_enum! {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Info {
-    pub version: u32,
+    pub schema_version: u32,
 
     pub id: ClusterId,
 
@@ -51,7 +52,7 @@ impl Info {
     }
 
     pub fn validate(&self) -> Result<()> {
-        if self.version != versions::STATE_RECORD
+        if self.schema_version != versions::STATE_RECORD
             || self.control_transport == ControlTransport::Libp2p && self.libp2p.is_none()
         {
             return Err(Error::invalid(
@@ -62,7 +63,7 @@ impl Info {
     }
 
     pub fn same_authority(&self, other: &Self) -> bool {
-        self.version == other.version
+        self.schema_version == other.schema_version
             && self.id == other.id
             && self.ca_certificate == other.ca_certificate
             && self.control_transport == other.control_transport
@@ -70,6 +71,7 @@ impl Info {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MemberInfo {
     pub cluster: ClusterId,
 
@@ -83,6 +85,7 @@ pub struct MemberInfo {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Identity {
     pub info: Info,
     pub ca_key: String,
@@ -113,6 +116,7 @@ impl Identity {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Certificate {
     pub member: MemberInfo,
     pub certificate: String,

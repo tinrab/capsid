@@ -4,7 +4,7 @@ use aws_lc_rs::{
     aead::{AES_256_GCM, Aad, NONCE_LEN, Nonce, RandomizedNonceKey},
     encoding::AsDer,
     hmac,
-    rand::{SecureRandom, SystemRandom},
+    rand::{self, SystemRandom},
     signature::{
         ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA256_ASN1_SIGNING, ED25519, EcdsaKeyPair,
         Ed25519KeyPair, KeyPair, UnparsedPublicKey,
@@ -70,7 +70,7 @@ pub fn data_key() -> Result<Zeroizing<Vec<u8>>> {
 
 fn random(bytes: usize) -> Result<Zeroizing<Vec<u8>>> {
     let mut key = Zeroizing::new(vec![0; bytes]);
-    SystemRandom::new().fill(&mut key)?;
+    rand::fill(&mut key)?;
     Ok(key)
 }
 

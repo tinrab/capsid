@@ -229,7 +229,7 @@ async fn test_invalid_cluster_trust_rejects_before_creating_enrollment_state() -
         if missing_peer {
             info.control_transport = ControlTransport::Libp2p;
         } else {
-            info.version = versions::STATE_RECORD + 1;
+            info.schema_version = versions::STATE_RECORD + 1;
         }
         let grant = Grant {
             cluster: info,

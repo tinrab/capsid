@@ -1,5 +1,6 @@
 use std::result;
 
+use aws_lc_rs::error::Unspecified;
 use capsid_core::{Categorized, Category, Failure};
 
 pub type Result<T, E = Error> = result::Result<T, E>;
@@ -20,6 +21,9 @@ pub enum Error {
 
     #[error("the provider's reply does not parse")]
     Reply(#[source] serde_json::Error),
+
+    #[error("a cryptographic operation failed")]
+    Crypto(#[from] Unspecified),
 }
 
 impl Error {
@@ -29,7 +33,7 @@ impl Error {
         match self {
             Self::Failure(failure) => failure.category(),
             Self::Request(_) | Self::Reply(_) => Category::Busy,
-            Self::Client(_) => Category::Internal,
+            Self::Client(_) | Self::Crypto(_) => Category::Internal,
             Self::Roots(_) => Category::InvalidInput,
         }
     }

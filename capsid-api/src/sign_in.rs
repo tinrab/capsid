@@ -248,9 +248,7 @@ async fn finish(
             Poll::IdToken(token) => break token,
         }
     };
-    let claims = relying
-        .verify(&id_token, UnixMillis::now().as_secs())
-        .await?;
+    let claims = relying.verify(&id_token, UnixMillis::now()).await?;
     let person = claims.person(&mapping(&provider))?;
     state
         .controller

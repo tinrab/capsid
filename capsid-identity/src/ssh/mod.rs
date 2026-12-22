@@ -6,6 +6,7 @@ use aws_lc_rs::{
     signature::{Ed25519KeyPair, KeyPair as _},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use capsid_core::units::{KIB, bytes_usize};
 use capsid_model::{ca::CertificateKind, time::UnixMillis};
 use zeroize::Zeroizing;
 
@@ -21,7 +22,7 @@ const CERTIFICATE_SUFFIX: &str = "-cert-v01@openssh.com";
 
 const NONCE_BYTES: usize = 32;
 
-const MAX_KEY_BYTES: usize = 16 * 1024;
+const MAX_KEY_BYTES: usize = bytes_usize(16 * KIB);
 
 const USER: u32 = 1;
 

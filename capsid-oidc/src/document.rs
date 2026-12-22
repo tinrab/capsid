@@ -3,20 +3,25 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::units::{KIB, bytes_usize};
 use reqwest::{Client, StatusCode, header::ACCEPT, redirect::Policy};
 use serde::Deserialize;
 use tokio::net;
 use url::{Host, Url};
 
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    limited,
+};
 
 // Draft -03 of OAuth client ID metadata documents asks for a small limit and
 // a short wait.
-const MAX_DOCUMENT_BYTES: usize = 5 * 1024;
+const MAX_DOCUMENT_BYTES: usize = bytes_usize(5 * KIB);
 
 const DOCUMENT_TIMEOUT: Duration = Duration::from_secs(5);
 
 // What Capsid reads of a client's metadata document.
+// no-slop-allow: require-deny-unknown-fields -- the client writes it, and may say more
 #[derive(Debug, Deserialize)]
 pub struct Document {
     pub client_id: String,
@@ -71,12 +76,15 @@ pub async fn fetch_document(client_id: &str, allowed: impl Fn(IpAddr) -> bool) -
     }
 
     let http = builder.build().map_err(Error::Client)?;
-    let mut reply = http
+    let unreachable = |error: reqwest::Error| {
+        Error::invalid("the client's document could not be fetched").with_source(error)
+    };
+    let reply = http
         .get(url.clone())
         .header(ACCEPT, "application/json")
         .send()
         .await
-        .map_err(Error::Request)?;
+        .map_err(unreachable)?;
     if reply.status() != StatusCode::OK {
         return Err(Error::invalid(format!(
             "the client's document answered {}",
@@ -84,17 +92,17 @@ pub async fn fetch_document(client_id: &str, allowed: impl Fn(IpAddr) -> bool) -
         )));
     }
 
-    let mut bytes = Vec::new();
-    while let Some(chunk) = reply.chunk().await.map_err(Error::Request)? {
-        bytes.extend_from_slice(&chunk);
-        if bytes.len() > MAX_DOCUMENT_BYTES {
-            return Err(Error::invalid(format!(
+    let bytes = limited(reply, MAX_DOCUMENT_BYTES)
+        .await
+        .map_err(unreachable)?
+        .ok_or_else(|| {
+            Error::invalid(format!(
                 "a client's document has at most {MAX_DOCUMENT_BYTES} bytes"
-            )));
-        }
-    }
-
-    let document: Document = serde_json::from_slice(&bytes).map_err(Error::Reply)?;
+            ))
+        })?;
+    let document: Document = serde_json::from_slice(&bytes).map_err(|error| {
+        Error::invalid("the client's document does not parse").with_source(error)
+    })?;
     if document.client_id != client_id {
         return Err(Error::invalid(format!(
             "the document at {client_id} names the client {}",

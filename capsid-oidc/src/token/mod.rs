@@ -1,18 +1,20 @@
-use std::borrow::Cow;
+use std::time::Duration;
 
 use aws_lc_rs::signature::{
     ECDSA_P256_SHA256_FIXED, RSA_PKCS1_2048_8192_SHA256, RsaPublicKeyComponents, UnparsedPublicKey,
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use capsid_core::units::{KIB, bytes_usize};
+use capsid_protocol::time::UnixMillis;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
 use crate::error::{Error, Result};
 
 // A provider's clock and ours may differ by this much.
-const LEEWAY_SECONDS: u64 = 60;
+const CLOCK_MARGIN: Duration = Duration::from_secs(60);
 
-const MAX_TOKEN_BYTES: usize = 16 * 1024;
+const MAX_TOKEN_BYTES: usize = bytes_usize(16 * KIB);
 
 const MAX_NAME_BYTES: usize = 256;
 
@@ -26,6 +28,7 @@ const UNCOMPRESSED: u8 = 0x04;
 const COORDINATE_BYTES: usize = 32;
 
 // The provider's published keys.
+// no-slop-allow: require-deny-unknown-fields -- the provider writes it, and may say more
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct Jwks {
     pub(crate) keys: Vec<Jwk>,
@@ -33,6 +36,7 @@ pub(crate) struct Jwks {
 
 // One published key; members of key types other than RSA and P-256 are
 // ignored.
+// no-slop-allow: require-deny-unknown-fields -- the provider writes it, and may say more
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct Jwk {
     pub(crate) kty: String,
@@ -62,6 +66,7 @@ impl Jwks {
     }
 }
 
+// no-slop-allow: require-deny-unknown-fields -- the provider writes it, and may say more
 #[derive(Deserialize)]
 struct Header {
     alg: String,
@@ -91,19 +96,24 @@ pub(crate) fn key_id(token: &str) -> Result<Option<String>> {
 }
 
 // The claims of an ID token that a key in `keys` signed with RS256 or ES256,
-// that names `expected`, and that is live at `now` (Unix seconds).
-pub(crate) fn verify(token: &str, keys: &Jwks, expected: Expected<'_>, now: u64) -> Result<Claims> {
+// that names `expected`, and that is live at `now`.
+pub(crate) fn verify(
+    token: &str,
+    keys: &Jwks,
+    expected: Expected<'_>,
+    now: UnixMillis,
+) -> Result<Claims> {
     let (header, body, signature) = parts(token)?;
     let decoded: Header = decode(header)?;
-    let signature = URL_SAFE_NO_PAD
-        .decode(signature)
-        .map_err(|error| refused("the ID token's signature is not base64url").with_source(error))?;
+    let signature = URL_SAFE_NO_PAD.decode(signature).map_err(|error| {
+        Error::unauthenticated("the ID token's signature is not base64url").with_source(error)
+    })?;
     let signed = &token.as_bytes()[..header.len() + 1 + body.len()];
     let kty = match decoded.alg.as_str() {
         "RS256" => "RSA",
         "ES256" => "EC",
         other => {
-            return Err(refused(format!(
+            return Err(Error::unauthenticated(format!(
                 "the ID token is signed with {other}; only RS256 and ES256 are accepted"
             )));
         }
@@ -115,17 +125,15 @@ pub(crate) fn verify(token: &str, keys: &Jwks, expected: Expected<'_>, now: u64)
                 n: bytes(key.n.as_deref())?,
                 e: bytes(key.e.as_deref())?,
             };
-            components
-                .verify(&RSA_PKCS1_2048_8192_SHA256, signed, &signature)
-                .is_ok()
+            components.verify(&RSA_PKCS1_2048_8192_SHA256, signed, &signature)
         }
-        _ => UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, point(key)?)
-            .verify(signed, &signature)
-            .is_ok(),
+        _ => {
+            UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, point(key)?).verify(signed, &signature)
+        }
     };
-    if !verified {
-        return Err(refused("the ID token's signature does not verify"));
-    }
+    verified.map_err(|error| {
+        Error::unauthenticated("the ID token's signature does not verify").with_source(error)
+    })?;
 
     let claims: Map<String, Value> = decode(body)?;
     check(&claims, expected, now)?;
@@ -134,22 +142,22 @@ pub(crate) fn verify(token: &str, keys: &Jwks, expected: Expected<'_>, now: u64)
 
 fn parts(token: &str) -> Result<(&str, &str, &str)> {
     if token.len() > MAX_TOKEN_BYTES {
-        return Err(refused("the ID token is too long"));
+        return Err(Error::unauthenticated("the ID token is too long"));
     }
 
     let mut parts = token.split('.');
     match (parts.next(), parts.next(), parts.next(), parts.next()) {
         (Some(header), Some(body), Some(signature), None) => Ok((header, body, signature)),
-        _ => Err(refused("the ID token is not a compact JWS")),
+        _ => Err(Error::unauthenticated("the ID token is not a compact JWS")),
     }
 }
 
 fn decode<T: DeserializeOwned>(part: &str) -> Result<T> {
-    let bytes = URL_SAFE_NO_PAD
-        .decode(part)
-        .map_err(|error| refused("the ID token is not base64url").with_source(error))?;
+    let bytes = URL_SAFE_NO_PAD.decode(part).map_err(|error| {
+        Error::unauthenticated("the ID token is not base64url").with_source(error)
+    })?;
     serde_json::from_slice(&bytes)
-        .map_err(|error| refused("the ID token is not JSON").with_source(error))
+        .map_err(|error| Error::unauthenticated("the ID token is not JSON").with_source(error))
 }
 
 // The key that signed a token: the one its `kid` names, or the only key of
@@ -162,34 +170,42 @@ fn key<'a>(keys: &'a Jwks, kid: Option<&str>, kty: &str) -> Result<&'a Jwk> {
         .filter(|key| kid.is_none_or(|kid| key.kid.as_deref() == Some(kid)));
     match (candidates.next(), candidates.next()) {
         (Some(key), None) => Ok(key),
-        (Some(_), Some(_)) => Err(refused("the ID token names no key, and several match")),
-        (None, _) => Err(refused("no key of the provider signed the ID token")),
+        (Some(_), Some(_)) => Err(Error::unauthenticated(
+            "the ID token names no key, and several match",
+        )),
+        (None, _) => Err(Error::unauthenticated(
+            "no key of the provider signed the ID token",
+        )),
     }
 }
 
 fn bytes(value: Option<&str>) -> Result<Vec<u8>> {
-    let value = value.ok_or_else(|| refused("a provider key lacks a member"))?;
-    URL_SAFE_NO_PAD
-        .decode(value)
-        .map_err(|error| refused("a provider key is not base64url").with_source(error))
+    let value = value.ok_or_else(|| Error::unauthenticated("a provider key lacks a member"))?;
+    URL_SAFE_NO_PAD.decode(value).map_err(|error| {
+        Error::unauthenticated("a provider key is not base64url").with_source(error)
+    })
 }
 
 fn point(key: &Jwk) -> Result<Vec<u8>> {
     if key.crv.as_deref() != Some("P-256") {
-        return Err(refused("an EC key of the provider is not on P-256"));
+        return Err(Error::unauthenticated(
+            "an EC key of the provider is not on P-256",
+        ));
     }
 
     let (x, y) = (bytes(key.x.as_deref())?, bytes(key.y.as_deref())?);
     if x.len() != COORDINATE_BYTES || y.len() != COORDINATE_BYTES {
-        return Err(refused("an EC key of the provider has a wrong length"));
+        return Err(Error::unauthenticated(
+            "an EC key of the provider has a wrong length",
+        ));
     }
 
     Ok([&[UNCOMPRESSED][..], &x, &y].concat())
 }
 
-fn check(claims: &Map<String, Value>, expected: Expected<'_>, now: u64) -> Result<()> {
+fn check(claims: &Map<String, Value>, expected: Expected<'_>, now: UnixMillis) -> Result<()> {
     if claims.get("iss").and_then(Value::as_str) != Some(expected.issuer) {
-        return Err(refused("the ID token names another issuer"));
+        return Err(Error::unauthenticated("the ID token names another issuer"));
     }
 
     let audiences: Vec<&str> = match claims.get("aud") {
@@ -198,23 +214,36 @@ fn check(claims: &Map<String, Value>, expected: Expected<'_>, now: u64) -> Resul
         _ => Vec::new(),
     };
     if !audiences.contains(&expected.client_id) {
-        return Err(refused("the ID token was issued to another client"));
+        return Err(Error::unauthenticated(
+            "the ID token was issued to another client",
+        ));
     }
 
     let azp = claims.get("azp").and_then(Value::as_str);
     if (audiences.len() > 1 || azp.is_some()) && azp != Some(expected.client_id) {
-        return Err(refused("the ID token was issued to another party"));
+        return Err(Error::unauthenticated(
+            "the ID token was issued to another party",
+        ));
     }
 
-    let time = |name| claims.get(name).and_then(Value::as_u64);
-    let expires = time("exp").ok_or_else(|| refused("the ID token has no expiry"))?;
-    if expires.saturating_add(LEEWAY_SECONDS) <= now {
-        return Err(refused("the ID token has expired"));
+    let time = |name| {
+        claims
+            .get(name)
+            .and_then(Value::as_u64)
+            .map(UnixMillis::from_secs)
+    };
+    let expires =
+        time("exp").ok_or_else(|| Error::unauthenticated("the ID token has no expiry"))?;
+    if expires + CLOCK_MARGIN <= now {
+        return Err(Error::unauthenticated("the ID token has expired"));
     }
 
-    let issued = time("iat").ok_or_else(|| refused("the ID token has no issue time"))?;
-    if issued > now.saturating_add(LEEWAY_SECONDS) {
-        return Err(refused("the ID token was issued in the future"));
+    let issued =
+        time("iat").ok_or_else(|| Error::unauthenticated("the ID token has no issue time"))?;
+    if issued > now + CLOCK_MARGIN {
+        return Err(Error::unauthenticated(
+            "the ID token was issued in the future",
+        ));
     }
     Ok(())
 }
@@ -246,15 +275,15 @@ impl Claims {
             .get(claim)
             .and_then(Value::as_str)
             .filter(|name| !name.is_empty())
-            .ok_or_else(|| refused(format!("the ID token has no {claim} claim")))?;
+            .ok_or_else(|| Error::unauthenticated(format!("the ID token has no {claim} claim")))?;
         if name.len() > MAX_NAME_BYTES {
-            return Err(refused(format!(
+            return Err(Error::unauthenticated(format!(
                 "the ID token's {claim} is longer than {MAX_NAME_BYTES} bytes"
             )));
         }
 
         if claim == EMAIL && self.0.get("email_verified").and_then(Value::as_bool) != Some(true) {
-            return Err(refused(format!(
+            return Err(Error::unauthenticated(format!(
                 "the provider has not verified the email {name}"
             )));
         }
@@ -284,23 +313,23 @@ impl Claims {
                     .map(str::to_owned)
                     .collect();
                 if groups.len() > MAX_GROUPS {
-                    return Err(refused(format!(
+                    return Err(Error::unauthenticated(format!(
                         "the ID token names more than {MAX_GROUPS} groups"
                     )));
                 }
                 groups
             }
-            Some(_) => return Err(refused("the ID token's groups claim is not a list")),
+            Some(_) => {
+                return Err(Error::unauthenticated(
+                    "the ID token's groups claim is not a list",
+                ));
+            }
         };
         Ok(Person {
             name: name.to_owned(),
             groups,
         })
     }
-}
-
-fn refused(reason: impl Into<Cow<'static, str>>) -> Error {
-    Error::unauthenticated(reason)
 }
 
 #[cfg(test)]

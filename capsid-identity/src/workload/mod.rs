@@ -8,6 +8,7 @@ use aws_lc_rs::{
     },
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use capsid_core::units::{KIB, bytes_usize};
 use capsid_model::{
     edge::passes::PassClaims,
     identity::{ALGORITHM, Claims, Jwk, Jwks},
@@ -34,7 +35,7 @@ const AUTHORITY_TTL: Duration = Duration::from_hours(365 * 24);
 // Verifiers accept a token this far past its expiry or before its start.
 const TOKEN_LEEWAY_SECONDS: u64 = 60;
 
-const MAX_TOKEN_BYTES: usize = 8 * 1024;
+const MAX_TOKEN_BYTES: usize = bytes_usize(8 * KIB);
 
 const TOKEN_TYPE: &str = "JWT";
 
@@ -43,6 +44,7 @@ const TOKEN_TYPE: &str = "JWT";
 const PASS_TYPE: &str = "capsid-pass+jwt";
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Header {
     alg: String,
 

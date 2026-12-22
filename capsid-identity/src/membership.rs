@@ -11,6 +11,7 @@ use crate::{
 };
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Membership {
     pub cluster: Info,
 

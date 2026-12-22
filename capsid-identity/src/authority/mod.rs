@@ -35,7 +35,7 @@ pub fn bootstrap(
     Ok(Identity {
         info: Info {
             controllers: endpoint.into_iter().collect(),
-            version: versions::STATE_RECORD,
+            schema_version: versions::STATE_RECORD,
             id: ClusterId::new(),
             ca_certificate: certificate.pem(),
             libp2p: None,
