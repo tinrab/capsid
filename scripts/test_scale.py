@@ -15,6 +15,7 @@ from collections import Counter
 from acceptance_arguments import suite_parser
 from acceptance_process import stop
 from acceptance_suite import suite
+from cli_session import require_fault_injection
 from cluster_fixture import Controllers, join, start_worker
 
 WORKERS = 8
@@ -33,6 +34,7 @@ def main():
     replicas, settle = args.replicas, args.settle_timeout
     total = SERVICES * replicas
     with suite(args, workers=WORKERS, sandboxes=total) as report:
+        require_fault_injection(args.capsid)
         root = report.root
         controllers = Controllers(report, args.capsid, args.assets, worker=False)
         controllers.up()

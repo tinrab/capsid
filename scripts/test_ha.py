@@ -24,7 +24,7 @@ from acceptance_arguments import suite_parser
 from acceptance_http import fetch_ready, unused_port
 from acceptance_process import process, stop
 from acceptance_suite import suite
-from cli_session import FAILURE
+from cli_session import FAILURE, require_fault_injection
 from cluster_fixture import Cluster, Controllers
 from committed_image import commit
 from registry_fixture import RegistryFixture
@@ -57,6 +57,7 @@ def main():
     args = parser.parse_args()
     failovers = []
     with suite(args, failovers=failovers) as report:
+        require_fault_injection(args.capsid)
         root = report.root
         registry = RegistryFixture(args.layout)
         report.defer(registry.close)

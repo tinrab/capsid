@@ -8,7 +8,7 @@ import uuid
 from acceptance_arguments import suite_parser
 from acceptance_process import terminal, wait_until
 from acceptance_suite import suite
-from cli_session import CliSession, seal_key
+from cli_session import CliSession, require_fault_injection, seal_key
 from cluster_fixture import Cluster
 from committed_image import commit
 
@@ -20,6 +20,7 @@ def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
     with suite(args) as report:
+        require_fault_injection(args.capsid)
         root, output = report.root, report.directory
         state = report.state()
         seal = seal_key(args.capsid, root / "seal.key")

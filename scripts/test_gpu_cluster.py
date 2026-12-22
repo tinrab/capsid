@@ -15,7 +15,7 @@ from collections import Counter
 
 from acceptance_arguments import suite_parser
 from acceptance_suite import suite
-from cli_session import CliSession
+from cli_session import CliSession, require_fault_injection
 from cluster_fixture import Cluster
 from host_prerequisites import runsc
 from pretended_gpus import A100, H100, listing, pretend
@@ -27,6 +27,7 @@ SILENCE = 150
 def main():
     args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
     with suite(args, requires=runsc) as report:
+        require_fault_injection(args.capsid)
         root = report.root
         session = CliSession(
             args.capsid, report.state(), report.directory, args.assets, worker=False

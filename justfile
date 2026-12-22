@@ -240,7 +240,7 @@ test-cluster-up *args:
 test-publisher-unit *args:
     {{ python }} scripts/test_publisher_unit.py "$@"
 
-# Exercise ordinary finite jobs, including the focused controller-recovery case.
+# Exercise finite jobs: retries, uncertain results, and recovery; a fault-injection build adds the fault cases.
 [positional-arguments]
 test-jobs *args:
     {{ python }} scripts/test_jobs.py "$@"
@@ -332,7 +332,7 @@ build-crawler-image output:
 build-batch-image output:
     docker buildx build --output type=oci,dest={{ output }} examples/batch
 
-# Run one of the examples, `chat`, `batch`, `platform`, or `rooms`, as their users would.
+# Run one of the examples, `chat`, `batch`, `platform`, `rooms`, or `databases`, as their users would.
 [positional-arguments]
 test-examples *args:
     {{ python }} scripts/test_examples.py "$@"
@@ -462,6 +462,11 @@ test-projects *args:
 test-identity *args:
     {{ python }} scripts/test_identity.py "$@"
 
+# Put, list, and read objects from the CLI, sandboxes, and S3 clients; --cluster loses the workers that hold them.
+[positional-arguments]
+test-buckets *args:
+    {{ python }} scripts/test_buckets.py "$@"
+
 # KMS keys and TLS and SSH authorities from the CLI, gVisor sandboxes, and a script: access, rotation, rewrap, and the project key's rotation.
 [positional-arguments]
 test-kms *args:
@@ -476,6 +481,11 @@ test-secrets *args:
 [positional-arguments]
 test-credentials *args:
     {{ python }} scripts/test_credentials.py "$@"
+
+# Build images from a Dockerfile in a sandbox, and run them.
+[positional-arguments]
+test-build *args:
+    {{ python }} scripts/test_build.py "$@"
 
 # Commit a running sandbox's changes as an image, run it, export it, and push it to a registry.
 [positional-arguments]

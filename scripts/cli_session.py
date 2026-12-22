@@ -12,6 +12,7 @@ import time
 from acceptance_arguments import ASSETS
 from acceptance_http import free_endpoint
 from acceptance_process import process, remember, stop, wait_until
+from acceptance_suite import Blocked
 
 # The exit codes of a failure of Capsid itself, one for each category, and the
 # category each stands for.
@@ -48,6 +49,12 @@ def fault_injection(capsid):
     whether a suite runs its fault cases."""
     version = subprocess.check_output([capsid, "--json", "version"], text=True)
     return json.loads(version)["fault_injection"]
+
+
+def require_fault_injection(capsid):
+    """Block a suite that can't do without the fault points."""
+    if not fault_injection(capsid):
+        raise Blocked(f"{capsid} is built without the fault-injection feature")
 
 
 def seal_key(capsid, path):

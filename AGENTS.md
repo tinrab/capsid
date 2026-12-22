@@ -45,7 +45,7 @@ Run Python through `uv`; the justfile does this for every script.
 - Acceptance suites start real VMs: they need KVM and the fixtures that `just fixtures` builds in `fixtures/`, which is gitignored.
   A fixture rebuilds when its inputs change, such as the guest agent; `just test-all` runs it first.
   The suites that need root run in the test VM with `just vm run test-all /results/all --root`.
-- Suites that inject faults, such as `test-ha`, need a binary built with the `fault-injection` feature.
+- Suites that inject faults, such as `test-ha`, need a binary built with the `fault-injection` feature: `just test-all` builds one, a suite that can't do without it reports `BLOCKED`, and the others leave out their fault cases.
 - Work that needs root, such as the jailer, gVisor, and Docker daemon settings, runs in the test VM described in `nix/capsid-test-vm.nix` and `scripts/vm.py`.
   It mounts the checkout read-only and writes results to `.artifacts/vm/results`; build on the host first.
 - Do not run several cargo commands at once against the shared `target/` directory; concurrent builds delete each other's artifacts.

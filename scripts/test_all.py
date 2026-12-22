@@ -19,6 +19,7 @@ from pathlib import Path
 
 from acceptance_arguments import CAPSID
 from acceptance_suite import BLOCKED
+from cli_session import fault_injection
 from repository import REPO
 
 # (name, group, script, arguments); every suite defaults to the binaries and
@@ -41,9 +42,16 @@ HOST = [
     ("sandboxes-cluster", "cluster", "test_sandboxes.py", ["--cluster"]),
     ("typescript-sdk", "core", "test_typescript_sdk.py", []),
     ("web", "core", "test_web.py", []),
+    ("web-packages", "images", "test_web.py", ["--packages"]),
     ("schedules", "core", "test_schedules.py", []),
     ("logs", "core", "test_logs.py", []),
     ("function-snapshots", "core", "test_function_snapshots.py", []),
+    (
+        "function-snapshots-gpu",
+        "images",
+        "test_function_snapshots.py",
+        ["--runtime", "gvisor", "--gpu", "any"],
+    ),
     ("snapshots", "core", "test_snapshots.py", []),
     ("durables", "core", "test_durables.py", []),
     ("durables-cluster", "cluster", "test_durables.py", ["--cluster"]),
@@ -138,7 +146,12 @@ HOST = [
     ("private-workers", "network", "test_private_workers.py", []),
     ("edge-address", "network", "test_edge_address.py", []),
     ("edge-address-floating", "network", "test_edge_address.py", ["--floating"]),
-    ("capabilities", "network", "test_private_network_capabilities.py", []),
+    (
+        "private-network-capabilities",
+        "network",
+        "test_private_network_capabilities.py",
+        [],
+    ),
     ("claim-egress", "network", "test_claim_egress.py", []),
     ("egress", "network", "test_egress.py", []),
     ("egress-faults", "network", "test_egress_faults.py", []),
@@ -158,8 +171,8 @@ HOST = [
             "grant-quota",
         )
     ),
-    ("ssh", "network", "test_remote.py", []),
-    ("ingress", "network", "test_remote_ingress.py", []),
+    ("remote", "network", "test_remote.py", []),
+    ("remote-ingress", "network", "test_remote_ingress.py", []),
     ("public-api", "network", "test_public_api.py", []),
 ]
 
@@ -168,6 +181,7 @@ DOCKER = ["--runtime", "docker"]
 GVISOR = ["--runtime", "gvisor"]
 
 ROOT = [
+    ("functions-packages", "root", "test_functions.py", ["--packages"]),
     ("containers-docker-jailed", "root", "test_containers.py", DOCKER),
     ("containers-gvisor-jailed", "root", "test_containers.py", GVISOR),
     ("egress-docker", "root", "test_egress.py", DOCKER),
@@ -213,7 +227,7 @@ ROOT = [
     ("jobs-jailed", "jailed", "test_jobs.py", []),
     ("autoscale-jailed", "jailed", "test_autoscale.py", []),
     ("queue-autoscale-jailed", "jailed", "test_queue_autoscale.py", []),
-    ("ingress-jailed", "jailed", "test_remote_ingress.py", []),
+    ("remote-ingress-jailed", "jailed", "test_remote_ingress.py", []),
     ("private-network-jailed", "jailed", "test_private_network.py", []),
     (
         "restricted-workloads-jailed",
@@ -308,10 +322,7 @@ def main():
         build()
     # The fault suites need a fault-injection build; a plain cargo build or
     # cargo test of the capsid package replaces target/debug/capsid with one without it.
-    version = json.loads(
-        subprocess.check_output([str(CAPSID), "--json", "version"], text=True)
-    )
-    if not version.get("fault_injection"):
+    if not fault_injection(CAPSID):
         parser.error(
             f"{CAPSID} lacks fault injection; build with --features capsid/fault-injection"
         )
