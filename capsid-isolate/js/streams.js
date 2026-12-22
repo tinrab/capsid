@@ -4,9 +4,9 @@
 // returns the ones it defines. The state of each object is a record under
 // `SLOTS`, which the algorithms pass around.
 (AbortController, AbortSignal) => {
-  "use strict";
+  'use strict';
 
-  const SLOTS = Symbol("slots");
+  const SLOTS = Symbol('slots');
 
   const noop = () => {};
 
@@ -57,7 +57,7 @@
 
   const methodOf = (object, name) => {
     const method = object[name];
-    if (method !== undefined && typeof method !== "function")
+    if (method !== undefined && typeof method !== 'function')
       throw new TypeError(`${name} is not a function`);
     return method;
   };
@@ -71,7 +71,7 @@
 
   const dictionary = (value, what) => {
     if (value === undefined || value === null) return {};
-    if (typeof value !== "object" && typeof value !== "function")
+    if (typeof value !== 'object' && typeof value !== 'function')
       throw new TypeError(`${what} is an object`);
     return value;
   };
@@ -86,7 +86,7 @@
 
   const strategyOf = (strategy, what) => {
     const { highWaterMark, size } = dictionary(strategy, what);
-    if (size !== undefined && typeof size !== "function")
+    if (size !== undefined && typeof size !== 'function')
       throw new TypeError("a strategy's size is a function");
     return { highWaterMark, size: size === undefined ? undefined : (chunk) => size(chunk) };
   };
@@ -100,8 +100,8 @@
   };
 
   const queueMark = (init) => {
-    if (init === null || typeof init !== "object" || init.highWaterMark === undefined)
-      throw new TypeError("a queuing strategy takes { highWaterMark }");
+    if (init === null || typeof init !== 'object' || init.highWaterMark === undefined)
+      throw new TypeError('a queuing strategy takes { highWaterMark }');
     return Number(init.highWaterMark);
   };
 
@@ -145,7 +145,7 @@
   const enqueueSized = (controller, value, size) => {
     const bytes = Number(size);
     if (Number.isNaN(bytes) || bytes < 0 || bytes === Infinity)
-      throw new RangeError("the size of a chunk is a finite number from 0");
+      throw new RangeError('the size of a chunk is a finite number from 0');
     controller.queue.push({ value, size: bytes });
     controller.total += bytes;
   };
@@ -159,7 +159,7 @@
   // Readable streams. A reader's requests are `{ chunk, close, error }`.
 
   const readableStream = () => ({
-    state: "readable",
+    state: 'readable',
     reader: undefined,
     error: undefined,
     disturbed: false,
@@ -167,7 +167,7 @@
   });
 
   const closeReadable = (stream) => {
-    stream.state = "closed";
+    stream.state = 'closed';
     const { reader } = stream;
     if (reader === undefined) return;
     reader.closed.resolve();
@@ -175,7 +175,7 @@
   };
 
   const errorReadable = (stream, error) => {
-    stream.state = "errored";
+    stream.state = 'errored';
     stream.error = error;
     const { reader } = stream;
     if (reader === undefined) return;
@@ -186,8 +186,8 @@
 
   const cancelReadable = (stream, reason) => {
     stream.disturbed = true;
-    if (stream.state === "closed") return Promise.resolve();
-    if (stream.state === "errored") return rejected(stream.error);
+    if (stream.state === 'closed') return Promise.resolve();
+    if (stream.state === 'errored') return rejected(stream.error);
     closeReadable(stream);
     const { controller } = stream;
     resetQueue(controller);
@@ -203,15 +203,15 @@
   };
 
   const readableRoom = ({ stream, mark, total }) => {
-    if (stream.state === "errored") return null;
-    return stream.state === "closed" ? 0 : mark - total;
+    if (stream.state === 'errored') return null;
+    return stream.state === 'closed' ? 0 : mark - total;
   };
 
   const readableOpen = (controller) =>
-    !controller.closing && controller.stream.state === "readable";
+    !controller.closing && controller.stream.state === 'readable';
 
   const errorController = (controller, error) => {
-    if (controller.stream.state !== "readable") return;
+    if (controller.stream.state !== 'readable') return;
     resetQueue(controller);
     clearReadable(controller);
     errorReadable(controller.stream, error);
@@ -269,8 +269,8 @@
   const readFrom = (reader, request) => {
     const { stream } = reader;
     stream.disturbed = true;
-    if (stream.state === "closed") return request.close();
-    if (stream.state === "errored") return request.error(stream.error);
+    if (stream.state === 'closed') return request.close();
+    if (stream.state === 'errored') return request.error(stream.error);
     const { controller } = stream;
     if (controller.queue.length === 0) {
       reader.requests.push(request);
@@ -311,7 +311,7 @@
     return controller;
   };
 
-  const ILLEGAL = Symbol("illegal");
+  const ILLEGAL = Symbol('illegal');
   const guard = (key, name) => {
     if (key !== ILLEGAL) throw new TypeError(`${name} cannot be constructed`);
   };
@@ -332,19 +332,19 @@
 
   class ReadableStreamDefaultController {
     constructor(key) {
-      guard(key, "ReadableStreamDefaultController");
+      guard(key, 'ReadableStreamDefaultController');
     }
     get desiredSize() {
       return readableRoom(controllerSlots(this));
     }
     close() {
       const controller = controllerSlots(this);
-      if (!readableOpen(controller)) throw new TypeError("the stream is closed or closing");
+      if (!readableOpen(controller)) throw new TypeError('the stream is closed or closing');
       closeController(controller);
     }
     enqueue(chunk = undefined) {
       const controller = controllerSlots(this);
-      if (!readableOpen(controller)) throw new TypeError("the stream is closed or closing");
+      if (!readableOpen(controller)) throw new TypeError('the stream is closed or closing');
       enqueueReadable(controller, chunk);
     }
     error(error = undefined) {
@@ -353,12 +353,12 @@
   }
 
   const controllerSlots = (value) =>
-    slotsOf(value, ReadableStreamDefaultController, "ReadableStreamDefaultController");
+    slotsOf(value, ReadableStreamDefaultController, 'ReadableStreamDefaultController');
 
   // The controller of a `type: "bytes"` source: one that takes only views.
   class ReadableByteStreamController {
     constructor(key) {
-      guard(key, "ReadableByteStreamController");
+      guard(key, 'ReadableByteStreamController');
     }
     get byobRequest() {
       byteSlots(this);
@@ -369,15 +369,15 @@
     }
     close() {
       const controller = byteSlots(this);
-      if (!readableOpen(controller)) throw new TypeError("the stream is closed or closing");
+      if (!readableOpen(controller)) throw new TypeError('the stream is closed or closing');
       closeController(controller);
     }
     enqueue(chunk) {
       const controller = byteSlots(this);
       if (!ArrayBuffer.isView(chunk))
-        throw new TypeError("a byte stream takes typed arrays and DataViews");
-      if (chunk.byteLength === 0) throw new TypeError("a chunk of a byte stream is not empty");
-      if (!readableOpen(controller)) throw new TypeError("the stream is closed or closing");
+        throw new TypeError('a byte stream takes typed arrays and DataViews');
+      if (chunk.byteLength === 0) throw new TypeError('a chunk of a byte stream is not empty');
+      if (!readableOpen(controller)) throw new TypeError('the stream is closed or closing');
       enqueueReadable(controller, new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength));
     }
     error(error = undefined) {
@@ -386,14 +386,14 @@
   }
 
   const byteSlots = (value) =>
-    slotsOf(value, ReadableByteStreamController, "ReadableByteStreamController");
+    slotsOf(value, ReadableByteStreamController, 'ReadableByteStreamController');
 
   const acquireReader = (stream) => {
-    if (stream.reader !== undefined) throw new TypeError("the stream is locked to a reader");
+    if (stream.reader !== undefined) throw new TypeError('the stream is locked to a reader');
     const reader = { stream, requests: [], closed: deferred() };
     stream.reader = reader;
-    if (stream.state === "closed") reader.closed.resolve();
-    else if (stream.state === "errored") {
+    if (stream.state === 'closed') reader.closed.resolve();
+    else if (stream.state === 'errored') {
       reader.closed.reject(stream.error);
       handled(reader.closed.promise);
     }
@@ -403,15 +403,15 @@
   const releaseReader = (reader) => {
     const { stream } = reader;
     if (stream === undefined) return;
-    const error = new TypeError("the reader was released");
-    turnDown(reader, "closed", error);
+    const error = new TypeError('the reader was released');
+    turnDown(reader, 'closed', error);
     stream.reader = undefined;
     reader.stream = undefined;
     for (const request of reader.requests.splice(0)) request.error(error);
   };
 
   const readerSlots = (value) =>
-    slotsOf(value, ReadableStreamDefaultReader, "ReadableStreamDefaultReader");
+    slotsOf(value, ReadableStreamDefaultReader, 'ReadableStreamDefaultReader');
 
   class ReadableStreamDefaultReader {
     constructor(stream) {
@@ -426,14 +426,14 @@
     }
     async cancel(reason = undefined) {
       const { stream } = readerSlots(this);
-      if (stream === undefined) throw new TypeError("the reader was released");
+      if (stream === undefined) throw new TypeError('the reader was released');
       await cancelReadable(stream, reason);
     }
     read() {
       let reader;
       try {
         reader = readerSlots(this);
-        if (reader.stream === undefined) throw new TypeError("the reader was released");
+        if (reader.stream === undefined) throw new TypeError('the reader was released');
       } catch (error) {
         return Promise.reject(error);
       }
@@ -454,12 +454,12 @@
   const ITERATOR = Object.create(Object.getPrototypeOf(ASYNC_GENERATOR));
   Object.assign(ITERATOR, {
     next() {
-      return this[SLOTS] ? this[SLOTS].next() : Promise.reject(new TypeError("not an iterator"));
+      return this[SLOTS] ? this[SLOTS].next() : Promise.reject(new TypeError('not an iterator'));
     },
     return(value) {
       return this[SLOTS]
         ? this[SLOTS].return(value)
-        : Promise.reject(new TypeError("not an iterator"));
+        : Promise.reject(new TypeError('not an iterator'));
     },
   });
 
@@ -567,14 +567,14 @@
   };
 
   const isObject = (value) =>
-    (typeof value === "object" && value !== null) || typeof value === "function";
+    (typeof value === 'object' && value !== null) || typeof value === 'function';
 
   const iteratorOf = (iterable) => {
-    if (!isObject(iterable)) throw new TypeError("ReadableStream.from takes an iterable");
+    if (!isObject(iterable)) throw new TypeError('ReadableStream.from takes an iterable');
     const method = iterable[Symbol.asyncIterator] ?? iterable[Symbol.iterator];
-    if (typeof method !== "function") throw new TypeError("ReadableStream.from takes an iterable");
+    if (typeof method !== 'function') throw new TypeError('ReadableStream.from takes an iterable');
     const iterator = Reflect.apply(method, iterable, []);
-    if (!isObject(iterator)) throw new TypeError("the iterator is an object");
+    if (!isObject(iterator)) throw new TypeError('the iterator is an object');
     return { iterator, next: iterator.next, sync: iterable[Symbol.asyncIterator] == null };
   };
 
@@ -584,14 +584,14 @@
   };
 
   const pipeOptions = (options) => {
-    const chosen = dictionary(options, "options");
+    const chosen = dictionary(options, 'options');
     // In the standard's order, which a getter can see.
     const preventAbort = Boolean(chosen.preventAbort);
     const preventCancel = Boolean(chosen.preventCancel);
     const preventClose = Boolean(chosen.preventClose);
     const { signal } = chosen;
     if (signal !== undefined && !(signal instanceof AbortSignal))
-      throw new TypeError("signal is an AbortSignal");
+      throw new TypeError('signal is an AbortSignal');
     return { preventAbort, preventCancel, preventClose, signal };
   };
 
@@ -607,7 +607,7 @@
     const finish = (failed, error) => {
       releaseWriter(writer);
       releaseReader(reader);
-      if (signal !== undefined) signal.removeEventListener("abort", abort);
+      if (signal !== undefined) signal.removeEventListener('abort', abort);
       if (failed) done.reject(error);
       else done.resolve();
     };
@@ -627,7 +627,7 @@
           (next) => finish(true, next),
         );
       };
-      if (dest.state === "writable" && !closingOrClosed(dest)) after(drained(), act);
+      if (dest.state === 'writable' && !closingOrClosed(dest)) after(drained(), act);
       else act();
     };
 
@@ -637,11 +637,11 @@
         const actions = [];
         if (!preventAbort)
           actions.push(() =>
-            dest.state === "writable" ? abortWritable(dest, reason) : Promise.resolve(),
+            dest.state === 'writable' ? abortWritable(dest, reason) : Promise.resolve(),
           );
         if (!preventCancel)
           actions.push(() =>
-            source.state === "readable" ? cancelReadable(source, reason) : Promise.resolve(),
+            source.state === 'readable' ? cancelReadable(source, reason) : Promise.resolve(),
           );
         leave(() => Promise.all(actions.map((action) => action())), true, reason);
       };
@@ -649,7 +649,7 @@
         abort();
         return done.promise;
       }
-      signal.addEventListener("abort", abort);
+      signal.addEventListener('abort', abort);
     }
 
     const sourceErrored = (error) => {
@@ -665,14 +665,14 @@
       else leave(() => closeWriterQuietly(writer));
     };
 
-    if (source.state === "errored") sourceErrored(source.error);
+    if (source.state === 'errored') sourceErrored(source.error);
     else after(reader.closed.promise, undefined, sourceErrored);
-    if (dest.state === "errored") destErrored(dest.error);
+    if (dest.state === 'errored') destErrored(dest.error);
     else after(writer.closed.promise, undefined, destErrored);
-    if (source.state === "closed") sourceClosed();
+    if (source.state === 'closed') sourceClosed();
     else after(reader.closed.promise, sourceClosed, noop);
-    if (closingOrClosed(dest) || dest.state === "closed") {
-      const error = new TypeError("the destination is closed or closing");
+    if (closingOrClosed(dest) || dest.state === 'closed') {
+      const error = new TypeError('the destination is closed or closing');
       if (preventCancel) leave(undefined, true, error);
       else leave(() => cancelReadable(source, error), true, error);
     }
@@ -701,32 +701,32 @@
     return done.promise;
   };
 
-  const readableSlots = (value) => slotsOf(value, ReadableStream, "ReadableStream");
+  const readableSlots = (value) => slotsOf(value, ReadableStream, 'ReadableStream');
 
   class ReadableStream {
     constructor(source, strategy) {
       if (source === ILLEGAL) return;
-      const underlying = underlyingOf(source, "a source");
-      const { highWaterMark, size } = strategyOf(strategy, "a strategy");
+      const underlying = underlyingOf(source, 'a source');
+      const { highWaterMark, size } = strategyOf(strategy, 'a strategy');
       const type = underlying.type === undefined ? undefined : String(underlying.type);
-      if (type !== undefined && type !== "bytes")
+      if (type !== undefined && type !== 'bytes')
         throw new TypeError(`a source's type is "bytes", not ${type}`);
-      const bytes = type === "bytes";
+      const bytes = type === 'bytes';
       if (bytes && size !== undefined)
-        throw new RangeError("the strategy of a byte stream has no size");
+        throw new RangeError('the strategy of a byte stream has no size');
       const slots = readableStream();
       this[SLOTS] = slots;
-      const start = methodOf(underlying, "start");
+      const start = methodOf(underlying, 'start');
       const facade = new (bytes ? ReadableByteStreamController : ReadableStreamDefaultController)(
         ILLEGAL,
       );
-      const pull = algorithm(underlying, "pull");
+      const pull = algorithm(underlying, 'pull');
       setUpReadable(slots, {
         bytes,
         mark: waterMark(highWaterMark, bytes ? 0 : 1),
         size: bytes ? byteSize : (size ?? countSize),
         pull: () => pull(facade),
-        cancel: algorithm(underlying, "cancel"),
+        cancel: algorithm(underlying, 'cancel'),
         start: (controller) => {
           facade[SLOTS] = controller;
           return start === undefined ? undefined : Reflect.apply(start, underlying, [facade]);
@@ -759,15 +759,15 @@
     }
     async cancel(reason = undefined) {
       const stream = readableSlots(this);
-      if (stream.reader !== undefined) throw new TypeError("the stream is locked to a reader");
+      if (stream.reader !== undefined) throw new TypeError('the stream is locked to a reader');
       await cancelReadable(stream, reason);
     }
     getReader(options = undefined) {
       const stream = readableSlots(this);
-      const { mode } = dictionary(options, "options");
+      const { mode } = dictionary(options, 'options');
       if (mode !== undefined) {
-        if (String(mode) !== "byob") throw new TypeError(`${mode} is not a mode of a reader`);
-        throw new TypeError("BYOB readers are not supported; read with getReader()");
+        if (String(mode) !== 'byob') throw new TypeError(`${mode} is not a mode of a reader`);
+        throw new TypeError('BYOB readers are not supported; read with getReader()');
       }
       const reader = Object.create(ReadableStreamDefaultReader.prototype);
       reader[SLOTS] = acquireReader(stream);
@@ -775,13 +775,13 @@
     }
     pipeThrough(transform, options = undefined) {
       const source = readableSlots(this);
-      const { readable } = dictionary(transform, "a transform");
+      const { readable } = dictionary(transform, 'a transform');
       readableSlots(readable);
       const { writable } = transform;
       const dest = writableSlots(writable);
       const chosen = pipeOptions(options);
-      if (source.reader !== undefined) throw new TypeError("the stream is locked to a reader");
-      if (dest.writer !== undefined) throw new TypeError("the transform is locked to a writer");
+      if (source.reader !== undefined) throw new TypeError('the stream is locked to a reader');
+      if (dest.writer !== undefined) throw new TypeError('the transform is locked to a writer');
       handled(pipe(source, dest, chosen));
       return readable;
     }
@@ -790,8 +790,8 @@
         const source = readableSlots(this);
         const dest = writableSlots(destination);
         const chosen = pipeOptions(options);
-        if (source.reader !== undefined) throw new TypeError("the stream is locked to a reader");
-        if (dest.writer !== undefined) throw new TypeError("the destination is locked to a writer");
+        if (source.reader !== undefined) throw new TypeError('the stream is locked to a reader');
+        if (dest.writer !== undefined) throw new TypeError('the destination is locked to a writer');
         return pipe(source, dest, chosen);
       } catch (error) {
         return Promise.reject(error);
@@ -803,7 +803,7 @@
     }
     values(options = undefined) {
       const stream = readableSlots(this);
-      return iterate(stream, Boolean(dictionary(options, "options").preventCancel));
+      return iterate(stream, Boolean(dictionary(options, 'options').preventCancel));
     }
   }
   Object.defineProperty(ReadableStream.prototype, Symbol.asyncIterator, {
@@ -814,10 +814,10 @@
 
   // Writable streams
 
-  const CLOSE = Symbol("close");
+  const CLOSE = Symbol('close');
 
   const writableStream = () => ({
-    state: "writable",
+    state: 'writable',
     error: undefined,
     writer: undefined,
     controller: undefined,
@@ -863,7 +863,7 @@
   };
 
   const finishErroring = (stream) => {
-    stream.state = "errored";
+    stream.state = 'errored';
     const { controller } = stream;
     resetQueue(controller);
     for (const request of stream.requests.splice(0)) request.reject(stream.error);
@@ -892,20 +892,20 @@
   const busyWriting = (stream) => stream.inFlight !== undefined || stream.closing !== undefined;
 
   const startErroring = (stream, reason) => {
-    stream.state = "erroring";
+    stream.state = 'erroring';
     stream.error = reason;
     const { writer, controller } = stream;
-    if (writer !== undefined) turnDown(writer, "ready", reason);
+    if (writer !== undefined) turnDown(writer, 'ready', reason);
     if (!busyWriting(stream) && controller.started) finishErroring(stream);
   };
 
   const dealWithRejection = (stream, error) => {
-    if (stream.state === "writable") startErroring(stream, error);
+    if (stream.state === 'writable') startErroring(stream, error);
     else finishErroring(stream);
   };
 
   const errorIfNeeded = (controller, error) => {
-    if (controller.stream.state === "writable") {
+    if (controller.stream.state === 'writable') {
       clearWritable(controller);
       startErroring(controller.stream, error);
     }
@@ -923,14 +923,14 @@
       () => {
         stream.closing.resolve();
         stream.closing = undefined;
-        if (stream.state === "erroring") {
+        if (stream.state === 'erroring') {
           stream.error = undefined;
           if (stream.abort !== undefined) {
             stream.abort.resolve();
             stream.abort = undefined;
           }
         }
-        stream.state = "closed";
+        stream.state = 'closed';
         stream.writer?.closed.resolve();
       },
       (error) => {
@@ -954,12 +954,12 @@
         stream.inFlight.resolve();
         stream.inFlight = undefined;
         dequeue(controller);
-        if (!closingOrClosed(stream) && stream.state === "writable")
+        if (!closingOrClosed(stream) && stream.state === 'writable')
           setBackpressure(stream, writableRoom(controller) <= 0);
         advance(controller);
       },
       (error) => {
-        if (stream.state === "writable") clearWritable(controller);
+        if (stream.state === 'writable') clearWritable(controller);
         stream.inFlight.reject(error);
         stream.inFlight = undefined;
         dealWithRejection(stream, error);
@@ -970,7 +970,7 @@
   const advance = (controller) => {
     const { stream } = controller;
     if (!controller.started || stream.inFlight !== undefined) return;
-    if (stream.state === "erroring") {
+    if (stream.state === 'erroring') {
       finishErroring(stream);
       return;
     }
@@ -981,12 +981,12 @@
   };
 
   const abortWritable = (stream, reason) => {
-    if (stream.state === "closed" || stream.state === "errored") return Promise.resolve();
+    if (stream.state === 'closed' || stream.state === 'errored') return Promise.resolve();
     stream.controller.aborter.abort(reason);
     // The signal's listeners may have changed the state.
-    if (stream.state === "closed" || stream.state === "errored") return Promise.resolve();
+    if (stream.state === 'closed' || stream.state === 'errored') return Promise.resolve();
     if (stream.abort !== undefined) return stream.abort.promise;
-    const wasErroring = stream.state === "erroring";
+    const wasErroring = stream.state === 'erroring';
     stream.abort = Object.assign(deferred(), { reason, wasErroring });
     const { promise } = stream.abort;
     if (!wasErroring) startErroring(stream, reason);
@@ -994,12 +994,12 @@
   };
 
   const closeWritable = (stream) => {
-    if (stream.state === "closed" || stream.state === "errored")
-      return Promise.reject(new TypeError("the stream is closed or failed"));
+    if (stream.state === 'closed' || stream.state === 'errored')
+      return Promise.reject(new TypeError('the stream is closed or failed'));
     stream.closeRequest = deferred();
     const { promise } = stream.closeRequest;
     const { writer, controller } = stream;
-    if (writer !== undefined && stream.backpressure && stream.state === "writable")
+    if (writer !== undefined && stream.backpressure && stream.state === 'writable')
       writer.ready.resolve();
     enqueueSized(controller, CLOSE, 0);
     advance(controller);
@@ -1018,11 +1018,11 @@
       }
     }
     // The size function may have released the writer or changed the stream.
-    if (stream !== writer.stream) return rejected(new TypeError("the writer was released"));
-    if (stream.state === "errored") return Promise.reject(stream.error);
-    if (closingOrClosed(stream) || stream.state === "closed")
-      return Promise.reject(new TypeError("the stream is closed or closing"));
-    if (stream.state === "erroring") return Promise.reject(stream.error);
+    if (stream !== writer.stream) return rejected(new TypeError('the writer was released'));
+    if (stream.state === 'errored') return Promise.reject(stream.error);
+    if (closingOrClosed(stream) || stream.state === 'closed')
+      return Promise.reject(new TypeError('the stream is closed or closing'));
+    if (stream.state === 'erroring') return Promise.reject(stream.error);
     const request = deferred();
     stream.requests.push(request);
     try {
@@ -1031,7 +1031,7 @@
       errorIfNeeded(controller, error);
       return request.promise;
     }
-    if (!closingOrClosed(stream) && stream.state === "writable")
+    if (!closingOrClosed(stream) && stream.state === 'writable')
       setBackpressure(stream, writableRoom(controller) <= 0);
     advance(controller);
     return request.promise;
@@ -1067,18 +1067,18 @@
   };
 
   const acquireWriter = (stream) => {
-    if (stream.writer !== undefined) throw new TypeError("the stream is locked to a writer");
+    if (stream.writer !== undefined) throw new TypeError('the stream is locked to a writer');
     const writer = { stream, ready: deferred(), closed: deferred() };
     stream.writer = writer;
     switch (stream.state) {
-      case "writable":
+      case 'writable':
         if (closingOrClosed(stream) || !stream.backpressure) writer.ready.resolve();
         break;
-      case "erroring":
+      case 'erroring':
         writer.ready.reject(stream.error);
         handled(writer.ready.promise);
         break;
-      case "closed":
+      case 'closed':
         writer.ready.resolve();
         writer.closed.resolve();
         break;
@@ -1094,41 +1094,41 @@
   const releaseWriter = (writer) => {
     const { stream } = writer;
     if (stream === undefined) return;
-    const error = new TypeError("the writer was released");
-    turnDown(writer, "ready", error);
-    turnDown(writer, "closed", error);
+    const error = new TypeError('the writer was released');
+    turnDown(writer, 'ready', error);
+    turnDown(writer, 'closed', error);
     stream.writer = undefined;
     writer.stream = undefined;
   };
 
   const closeWriterQuietly = ({ stream }) => {
-    if (closingOrClosed(stream) || stream.state === "closed") return Promise.resolve();
-    if (stream.state === "errored") return Promise.reject(stream.error);
+    if (closingOrClosed(stream) || stream.state === 'closed') return Promise.resolve();
+    if (stream.state === 'errored') return Promise.reject(stream.error);
     return closeWritable(stream);
   };
 
   class WritableStreamDefaultController {
     constructor(key) {
-      guard(key, "WritableStreamDefaultController");
+      guard(key, 'WritableStreamDefaultController');
     }
     get signal() {
       return sinkSlots(this).aborter.signal;
     }
     error(error = undefined) {
       const controller = sinkSlots(this);
-      if (controller.stream.state === "writable") errorIfNeeded(controller, error);
+      if (controller.stream.state === 'writable') errorIfNeeded(controller, error);
     }
   }
 
   const sinkSlots = (value) =>
-    slotsOf(value, WritableStreamDefaultController, "WritableStreamDefaultController");
+    slotsOf(value, WritableStreamDefaultController, 'WritableStreamDefaultController');
 
   const writerSlots = (value) =>
-    slotsOf(value, WritableStreamDefaultWriter, "WritableStreamDefaultWriter");
+    slotsOf(value, WritableStreamDefaultWriter, 'WritableStreamDefaultWriter');
 
   const ownedWriter = (value) => {
     const writer = writerSlots(value);
-    if (writer.stream === undefined) throw new TypeError("the writer was released");
+    if (writer.stream === undefined) throw new TypeError('the writer was released');
     return writer;
   };
 
@@ -1145,8 +1145,8 @@
     }
     get desiredSize() {
       const { stream } = ownedWriter(this);
-      if (stream.state === "errored" || stream.state === "erroring") return null;
-      return stream.state === "closed" ? 0 : writableRoom(stream.controller);
+      if (stream.state === 'errored' || stream.state === 'erroring') return null;
+      return stream.state === 'closed' ? 0 : writableRoom(stream.controller);
     }
     get ready() {
       try {
@@ -1165,7 +1165,7 @@
     close() {
       try {
         const { stream } = ownedWriter(this);
-        if (closingOrClosed(stream)) throw new TypeError("the stream is already closing");
+        if (closingOrClosed(stream)) throw new TypeError('the stream is already closing');
         return closeWritable(stream);
       } catch (error) {
         return Promise.reject(error);
@@ -1183,31 +1183,31 @@
     }
   }
 
-  const writableSlots = (value) => slotsOf(value, WritableStream, "WritableStream");
+  const writableSlots = (value) => slotsOf(value, WritableStream, 'WritableStream');
 
   const unlockedWritable = (value) => {
     const stream = writableSlots(value);
-    if (stream.writer !== undefined) throw new TypeError("the stream is locked to a writer");
+    if (stream.writer !== undefined) throw new TypeError('the stream is locked to a writer');
     return stream;
   };
 
   class WritableStream {
     constructor(sink, strategy) {
       if (sink === ILLEGAL) return;
-      const underlying = underlyingOf(sink, "a sink");
-      const { highWaterMark, size } = strategyOf(strategy, "a strategy");
-      if (underlying.type !== undefined) throw new RangeError("a sink has no type");
+      const underlying = underlyingOf(sink, 'a sink');
+      const { highWaterMark, size } = strategyOf(strategy, 'a strategy');
+      if (underlying.type !== undefined) throw new RangeError('a sink has no type');
       const slots = writableStream();
       this[SLOTS] = slots;
-      const start = methodOf(underlying, "start");
+      const start = methodOf(underlying, 'start');
       const facade = new WritableStreamDefaultController(ILLEGAL);
-      const write = algorithm(underlying, "write");
+      const write = algorithm(underlying, 'write');
       setUpWritable(slots, {
         mark: waterMark(highWaterMark, 1),
         size: size ?? countSize,
         write: (chunk) => write(chunk, facade),
-        close: algorithm(underlying, "close"),
-        abort: algorithm(underlying, "abort"),
+        close: algorithm(underlying, 'close'),
+        abort: algorithm(underlying, 'abort'),
         start: (controller) => {
           facade[SLOTS] = controller;
           return start === undefined ? undefined : Reflect.apply(start, underlying, [facade]);
@@ -1227,7 +1227,7 @@
     close() {
       try {
         const stream = unlockedWritable(this);
-        if (closingOrClosed(stream)) throw new TypeError("the stream is already closing");
+        if (closingOrClosed(stream)) throw new TypeError('the stream is already closing');
         return closeWritable(stream);
       } catch (error) {
         return Promise.reject(error);
@@ -1270,7 +1270,7 @@
   const enqueueTransform = (controller, chunk) => {
     const { stream } = controller;
     const readable = stream.readable.controller;
-    if (!readableOpen(readable)) throw new TypeError("the readable side is closed or closing");
+    if (!readableOpen(readable)) throw new TypeError('the readable side is closed or closing');
     try {
       enqueueReadable(readable, chunk);
     } catch (error) {
@@ -1292,7 +1292,7 @@
     if (!stream.backpressure) return performTransform(controller, chunk);
     return after(stream.change.promise, () => {
       const { writable } = stream;
-      if (writable.state === "erroring") throw writable.error;
+      if (writable.state === 'erroring') throw writable.error;
       return performTransform(controller, chunk);
     });
   };
@@ -1322,7 +1322,7 @@
         if (failure !== undefined) {
           errorController(readable.controller, failure.error);
           finished.reject(failure.error);
-        } else if (readable.state === "errored") finished.reject(readable.error);
+        } else if (readable.state === 'errored') finished.reject(readable.error);
         else {
           errorController(readable.controller, reason);
           finished.resolve();
@@ -1339,7 +1339,7 @@
         if (failure !== undefined) {
           errorController(readable.controller, failure.error);
           finished.reject(failure.error);
-        } else if (readable.state === "errored") finished.reject(readable.error);
+        } else if (readable.state === 'errored') finished.reject(readable.error);
         else {
           closeController(readable.controller);
           finished.resolve();
@@ -1357,7 +1357,7 @@
           errorIfNeeded(writable.controller, failure.error);
           unblockWrite(stream);
           finished.reject(failure.error);
-        } else if (writable.state === "errored") finished.reject(writable.error);
+        } else if (writable.state === 'errored') finished.reject(writable.error);
         else {
           errorIfNeeded(writable.controller, reason);
           unblockWrite(stream);
@@ -1368,7 +1368,7 @@
 
   class TransformStreamDefaultController {
     constructor(key) {
-      guard(key, "TransformStreamDefaultController");
+      guard(key, 'TransformStreamDefaultController');
     }
     get desiredSize() {
       return readableRoom(transformerSlots(this).stream.readable.controller);
@@ -1382,34 +1382,34 @@
     terminate() {
       const { stream } = transformerSlots(this);
       closeController(stream.readable.controller);
-      errorWritableSide(stream, new TypeError("the transform was terminated"));
+      errorWritableSide(stream, new TypeError('the transform was terminated'));
     }
   }
 
   const transformerSlots = (value) =>
-    slotsOf(value, TransformStreamDefaultController, "TransformStreamDefaultController");
+    slotsOf(value, TransformStreamDefaultController, 'TransformStreamDefaultController');
 
-  const transformSlots = (value) => slotsOf(value, TransformStream, "TransformStream");
+  const transformSlots = (value) => slotsOf(value, TransformStream, 'TransformStream');
 
   class TransformStream {
     constructor(transformer, writableStrategy, readableStrategy) {
-      const underlying = underlyingOf(transformer, "a transformer");
-      const writing = strategyOf(writableStrategy, "a strategy");
-      const reading = strategyOf(readableStrategy, "a strategy");
+      const underlying = underlyingOf(transformer, 'a transformer');
+      const writing = strategyOf(writableStrategy, 'a strategy');
+      const reading = strategyOf(readableStrategy, 'a strategy');
       if (underlying.readableType !== undefined || underlying.writableType !== undefined)
-        throw new RangeError("a transformer has no readableType or writableType");
+        throw new RangeError('a transformer has no readableType or writableType');
       const readingMark = waterMark(reading.highWaterMark, 0);
       const writingMark = waterMark(writing.highWaterMark, 1);
-      const start = methodOf(underlying, "start");
+      const start = methodOf(underlying, 'start');
       const facade = new TransformStreamDefaultController(ILLEGAL);
       const controller = { stream: undefined, finished: undefined };
-      const transform = algorithm(underlying, "transform", async (chunk) =>
+      const transform = algorithm(underlying, 'transform', async (chunk) =>
         enqueueTransform(controller, chunk),
       );
-      const flush = algorithm(underlying, "flush");
+      const flush = algorithm(underlying, 'flush');
       controller.transform = (chunk) => transform(chunk, facade);
       controller.flush = () => flush(facade);
-      controller.cancel = algorithm(underlying, "cancel");
+      controller.cancel = algorithm(underlying, 'cancel');
 
       const started = deferred();
       const stream = { controller, change: undefined, backpressure: undefined };
@@ -1467,7 +1467,7 @@
   for (const [name, type] of Object.entries(classes)) {
     Object.defineProperty(type.prototype, Symbol.toStringTag, { value: name, configurable: true });
     for (const key of Object.getOwnPropertyNames(type.prototype)) {
-      if (key === "constructor") continue;
+      if (key === 'constructor') continue;
       const descriptor = Object.getOwnPropertyDescriptor(type.prototype, key);
       Object.defineProperty(type.prototype, key, { ...descriptor, enumerable: true });
     }

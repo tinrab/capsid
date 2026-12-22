@@ -102,7 +102,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   Its copy service runs `capsid fs` operations as the copy owner, with no copy slot or receipt, since each operation is safe to repeat.
 - `capsid-builder`: the guest program that unpacks OCI images; the host never runs filesystem tools on image content.
 - `capsid-workspace`: the guest service behind shared workspaces.
-- `capsid-isolate`: the script host, which runs a project's JavaScript scripts in V8 isolates through the `v8` crate, with the Web APIs in `js/runtime.js` and the streams of the WHATWG standard in `js/streams.js`; bodies pass through it in pieces, over the channel in `body`; it reads scripts through the guest API, and reaches what a version binds in `env` there too, naming the script in `x-capsid-script`: buckets, KMS keys, certificate authorities, functions, its sandboxes, the project API as `env.CAPSID`, and the events its `event` handler takes.
+- `capsid-isolate`: the script host, which runs a project's JavaScript scripts in V8 isolates through the `v8` crate, with the runtime layer in `js/`: the Web APIs in `web.js`, the streams of the WHATWG standard in `streams.js`, the bindings of `env` in `bindings.js`, the instances of durables in `durables.js`, and the events of an invocation in `runtime.js`; bodies pass through it in pieces, over the channel in `body`; it reads scripts through the guest API, and reaches what a version binds in `env` there too, naming the script in `x-capsid-script`: buckets, KMS keys, certificate authorities, functions, its sandboxes, the project API as `env.CAPSID`, and the events its `event` handler takes.
   It is not a default member, since it links V8.
 
 ### Host primitives
