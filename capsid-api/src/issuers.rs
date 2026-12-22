@@ -21,12 +21,7 @@ async fn put(
     Path(name): Path<String>,
     Json(request): Json<PutIssuer>,
 ) -> Result<Json<Issuer>> {
-    state
-        .reply(control::Put {
-            name,
-            spec: request.spec,
-        })
-        .await
+    state.reply(control::Put { name, request }).await
 }
 
 async fn list(state: ApiState) -> Result<Json<Vec<Issuer>>> {
@@ -34,7 +29,7 @@ async fn list(state: ApiState) -> Result<Json<Vec<Issuer>>> {
 }
 
 async fn inspect(state: ApiState, Path(name): Path<String>) -> Result<Json<IssuerInspection>> {
-    state.reply(control::Inspect { name }).await
+    state.reply(control::Get { name }).await
 }
 
 async fn remove(state: ApiState, Path(name): Path<String>) -> Result<Json<Issuer>> {

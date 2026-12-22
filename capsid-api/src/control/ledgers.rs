@@ -1,27 +1,26 @@
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
-    LedgerId, Name, RequestId, Valid,
+    IdempotentRequest, LedgerId, Name, RequestId, Valid,
     ledger::{self, Ledger, SnapshotObject},
 };
 
 pub(crate) struct Create {
-    pub request_id: RequestId,
-    pub spec: ledger::Spec,
+    pub request: ledger::CreateRequest,
 }
 
 impl Request for Create {
     type Reply = Ledger;
 
     fn request_id(&self) -> Option<RequestId> {
-        Some(self.request_id)
+        Some(self.request.request_id)
     }
 
     fn run(self, context: Context<'_>) -> Result<Ledger> {
-        let spec = Valid::create(self.spec)?;
+        let spec = Valid::create(self.request.spec)?;
         Ok(context
             .store
-            .create_ledger(self.request_id, spec, context.wall)?)
+            .create_ledger(self.request.request_id, spec, context.wall)?)
     }
 }
 
@@ -50,20 +49,20 @@ impl Request for Get {
 pub(crate) struct Remove {
     pub target: String,
 
-    pub request_id: RequestId,
+    pub request: IdempotentRequest,
 }
 
 impl Request for Remove {
     type Reply = Ledger;
 
     fn request_id(&self) -> Option<RequestId> {
-        Some(self.request_id)
+        Some(self.request.request_id)
     }
 
     fn run(self, context: Context<'_>) -> Result<Ledger> {
         Ok(context
             .store
-            .remove_ledger(&self.target, self.request_id, context.wall)?)
+            .remove_ledger(&self.target, self.request.request_id, context.wall)?)
     }
 }
 

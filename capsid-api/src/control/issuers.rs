@@ -1,13 +1,11 @@
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
-use capsid_model::issuer::{
-    Credential, Issuer, IssuerInspection, IssuerSpec, validate_issuer_name,
-};
+use capsid_model::issuer::{Credential, Issuer, IssuerInspection, PutIssuer, validate_issuer_name};
 
 pub(crate) struct Put {
     pub name: String,
 
-    pub spec: IssuerSpec,
+    pub request: PutIssuer,
 }
 
 impl Request for Put {
@@ -15,7 +13,7 @@ impl Request for Put {
 
     fn run(self, context: Context<'_>) -> Result<Issuer> {
         validate_issuer_name(&self.name)?;
-        Ok(context.store.put_issuer(&self.name, self.spec)?)
+        Ok(context.store.put_issuer(&self.name, self.request.spec)?)
     }
 }
 
@@ -29,11 +27,11 @@ impl Request for List {
     }
 }
 
-pub(crate) struct Inspect {
+pub(crate) struct Get {
     pub name: String,
 }
 
-impl Request for Inspect {
+impl Request for Get {
     type Reply = IssuerInspection;
 
     fn run(self, context: Context<'_>) -> Result<IssuerInspection> {

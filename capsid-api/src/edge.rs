@@ -103,8 +103,8 @@ async fn set_acme(state: ApiState, Json(spec): Json<AcmeSpec>) -> Result<Json<Ac
     state.reply(control::SetAcme { spec }).await
 }
 
-async fn show_acme(state: ApiState) -> Result<Json<AcmeAccount>> {
-    state.reply(control::ShowAcme).await
+async fn get_acme(state: ApiState) -> Result<Json<AcmeAccount>> {
+    state.reply(control::GetAcme).await
 }
 
 async fn remove_acme(state: ApiState) -> Result<Json<AcmeAccount>> {
@@ -116,7 +116,7 @@ async fn certificates(state: ApiState) -> Result<Json<Vec<Certificate>>> {
 }
 
 async fn certificate(state: ApiState, Path(host): Path<String>) -> Result<Json<Certificate>> {
-    state.reply(control::ShowCertificate { host }).await
+    state.reply(control::GetCertificate { host }).await
 }
 
 pub(crate) fn routes() -> Routes {
@@ -125,7 +125,7 @@ pub(crate) fn routes() -> Routes {
         .route(
             route::ACME_ACCOUNT,
             CLUSTER_WIDE,
-            get(show_acme).post(set_acme),
+            get(get_acme).post(set_acme),
         )
         .route(route::ACME_ACCOUNT_REMOVE, CLUSTER_WIDE, post(remove_acme))
         .route(route::CERTIFICATE, CLUSTER_WIDE, get(certificate))

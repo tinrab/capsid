@@ -12,16 +12,16 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     // A Nix layer reads its archives from a dataset it inspects first.
     cases.hidden(
         &[route::DATASET, route::NIX_LAYERS],
-        dispatch(datasets::Inspect { target: target() }, core),
+        dispatch(datasets::Get { target: target() }, core),
     );
     let share = datasets::Share {
         target: target(),
-        shared: true,
+        request: dataset::ShareRequest { shared: true },
     };
     cases.hidden(&[route::DATASET_SHARE], dispatch(share, core));
     let remove = datasets::Remove {
         target: target(),
-        version: None,
+        request: dataset::RemoveRequest { version: None },
     };
     cases.hidden(&[route::DATASET_REMOVE], dispatch(remove, core));
     let check = datasets::Check {

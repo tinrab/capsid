@@ -28,9 +28,9 @@ fn added(seal: &NewSeal<'_>, shares: &[Share]) -> Added {
     }
 }
 
-pub(crate) struct Inspect;
+pub(crate) struct Get;
 
-impl Request for Inspect {
+impl Request for Get {
     type Reply = Status;
 
     fn run(self, context: Context<'_>) -> Result<Status> {

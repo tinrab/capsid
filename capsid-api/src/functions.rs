@@ -94,7 +94,8 @@ async fn answers(
     Json(mut request): Json<AnswersRequest>,
 ) -> Result<Json<Vec<Answer>>> {
     let caller = state.caller()?.clone();
-    let (function, readable) = state.call(control::Find { target, caller }).await?;
+    let control::Found { function, readable } =
+        state.call(control::Find { caller, target }).await?;
     let deadline = Instant::now() + Duration::from_millis(request.wait_ms);
     loop {
         let mut changes = state.commits.calls(function);
@@ -120,7 +121,8 @@ async fn stream(
     Json(request): Json<StreamRequest>,
 ) -> Result<Json<StreamPage>> {
     let caller = state.caller()?.clone();
-    let (function, readable) = state.call(control::Find { target, caller }).await?;
+    let control::Found { function, readable } =
+        state.call(control::Find { caller, target }).await?;
     let deadline = Instant::now() + Duration::from_millis(request.wait_ms);
     loop {
         let mut changes = state.commits.calls(function);
@@ -159,7 +161,7 @@ async fn keep_part(
     Json(part): Json<Part>,
 ) -> Result<Json<KeptPart>> {
     let caller = state.caller()?.clone();
-    state.call(control::Find { target, caller }).await?;
+    state.call(control::Find { caller, target }).await?;
     state.reply(control::KeepPart { part }).await
 }
 
@@ -169,7 +171,8 @@ async fn result_part(
     Json(request): Json<PartRequest>,
 ) -> Result<Json<Part>> {
     let caller = state.caller()?.clone();
-    let (function, readable) = state.call(control::Find { target, caller }).await?;
+    let control::Found { function, readable } =
+        state.call(control::Find { caller, target }).await?;
     state
         .reply(control::ResultPart {
             function,
@@ -185,7 +188,8 @@ async fn cancel(
     Json(request): Json<CancelRequest>,
 ) -> Result<Json<()>> {
     let caller = state.caller()?.clone();
-    let (function, readable) = state.call(control::Find { target, caller }).await?;
+    let control::Found { function, readable } =
+        state.call(control::Find { caller, target }).await?;
     state
         .reply(control::Cancel {
             function,
@@ -201,7 +205,8 @@ async fn send(
     Json(request): Json<SendRequest>,
 ) -> Result<Json<()>> {
     let caller = state.caller()?.clone();
-    let (function, readable) = state.call(control::Find { target, caller }).await?;
+    let control::Found { function, readable } =
+        state.call(control::Find { caller, target }).await?;
     state
         .reply(control::Send {
             function,

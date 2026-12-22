@@ -7,10 +7,10 @@ use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_model::{
     IMAGE_ALIAS, RegistryReference, RequestId, Runtime, Selector,
-    api::{CacheUsage, CommitRequest, ShareRequest, route},
+    api::{CacheUsage, CommitRequest, route},
     image::{
         Availability, CatalogEntry, ImageInspection, ImportRequest, Preparation, PushReceipt,
-        PushRequest, State as PreparationState,
+        PushRequest, ShareRequest, State as PreparationState,
         prune::{self, PruneOperation, PruneRequest},
         pull::{self, PullOperation, PullRequest},
     },
@@ -177,10 +177,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             push(client, name, reference, output).await
         }
         Command::Image(ImageCommand::Share { name, with }) => {
-            let request = ShareRequest {
-                name: Some(name),
-                share: with,
-            };
+            let request = ShareRequest { name, share: with };
             let image: ImageInspection = client.post(route::IMAGE_SHARES, &request).await?;
             output.describe(&image)?;
             Ok(ExitCode::SUCCESS)

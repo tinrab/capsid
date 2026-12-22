@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, Error, Instance, InstanceSpec, NodeId, Operation, ProjectId, RequestId, Result,
-    RunSpec, Runtime, RuntimeMode, SecretReference, Selector, bundle, execution, function,
-    job::group, pool, project::Share, workload,
+    RunSpec, Runtime, RuntimeMode, SecretReference, Selector, TransferId, bundle, execution,
+    function, job::group, pool, time::UnixMillis, workload,
 };
 
 pub const VERSION: u32 = 1;
@@ -512,16 +512,16 @@ pub struct RegistryLogout {
     pub removed: bool,
 }
 
-// Shares an image name of the selected project with the projects below it or
-// with every project, or makes it private again.
+// What a daemon has of an uploaded artifact, and until when the transfer
+// keeps it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct ShareRequest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
+pub struct ArtifactReceipt {
+    pub artifact: ContentDigest,
 
-    pub share: Share,
+    pub transfer: TransferId,
+
+    pub expires_at: UnixMillis,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

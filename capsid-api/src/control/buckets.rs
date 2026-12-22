@@ -3,8 +3,8 @@ use capsid_error::Result;
 use capsid_model::{
     NodeId, RequestId,
     bucket::{
-        Bucket, Conditions, CopyObject, CreateRequest, Inspection, ListQuery, Listing, Object,
-        Write,
+        Bucket, Conditions, CopyRequest, CreateRequest, Inspection, ListQuery, Listing, Object,
+        PutRequest,
     },
     kind::Owned,
 };
@@ -46,11 +46,11 @@ impl Request for List {
     }
 }
 
-pub(crate) struct Inspect {
+pub(crate) struct Get {
     pub target: String,
 }
 
-impl Request for Inspect {
+impl Request for Get {
     type Reply = Inspection;
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
@@ -107,9 +107,7 @@ impl Request for Admit {
 pub(crate) struct Put {
     pub target: String,
 
-    pub request_id: Option<RequestId>,
-
-    pub write: Write,
+    pub request: PutRequest,
 
     pub holders: Vec<NodeId>,
 }
@@ -118,15 +116,15 @@ impl Request for Put {
     type Reply = Object;
 
     fn request_id(&self) -> Option<RequestId> {
-        self.request_id
+        self.request.request_id
     }
 
     fn run(self, context: Context<'_>) -> Result<Object> {
         Ok(context.store.put_object(
             &self.target,
-            &self.write,
+            &self.request.write,
             &self.holders,
-            self.request_id,
+            self.request.request_id,
             context.wall,
         )?)
     }
@@ -135,22 +133,21 @@ impl Request for Put {
 pub(crate) struct Duplicate {
     pub target: String,
 
-    pub request_id: Option<RequestId>,
-
-    pub copy: CopyObject,
+    pub request: CopyRequest,
 }
 
 impl Request for Duplicate {
     type Reply = Object;
 
     fn request_id(&self) -> Option<RequestId> {
-        self.request_id
+        self.request.request_id
     }
 
     fn run(self, context: Context<'_>) -> Result<Object> {
+        let CopyRequest { request_id, copy } = self.request;
         Ok(context
             .store
-            .copy_object(&self.target, &self.copy, self.request_id, context.wall)?)
+            .copy_object(&self.target, &copy, request_id, context.wall)?)
     }
 }
 

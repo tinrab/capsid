@@ -13,7 +13,7 @@ use capsid_cluster_registry::relay;
 use capsid_error::{Error, Result};
 use capsid_identity::{ControlTransport, Identity, Info};
 use capsid_model::{
-    ClusterId, IdempotentRequest, Name, NodeId, Validate,
+    ClusterId, IdempotentRequest, Name, NodeId,
     api::{Revocation, SshHostKey, route},
     cluster::{Endpoint, Role},
     drain::{DrainRequest, Inspection as Drain, Mode},
@@ -136,7 +136,7 @@ async fn addresses(state: ApiState) -> Result<Json<Vec<AddressInspection>>> {
 }
 
 async fn address(state: ApiState, Path(target): Path<String>) -> Result<Json<AddressInspection>> {
-    state.reply(addresses::Inspect { target }).await
+    state.reply(addresses::Get { target }).await
 }
 
 async fn put_address(
@@ -158,22 +158,7 @@ async fn withdraw_gpu(
     state: ApiState,
     Json(withdrawal): Json<Withdrawal>,
 ) -> Result<Json<Withdrawal>> {
-    withdrawal.validate()?;
-    let nodes = state.cluster.nodes().await?;
-    let node = nodes
-        .iter()
-        .find(|node| {
-            node.report.as_ref().is_some_and(|report| {
-                report
-                    .capacity
-                    .gpus
-                    .iter()
-                    .any(|gpu| gpu.uuid == withdrawal.uuid)
-            })
-        })
-        .ok_or_else(|| Error::not_found("no worker reports this GPU"))?
-        .id;
-    state.reply(control::WithdrawGpu { node, withdrawal }).await
+    state.reply(control::WithdrawGpu { withdrawal }).await
 }
 
 async fn require_drain_node(state: &ApiState, node: NodeId) -> Result<()> {
@@ -271,12 +256,7 @@ async fn forget(
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<LostWorker>> {
     state.cluster.forget(node).await?;
-    state
-        .reply(control::Forget {
-            node,
-            request_id: request.request_id,
-        })
-        .await
+    state.reply(control::Forget { node, request }).await
 }
 
 async fn recover(

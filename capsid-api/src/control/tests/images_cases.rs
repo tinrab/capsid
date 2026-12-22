@@ -19,8 +19,10 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         dispatch(
             images::Share {
                 caller: world.caller.clone(),
-                name: "local".into(),
-                share: project::Share::Subtree,
+                request: ShareRequest {
+                    name: "local".into(),
+                    share: project::Share::Subtree,
+                },
             },
             &mut world.core,
         ),

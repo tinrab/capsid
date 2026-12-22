@@ -57,12 +57,7 @@ async fn remove(
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Workspace>> {
-    state
-        .reply(control::Remove {
-            target,
-            request_id: request.request_id,
-        })
-        .await
+    state.reply(control::Remove { target, request }).await
 }
 
 pub(crate) fn routes() -> Routes {

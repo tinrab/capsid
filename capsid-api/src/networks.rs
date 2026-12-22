@@ -18,12 +18,7 @@ use crate::{
 };
 
 async fn create(state: ApiState, Json(request): Json<CreateRequest>) -> Result<Json<Network>> {
-    state
-        .reply(control::Create {
-            request_id: request.request_id,
-            spec: request.spec,
-        })
-        .await
+    state.reply(control::Create { request }).await
 }
 
 async fn list(state: ApiState) -> Result<Json<Vec<Network>>> {

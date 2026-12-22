@@ -17,12 +17,7 @@ use crate::{
 };
 
 async fn create(state: ApiState, Json(request): Json<CreateRequest>) -> Result<Json<Fault>> {
-    state
-        .reply(control::Create {
-            request_id: request.request_id,
-            spec: request.spec,
-        })
-        .await
+    state.reply(control::Create { request }).await
 }
 
 async fn list(state: ApiState) -> Result<Json<Vec<Fault>>> {
@@ -30,7 +25,7 @@ async fn list(state: ApiState) -> Result<Json<Vec<Fault>>> {
 }
 
 async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Fault>> {
-    state.reply(control::Inspect { target }).await
+    state.reply(control::Get { target }).await
 }
 
 async fn remove(state: ApiState, Path(target): Path<String>) -> Result<Json<Fault>> {

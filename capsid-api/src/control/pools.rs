@@ -138,11 +138,11 @@ impl Claim {
     }
 }
 
-pub(crate) struct ClaimStatus {
+pub(crate) struct GetClaim {
     pub target: String,
 }
 
-impl Request for ClaimStatus {
+impl Request for GetClaim {
     type Reply = PoolClaim;
 
     fn run(self, context: Context<'_>) -> Result<PoolClaim> {

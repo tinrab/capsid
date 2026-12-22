@@ -63,7 +63,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     let claimed = || world.claim.id.to_string();
     cases.hidden(
         &[route::CLAIM],
-        dispatch(pools::ClaimStatus { target: claimed() }, &mut world.core),
+        dispatch(pools::GetClaim { target: claimed() }, &mut world.core),
     );
     cases.hidden(
         &[route::CLAIM_CANCEL],

@@ -1,7 +1,7 @@
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    RequestId, Validate,
+    RequestId, Valid,
     access::{
         AccessQuery, Action, GrantRequest, Object, ObjectKind, ObjectTarget, PutRoleRequest,
         Relationship, RevokeRequest, Role, SubjectTarget, Verb,
@@ -69,7 +69,7 @@ impl Request for Grant {
 
     fn run(self, context: Context<'_>) -> Result<Relationship> {
         let Self { caller, request } = self;
-        request.validate()?;
+        let request = Valid::create(request)?.into_inner();
         let store = context.store;
         let now = context.wall;
         let resolved = resolve(store, &caller, &request.object, now)?;
@@ -213,12 +213,12 @@ impl Request for PutRole {
     type Reply = Role;
 
     fn run(self, context: Context<'_>) -> Result<Role> {
-        self.request.validate()?;
+        let request = Valid::create(self.request)?.into_inner();
         let owner = owner_for(&context, &self.caller, self.owner.as_deref(), ROLE_WRITE)?;
         let role = Role {
-            name: self.request.name,
+            name: request.name,
             owner,
-            actions: self.request.actions,
+            actions: request.actions,
             built_in: false,
         };
         Ok(context.store.put_role(owner, &role)?)

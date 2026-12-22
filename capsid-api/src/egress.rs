@@ -76,20 +76,7 @@ async fn list(state: ApiState, Query(page): Query<Page>) -> Result<Json<Vec<Entr
 }
 
 async fn put(state: ApiState, Json(request): Json<PutRequest>) -> Result<Json<Entry>> {
-    let PutRequest {
-        request_id,
-        name,
-        expected,
-        definition,
-    } = request;
-    state
-        .reply(control::Put {
-            request_id,
-            name,
-            expected,
-            definition,
-        })
-        .await
+    state.reply(control::Put { request }).await
 }
 
 async fn remove(state: ApiState, Json(request): Json<RemoveRequest>) -> Result<Json<Entry>> {
@@ -97,7 +84,7 @@ async fn remove(state: ApiState, Json(request): Json<RemoveRequest>) -> Result<J
 }
 
 async fn inspect(state: ApiState, Path(name): Path<String>) -> Result<Json<Entry>> {
-    state.reply(control::Named { name }).await
+    state.reply(control::Get { name }).await
 }
 
 async fn revision(

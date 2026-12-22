@@ -2,9 +2,9 @@ use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::{
     RegistryReference, Runtime,
-    api::{ShareRequest, route},
+    api::route,
     dev::{LOCK, Lock},
-    image::{CatalogEntry, ImageInspection, steps::step_image},
+    image::{CatalogEntry, ImageInspection, ShareRequest, steps::step_image},
     project::Share,
 };
 use capsid_protocol::ContentDigest;
@@ -84,7 +84,7 @@ pub(crate) async fn build(
     committed.extend(built.committed);
     for image in committed {
         let request = ShareRequest {
-            name: Some(image),
+            name: image,
             share: Share::Subtree,
         };
         let _: ImageInspection = client.post(route::IMAGE_SHARES, &request).await?;

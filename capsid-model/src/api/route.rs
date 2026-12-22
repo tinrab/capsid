@@ -220,7 +220,6 @@ routes! {
         BUNDLE, bundle = "/v1/bundles/{id}" (id);
         BUNDLE_REMOVE, bundle_remove = "/v1/bundles/{id}/remove" (id);
         CACHE_PRUNE, cache_prune = "/v1/cache/prunes/{id}" (id);
-        TRANSFER_RELEASE, transfer_release = "/v1/transfers/{id}/release" (id);
 
         CHECKPOINT, checkpoint = "/v1/checkpoints/{target}" (target);
         CHECKPOINT_RESTORE, checkpoint_restore = "/v1/checkpoints/{target}/restore" (target);

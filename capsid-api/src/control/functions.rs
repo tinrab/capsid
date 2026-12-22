@@ -145,15 +145,21 @@ impl Request for Submit {
 
 // A function that the caller may call, and which of its calls it may see.
 pub(crate) struct Find {
-    pub target: String,
-
     pub caller: Caller,
+
+    pub target: String,
+}
+
+pub(crate) struct Found {
+    pub function: FunctionId,
+
+    pub readable: Readable,
 }
 
 impl Request for Find {
-    type Reply = (FunctionId, Readable);
+    type Reply = Found;
 
-    fn run(self, context: Context<'_>) -> Result<(FunctionId, Readable)> {
+    fn run(self, context: Context<'_>) -> Result<Found> {
         let function = context.store.find_callable_function(&self.target)?;
         let output = Action::new(ObjectKind::Function, Verb::Output);
         let object = Object {
@@ -174,7 +180,10 @@ impl Request for Find {
                 _ => Readable::Own(caller.principal.clone()),
             }
         };
-        Ok((function.id, readable))
+        Ok(Found {
+            function: function.id,
+            readable,
+        })
     }
 }
 
@@ -285,10 +294,10 @@ impl Request for Cancel {
     type Reply = ();
 
     fn run(self, context: Context<'_>) -> Result<()> {
-        self.request.validate()?;
+        let request = Valid::create(self.request)?;
         Ok(context.store.cancel_calls(
             self.function,
-            &self.request.calls,
+            &request.calls,
             &self.readable,
             context.wall,
         )?)

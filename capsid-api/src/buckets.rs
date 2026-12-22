@@ -46,7 +46,7 @@ async fn list(state: ApiState) -> Result<Json<Vec<Bucket>>> {
 }
 
 async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Inspection>> {
-    state.reply(control::Inspect { target }).await
+    state.reply(control::Get { target }).await
 }
 
 async fn remove(
@@ -120,7 +120,8 @@ async fn put_object(
     Path(target): Path<String>,
     Json(request): Json<PutRequest>,
 ) -> Result<Json<Object>> {
-    let PutRequest { request_id, write } = request;
+    let write = &request.write;
+    // The blob spreads to its holders before the object is written.
     write.validate()?;
     let (bucket, chosen) = state
         .call(control::Admit {
@@ -140,8 +141,7 @@ async fn put_object(
     state
         .reply(control::Put {
             target,
-            request_id,
-            write,
+            request,
             holders,
         })
         .await
@@ -258,13 +258,7 @@ async fn copy_object(
     Path(target): Path<String>,
     Json(request): Json<CopyRequest>,
 ) -> Result<Json<Object>> {
-    state
-        .reply(control::Duplicate {
-            target,
-            request_id: request.request_id,
-            copy: request.copy,
-        })
-        .await
+    state.reply(control::Duplicate { target, request }).await
 }
 
 async fn list_objects(

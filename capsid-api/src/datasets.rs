@@ -43,7 +43,7 @@ async fn list(state: ApiState) -> Result<Json<Vec<Dataset>>> {
 }
 
 async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Inspection>> {
-    state.reply(control::Inspect { target }).await
+    state.reply(control::Get { target }).await
 }
 
 async fn share(
@@ -51,12 +51,7 @@ async fn share(
     Path(target): Path<String>,
     Json(request): Json<ShareRequest>,
 ) -> Result<Json<Dataset>> {
-    state
-        .reply(control::Share {
-            target,
-            shared: request.shared,
-        })
-        .await
+    state.reply(control::Share { target, request }).await
 }
 
 async fn remove(
@@ -64,12 +59,7 @@ async fn remove(
     Path(target): Path<String>,
     Json(request): Json<RemoveRequest>,
 ) -> Result<Json<Dataset>> {
-    state
-        .reply(control::Remove {
-            target,
-            version: request.version,
-        })
-        .await
+    state.reply(control::Remove { target, request }).await
 }
 
 // The files of the new version that were not sent yet.
@@ -78,8 +68,10 @@ async fn missing(
     Path(target): Path<String>,
     Json(manifest): Json<Manifest>,
 ) -> Result<Json<Vec<Missing>>> {
-    manifest.validate()?;
-    let (record, manifest) = state.call(control::Check { target, manifest }).await?;
+    let control::Checked {
+        dataset: record,
+        manifest,
+    } = state.call(control::Check { target, manifest }).await?;
     let root = Arc::clone(&state.root);
     let missing =
         task::spawn_blocking(move || dataset::missing(&root, record.project, &manifest)).await??;
@@ -93,7 +85,10 @@ async fn receive(
     Query(file): Query<Missing>,
     body: Body,
 ) -> Result<Json<u64>> {
-    let (record, most) = state
+    let control::Admitted {
+        dataset: record,
+        most,
+    } = state
         .call(control::Receive {
             target,
             file: file.clone(),
@@ -120,7 +115,7 @@ pub(crate) async fn version(
     target: String,
     manifest: ContentDigest,
 ) -> Result<dataset::Key> {
-    let found: Inspection = state.call(control::Inspect { target }).await?;
+    let found: Inspection = state.call(control::Get { target }).await?;
     if !found
         .versions
         .iter()
@@ -156,6 +151,7 @@ async fn publish(
     Path(target): Path<String>,
     Json(request): Json<PublishRequest>,
 ) -> Result<Json<Version>> {
+    // The manifest is stored before the version that names it.
     request.manifest.validate()?;
     let record = state.call(control::Find { target }).await?;
     let root = Arc::clone(&state.root);

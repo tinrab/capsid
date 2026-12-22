@@ -21,12 +21,7 @@ async fn put(
     Path(name): Path<String>,
     Json(request): Json<PutHook>,
 ) -> Result<Json<Hook>> {
-    state
-        .reply(control::Put {
-            name,
-            spec: request.spec,
-        })
-        .await
+    state.reply(control::Put { name, request }).await
 }
 
 async fn list(state: ApiState) -> Result<Json<Vec<Hook>>> {

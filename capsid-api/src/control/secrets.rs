@@ -48,11 +48,11 @@ impl Request for List {
     }
 }
 
-pub(crate) struct Inspect {
+pub(crate) struct Get {
     pub name: String,
 }
 
-impl Request for Inspect {
+impl Request for Get {
     type Reply = SecretInspection;
 
     fn run(self, context: Context<'_>) -> Result<SecretInspection> {

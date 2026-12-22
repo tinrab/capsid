@@ -7,7 +7,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     cases.empty(&[route::BUCKETS], dispatch(buckets::List, core))?;
     cases.hidden(
         &[route::BUCKET],
-        dispatch(buckets::Inspect { target: target() }, core),
+        dispatch(buckets::Get { target: target() }, core),
     );
     let remove = buckets::Remove {
         target: target(),
@@ -22,14 +22,16 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     cases.hidden(&[route::BUCKET_BLOBS], dispatch(admit, core));
     let put = buckets::Put {
         target: target(),
-        request_id: None,
-        write: bucket::Write {
-            key: key(),
-            digest: ContentDigest::of(b"b"),
-            bytes: 1,
-            content_type: bucket::DEFAULT_CONTENT_TYPE.to_owned(),
-            metadata: Default::default(),
-            conditions: Default::default(),
+        request: bucket::PutRequest {
+            request_id: None,
+            write: bucket::Write {
+                key: key(),
+                digest: ContentDigest::of(b"b"),
+                bytes: 1,
+                content_type: bucket::DEFAULT_CONTENT_TYPE.to_owned(),
+                metadata: Default::default(),
+                conditions: Default::default(),
+            },
         },
         holders: Vec::new(),
     };
@@ -47,14 +49,16 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     cases.hidden(&[route::BUCKET_OBJECTS], dispatch(delete, core));
     let copy = buckets::Duplicate {
         target: target(),
-        request_id: None,
-        copy: bucket::CopyObject {
-            source_bucket: valid_name("reports"),
-            source_key: key(),
-            key: "b.txt".to_owned(),
-            content_type: None,
-            metadata: None,
-            conditions: Default::default(),
+        request: bucket::CopyRequest {
+            request_id: None,
+            copy: bucket::CopyObject {
+                source_bucket: valid_name("reports"),
+                source_key: key(),
+                key: "b.txt".to_owned(),
+                content_type: None,
+                metadata: None,
+                conditions: Default::default(),
+            },
         },
     };
     cases.hidden(&[route::BUCKET_COPY], dispatch(copy, core));

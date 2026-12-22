@@ -1,7 +1,7 @@
 use capsid_controller::{Context, InstanceUse, Request};
 use capsid_error::Result;
 use capsid_model::{
-    RequestId, WorkspaceAttachmentId,
+    IdempotentRequest, RequestId, WorkspaceAttachmentId,
     workspace::{AttachRequest, Attachment, CreateRequest, DetachRequest, Inspection, Workspace},
 };
 
@@ -98,19 +98,19 @@ impl Request for Detach {
 pub(crate) struct Remove {
     pub target: String,
 
-    pub request_id: RequestId,
+    pub request: IdempotentRequest,
 }
 
 impl Request for Remove {
     type Reply = Workspace;
 
     fn request_id(&self) -> Option<RequestId> {
-        Some(self.request_id)
+        Some(self.request.request_id)
     }
 
     fn run(self, context: Context<'_>) -> Result<Workspace> {
         Ok(context
             .store
-            .remove_workspace(&self.target, self.request_id)?)
+            .remove_workspace(&self.target, self.request.request_id)?)
     }
 }

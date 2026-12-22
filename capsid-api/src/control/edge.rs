@@ -2,7 +2,7 @@ use capsid_cluster_registry::placement::edge_tls;
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    ApiKeyId, Name, RequestId, Valid, Validate as _,
+    ApiKeyId, Name, RequestId, Valid,
     access::{Action, Object, ObjectKind, Verb},
     certificate::{AcmeAccount, AcmeSpec, Certificate},
     edge::{
@@ -197,7 +197,7 @@ impl Request for CreateKey {
             name,
             grant,
         } = self.request;
-        grant.validate()?;
+        let grant = Valid::create(grant)?.into_inner();
         let secret = format!("{KEY_PREFIX}{}", new_secret()?);
         let key = ApiKey {
             id: ApiKeyId::new(),
@@ -240,9 +240,9 @@ impl Request for SetAcme {
     }
 }
 
-pub(crate) struct ShowAcme;
+pub(crate) struct GetAcme;
 
-impl Request for ShowAcme {
+impl Request for GetAcme {
     type Reply = AcmeAccount;
 
     fn run(self, context: Context<'_>) -> Result<AcmeAccount> {
@@ -278,11 +278,11 @@ impl Request for Certificates {
     }
 }
 
-pub(crate) struct ShowCertificate {
+pub(crate) struct GetCertificate {
     pub host: String,
 }
 
-impl Request for ShowCertificate {
+impl Request for GetCertificate {
     type Reply = Certificate;
 
     fn run(self, context: Context<'_>) -> Result<Certificate> {

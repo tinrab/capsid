@@ -2,26 +2,25 @@ use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
     FaultId, RequestId, Valid,
-    fault::{Fault, Spec},
+    fault::{CreateRequest, Fault},
 };
 
 pub(crate) struct Create {
-    pub request_id: RequestId,
-    pub spec: Spec,
+    pub request: CreateRequest,
 }
 
 impl Request for Create {
     type Reply = Fault;
 
     fn request_id(&self) -> Option<RequestId> {
-        Some(self.request_id)
+        Some(self.request.request_id)
     }
 
     fn run(self, context: Context<'_>) -> Result<Fault> {
-        let spec = Valid::create(self.spec)?;
+        let spec = Valid::create(self.request.spec)?;
         Ok(context
             .store
-            .create_fault(self.request_id, spec, context.wall)?)
+            .create_fault(self.request.request_id, spec, context.wall)?)
     }
 }
 
@@ -41,11 +40,11 @@ fn id(target: &str) -> Result<FaultId> {
         .map_err(|error| Error::invalid("a fault is named by its ID").with_source(error))
 }
 
-pub(crate) struct Inspect {
+pub(crate) struct Get {
     pub target: String,
 }
 
-impl Request for Inspect {
+impl Request for Get {
     type Reply = Fault;
 
     fn run(self, context: Context<'_>) -> Result<Fault> {

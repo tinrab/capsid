@@ -60,7 +60,7 @@ async fn list(state: ApiState) -> Result<Json<Vec<SecretMetadata>>> {
 }
 
 async fn inspect(state: ApiState, Path(name): Path<String>) -> Result<Json<SecretInspection>> {
-    state.reply(control::Inspect { name }).await
+    state.reply(control::Get { name }).await
 }
 
 async fn remove(state: ApiState, Path(name): Path<String>) -> Result<Json<SecretMetadata>> {

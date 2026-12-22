@@ -3,7 +3,7 @@ use capsid_error::Result;
 use capsid_model::{
     CustomObjectId, RequestId, ScriptId,
     access::{Action, Object, ObjectKind, Verb},
-    kind::{ApplyObject, CustomObject, Kind, KindSpec, Owned},
+    kind::{self, ApplyObject, CustomObject, Kind, Owned, PutKind},
 };
 use capsid_store::ControllerStore;
 
@@ -41,7 +41,7 @@ impl Owner {
 pub(crate) struct Put {
     pub name: String,
 
-    pub spec: KindSpec,
+    pub request: PutKind,
 }
 
 impl Request for Put {
@@ -50,7 +50,7 @@ impl Request for Put {
     fn run(self, context: Context<'_>) -> Result<Kind> {
         Ok(context
             .store
-            .put_kind(&self.name, self.spec, context.wall)?)
+            .put_kind(&self.name, self.request.spec, context.wall)?)
     }
 }
 
@@ -140,13 +140,13 @@ impl Request for ListObjects {
 }
 
 pub(crate) struct RemoveObject {
+    pub caller: Caller,
+
     pub kind: String,
 
     pub name: String,
 
-    pub force: bool,
-
-    pub caller: Caller,
+    pub request: kind::RemoveObject,
 }
 
 impl Request for RemoveObject {
@@ -155,7 +155,8 @@ impl Request for RemoveObject {
     // Dropping the finalizers is for the platform whose script is gone, so it
     // takes `kind.write` on the kind in the project that declares it.
     fn run(self, context: Context<'_>) -> Result<CustomObject> {
-        if self.force {
+        let force = self.request.force;
+        if force {
             let kind = context.store.find_kind(&self.kind)?;
             let object = Object {
                 kind: ObjectKind::Kind,
@@ -173,6 +174,6 @@ impl Request for RemoveObject {
 
         Ok(context
             .store
-            .remove_custom_object(&self.kind, &self.name, self.force, context.wall)?)
+            .remove_custom_object(&self.kind, &self.name, force, context.wall)?)
     }
 }

@@ -2,8 +2,7 @@ use capsid_cluster_registry::placement::restore_candidates;
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    DesiredState, IdempotentRequest, InstanceSpec, ObservedState, OperationKind, RequestId,
-    Validate,
+    DesiredState, IdempotentRequest, InstanceSpec, ObservedState, OperationKind, RequestId, Valid,
     api::Creation,
     checkpoint::{self, Checkpoint, ForkRequest, Purpose, RestoreReply, State},
     private_network::Attachment,
@@ -162,8 +161,7 @@ impl Request for Fork {
         let mut template = manifest.spec.clone();
         let placed = placement.is_some();
         if let Some(rules) = placement {
-            rules.validate()?;
-            template.placement = rules;
+            template.placement = Valid::create(rules)?.into_inner();
         }
 
         template.private_network = attachment(context.store, &template, network.as_deref())?;

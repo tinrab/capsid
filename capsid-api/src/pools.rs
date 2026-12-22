@@ -58,7 +58,7 @@ async fn claim(
 }
 
 async fn inspect_claim(state: ApiState, Path(target): Path<String>) -> Result<Json<Claim>> {
-    state.reply(control::ClaimStatus { target }).await
+    state.reply(control::GetClaim { target }).await
 }
 
 async fn cancel_claim(state: ApiState, Path(target): Path<String>) -> Result<Json<Claim>> {

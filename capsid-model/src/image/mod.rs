@@ -110,6 +110,17 @@ pub struct PushRequest {
     pub reference: RegistryReference,
 }
 
+// Shares an image name of the selected project with the projects below it or
+// with every project, or makes it private again.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ShareRequest {
+    pub name: String,
+
+    pub share: Share,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]

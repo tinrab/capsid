@@ -25,7 +25,7 @@ async fn list(state: ApiState) -> Result<Json<Vec<KmsKey>>> {
 }
 
 async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<KmsKey>> {
-    state.reply(control::Inspect { target }).await
+    state.reply(control::Get { target }).await
 }
 
 async fn update(

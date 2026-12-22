@@ -8,7 +8,8 @@ use capsid_model::{
     PreparationId, RegistryReference, RequestId, Runtime, TransferId,
     access::{Action, Object, ObjectKind, Verb},
     image::{
-        AssetImage, CatalogEntry, ImageInspection, ImportRequest, ObjectSpec, Preparation, State,
+        AssetImage, BuildImageRequest, CatalogEntry, ImageInspection, ImportRequest, ObjectSpec,
+        Preparation, ShareRequest, State,
         prune::{PruneOperation, PruneRequest},
         pull::{PullOperation, PullRequest},
     },
@@ -156,25 +157,24 @@ impl Request for List {
 pub(crate) struct Share {
     pub caller: Caller,
 
-    pub name: String,
-
-    pub share: project::Share,
+    pub request: ShareRequest,
 }
 
 impl Request for Share {
     type Reply = ImageInspection;
 
     fn run(self, context: Context<'_>) -> Result<ImageInspection> {
-        if self.share == project::Share::Cluster {
+        let ShareRequest { name, share } = self.request;
+        if share == project::Share::Cluster {
             let write = Action::new(ObjectKind::Image, Verb::Write);
             self.caller
                 .require(context.store, write, &Object::cluster(), None, context.wall)?;
         }
 
         let project = context.store.project();
-        context.images.share(project, &self.name, self.share)?;
+        context.images.share(project, &name, share)?;
         let lineage = context.store.lineage(project)?;
-        context.images.inspection(&lineage, &self.name)
+        context.images.inspection(&lineage, &name)
     }
 }
 
@@ -233,19 +233,17 @@ impl Request for Archive {
     }
 }
 
-// An image's source archive with the registry client and the project's
-// login that upload it.
 // The image `capsid build` runs, prepared in the caller's project from the
 // daemon's assets on first use.
 pub(crate) struct BuildImage {
-    pub request_id: RequestId,
+    pub request: BuildImageRequest,
 }
 
 impl Request for BuildImage {
     type Reply = Preparation;
 
     fn request_id(&self) -> Option<RequestId> {
-        Some(self.request_id)
+        Some(self.request.request_id)
     }
 
     fn run(self, context: Context<'_>) -> Result<Preparation> {
@@ -253,7 +251,7 @@ impl Request for BuildImage {
             AssetImage::Build,
             context.store.project(),
             Runtime::Firecracker,
-            self.request_id,
+            self.request.request_id,
         )
     }
 }
@@ -264,6 +262,8 @@ pub(crate) struct Push {
     pub reference: RegistryReference,
 }
 
+// An image's source archive with the registry client and the project's
+// login that upload it.
 pub(crate) struct PushSource {
     pub source: ArchiveSource,
 

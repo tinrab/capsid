@@ -4,27 +4,28 @@ use capsid_error::Result;
 use capsid_model::{
     IdempotentRequest, RequestId, Valid,
     job::group::{self, Inspection},
-    workload::{self, Spec},
+    workload,
 };
 use capsid_workload::inspect;
 
 use crate::control::secrets::require_no_restart;
 
 pub(crate) struct Create {
-    pub request_id: RequestId,
-    pub spec: group::Spec,
+    pub request: group::CreateRequest,
 }
 
 impl Request for Create {
     type Reply = Inspection;
 
     fn request_id(&self) -> Option<RequestId> {
-        Some(self.request_id)
+        Some(self.request.request_id)
     }
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
-        let spec = Valid::create(self.spec)?;
-        let group = context.store.create_job_group(self.request_id, spec)?;
+        let spec = Valid::create(self.request.spec)?;
+        let group = context
+            .store
+            .create_job_group(self.request.request_id, spec)?;
         Ok(context.store.inspect_job_group(group.id)?)
     }
 }
@@ -56,9 +57,7 @@ impl Request for Get {
 pub(crate) struct Submit {
     pub target: String,
 
-    pub request_id: RequestId,
-
-    pub spec: Spec,
+    pub request: group::SubmitRequest,
 }
 
 impl Request for Submit {
@@ -67,16 +66,13 @@ impl Request for Submit {
     const ADMITS_RESOURCES: bool = true;
 
     fn request_id(&self) -> Option<RequestId> {
-        Some(self.request_id)
+        Some(self.request.request_id)
     }
 
     fn run(self, context: Context<'_>) -> Result<workload::Inspection> {
-        let Self {
-            target,
-            request_id,
-            spec,
-        } = self;
-        let spec = Valid::create(spec)?;
+        let Self { target, request } = self;
+        let request_id = request.request_id;
+        let spec = Valid::create(request.spec)?;
         // Resolve accepted identities before consulting mutable live prerequisites.
         let workload = if let Some(workload) = context
             .store

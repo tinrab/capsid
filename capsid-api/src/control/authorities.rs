@@ -31,11 +31,11 @@ impl Request for List {
     }
 }
 
-pub(crate) struct Inspect {
+pub(crate) struct Get {
     pub target: String,
 }
 
-impl Request for Inspect {
+impl Request for Get {
     type Reply = Authority;
 
     fn run(self, context: Context<'_>) -> Result<Authority> {

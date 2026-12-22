@@ -1,30 +1,33 @@
 use capsid_controller::{Context, Request};
 use capsid_egress::{
-    access::{Definition, Entry, RemoveRequest},
+    access::{Entry, PutRequest, RemoveRequest},
     grants::{Grant, Inspection, OperationFilter, OperationPage},
 };
 use capsid_error::{Error, Result};
 use capsid_model::{EgressGrantId, IdempotentRequest, PolicyReference, RequestId, Valid};
 
 pub(crate) struct Put {
-    pub request_id: RequestId,
-    pub name: String,
-    pub expected: Option<PolicyReference>,
-    pub definition: Definition,
+    pub request: PutRequest,
 }
 
 impl Request for Put {
     type Reply = Entry;
 
     fn request_id(&self) -> Option<RequestId> {
-        Some(self.request_id)
+        Some(self.request.request_id)
     }
 
     fn run(self, context: Context<'_>) -> Result<Entry> {
-        let definition = Valid::create(self.definition)?;
+        let PutRequest {
+            request_id,
+            name,
+            expected,
+            definition,
+        } = self.request;
+        let definition = Valid::create(definition)?;
         Ok(context
             .store
-            .put_egress(self.request_id, &self.name, self.expected, definition)?)
+            .put_egress(request_id, &name, expected, definition)?)
     }
 }
 
@@ -58,11 +61,11 @@ impl Request for List {
     }
 }
 
-pub(crate) struct Named {
+pub(crate) struct Get {
     pub name: String,
 }
 
-impl Request for Named {
+impl Request for Get {
     type Reply = Entry;
 
     fn run(self, context: Context<'_>) -> Result<Entry> {

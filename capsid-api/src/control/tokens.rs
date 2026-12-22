@@ -1,7 +1,7 @@
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
-    RequestId, TokenId, Validate,
+    RequestId, TokenId, Valid,
     access::{
         Action, Bearer, CreateTokenRequest, Created, Object, ObjectKind, ObjectTarget, Principal,
         Relationship, Subject, Token, Verb,
@@ -33,7 +33,7 @@ impl Request for Create {
 
     fn run(self, context: Context<'_>) -> Result<Created> {
         let Self { caller, request } = self;
-        request.validate()?;
+        let request = Valid::create(request)?;
         let store = context.store;
         let now = context.wall;
         // A token lives in the project of the object its role is granted on,

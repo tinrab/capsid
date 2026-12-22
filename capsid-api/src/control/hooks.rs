@@ -3,14 +3,14 @@ use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
     HookId, RequestId, Valid,
-    admission::{Admitted, Hook, HookSpec, Operation, Outcome, Target, validate_hook_name},
+    admission::{Admitted, Hook, Operation, Outcome, PutHook, Target, validate_hook_name},
 };
 use capsid_store::PathHook;
 
 pub(crate) struct Put {
     pub name: String,
 
-    pub spec: HookSpec,
+    pub request: PutHook,
 }
 
 impl Request for Put {
@@ -20,7 +20,7 @@ impl Request for Put {
         validate_hook_name(&self.name)?;
         Ok(context
             .store
-            .put_hook(&self.name, Valid::create(self.spec)?)?)
+            .put_hook(&self.name, Valid::create(self.request.spec)?)?)
     }
 }
 

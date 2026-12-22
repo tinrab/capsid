@@ -2,7 +2,7 @@ use capsid_cluster_registry::placement;
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    NodeId, RequestId, Runtime, Valid,
+    IdempotentRequest, NodeId, RequestId, Runtime, Valid,
     kind::Owned,
     relocation::MoveRequest,
     volume::{
@@ -125,24 +125,26 @@ impl Request for Get {
 pub(crate) struct Remove {
     pub target: String,
 
-    pub request_id: RequestId,
+    pub request: IdempotentRequest,
 }
 
 impl Request for Remove {
     type Reply = Volume;
 
     fn request_id(&self) -> Option<RequestId> {
-        Some(self.request_id)
+        Some(self.request.request_id)
     }
 
     fn run(self, context: Context<'_>) -> Result<Volume> {
         if let Some(volume) = context
             .store
-            .replay_remove_volume(&self.target, self.request_id)?
+            .replay_remove_volume(&self.target, self.request.request_id)?
         {
             return Ok(volume);
         }
-        Ok(context.store.remove_volume(&self.target, self.request_id)?)
+        Ok(context
+            .store
+            .remove_volume(&self.target, self.request.request_id)?)
     }
 }
 
@@ -225,18 +227,20 @@ impl Request for GetBackup {
 pub(crate) struct RemoveBackup {
     pub target: String,
 
-    pub request_id: RequestId,
+    pub request: IdempotentRequest,
 }
 
 impl Request for RemoveBackup {
     type Reply = Backup;
 
     fn request_id(&self) -> Option<RequestId> {
-        Some(self.request_id)
+        Some(self.request.request_id)
     }
 
     fn run(self, context: Context<'_>) -> Result<Backup> {
-        Ok(context.store.remove_backup(&self.target, self.request_id)?)
+        Ok(context
+            .store
+            .remove_backup(&self.target, self.request.request_id)?)
     }
 }
 

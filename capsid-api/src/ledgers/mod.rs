@@ -96,12 +96,7 @@ fn request_id(headers: &HeaderMap) -> Result<RequestId> {
 }
 
 async fn create(state: ApiState, Json(request): Json<CreateRequest>) -> Result<Json<Ledger>> {
-    state
-        .reply(control::Create {
-            request_id: request.request_id,
-            spec: request.spec,
-        })
-        .await
+    state.reply(control::Create { request }).await
 }
 
 async fn list(state: ApiState) -> Result<Json<Vec<Ledger>>> {
@@ -117,12 +112,7 @@ async fn remove(
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Ledger>> {
-    state
-        .reply(control::Remove {
-            target,
-            request_id: request.request_id,
-        })
-        .await
+    state.reply(control::Remove { target, request }).await
 }
 
 async fn append(

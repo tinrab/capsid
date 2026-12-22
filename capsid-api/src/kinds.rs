@@ -36,12 +36,7 @@ async fn put(
     Path(name): Path<String>,
     Json(request): Json<PutKind>,
 ) -> Result<Json<Kind>> {
-    state
-        .reply(control::Put {
-            name,
-            spec: request.spec,
-        })
-        .await
+    state.reply(control::Put { name, request }).await
 }
 
 async fn list(state: ApiState) -> Result<Json<Vec<Kind>>> {
@@ -99,12 +94,13 @@ async fn remove_object(
     Path((kind, name)): Path<(String, String)>,
     Json(request): Json<RemoveObject>,
 ) -> Result<Json<CustomObject>> {
+    let caller = state.caller()?.clone();
     state
         .reply(control::RemoveObject {
+            caller,
             kind,
             name,
-            force: request.force,
-            caller: state.caller()?.clone(),
+            request,
         })
         .await
 }

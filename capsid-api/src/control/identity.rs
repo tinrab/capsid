@@ -2,9 +2,9 @@ use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::identity::{Discovery, Jwks, RotateRequest, Settings, SettingsUpdate, Status};
 
-pub(crate) struct Inspect;
+pub(crate) struct Get;
 
-impl Request for Inspect {
+impl Request for Get {
     type Reply = Status;
 
     fn run(self, context: Context<'_>) -> Result<Status> {

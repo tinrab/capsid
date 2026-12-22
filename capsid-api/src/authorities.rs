@@ -27,7 +27,7 @@ async fn list(state: ApiState) -> Result<Json<Vec<Authority>>> {
 }
 
 async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Authority>> {
-    state.reply(control::Inspect { target }).await
+    state.reply(control::Get { target }).await
 }
 
 async fn update(

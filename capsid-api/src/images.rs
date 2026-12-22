@@ -10,20 +10,20 @@ use axum::{
 };
 use capsid_artifact::Upload;
 use capsid_error::{Error, Result};
+use capsid_host::net;
 use capsid_image::{ImageLimits, MAX_SOURCE_BYTES, blob_path, published, unpack_transport};
 use capsid_model::{
     PreparationId, RequestId, TransferId,
     access::ObjectKind,
-    api::{ARCHIVE_DIGEST_HEADER, ShareRequest, route},
+    api::{ARCHIVE_DIGEST_HEADER, ArtifactReceipt, route},
     image::{
         BuildImageRequest, CatalogEntry, ImageInspection, ImportRequest, ObjectSpec, Preparation,
-        PushReceipt, PushRequest,
+        PushReceipt, PushRequest, ShareRequest,
         prune::{PruneOperation, PruneRequest},
         pull::{PullOperation, PullRequest},
     },
 };
 use capsid_protocol::ContentDigest;
-use serde::Serialize;
 use tokio::{fs, task};
 use tokio_util::io::ReaderStream;
 
@@ -53,25 +53,13 @@ async fn upload(
     .await?
 }
 
-#[derive(Serialize)]
-pub(crate) struct ArtifactReceipt {
-    artifact: ContentDigest,
-
-    transfer: TransferId,
-
-    expires_ms: u64,
-}
-
 async fn receive_artifact(
     state: ApiState,
     id: ContentDigest,
     headers: HeaderMap,
     body: Body,
 ) -> Result<Json<ArtifactReceipt>> {
-    let length: u64 = headers
-        .get(header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse().ok())
+    let length: u64 = net::header(&headers, header::CONTENT_LENGTH, "Content-Length")?
         .ok_or_else(|| Error::invalid("artifact uploads require Content-Length"))?;
     if length == 0 || length > MAX_SOURCE_BYTES {
         return Err(Error::invalid("artifact must contain 1 byte to 64 GiB"));
@@ -97,7 +85,7 @@ async fn receive_artifact(
     Ok(Json(ArtifactReceipt {
         artifact: id,
         transfer: receipt.transfer,
-        expires_ms: receipt.expires_at.as_ms(),
+        expires_at: receipt.expires_at,
     }))
 }
 
@@ -125,7 +113,7 @@ pub(crate) async fn stage(
 }
 
 // Sends an image's source archive, an OCI layout tar, as the body.
-async fn export_archive(state: ApiState, Path(name): Path<String>) -> Result<Response> {
+async fn export(state: ApiState, Path(name): Path<String>) -> Result<Response> {
     let source = state.call(control::Archive { name }).await?;
     // An open file keeps its bytes even if the cache prunes the archive.
     let file = fs::File::open(state.root.artifact(&source.archive.digest)).await?;
@@ -153,10 +141,7 @@ async fn export_archive(state: ApiState, Path(name): Path<String>) -> Result<Res
 
 // Uploads an image's configuration and layers, then its manifest under the
 // reference's tag.
-async fn push_image(
-    state: ApiState,
-    Json(request): Json<PushRequest>,
-) -> Result<Json<PushReceipt>> {
+async fn push(state: ApiState, Json(request): Json<PushRequest>) -> Result<Json<PushReceipt>> {
     if request.reference.digest().is_some() {
         return Err(Error::invalid("push an image to a tag, not a digest"));
     }
@@ -197,38 +182,22 @@ async fn push_image(
     }))
 }
 
-async fn build_image(
+async fn build(
     state: ApiState,
     Json(request): Json<BuildImageRequest>,
 ) -> Result<Json<Preparation>> {
-    state
-        .reply(control::BuildImage {
-            request_id: request.request_id,
-        })
-        .await
+    state.reply(control::BuildImage { request }).await
 }
 
-async fn share_image(
+async fn share(
     state: ApiState,
     Json(request): Json<ShareRequest>,
 ) -> Result<Json<ImageInspection>> {
-    let name = request
-        .name
-        .ok_or_else(|| Error::invalid("an image share names the image"))?;
     let caller = state.caller()?.clone();
-    state
-        .reply(control::Share {
-            caller,
-            name,
-            share: request.share,
-        })
-        .await
+    state.reply(control::Share { caller, request }).await
 }
 
-async fn pull_image(
-    state: ApiState,
-    Json(request): Json<PullRequest>,
-) -> Result<Json<PullOperation>> {
+async fn pull(state: ApiState, Json(request): Json<PullRequest>) -> Result<Json<PullOperation>> {
     state.reply(control::Pull { request }).await
 }
 
@@ -236,7 +205,7 @@ async fn pull_status(state: ApiState, Path(id): Path<RequestId>) -> Result<Json<
     state.reply(control::PullStatus { request_id: id }).await
 }
 
-async fn import_image(
+async fn import(
     state: ApiState,
     headers: HeaderMap,
     Json(request): Json<ImportRequest>,
@@ -255,11 +224,11 @@ async fn prune_status(state: ApiState, Path(id): Path<RequestId>) -> Result<Json
     state.reply(control::PruneStatus { request_id: id }).await
 }
 
-async fn image_list(state: ApiState) -> Result<Json<Vec<CatalogEntry>>> {
+async fn list(state: ApiState) -> Result<Json<Vec<CatalogEntry>>> {
     state.reply(control::List).await
 }
 
-async fn image_inspect(state: ApiState, Path(name): Path<String>) -> Result<Json<ImageInspection>> {
+async fn inspect(state: ApiState, Path(name): Path<String>) -> Result<Json<ImageInspection>> {
     state.reply(control::Get { name }).await
 }
 
@@ -272,42 +241,42 @@ pub(crate) fn routes() -> Routes {
         .route(
             route::IMAGE_IMPORTS,
             collection(ObjectKind::Image).on_leader(),
-            post(import_image),
+            post(import),
         )
         .route(
             route::IMAGE_ARCHIVE,
             collection(ObjectKind::Image).on_leader(),
-            get(export_archive),
+            get(export),
         )
         .route(
             route::IMAGE_PUSHES,
             collection(ObjectKind::Image).on_leader(),
-            post(push_image),
+            post(push),
         )
         .route(
             route::BUILD_IMAGES,
             collection(ObjectKind::Image).on_leader(),
-            post(build_image),
+            post(build),
         )
         .route(
             route::IMAGE_CATALOG,
             collection(ObjectKind::Image).on_leader(),
-            get(image_list),
+            get(list),
         )
         .route(
             route::IMAGE,
             collection(ObjectKind::Image).on_leader(),
-            get(image_inspect),
+            get(inspect),
         )
         .route(
             route::IMAGE_SHARES,
             collection(ObjectKind::Image).on_leader(),
-            post(share_image),
+            post(share),
         )
         .route(
             route::IMAGE_PULLS,
             collection(ObjectKind::Image).on_leader(),
-            post(pull_image),
+            post(pull),
         )
         .route(
             route::IMAGE_PULL,
