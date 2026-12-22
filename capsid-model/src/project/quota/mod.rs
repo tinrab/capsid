@@ -5,6 +5,7 @@ use capsid_protocol::{session, workspace};
 use jiff::{civil::Time, tz::Offset};
 use serde::{Deserialize, Serialize};
 
+use super::MAX_PROJECTS;
 use crate::{
     ProjectId, access, bucket, dataset, durable, edge,
     error::{Error, Result},
@@ -18,8 +19,6 @@ use crate::{
     usage::{Item, Meter},
     workload,
 };
-
-use super::MAX_PROJECTS;
 
 // The limits a profile or a restriction sets; `Project::terms` says what an
 // unset one means.

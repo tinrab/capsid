@@ -23,12 +23,12 @@ use crate::{
     fault::{CallFault, ReplicaFault},
     ledger,
     load::Wakes,
+    private_network::packed::Packed,
 };
 
 pub use self::http::{
     CALLER_HEADER, HttpRequest, HttpRule, Identity, MAX_HTTP_RULES, normalize_path,
 };
-use self::packed::Packed;
 
 // How long a call waits for a replica.
 pub const HOLD_TIMEOUT: Duration = Duration::from_mins(1);

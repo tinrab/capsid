@@ -4,12 +4,11 @@ use std::{
     path::Path,
 };
 
+use capsid_core::{len_u64, testing::Result};
 use capsid_image::{ImageLimits, Layer, Process, VerifiedImage, extend, unpack_transport};
 use capsid_protocol::ContentDigest;
-use serde_json::{Value, json};
-
-use capsid_core::{len_u64, testing::Result};
 use flate2::write::GzEncoder;
+use serde_json::{Value, json};
 
 fn blob(root: &Path, bytes: &[u8], media: &str) -> Result<Value> {
     let digest = ContentDigest::read(bytes)?;

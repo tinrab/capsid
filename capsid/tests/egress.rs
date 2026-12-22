@@ -9,10 +9,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde_json::{Value, json};
-
 use capsid_core::testing::Result;
 use capsid_preparation::testing::guest_assets;
+use serde_json::{Value, json};
 
 struct Daemon(Child);
 
