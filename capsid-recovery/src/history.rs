@@ -17,7 +17,7 @@ fn controller_attempts(root: &StateRoot) -> Result<HashMap<AttemptId, InstanceId
         .into_iter()
         .map(|attempt| (attempt.id, attempt.instance))
         .collect();
-    for (_, left) in controller.departures()? {
+    for (_, left) in controller.list_departed_instances()? {
         attempts.extend(
             left.into_iter()
                 .map(|attempt| (attempt.id, attempt.instance)),

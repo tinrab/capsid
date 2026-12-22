@@ -286,6 +286,7 @@ fn test_a_class_replays_its_request_and_keeps_its_volume_and_node() -> Result {
         RequestId::new(),
         Valid::create(other)?,
         Some(Fixture::source()?),
+        UnixMillis::from_ms(1),
     )?;
     assert_eq!(updated.revision, 1);
     assert_eq!(updated.spec.idle_ms(), 9000);
@@ -297,6 +298,7 @@ fn test_a_class_replays_its_request_and_keeps_its_volume_and_node() -> Result {
         RequestId::new(),
         Valid::create(resized)?,
         Some(Fixture::source()?),
+        UnixMillis::from_ms(1),
     )?;
     assert_eq!(updated.revision, 2);
     let volume = Fixture::spec(serde_json::json!({
@@ -309,7 +311,8 @@ fn test_a_class_replays_its_request_and_keeps_its_volume_and_node() -> Result {
                 "notes",
                 RequestId::new(),
                 Valid::create(volume)?,
-                Some(Fixture::source()?)
+                Some(Fixture::source()?),
+                UnixMillis::from_ms(1)
             )
             .is_err()
     );
@@ -324,7 +327,9 @@ fn test_a_class_is_removed_only_without_sandboxes() -> Result {
 
     // A sandbox whose run is still pending goes once the run is cancelled,
     // and gives up its key.
-    fixture.store.remove_durable("chat", "room-1")?;
+    fixture
+        .store
+        .remove_durable("chat", "room-1", UnixMillis::from_ms(1))?;
     assert_eq!(fixture.advance(10)?.durable.state, State::Removing);
     fixture
         .store
@@ -750,7 +755,9 @@ fn test_a_key_made_again_starts_past_the_generations_of_the_removed_one() -> Res
     let first = fixture.activate("room-1", 0)?;
     fixture.launch(&first)?;
     assert_eq!(fixture.advance(10)?.durable.since, 1);
-    fixture.store.remove_durable("chat", "room-1")?;
+    fixture
+        .store
+        .remove_durable("chat", "room-1", UnixMillis::from_ms(1))?;
     for now in [20, 30, 40, 50] {
         fixture
             .store

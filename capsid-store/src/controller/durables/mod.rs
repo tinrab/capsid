@@ -48,14 +48,14 @@ use crate::{
     scope::{Scope, in_scope},
 };
 
-const INSERT_CLASS: &str = "
+const INSERT_DURABLE_CLASS: &str = "
     INSERT INTO durable_classes (id, project, name, state, record)
     VALUES (?1, ?2, ?3, ?4, ?5)";
 
-const UPDATE_CLASS: &str =
+const UPDATE_DURABLE_CLASS: &str =
     "UPDATE durable_classes SET name = ?2, state = ?3, record = ?4 WHERE id = ?1";
 
-const CLASSES: &str = concat!(
+const LIST_DURABLE_CLASSES: &str = concat!(
     "
     SELECT record FROM durable_classes
     WHERE state <> 'removed'
@@ -65,11 +65,8 @@ const CLASSES: &str = concat!(
     ORDER BY name"
 );
 
-const NAME_TAKEN: &str =
-    "SELECT EXISTS(SELECT 1 FROM durable_classes WHERE name = ?1 AND project = ?2)";
-
 // A live class of the project that a script backs.
-const BACKED_BY: &str = "
+const CLASS_BACKED_BY: &str = "
     SELECT name FROM durable_classes
     WHERE project = ?1 AND state <> 'removed' AND json_extract(record, '$.spec.script') = ?2
     ORDER BY name LIMIT 1";
@@ -79,19 +76,20 @@ const INSERT_DURABLE: &str =
 
 const UPDATE_DURABLE: &str = "UPDATE durables SET key = ?2, state = ?3, record = ?4 WHERE id = ?1";
 
-const BY_ID: &str = "SELECT record FROM durables WHERE id = ?1";
+const DURABLE_BY_ID: &str = "SELECT record FROM durables WHERE id = ?1";
 
-const BY_KEY: &str = "SELECT record FROM durables WHERE class = ?1 AND key = ?2";
+const DURABLE_BY_KEY: &str = "SELECT record FROM durables WHERE class = ?1 AND key = ?2";
 
-const IN_CLASS: &str =
+const LIST_DURABLES: &str =
     "SELECT record FROM durables WHERE class = ?1 AND state <> 'removed' ORDER BY key";
 
-const LIVE_IN_CLASS: &str = "SELECT COUNT(*) FROM durables WHERE class = ?1 AND state <> 'removed'";
+const COUNT_DURABLES: &str =
+    "SELECT COUNT(*) FROM durables WHERE class = ?1 AND state <> 'removed'";
 
 // The sandboxes with something to do: every one that is neither removed nor
 // stopped, a stopped one that a request or its alarm woke, and one that left
 // instances on a gone worker.
-const PENDING: &str = "
+const PENDING_DURABLES: &str = "
     SELECT id FROM durables
     WHERE (state <> 'removed'
             AND (state <> 'stopped'
@@ -105,24 +103,24 @@ const PENDING: &str = "
 const REACH_MARGIN_MS: u64 = 5 * SECOND_MS;
 
 // The sandboxes whose current instance runs on a worker.
-const ON_NODE: &str = "
+const DURABLES_ON_NODE: &str = "
     SELECT d.record FROM durables d
     JOIN instances i ON i.id = json_extract(d.record, '$.instance')
     WHERE d.state NOT IN ('removed', 'removing')
         AND i.state <> 'removed' AND json_extract(i.record, '$.worker') = ?1
     ORDER BY d.rowid";
 
-const ANY_DURABLE: &str = "SELECT EXISTS(SELECT 1 FROM durables WHERE state <> 'removed')";
+const DURABLE_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM durables WHERE state <> 'removed')";
 
-const INSTANCE: &str = "SELECT record FROM instances WHERE project = ?1 AND name = ?2";
+const INSTANCE_BY_NAME: &str = "SELECT record FROM instances WHERE project = ?1 AND name = ?2";
 
-const HOLDER: &str = "
+const HOLDS_INSTANCE: &str = "
     SELECT EXISTS(
         SELECT 1 FROM durables
         WHERE project = ?1 AND state <> 'removed' AND json_extract(record, '$.instance_name') = ?2
     )";
 
-const NAME_HELD: &str = "
+const INSTANCE_NAME_TAKEN: &str = "
     SELECT EXISTS(
         SELECT 1 FROM durables
         WHERE class = ?1 AND state <> 'removed' AND json_extract(record, '$.instance_name') = ?2
@@ -146,7 +144,7 @@ struct Receipt {
 
 named::named!(DurableClass {
     id: DurableClassId,
-    resource: Durable,
+    resource: DurableClass,
     table: "durable_classes"
 });
 
@@ -180,24 +178,24 @@ impl events::Evented for Durable {
     }
 }
 
-fn save_class(connection: &Connection, class: &DurableClass) -> Result<()> {
+fn update_class(connection: &Connection, class: &DurableClass) -> Result<()> {
     let live = class.state != ClassState::Removed;
     records::update(
         connection,
-        UPDATE_CLASS,
+        UPDATE_DURABLE_CLASS,
         params![
             class.id,
             live.then_some(&class.spec.name),
             class.state.as_str(),
             records::encode(class)?
         ],
-        Resource::Durable,
+        Resource::DurableClass,
         class.id,
     )
 }
 
-fn save(connection: &Connection, durable: &Durable) -> Result<()> {
-    let before: Option<Durable> = records::get(connection, BY_ID, [durable.id])?;
+fn update(connection: &Connection, durable: &Durable, now: UnixMillis) -> Result<()> {
+    let before: Option<Durable> = records::get(connection, DURABLE_BY_ID, [durable.id])?;
     if before.as_ref() == Some(durable) {
         return Ok(());
     }
@@ -215,7 +213,7 @@ fn save(connection: &Connection, durable: &Durable) -> Result<()> {
         Resource::Durable,
         durable.id,
     )?;
-    events::record(connection, before.as_ref(), durable, UnixMillis::now())
+    events::record(connection, before.as_ref(), durable, now)
 }
 
 // The instance spec of an image class's sandboxes; a script class has none.
@@ -265,18 +263,28 @@ fn admit_backing(
 }
 
 fn find(connection: &Connection, id: DurableId) -> Result<Durable> {
-    records::find(connection, BY_ID, [id], Resource::Durable, id)
+    records::find(connection, DURABLE_BY_ID, [id], Resource::Durable, id)
 }
 
 fn find_by_key(connection: &Connection, class: &DurableClass, key: &str) -> Result<Durable> {
-    records::get(connection, BY_KEY, params![class.id, key])?
-        .ok_or_else(|| StoreError::missing(Resource::Durable, format!("{}/{key}", class.spec.name)))
+    records::find(
+        connection,
+        DURABLE_BY_KEY,
+        params![class.id, key],
+        Resource::Durable,
+        format!("{}/{key}", class.spec.name),
+    )
 }
 
 // Whether the sandbox's instance runs an older revision of its class, or a
 // restart asked for a new instance.
 fn outdated(durable: &Durable, class: &DurableClass) -> bool {
     durable.replace || durable.revision < class.revision
+}
+
+// What a retry of a create, or of an update of `target`, must repeat.
+fn input(target: Option<&Target<DurableClassId>>, spec: &ClassSpec) -> Result<String> {
+    records::encode(&(target.map(ToString::to_string), spec))
 }
 
 fn replayed(
@@ -331,7 +339,7 @@ struct Pass<'a> {
 
 impl ControllerStore {
     pub fn list_durable_classes(&self) -> Result<Vec<DurableClass>> {
-        records::list(&self.connection, CLASSES, [self.scope.glob()])
+        records::list(&self.connection, LIST_DURABLE_CLASSES, [self.scope.glob()])
     }
 
     pub fn find_durable_class(
@@ -345,10 +353,10 @@ impl ControllerStore {
     pub fn replay_durable_class(
         &self,
         request: RequestId,
-        target: Option<&str>,
+        target: Option<&Target<DurableClassId>>,
         spec: &ClassSpec,
     ) -> Result<Option<DurableClass>> {
-        let input = records::encode(&(target, spec))?;
+        let input = input(target, spec)?;
         replayed(&self.connection, self.scope, request, &input)
     }
 
@@ -363,18 +371,16 @@ impl ControllerStore {
     ) -> Result<DurableClass> {
         let project = self.project();
         let mut spec = spec.into_inner();
-        let input = records::encode(&(None::<&str>, &spec))?;
+        let input = input(None, &spec)?;
         let tx = self.connection.write()?;
         if let Some(class) = replayed(&tx, self.scope, request, &input)? {
             return Ok(class);
         }
 
+        named::ensure_free::<DurableClass>(&tx, project, spec.name.as_str())?;
         quota::admit_record(&tx, self.home, project, Limit::DurableClasses)?;
         projects::terms_for(&tx, project, self.home)?.admit_durable_class(&mut spec)?;
         admit_backing(&tx, self.home, project, &spec, source.as_ref())?;
-        if records::exists(&tx, NAME_TAKEN, params![&spec.name, project])? {
-            return Err(StoreError::conflict("durable class name is already owned"));
-        }
 
         let class = DurableClass {
             created_by: self.actor.clone(),
@@ -391,7 +397,7 @@ impl ControllerStore {
         };
         records::execute(
             &tx,
-            INSERT_CLASS,
+            INSERT_DURABLE_CLASS,
             params![
                 class.id,
                 project,
@@ -425,19 +431,21 @@ impl ControllerStore {
     // each sandbox moves to when it next starts.
     pub fn update_durable_class(
         &mut self,
-        target: &str,
+        target: impl Into<Target<DurableClassId>>,
         request: RequestId,
         spec: Valid<ClassSpec>,
         source: Option<ClassSource>,
+        now: UnixMillis,
     ) -> Result<DurableClass> {
+        let target = target.into();
         let mut spec = spec.into_inner();
-        let input = records::encode(&(Some(target), &spec))?;
+        let input = input(Some(&target), &spec)?;
         let tx = self.connection.write()?;
         if let Some(class) = replayed(&tx, self.scope, request, &input)? {
             return Ok(class);
         }
 
-        let mut class: DurableClass = named::find_named(&tx, self.scope, Target::parse(target))?;
+        let mut class: DurableClass = named::find_named(&tx, self.scope, target)?;
         if class.state != ClassState::Active {
             return Err(StoreError::conflict("the durable class is removed"));
         }
@@ -503,25 +511,35 @@ impl ControllerStore {
         class.spec = spec;
         class.manifest = manifest;
         class.sandbox = sandbox;
-        save_class(&tx, &class)?;
+        update_class(&tx, &class)?;
         let receipt = Receipt {
             class: class.id,
             input,
         };
-        receipts::insert(&tx, self.scope, RequestKind::Durable, request, &receipt)?;
+        receipts::insert(
+            &tx,
+            self.scope,
+            RequestKind::Durable,
+            request,
+            &receipt,
+            now,
+        )?;
         tx.commit()?;
         Ok(class)
     }
 
     // Removes a class that holds no sandboxes; `durable rm` removes those.
-    pub fn remove_durable_class(&mut self, target: &str) -> Result<DurableClass> {
+    pub fn remove_durable_class(
+        &mut self,
+        target: impl Into<Target<DurableClassId>>,
+    ) -> Result<DurableClass> {
         let tx = self.connection.write()?;
-        let mut class: DurableClass = named::find_named(&tx, self.scope, Target::parse(target))?;
+        let mut class: DurableClass = named::find_named(&tx, self.scope, target)?;
         if class.state == ClassState::Removed {
             return Ok(class);
         }
 
-        let live = records::count(&tx, LIVE_IN_CLASS, [class.id])?;
+        let live = records::count(&tx, COUNT_DURABLES, [class.id])?;
         if live > 0 {
             return Err(StoreError::conflict(format!(
                 "durable class {} still holds {live} sandboxes; remove them first",
@@ -530,9 +548,9 @@ impl ControllerStore {
         }
 
         class.state = ClassState::Removed;
-        save_class(&tx, &class)?;
+        update_class(&tx, &class)?;
         if class.spec.has_shards() {
-            shards::remove(&tx, class.id)?;
+            shards::delete(&tx, class.id)?;
         }
 
         measures::forget(&tx, &class.id.to_string())?;
@@ -540,21 +558,22 @@ impl ControllerStore {
         Ok(class)
     }
 
-    pub fn list_durables(&self, class: &str) -> Result<Vec<Durable>> {
-        let class = self.find_durable_class(Target::parse(class))?;
+    pub fn list_durables(&self, class: impl Into<Target<DurableClassId>>) -> Result<Vec<Durable>> {
+        let tx = self.connection.snapshot()?;
+        let class: DurableClass = named::find_named(&tx, self.scope, class)?;
         with_sandboxes(&class)?;
-        records::list(&self.connection, IN_CLASS, [class.id])
+        records::list(&tx, LIST_DURABLES, [class.id])
     }
 
-    pub fn inspect_durable(&self, class: &str, key: &str) -> Result<Inspection> {
-        let class = self.find_durable_class(Target::parse(class))?;
+    pub fn inspect_durable(
+        &self,
+        class: impl Into<Target<DurableClassId>>,
+        key: &str,
+    ) -> Result<Inspection> {
+        let tx = self.connection.snapshot()?;
+        let class: DurableClass = named::find_named(&tx, self.scope, class)?;
         with_sandboxes(&class)?;
-        self.inspection(find_by_key(&self.connection, &class, key)?)
-    }
-
-    fn inspection(&self, durable: Durable) -> Result<Inspection> {
-        let instance = current_instance(&self.connection, &durable)?;
-        Ok(Inspection { durable, instance })
+        inspect(&tx, find_by_key(&tx, &class, key)?)
     }
 
     // Keeps the sandbox for `key` up for the class's idle time from now,
@@ -562,13 +581,13 @@ impl ControllerStore {
     // `candidates` is as for `advance_durables`.
     pub fn activate_durable(
         &mut self,
-        class: &str,
+        class: impl Into<Target<DurableClassId>>,
         key: &str,
         now: UnixMillis,
         candidates: &[Candidate],
     ) -> Result<Inspection> {
         let tx = self.connection.write()?;
-        let record: DurableClass = named::find_named(&tx, self.scope, Target::parse(class))?;
+        let record: DurableClass = named::find_named(&tx, self.scope, class)?;
         if record.state != ClassState::Active {
             return Err(StoreError::conflict("the durable class is removed"));
         }
@@ -583,14 +602,14 @@ impl ControllerStore {
             )));
         }
 
-        let existing: Option<Durable> = records::get(&tx, BY_KEY, params![record.id, key])?;
+        let existing: Option<Durable> = records::get(&tx, DURABLE_BY_KEY, params![record.id, key])?;
         let mut durable = if let Some(durable) = existing {
             durable
         } else {
             let instance_name = durable::instance_name(&record.spec.name, key)?;
             records::ensure_capacity(
                 &tx,
-                LIVE_IN_CLASS,
+                COUNT_DURABLES,
                 [record.id],
                 MAX_DURABLES_PER_CLASS,
                 || StoreError::quota_exceeded("the durable class holds its maximum of sandboxes"),
@@ -600,7 +619,7 @@ impl ControllerStore {
             // is not its own.
             let taken = records::exists(
                 &tx,
-                NAME_HELD,
+                INSTANCE_NAME_TAKEN,
                 params![record.id, instance_name, record.project],
             )?;
             if taken {
@@ -655,7 +674,7 @@ impl ControllerStore {
         }
 
         durable.active_until = durable.active_until.max(now.after(record.spec.idle_ms()));
-        save(&tx, &durable)?;
+        update(&tx, &durable, now)?;
         tx.commit()?;
         // A gone worker is left to the periodic pass, which knows the
         // contacts.
@@ -665,13 +684,19 @@ impl ControllerStore {
             contacts: &[],
         };
         self.advance_durable(durable.id, &pass)?;
-        self.inspection(find(&self.connection, durable.id)?)
+        let tx = self.connection.snapshot()?;
+        inspect(&tx, find(&tx, durable.id)?)
     }
 
     // Replaces the sandbox's instance when it next starts; a running one
     // stops now.
-    pub fn restart_durable(&mut self, class: &str, key: &str) -> Result<Durable> {
-        self.change_durable(class, key, |durable| {
+    pub fn restart_durable(
+        &mut self,
+        class: impl Into<Target<DurableClassId>>,
+        key: &str,
+        now: UnixMillis,
+    ) -> Result<Durable> {
+        self.change_durable(class, key, now, |durable| {
             durable.replace = true;
             if durable.state == State::Running {
                 durable.state = State::Stopping;
@@ -680,20 +705,29 @@ impl ControllerStore {
     }
 
     // Removes the sandbox's instance and volume; the key starts fresh after.
-    pub fn remove_durable(&mut self, class: &str, key: &str) -> Result<Durable> {
-        self.change_durable(class, key, |durable| {
+    pub fn remove_durable(
+        &mut self,
+        class: impl Into<Target<DurableClassId>>,
+        key: &str,
+        now: UnixMillis,
+    ) -> Result<Durable> {
+        self.change_durable(class, key, now, |durable| {
             if durable.state != State::Removed {
                 durable.state = State::Removing;
             }
         })
     }
 
-    pub(crate) fn remove_durable_by_id(&mut self, id: DurableId) -> Result<Durable> {
+    pub(crate) fn remove_durable_by_id(
+        &mut self,
+        id: DurableId,
+        now: UnixMillis,
+    ) -> Result<Durable> {
         let tx = self.connection.write()?;
         let mut durable = find(&tx, id)?;
         if durable.state != State::Removed {
             durable.state = State::Removing;
-            save(&tx, &durable)?;
+            update(&tx, &durable, now)?;
         }
 
         tx.commit()?;
@@ -702,16 +736,17 @@ impl ControllerStore {
 
     fn change_durable(
         &mut self,
-        class: &str,
+        class: impl Into<Target<DurableClassId>>,
         key: &str,
+        now: UnixMillis,
         change: impl FnOnce(&mut Durable),
     ) -> Result<Durable> {
         let tx = self.connection.write()?;
-        let record: DurableClass = named::find_named(&tx, self.scope, Target::parse(class))?;
+        let record: DurableClass = named::find_named(&tx, self.scope, class)?;
         with_sandboxes(&record)?;
         let mut durable = find_by_key(&tx, &record, key)?;
         change(&mut durable);
-        save(&tx, &durable)?;
+        update(&tx, &durable, now)?;
         tx.commit()?;
         Ok(durable)
     }
@@ -727,8 +762,7 @@ impl ControllerStore {
         candidates: &[Candidate],
         contacts: &[WorkerContact],
     ) -> Result<()> {
-        let scope = self.scope;
-        let pending: Vec<DurableId> = records::values(&self.connection, PENDING, [now])?;
+        let pending: Vec<DurableId> = records::values(&self.connection, PENDING_DURABLES, [now])?;
         let pass = Pass {
             now,
             candidates,
@@ -736,10 +770,9 @@ impl ControllerStore {
         };
         for id in pending {
             let durable = find(&self.connection, id)?;
-            self.set_scope(Scope::Project(durable.project));
-            let advanced = self.advance_durable(id, &pass);
-            self.set_scope(scope);
-            advanced?;
+            self.in_scope(Scope::Project(durable.project), |store| {
+                store.advance_durable(id, &pass)
+            })?;
         }
         Ok(())
     }
@@ -772,10 +805,10 @@ impl ControllerStore {
             let mut class: DurableClass = named::find_id(&tx, &durable.class)?;
             if durable.generation > class.last_generation {
                 class.last_generation = durable.generation;
-                save_class(&tx, &class)?;
+                update_class(&tx, &class)?;
             }
 
-            save(&tx, &durable)?;
+            update(&tx, &durable, pass.now)?;
             tx.commit()?;
         }
         Ok(())
@@ -873,10 +906,7 @@ impl ControllerStore {
                     None => durable.state = State::Stopped,
                     Some(current) => {
                         self.stop(durable, current, now)?;
-                        if matches!(
-                            current.observed,
-                            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-                        ) {
+                        if current.observed.ended() {
                             durable.state = State::Stopped;
                         }
                     }
@@ -1182,11 +1212,7 @@ impl ControllerStore {
 
         if let Some(current) = instance {
             if current.desired != DesiredState::Absent {
-                let stopped = current.desired == DesiredState::Stopped
-                    || matches!(
-                        current.observed,
-                        ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-                    );
+                let stopped = current.desired == DesiredState::Stopped || current.observed.ended();
                 let (action, label) = if stopped {
                     (OperationKind::Remove, "remove")
                 } else {
@@ -1331,11 +1357,7 @@ impl ControllerStore {
                 continue;
             }
 
-            let stopped = matches!(
-                instance.observed,
-                ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-            );
-            if stopped && instance.desired != DesiredState::Absent {
+            if instance.observed.ended() && instance.desired != DesiredState::Absent {
                 self.service_request(
                     id,
                     step(durable, &format!("abandoned/{id}")),
@@ -1356,12 +1378,12 @@ impl ControllerStore {
     // through its worker, which reports them to keep it up.
     pub fn reach_durable(
         &mut self,
-        class: &str,
+        class: impl Into<Target<DurableClassId>>,
         key: &str,
         now: UnixMillis,
         candidates: &[Candidate],
     ) -> Result<Inspection> {
-        let record = self.find_durable_class(Target::parse(class))?;
+        let record = self.find_durable_class(class)?;
         with_sandboxes(&record)?;
         // A used-up budget on a durable meter refuses requests to sandboxes.
         let terms = projects::terms(&self.connection, record.project)?;
@@ -1369,16 +1391,16 @@ impl ControllerStore {
             measure.drawn_by_durables(false)
         })?;
         if let Some(durable) =
-            records::get::<Durable>(&self.connection, BY_KEY, params![record.id, key])?
+            records::get::<Durable>(&self.connection, DURABLE_BY_KEY, params![record.id, key])?
             && durable.active_until > now.after(REACH_MARGIN_MS)
         {
-            let inspection = self.inspection(durable)?;
+            let inspection = inspect(&self.connection, durable)?;
             let current = inspection.instance.as_ref().map(|instance| instance.id);
             if inspection.ready() && current == inspection.durable.instance {
                 return Ok(inspection);
             }
         }
-        self.activate_durable(class, key, now, candidates)
+        self.activate_durable(record.id, key, now, candidates)
     }
 
     // Takes a worker's report of the requests that reached its sandboxes and
@@ -1399,7 +1421,8 @@ impl ControllerStore {
 
         let tx = self.connection.write()?;
         let current = |class: DurableClassId, key: &str, generation: u64| -> Result<_> {
-            let Some(durable) = records::get::<Durable>(&tx, BY_KEY, params![class, key])? else {
+            let Some(durable) = records::get::<Durable>(&tx, DURABLE_BY_KEY, params![class, key])?
+            else {
                 return Ok(None);
             };
             let Some(instance) = current_instance(&tx, &durable)? else {
@@ -1434,18 +1457,17 @@ impl ControllerStore {
         }
 
         for durable in &changed {
-            save(&tx, durable)?;
+            update(&tx, durable, now)?;
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     // Whether a worker's routes may come to name durable shards or
     // sandboxes, so that a change to them answers its poll.
     pub fn has_durable_routes(&self) -> Result<bool> {
         Ok(storage_class_exists(&self.connection)?
-            || records::exists(&self.connection, ANY_DURABLE, [])?)
+            || records::exists(&self.connection, DURABLE_EXISTS, [])?)
     }
 }
 
@@ -1456,7 +1478,7 @@ pub(crate) fn measured(
     scope: Scope,
 ) -> Result<Vec<(DurableClass, Vec<Shard>)>> {
     let mut measured = Vec::new();
-    for class in records::list::<DurableClass>(connection, CLASSES, [scope.glob()])? {
+    for class in records::list::<DurableClass>(connection, LIST_DURABLE_CLASSES, [scope.glob()])? {
         if class.spec.has_shards() {
             let shards = shards::of_class(connection, class.id)?;
             measured.push((class, shards));
@@ -1467,16 +1489,20 @@ pub(crate) fn measured(
 
 // Notes what the databases of durable sandboxes hold, as their workers
 // reported; a report about an older generation of a key changes nothing.
-pub(crate) fn note_sizes(connection: &Connection, sizes: &[KeySize]) -> Result<()> {
+pub(crate) fn note_sizes(
+    connection: &Connection,
+    sizes: &[KeySize],
+    now: UnixMillis,
+) -> Result<()> {
     for size in sizes {
         let Some(mut durable) =
-            records::get::<Durable>(connection, BY_KEY, params![size.class, size.key])?
+            records::get::<Durable>(connection, DURABLE_BY_KEY, params![size.class, size.key])?
         else {
             continue;
         };
         if durable.generation == size.generation && durable.stored_bytes != Some(size.bytes) {
             durable.stored_bytes = Some(size.bytes);
-            save(connection, &durable)?;
+            update(connection, &durable, now)?;
         }
     }
     Ok(())
@@ -1486,7 +1512,7 @@ pub(crate) fn note_sizes(connection: &Connection, sizes: &[KeySize]) -> Result<(
 // key's generation.
 pub(crate) fn seats(connection: &Connection, node: NodeId) -> Result<Vec<Seat>> {
     let mut seats = Vec::new();
-    for durable in records::list::<Durable>(connection, ON_NODE, [node])? {
+    for durable in records::list::<Durable>(connection, DURABLES_ON_NODE, [node])? {
         let Some(instance) = durable.instance else {
             continue;
         };
@@ -1537,9 +1563,8 @@ pub(crate) fn bound_class(
     script: &Name,
     class: &Name,
 ) -> Result<DurableClass> {
-    let target = Target::Name(class.as_str().to_owned());
-    let found: DurableClass = named::get_named(connection, Scope::Project(project), &target)?
-        .ok_or_else(|| StoreError::missing(Resource::Durable, class))?;
+    let found: DurableClass = named::get_in(connection, project, class)?
+        .ok_or_else(|| StoreError::missing(Resource::DurableClass, class))?;
     if !found.spec.is_script() {
         return Err(StoreError::invalid(format!(
             "durable class {class} runs sandboxes; script {script} can bind only classes backed by scripts"
@@ -1554,23 +1579,28 @@ pub(crate) fn backed_by(
     project: ProjectId,
     script: &Name,
 ) -> Result<Option<Name>> {
-    records::value(connection, BACKED_BY, params![project, script])
+    records::value(connection, CLASS_BACKED_BY, params![project, script])
 }
 
 // Whether the instance serves a durable sandbox.
 pub(crate) fn holds(connection: &Connection, instance: &Instance) -> Result<bool> {
     records::exists(
         connection,
-        HOLDER,
+        HOLDS_INSTANCE,
         params![instance.project, instance.spec.name],
     )
 }
 
 // The live instance that holds the sandbox's name.
+fn inspect(connection: &Connection, durable: Durable) -> Result<Inspection> {
+    let instance = current_instance(connection, &durable)?;
+    Ok(Inspection { durable, instance })
+}
+
 fn current_instance(connection: &Connection, durable: &Durable) -> Result<Option<Instance>> {
     records::get(
         connection,
-        INSTANCE,
+        INSTANCE_BY_NAME,
         params![durable.project, durable.instance_name],
     )
 }

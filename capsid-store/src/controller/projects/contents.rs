@@ -144,10 +144,11 @@ const CONTENTS: &[Content] = &[
         held: held!("durables", "key", "key IS NOT NULL"),
         record: None,
         purge: |store, purge| {
+            let now = purge.now;
             purge.each(
                 store,
                 ids!("durables", "id", "state <> 'removed'"),
-                |store, id: DurableId, _| store.remove_durable_by_id(id),
+                |store, id: DurableId, _| store.remove_durable_by_id(id, now),
             )
         },
     },
@@ -158,7 +159,7 @@ const CONTENTS: &[Content] = &[
         held: held!("durable_classes", "name", "name IS NOT NULL"),
         record: Some(record!(
             Durable,
-            Durable,
+            DurableClass,
             "durable_classes",
             "state <> 'removed'"
         )),
@@ -171,7 +172,7 @@ const CONTENTS: &[Content] = &[
                     "state <> 'removed' AND NOT EXISTS (
                     SELECT 1 FROM durables d WHERE d.class = c.id AND d.state <> 'removed')"
                 ),
-                |store, id: DurableClassId, _| store.remove_durable_class(&id.to_string()),
+                |store, id: DurableClassId, _| store.remove_durable_class(id),
             )
         },
     },

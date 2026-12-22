@@ -189,6 +189,7 @@ fn test_a_script_class_keeps_its_backing_and_shards() -> Result {
             "storage_mib": 64, "idle_ms": 9000
         }))?)?,
         None,
+        UnixMillis::from_ms(1),
     )?;
     assert_eq!(changed.revision, 2);
     assert_eq!(changed.spec.storage_limit_mib(), Some(64));
@@ -200,6 +201,7 @@ fn test_a_script_class_keeps_its_backing_and_shards() -> Result {
         RequestId::new(),
         Valid::create(update(refused.clone())?)?,
         None,
+        UnixMillis::from_ms(1),
     );
     assert!(result.is_err(), "accepted {refused}");
 
@@ -211,6 +213,7 @@ fn test_a_script_class_keeps_its_backing_and_shards() -> Result {
             serde_json::json!({"name": "rooms", "script": "chat", "export": "Room"}),
         )?)?,
         None,
+        UnixMillis::from_ms(1),
     )?;
     assert_eq!(
         (kept.spec.shard_count(), kept.spec.storage_mib),
@@ -388,16 +391,16 @@ fn test_the_owner_of_a_keys_shard_is_found_by_class_and_key() -> Result {
     let mut store = store()?;
     deploy(&mut store)?;
     class(&mut store)?;
-    let (class, unowned) = store.durable_owner("rooms", "room-1")?;
+    let (class, unowned) = store.find_durable_shard("rooms", "room-1")?;
     assert_eq!(unowned.index, shard_of("room-1", SHARDS));
     assert_eq!(unowned.owner, None);
 
     let first = host(&mut store)?;
     store.assign_durable_shards(UnixMillis::from_ms(10), &online(&[node()]))?;
-    let (found, owned) = store.durable_owner(&class.id.to_string(), "room-1")?;
+    let (found, owned) = store.find_durable_shard(class.id, "room-1")?;
     assert_eq!(found.id, class.id);
     assert_eq!(owned.owner, Some(endpoint(&first)));
-    assert!(store.durable_owner("rooms", "bad/key").is_err());
+    assert!(store.find_durable_shard("rooms", "bad/key").is_err());
     Ok(())
 }
 

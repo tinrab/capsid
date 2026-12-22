@@ -56,41 +56,41 @@ const INSERT_SHARD: &str =
 const UPDATE_SHARD: &str =
     "UPDATE durable_shards SET generation = ?3, record = ?4 WHERE class = ?1 AND idx = ?2";
 
-const SHARDS: &str = "SELECT record FROM durable_shards WHERE class = ?1 ORDER BY idx";
+const LIST_SHARDS: &str = "SELECT record FROM durable_shards WHERE class = ?1 ORDER BY idx";
 
-const OWNED: &str = "
+const SHARDS_OF_ATTEMPT: &str = "
     SELECT record FROM durable_shards
     WHERE class = ?1 AND json_extract(record, '$.owner.attempt') = ?2
     ORDER BY idx";
 
-const DROP_SHARDS: &str = "DELETE FROM durable_shards WHERE class = ?1";
+const DELETE_SHARDS: &str = "DELETE FROM durable_shards WHERE class = ?1";
 
 // Every live class with storage, in every project: each script class, and
 // each image class with `storage_mib`.
-const STORAGE_CLASSES: &str = "
+const LIST_STORAGE_CLASSES: &str = "
     SELECT record FROM durable_classes
     WHERE state <> 'removed'
         AND (json_extract(record, '$.spec.script') IS NOT NULL
             OR json_extract(record, '$.spec.storage_mib') IS NOT NULL)
     ORDER BY rowid";
 
-const PROJECT_SCRIPT_CLASSES: &str = "
+const LIST_SCRIPT_CLASSES: &str = "
     SELECT record FROM durable_classes
     WHERE project = ?1 AND state <> 'removed' AND json_extract(record, '$.spec.script') IS NOT NULL
     ORDER BY name";
 
 // The shards a node owns or keeps a replica of.
-const NODE_SHARDS: &str = "
+const SHARDS_ON_NODE: &str = "
     SELECT record FROM durable_shards
     WHERE json_extract(record, '$.owner.node') = ?1
         OR EXISTS (SELECT 1 FROM json_each(record, '$.replicas') WHERE value = ?1)
         OR EXISTS (SELECT 1 FROM json_each(record, '$.previous') WHERE value = ?1)
     ORDER BY class, idx";
 
-const ALL_SHARDS: &str = "SELECT record FROM durable_shards ORDER BY class, idx";
+const LIST_ALL_SHARDS: &str = "SELECT record FROM durable_shards ORDER BY class, idx";
 
 // What the shards of the live classes of the projects in a scope hold.
-const STORED: &str = concat!(
+const STORED_BYTES: &str = concat!(
     "SELECT COALESCE(SUM(json_extract(s.record, '$.stored_bytes')), 0) FROM durable_shards s
     JOIN durable_classes c ON c.id = s.class
     WHERE c.state <> 'removed' AND (",
@@ -98,7 +98,7 @@ const STORED: &str = concat!(
     ")"
 );
 
-const SHARD: &str = "SELECT record FROM durable_shards WHERE class = ?1 AND idx = ?2";
+const SHARD_BY_INDEX: &str = "SELECT record FROM durable_shards WHERE class = ?1 AND idx = ?2";
 
 const INSTANCE_OWNS: &str = "
     SELECT EXISTS(
@@ -111,7 +111,7 @@ const NODE_OWNS: &str = "
 
 // Removed classes with storage stay until the reaper deletes them, which is
 // how long workers are told to delete their storage.
-const REMOVED_STORAGE_CLASSES: &str = "
+const LIST_REMOVED_STORAGE_CLASSES: &str = "
     SELECT id FROM durable_classes
     WHERE state = 'removed'
         AND (json_extract(record, '$.spec.script') IS NOT NULL
@@ -132,7 +132,7 @@ const NODE_CALLER_PROJECTS: &str = "
         AND json_array_length(record, '$.spec.durables') > 0";
 
 pub(crate) fn of_class(connection: &Connection, class: DurableClassId) -> Result<Vec<Shard>> {
-    records::list(connection, SHARDS, [class])
+    records::list(connection, LIST_SHARDS, [class])
 }
 
 // The shards of a new class with storage, without owners or replicas.
@@ -168,23 +168,23 @@ pub(crate) fn create(connection: &Connection, class: &DurableClass, now: UnixMil
 // rest still holds every acknowledged commit: a commit reached a majority of
 // all of them, and at most this one is gone from it.
 pub(crate) fn forget(connection: &Connection, node: NodeId) -> Result<()> {
-    for mut shard in records::list::<Shard>(connection, NODE_SHARDS, [node])? {
+    for mut shard in records::list::<Shard>(connection, SHARDS_ON_NODE, [node])? {
         let before = shard.clone();
         shard.replicas.retain(|replica| *replica != node);
         shard.previous.retain(|replica| *replica != node);
         if shard != before {
-            save(connection, &shard)?;
+            update(connection, &shard)?;
         }
     }
     Ok(())
 }
 
-pub(crate) fn remove(connection: &Connection, class: DurableClassId) -> Result<()> {
-    records::execute(connection, DROP_SHARDS, [class])?;
+pub(crate) fn delete(connection: &Connection, class: DurableClassId) -> Result<()> {
+    records::execute(connection, DELETE_SHARDS, [class])?;
     Ok(())
 }
 
-fn save(connection: &Connection, shard: &Shard) -> Result<()> {
+fn update(connection: &Connection, shard: &Shard) -> Result<()> {
     records::update(
         connection,
         UPDATE_SHARD,
@@ -218,7 +218,7 @@ pub(crate) fn gone(
 
 // The workers, with the replicas that each keeps of every shard.
 fn observe(connection: &Connection, contacts: &[WorkerContact]) -> Result<Workers> {
-    let shards: Vec<Shard> = records::list(connection, ALL_SHARDS, [])?;
+    let shards: Vec<Shard> = records::list(connection, LIST_ALL_SHARDS, [])?;
     Workers::observe(
         connection,
         contacts,
@@ -409,7 +409,7 @@ fn assign_keyed(
         }
 
         if shard != before {
-            save(connection, &shard)?;
+            update(connection, &shard)?;
         }
     }
     Ok(())
@@ -479,7 +479,7 @@ fn assign(
         }
 
         if *shard != before {
-            save(connection, shard)?;
+            update(connection, shard)?;
         }
     }
 
@@ -532,7 +532,7 @@ fn rebalance(
             *held += 1;
         }
 
-        save(connection, shard)?;
+        update(connection, shard)?;
     }
     Ok(())
 }
@@ -574,23 +574,30 @@ fn rebalancing(
 }
 
 impl ControllerStore {
-    pub fn list_durable_shards(&self, target: &str) -> Result<Vec<Shard>> {
-        let class: DurableClass =
-            named::find_named(&self.connection, self.scope, Target::parse(target))?;
+    pub fn list_durable_shards(
+        &self,
+        target: impl Into<Target<DurableClassId>>,
+    ) -> Result<Vec<Shard>> {
+        let tx = self.connection.snapshot()?;
+        let class: DurableClass = named::find_named(&tx, self.scope, target)?;
         if !class.spec.has_shards() {
             return Err(StoreError::unsupported(format!(
                 "durable class {} has no storage and no shards",
                 class.spec.name
             )));
         }
-        of_class(&self.connection, class.id)
+        of_class(&tx, class.id)
     }
 
     // The live script class `target`, the shard of `key`, and the host
     // attempt that owns it, if one does.
-    pub fn durable_owner(&self, target: &str, key: &str) -> Result<(DurableClass, Shard)> {
-        let class: DurableClass =
-            named::find_named(&self.connection, self.scope, Target::parse(target))?;
+    pub fn find_durable_shard(
+        &self,
+        target: impl Into<Target<DurableClassId>>,
+        key: &str,
+    ) -> Result<(DurableClass, Shard)> {
+        let tx = self.connection.snapshot()?;
+        let class: DurableClass = named::find_named(&tx, self.scope, target)?;
         if class.state == ClassState::Removed || !class.spec.is_script() {
             return Err(StoreError::unsupported(format!(
                 "durable class {} has no shards: it is removed or backed by an image",
@@ -601,7 +608,7 @@ impl ControllerStore {
         DURABLE_KEY.validate(key)?;
         let index = shard_of(key, class.spec.shard_count());
         let shard =
-            records::get(&self.connection, SHARD, params![class.id, index])?.ok_or_else(|| {
+            records::get(&tx, SHARD_BY_INDEX, params![class.id, index])?.ok_or_else(|| {
                 StoreError::corrupt(format!(
                     "durable class {} lacks shard {index}",
                     class.spec.name
@@ -621,7 +628,7 @@ impl ControllerStore {
     ) -> Result<()> {
         let tx = self.connection.write()?;
         let mut workers = observe(&tx, contacts)?;
-        let classes: Vec<DurableClass> = records::list(&tx, STORAGE_CLASSES, [])?;
+        let classes: Vec<DurableClass> = records::list(&tx, LIST_STORAGE_CLASSES, [])?;
         for class in &classes {
             match class.spec.fencing() {
                 Fencing::Shard => assign(&tx, class, &mut workers, now)?,
@@ -629,8 +636,7 @@ impl ControllerStore {
             }
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     // Takes word from worker `node` that it claimed these shards and copied
@@ -644,7 +650,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         for report in settled {
             let Some(mut shard) =
-                records::get::<Shard>(&tx, SHARD, params![report.class, report.shard])?
+                records::get::<Shard>(&tx, SHARD_BY_INDEX, params![report.class, report.shard])?
             else {
                 continue;
             };
@@ -656,12 +662,11 @@ impl ControllerStore {
                 && !shard.previous.is_empty()
             {
                 shard.previous.clear();
-                save(&tx, &shard)?;
+                update(&tx, &shard)?;
             }
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     // Takes what worker `node` counted for durable shards: the requests to
@@ -713,12 +718,12 @@ impl ControllerStore {
             // Only the worker that keeps the shard says what it holds.
             if let Some(bytes) = used.stored_bytes
                 && let Some(mut shard) =
-                    records::get::<Shard>(&tx, SHARD, params![used.class, used.shard])?
+                    records::get::<Shard>(&tx, SHARD_BY_INDEX, params![used.class, used.shard])?
                 && class.spec.fencing().keeper(shard.owner, &shard.replicas) == Some(node)
                 && shard.stored_bytes != bytes
             {
                 shard.stored_bytes = bytes;
-                save(&tx, &shard)?;
+                update(&tx, &shard)?;
             }
         }
 
@@ -729,9 +734,8 @@ impl ControllerStore {
         }
 
         ledger.write(&tx)?;
-        durables::note_sizes(&tx, &report.keys)?;
-        tx.commit()?;
-        Ok(())
+        durables::note_sizes(&tx, &report.keys, now)?;
+        tx.commit()
     }
 
     // Whether the instance owns a shard, which it hands over before it stops.
@@ -784,12 +788,12 @@ pub(crate) fn report_objects(
     // Only the shard's owner says how many sockets its objects hold.
     for open in &report.sockets {
         if let Some(mut shard) =
-            records::get::<Shard>(connection, SHARD, params![open.class, open.shard])?
+            records::get::<Shard>(connection, SHARD_BY_INDEX, params![open.class, open.shard])?
             && shard.owner.is_some_and(|owner| owner.attempt == attempt)
             && shard.sockets != open.open
         {
             shard.sockets = open.open;
-            save(connection, &shard)?;
+            update(connection, &shard)?;
         }
     }
 
@@ -837,7 +841,7 @@ pub(crate) fn durable_routes(
     node: NodeId,
 ) -> Result<(Vec<DurableRoute>, Vec<DurableClassId>, Vec<Seat>)> {
     let classes: BTreeMap<DurableClassId, DurableClass> =
-        records::list::<DurableClass>(connection, STORAGE_CLASSES, [])?
+        records::list::<DurableClass>(connection, LIST_STORAGE_CLASSES, [])?
             .into_iter()
             .map(|class| (class.id, class))
             .collect();
@@ -874,7 +878,7 @@ pub(crate) fn durable_routes(
         })
     };
     let mut routes: BTreeMap<(DurableClassId, u16), DurableRoute> =
-        records::list::<Shard>(connection, NODE_SHARDS, [node])?
+        records::list::<Shard>(connection, SHARDS_ON_NODE, [node])?
             .into_iter()
             .filter_map(|shard| route(shard, false))
             .map(|route| ((route.class, route.shard), route))
@@ -902,14 +906,15 @@ pub(crate) fn durable_routes(
         let Some(index) = seat.shard else {
             continue;
         };
-        if let Some(shard) = records::get::<Shard>(connection, SHARD, params![seat.class, index])?
+        if let Some(shard) =
+            records::get::<Shard>(connection, SHARD_BY_INDEX, params![seat.class, index])?
             && let Some(route) = route(shard, true)
         {
             routes.entry((route.class, route.shard)).or_insert(route);
         }
     }
 
-    let removed = records::values(connection, REMOVED_STORAGE_CLASSES, [])?;
+    let removed = records::values(connection, LIST_REMOVED_STORAGE_CLASSES, [])?;
     Ok((routes.into_values().collect(), removed, seats))
 }
 
@@ -932,13 +937,13 @@ pub(crate) fn shard_routes(
 // about every 30 seconds, so a project can go over its quota by what it writes
 // in that time.
 pub(crate) fn stored_mib(connection: &Connection, scope: Scope) -> Result<u64> {
-    quota::stored_mib(connection, STORED, scope)
+    quota::stored_mib(connection, STORED_BYTES, scope)
 }
 
 // Every live class with storage and what its shards hold, for the meter.
 pub(crate) fn class_sizes(connection: &Connection) -> Result<Vec<(DurableClass, u64)>> {
     let mut sizes = Vec::new();
-    for class in records::list::<DurableClass>(connection, STORAGE_CLASSES, [])? {
+    for class in records::list::<DurableClass>(connection, LIST_STORAGE_CLASSES, [])? {
         let bytes = of_class(connection, class.id)?
             .iter()
             .map(|shard| shard.stored_bytes)
@@ -958,12 +963,13 @@ pub(crate) fn host_classes(
     project: ProjectId,
     attempt: AttemptId,
 ) -> Result<Vec<HostClass>> {
-    let classes: Vec<DurableClass> = records::list(connection, PROJECT_SCRIPT_CLASSES, [project])?;
+    let classes: Vec<DurableClass> = records::list(connection, LIST_SCRIPT_CLASSES, [project])?;
     let limits = projects::terms(connection, project)?.durable_limits();
     classes
         .into_iter()
         .map(|class| {
-            let owned: Vec<Shard> = records::list(connection, OWNED, params![class.id, attempt])?;
+            let owned: Vec<Shard> =
+                records::list(connection, SHARDS_OF_ATTEMPT, params![class.id, attempt])?;
             let Backing::Script { script, export } = class.spec.backing()? else {
                 return Err(StoreError::corrupt(format!(
                     "script class {} is stored with an image",

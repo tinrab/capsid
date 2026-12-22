@@ -439,7 +439,7 @@ impl ControllerStore {
 impl OfflineDatabase {
     // The instances that left a worker which still has something of them, as
     // they were then, with their attempts there.
-    pub fn departures(&self) -> Result<Vec<(Instance, Vec<Attempt>)>> {
+    pub fn list_departed_instances(&self) -> Result<Vec<(Instance, Vec<Attempt>)>> {
         let departures: Vec<Departure> = records::list(self.connection(), LIST_DEPARTURES, [])?;
         Ok(departures
             .into_iter()
