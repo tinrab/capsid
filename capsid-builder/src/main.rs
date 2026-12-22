@@ -1,15 +1,19 @@
+mod error;
+
 use std::{
     collections::HashSet,
     fs::{self, File},
     io::{self, Read},
-    os::unix::fs::{FileTypeExt, MetadataExt},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
-    result,
     time::Duration,
 };
 
-use capsid_core::{Category, ErrorReport, Failure, io_category, units::MIB};
+use capsid_core::{
+    ErrorReport, files,
+    units::{KIB, MIB, bytes_usize},
+};
 use capsid_guest::{boot, transport::Transport};
 use capsid_image::{ImageLimits, VerifiedImage, unpack_transport};
 use capsid_protocol::{
@@ -23,6 +27,11 @@ use capsid_protocol::{
     ports, read_frame, write_frame,
 };
 use clap::Parser;
+use uuid::Uuid;
+
+use crate::error::{Error, Result};
+
+const STDERR_LIMIT: usize = bytes_usize(4 * KIB);
 
 const DECISION_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -36,8 +45,6 @@ const ROOTFS: &str = "/work/rootfs";
 
 const OUTPUT_DEVICE: &str = "/dev/vdd";
 
-const OUTPUT_SECTORS: &str = "/sys/class/block/vdd/size";
-
 const UMOCI: &str = "/sbin/umoci";
 
 const MKE2FS: &str = "/sbin/mke2fs";
@@ -49,8 +56,6 @@ const FIXED_TIME: &str = "4102444800";
 
 const INODE_BYTES: &str = "256";
 
-const SECTOR_BYTES: u64 = 512;
-
 // Inodes beyond the measured file count, for what mke2fs itself creates, such
 // as lost+found.
 const EXTRA_INODES: u64 = 16;
@@ -61,55 +66,6 @@ const JOURNAL_RESERVE: u64 = 16 * MIB;
 // One quarter of the data size is left free for directory growth and block
 // allocation slack.
 const SLACK_DIVISOR: u64 = 4;
-
-#[derive(Debug, thiserror::Error)]
-enum Error {
-    #[error(transparent)]
-    Failure(Failure),
-
-    #[error(transparent)]
-    Io(#[from] io::Error),
-
-    #[error(transparent)]
-    Json(#[from] serde_json::Error),
-
-    #[error(transparent)]
-    Image(#[from] capsid_image::Error),
-
-    #[error(transparent)]
-    Guest(capsid_guest::Error),
-}
-
-impl Error {
-    capsid_core::failure_constructors!(pub(crate));
-
-    fn category(&self) -> Category {
-        match self {
-            Self::Failure(failure) => failure.category(),
-            Self::Io(error) => io_category(error),
-            Self::Json(_) => Category::InvalidInput,
-            Self::Image(error) => error.category(),
-            Self::Guest(error) => error.category(),
-        }
-    }
-}
-
-impl Categorized for Error {
-    fn category(&self) -> Category {
-        Self::category(self)
-    }
-}
-
-impl From<capsid_guest::Error> for Error {
-    fn from(error: capsid_guest::Error) -> Self {
-        match error {
-            capsid_guest::Error::Io(error) => Self::Io(error),
-            error => Self::Guest(error),
-        }
-    }
-}
-
-type Result<T, E = Error> = result::Result<T, E>;
 
 #[derive(Parser)]
 struct Arguments {
@@ -130,12 +86,9 @@ fn builder_attempt() -> Result<AttemptId> {
 }
 
 fn run(attempt: AttemptId, arguments: &Arguments) -> Result<()> {
-    if !fs::metadata(OUTPUT_DEVICE)?.file_type().is_block_device() {
-        return Err(Error::invalid(
-            "builder output is not its assigned block device",
-        ));
-    }
-
+    let capacity = files::block_device_bytes(&File::open(OUTPUT_DEVICE)?).map_err(|error| {
+        Error::invalid("builder output is not its assigned block device").with_source(error)
+    })?;
     let limits = ImageLimits::DISK;
     let image = unpack(arguments, &limits)?;
     let resolution = Resolution {
@@ -146,7 +99,7 @@ fn run(attempt: AttemptId, arguments: &Arguments) -> Result<()> {
     };
     let outcome = match decide(&resolution)? {
         Action::Reuse => Outcome::Reused,
-        Action::Materialize => materialize(&image, &limits)?,
+        Action::Materialize => materialize(&image, &limits, capacity)?,
     };
     report(resolution, outcome)
 }
@@ -165,23 +118,17 @@ fn unpack(arguments: &Arguments, limits: &ImageLimits) -> Result<VerifiedImage> 
     )?)
 }
 
-fn materialize(image: &VerifiedImage, limits: &ImageLimits) -> Result<Outcome> {
+fn materialize(image: &VerifiedImage, limits: &ImageLimits, capacity: u64) -> Result<Outcome> {
     image.select_for_unpack(Path::new(OCI_LAYOUT))?;
     // Runtime bundle generation resolves users during conversion. Only materialize
     // files here; the application guest owns identity resolution at launch.
     println!("{}", console::BUILDER_MATERIALIZING);
     status(Command::new(UMOCI).args(["raw", "unpack", "--image", OCI_IMAGE, ROOTFS]))?;
     let (count, data_bytes) = measure_tree(Path::new(ROOTFS), limits.files)?;
-    let capacity = fs::read_to_string(OUTPUT_SECTORS)?
-        .trim()
-        .parse::<u64>()
-        .map_err(|error| Error::internal("invalid builder output capacity").with_source(error))?
-        .checked_mul(SECTOR_BYTES)
-        .ok_or_else(|| Error::internal("builder output capacity overflow"))?;
     let output_bytes = filesystem_size(count, data_bytes, capacity)?;
     // The same image gives the same disk: the UUID and hash seed come from
     // the image, and fake time keeps the clock out of every timestamp.
-    let uuid = filesystem_uuid(&image.manifest);
+    let uuid = filesystem_uuid(&image.manifest)?.to_string();
     status(
         Command::new(MKE2FS)
             .env("E2FSPROGS_FAKE_TIME", FIXED_TIME)
@@ -220,18 +167,10 @@ fn materialize(image: &VerifiedImage, limits: &ImageLimits) -> Result<Outcome> {
     })
 }
 
-// The UUID, in its usual form, made of the first 32 hex digits of the image's
-// manifest digest.
-fn filesystem_uuid(manifest: &ContentDigest) -> String {
-    let hex = manifest.hex();
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..32]
-    )
+// The UUID made of the first 32 hex digits of the image's manifest digest.
+fn filesystem_uuid(manifest: &ContentDigest) -> Result<Uuid> {
+    Uuid::try_parse(&manifest.hex()[..32])
+        .map_err(|error| Error::internal("the manifest digest is not hex").with_source(error))
 }
 
 fn report(resolution: Resolution, outcome: Outcome) -> Result<()> {
@@ -310,7 +249,6 @@ fn filesystem_size(files: u64, data_bytes: u64, capacity: u64) -> Result<u64> {
 }
 
 fn status(command: &mut Command) -> Result<()> {
-    const STDERR_LIMIT: usize = 4096;
     let mut child = command.stderr(Stdio::piped()).spawn()?;
     let mut stderr = child
         .stderr
@@ -413,14 +351,21 @@ mod tests {
 
     #[test]
     fn test_filesystem_sizing_compacts_small_images_and_rejects_capacity_overflow() -> Result<()> {
-        let capacity = 512 * 1024 * 1024;
-        assert_eq!(
-            filesystem_size(20, 2 * 1024 * 1024, capacity)?,
-            32 * 1024 * 1024
-        );
-        assert!(filesystem_size(100_000, 100 * 1024 * 1024, capacity).is_err());
+        let capacity = 512 * MIB;
+        assert_eq!(filesystem_size(20, 2 * MIB, capacity)?, 32 * MIB);
+        assert!(filesystem_size(100_000, 100 * MIB, capacity).is_err());
         assert!(filesystem_size(u64::MAX, 0, capacity).is_err());
         assert!(filesystem_size(1, u64::MAX, capacity).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn test_the_filesystem_uuid_is_the_start_of_the_manifest_digest() -> Result<()> {
+        let digest = ContentDigest::of(b"");
+        assert_eq!(
+            filesystem_uuid(&digest)?.to_string(),
+            "e3b0c442-98fc-1c14-9afb-f4c8996fb924"
+        );
         Ok(())
     }
 }
