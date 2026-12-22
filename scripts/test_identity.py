@@ -30,30 +30,21 @@ def kid(token):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "app", "assets")
-    args = parser.parse_args()
-    # Short enough for the guest channel sockets of a jailed attempt.
+    args = suite_parser(__doc__, "capsid", "app", "assets").parse_args()
     with suite(args) as report:
-        base = report.root
-        root = report.state()
-        key = base / "seal.key"
         session = CliSession(
             args.capsid,
-            root,
+            report.state(),
             report.directory,
             guest_assets=args.assets,
-            daemon_args=["--seal-file", key],
+            daemon_args=[
+                "--seal-file",
+                seal_key(args.capsid, report.root / "seal.key"),
+            ],
         )
         report.defer(session.stop_daemon)
 
-        @report.defer
-        def remove_instances():
-            if session.running:
-                for instance in session.json("ps"):
-                    session.command("stop", instance["id"], timeout=120)
-                    session.command("rm", instance["id"])
-
-        seal_key(session.capsid, key)
+        report.defer(session.remove_everything)
 
         def keys():
             time.sleep(1)

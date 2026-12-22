@@ -321,6 +321,28 @@ class CliSession:
         finally:
             startup["seconds"] = time.monotonic() - started
 
+    def pause(self, point):
+        """Hold the daemon at fault point `point` until the flag file that is
+        returned goes. Needs a binary with `fault_injection`."""
+        flag = self.root / "faults" / point
+        flag.parent.mkdir(mode=0o700, exist_ok=True)
+        flag.with_suffix(".reached").unlink(missing_ok=True)
+        flag.touch()
+        return flag
+
+    def reached(self, flag, timeout=10):
+        """Wait until the daemon is at the fault point of `flag`."""
+        self.wait(
+            flag.with_suffix(".reached").exists,
+            timeout,
+            description=f"the fault point {flag.name}",
+        )
+
+    def release_faults(self):
+        """Remove every flag, so that nothing the daemon does waits any more."""
+        for flag in (self.root / "faults").glob("*"):
+            flag.unlink(missing_ok=True)
+
     def stop_daemon(self, timeout=30):
         """Stop the daemon if it runs. Sandboxes outlive it: `remove_everything`
         goes first."""

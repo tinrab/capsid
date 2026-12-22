@@ -11,13 +11,14 @@ import json
 import os
 import subprocess
 import tarfile
-import time
 import tomllib
 
 from acceptance_arguments import suite_parser
-from acceptance_suite import REPO, suite
+from acceptance_process import wait_until
+from acceptance_suite import suite
 from compression import zstd
 from release import archive_name
+from repository import REPO
 from ubuntu_hosts import Hosts, missing
 
 COUNT = 3
@@ -353,17 +354,19 @@ def main():
 
         # A leader that leaves steps down halfway through its own removal.
         first.ssh("sudo systemctl stop capsid")
-        leading = None
-        while leading is None:
+
+        def leading():
             for name, host in (("c2", second), ("c3", third)):
                 status = json.loads(
                     host.ssh("sudo capsid --json cluster controllers").stdout
                 )
                 if status["leader"] == status["member"]:
-                    leading = name
-            time.sleep(1)
+                    return name
+            return None
+
+        leader = wait_until(leading, 120, 1, description="another leader")
         first.ssh("sudo capsid up")
-        operator.cluster("down", "--host", leading, "--yes")
+        operator.cluster("down", "--host", leader, "--yes")
         voters = answer("cluster", "controllers")["voters"]
         report.check("down --host removes the controller that leads", len(voters) == 2)
 

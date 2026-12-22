@@ -19,7 +19,7 @@ from acceptance_process import (
     terminate_owned,
     wait_until,
 )
-from acceptance_suite import REPO, Blocked, suite
+from acceptance_suite import Blocked, suite
 from cli_session import CliSession
 from guest_images import digest
 from job_group_cases import (
@@ -33,6 +33,7 @@ from job_group_cases import (
 from job_group_observer import GroupObserver
 from node_observer import NodeObserver
 from outbound_network import OutboundNetwork
+from repository import REPO
 
 
 def cleanup_fixture(session, instances, processes, observers):

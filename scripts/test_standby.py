@@ -25,8 +25,6 @@ from cli_session import EXIT_CODES, CliSession, UnixHTTP, vm_directory
 from cluster_fixture import Cluster
 from service_programs import WATCH
 
-IMAGE = "docker.io/library/python:3.13-slim"
-
 # A minute between saves, and the time that one takes.
 SAVE_WAIT = 240
 
@@ -422,9 +420,7 @@ def box(session, report, image):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument("--image", default=IMAGE)
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets", "image").parse_args()
     with suite(args, image=args.image) as report:
         session = CliSession(
             args.capsid,
@@ -434,12 +430,7 @@ def main():
             worker=False,
         )
         workers = Cluster(report, session, 3, cpus=2)
-
-        session.start()
-        session.initialize_cluster()
-        for index in range(3):
-            workers.join(index)
-            workers.start(index)
+        workers.up()
 
         counter = Counter(session, "counter", args.image, workers.nodes[0])
         web = service(session, report, args.image)

@@ -8,7 +8,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from acceptance_suite import REPO
+from repository import REPO
 
 # The Python SDK, for this module and for every suite that imports it.
 sys.path.insert(0, str(REPO / "sdk/python"))

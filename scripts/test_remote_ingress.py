@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Exercise direct mTLS service ingress across real enrolled workers and Firecracker."""
 
-import argparse
 import datetime
 import http.client
 import json
@@ -14,24 +13,21 @@ import uuid
 from types import SimpleNamespace
 
 from acceptance_arguments import LAYOUT, suite_parser
+from acceptance_http import close_all, free_endpoint, unused_port
 from acceptance_http import fetch as fetch_from
 from acceptance_http import fetch_ready as fetch
-from acceptance_http import unused_port
-from acceptance_process import process
+from acceptance_process import process, stop
 from acceptance_suite import suite
+from certificate_fixture import openssl
 from cli_session import CliSession
 from cluster_fixture import Cluster
 from service_programs import SERVER
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument(
-        "--pause-before-probes", action="store_true", help=argparse.SUPPRESS
-    )
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets").parse_args()
     proxy_address, proxy_port = "127.0.0.4", unused_port()
-    endpoints = [f"127.0.0.{index + 2}:{unused_port()}" for index in range(2)]
+    endpoints = [free_endpoint(f"127.0.0.{index + 2}") for index in range(2)]
     with suite(
         args,
         actual_separate_machine=False,
@@ -41,15 +37,7 @@ def main():
     ) as report:
         root, report_dir = report.root, report.directory
         state = report.state()
-        guest_assets = args.assets
-        session = CliSession(
-            args.capsid,
-            state,
-            report_dir,
-            guest_assets,
-            worker=False,
-        )
-        capsid = session.capsid
+        session = CliSession(args.capsid, state, report_dir, args.assets, worker=False)
         cluster = Cluster(report, session, 2, cpus=2, shared=True)
         workers = cluster.workers
         proxy = SimpleNamespace(root=root / "proxy", daemon=None)
@@ -57,18 +45,16 @@ def main():
         port = unused_port()
         streams = []
 
-        @report.defer
-        def close_streams():
-            for stream in streams:
-                stream.close()
+        report.defer(close_all, streams)
 
         def run(*argv):
             result = subprocess.run(
-                [str(capsid), "--json", *map(str, argv)],
+                [str(session.capsid), "--json", *map(str, argv)],
                 capture_output=True,
                 text=True,
                 timeout=90,
                 check=False,
+                env=session.environment,
             )
             assert result.returncode == 0, (result.stdout, result.stderr)
             return json.loads(result.stdout)
@@ -126,8 +112,8 @@ def main():
             connection.request("GET", "/cgi-bin/stream")
             response = connection.getresponse()
             assert response.status == 200 and response.read(5) == b"tick\n"
-            streams.extend([connection, response])
-            return connection, response
+            streams.extend([response, connection])
+            return response
 
         def context(config, credential):
             context = ssl.create_default_context(
@@ -240,56 +226,28 @@ def main():
             extensions.write_text(
                 f"basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=clientAuth\nsubjectAltName=URI:{uri}\n"
             )
-            current = datetime.datetime.now(datetime.UTC)
-            for command in (
-                [
-                    "req",
-                    "-new",
-                    "-key",
-                    key,
-                    "-subj",
-                    "/CN=scoped-fixture",
-                    "-out",
-                    csr,
-                ],
-                [
-                    "x509",
-                    "-req",
-                    "-in",
-                    csr,
-                    "-CA",
-                    ca,
-                    "-CAkey",
-                    ca_key,
-                    "-set_serial",
-                    str(uuid.uuid4().int),
-                    "-not_before",
-                    (current - datetime.timedelta(seconds=10)).strftime(
-                        "%Y%m%d%H%M%SZ"
-                    ),
-                    "-not_after",
-                    (current + datetime.timedelta(seconds=seconds)).strftime(
-                        "%Y%m%d%H%M%SZ"
-                    ),
-                    "-extfile",
-                    extensions,
-                    "-out",
-                    certificate,
-                ],
-            ):
-                result = subprocess.run(
-                    ["openssl", *map(str, command)],
-                    capture_output=True,
-                    timeout=20,
-                    check=False,
-                )
-                assert result.returncode == 0, result.stderr.decode(errors="replace")
+
+            def moment(offset):
+                at = datetime.datetime.now(datetime.UTC)
+                at += datetime.timedelta(seconds=offset)
+                return at.strftime("%Y%m%d%H%M%SZ")
+
+            openssl(
+                *("req", "-new", "-key", key, "-subj", "/CN=scoped-fixture"),
+                *("-out", csr),
+            )
+            openssl(
+                *("x509", "-req", "-in", csr, "-CA", ca, "-CAkey", ca_key),
+                *("-set_serial", uuid.uuid4().int),
+                *("-not_before", moment(-10), "-not_after", moment(seconds)),
+                *("-extfile", extensions, "-out", certificate),
+            )
             return {"certificate": certificate.read_text(), "key": key.read_text()}
 
         session.start()
         session.initialize_cluster()
-        ids = [cluster.join(i, timeout=90) for i in range(2)]
-        control_only = start_agent(0, ingress=False)
+        ids = [cluster.join(i) for i in range(2)]
+        start_agent(0, ingress=False)
         before = json.loads((workers[0].root / "membership.json").read_bytes())[
             "certificate"
         ]["member"]
@@ -304,8 +262,7 @@ def main():
         report.check(
             "published cluster service waits for a worker with direct ingress without binding an application"
         )
-        control_only.terminate()
-        control_only.wait(timeout=20)
+        cluster.stop(0)
         start_agent(0)
         first = session.wait(lambda: running(1), timeout=90)[0]
         workload = inspect()["workload"]["id"]
@@ -322,9 +279,7 @@ def main():
         assert not (workers[0].root / "controller.db").exists()
         producer = publisher()["process"]
         report.check(
-            "agent renewal adds its scoped server identity and the independent publisher serves http from the worker vm"
-            if report["worker_certificate_renewed"]
-            else "existing_worker_server_identity_supports_enabled_ingress_and_the_independent_publisher_serves_http_from_the_worker_vm"
+            "a worker restarted with ingress keeps its identity and the independent publisher serves http from its vm"
         )
         start_agent(1)
         session.command("scale", "web", "--replicas", 2, "-d")
@@ -352,7 +307,7 @@ def main():
         with (report_dir / "proxy.log").open("wb") as log:
             proxy.daemon = subprocess.Popen(
                 [
-                    str(capsid),
+                    str(session.capsid),
                     "proxy",
                     "serve",
                     "--state-dir",
@@ -365,6 +320,7 @@ def main():
                 stdin=subprocess.DEVNULL,
                 stdout=log,
                 stderr=log,
+                env=session.environment,
             )
         cluster.agents.append(proxy.daemon)
 
@@ -384,7 +340,7 @@ def main():
         report.check(
             "enrolled proxy on a distinct loopback address routes to both workers using mtls"
         )
-        connection, response = new_stream()
+        response = new_stream()
         vmms = [snapshot(i)["runtime"]["process"] for i in current]
         session.crash_daemon()
         assert response.read(5) == b"tick\n"
@@ -401,15 +357,11 @@ def main():
             timeout=90,
         )
         assert publisher()["process"] == producer and response.read(5) == b"tick\n"
-        response.close()
-        connection.close()
-        streams.remove(response)
-        streams.remove(connection)
+        close_all(streams)
         report.check(
             "controller sigkill and restart preserve new http requests existing streams the publisher and actual vms"
         )
-        proxy.daemon.terminate()
-        proxy.daemon.wait(timeout=30)
+        assert stop(proxy.daemon, 30), "the proxy was killed"
         run("proxy", "release", "--state-dir", proxy.root)
         report.check(
             "proxy cached routes serve during controller outage and release without losing worker execution"
@@ -423,21 +375,6 @@ def main():
                 workers[ids.index(selected["worker"])].root / "membership.json"
             ).read_bytes()
         )
-        if args.pause_before_probes:
-            (report_dir / "debug.json").write_text(
-                json.dumps(
-                    {
-                        "state_root": str(root),
-                        "config_path": str(
-                            directory / "ingress" / f"{selected['attempt']}.json"
-                        ),
-                        "worker_root": str(workers[ids.index(selected["worker"])].root),
-                        "source_socket": str(session.socket_path),
-                        "port": port,
-                    }
-                )
-            )
-            session.wait(lambda: (report_dir / "continue").exists(), timeout=180)
         assert b"200" in direct_request(config)[:64]
         reject(
             config,
@@ -450,34 +387,31 @@ def main():
         )
         limit = session.json("limits")["connections_per_replica"]
         held = []
-        try:
-            # The TLS handshake ends before the guest decides, so a stream
-            # counts as admitted only if the guest has not closed it.
-            def filled():
-                held[:] = filter(is_open, held)
-                for _ in range(limit - len(held)):
-                    stream = direct(config, config["ports"]["8080"])
-                    held.append(stream)
-                    streams.append(stream)
-                time.sleep(1)
-                return all(map(is_open, held))
 
-            # An earlier request may hold its place for a moment longer.
-            session.wait(filled, 10)
-            report["data_connections_held"] = len(held)
-            reject(config, config["ports"]["8080"])
-            started = time.monotonic()
-            session.command("exec", selected["id"], "--", "/bin/busybox", "true")
-            assert time.monotonic() - started < 10
-            send_data(
-                held[-1],
-                b"GET /data HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-            )
-            assert b"200" in read_data(held[-1])[:64]
-        finally:
-            for stream in held:
-                stream.close()
-                streams.remove(stream)
+        # The TLS handshake ends before the guest decides, so a stream
+        # counts as admitted only if the guest has not closed it.
+        def filled():
+            held[:] = filter(is_open, held)
+            for _ in range(limit - len(held)):
+                stream = direct(config, config["ports"]["8080"])
+                held.append(stream)
+                streams.append(stream)
+            time.sleep(1)
+            return all(map(is_open, held))
+
+        # An earlier request may hold its place for a moment longer.
+        session.wait(filled, 10)
+        report["data_connections_held"] = len(held)
+        reject(config, config["ports"]["8080"])
+        started = time.monotonic()
+        session.command("exec", selected["id"], "--", "/bin/busybox", "true")
+        assert time.monotonic() - started < 10
+        send_data(
+            held[-1],
+            b"GET /data HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+        assert b"200" in read_data(held[-1])[:64]
+        close_all(streams)
         session.wait(lambda: direct_ready(config), timeout=10)
         report.check(
             "a saturated replica rejects excess connections without blocking exec and reclaims admission after disconnect"
@@ -498,22 +432,18 @@ def main():
         assert b"tick\n" in received, bytes(received[:512])
         reject(config, short)
         assert b"tick\n" in read_data(stream)
-        stream.close()
-        streams.remove(stream)
+        close_all(streams)
         report.check(
             "an admitted stream survives its admission certificate expiry while new channels are rejected"
         )
-        connection, response = new_stream()
+        response = new_stream()
         old_targets = publisher()["targets"]
         original_generation = publisher()["generation"]
         session.command("deploy", definition("v2"), "-d")
         session.wait(lambda: fetch(port) == b"v2\n", timeout=90)
         assert publisher()["generation"] > original_generation
         assert response.read(5) == b"tick\n"
-        response.close()
-        connection.close()
-        streams.remove(response)
-        streams.remove(connection)
+        close_all(streams)
         session.wait(
             lambda: all(t not in publisher()["targets"] for t in old_targets),
             timeout=120,

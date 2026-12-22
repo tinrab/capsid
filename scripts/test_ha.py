@@ -75,10 +75,10 @@ def main():
             ),
         )
         for controller, offset in zip(controllers, CLOCK_OFFSETS_MS, strict=True):
-            faults = controller.root / "faults"
-            faults.mkdir(mode=0o700)
             # Three hosts' clocks never agree exactly.
-            (faults / "clock_offset_ms").write_text(str(offset))
+            offsets = controller.root / "faults/clock_offset_ms"
+            offsets.parent.mkdir(mode=0o700)
+            offsets.write_text(str(offset))
         leader = controllers.leader
 
         def live_vmms():
@@ -111,9 +111,7 @@ def main():
 
         def pause(name):
             for controller in controllers:
-                flag = controller.root / "faults" / name
-                flag.with_suffix(".reached").unlink(missing_ok=True)
-                flag.touch()
+                controller.pause(name)
 
         def release(name):
             for controller in controllers:
@@ -129,8 +127,7 @@ def main():
             """Kill the leader, once it reaches `seam` if given, then return the new one."""
             old = leader()
             if seam:
-                reached = old.root / "faults" / f"{seam}.reached"
-                old.wait(reached.exists, 120)
+                old.reached(old.root / "faults" / seam, 120)
             before = node_epoch(old)
             term = old.status()["term"]
             old.crash_daemon()
@@ -254,8 +251,7 @@ def main():
         @report.defer
         def clear_faults():
             for controller in controllers:
-                for flag in (controller.root / "faults").iterdir():
-                    flag.unlink()
+                controller.release_faults()
 
         [node] = cluster.up()
         current.wait(lambda: node_epoch(current), 60)

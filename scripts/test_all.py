@@ -18,7 +18,8 @@ import time
 from pathlib import Path
 
 from acceptance_arguments import CAPSID
-from acceptance_suite import BLOCKED, REPO
+from acceptance_suite import BLOCKED
+from repository import REPO
 
 # (name, group, script, arguments); every suite defaults to the binaries and
 # fixtures that build() produces, so the arguments name only what differs.

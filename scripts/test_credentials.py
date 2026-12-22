@@ -39,26 +39,19 @@ def main():
     )
     args = parser.parse_args()
     with suite(args) as report:
-        base = report.root
-        root = report.state()
-        key = base / "seal.key"
         session = CliSession(
             args.capsid,
-            root,
+            report.state(),
             report.directory,
             args.assets,
-            daemon_args=["--seal-file", key],
+            daemon_args=[
+                "--seal-file",
+                seal_key(args.capsid, report.root / "seal.key"),
+            ],
         )
         report.defer(session.stop_daemon)
 
-        # Leave no VM behind when a check failed midway.
-        @report.defer
-        def remove_sandboxes():
-            if not report.passed and session.running:
-                for name in ("app", "db"):
-                    remove(name, expected=None)
-
-        seal_key(session.capsid, key)
+        report.defer(session.remove_everything)
         port = unused_port()
         admin = f"postgres://postgres:{ADMIN_PASSWORD}@127.0.0.1:{port}/postgres"
 
@@ -84,9 +77,9 @@ def main():
             observed = session.json("inspect", name)["observed"]
             return observed["kind"] == "running"
 
-        def remove(name, expected=0):
-            session.execute("stop", name, expected=expected, timeout=120)
-            session.execute("rm", name, expected=expected, timeout=120)
+        def remove(name):
+            session.command("stop", name, timeout=120)
+            session.command("rm", name, timeout=120)
 
         def put_admin(value, expect=None):
             options = ["--expect", expect] if expect else []
@@ -152,7 +145,7 @@ def main():
         assert "password authentication failed" in wrong.stderr, wrong.stderr
         refused = sql("INSERT INTO orders VALUES (2)", url=url, expected=1)
         assert "permission denied" in refused.stderr, refused.stderr
-        report.check("an attempt logs in as its own user with only the roles grants")
+        report.check("an attempt logs in as its own user with only its role's grants")
 
         session.command("stop", "app", timeout=120)
         session.wait(lambda: username not in users(), 60)

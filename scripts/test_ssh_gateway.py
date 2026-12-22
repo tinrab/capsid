@@ -20,6 +20,7 @@ import urllib.request
 
 from acceptance_arguments import suite_parser
 from acceptance_http import listening, unused_port
+from acceptance_process import stop
 from acceptance_suite import suite
 from certificate_fixture import ssh_key, ssh_keygen
 from cli_session import EXIT_CODES, CliSession, seal_key
@@ -251,8 +252,7 @@ def main():
             with urllib.request.urlopen(f"http://127.0.0.1:{local}/", timeout=30) as r:
                 assert r.read() == b"forwarded\n"
         finally:
-            tunnel.terminate()
-            tunnel.wait(timeout=10)
+            stop(tunnel, 10)
         # Nothing listens on 9090, and 7377 is the guest API's.
         for refused in ("192.0.2.1:8080", "localhost:9090", "localhost:7377"):
             stdio = subprocess.run(

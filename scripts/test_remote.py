@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """Exercise SSH contexts against real daemons, OpenSSH, HTTP upgrades, and KVM."""
 
+import fcntl
 import json
 import os
+import pty
 import select
 import shutil
 import signal
+import socket
+import struct
 import subprocess
+import termios
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -15,7 +20,7 @@ from pathlib import Path
 from acceptance_arguments import suite_parser
 from acceptance_http import fetch_ready as fetch
 from acceptance_http import unused_port
-from acceptance_process import process, remember, stat
+from acceptance_process import stat, stop, wait_until
 from acceptance_suite import suite
 from cli_session import FAILURE, CliSession, UnixHTTP
 from host_prerequisites import prerequisites
@@ -47,92 +52,58 @@ def ordinary_user():
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout")
-    parser.add_argument(
-        "--readiness-probe",
-        action="store_true",
-        help="configure HTTP readiness for the forwarded instance; default tests an instance without a probe",
-    )
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
     with suite(
         args,
         requires=ordinary_user,
         topology="real loopback SSH server and two separate daemon stores on one host",
-        forwarding_readiness_probe=args.readiness_probe,
     ) as report:
         root, directory = report.root, report.directory
         for name in ["node", "decoy", "client-bin", "config"]:
             (root / name).mkdir(mode=0o700)
-        identities, clients = {}, []
+        clients = []
         preexisting_transports = transport_processes()
 
         @report.defer
         def no_process_remains():
-            deadline = time.monotonic() + 10
-            while True:
-                remaining = {
-                    key: value
-                    for key, value in transport_processes(root).items()
+            def remaining():
+                return [
+                    record
+                    for key, record in transport_processes(root).items()
                     if key not in preexisting_transports
-                }
-                identities.update(remaining)
-                if not remaining or time.monotonic() >= deadline:
-                    break
-                time.sleep(0.05)
-            report["observed_processes"] = list(identities.values())
-            if remaining:
-                report["transport_cleanup_error"] = list(remaining.values())
-                raise AssertionError("SSH transport processes outlived the suite")
-            if report.passed:
-                report.check(
-                    "ssh children remote helpers and private connection masters terminate after cli cleanup"
-                )
-            assert not any(process(record) for record in identities.values()), (
-                "an owned process outlived the suite"
+                ]
+
+            wait_until(
+                lambda: not remaining(),
+                description="the end of every SSH child, helper, and connection",
             )
 
-        node = CliSession(
-            args.capsid,
-            root / "node",
-            directory,
-            args.assets,
-        )
-        decoy = CliSession(
-            args.capsid,
-            root / "decoy",
-            directory,
-            args.assets,
-        )
+        node = CliSession(args.capsid, root / "node", directory, args.assets)
         # Keep the two daemon log sequences separate.
-        decoy.report_dir = directory / "decoy"
-        decoy.report_dir.mkdir(mode=0o700)
+        decoy_logs = directory / "decoy"
+        decoy_logs.mkdir(mode=0o700)
+        decoy = CliSession(args.capsid, root / "decoy", decoy_logs, args.assets)
         client = root / "client-bin/capsid"
         shutil.copyfile(args.capsid, client)
         client.chmod(0o700)
         (root / "client-bin/ssh").symlink_to(shutil.which("ssh"))
         fixture = SshFixture(root / "ssh")
 
+        report.defer(node.processes_gone)
+        report.defer(fixture.stop)
+        report.defer(decoy.stop_daemon)
+        report.defer(node.stop_daemon)
+
         @report.defer
-        def stop_nodes():
-            try:
+        def remove_sandboxes():
+            if node.running:
                 node.socket_path.chmod(0o600)
-                if node.daemon is None or node.daemon.poll() is not None:
-                    node.start()
-                remember(node.root, identities, ("attempts",))
-                for value in node.json("ps"):
-                    node.command("stop", value["id"])
-                    node.command("rm", value["id"])
-            finally:
-                node.stop_daemon()
-                decoy.stop_daemon()
-                fixture.stop()
+                node.remove_everything()
 
         @report.defer
         def stop_clients():
             for child in clients:
-                if child.poll() is None:
-                    child.terminate()
-                    child.wait(timeout=15)
+                stop(child, 15)
                 for stream in [child.stdin, child.stdout, child.stderr]:
                     if stream:
                         stream.close()
@@ -286,7 +257,7 @@ def main():
                 else None
             )
         )
-        remember(node.root, identities, ("attempts",))
+        node.remember("attempts")
         assert "remote-ready" in remote("logs", "remote").stdout
         assert (
             remote(
@@ -344,11 +315,6 @@ def main():
         report.check(
             "binary stdin stdout http upgrade preserves backpressure and eof over ssh"
         )
-
-        import fcntl
-        import pty
-        import struct
-        import termios
 
         master, slave = pty.openpty()
         try:
@@ -456,7 +422,6 @@ def main():
             "none",
             "--entrypoint",
             "/bin/sh",
-            *(["--readiness-http", "8080:/data"] if args.readiness_probe else []),
             "-p",
             f"{node_port}:8080",
             "app",
@@ -465,7 +430,7 @@ def main():
             program,
         )
         node.wait(lambda: fetch(node_port) == b"forwarded\n")
-        remember(node.root, identities, ("attempts",))
+        node.remember("attempts")
         forwarding_log = directory / "forward.err"
         with forwarding_log.open("wb") as error:
             forwarding = subprocess.Popen(
@@ -486,8 +451,6 @@ def main():
         port = node.wait(local_port)
         node.wait(lambda: fetch(port) == b"forwarded\n")
         remote("cp", source_file, "http:/tmp/www/large")
-        import socket
-
         with socket.create_connection(("127.0.0.1", port), timeout=10) as stream:
             stream.sendall(
                 b"GET /large HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n"
@@ -606,8 +569,8 @@ def main():
         remote("cp", "remote:/tmp/remote-file", root / "stopped-download")
         assert (root / "stopped-download").read_bytes() == payload
         remote("rm", "remote")
-        remember(node.root, identities, ("attempts",))
-        node.wait(lambda: all(not process(record) for record in identities.values()))
+        node.remember("attempts")
+        node.processes_gone()
         report.check(
             "ssh outage preserves workload and target then stopped copy and removal confirm cleanup"
         )

@@ -114,6 +114,7 @@ def main():
             daemon_args=["--edge", f"127.0.0.1:{edge}"],
         )
         report.defer(session.stop_daemon)
+        report.defer(session.remove_everything)
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=10)
         report.defer(lambda: pool.shutdown(wait=False, cancel_futures=True))
         session.start()

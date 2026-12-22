@@ -233,6 +233,10 @@ class Worker:
         self.node = None
         self.daemon = None
 
+    @property
+    def running(self):
+        return self.daemon is not None and self.daemon.poll() is None
+
 
 class Cluster:
     """A controller session and its enrolled workers, each on its own CPUs.

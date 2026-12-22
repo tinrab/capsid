@@ -13,11 +13,11 @@ import subprocess
 import time
 
 from acceptance_arguments import LAYOUT, suite_parser
-from acceptance_http import follow, unused_port
+from acceptance_http import follow, free_endpoint, unused_port
 from acceptance_suite import suite
 from certificate_fixture import self_signed
 from cli_session import CliSession, seal_key
-from cluster_fixture import Cluster, free_endpoint
+from cluster_fixture import Cluster
 from service_programs import UPGRADING
 
 # What the docs promise for a removed key.
@@ -36,8 +36,7 @@ PROGRAM = (
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets").parse_args()
     with suite(args) as report:
         root, output = report.root, report.directory
         state = report.state()
@@ -446,13 +445,7 @@ concurrency_per_replica = 4
 
         report["requests"] = session.wait(metered, timeout=30)
         report.check("requests are on the project's account")
-        for project, name in [
-            ("acme", "web"),
-            ("acme", "idle"),
-            ("acme", "far"),
-            ("globex", "web"),
-        ]:
-            session.command("--project", project, "workload", "rm", name, timeout=90)
+        session.remove_everything()
         report.succeed()
 
 

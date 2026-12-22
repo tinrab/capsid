@@ -58,9 +58,7 @@ def share_a_full_worker(session, root, layout):
     """Two projects want more of one worker than it has."""
     for project in ("crowd", "few"):
         session.command("project", "create", project)
-        session.command(
-            "--project", project, "image", "import", layout, "--name", "base"
-        )
+        session.import_image(layout, "base", "--project", project)
 
     def submit(project, count):
         for index in range(count):

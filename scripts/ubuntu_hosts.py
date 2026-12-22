@@ -13,7 +13,7 @@ import threading
 import time
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parent.parent
+from repository import REPO
 
 # Starting values: a controller, its worker, and a builder VM fit in them.
 MEMORY_MIB = 3072

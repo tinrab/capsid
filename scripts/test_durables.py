@@ -28,9 +28,10 @@ import concurrent.futures
 
 from acceptance_arguments import suite_parser
 from acceptance_process import terminal
-from acceptance_suite import REPO, suite
+from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import Cluster
+from repository import REPO
 
 EXAMPLE = REPO / "examples/durable/counter.toml"
 NOTES = REPO / "examples/durable/notes.toml"

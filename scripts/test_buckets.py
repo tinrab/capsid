@@ -31,10 +31,11 @@ import shutil
 import subprocess
 
 from acceptance_arguments import PYTHON_LAYOUT, S3_CLIENTS, suite_parser
-from acceptance_suite import REPO, suite
+from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import Cluster, Controllers
 from host_prerequisites import runsc
+from repository import REPO
 
 MIB = 1024 * 1024
 
@@ -596,13 +597,8 @@ def cluster(args):
             "an object reads after the workers that hold it are lost", read == data
         )
 
-        def alive(node):
-            if node in controllers:
-                return node.running
-            return node.daemon is not None and node.daemon.poll() is None
-
         successor.wait(
-            lambda: len(holding(alive)) >= 3,
+            lambda: len(holding(lambda node: node.running)) >= 3,
             300,
             description="three running workers that hold the object",
         )

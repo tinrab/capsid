@@ -8,13 +8,14 @@ Delete `.artifacts/vm/capsid-test.qcow2` to start from a clean disk.
 
 import argparse
 import os
+import shlex
 import signal
 import subprocess
 import sys
 import time
-from pathlib import Path
 
-REPO = Path(__file__).resolve().parent.parent
+from repository import REPO
+
 STATE = REPO / ".artifacts/vm"
 RESULTS = STATE / "results"
 KEY = STATE / "ssh/id_ed25519"
@@ -128,12 +129,8 @@ def ssh(args):
 
 def run(args):
     """Run a `just` recipe from /work inside the VM, as root."""
-    command = ["cd", "/work", "&&", "just", *map(quote, args.recipe)]
-    return subprocess.run(ssh_command(" ".join(command))).returncode
-
-
-def quote(value):
-    return "'" + value.replace("'", "'\\''") + "'"
+    command = f"cd /work && just {shlex.join(args.recipe)}"
+    return subprocess.run(ssh_command(command)).returncode
 
 
 def main():

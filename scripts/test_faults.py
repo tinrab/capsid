@@ -15,10 +15,11 @@ import threading
 import time
 
 from acceptance_arguments import DATABASE_IMAGE, suite_parser
-from acceptance_suite import REPO, suite
+from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import Cluster
 from history import Operation, check
+from repository import REPO
 
 FIXTURES = REPO / "fixtures"
 

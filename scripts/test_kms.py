@@ -36,10 +36,11 @@ import json
 import shutil
 
 from acceptance_arguments import PYTHON_LAYOUT, suite_parser
-from acceptance_suite import REPO, suite
+from acceptance_suite import suite
 from certificate_fixture import openssl, ssh_key, ssh_keygen
 from cli_session import CliSession, seal_key
 from host_prerequisites import tools
+from repository import REPO
 
 ENCRYPTER = """
 import json, capsid

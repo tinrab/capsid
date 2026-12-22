@@ -6,7 +6,8 @@ import re
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-REPO = Path(__file__).resolve().parent.parent
+from repository import REPO
+
 # Directories that hold build output, private notes, or third-party specifications.
 SKIPPED = {
     ".artifacts",

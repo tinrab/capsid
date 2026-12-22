@@ -55,10 +55,12 @@ from uuid import uuid4
 
 from acceptance_arguments import LAYOUT, PYTHON_LAYOUT, suite_parser
 from acceptance_http import unused_port
-from acceptance_suite import REPO, suite
+from acceptance_process import stop
+from acceptance_suite import suite
 from cli_session import CliSession, seal_key
 from cluster_fixture import Cluster, free_endpoint
 from registry_fixture import RegistryFixture
+from repository import REPO
 
 EXAMPLE = REPO / "examples/scripts/hello"
 ASSISTANT = REPO / "examples/scripts/assistant"
@@ -529,8 +531,7 @@ def main():
             fetch("limited")
             followed = json.loads(follower.stdout.readline())
         finally:
-            follower.terminate()
-            follower.wait(timeout=15)
+            stop(follower, 15)
         report.check(
             "logs --follow prints records as the hosts write them",
             followed["script"] == "limited" and followed["outcome"] == "ok",

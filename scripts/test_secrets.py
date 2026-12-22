@@ -31,32 +31,20 @@ PROGRAM = (
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout", "app")
-    args = parser.parse_args()
-    # Short enough for the guest channel sockets of a jailed attempt.
+    args = suite_parser(__doc__, "capsid", "assets", "layout", "app").parse_args()
     with suite(args) as report:
         base = report.root
-        root = report.state()
-        key = base / "seal.key"
+        key = seal_key(args.capsid, base / "seal.key")
         session = CliSession(
             args.capsid,
-            root,
+            report.state(),
             report.directory,
             args.assets,
             daemon_args=["--seal-file", key],
         )
         report.defer(session.stop_daemon)
 
-        @report.defer
-        def remove_instances():
-            if session.running:
-                for workload in session.json("workload", "ls"):
-                    session.command("workload", "rm", workload["id"], timeout=120)
-                for instance in session.json("ps"):
-                    session.command("stop", instance["id"], timeout=120)
-                    session.command("rm", instance["id"])
-
-        seal_key(session.capsid, key)
+        report.defer(session.remove_everything)
         sizes = ["--memory-mib", 128, "--writable-mib", 64]
 
         def put(name, value, expect=None):

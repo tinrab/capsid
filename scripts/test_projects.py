@@ -16,11 +16,13 @@ import time
 
 from acceptance_arguments import APP_READINESS, LAYOUT, suite_parser
 from acceptance_http import listening
-from acceptance_suite import REPO, suite
+from acceptance_process import stop
+from acceptance_suite import suite
 from cli_session import CliSession, seal_key
 from cluster_fixture import Cluster, free_endpoint
 from committed_image import commit
 from registry_fixture import RegistryFixture
+from repository import REPO
 
 REGISTRY_LOGIN = ("alpha-user", "alpha-password")
 
@@ -234,7 +236,7 @@ def main():
         # Pools and durable classes have no entrypoint of their own, so they
         # run an image committed from a sandbox whose command is the shell
         # rather than the imported image's echo.
-        alpha.command("image", "import", args.layout, "--name", "shell", timeout=300)
+        alpha.import_image(args.layout, "shell")
         alpha.command(
             "run",
             "-d",
@@ -360,8 +362,7 @@ def main():
             alpha_member.command("cp", copied, "http:/tmp/www/copied")
             assert fetch(port, "/copied") == b"copied over the network\n"
         finally:
-            forwarding.terminate()
-            forwarding.wait(timeout=15)
+            stop(forwarding, 15)
         http_id = alpha.json("inspect", "http")["id"]
         beta.refused("cp", copied, f"{http_id}:/tmp/www/x", contains="not found")
         report.check("forwarded tcp and cp reach a sandbox over the network endpoint")

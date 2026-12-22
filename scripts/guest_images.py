@@ -15,8 +15,7 @@ import uuid
 from pathlib import Path
 
 import scratch
-
-REPO = Path(__file__).resolve().parent.parent
+from repository import REPO
 
 
 def rust_constant(path, name):

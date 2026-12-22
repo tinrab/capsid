@@ -13,7 +13,8 @@ from pathlib import Path
 
 import scratch
 from compression import zstd
-from guest_images import REPO, build_guest_packages, digest
+from guest_images import build_guest_packages, digest
+from repository import REPO
 
 ARCHITECTURE = "x86_64"
 RELEASE_SCHEMA = 1

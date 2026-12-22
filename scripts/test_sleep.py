@@ -27,13 +27,11 @@ import urllib.request
 
 from acceptance_arguments import suite_parser
 from acceptance_http import fetch, unused_port
-from acceptance_process import resources, terminal
+from acceptance_process import resources, stop, terminal
 from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import Cluster
 from service_programs import WATCH
-
-IMAGE = "docker.io/library/python:3.13-slim"
 
 NAME = "napper"
 
@@ -178,7 +176,7 @@ class Sleeper:
 def cluster(session, report, image):
     """Wake sandboxes on a worker other than the one they slept on."""
     workers = Cluster(report, session, 2, cpus=1)
-    session.initialize_cluster(f"127.0.0.1:{unused_port()}")
+    session.initialize_cluster()
     nodes = [workers.join(index) for index in range(2)]
     workers.start(0)
     session.command(
@@ -364,10 +362,7 @@ def files_of(root, ids):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument("--image", default=IMAGE)
-    parser.add_argument("--cluster", action="store_true")
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets", "image", "cluster").parse_args()
     with suite(args, image=args.image) as report:
         root, output = report.root, report.directory
         session = CliSession(
@@ -378,6 +373,7 @@ def main():
             worker=not args.cluster,
         )
         report.defer(session.stop_daemon)
+        report.defer(session.remove_everything)
         session.start()
         session.command("pull", args.image, timeout=900)
         if args.cluster:
@@ -581,8 +577,7 @@ def main():
                 served, WAKE_WAIT, 0.5, ignored=(OSError,), description="a forward"
             )
         finally:
-            forward.terminate()
-            forward.wait(timeout=30)
+            stop(forward, 30)
         report.check(
             "a port forward wakes a sleeping sandbox and reaches its server",
             answer == "left in memory\n",
