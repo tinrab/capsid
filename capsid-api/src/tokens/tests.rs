@@ -7,14 +7,13 @@ use capsid_model::{
         Relationship, Subject, Token, Verb,
     },
     ledger,
-    project::CreateRequest,
     script::{Module, ModuleKind, Spec},
     testing::valid_name,
     time::UnixMillis,
 };
 use capsid_store::{
     ChildDefinition, ControllerStore, Parent, Scope,
-    testing::{children, sleepers, store},
+    testing::{children, project, sleepers, store},
 };
 
 use super::{authenticate, authenticate_script, authenticate_workload, creates, secret_digest};
@@ -24,17 +23,6 @@ use crate::{
 };
 
 const NOW: UnixMillis = UnixMillis::from_ms(1_000);
-
-fn project(store: &mut ControllerStore, name: &str) -> Result<ProjectId> {
-    let request = CreateRequest {
-        request_id: RequestId::new(),
-        path: name.into(),
-        kind: None,
-        profile: None,
-        labels: Default::default(),
-    };
-    Ok(store.create_project(&request, NOW)?.id)
-}
 
 // A sandbox that may start children, with the ledger its spec binds.
 fn parent(store: &mut ControllerStore) -> Result<Instance> {

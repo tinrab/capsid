@@ -7,7 +7,6 @@ use capsid_model::{
     AttemptId, InstanceId, InstanceSpec, Name, NamedCreation, OperationKind, StartupStage,
     ledger::{self, LedgerReport, LedgerUse},
     private_network::ConnectRequest,
-    project::CreateRequest,
     time::UnixMillis,
     workload::{AcquisitionState, Spec, State, UpdatePhase},
 };
@@ -871,8 +870,8 @@ fn test_service_addresses_are_numbered_within_each_network() -> Result {
 #[test]
 fn test_a_network_below_reaches_a_shared_service_at_its_own_address() -> Result {
     let mut store = testing::store()?;
-    let team = project(&mut store, "team")?;
-    let app = project(&mut store, "team/app")?;
+    let team = testing::project(&mut store, "team")?;
+    let app = testing::project(&mut store, "team/app")?;
     store.set_scope(Scope::Project(team));
     let mut definition = spec()?;
     definition.name = "team".parse()?;
@@ -1014,21 +1013,6 @@ fn test_a_network_below_reaches_a_shared_service_at_its_own_address() -> Result 
         Some(Denial::NotShared)
     ));
     Ok(())
-}
-
-fn project(store: &mut ControllerStore, path: &str) -> Result<ProjectId> {
-    Ok(store
-        .create_project(
-            &CreateRequest {
-                request_id: RequestId::new(),
-                path: path.into(),
-                kind: None,
-                profile: None,
-                labels: Default::default(),
-            },
-            UnixMillis::now(),
-        )?
-        .id)
 }
 
 // Reports `holder` as the writer holding `ledger`'s claim, from its sequencer.

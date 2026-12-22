@@ -3,28 +3,12 @@ use capsid_model::{
     Name, RequestId, ScriptId, TokenId,
     access::{Action, MEMBER, Object, ObjectKind, Principal, Relationship, Subject, Verb},
     kind::{Owned, Reconciler},
-    project::CreateRequest,
     testing::valid_name,
 };
 use serde_json::json;
 
 use super::*;
 use crate::{controller::Holder, testing};
-
-fn project(store: &mut ControllerStore, path: &str) -> Result<ProjectId> {
-    Ok(store
-        .create_project(
-            &CreateRequest {
-                request_id: RequestId::new(),
-                path: path.into(),
-                kind: None,
-                profile: None,
-                labels: Default::default(),
-            },
-            UnixMillis::now(),
-        )?
-        .id)
-}
 
 // A script row, which is all that declaring a kind looks for.
 fn script(store: &mut ControllerStore, project: ProjectId, name: &str) -> Result<ScriptId> {
@@ -69,8 +53,8 @@ fn apply(version: &str) -> Result<Valid<ApplyObjectRequest>> {
 
 // A platform with a kind, and a tenant below it.
 fn platform(store: &mut ControllerStore) -> Result<(ProjectId, ProjectId, Kind)> {
-    let platform = project(store, "platform")?;
-    let tenant = project(store, "platform/tenant")?;
+    let platform = testing::project(store, "platform")?;
+    let tenant = testing::project(store, "platform/tenant")?;
     script(store, platform, "operator")?;
     store.set_scope(Scope::Project(platform));
     let kind = store.put_kind(&"postgres".parse()?, spec()?, UnixMillis::now())?;
@@ -89,7 +73,7 @@ fn test_a_kind_is_used_below_and_declared_nowhere_else_on_its_path() -> Result {
     };
     assert!(error.category() == Category::Conflict, "{error}");
 
-    let other = project(&mut store, "other")?;
+    let other = testing::project(&mut store, "other")?;
     store.set_scope(Scope::Project(other));
     assert!(store.find_kind("postgres").is_err());
     Ok(())
@@ -98,7 +82,7 @@ fn test_a_kind_is_used_below_and_declared_nowhere_else_on_its_path() -> Result {
 #[test]
 fn test_a_kind_needs_its_script_and_a_schema_that_compiles() -> Result {
     let mut store = testing::store()?;
-    let platform = project(&mut store, "platform")?;
+    let platform = testing::project(&mut store, "platform")?;
     store.set_scope(Scope::Project(platform));
     let Err(missing) = store.put_kind(&"postgres".parse()?, spec()?, UnixMillis::now()) else {
         return Err("no script".into());
@@ -363,7 +347,7 @@ fn test_a_kind_with_objects_stays_and_so_does_its_script() -> Result {
 fn test_a_grant_on_a_kind_reaches_its_objects_in_the_granting_project_and_below() -> Result {
     let mut store = testing::store()?;
     let (_, tenant, kind) = platform(&mut store)?;
-    let other = project(&mut store, "platform/other")?;
+    let other = testing::project(&mut store, "platform/other")?;
     store.set_scope(Scope::Project(tenant));
     let mine = store.apply_custom_object(
         "postgres",
@@ -442,7 +426,7 @@ fn test_a_kinds_script_owns_records_below_its_kind_and_they_go_with_it() -> Resu
     );
 
     // A record outside the kind's project is outside what its objects own.
-    let other = project(&mut store, "other")?;
+    let other = testing::project(&mut store, "other")?;
     store.set_scope(Scope::Project(other));
     let outside = store.create_bucket(RequestId::new(), &"outside".parse()?, now)?;
     let refused = store

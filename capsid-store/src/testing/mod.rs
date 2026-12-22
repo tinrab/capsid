@@ -14,7 +14,7 @@ use capsid_core::{testing::Result, units::GIB};
 use capsid_host::secret::{Keyring, SealingKey};
 pub use capsid_model::testing::{image_id, valid_name};
 use capsid_model::{
-    InstanceSpec, NodeId, ProjectId, RequestId, Resources, Runtime, RuntimeMode,
+    Instance, InstanceSpec, NodeId, ProjectId, RequestId, Resources, Runtime, RuntimeMode,
     cluster::Labels,
     event,
     profile::{LimitsUpdate, ProfileUpdate},
@@ -39,6 +39,15 @@ pub fn node() -> NodeId {
 
 pub fn new_instance<'a>(request: RequestId, spec: InstanceSpec) -> NewInstance<'a> {
     NewInstance::new(request, spec, UnixMillis::now()).on(node())
+}
+
+// Creates an instance, which its worker reports as running and ready.
+pub fn running_instance(
+    store: &mut ControllerStore,
+    instance: NewInstance<'_>,
+) -> Result<Instance> {
+    let created = store.create_instance(instance)?.instance;
+    sleepers::observe_running(store, &created)
 }
 
 // The projects above `path` exist already.

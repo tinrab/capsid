@@ -19,26 +19,13 @@ use crate::{
 
 const NOW: UnixMillis = UnixMillis::from_ms(1);
 
-fn running(store: &mut ControllerStore, name: &str) -> capsid_database::Result<Instance> {
+fn running(store: &mut ControllerStore, name: &str) -> Result<Instance> {
     let spec = InstanceSpec {
         argv: vec!["/app/session".into()],
         restart: Policy::UnlessStopped,
         ..spec(name)
     };
-    let instance = store
-        .create_instance(new_instance(RequestId::new(), spec))?
-        .instance;
-    store.observe_instance(
-        instance.id,
-        instance.attempt,
-        ObservedState::Running {
-            application_ready: true,
-            readiness: None,
-            sidecars: Vec::new(),
-        },
-        UnixMillis::now(),
-    )?;
-    store.find_instance(instance.id)
+    testing::running_instance(store, new_instance(RequestId::new(), spec))
 }
 
 fn complete_capture(

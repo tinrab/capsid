@@ -20,10 +20,7 @@ fn running(store: &mut ControllerStore, name: &str) -> Result<Instance> {
         sleep_after_ms: Some(10 * MINUTE_MS),
         ..spec(name)
     };
-    let instance = store
-        .create_instance(new_instance(RequestId::new(), spec))?
-        .instance;
-    observe_running(store, &instance)
+    testing::running_instance(store, new_instance(RequestId::new(), spec))
 }
 
 #[test]

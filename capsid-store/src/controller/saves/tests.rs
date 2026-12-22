@@ -8,11 +8,7 @@ use capsid_model::{
 use super::*;
 use crate::{
     WorkerPresence,
-    testing::{
-        self, new_instance,
-        sleepers::{self, NOW},
-        spec,
-    },
+    testing::{self, new_instance, sleepers::NOW, spec},
 };
 
 fn running(store: &mut ControllerStore, standby: Standby) -> Result<Instance> {
@@ -20,10 +16,7 @@ fn running(store: &mut ControllerStore, standby: Standby) -> Result<Instance> {
         standby,
         ..spec(standby.to_string())
     };
-    let instance = store
-        .create_instance(new_instance(RequestId::new(), spec))?
-        .instance;
-    sleepers::observe_running(store, &instance)
+    testing::running_instance(store, new_instance(RequestId::new(), spec))
 }
 
 // A save that the second worker has whole.

@@ -13,7 +13,7 @@ use capsid_model::{
 };
 
 use crate::{
-    ClaimVolumes, NewInstance,
+    ClaimVolumes,
     controller::failure::*,
     testing::{self, candidate, new_instance, valid_name, workers::Workers},
 };
@@ -399,23 +399,8 @@ fn test_failover_policy_changes_preserve_the_template_and_do_not_reassert_old_re
 }
 
 fn running_on(store: &mut ControllerStore, node: NodeId, name: &str) -> Result<Instance> {
-    let instance = store
-        .create_instance(NewInstance {
-            placement: crate::Placement::Worker(node),
-            ..new_instance(RequestId::new(), testing::spec(name))
-        })?
-        .instance;
-    store.observe_instance(
-        instance.id,
-        instance.attempt,
-        ObservedState::Running {
-            application_ready: true,
-            readiness: None,
-            sidecars: Vec::new(),
-        },
-        UnixMillis::now(),
-    )?;
-    Ok(store.find_instance(instance.id)?)
+    let instance = new_instance(RequestId::new(), testing::spec(name)).on(node);
+    testing::running_instance(store, instance)
 }
 
 #[test]

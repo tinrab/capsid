@@ -1,22 +1,11 @@
 use capsid_core::testing::Result;
 use capsid_host::secret::{Keyring, combine};
-use capsid_model::{RequestId, SecretReference, project::CreateRequest};
+use capsid_model::{RequestId, SecretReference};
 
 use super::*;
 use crate::{scope::Scope, testing};
 
 const NOW: UnixMillis = UnixMillis::from_ms(10);
-
-fn team(store: &mut ControllerStore, name: &str) -> Result<ProjectId> {
-    let request = CreateRequest {
-        request_id: RequestId::new(),
-        path: name.into(),
-        kind: None,
-        profile: None,
-        labels: Default::default(),
-    };
-    Ok(store.create_project(&request, NOW)?.id)
-}
 
 fn put(
     store: &mut ControllerStore,
@@ -123,7 +112,7 @@ fn test_rotation_and_rewrap_move_every_key_and_value_forward() -> Result {
         NOW,
     )?;
     let keyring = Keyring::unsealed(root.clone());
-    let acme = team(&mut store, "acme")?;
+    let acme = testing::project(&mut store, "acme")?;
     let first = put(
         &mut store,
         &keyring,
@@ -186,7 +175,7 @@ fn test_a_project_key_opens_only_its_own_projects_values() -> Result {
         NOW,
     )?;
     let keyring = Keyring::unsealed(root);
-    let acme = team(&mut store, "acme")?;
+    let acme = testing::project(&mut store, "acme")?;
     put(
         &mut store,
         &keyring,

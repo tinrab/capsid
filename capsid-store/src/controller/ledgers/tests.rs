@@ -8,7 +8,7 @@ use capsid_core::{
 use capsid_database::records;
 use capsid_host::secret::Keyring;
 use capsid_model::{
-    InstanceSpec, LedgerId, NodeId, RequestId, Runtime, Valid,
+    InstanceSpec, LedgerId, NodeId, RequestId, Valid,
     drain::{Blocker, DrainRequest},
     event::{Detail, Kind},
     ledger::{
@@ -18,7 +18,6 @@ use capsid_model::{
     private_network::LedgerRoute,
     profile::{Ceiling, LimitsUpdate},
     project::Limit,
-    standby::Standby,
     time::UnixMillis,
     usage::{Meter, Query},
 };
@@ -291,42 +290,8 @@ fn test_forget_drops_a_worker_from_every_ledger() -> Result {
 
 fn bound_spec(name: &str, bindings: Vec<Binding>) -> InstanceSpec {
     InstanceSpec {
-        datasets: Vec::new(),
-        tags: Default::default(),
-        image_mib: 0,
-        lifetime_ms: None,
-        sleep_after_ms: None,
-        standby: Standby::None,
-        standby_every_ms: None,
-        runtime: Runtime::Firecracker,
-        workspaces: Vec::new(),
-        private_network: None,
-        secrets: Default::default(),
-        buckets: Vec::new(),
-        kms: Default::default(),
-        ca: Default::default(),
         ledgers: bindings,
-        children: None,
-        restart: Default::default(),
-        auto_remove: false,
-        mounts: Vec::new(),
-        bundles: Vec::new(),
-        egress: Default::default(),
-        published_ports: Vec::new(),
-        exposed_ports: Vec::new(),
-        events: Default::default(),
-        functions: Default::default(),
-        durables: Default::default(),
-        name: valid_name(name),
-        image: testing::image_id('0'),
-        argv: vec!["/app/hello".to_owned()],
-        environment: Default::default(),
-        process: Default::default(),
-        resources: Default::default(),
-        identity: Default::default(),
-        placement: Default::default(),
-        priority: Default::default(),
-        preemptible: false,
+        ..testing::spec(name)
     }
 }
 
