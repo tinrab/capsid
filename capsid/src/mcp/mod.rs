@@ -532,7 +532,8 @@ impl Call {
             name: None,
             keep_running: true,
         };
-        let record = checkpoint::capture(&self.client, &capture).await?;
+        let record =
+            checkpoint::capture(&self.client, &capture, checkpoint::CREATE_TIMEOUT).await?;
         let fork = ForkRequest {
             request_id: step(request_id, 2),
             names: names.clone(),
@@ -540,7 +541,13 @@ impl Call {
             network: None,
         };
         let forked = checkpoint::start_forks(&self.client, record.id, &fork, QUIET).await;
-        let removed = checkpoint::discard(&self.client, record.id, step(request_id, 3)).await;
+        let removed = checkpoint::discard(
+            &self.client,
+            record.id,
+            step(request_id, 3),
+            Some(checkpoint::REMOVE_TIMEOUT),
+        )
+        .await;
         forked?;
         removed?;
         Ok(Forks { names, request_id })
@@ -646,7 +653,8 @@ impl Call {
             name: input.name,
             keep_running: input.keep_running.unwrap_or(true),
         };
-        let record = checkpoint::capture(&self.client, &request).await?;
+        let record =
+            checkpoint::capture(&self.client, &request, checkpoint::CREATE_TIMEOUT).await?;
         let mut summary = summary(&record);
         summary["request_id"] = json!(request_id);
         Ok(summary)
@@ -669,7 +677,13 @@ impl Call {
                 .await?;
         }
 
-        let restored = checkpoint::resume(&self.client, record.id, request_id).await?;
+        let restored = checkpoint::resume(
+            &self.client,
+            record.id,
+            request_id,
+            checkpoint::RESTORE_TIMEOUT,
+        )
+        .await?;
         Ok(json!({
             "id": restored.operation.instance,
             "attempt": restored.operation.attempt,
@@ -678,7 +692,13 @@ impl Call {
     }
 
     async fn discard(&self, input: input::Checkpoint) -> Result<Value> {
-        let record = checkpoint::discard(&self.client, &input.checkpoint, RequestId::new()).await?;
+        let record = checkpoint::discard(
+            &self.client,
+            &input.checkpoint,
+            RequestId::new(),
+            Some(checkpoint::REMOVE_TIMEOUT),
+        )
+        .await?;
         Ok(summary(&record))
     }
 

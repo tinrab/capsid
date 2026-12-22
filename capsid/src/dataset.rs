@@ -24,7 +24,7 @@ use serde::Serialize;
 use tokio::task;
 
 use crate::{
-    cli::{RequestArgs, TargetArgs},
+    cli::{ConfirmArgs, RequestArgs, TargetArgs},
     output::{Output, Table},
 };
 
@@ -86,12 +86,15 @@ pub(crate) enum Command {
         with: Audience,
     },
 
-    #[command(about = "Remove a dataset, or one version of it")]
+    #[command(about = "Remove a dataset, or one version of it, which needs --yes")]
     Rm {
         dataset: Selector,
 
         #[arg(long)]
         version: Option<u32>,
+
+        #[command(flatten)]
+        confirm: ConfirmArgs,
     },
 }
 
@@ -103,7 +106,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 name,
             };
             let dataset: Dataset = client.post(route::DATASETS, &request).await?;
-            output.show(&dataset, |out| writeln!(out, "{}", dataset.name))?;
+            output.line(&dataset, &dataset.name)?;
         }
         Command::Put {
             dataset,
@@ -117,17 +120,17 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             delete,
         } => {
             let got = get(client, &dataset, &directory, version, delete).await?;
-            output.show(&got, |out| {
-                writeln!(
-                    out,
+            output.line(
+                &got,
+                format_args!(
                     "{dataset}:{} into {}: {} files fetched, {} kept, {} removed",
                     got.version,
                     directory.display(),
                     got.fetched,
                     got.kept,
                     got.removed
-                )
-            })?;
+                ),
+            )?;
         }
         Command::Ls => list(client, output).await?,
         Command::Inspect(args) => {
@@ -140,12 +143,20 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             };
             let path = route::dataset_share(&dataset);
             let dataset: Dataset = client.post(&path, &request).await?;
-            output.show(&dataset, |out| writeln!(out, "{}", dataset.name))?;
+            output.line(&dataset, &dataset.name)?;
         }
-        Command::Rm { dataset, version } => {
+        Command::Rm {
+            dataset,
+            version,
+            confirm,
+        } => {
+            confirm.require(match version {
+                Some(_) => "the version and the files that only it has",
+                None => "the dataset with every version",
+            })?;
             let path = route::dataset_remove(&dataset);
             let dataset: Dataset = client.post(&path, &RemoveRequest { version }).await?;
-            output.show(&dataset, |out| writeln!(out, "{}", dataset.name))?;
+            output.line(&dataset, &dataset.name)?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -196,9 +207,7 @@ async fn put(
         },
     )
     .await?;
-    output.show(&version, |out| {
-        writeln!(out, "{dataset}:{}", version.number)
-    })?;
+    output.line(&version, format_args!("{dataset}:{}", version.number))?;
     Ok(())
 }
 

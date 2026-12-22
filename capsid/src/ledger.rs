@@ -1,18 +1,18 @@
 use std::{
     future::Future,
     io::{self, Read, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::ExitCode,
     str,
     time::{Duration, Instant},
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use capsid_client::{Client, LedgerSnapshot, Query};
+use capsid_client::{Client, Query};
 use capsid_core::{Category, len_u64, units::KIB};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    IdempotentRequest, RequestId, Validate,
+    IdempotentRequest, Name, RequestId, Validate,
     api::route,
     ledger::{
         Appended, Claimed, CreateRequest, EntryHeader, ForkRequest, Ledger, MAX_BATCH_ENTRIES,
@@ -23,26 +23,24 @@ use capsid_model::{
 use capsid_protocol::entries;
 use clap::Subcommand;
 use serde::{Serialize, de::DeserializeOwned};
-use tokio::{
-    fs::{self, File},
-    io as async_io, time,
-};
+use tokio::{io as async_io, time};
 
 use crate::{
-    cli::{RequestArgs, TargetArgs},
-    output::{self, Output, Table},
+    cli::{ConfirmArgs, RequestArgs, TargetArgs},
+    download,
+    output::{self, Output, Table, or_dash},
 };
 
 // How long a request that found its ledger busy, such as while its sequencer
 // moves, is sent again, a write under the same request ID.
-const RETRY_FOR: Duration = Duration::from_secs(30);
+const RETRY_TIMEOUT: Duration = Duration::from_secs(30);
 
 const RETRY_INTERVAL: Duration = Duration::from_millis(500);
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
     Create {
-        name: String,
+        name: Name,
 
         #[arg(
             long,
@@ -71,8 +69,12 @@ pub(crate) enum Command {
 
     Inspect(TargetArgs),
 
+    #[command(about = "Remove a ledger with its entries and snapshots, which needs --yes")]
     Rm {
         target: Target,
+
+        #[command(flatten)]
+        confirm: ConfirmArgs,
 
         #[command(flatten)]
         request: RequestArgs,
@@ -163,7 +165,7 @@ pub(crate) enum Command {
     Fork {
         source: Target,
 
-        name: String,
+        name: Name,
 
         #[arg(long)]
         at: Option<u64>,
@@ -226,25 +228,39 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             keep_snapshots,
             request,
         } => {
-            create(
-                client,
-                Spec {
-                    name: name.parse()?,
-                    max_mib: max_size.map(u32::try_from).transpose()?,
-                    spread,
-                    keep_snapshots,
-                },
-                request,
-                output,
-            )
-            .await?;
+            let spec = Spec {
+                name,
+                max_mib: max_size.map(u32::try_from).transpose()?,
+                spread,
+                keep_snapshots,
+            };
+            spec.validate()?;
+            let request = CreateRequest {
+                request_id: request.announce("ledger creation", output),
+                spec,
+            };
+            let ledger: Ledger = client.post(route::LEDGERS, &request).await?;
+            output.line(&ledger, &ledger.name)?;
         }
         Command::Ls => list(client, output).await?,
         Command::Inspect(args) => {
             let ledger: Ledger = client.get(&route::ledger(&args.target)).await?;
             output.describe(&ledger)?;
         }
-        Command::Rm { target, request } => remove(client, &target, request, output).await?,
+        Command::Rm {
+            target,
+            confirm,
+            request,
+        } => {
+            confirm.require("the ledger with its entries and snapshots")?;
+            let request = IdempotentRequest {
+                request_id: request.announce("ledger removal", output),
+            };
+            let ledger: Ledger = client
+                .post(&route::ledger_remove(&target), &request)
+                .await?;
+            output.line(&ledger, &ledger.name)?;
+        }
         Command::Append {
             target,
             data,
@@ -260,9 +276,10 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 .into_path();
             let id = request.announce("ledger append", output);
             let appended: Appended = write(client, &path, id, &batch).await?;
-            output.show(&appended, |out| {
-                writeln!(out, "{}..{}", appended.start, appended.end)
-            })?;
+            output.line(
+                &appended,
+                format_args!("{}..{}", appended.start, appended.end),
+            )?;
         }
         Command::Read {
             target,
@@ -288,7 +305,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 .into_path();
             let id = request.announce("ledger claim", output);
             let claimed: Claimed = write(client, &path, id, &[]).await?;
-            output.show(&claimed, |out| writeln!(out, "epoch {}", claimed.epoch))?;
+            output.line(&claimed, format_args!("epoch {}", claimed.epoch))?;
         }
         Command::Release {
             target,
@@ -300,7 +317,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 .into_path();
             let id = request.announce("ledger release", output);
             let released: Claimed = write(client, &path, id, &[]).await?;
-            output.show(&released, |out| writeln!(out, "epoch {}", released.epoch))?;
+            output.line(&released, format_args!("epoch {}", released.epoch))?;
         }
         Command::Trim {
             target,
@@ -314,7 +331,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 .into_path();
             let id = request.announce("ledger trim", output);
             let trimmed: Trimmed = write(client, &path, id, &[]).await?;
-            output.show(&trimmed, |out| writeln!(out, "first {}", trimmed.first))?;
+            output.line(&trimmed, format_args!("first {}", trimmed.first))?;
         }
         Command::Fork {
             source,
@@ -324,26 +341,15 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         } => {
             let request = ForkRequest {
                 request_id: request.announce("ledger fork", output),
-                name: name.parse()?,
+                name,
                 at,
             };
             let ledger: Ledger = client.post(&route::ledger_fork(&source), &request).await?;
-            output.show(&ledger, |out| writeln!(out, "{}", ledger.name))?;
+            output.line(&ledger, &ledger.name)?;
         }
         Command::Snapshot(command) => snapshot(client, command, output).await?,
     }
     Ok(ExitCode::SUCCESS)
-}
-
-async fn create(client: &Client, spec: Spec, request: RequestArgs, output: Output) -> Result<()> {
-    spec.validate()?;
-    let request = CreateRequest {
-        request_id: request.announce("ledger", output),
-        spec,
-    };
-    let ledger: Ledger = client.post(route::LEDGERS, &request).await?;
-    output.show(&ledger, |out| writeln!(out, "{}", ledger.name))?;
-    Ok(())
 }
 
 async fn list(client: &Client, output: Output) -> Result<()> {
@@ -351,15 +357,13 @@ async fn list(client: &Client, output: Output) -> Result<()> {
     let mut table = Table::listing(client, "NAME\tNEXT\tSTORED\tSEQUENCER\tLEDGER").await?;
     for ledger in &ledgers {
         let next = ledger.reported.as_ref().map_or(1, |reported| reported.next);
-        let sequencer = ledger
-            .sequencer
-            .map_or_else(|| "-".to_owned(), |node| node.to_string());
         table.project_row(
             ledger.project,
             format_args!(
-                "{}\t{next}\t{}\t{sequencer}\t{}",
+                "{}\t{next}\t{}\t{}\t{}",
                 ledger.name,
                 ledger.stored_bytes(),
+                or_dash(ledger.sequencer),
                 ledger.id
             ),
         );
@@ -369,27 +373,13 @@ async fn list(client: &Client, output: Output) -> Result<()> {
     Ok(())
 }
 
-async fn remove(
-    client: &Client,
-    target: &Target,
-    request: RequestArgs,
-    output: Output,
-) -> Result<()> {
-    let request = IdempotentRequest {
-        request_id: request.announce("ledger removal", output),
-    };
-    let ledger: Ledger = client.post(&route::ledger_remove(target), &request).await?;
-    output.show(&ledger, |out| writeln!(out, "{}", ledger.name))?;
-    Ok(())
-}
-
 // Sends again what found the ledger busy or timed out, under the same
 // request ID, so the ledger applies it once.
 async fn retried<T, F>(mut send: impl FnMut() -> F) -> Result<T>
 where
     F: Future<Output = capsid_client::Result<T>>,
 {
-    let deadline = Instant::now() + RETRY_FOR;
+    let deadline = Instant::now() + RETRY_TIMEOUT;
     loop {
         match send().await {
             Err(error)
@@ -523,29 +513,6 @@ async fn read(
     }
 }
 
-// Writes a snapshot to `file` through a partial file beside it, so a failed
-// download leaves what was there.
-async fn download(client: &Client, path: &str, file: &Path) -> Result<LedgerSnapshot> {
-    let partial = PathBuf::from(format!("{}.partial", file.display()));
-    let written = async {
-        let mut writer = File::create(&partial).await?;
-        let snapshot = client.ledger_get_snapshot(path, &mut writer).await?;
-        writer.sync_all().await?;
-        Ok::<_, Error>(snapshot)
-    }
-    .await;
-    match written {
-        Ok(snapshot) => {
-            fs::rename(&partial, file).await?;
-            Ok(snapshot)
-        }
-        Err(error) => {
-            let _ = fs::remove_file(&partial).await;
-            Err(error)
-        }
-    }
-}
-
 async fn snapshot(client: &Client, command: SnapshotCommand, output: Output) -> Result<()> {
     match command {
         SnapshotCommand::Put {
@@ -562,9 +529,10 @@ async fn snapshot(client: &Client, command: SnapshotCommand, output: Output) -> 
             let id = request.announce("ledger snapshot", output);
             let snapshot =
                 retried(|| client.ledger_put_snapshot(&path, id, &file, objects)).await?;
-            output.show(&snapshot, |out| {
-                writeln!(out, "{} {}", snapshot.index, snapshot.digest)
-            })?;
+            output.line(
+                &snapshot,
+                format_args!("{} {}", snapshot.index, snapshot.digest),
+            )?;
         }
         SnapshotCommand::Ls { target } => {
             let path = route::ledger_snapshots(&target);
@@ -591,7 +559,12 @@ async fn snapshot(client: &Client, command: SnapshotCommand, output: Output) -> 
             let index = index.map_or_else(|| "latest".to_owned(), |index| index.to_string());
             let path = route::ledger_snapshot(&target, &index);
             let snapshot = match &destination {
-                Some(file) => download(client, &path, file).await?,
+                Some(file) => {
+                    download::into_file(file, async |sink| {
+                        Ok(client.ledger_get_snapshot(&path, sink).await?)
+                    })
+                    .await?
+                }
                 None => {
                     client
                         .ledger_get_snapshot(&path, &mut async_io::stdout())
@@ -599,10 +572,13 @@ async fn snapshot(client: &Client, command: SnapshotCommand, output: Output) -> 
                 }
             };
             if destination.is_some() {
-                output.progress(format_args!(
-                    "snapshot at {}: {} bytes, {}",
-                    snapshot.index, snapshot.size_bytes, snapshot.digest
-                ));
+                output.line(
+                    &snapshot,
+                    format_args!(
+                        "snapshot at {}: {} bytes, {}",
+                        snapshot.index, snapshot.size_bytes, snapshot.digest
+                    ),
+                )?;
             }
         }
     }

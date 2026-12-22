@@ -190,7 +190,7 @@ pub(crate) async fn prebuild(
     let older = prebuilds(client, &key).await?;
     if args.rm {
         for (record, _) in &older {
-            checkpoint::discard(client, record.id, RequestId::new()).await?;
+            discard(client, record).await?;
         }
 
         let removed = Removed {
@@ -248,7 +248,7 @@ pub(crate) async fn prebuild(
         .await?;
     follow::removal(client, inspection, follow::TIMEOUT).await?;
     for (record, _) in &older {
-        checkpoint::discard(client, record.id, RequestId::new()).await?;
+        discard(client, record).await?;
     }
 
     let prebuilt = Prebuilt {
@@ -331,7 +331,7 @@ pub(crate) async fn fork(
     // need the checkpoints.
     if !args.keep {
         for (_, record) in &seeds {
-            checkpoint::discard(&source.client, record.id, RequestId::new()).await?;
+            discard(&source.client, record).await?;
         }
     }
 
@@ -393,13 +393,19 @@ async fn capture_shared(
         name,
         keep_running: true,
     };
-    let record = checkpoint::capture(client, &request).await?;
+    let record = checkpoint::capture(client, &request, checkpoint::CREATE_TIMEOUT).await?;
     Ok(client
         .post(
             &route::checkpoint_share(record.id),
             &CheckpointShare { shared: true },
         )
         .await?)
+}
+
+async fn discard(client: &Client, record: &Checkpoint) -> Result<()> {
+    let wait = Some(checkpoint::REMOVE_TIMEOUT);
+    checkpoint::discard(client, record.id, RequestId::new(), wait).await?;
+    Ok(())
 }
 
 // Whether `image` names the same build for the instance as for the current

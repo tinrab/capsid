@@ -12,6 +12,7 @@ use hyper::{
     Method,
     header::{CONTENT_TYPE, HeaderMap, HeaderValue},
 };
+use serde::Serialize;
 use tokio::{fs::File, io::AsyncWrite};
 
 use crate::{
@@ -23,6 +24,7 @@ use crate::{
 const OCTET_STREAM: &str = "application/octet-stream";
 
 // The snapshot a read named in its headers.
+#[derive(Debug, Serialize)]
 pub struct Snapshot {
     pub index: u64,
 

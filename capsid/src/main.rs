@@ -20,6 +20,7 @@ mod dataset;
 mod definition;
 mod dev;
 mod doctor;
+mod download;
 mod durable;
 mod egress;
 mod events;
