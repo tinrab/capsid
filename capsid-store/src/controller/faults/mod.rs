@@ -282,7 +282,7 @@ fn move_ledger(connection: &Connection, ledger: &mut Ledger, now: UnixMillis) ->
     ledger.generation += 1;
     ledger.moved_at = now;
     ledger.waiting = Some("its new sequencer has not yet aligned its replicas".to_owned());
-    ledgers::save(connection, ledger)?;
+    ledgers::update(connection, ledger)?;
     let detail = Detail::SegmentMoved {
         reason: SegmentReason::Fault,
         from: Some(from),

@@ -13,8 +13,8 @@ use capsid_model::{
 use capsid_protocol::{ContentDigest, guest::DURABLE_KEY_VARIABLE};
 
 use crate::{
-    ControllerStore,
-    controller::durables::{ClassSource, WorkerContact, durable_routes},
+    ControllerStore, WorkerContact,
+    controller::durables::{ClassSource, durable_routes},
     testing::{candidate, image_id, new_instance, node, store, valid_name, workers::Workers},
 };
 

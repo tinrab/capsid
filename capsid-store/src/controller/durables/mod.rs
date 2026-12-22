@@ -28,7 +28,6 @@ use capsid_protocol::{
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
-pub use self::shards::WorkerContact;
 pub(crate) use self::shards::{
     class_sizes, durable_routes, forget as forget_shard_replicas, host_classes, owner,
     report_objects, shard_routes, stored_mib,

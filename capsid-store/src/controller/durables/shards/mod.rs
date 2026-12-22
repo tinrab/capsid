@@ -21,15 +21,16 @@ use capsid_model::{
     usage::{MILLI, Meter},
     workload::UpdatePhase,
 };
-use capsid_placement::replicas::{majority, same_set};
+use capsid_placement::replicas::{self, same_set};
 use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        ControllerStore, drain, durables, events, failure,
+        ControllerStore, WorkerContact, durables, events, failure,
         measures::{Counted, Counter},
         metering::{self, Ledger, Owner},
         projects,
+        reach::{Patience, Reach, Workers, list},
         scripts::{NODE_HOST_PROJECTS, host_instances, project_host},
     },
     named,
@@ -44,6 +45,11 @@ const SETTLE_GRACE: Duration = Duration::from_secs(30);
 // its hosts own and replaces its replicas, or starts its durable sandboxes
 // elsewhere: past its lease, by a margin.
 const GONE_MS: u64 = OWNER_LEASE_MS + FAILOVER_MARGIN_MS;
+
+const PATIENCE: Patience = Patience {
+    gone_ms: GONE_MS,
+    leased: true,
+};
 
 const INSERT_SHARD: &str =
     "INSERT INTO durable_shards (class, idx, generation, record) VALUES (?1, ?2, ?3, ?4)";
@@ -194,24 +200,6 @@ fn save(connection: &Connection, shard: &Shard) -> Result<()> {
     )
 }
 
-// What the leader knows of a worker's contact with it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkerContact {
-    pub node: NodeId,
-
-    pub online: bool,
-
-    // How long the leader has gone without hearing from it, at least.
-    pub silent_ms: u64,
-
-    // Its labels, as it last reported them.
-    pub labels: Labels,
-
-    // Other workers can connect to it, to call what it keeps; a worker that
-    // only reaches its controller keeps no replicas.
-    pub ingress: bool,
-}
-
 // Whether a worker is lost, or has been out of contact past its lease and a
 // margin, so that what it ran may start on another.
 pub(crate) fn gone(
@@ -229,133 +217,37 @@ pub(crate) fn gone(
         .is_some_and(|contact| !contact.online && contact.silent_ms >= GONE_MS))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Reach {
-    // Online, enrolled, and not draining: it may take hosts and replicas.
-    Live,
-
-    // Online, but emptying; its replicas move elsewhere when they can.
-    Draining,
-
-    // Out of contact for this long; past `GONE_MS` its lease has run out.
-    Silent(u64),
+// The workers, with the replicas that each keeps of every shard.
+fn observe(connection: &Connection, contacts: &[WorkerContact]) -> Result<Workers> {
+    let shards: Vec<Shard> = records::list(connection, ALL_SHARDS, [])?;
+    Workers::observe(
+        connection,
+        contacts,
+        PATIENCE,
+        shards.into_iter().flat_map(|shard| shard.replicas),
+    )
 }
 
-impl Reach {
-    fn reachable(self) -> bool {
-        matches!(self, Self::Live | Self::Draining)
+// The owner's worker if the shard has an owner, then the replicas it had that
+// are not gone or draining, then the live workers that keep the fewest
+// replicas, up to `SHARD_REPLICAS`; draining replicas stay only while nothing
+// replaces them. Without an owner, the first replica keeps the shard, and
+// stays first while it lives.
+fn choose(workers: &Workers, owner: Option<NodeId>, current: &[NodeId]) -> Vec<NodeId> {
+    let kept = current
+        .iter()
+        .copied()
+        .filter(|node| matches!(workers.reach(*node), Reach::Live | Reach::Silent(_)));
+    let keep: Vec<NodeId> = owner.into_iter().chain(kept).collect();
+    let mut chosen = replicas::choose(&keep, workers.candidates(), None, SHARD_REPLICAS);
+    for node in current {
+        if chosen.len() < SHARD_REPLICAS && workers.draining(*node) && !chosen.contains(node) {
+            chosen.push(*node);
+        }
     }
-
-    fn gone(self) -> bool {
-        matches!(self, Self::Silent(ms) if ms >= GONE_MS)
-    }
+    chosen
 }
 
-// The workers as the leader sees them in this pass, and how many replicas
-// each keeps, to spread new ones.
-struct Workers {
-    reach: BTreeMap<NodeId, Reach>,
-
-    load: BTreeMap<NodeId, usize>,
-}
-
-impl Workers {
-    fn observe(connection: &Connection, contacts: &[WorkerContact]) -> Result<Self> {
-        let mut reach = BTreeMap::new();
-        for contact in contacts {
-            let lost = failure::lost(connection, contact.node)?;
-            let state = if !contact.online || lost {
-                Reach::Silent(contact.silent_ms)
-            } else if !contact.ingress || drain::draining(connection, contact.node)?.is_some() {
-                Reach::Draining
-            } else {
-                Reach::Live
-            };
-            reach.insert(contact.node, state);
-        }
-
-        let mut load: BTreeMap<NodeId, usize> = BTreeMap::new();
-        for shard in records::list::<Shard>(connection, ALL_SHARDS, [])? {
-            for node in shard.replicas {
-                *load.entry(node).or_default() += 1;
-            }
-        }
-        Ok(Self { reach, load })
-    }
-
-    // A worker the leader has no report of counts as just gone silent.
-    fn reach(&self, node: NodeId) -> Reach {
-        self.reach.get(&node).copied().unwrap_or(Reach::Silent(0))
-    }
-
-    fn live(&self, node: NodeId) -> bool {
-        self.reach(node) == Reach::Live
-    }
-
-    // Out of contact, but not yet past its lease and the margin.
-    fn within_lease(&self, node: NodeId) -> bool {
-        let reach = self.reach(node);
-        !reach.reachable() && !reach.gone()
-    }
-
-    // Whether a majority of `replicas` answer the leader, or there are none.
-    fn quorum(&self, replicas: &[NodeId]) -> bool {
-        let reachable = replicas
-            .iter()
-            .filter(|node| self.reach(**node).reachable())
-            .count();
-        replicas.is_empty() || reachable >= majority(replicas.len())
-    }
-
-    // The owner's worker if the shard has an owner, then the replicas it had
-    // that are not gone or draining, then the live workers that keep the
-    // fewest replicas, up to `SHARD_REPLICAS`; draining replicas stay only
-    // while nothing replaces them. Without an owner, the first replica keeps
-    // the shard, and stays first while it lives.
-    fn choose(&self, owner: Option<NodeId>, current: &[NodeId]) -> Vec<NodeId> {
-        let mut chosen: Vec<NodeId> = owner.into_iter().collect();
-        let kept = current.iter().copied().filter(|node| {
-            Some(*node) != owner
-                && matches!(self.reach(*node), Reach::Live | Reach::Silent(_))
-                && !self.reach(*node).gone()
-        });
-        let mut fresh: Vec<NodeId> = self
-            .reach
-            .keys()
-            .copied()
-            .filter(|node| self.live(*node))
-            .collect();
-        fresh.sort_by_key(|node| (self.load.get(node).copied().unwrap_or_default(), *node));
-        let draining = current
-            .iter()
-            .copied()
-            .filter(|node| self.reach(*node) == Reach::Draining);
-        for node in kept.chain(fresh).chain(draining) {
-            if chosen.len() >= SHARD_REPLICAS {
-                break;
-            }
-
-            if !chosen.contains(&node) {
-                chosen.push(node);
-            }
-        }
-        chosen
-    }
-
-    fn replace(&mut self, old: &[NodeId], new: &[NodeId]) {
-        for node in old {
-            if let Some(count) = self.load.get_mut(node) {
-                *count = count.saturating_sub(1);
-            }
-        }
-
-        for node in new {
-            *self.load.entry(*node).or_default() += 1;
-        }
-    }
-}
-
-// As a shard's replicas acknowledge a commit and accept a claim.
 // The project's script hosts that may own shards, each as its current
 // attempt: they serve, run on live workers, and are not being replaced.
 fn hosts(connection: &Connection, project: ProjectId, workers: &Workers) -> Result<Vec<Endpoint>> {
@@ -408,7 +300,7 @@ fn leaving_hosts(connection: &Connection, project: ProjectId) -> Result<BTreeSet
 // owner's worker. Until the owner has copied the shard to new replicas, the
 // last replicas that held every acknowledged commit stay named.
 fn give(shard: &mut Shard, owner: Endpoint, workers: &mut Workers, now: UnixMillis) {
-    let replicas = workers.choose(Some(owner.node), &shard.replicas);
+    let replicas = choose(workers, Some(owner.node), &shard.replicas);
     renew(shard, replicas, workers);
     shard.owner = Some(owner);
     shard.moved_at = now;
@@ -448,10 +340,7 @@ fn moved(
 fn why_moved(shard: &Shard, leaving: &BTreeSet<InstanceId>, workers: &Workers) -> MoveReason {
     match shard.owner {
         None => MoveReason::Assign,
-        Some(owner)
-            if leaving.contains(&owner.instance)
-                || workers.reach(owner.node) == Reach::Draining =>
-        {
+        Some(owner) if leaving.contains(&owner.instance) || workers.draining(owner.node) => {
             MoveReason::Drain
         }
         Some(_) => MoveReason::Failover,
@@ -471,16 +360,13 @@ fn renew(shard: &mut Shard, replicas: Vec<NodeId>, workers: &mut Workers) {
 
 // Why a shard whose owner is gone can't move yet, if it can't.
 fn blocked(shard: &Shard, workers: &Workers) -> Option<String> {
-    if let Some(owner) = shard.owner {
-        match workers.reach(owner.node) {
-            Reach::Silent(ms) if ms < GONE_MS => {
-                return Some(format!(
-                    "the owner's worker {} has been out of contact for {ms} ms; its shards move after {GONE_MS} ms",
-                    owner.node
-                ));
-            }
-            _ => {}
-        }
+    if let Some(owner) = shard.owner
+        && let Some(ms) = workers.silent_ms(owner.node)
+    {
+        return Some(format!(
+            "the owner's worker {} has been out of contact for {ms} ms; its shards move after {GONE_MS} ms",
+            owner.node
+        ));
     }
 
     let holders = if shard.previous.is_empty() {
@@ -491,11 +377,7 @@ fn blocked(shard: &Shard, workers: &Workers) -> Option<String> {
     if !workers.quorum(holders) || !workers.quorum(&shard.replicas) {
         return Some(format!(
             "fewer than a majority of the workers that keep its storage ({}) are reachable",
-            holders
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
+            list(holders)
         ));
     }
     None
@@ -512,7 +394,7 @@ fn assign_keyed(
 ) -> Result<()> {
     for mut shard in of_class(connection, class.id)? {
         let before = shard.clone();
-        let replicas = workers.choose(None, &shard.replicas);
+        let replicas = choose(workers, None, &shard.replicas);
         if replicas.is_empty() || same_set(&replicas, &shard.replicas) {
             shard.waiting = None;
         } else if workers.quorum(&shard.replicas) && shard.previous.is_empty() {
@@ -586,7 +468,7 @@ fn assign(
                 // its lease runs out; they stay its own until then.
                 None if shard
                     .owner
-                    .is_some_and(|owner| workers.within_lease(owner.node)) =>
+                    .is_some_and(|owner| workers.silent_ms(owner.node).is_some()) =>
                 {
                     shard.waiting = blocked(shard, workers);
                 }
@@ -607,7 +489,7 @@ fn assign(
 
 // The owner stays; a lost or draining replica is replaced.
 fn keep_replicas(shard: &mut Shard, owner: Endpoint, workers: &mut Workers) {
-    let replicas = workers.choose(Some(owner.node), &shard.replicas);
+    let replicas = choose(workers, Some(owner.node), &shard.replicas);
     if !same_set(&replicas, &shard.replicas) && workers.quorum(&shard.replicas) {
         renew(shard, replicas, workers);
     } else {
@@ -739,7 +621,7 @@ impl ControllerStore {
         contacts: &[WorkerContact],
     ) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut workers = Workers::observe(&tx, contacts)?;
+        let mut workers = observe(&tx, contacts)?;
         let classes: Vec<DurableClass> = records::list(&tx, STORAGE_CLASSES, [])?;
         for class in &classes {
             match class.spec.fencing() {
