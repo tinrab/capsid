@@ -662,7 +662,10 @@ fn test_shard_reports_meter_requests_and_sizes_that_fill_the_quota() -> Result {
     store.report_durable_shards(NodeId::new(), &other, now)?;
     let shards = store.list_durable_shards("rooms")?;
     assert_eq!(shards[1].stored_bytes, MIB);
-    assert_eq!(store.project_usage(class.project)?.durable_mib, 1);
+    assert_eq!(
+        store.project_usage(class.project)?.get(Limit::DurableMib),
+        1
+    );
     let measures = store.measures(Scope::All)?;
     let shard = &measures.durables[0].shards[1];
     // The second worker's report of the same shard counts as its own.

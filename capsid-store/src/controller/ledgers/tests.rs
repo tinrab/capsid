@@ -546,7 +546,7 @@ fn test_reports_meter_appends_and_fill_the_quota_and_ceilings_reach_routes() -> 
     store.report_ledgers(sequencer, &report(1, MIB), now())?;
     // The same report again, as after a lost answer, counts nothing more.
     store.report_ledgers(sequencer, &report(1, MIB), now())?;
-    assert_eq!(store.project_usage(team.id)?.ledger_mib, 1);
+    assert_eq!(store.project_usage(team.id)?.get(Limit::LedgerMib), 1);
     let measures = store.measures(Scope::All)?;
     assert_eq!(
         (

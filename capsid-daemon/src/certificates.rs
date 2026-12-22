@@ -33,7 +33,7 @@ const PLAN_INTERVAL: Duration = Duration::from_secs(2);
 enum Done {
     Registered {
         directory: String,
-        credentials: result::Result<Zeroizing<String>, String>,
+        credentials: Result<Zeroizing<String>>,
     },
 
     Ordered {
@@ -45,7 +45,7 @@ enum Done {
     Checked {
         host: String,
         renewal_id: String,
-        window: result::Result<Option<RenewalWindow>, String>,
+        window: Result<Option<RenewalWindow>>,
     },
 }
 
@@ -131,10 +131,10 @@ impl Certificates {
                     Ok(credentials) => {
                         store.record_registration(keyring, &directory, Some(&credentials))?;
                     }
-                    Err(reason) => {
+                    Err(error) => {
                         diagnostic::error!(
                             "the ACME CA refused to register the account: {}",
-                            reason.report()
+                            error.report()
                         );
                     }
                 }
@@ -177,8 +177,8 @@ impl Certificates {
                 let renewal = match window {
                     Ok(Some(window)) => Renewal::Window(window),
                     Ok(None) => Renewal::Unsupported,
-                    Err(reason) => {
-                        diagnostic::warning!("renewal information for {host}: {}", reason.report());
+                    Err(error) => {
+                        diagnostic::warning!("renewal information for {host}: {}", error.report());
                         Renewal::Failed
                     }
                 };
@@ -256,8 +256,7 @@ impl Certificates {
             let binding = binding.map(|(key_id, hmac_key)| Binding { key_id, hmac_key });
             let credentials = runtime::block_on(async {
                 Ok(capsid_acme::register(&directory, &contact, binding.as_ref()).await?)
-            })
-            .map_err(|error| error.report().to_string());
+            });
             let _ = sender.send(Done::Registered {
                 directory: directory.url,
                 credentials,
@@ -291,8 +290,7 @@ impl Task {
             Due::Check { host, renewal_id } => {
                 let window = runtime::block_on(async {
                     Ok(capsid_acme::renewal(&directory, &credentials, &renewal_id).await?)
-                })
-                .map_err(|error| error.report().to_string());
+                });
                 return Done::Checked {
                     host,
                     renewal_id,

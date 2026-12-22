@@ -373,7 +373,7 @@ fn test_instances_stop_at_the_quota_and_a_lowered_quota_stops_nothing() -> Resul
         message,
         "project team-a uses 2 of 2 vCPUs; this needs 1; the provider can raise it with `capsid profile put team-a --vcpus` or give the project another profile"
     );
-    assert_eq!(store.project_usage(team.id)?.vcpus, 2);
+    assert_eq!(store.project_usage(team.id)?.get(Limit::Vcpus), 2);
 
     // Another project's instances do not count.
     store.set_scope(Scope::Project(ProjectId::DEFAULT));
@@ -390,7 +390,7 @@ fn test_instances_stop_at_the_quota_and_a_lowered_quota_stops_nothing() -> Resul
         UnixMillis::now(),
     )?;
     // The instance still holds its slot and disk, but no compute while stopped.
-    assert_eq!(store.project_usage(team.id)?.vcpus, 1);
+    assert_eq!(store.project_usage(team.id)?.get(Limit::Vcpus), 1);
     refused(store.request_operation(
         a.id,
         RequestId::new(),
@@ -441,7 +441,7 @@ fn test_volumes_and_backups_count_toward_disk_and_snapshots() -> Result {
         node(),
         UnixMillis::now(),
     )?;
-    assert_eq!(store.project_usage(team.id)?.disk_mib, 100);
+    assert_eq!(store.project_usage(team.id)?.get(Limit::DiskMib), 100);
 
     store.observe_volume(volume.id, volume::State::Ready, UnixMillis::now())?;
     let backup = volume::backup::CreateRequest {
@@ -492,9 +492,9 @@ fn test_pending_runs_hold_their_place_until_cancelled() -> Result {
     };
     let first = store.begin_run(RequestId::new(), run("a")?, source("a")?, UnixMillis::now())?;
     refused(store.begin_run(RequestId::new(), run("b")?, source("b")?, UnixMillis::now()))?;
-    assert_eq!(store.project_usage(team.id)?.instances, 1);
+    assert_eq!(store.project_usage(team.id)?.get(Limit::Instances), 1);
     store.cancel_run(first.request_id, UnixMillis::now())?;
-    assert_eq!(store.project_usage(team.id)?.instances, 0);
+    assert_eq!(store.project_usage(team.id)?.get(Limit::Instances), 0);
     store.begin_run(RequestId::new(), run("b")?, source("b")?, UnixMillis::now())?;
     Ok(())
 }
@@ -626,7 +626,7 @@ fn test_a_project_holds_its_default_share_of_a_cluster_limit() -> Result {
     assert_eq!(message.category(), Category::QuotaExceeded);
     let message = message.to_string();
     assert!(message.contains("--ledgers"), "{message}");
-    assert_eq!(store.project_usage(team.id)?.ledgers, share);
+    assert_eq!(store.project_usage(team.id)?.get(Limit::Ledgers), share);
 
     // Another project still has its own share, and a removed ledger frees a
     // place in its project.
