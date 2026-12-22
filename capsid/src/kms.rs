@@ -10,7 +10,7 @@ use capsid_client::Client;
 use capsid_core::{len_u64, millis, units::SECOND_MS};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    Name,
+    IdempotentRequest, Name, RequestId,
     api::route,
     kms::{Answer, KeySpec, KeyType, KeyUpdate, KmsKey, MAX_SEALED_BYTES, Operation},
 };
@@ -228,7 +228,10 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             output.describe(&key)?;
         }
         Command::Rotate { name } => {
-            let key: KmsKey = client.post_empty(&route::kms_key_rotate(&name)).await?;
+            let request = IdempotentRequest {
+                request_id: RequestId::new(),
+            };
+            let key: KmsKey = client.post(&route::kms_key_rotate(&name), &request).await?;
             output.describe(&key)?;
         }
         Command::Set(args) => {

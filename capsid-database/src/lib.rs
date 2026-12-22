@@ -218,6 +218,7 @@ named_enum! {
         Secret = "secret",
         RegistryLogin = "registry login",
         Issuer = "issuer",
+        Credential = "credential",
         Route = "route",
         RoutePass = "route pass",
         SharedAddress = "shared address",

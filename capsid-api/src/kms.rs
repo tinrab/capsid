@@ -5,6 +5,7 @@ use axum::{
 };
 use capsid_error::Result;
 use capsid_model::{
+    IdempotentRequest,
     access::ObjectKind,
     api::route,
     kms::{Answer, KeySpec, KeyUpdate, KmsKey, Operation},
@@ -36,8 +37,17 @@ async fn update(
     state.reply(control::Update { target, update }).await
 }
 
-async fn rotate(state: ApiState, Path(target): Path<String>) -> Result<Json<KmsKey>> {
-    state.reply(control::Rotate { target }).await
+async fn rotate(
+    state: ApiState,
+    Path(target): Path<String>,
+    Json(request): Json<IdempotentRequest>,
+) -> Result<Json<KmsKey>> {
+    state
+        .reply(control::Rotate {
+            target,
+            request_id: request.request_id,
+        })
+        .await
 }
 
 async fn remove(state: ApiState, Path(target): Path<String>) -> Result<Json<KmsKey>> {

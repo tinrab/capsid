@@ -190,6 +190,13 @@ impl Credential {
         let simple = id.as_uuid().simple().to_string();
         format!("capsid_{}", &simple[..20])
     }
+
+    // The next operation is due at once, whatever the last one ran into.
+    pub fn clear_failures(&mut self) {
+        self.failures = 0;
+        self.retry_at = None;
+        self.error = None;
+    }
 }
 
 named_enum! {

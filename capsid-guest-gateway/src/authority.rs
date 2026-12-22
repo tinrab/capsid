@@ -359,7 +359,8 @@ fn kms(
     }
 
     let operation = Valid::create(operation.clone())?;
-    Ok(store.use_kms_key(keyring, caller.instance.project, name.as_str(), &operation)?)
+    let scope = Scope::Project(caller.instance.project);
+    Ok(store.use_kms_key(keyring, scope, name.as_str(), &operation)?)
 }
 
 // Where the instance's request to a durable of a class its spec lists goes.

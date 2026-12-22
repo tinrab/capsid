@@ -677,14 +677,14 @@ impl World {
         )?;
         core.store.put_issuer(
             &"orders".parse()?,
-            IssuerSpec {
+            Valid::create(IssuerSpec {
                 kind: IssuerKind::Postgres,
                 admin_secret: "token".parse()?,
                 roles: Vec::new(),
                 lease_ms: 3_600_000,
                 max_live: 10,
                 guest_address: None,
-            },
+            })?,
         )?;
         core.store.create_ca(
             &core.keyring,
@@ -840,7 +840,7 @@ impl World {
         assert_eq!(self.core.store.find_route("web")?.spec, web_route("/")?);
         assert_eq!(self.core.store.list_api_keys()?.len(), 1);
         assert!(self.core.store.inspect_issuer("orders").is_ok());
-        assert_eq!(self.core.store.kms_key("orders")?.version, 1);
+        assert_eq!(self.core.store.find_kms_key("orders")?.version, 1);
         assert_eq!(self.core.store.find_ca("internal")?.roots.len(), 1);
         assert!(self.core.store.find_oidc("okta").is_ok());
         assert_eq!(self.core.store.list_registry_logins()?.len(), 1);

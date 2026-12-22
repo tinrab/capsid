@@ -12,6 +12,7 @@ use capsid_model::{
     ca::Authority,
     cluster::Labels,
     event::{Detail, Kind as EventKind},
+    kms::KmsKey,
     project::{Limit, Overrun},
     script::{
         self, CronClaim, Delivery, DurableBinding, EVENT_LEASE_MS, EventClaim, EventLease,
@@ -27,7 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{
-        ControllerStore, access, durables, events, functions, kinds, kms, ledgers,
+        ControllerStore, access, durables, events, functions, kinds, ledgers,
         metering::{self, Ledger, Owner},
         projects::{self, quota},
     },
@@ -318,7 +319,7 @@ fn pin_ledgers(connection: &Connection, project: ProjectId, spec: &mut Spec) -> 
 // The KMS keys a version binds must exist when it deploys.
 fn bound_kms_keys(connection: &Connection, project: ProjectId, spec: &Spec) -> Result<()> {
     for binding in spec.kms.values() {
-        kms::by_target(connection, project, binding.name.as_str())?;
+        named::find_named::<KmsKey>(connection, Scope::Project(project), binding.name.as_str())?;
     }
     Ok(())
 }

@@ -1,25 +1,27 @@
-use capsid_database::{Resource, Result, StoreError, records};
+use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_host::secret::{Context, Keyring, SealingKey, Value};
-use capsid_kms::Scope;
 use capsid_model::{
-    KmsKeyId, ProjectId, Valid,
+    KmsKeyId, RequestId, Valid,
     kms::{Answer, KeySpec, KeyUpdate, KmsKey, MAX_KMS_KEYS, MAX_VERSIONS, Operation},
     time::UnixMillis,
 };
 use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::{
     controller::{
         ControllerStore,
         keyring::{SealedKeys, Slot, sealed_keys},
+        projects::quota,
     },
-    scope::in_scope,
+    named,
+    receipts::{self, RequestKind},
+    scope::{Scope, in_scope},
 };
 
-const BY_TARGET: &str = "SELECT record FROM kms_keys WHERE project = ?1 AND (id = ?2 OR name = ?2)";
-
-const LIST: &str = concat!(
+const LIST_KMS_KEYS: &str = concat!(
     "
     SELECT record FROM kms_keys
     WHERE ",
@@ -28,15 +30,14 @@ const LIST: &str = concat!(
     ORDER BY name"
 );
 
-const COUNT: &str = "SELECT COUNT(*) FROM kms_keys WHERE project = ?1";
+const COUNT_KMS_KEYS: &str = "SELECT COUNT(*) FROM kms_keys WHERE project = ?1";
 
-const NAME_TAKEN: &str = "SELECT EXISTS(SELECT 1 FROM kms_keys WHERE project = ?1 AND name = ?2)";
+const INSERT_KMS_KEY: &str =
+    "INSERT INTO kms_keys (id, project, name, record) VALUES (?1, ?2, ?3, ?4)";
 
-const PUT: &str = "
-    INSERT INTO kms_keys (id, project, name, record) VALUES (?1, ?2, ?3, ?4)
-    ON CONFLICT(id) DO UPDATE SET record = excluded.record";
+const UPDATE_KMS_KEY: &str = "UPDATE kms_keys SET record = ?2 WHERE id = ?1";
 
-const REMOVE: &str = "DELETE FROM kms_keys WHERE id = ?1";
+const DELETE_KMS_KEY: &str = "DELETE FROM kms_keys WHERE id = ?1";
 
 pub(crate) const KMS_KEY_VERSIONS: SealedKeys<KmsKeyId> = sealed_keys!(
     "kms_key_versions",
@@ -47,27 +48,44 @@ pub(crate) const KMS_KEY_VERSIONS: SealedKeys<KmsKeyId> = sealed_keys!(
     }
 );
 
-const DROP_VERSIONS_BELOW: &str = "DELETE FROM kms_key_versions WHERE key = ?1 AND version < ?2";
+const DELETE_VERSIONS_BELOW: &str = "DELETE FROM kms_key_versions WHERE key = ?1 AND version < ?2";
 
-const ROTATING: &str =
+const LIST_ROTATING_KMS_KEYS: &str =
     "SELECT record FROM kms_keys WHERE json_extract(record, '$.rotate_every_ms') IS NOT NULL";
 
-pub(crate) fn by_target(
-    connection: &Connection,
-    project: ProjectId,
-    target: &str,
-) -> Result<KmsKey> {
-    records::get(connection, BY_TARGET, params![project, target])?
-        .ok_or_else(|| StoreError::missing(Resource::KmsKey, target))
+named::named!(KmsKey {
+    id: KmsKeyId,
+    resource: KmsKey,
+    table: "kms_keys"
+});
+
+// Rotating again adds another version, so a retry answers with the key that
+// the first try rotated.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rotation {
+    target: String,
+
+    key: KmsKeyId,
 }
 
-fn put(connection: &Connection, key: &KmsKey) -> Result<()> {
+fn insert(connection: &Connection, key: &KmsKey) -> Result<()> {
     records::execute(
         connection,
-        PUT,
+        INSERT_KMS_KEY,
         params![key.id, key.project, key.name, records::encode(key)?],
     )?;
     Ok(())
+}
+
+fn update(connection: &Connection, key: &KmsKey) -> Result<()> {
+    records::update(
+        connection,
+        UPDATE_KMS_KEY,
+        params![key.id, records::encode(key)?],
+        Resource::KmsKey,
+        &key.name,
+    )
 }
 
 // Makes new material for `version` and seals it under the project's newest
@@ -136,7 +154,7 @@ fn rotate(
     key.version += 1;
     key.rotated_at = now;
     add_version(connection, root, authority, &key, key.version)?;
-    put(connection, &key)?;
+    update(connection, &key)?;
     Ok(key)
 }
 
@@ -152,16 +170,15 @@ impl ControllerStore {
         let root = keyring.root()?;
         let authority = self.authority_epoch().uuid();
         let tx = self.connection.write()?;
-        if records::exists(&tx, NAME_TAKEN, params![project, spec.name])? {
-            return Err(StoreError::conflict(format!(
-                "KMS key {} exists already",
-                spec.name
-            )));
-        }
-
-        records::ensure_capacity(&tx, COUNT, [project], MAX_KMS_KEYS, || {
-            StoreError::quota_exceeded(format!("a project has at most {MAX_KMS_KEYS} KMS keys"))
-        })?;
+        named::ensure_free::<KmsKey>(&tx, project, spec.name.as_str())?;
+        quota::admit_counted(
+            &tx,
+            self.home,
+            project,
+            COUNT_KMS_KEYS,
+            MAX_KMS_KEYS,
+            "KMS keys",
+        )?;
         let key = KmsKey {
             id: KmsKeyId::new(),
             project,
@@ -174,50 +191,76 @@ impl ControllerStore {
             rotated_at: now,
         };
         add_version(&tx, &root, authority, &key, 1)?;
-        put(&tx, &key)?;
+        insert(&tx, &key)?;
         tx.commit()?;
         Ok(key)
     }
 
     pub fn list_kms_keys(&self) -> Result<Vec<KmsKey>> {
-        records::list(&self.connection, LIST, [self.scope.glob()])
+        records::list(&self.connection, LIST_KMS_KEYS, [self.scope.glob()])
     }
 
-    pub fn kms_key(&self, target: &str) -> Result<KmsKey> {
-        by_target(&self.connection, self.project(), target)
+    pub fn find_kms_key(&self, target: impl Into<Target<KmsKeyId>>) -> Result<KmsKey> {
+        named::find_named(&self.connection, self.scope, target)
     }
 
     pub fn rotate_kms_key(
         &mut self,
         keyring: &Keyring,
-        target: &str,
+        target: impl Into<Target<KmsKeyId>>,
+        request: RequestId,
         now: UnixMillis,
     ) -> Result<KmsKey> {
+        let target = target.into();
         let root = keyring.root()?;
         let authority = self.authority_epoch().uuid();
-        let project = self.project();
         let tx = self.connection.write()?;
-        let key = by_target(&tx, project, target)?;
+        let rotated = receipts::replay(
+            &tx,
+            self.scope,
+            RequestKind::KmsKey,
+            request,
+            |old: Rotation| target.matches(&old.key, &old.target).then_some(old.key),
+        )?;
+        if let Some(key) = rotated {
+            return named::find_id(&tx, &key);
+        }
+
+        let key: KmsKey = named::find_named(&tx, self.scope, &target)?;
         let key = rotate(&tx, &root, authority, key, now)?;
+        receipts::insert(
+            &tx,
+            self.scope,
+            RequestKind::KmsKey,
+            request,
+            &Rotation {
+                target: target.to_string(),
+                key: key.id,
+            },
+            now,
+        )?;
         tx.commit()?;
         Ok(key)
     }
 
     // Raising the minimum deletes the versions below it.
-    pub fn update_kms_key(&mut self, target: &str, update: Valid<KeyUpdate>) -> Result<KmsKey> {
-        let update = update.into_inner();
-        let project = self.project();
+    pub fn update_kms_key(
+        &mut self,
+        target: impl Into<Target<KmsKeyId>>,
+        change: Valid<KeyUpdate>,
+    ) -> Result<KmsKey> {
+        let change = change.into_inner();
         let tx = self.connection.write()?;
-        let mut key = by_target(&tx, project, target)?;
-        if update.manual_rotation {
+        let mut key: KmsKey = named::find_named(&tx, self.scope, target)?;
+        if change.manual_rotation {
             key.rotate_every_ms = None;
         }
 
-        if let Some(every) = update.rotate_every_ms {
+        if let Some(every) = change.rotate_every_ms {
             key.rotate_every_ms = Some(every);
         }
 
-        if let Some(minimum) = update.min_decrypt_version {
+        if let Some(minimum) = change.min_decrypt_version {
             if minimum > key.version {
                 return Err(StoreError::invalid(format!(
                     "KMS key {} has no version {minimum} yet; its newest is {}",
@@ -233,91 +276,83 @@ impl ControllerStore {
             }
 
             key.min_decrypt_version = minimum;
-            records::execute(&tx, DROP_VERSIONS_BELOW, params![key.id, minimum])?;
+            records::execute(&tx, DELETE_VERSIONS_BELOW, params![key.id, minimum])?;
         }
 
-        put(&tx, &key)?;
+        update(&tx, &key)?;
         tx.commit()?;
         Ok(key)
     }
 
-    pub fn remove_kms_key(&mut self, target: &str) -> Result<KmsKey> {
-        let project = self.project();
+    pub fn remove_kms_key(&mut self, target: impl Into<Target<KmsKeyId>>) -> Result<KmsKey> {
         let tx = self.connection.write()?;
-        let key = by_target(&tx, project, target)?;
+        let key: KmsKey = named::find_named(&tx, self.scope, target)?;
         KMS_KEY_VERSIONS.delete(&tx, key.id)?;
-        records::execute(&tx, REMOVE, [key.id])?;
+        records::execute(&tx, DELETE_KMS_KEY, [key.id])?;
         tx.commit()?;
         Ok(key)
     }
 
-    // One operation with the key named `target` in the project, on the
-    // leader; only results leave it.
+    // One operation with a key in `scope`, on the leader; only results leave it.
     pub fn use_kms_key(
         &self,
         keyring: &Keyring,
-        project: ProjectId,
-        target: &str,
+        scope: Scope,
+        target: impl Into<Target<KmsKeyId>>,
         operation: &Valid<Operation>,
     ) -> Result<Answer> {
-        let key = by_target(&self.connection, project, target)?;
+        let tx = self.connection.snapshot()?;
+        let key: KmsKey = named::find_named(&tx, scope, target)?;
         operation.check(key.key_type)?;
         let root = keyring.root()?;
         let authority = self.authority_epoch().uuid();
-        let open = |version| open_version(&self.connection, &root, authority, &key, version);
-        let scope = |context| Scope {
-            project: key.project,
-            key: key.id,
-            context,
+        let open = |version| open_version(&tx, &root, authority, &key, version);
+        let seal = |context: &[u8], plaintext: &[u8]| -> Result<String> {
+            let scope = capsid_kms::Scope {
+                project: key.project,
+                key: key.id,
+                context,
+            };
+            Ok(capsid_kms::encrypt(
+                open(key.version)?.expose(),
+                key.version,
+                &scope,
+                plaintext,
+            )?)
+        };
+        let unseal = |context: &[u8], ciphertext: &str| -> Result<Zeroizing<Vec<u8>>> {
+            let scope = capsid_kms::Scope {
+                project: key.project,
+                key: key.id,
+                context,
+            };
+            let version = capsid_kms::version(ciphertext)?;
+            Ok(capsid_kms::decrypt(
+                open(version)?.expose(),
+                &scope,
+                ciphertext,
+            )?)
         };
         Ok(match &**operation {
             Operation::Encrypt { plaintext, context } => Answer::Ciphertext {
-                ciphertext: capsid_kms::encrypt(
-                    open(key.version)?.expose(),
-                    key.version,
-                    &scope(context),
-                    plaintext,
-                )?,
+                ciphertext: seal(context, plaintext)?,
             },
             Operation::Decrypt {
                 ciphertext,
                 context,
-            } => {
-                let version = capsid_kms::version(ciphertext)?;
-                Answer::Plaintext {
-                    plaintext: capsid_kms::decrypt(
-                        open(version)?.expose(),
-                        &scope(context),
-                        ciphertext,
-                    )?
-                    .to_vec(),
-                }
-            }
+            } => Answer::Plaintext {
+                plaintext: unseal(context, ciphertext)?.to_vec(),
+            },
             Operation::Rewrap {
                 ciphertext,
                 context,
-            } => {
-                let version = capsid_kms::version(ciphertext)?;
-                let plaintext =
-                    capsid_kms::decrypt(open(version)?.expose(), &scope(context), ciphertext)?;
-                Answer::Ciphertext {
-                    ciphertext: capsid_kms::encrypt(
-                        open(key.version)?.expose(),
-                        key.version,
-                        &scope(context),
-                        &plaintext,
-                    )?,
-                }
-            }
+            } => Answer::Ciphertext {
+                ciphertext: seal(context, &unseal(context, ciphertext)?)?,
+            },
             Operation::DataKey { context } => {
                 let plaintext = capsid_kms::data_key()?;
                 Answer::DataKey {
-                    ciphertext: capsid_kms::encrypt(
-                        open(key.version)?.expose(),
-                        key.version,
-                        &scope(context),
-                        &plaintext,
-                    )?,
+                    ciphertext: seal(context, &plaintext)?,
                     plaintext: plaintext.to_vec(),
                 }
             }
@@ -349,10 +384,11 @@ impl ControllerStore {
 
     // Rotates the keys whose period has passed. Returns how many it rotated.
     pub fn rotate_due_kms_keys(&mut self, keyring: &Keyring, now: UnixMillis) -> Result<u64> {
-        let due: Vec<KmsKey> = records::list::<KmsKey>(&self.connection, ROTATING, [])?
-            .into_iter()
-            .filter(|key| key.rotation_due(now))
-            .collect();
+        let due: Vec<KmsKey> =
+            records::list::<KmsKey>(&self.connection, LIST_ROTATING_KMS_KEYS, [])?
+                .into_iter()
+                .filter(|key| key.rotation_due(now))
+                .collect();
         if due.is_empty() {
             return Ok(0);
         }

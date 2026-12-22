@@ -2,7 +2,7 @@ use capsid_core::ErrorReport as _;
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
     AuthorityId, BackupId, BucketId, CheckpointId, DatasetId, DesiredState, DurableClassId,
-    DurableId, FunctionId, Instance, JobGroupId, KindId, KmsKeyId, LedgerId, NetworkId,
+    DurableId, FunctionId, Instance, IssuerId, JobGroupId, KindId, KmsKeyId, LedgerId, NetworkId,
     OperationKind, PolicyReference, PoolId, ProjectId, RequestId, RouteId, ScriptId, VolumeId,
     WorkloadId, WorkspaceId,
     access::ObjectKind,
@@ -493,8 +493,8 @@ const CONTENTS: &[Content] = &[
         purge: |store, purge| {
             purge.each(
                 store,
-                ids!("issuers", "name", "TRUE"),
-                |store, name: String, _| store.remove_issuer(&name),
+                ids!("issuers", "id", "TRUE"),
+                |store, id: IssuerId, _| store.remove_issuer(id),
             )
         },
     },
@@ -521,7 +521,7 @@ const CONTENTS: &[Content] = &[
             purge.each(
                 store,
                 ids!("kms_keys", "id", "TRUE"),
-                |store, id: KmsKeyId, _| store.remove_kms_key(&id.to_string()),
+                |store, id: KmsKeyId, _| store.remove_kms_key(id),
             )
         },
     },

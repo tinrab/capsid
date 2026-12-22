@@ -1,5 +1,8 @@
 use capsid_core::{testing::Result, units::DAY_MS};
-use capsid_model::kms::{KeyType, KeyUpdate};
+use capsid_model::{
+    ProjectId,
+    kms::{KeyType, KeyUpdate},
+};
 
 use super::*;
 use crate::testing;
@@ -31,7 +34,7 @@ fn encrypt(
 ) -> Result<String> {
     match store.use_kms_key(
         keyring,
-        project,
+        Scope::Project(project),
         "orders",
         &Valid::create(Operation::Encrypt {
             plaintext: plaintext.to_vec(),
@@ -51,7 +54,7 @@ fn decrypt(
 ) -> Result<Vec<u8>> {
     match store.use_kms_key(
         keyring,
-        project,
+        Scope::Project(project),
         "orders",
         &Valid::create(Operation::Decrypt {
             ciphertext: ciphertext.to_owned(),
@@ -81,15 +84,21 @@ fn test_versions_decrypt_until_the_minimum_passes_them() -> Result {
         "the name is taken"
     );
 
-    let rotated = store.rotate_kms_key(&keyring, "orders", NOW.after(DAY_MS))?;
+    let request = RequestId::new();
+    let rotated = store.rotate_kms_key(&keyring, "orders", request, NOW.after(DAY_MS))?;
     assert_eq!(rotated.version, 2);
+    assert_eq!(
+        store.rotate_kms_key(&keyring, "orders", request, NOW.after(DAY_MS))?,
+        rotated,
+        "a retry adds no version"
+    );
     let second = encrypt(&store, &keyring, project, b"card")?;
     assert!(second.starts_with("capsid:v2:"));
     assert_eq!(decrypt(&store, &keyring, project, &first)?, b"card");
 
     let rewrapped = match store.use_kms_key(
         &keyring,
-        project,
+        Scope::Project(project),
         "orders",
         &Valid::create(Operation::Rewrap {
             ciphertext: first.clone(),
@@ -123,7 +132,7 @@ fn test_operations_fit_the_key_type_and_a_sealed_keyring_refuses() -> Result {
     create(&mut store, &keyring, "orders", KeyType::Ed25519)?;
     let signature = match store.use_kms_key(
         &keyring,
-        project,
+        Scope::Project(project),
         "orders",
         &Valid::create(Operation::Sign {
             message: b"hook".to_vec(),
@@ -134,7 +143,7 @@ fn test_operations_fit_the_key_type_and_a_sealed_keyring_refuses() -> Result {
     };
     let verified = store.use_kms_key(
         &keyring,
-        project,
+        Scope::Project(project),
         "orders",
         &Valid::create(Operation::Verify {
             message: b"hook".to_vec(),
@@ -146,7 +155,7 @@ fn test_operations_fit_the_key_type_and_a_sealed_keyring_refuses() -> Result {
     assert!(matches!(
         store.use_kms_key(
             &keyring,
-            project,
+            Scope::Project(project),
             "orders",
             &Valid::create(Operation::PublicKey)?
         )?,
@@ -156,7 +165,7 @@ fn test_operations_fit_the_key_type_and_a_sealed_keyring_refuses() -> Result {
         store
             .use_kms_key(
                 &Keyring::default(),
-                project,
+                Scope::Project(project),
                 "orders",
                 &Valid::create(Operation::PublicKey)?
             )
@@ -166,7 +175,7 @@ fn test_operations_fit_the_key_type_and_a_sealed_keyring_refuses() -> Result {
         store
             .use_kms_key(
                 &keyring,
-                ProjectId::DEFAULT,
+                Scope::Project(ProjectId::DEFAULT),
                 "orders",
                 &Valid::create(Operation::PublicKey)?
             )
@@ -222,7 +231,7 @@ fn test_keys_rotate_on_their_period_and_are_removed_with_their_versions() -> Res
         0
     );
     assert_eq!(store.rotate_due_kms_keys(&keyring, NOW.after(DAY_MS))?, 1);
-    assert_eq!(store.kms_key("orders")?.version, 2);
+    assert_eq!(store.find_kms_key("orders")?.version, 2);
 
     store.update_kms_key(
         "orders",
@@ -237,7 +246,7 @@ fn test_keys_rotate_on_their_period_and_are_removed_with_their_versions() -> Res
     );
 
     store.remove_kms_key("orders")?;
-    assert!(store.kms_key("orders").is_err());
+    assert!(store.find_kms_key("orders").is_err());
     assert_eq!(
         records::count(
             &store.connection,

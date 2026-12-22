@@ -4,11 +4,10 @@ use std::{
 };
 
 use capsid_core::units::DAY_MS;
-use capsid_database::{Resource, Result, StoreError, records};
+use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_host::secret::{Context, Keyring, SealingKey, Value};
 use capsid_model::{
-    AttemptId, CredentialId, Instance, InstanceId, IssuerId, Name, ObservedState, ProjectId,
-    Validate,
+    AttemptId, CredentialId, Instance, InstanceId, IssuerId, Name, ObservedState, ProjectId, Valid,
     issuer::{
         Credential, CredentialState, Issuer, IssuerInspection, IssuerSpec, MAX_ISSUERS, PostgresUrl,
     },
@@ -22,12 +21,16 @@ use zeroize::Zeroizing;
 
 use crate::{
     controller::{
-        ControllerStore, events, instances,
+        ControllerStore,
+        bindings::{self, Bound},
+        events, instances,
         keyring::{current_project_key, project_key},
-        pools, projects,
+        pools,
+        projects::{self, quota},
         secrets::{self, open_secret},
     },
-    scope::in_scope,
+    named,
+    scope::{Scope, in_scope},
 };
 
 // When a failed database operation is tried again.
@@ -39,10 +42,6 @@ const BACKOFF: RetryPolicy = RetryPolicy {
 // How long a revoked credential's record stays for `capsid inspect`.
 const REVOKED_RETENTION_MS: u64 = DAY_MS;
 
-const BY_NAME: &str = "SELECT record FROM issuers WHERE project = ?1 AND name = ?2";
-
-const BY_ID: &str = "SELECT record FROM issuers WHERE id = ?1";
-
 const LIST_ISSUERS: &str = concat!(
     "
     SELECT record FROM issuers
@@ -52,7 +51,7 @@ const LIST_ISSUERS: &str = concat!(
     ORDER BY name"
 );
 
-const COUNT: &str = "SELECT COUNT(*) FROM issuers WHERE project = ?1";
+const COUNT_ISSUERS: &str = "SELECT COUNT(*) FROM issuers WHERE project = ?1";
 
 const PUT_ISSUER: &str = "
     INSERT INTO issuers (id, project, name, record) VALUES (?1, ?2, ?3, ?4)
@@ -60,53 +59,27 @@ const PUT_ISSUER: &str = "
 
 const DELETE_ISSUER: &str = "DELETE FROM issuers WHERE id = ?1";
 
-// Whether a record binds the issuer named ?2 under `secrets.credentials`.
-macro_rules! binds {
-    () => {
-        "instr(record, ?2) > 0 AND EXISTS (SELECT 1 FROM json_tree(record) b
-            WHERE b.key = 'issuer' AND b.path GLOB '*.secrets.credentials.*' AND b.atom = ?2)"
-    };
-}
+const CREDENTIAL_BY_ID: &str = "SELECT record FROM credentials WHERE id = ?1";
 
-// Live instances, pending runs, and workloads of the project ?1 that bind the
-// issuer named ?2. Every revision of a live workload counts, since a rollback
-// can return to it.
-const USERS: &str = concat!(
-    "SELECT COALESCE(name, id) FROM instances
-    WHERE project = ?1 AND state <> 'removed' AND ",
-    binds!(),
-    " UNION
-    SELECT COALESCE(name, request) FROM run_intents
-    WHERE project = ?1 AND json_extract(record, '$.state.kind') = 'pending' AND ",
-    binds!(),
-    " UNION
-    SELECT COALESCE(w.name, w.id) FROM workloads w
-    JOIN workload_revisions r ON r.workload = w.id
-    WHERE w.project = ?1 AND w.state <> 'removed' AND r.id IN (
-        SELECT id FROM workload_revisions WHERE ",
-    binds!(),
-    ") ORDER BY 1 LIMIT 10"
-);
-
-const CREDENTIAL: &str = "SELECT record FROM credentials WHERE id = ?1";
-
-const ATTEMPT_CREDENTIAL: &str =
+const CREDENTIAL_BY_ATTEMPT: &str =
     "SELECT record FROM credentials WHERE attempt = ?1 AND binding = ?2";
 
-const ENVELOPE: &str = "SELECT generation, envelope FROM credentials WHERE id = ?1";
+const SEALED_PASSWORD: &str = "SELECT generation, envelope FROM credentials WHERE id = ?1";
 
 // Credentials the database may hold a user for.
-const LIVE: &str = "SELECT COUNT(*) FROM credentials WHERE issuer = ?1 AND state <> 'revoked'";
+const COUNT_LIVE_CREDENTIALS: &str =
+    "SELECT COUNT(*) FROM credentials WHERE issuer = ?1 AND state <> 'revoked'";
 
-const UNREVOKED: &str = "
+const LIST_LIVE_CREDENTIALS: &str = "
     SELECT record FROM credentials WHERE issuer = ?1 AND state <> 'revoked'
     ORDER BY json_extract(record, '$.created_at') DESC";
 
-const ACTIVE_CREDENTIALS: &str = "SELECT record FROM credentials WHERE state <> 'revoked'";
+const LIST_EVERY_LIVE_CREDENTIAL: &str = "SELECT record FROM credentials WHERE state <> 'revoked'";
 
-const UNENDED: &str = "SELECT record FROM credentials WHERE state IN ('issuing', 'issued')";
+const LIST_UNENDED_CREDENTIALS: &str =
+    "SELECT record FROM credentials WHERE state IN ('issuing', 'issued')";
 
-const OF_INSTANCE: &str = "
+const LIST_INSTANCE_CREDENTIALS: &str = "
     SELECT record FROM credentials WHERE json_extract(record, '$.instance') = ?1
     ORDER BY json_extract(record, '$.created_at') DESC LIMIT 32";
 
@@ -118,10 +91,10 @@ const INSERT_CREDENTIAL: &str = "
 const UPDATE_CREDENTIAL: &str = "UPDATE credentials SET state = ?2, record = ?3 WHERE id = ?1";
 
 // A revoked credential no longer needs its password.
-const FORGET_PASSWORD: &str =
+const CLEAR_PASSWORD: &str =
     "UPDATE credentials SET generation = NULL, envelope = NULL WHERE id = ?1";
 
-const REAP: &str = "
+const DELETE_REVOKED_CREDENTIALS: &str = "
     DELETE FROM credentials WHERE state = 'revoked'
         AND json_extract(record, '$.revoked_at') < ?1";
 
@@ -158,31 +131,28 @@ pub enum CredentialStep {
     Revoke,
 }
 
-fn issuer_by_name(connection: &Connection, project: ProjectId, name: &str) -> Result<Issuer> {
-    records::find(
+named::named!(Issuer {
+    id: IssuerId,
+    resource: Issuer,
+    table: "issuers"
+});
+
+fn find_in(connection: &Connection, project: ProjectId, name: &Name) -> Result<Issuer> {
+    named::find_named(connection, Scope::Project(project), name)
+}
+
+fn update_credential(connection: &Connection, credential: &Credential) -> Result<()> {
+    records::update(
         connection,
-        BY_NAME,
-        params![project, name],
-        Resource::Issuer,
-        name,
-    )
-}
-
-fn credential(connection: &Connection, id: CredentialId) -> Result<Option<Credential>> {
-    records::get(connection, CREDENTIAL, [id])
-}
-
-fn put_credential(tx: &Connection, credential: &Credential) -> Result<()> {
-    records::execute(
-        tx,
         UPDATE_CREDENTIAL,
         params![
             credential.id,
             credential.state.as_str(),
             records::encode(credential)?
         ],
-    )?;
-    Ok(())
+        Resource::Credential,
+        credential.id,
+    )
 }
 
 fn password() -> Zeroizing<String> {
@@ -209,7 +179,7 @@ fn open_password(
     credential: &Credential,
 ) -> Result<Value> {
     let (generation, envelope): (Option<u64>, Option<Vec<u8>>) =
-        records::one_row(connection, ENVELOPE, [credential.id], |row| {
+        records::one_row(connection, SEALED_PASSWORD, [credential.id], |row| {
             Ok((row.get(0)?, row.get(1)?))
         })?;
     let (Some(generation), Some(envelope)) = (generation, envelope) else {
@@ -226,13 +196,60 @@ fn open_password(
 fn ended(instance: Option<&Instance>, attempt: AttemptId) -> bool {
     instance.is_none_or(|instance| {
         instance.attempt != attempt
+            || instance.observed.ended()
             || matches!(
                 instance.observed,
-                ObservedState::Stopped { .. }
-                    | ObservedState::Failed { .. }
-                    | ObservedState::Deleting
-                    | ObservedState::Removed
+                ObservedState::Deleting | ObservedState::Removed
             )
+    })
+}
+
+// Whether an issued credential is due for renewal: half its lease is
+// gone and its attempt still runs. A user whose attempt stopped running
+// expires on its own if revocation never comes.
+fn renews(connection: &Connection, credential: &Credential, now: UnixMillis) -> Result<bool> {
+    let renew_at = credential
+        .valid_until
+        .map(|until| until.before(credential.lease_ms / 2));
+    if renew_at.is_none_or(|at| at > now) {
+        return Ok(false);
+    }
+
+    let instance: Option<Instance> = instances::get(connection, credential.instance)?;
+    Ok(running(instance.as_ref(), credential.attempt))
+}
+
+// What an attempt gets of an issued credential.
+fn reveal(
+    connection: &Connection,
+    root: &SealingKey,
+    authority: Uuid,
+    credential: &Credential,
+) -> Result<CredentialValue> {
+    let issuer: Issuer = named::find_id(connection, &credential.issuer)?;
+    let admin = open_secret(
+        connection,
+        root,
+        authority,
+        issuer.project,
+        issuer.spec.admin_secret.as_str(),
+    )?;
+    let admin = PostgresUrl::parse(str::from_utf8(admin.expose()).map_err(|error| {
+        StoreError::invalid("the issuer's admin secret is not UTF-8").with_source(error)
+    })?)?;
+    let password = open_password(connection, root, authority, credential)?;
+    let password = str::from_utf8(password.expose()).map_err(|error| {
+        StoreError::corrupt("stored credential password is corrupt").with_source(error)
+    })?;
+    Ok(CredentialValue {
+        url: admin.with_login(
+            &credential.username,
+            password,
+            issuer.spec.guest_address.as_deref(),
+        )?,
+        password: password.to_owned(),
+        valid_until_ms: credential.valid_until.map_or(0, UnixMillis::as_ms),
+        username: credential.username.clone(),
     })
 }
 
@@ -243,8 +260,8 @@ fn running(instance: Option<&Instance>, attempt: AttemptId) -> bool {
 }
 
 impl ControllerStore {
-    pub fn put_issuer(&mut self, name: &Name, spec: IssuerSpec) -> Result<Issuer> {
-        spec.validate()?;
+    pub fn put_issuer(&mut self, name: &Name, spec: Valid<IssuerSpec>) -> Result<Issuer> {
+        let spec = spec.into_inner();
         let project = self.project();
         let tx = self.connection.write()?;
         if secrets::get(&tx, project, spec.admin_secret.as_str())?.is_none() {
@@ -254,11 +271,16 @@ impl ControllerStore {
             )));
         }
 
-        let current: Option<Issuer> = records::get(&tx, BY_NAME, params![project, name])?;
+        let current: Option<Issuer> = named::get_in(&tx, project, name)?;
         if current.is_none() {
-            records::ensure_capacity(&tx, COUNT, [project], MAX_ISSUERS, || {
-                StoreError::quota_exceeded(format!("a project has at most {MAX_ISSUERS} issuers"))
-            })?;
+            quota::admit_counted(
+                &tx,
+                self.home,
+                project,
+                COUNT_ISSUERS,
+                MAX_ISSUERS,
+                "issuers",
+            )?;
         }
 
         let issuer = Issuer {
@@ -280,34 +302,27 @@ impl ControllerStore {
         records::list(&self.connection, LIST_ISSUERS, [self.scope.glob()])
     }
 
-    pub fn inspect_issuer(&self, name: &str) -> Result<IssuerInspection> {
+    pub fn inspect_issuer(&self, target: impl Into<Target<IssuerId>>) -> Result<IssuerInspection> {
         let tx = self.connection.snapshot()?;
-        let issuer = issuer_by_name(&tx, self.project(), name)?;
+        let issuer: Issuer = named::find_named(&tx, self.scope, target)?;
         Ok(IssuerInspection {
-            credentials: records::list(&tx, UNREVOKED, [issuer.id])?,
-            live: records::count(&tx, LIVE, [issuer.id])?,
+            credentials: records::list(&tx, LIST_LIVE_CREDENTIALS, [issuer.id])?,
+            live: records::count(&tx, COUNT_LIVE_CREDENTIALS, [issuer.id])?,
             issuer,
         })
     }
 
     // Removes an issuer once nothing binds it and every user it issued is
     // dropped.
-    pub fn remove_issuer(&mut self, name: &str) -> Result<Issuer> {
-        let project = self.project();
+    pub fn remove_issuer(&mut self, target: impl Into<Target<IssuerId>>) -> Result<Issuer> {
         let tx = self.connection.write()?;
-        let issuer = issuer_by_name(&tx, project, name)?;
-        let users: Vec<String> = records::values(&tx, USERS, params![project, name])?;
-        if !users.is_empty() {
-            return Err(StoreError::conflict(format!(
-                "issuer {name} is still bound by {}; remove them or bind another issuer first",
-                users.join(", ")
-            )));
-        }
-
-        let live = records::count(&tx, LIVE, [issuer.id])?;
+        let issuer: Issuer = named::find_named(&tx, self.scope, target)?;
+        bindings::ensure_unused(&tx, issuer.project, Bound::Issuer(issuer.id))?;
+        let live = records::count(&tx, COUNT_LIVE_CREDENTIALS, [issuer.id])?;
         if live > 0 {
             return Err(StoreError::conflict(format!(
-                "issuer {name} still has {live} users to revoke"
+                "issuer {} still has {live} users to revoke",
+                issuer.name
             )));
         }
 
@@ -322,13 +337,13 @@ impl ControllerStore {
         self.check_secret_bindings(delivery.bindings())?;
         let project = self.project();
         for binding in delivery.credentials.values() {
-            issuer_by_name(&self.connection, project, binding.issuer.as_str())?;
+            find_in(&self.connection, project, &binding.issuer)?;
         }
         Ok(())
     }
 
-    pub fn instance_credentials(&self, instance: InstanceId) -> Result<Vec<Credential>> {
-        records::list(&self.connection, OF_INSTANCE, [instance])
+    pub fn list_instance_credentials(&self, instance: InstanceId) -> Result<Vec<Credential>> {
+        records::list(&self.connection, LIST_INSTANCE_CREDENTIALS, [instance])
     }
 
     // The instance's credentials for its current attempt, once every one is
@@ -338,7 +353,7 @@ impl ControllerStore {
         &mut self,
         keyring: &Keyring,
         instance: &Instance,
-        wall: UnixMillis,
+        now: UnixMillis,
     ) -> Result<CredentialValues> {
         let bindings = pools::delivered_secrets(&self.connection, instance)?.credentials;
         if bindings.is_empty() {
@@ -353,11 +368,11 @@ impl ControllerStore {
         for (name, binding) in &bindings {
             let credential = match records::get::<Credential>(
                 &tx,
-                ATTEMPT_CREDENTIAL,
+                CREDENTIAL_BY_ATTEMPT,
                 params![instance.attempt, name],
             )? {
                 Some(credential) => credential,
-                None => create(&tx, &root, authority, instance, name, binding, wall)?,
+                None => create(&tx, &root, authority, instance, name, binding, now)?,
             };
             match credential.state {
                 CredentialState::Issued => issued.push((name, credential)),
@@ -375,50 +390,18 @@ impl ControllerStore {
             }
         }
 
-        tx.commit()?;
         if let Some(pending) = pending {
+            tx.commit()?;
             return Ok(CredentialValues {
                 values: BTreeMap::new(),
                 pending: Some(pending),
             });
         }
 
+        // Nothing was created, so there is nothing to commit.
         let mut values = BTreeMap::new();
         for (name, credential) in issued {
-            let issuer: Issuer = records::find(
-                &self.connection,
-                BY_ID,
-                [credential.issuer],
-                Resource::Issuer,
-                credential.issuer_name.as_str(),
-            )?;
-            let admin = open_secret(
-                &self.connection,
-                &root,
-                authority,
-                issuer.project,
-                issuer.spec.admin_secret.as_str(),
-            )?;
-            let admin = PostgresUrl::parse(
-                str::from_utf8(admin.expose())
-                    .map_err(|_| StoreError::invalid("the issuer's admin secret is not UTF-8"))?,
-            )?;
-            let password = open_password(&self.connection, &root, authority, &credential)?;
-            let password = str::from_utf8(password.expose())
-                .map_err(|_| StoreError::corrupt("stored credential password is corrupt"))?;
-            values.insert(
-                name.clone(),
-                CredentialValue {
-                    url: admin.with_login(
-                        &credential.username,
-                        password,
-                        issuer.spec.guest_address.as_deref(),
-                    )?,
-                    password: password.to_owned(),
-                    valid_until_ms: credential.expires_at.map_or(0, UnixMillis::as_ms),
-                    username: credential.username,
-                },
-            );
+            values.insert(name.clone(), reveal(&tx, &root, authority, &credential)?);
         }
         Ok(CredentialValues {
             values,
@@ -429,25 +412,23 @@ impl ControllerStore {
     // Moves every credential along: those whose attempt ended start
     // revoking, and those revoked over a day ago are deleted. Returns the
     // number that changed.
-    pub fn sweep_credentials(&mut self, wall: UnixMillis) -> Result<usize> {
+    pub fn sweep_credentials(&mut self, now: UnixMillis) -> Result<usize> {
         let tx = self.connection.write()?;
-        let unended: Vec<Credential> = records::list(&tx, UNENDED, [])?;
+        let unended: Vec<Credential> = records::list(&tx, LIST_UNENDED_CREDENTIALS, [])?;
         let mut changed = 0;
         for mut credential in unended {
             let instance: Option<Instance> = instances::get(&tx, credential.instance)?;
             if ended(instance.as_ref(), credential.attempt) {
                 credential.state = CredentialState::Revoking;
-                credential.failures = 0;
-                credential.retry_at = None;
-                credential.error = None;
-                put_credential(&tx, &credential)?;
-                events::credential(&tx, instance.as_ref(), &credential, wall)?;
+                credential.clear_failures();
+                update_credential(&tx, &credential)?;
+                events::credential(&tx, instance.as_ref(), &credential, now)?;
                 changed += 1;
             }
         }
 
-        let horizon = wall.before(REVOKED_RETENTION_MS);
-        changed += records::execute(&tx, REAP, [horizon])?;
+        let horizon = now.before(REVOKED_RETENTION_MS);
+        changed += records::execute(&tx, DELETE_REVOKED_CREDENTIALS, [horizon])?;
         tx.commit()?;
         Ok(changed)
     }
@@ -457,25 +438,26 @@ impl ControllerStore {
     pub fn credential_work(
         &self,
         keyring: &Keyring,
-        wall: UnixMillis,
+        now: UnixMillis,
         busy: &BTreeSet<CredentialId>,
         limit: usize,
     ) -> Result<Vec<CredentialWork>> {
-        let active: Vec<Credential> = records::list(&self.connection, ACTIVE_CREDENTIALS, [])?;
+        let tx = self.connection.snapshot()?;
+        let active: Vec<Credential> = records::list(&tx, LIST_EVERY_LIVE_CREDENTIAL, [])?;
         let mut due = Vec::new();
         for credential in active {
             if due.len() == limit {
                 break;
             }
 
-            if busy.contains(&credential.id) || credential.retry_at.is_some_and(|at| at > wall) {
+            if busy.contains(&credential.id) || credential.retry_at.is_some_and(|at| at > now) {
                 continue;
             }
 
             let step = match credential.state {
                 CredentialState::Issuing => CredentialStep::Issue,
                 CredentialState::Revoking => CredentialStep::Revoke,
-                CredentialState::Issued if self.renews(&credential, wall)? => CredentialStep::Renew,
+                CredentialState::Issued if renews(&tx, &credential, now)? => CredentialStep::Renew,
                 CredentialState::Issued | CredentialState::Revoked => continue,
             };
             due.push((credential, step));
@@ -489,25 +471,18 @@ impl ControllerStore {
         let authority = self.authority_epoch().uuid();
         let mut work = Vec::new();
         for (credential, step) in due {
-            let issuer: Option<Issuer> =
-                records::get(&self.connection, BY_ID, [credential.issuer])?;
-            let Some(issuer) = issuer else {
+            let Some(issuer) = named::get_id::<Issuer>(&tx, &credential.issuer)? else {
                 continue;
             };
             let admin = open_secret(
-                &self.connection,
+                &tx,
                 &root,
                 authority,
                 issuer.project,
                 issuer.spec.admin_secret.as_str(),
             )?;
             let password = match step {
-                CredentialStep::Issue => Some(open_password(
-                    &self.connection,
-                    &root,
-                    authority,
-                    &credential,
-                )?),
+                CredentialStep::Issue => Some(open_password(&tx, &root, authority, &credential)?),
                 CredentialStep::Renew | CredentialStep::Revoke => None,
             };
             work.push(CredentialWork {
@@ -517,27 +492,12 @@ impl ControllerStore {
                 password,
                 roles: issuer.spec.roles.clone(),
                 valid_until: (step != CredentialStep::Revoke)
-                    .then(|| wall.after(credential.lease_ms)),
+                    .then(|| now.after(credential.lease_ms)),
                 admin,
-                policy: projects::terms(&self.connection, credential.project)?.policy(),
+                policy: projects::terms(&tx, credential.project)?.policy(),
             });
         }
         Ok(work)
-    }
-
-    // Whether an issued credential is due for renewal: half its lease is
-    // gone and its attempt still runs. A user whose attempt stopped running
-    // expires on its own if revocation never comes.
-    fn renews(&self, credential: &Credential, wall: UnixMillis) -> Result<bool> {
-        let renew_at = credential
-            .expires_at
-            .map(|until| until.before(credential.lease_ms / 2));
-        if renew_at.is_none_or(|at| at > wall) {
-            return Ok(false);
-        }
-
-        let instance: Option<Instance> = instances::get(&self.connection, credential.instance)?;
-        Ok(running(instance.as_ref(), credential.attempt))
     }
 
     // Records how a runner's work on a credential went: `error` says why it
@@ -548,10 +508,10 @@ impl ControllerStore {
         step: CredentialStep,
         valid_until: Option<UnixMillis>,
         error: Option<String>,
-        wall: UnixMillis,
+        now: UnixMillis,
     ) -> Result<()> {
         let tx = self.connection.write()?;
-        let Some(mut credential) = credential(&tx, id)? else {
+        let Some(mut credential) = records::get::<Credential>(&tx, CREDENTIAL_BY_ID, [id])? else {
             return Ok(());
         };
         let expected = match step {
@@ -567,12 +527,10 @@ impl ControllerStore {
 
         if let Some(error) = error {
             credential.failures = credential.failures.saturating_add(1);
-            credential.retry_at = Some(wall.after(BACKOFF.delay_ms(credential.failures)));
+            credential.retry_at = Some(now.after(BACKOFF.delay_ms(credential.failures)));
             credential.error = Some(error);
         } else {
-            credential.failures = 0;
-            credential.retry_at = None;
-            credential.error = None;
+            credential.clear_failures();
             match step {
                 CredentialStep::Issue => {
                     credential.state = CredentialState::Issued;
@@ -582,17 +540,17 @@ impl ControllerStore {
                 CredentialStep::Renew => credential.expires_at = valid_until,
                 CredentialStep::Revoke => {
                     credential.state = CredentialState::Revoked;
-                    credential.revoked_at = Some(wall);
-                    records::execute(&tx, FORGET_PASSWORD, [credential.id])?;
+                    credential.revoked_at = Some(now);
+                    records::execute(&tx, CLEAR_PASSWORD, [credential.id])?;
                 }
             }
         }
 
-        put_credential(&tx, &credential)?;
+        update_credential(&tx, &credential)?;
         // A renewal is routine; everything else shows on the instance.
         if step != CredentialStep::Renew || credential.error.is_some() {
             let instance: Option<Instance> = instances::get(&tx, credential.instance)?;
-            events::credential(&tx, instance.as_ref(), &credential, wall)?;
+            events::credential(&tx, instance.as_ref(), &credential, now)?;
         }
 
         tx.commit()
@@ -602,18 +560,18 @@ impl ControllerStore {
 // A new credential for the instance's attempt, with its password sealed
 // before anything reaches the database.
 fn create(
-    tx: &Connection,
+    connection: &Connection,
     root: &SealingKey,
     authority: Uuid,
     instance: &Instance,
     name: &str,
     binding: &CredentialBinding,
-    wall: UnixMillis,
+    now: UnixMillis,
 ) -> Result<Credential> {
-    let issuer = issuer_by_name(tx, instance.project, binding.issuer.as_str())?;
-    let live = records::count(tx, LIVE, [issuer.id])?;
+    let issuer = find_in(connection, instance.project, &binding.issuer)?;
+    let live = records::count(connection, COUNT_LIVE_CREDENTIALS, [issuer.id])?;
     if live >= u64::from(issuer.spec.max_live) {
-        return Err(StoreError::conflict(format!(
+        return Err(StoreError::quota_exceeded(format!(
             "issuer {} already has its {} users",
             issuer.name, issuer.spec.max_live
         )));
@@ -630,7 +588,7 @@ fn create(
         binding: name.to_owned(),
         username: Credential::username(id),
         lease_ms: issuer.spec.lease_ms,
-        created_at: wall,
+        created_at: now,
         expires_at: None,
         revoked_at: None,
         state: CredentialState::Issuing,
@@ -638,13 +596,13 @@ fn create(
         retry_at: None,
         error: None,
     };
-    let (generation, key) = current_project_key(tx, root, authority, instance.project)?;
+    let (generation, key) = current_project_key(connection, root, authority, instance.project)?;
     let envelope = key.seal(
         context(authority, &credential, generation)?,
         password().as_bytes(),
     )?;
     records::execute(
-        tx,
+        connection,
         INSERT_CREDENTIAL,
         params![
             credential.id,

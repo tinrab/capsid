@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use capsid_core::{Category, testing::Result};
 use capsid_host::secret;
 use capsid_model::{
-    Instance, ObservedState, RequestId,
+    Instance, ObservedState, RequestId, Valid,
     issuer::{CredentialState, IssuerKind, IssuerSpec},
     time::UnixMillis,
 };
@@ -19,15 +19,15 @@ use crate::{
 
 const ADMIN: &[u8] = b"postgres://admin:hunter2@db.example:5432/orders";
 
-fn issuer(max_live: u16) -> Result<IssuerSpec> {
-    Ok(IssuerSpec {
+fn issuer(max_live: u16) -> Result<Valid<IssuerSpec>> {
+    Ok(Valid::create(IssuerSpec {
         kind: IssuerKind::Postgres,
         admin_secret: "orders-admin".parse()?,
         roles: vec!["readers".into()],
         lease_ms: 600_000,
         max_live,
         guest_address: None,
-    })
+    })?)
 }
 
 fn setup(max_live: u16) -> Result<(ControllerStore, secret::Keyring)> {
@@ -162,7 +162,7 @@ fn test_a_running_attempt_renews_and_an_ended_one_is_revoked_with_retries() -> R
     assert_eq!(work(&mut store, &key, half, None)?, []);
     run(&mut store, &instance, running())?;
     assert_eq!(work(&mut store, &key, half, None)?, [CredentialStep::Renew]);
-    let renewed = store.instance_credentials(instance.id)?;
+    let renewed = store.list_instance_credentials(instance.id)?;
     assert_eq!(
         renewed[0].valid_until,
         Some(UnixMillis::from_ms(half.as_ms() + 600_000))
@@ -177,14 +177,14 @@ fn test_a_running_attempt_renews_and_an_ended_one_is_revoked_with_retries() -> R
     )?;
     store.sweep_credentials(half)?;
     assert_eq!(
-        store.instance_credentials(instance.id)?[0].state,
+        store.list_instance_credentials(instance.id)?[0].state,
         CredentialState::Revoking
     );
     assert_eq!(
         work(&mut store, &key, half, Some("timed out"))?,
         [CredentialStep::Revoke]
     );
-    let failing = &store.instance_credentials(instance.id)?[0];
+    let failing = &store.list_instance_credentials(instance.id)?[0];
     assert_eq!(failing.error.as_deref(), Some("timed out"));
     assert_eq!(failing.failures, 1);
     // Issuers with users left to revoke stay.
@@ -201,7 +201,7 @@ fn test_a_running_attempt_renews_and_an_ended_one_is_revoked_with_retries() -> R
         work(&mut store, &key, later, None)?,
         [CredentialStep::Revoke]
     );
-    let revoked = &store.instance_credentials(instance.id)?[0];
+    let revoked = &store.list_instance_credentials(instance.id)?[0];
     assert_eq!(revoked.state, CredentialState::Revoked);
     assert_eq!(revoked.error, None);
     assert_eq!(work(&mut store, &key, later, None)?, []);
@@ -228,7 +228,7 @@ fn test_issuers_cap_their_users_and_hold_their_secret_and_bindings() -> Result {
         .remove_issuer("orders")
         .err()
         .ok_or("a bound issuer was removed")?;
-    assert!(bound.to_string().contains("still bound by"), "{bound}");
+    assert!(bound.to_string().contains("still used by"), "{bound}");
     let secret = store
         .remove_secret("orders-admin")
         .err()
@@ -243,7 +243,11 @@ fn test_issuers_cap_their_users_and_hold_their_secret_and_bindings() -> Result {
         max_live: 1,
         guest_address: None,
     };
-    assert!(store.put_issuer(&"broken".parse()?, missing).is_err());
+    assert!(
+        store
+            .put_issuer(&"broken".parse()?, Valid::create(missing)?)
+            .is_err()
+    );
     Ok(())
 }
 
@@ -265,7 +269,7 @@ fn test_renewals_that_wait_for_their_attempt_leave_room_for_other_work() -> Resu
     assert_eq!(due[0].step, CredentialStep::Issue);
     assert_eq!(
         due[0].username,
-        store.instance_credentials(fresh.id)?[0].username
+        store.list_instance_credentials(fresh.id)?[0].username
     );
     Ok(())
 }
@@ -289,12 +293,12 @@ fn test_a_revoked_credential_stays_a_day_after_its_revocation() -> Result {
     work(&mut store, &key, ended, None)?;
     store.sweep_credentials(ended.after(60_000))?;
     let [revoked] = store
-        .instance_credentials(instance.id)?
+        .list_instance_credentials(instance.id)?
         .try_into()
         .map_err(|_| "one credential")?;
     assert_eq!(revoked.revoked_at, Some(ended));
 
     store.sweep_credentials(ended.after(24 * 60 * 60 * 1000 + 1))?;
-    assert_eq!(store.instance_credentials(instance.id)?, []);
+    assert_eq!(store.list_instance_credentials(instance.id)?, []);
     Ok(())
 }
