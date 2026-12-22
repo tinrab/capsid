@@ -19,6 +19,7 @@ pub mod identity;
 mod ids;
 pub mod image;
 pub mod lifecycle;
+pub mod name;
 pub mod network;
 pub mod path;
 pub mod ports;
@@ -47,10 +48,11 @@ pub use ids::{
     AttemptId, CheckpointId, DurableClassId, InstanceId, RequestId, StreamId,
     WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
 };
+pub use name::{Name, SecretName, Selector};
 pub use process::{
     CommandProbe, ExecOverrides, HttpProbe, MAX_ARG_BYTES, MAX_ARGS, MAX_ENVIRONMENT,
     MAX_ENVIRONMENT_NAME_BYTES, MAX_ENVIRONMENT_VALUE_BYTES, MAX_USER_BYTES, Probe,
-    ProcessSettings, Signal, TcpProbe, Timing, validate_process_input,
+    ProcessSettings, Signal, TcpProbe, Timing, is_environment_name, validate_process_input,
 };
 
 pub const VERSION: u32 = 12;

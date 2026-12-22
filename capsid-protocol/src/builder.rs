@@ -1,3 +1,7 @@
+use capsid_core::{
+    named_enum,
+    units::{KIB, MIB},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -13,13 +17,13 @@ pub const BUNDLE_SCHEMA_VERSION: u32 = 12;
 
 pub const PREPARER: &str = "capsid-builder-0.1.0/umoci-0.6.0/ext4-10";
 
-pub const BLOCK_SIZE: u64 = 4096;
+pub const BLOCK_SIZE: u64 = 4 * KIB;
 
 pub const MIN_OUTPUT_MIB: u64 = 32;
 
 pub const MAX_OUTPUT_MIB: u64 = 8192;
 
-pub const MAX_OUTPUT_BYTES: u64 = MAX_OUTPUT_MIB * 1024 * 1024;
+pub const MAX_OUTPUT_BYTES: u64 = MAX_OUTPUT_MIB * MIB;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -45,13 +49,13 @@ pub struct Decision {
     pub action: Action,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Action {
-    Materialize,
-
-    Reuse,
+named_enum! {
+    #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum Action {
+        Materialize = "materialize",
+        Reuse = "reuse",
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]

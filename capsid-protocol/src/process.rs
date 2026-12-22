@@ -1,12 +1,15 @@
 use std::{collections::BTreeMap, fmt, num::NonZeroU16, result, str::FromStr};
 
-use capsid_core::range;
+use capsid_core::{
+    is_default, range,
+    units::{MINUTE_MS, SECOND_MS},
+};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
     Error, Result,
     lifecycle::{self, DEFAULT_STOP_GRACE_MS, InitStep, Sidecar},
-    path::is_absolute,
+    path::{self, is_absolute},
 };
 
 pub const MAX_ARGS: usize = 128;
@@ -27,24 +30,44 @@ pub fn validate_process_input(
     argv: &[String],
     environment: &BTreeMap<String, String>,
 ) -> Result<()> {
-    if argv.len() > MAX_ARGS
-        || argv
-            .iter()
-            .any(|value| value.len() > MAX_ARG_BYTES || value.contains('\0'))
-        || environment.len() > MAX_ENVIRONMENT
-        || environment.iter().any(|(key, value)| {
-            key.is_empty()
-                || key.len() > MAX_ENVIRONMENT_NAME_BYTES
-                || key.contains(['=', '\0'])
-                || value.len() > MAX_ENVIRONMENT_VALUE_BYTES
-                || value.contains('\0')
-        })
-    {
-        return Err(Error::invalid(
-            "invalid application arguments or environment",
-        ));
+    if argv.len() > MAX_ARGS {
+        return Err(Error::invalid(format!(
+            "a command has at most {MAX_ARGS} arguments"
+        )));
+    }
+
+    for (index, argument) in argv.iter().enumerate() {
+        if argument.len() > MAX_ARG_BYTES || argument.contains('\0') {
+            return Err(Error::invalid(format!(
+                "argument {index} is longer than {MAX_ARG_BYTES} bytes or holds a NUL"
+            )));
+        }
+    }
+
+    if environment.len() > MAX_ENVIRONMENT {
+        return Err(Error::invalid(format!(
+            "an environment has at most {MAX_ENVIRONMENT} variables"
+        )));
+    }
+
+    for (name, value) in environment {
+        if !is_environment_name(name) {
+            return Err(Error::invalid(format!(
+                "environment variable {name:?} is not a name of 1 to {MAX_ENVIRONMENT_NAME_BYTES} bytes without `=` or NUL"
+            )));
+        }
+
+        if value.len() > MAX_ENVIRONMENT_VALUE_BYTES || value.contains('\0') {
+            return Err(Error::invalid(format!(
+                "environment variable {name} is longer than {MAX_ENVIRONMENT_VALUE_BYTES} bytes or holds a NUL"
+            )));
+        }
     }
     Ok(())
+}
+
+pub fn is_environment_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= MAX_ENVIRONMENT_NAME_BYTES && !name.contains(['=', '\0'])
 }
 
 // The Linux signals 1 to 31, by number; `SIGRTMIN` and above are not
@@ -76,12 +99,13 @@ impl TryFrom<u8> for Signal {
     type Error = Error;
 
     fn try_from(value: u8) -> Result<Self> {
-        if (1..=31).contains(&value) {
+        if (1..=SIGNALS.len()).contains(&usize::from(value)) {
             Ok(Self(value))
         } else {
-            Err(Error::invalid(
-                "unsupported signal; use a Linux signal from 1 to 31",
-            ))
+            Err(Error::invalid(format!(
+                "signal {value} is not a Linux signal from 1 to {}",
+                SIGNALS.len()
+            )))
         }
     }
 }
@@ -111,9 +135,9 @@ impl FromStr for Signal {
         };
         let number = match (1..).zip(SIGNALS).find(|(_, known)| *known == alias) {
             Some((number, _)) => number,
-            None => value
-                .parse::<u8>()
-                .map_err(|_| Error::invalid("unsupported signal name or number"))?,
+            None => value.parse::<u8>().map_err(|error| {
+                Error::invalid(format!("unsupported signal {value}")).with_source(error)
+            })?,
         };
         Self::try_from(number)
     }
@@ -196,13 +220,23 @@ struct TimingFields {
     failure_threshold: Option<u16>,
 }
 
-const NETWORK_INTERVAL_MS: u64 = 1_000;
+const NETWORK_INTERVAL_MS: u64 = SECOND_MS;
 
 const NETWORK_TIMEOUT_MS: u64 = 500;
 
-const COMMAND_INTERVAL_MS: u64 = 5_000;
+const COMMAND_INTERVAL_MS: u64 = 5 * SECOND_MS;
 
-const COMMAND_TIMEOUT_MS: u64 = 2_000;
+const COMMAND_TIMEOUT_MS: u64 = 2 * SECOND_MS;
+
+const MIN_INTERVAL_MS: u64 = 100;
+
+const MAX_INTERVAL_MS: u64 = MINUTE_MS;
+
+const MIN_TIMEOUT_MS: u64 = 50;
+
+const MAX_TIMEOUT_MS: u64 = 30 * SECOND_MS;
+
+const MAX_THRESHOLD: u16 = 10;
 
 const SUCCESS_THRESHOLD: u16 = 1;
 
@@ -248,10 +282,26 @@ impl Timing {
     }
 
     fn validate(self) -> Result<()> {
-        range::check("interval_ms", self.interval_ms, 100..=60_000)?;
-        range::check("timeout_ms", self.timeout_ms, 50..=30_000)?;
-        range::check("success_threshold", self.success_threshold, 1..=10)?;
-        range::check("failure_threshold", self.failure_threshold, 1..=10)?;
+        range::check(
+            "interval_ms",
+            self.interval_ms,
+            MIN_INTERVAL_MS..=MAX_INTERVAL_MS,
+        )?;
+        range::check(
+            "timeout_ms",
+            self.timeout_ms,
+            MIN_TIMEOUT_MS..=MAX_TIMEOUT_MS,
+        )?;
+        range::check(
+            "success_threshold",
+            self.success_threshold,
+            1..=MAX_THRESHOLD,
+        )?;
+        range::check(
+            "failure_threshold",
+            self.failure_threshold,
+            1..=MAX_THRESHOLD,
+        )?;
         if self.timeout_ms > self.interval_ms {
             return Err(Error::invalid(
                 "a check's timeout_ms must not exceed its interval_ms",
@@ -267,9 +317,9 @@ impl Probe {
             .split_once(':')
             .ok_or_else(|| Error::invalid("HTTP readiness expects PORT:/path"))?;
         let probe = Self::Http(HttpProbe {
-            port: port
-                .parse()
-                .map_err(|_| Error::invalid("HTTP readiness port must be 1..65535"))?,
+            port: port.parse().map_err(|error| {
+                Error::invalid("HTTP readiness port must be 1..65535").with_source(error)
+            })?,
             path: path.into(),
             timing: Timing::NETWORK,
         });
@@ -321,9 +371,9 @@ fn validate_http_path(path: &str) -> Result<()> {
             .bytes()
             .any(|byte| !byte.is_ascii_graphic() || byte == b'#')
     {
-        return Err(Error::invalid(
-            "HTTP readiness and liveness checks require an ASCII origin-form path of at most 2048 bytes, without spaces, fragments, or control characters",
-        ));
+        return Err(Error::invalid(format!(
+            "HTTP readiness and liveness checks require an ASCII origin-form path of at most {MAX_HTTP_PATH_BYTES} bytes, without spaces, fragments, or control characters"
+        )));
     }
     Ok(())
 }
@@ -359,7 +409,7 @@ pub struct ProcessSettings {
 
     // The application stops itself with SIGSTOP once it is set up. The host may
     // save the guest then, and lets it go on.
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub snapshot: bool,
 }
 
@@ -431,9 +481,10 @@ impl ExecOverrides {
 
 fn validate_path(path: &str) -> Result<()> {
     if !is_absolute(path.as_bytes()) {
-        return Err(Error::invalid(
-            "process paths must be absolute guest paths of at most 4096 bytes",
-        ));
+        return Err(Error::invalid(format!(
+            "process paths must be absolute guest paths of at most {} bytes",
+            path::MAX_BYTES
+        )));
     }
     Ok(())
 }
@@ -462,6 +513,28 @@ mod tests {
     use capsid_core::testing::Result;
 
     use super::*;
+
+    #[test]
+    fn test_process_input_names_the_argument_or_variable_that_is_wrong() {
+        let refusal = |argv: &[&str], environment: &[(&str, &str)]| {
+            let argv = argv
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect::<Vec<_>>();
+            let environment = environment
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect();
+            validate_process_input(&argv, &environment)
+                .err()
+                .map(|error| error.to_string())
+                .unwrap_or_default()
+        };
+        assert_eq!(refusal(&["sh", "-c"], &[("A", "b")]), "");
+        assert!(refusal(&["sh", "a\0b"], &[]).contains("argument 1"));
+        assert!(refusal(&[], &[("A=B", "")]).contains("\"A=B\""));
+        assert!(refusal(&[], &[("TOKEN", "a\0b")]).contains("variable TOKEN"));
+    }
 
     #[test]
     fn test_checks_accept_only_bounded_loopback_http_paths_commands_and_timing() -> Result {

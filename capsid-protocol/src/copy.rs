@@ -1,6 +1,9 @@
 use std::time::Duration;
 
-use capsid_core::encoding;
+use capsid_core::{
+    encoding,
+    units::{GIB, MIB},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -18,10 +21,10 @@ pub const MAX_PATH: usize = path::MAX_BYTES;
 
 pub const MAX_ENTRIES: usize = 4096;
 
-pub const MAX_BYTES: u64 = 256 * 1024 * 1024;
+pub const MAX_BYTES: u64 = 256 * MIB;
 
 // The largest layer a commit sends, the source limit an image import takes.
-pub const MAX_LAYER_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+pub const MAX_LAYER_BYTES: u64 = 4 * GIB;
 
 // A layer can hold gigabytes, so its transfer gets longer than a copy's.
 pub const LAYER_DEADLINE: Duration = Duration::from_mins(30);

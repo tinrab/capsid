@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use capsid_core::{Category, units::MIB};
+use capsid_core::{Category, is_default, named_enum, units::MIB};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -32,7 +32,7 @@ pub enum Operation {
     Stat {
         path: String,
 
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[serde(default, skip_serializing_if = "is_default")]
         follow: bool,
     },
 
@@ -119,9 +119,10 @@ impl Operation {
         };
         for path in paths {
             if !is_absolute(path.as_bytes()) || path.split('/').any(|part| part == "..") {
-                return Err(Error::invalid(
-                    "a file path is absolute, at most 4096 bytes, and has no `..`",
-                ));
+                return Err(Error::invalid(format!(
+                    "a file path is absolute, at most {} bytes, and has no `..`",
+                    path::MAX_BYTES
+                )));
             }
         }
 
@@ -189,18 +190,16 @@ pub struct Times {
     pub modified_ms: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(feature = "schema", schemars(rename = "EntryKind"))]
-pub enum Kind {
-    File,
-
-    Directory,
-
-    Symlink,
-
-    Other,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    #[cfg_attr(feature = "schema", schemars(rename = "EntryKind"))]
+    pub enum Kind {
+        File = "file",
+        Directory = "directory",
+        Symlink = "symlink",
+        Other = "other",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,7 +210,7 @@ pub struct Entry {
 
     // The name isn't UTF-8, and `name` replaces the bytes it can't show, so
     // it can't name the entry in another operation.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub lossy: bool,
 
     pub kind: Kind,

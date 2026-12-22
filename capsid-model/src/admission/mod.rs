@@ -116,7 +116,7 @@ impl Validate for HookSpec {
         )?;
 
         match &self.target {
-            Target::Script { script } => NAME.validate(script),
+            Target::Script { script } => Ok(NAME.validate(script)?),
             Target::Url { url } => validate_url(url).map(|_| ()),
         }
     }
@@ -142,7 +142,7 @@ pub fn validate_url(url: &str) -> Result<Url> {
 }
 
 pub fn validate_hook_name(name: &str) -> Result<()> {
-    NAME.validate(name)
+    Ok(NAME.validate(name)?)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

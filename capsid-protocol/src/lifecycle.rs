@@ -1,13 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use capsid_core::units::DAY_MS;
+use capsid_core::{
+    is_default, named_enum, range,
+    units::{DAY_MS, MINUTE_MS, SECOND_MS},
+};
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, ExecOverrides, Probe, Result, validate_process_input};
+use crate::{Error, ExecOverrides, Probe, Result, name::NameRule, validate_process_input};
 
-pub const DEFAULT_STOP_GRACE_MS: u64 = 2_000;
+pub const DEFAULT_STOP_GRACE_MS: u64 = 2 * SECOND_MS;
 
-pub const MAX_STOP_GRACE_MS: u64 = 300_000;
+pub const MAX_STOP_GRACE_MS: u64 = 5 * MINUTE_MS;
 
 const MAX_INIT_STEPS: usize = 8;
 
@@ -15,17 +18,15 @@ const MAX_SIDECARS: usize = 8;
 
 const MAX_STEP_TIMEOUT_MS: u64 = DAY_MS;
 
-const MAX_NAME_BYTES: usize = 63;
+const COMMAND_NAME: NameRule = NameRule::dns_label("the name of an init step or a sidecar");
 
-// A command the agent runs to completion before the application starts, with
-// the application's environment, user, and working directory where it names
-// none of its own.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+// A command that the agent runs in the application's root, with the
+// application's environment, user, and working directory where it names none of
+// its own.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-pub struct InitStep {
-    pub name: String,
-
+pub struct Command {
     pub argv: Vec<String>,
 
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -36,12 +37,16 @@ pub struct InitStep {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub working_directory: Option<String>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timeout_ms: Option<u64>,
 }
 
-impl InitStep {
+impl Command {
+    pub fn new(argv: Vec<String>) -> Self {
+        Self {
+            argv,
+            ..Self::default()
+        }
+    }
+
     pub fn overrides(&self) -> ExecOverrides {
         ExecOverrides {
             user: self.user.clone(),
@@ -50,15 +55,30 @@ impl InitStep {
         }
     }
 
+    pub fn validate(&self) -> Result<()> {
+        validate_command(&self.argv, &self.overrides())
+    }
+}
+
+// A command the agent runs to completion before the application starts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct InitStep {
+    pub name: String,
+
+    #[serde(flatten)]
+    pub command: Command,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+}
+
+impl InitStep {
     fn validate(&self) -> Result<()> {
-        validate_command(&self.argv, &self.overrides())?;
-        if self
-            .timeout_ms
-            .is_some_and(|timeout| timeout == 0 || timeout > MAX_STEP_TIMEOUT_MS)
-        {
-            return Err(Error::invalid(
-                "an init step's timeout is between 1 ms and 24 hours",
-            ));
+        self.command.validate()?;
+        if let Some(timeout) = self.timeout_ms {
+            range::check("timeout_ms", timeout, 1..=MAX_STEP_TIMEOUT_MS)?;
         }
         Ok(())
     }
@@ -72,16 +92,8 @@ impl InitStep {
 pub struct Sidecar {
     pub name: String,
 
-    pub argv: Vec<String>,
-
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub environment: BTreeMap<String, String>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user: Option<String>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub working_directory: Option<String>,
+    #[serde(flatten)]
+    pub command: Command,
 
     // The application starts once this check passes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -89,16 +101,8 @@ pub struct Sidecar {
 }
 
 impl Sidecar {
-    pub fn overrides(&self) -> ExecOverrides {
-        ExecOverrides {
-            user: self.user.clone(),
-            working_directory: self.working_directory.clone(),
-            environment: self.environment.clone(),
-        }
-    }
-
     fn validate(&self) -> Result<()> {
-        validate_command(&self.argv, &self.overrides())?;
+        self.command.validate()?;
         if let Some(probe) = &self.readiness {
             probe.validate()?;
         }
@@ -106,14 +110,14 @@ impl Sidecar {
     }
 }
 
-// What holds the application back once the launch is accepted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Phase {
-    Init,
-
-    Sidecars,
+named_enum! {
+    // What holds the application back once the launch is accepted.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum Phase {
+        Init = "init",
+        Sidecars = "sidecars",
+    }
 }
 
 // What the host learns about a sidecar on each status poll.
@@ -127,7 +131,7 @@ pub struct SidecarStatus {
 
     pub ready: bool,
 
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub restarts: u32,
 }
 
@@ -138,9 +142,9 @@ pub(crate) fn validate(
     stop_grace_ms: u64,
 ) -> Result<()> {
     if init.len() > MAX_INIT_STEPS || sidecars.len() > MAX_SIDECARS {
-        return Err(Error::invalid(
-            "an instance takes at most 8 init steps and 8 sidecars",
-        ));
+        return Err(Error::invalid(format!(
+            "an instance takes at most {MAX_INIT_STEPS} init steps and {MAX_SIDECARS} sidecars"
+        )));
     }
 
     let mut names = BTreeSet::new();
@@ -149,10 +153,11 @@ pub(crate) fn validate(
         .map(|step| &step.name)
         .chain(sidecars.iter().map(|sidecar| &sidecar.name))
     {
-        if !valid_name(name) || !names.insert(name) {
-            return Err(Error::invalid(
-                "init steps and sidecars need distinct names of lowercase letters, digits, and hyphens",
-            ));
+        COMMAND_NAME.validate(name)?;
+        if !names.insert(name) {
+            return Err(Error::invalid(format!(
+                "two init steps or sidecars are named {name}"
+            )));
         }
     }
 
@@ -168,26 +173,14 @@ pub(crate) fn validate(
         validate_command(pre_stop, &ExecOverrides::default())?;
     }
 
-    if stop_grace_ms > MAX_STOP_GRACE_MS {
-        return Err(Error::invalid("the stop grace is at most 5 minutes"));
-    }
+    range::check("stop_grace_ms", stop_grace_ms, 0..=MAX_STOP_GRACE_MS)?;
     Ok(())
-}
-
-fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= MAX_NAME_BYTES
-        && !name.starts_with('-')
-        && !name.ends_with('-')
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
 fn validate_command(argv: &[String], overrides: &ExecOverrides) -> Result<()> {
     if argv.first().is_none_or(String::is_empty) {
         return Err(Error::invalid(
-            "init steps, sidecars, and the pre-stop hook need a command",
+            "init steps, sidecars, actions, and the pre-stop hook need a command",
         ));
     }
 
@@ -197,15 +190,14 @@ fn validate_command(argv: &[String], overrides: &ExecOverrides) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use capsid_core::testing::Result;
+
     use super::*;
 
     fn step(name: &str) -> InitStep {
         InitStep {
             name: name.to_owned(),
-            argv: vec!["/bin/true".to_owned()],
-            environment: BTreeMap::new(),
-            user: None,
-            working_directory: None,
+            command: Command::new(vec!["/bin/true".to_owned()]),
             timeout_ms: None,
         }
     }
@@ -213,10 +205,7 @@ mod tests {
     fn sidecar(name: &str) -> Sidecar {
         Sidecar {
             name: name.to_owned(),
-            argv: vec!["/bin/sleep".to_owned(), "60".to_owned()],
-            environment: BTreeMap::new(),
-            user: None,
-            working_directory: None,
+            command: Command::new(vec!["/bin/sleep".to_owned(), "60".to_owned()]),
             readiness: None,
         }
     }
@@ -233,15 +222,29 @@ mod tests {
             .collect();
         assert!(validate(&steps, &[], &[], 0).is_err());
         let mut empty = step("empty");
-        empty.argv.clear();
+        empty.command.argv.clear();
         assert!(validate(&[empty], &[], &[], 0).is_err());
         let mut forever = step("forever");
         forever.timeout_ms = Some(0);
         assert!(validate(&[forever], &[], &[], 0).is_err());
         let mut relative = sidecar("relative");
-        relative.working_directory = Some("relative".to_owned());
+        relative.command.working_directory = Some("relative".to_owned());
         assert!(validate(&[], &[relative], &[], 0).is_err());
         assert!(validate(&[], &[], &[String::new()], 0).is_err());
         assert!(validate(&[], &[], &[], MAX_STOP_GRACE_MS + 1).is_err());
+    }
+
+    #[test]
+    fn test_a_step_and_its_command_share_one_table() -> Result {
+        let written = serde_json::json!({
+            "name": "migrate", "argv": ["/app/migrate"], "user": "1000", "timeout_ms": 60_000
+        });
+        let step: InitStep = serde_json::from_value(written.clone())?;
+        assert_eq!(step.command.user.as_deref(), Some("1000"));
+        assert_eq!(serde_json::to_value(&step)?, written);
+        let mut unknown = written;
+        unknown["typo"] = true.into();
+        assert!(serde_json::from_value::<InitStep>(unknown).is_err());
+        Ok(())
     }
 }

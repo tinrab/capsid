@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use capsid_core::named_enum;
 use serde::{Deserialize, Serialize};
 
 use crate::{AttemptId, Error, Result};
@@ -31,31 +32,29 @@ pub const RELISTEN_FILE: &str = "relisten";
 
 const MAX_CONFIG_BYTES: usize = 4096;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Platform {
-    Vm,
-
-    Container,
-
-    // A gVisor sandbox, laid out as a container.
-    Gvisor,
-
-    // A process tree in a user namespace on the host, laid out as a container.
-    Host,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum Platform {
+        Vm = "vm",
+        Container = "container",
+        // A gVisor sandbox, laid out as a container.
+        Gvisor = "gvisor",
+        // A process tree in a user namespace on the host, laid out as a container.
+        Host = "host",
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Purpose {
-    Application,
-
-    Files,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum Purpose {
+        Application = "application",
+        Files = "files",
+    }
 }
 
-capsid_core::named_enum! {
+named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Network {

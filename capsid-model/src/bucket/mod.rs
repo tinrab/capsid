@@ -4,7 +4,7 @@ use capsid_core::{
     named_enum,
     units::{MIB, SECOND_MS},
 };
-use capsid_protocol::ContentDigest;
+use capsid_protocol::{ContentDigest, name::NameRule};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -12,7 +12,6 @@ use crate::{
     access::Principal,
     binding::{check_bindings, parse_binding},
     error::{Error, Result},
-    name::NameRule,
     time::UnixMillis,
 };
 
@@ -63,21 +62,16 @@ const MAJORITY_RATE: u64 = 4 * MIB;
 
 // S3's names have at least three characters, so no bucket is named `v1`
 // and the guest API's own paths never look like a bucket's.
-const MIN_NAME_LEN: usize = 3;
+const MIN_NAME_BYTES: usize = 3;
 
-const BUCKET_NAME_MESSAGE: &str = "a bucket's name has 3 to 63 lowercase letters, digits, or hyphens and starts and ends with a letter or digit";
-
-const BUCKET_NAME: NameRule = NameRule::dns_label(BUCKET_NAME_MESSAGE);
+const BUCKET_NAME: NameRule = NameRule::dns_label("a bucket's name").at_least(MIN_NAME_BYTES);
 
 pub fn majority_wait(bytes: u64) -> Duration {
     MAJORITY_WAIT + Duration::from_secs(bytes / MAJORITY_RATE)
 }
 
 pub fn validate_name(name: &Name) -> Result<()> {
-    if name.as_str().len() < MIN_NAME_LEN {
-        return Err(Error::invalid(BUCKET_NAME_MESSAGE));
-    }
-    BUCKET_NAME.validate(name.as_str())
+    Ok(BUCKET_NAME.validate(name.as_str())?)
 }
 
 pub fn validate_key(key: &str) -> Result<()> {

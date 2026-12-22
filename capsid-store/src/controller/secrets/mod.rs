@@ -330,7 +330,7 @@ fn bound(
     project: ProjectId,
     binding: &SecretBinding,
 ) -> Result<(ProjectId, SecretReference)> {
-    let current = inherited(connection, project, &binding.secret)?.ok_or_else(|| {
+    let current = inherited(connection, project, binding.secret.as_str())?.ok_or_else(|| {
         StoreError::conflict(format!(
             "secret {} does not exist in the project or one above that shares it",
             binding.secret
@@ -435,7 +435,6 @@ impl ControllerStore {
     ) -> Result<()> {
         let project = self.project();
         for binding in bindings {
-            SECRET_NAME.validate(&binding.secret)?;
             bound(&self.connection, project, binding)?;
         }
         Ok(())

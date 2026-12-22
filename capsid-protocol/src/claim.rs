@@ -44,7 +44,9 @@ impl Settings {
         self.secrets.validate()?;
         self.identity.validate()?;
         if self.files.len() > MAX_FILES {
-            return Err(Error::invalid("a claim brings at most 32 files"));
+            return Err(Error::invalid(format!(
+                "a claim brings at most {MAX_FILES} files"
+            )));
         }
 
         for path in self.files.keys() {
@@ -67,9 +69,9 @@ impl Settings {
             .map(|(name, value)| name.len() + value.len())
             .sum();
         if bytes > MAX_SETTINGS_BYTES {
-            return Err(Error::invalid(
-                "a claim's environment and files take at most 32 KiB; copy larger files with `capsid cp`",
-            ));
+            return Err(Error::invalid(format!(
+                "a claim's environment and files take at most {MAX_SETTINGS_BYTES} bytes; copy larger files with `capsid cp`"
+            )));
         }
         Ok(())
     }

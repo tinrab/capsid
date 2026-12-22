@@ -694,7 +694,7 @@ impl Agent {
             },
             |sidecar, context| {
                 spawn(
-                    &sidecar.argv,
+                    &sidecar.command.argv,
                     context,
                     Some(Sink::named(logs, &sidecar.name)),
                 )
@@ -733,8 +733,12 @@ impl Agent {
         let root = &self.root;
         let logs = &self.logs;
         match init.advance(now, |step| {
-            let context = derive(root, context, &step.argv, &step.overrides())?;
-            spawn(&step.argv, &context, Some(Sink::named(logs, &step.name)))
+            let context = derive(root, context, &step.command.argv, &step.command.overrides())?;
+            spawn(
+                &step.command.argv,
+                &context,
+                Some(Sink::named(logs, &step.name)),
+            )
         }) {
             Progress::Running => {
                 *phase = Phase::Init;
@@ -820,7 +824,12 @@ fn start_sidecars(
 ) -> Result<Sidecars> {
     let mut sidecars = Vec::with_capacity(context.settings.sidecars.len());
     for sidecar in &context.settings.sidecars {
-        let derived = derive(root, context, &sidecar.argv, &sidecar.overrides())?;
+        let derived = derive(
+            root,
+            context,
+            &sidecar.command.argv,
+            &sidecar.command.overrides(),
+        )?;
         sidecars.push((sidecar.clone(), derived));
     }
     Sidecars::start(sidecars, now, |sidecar, context| {

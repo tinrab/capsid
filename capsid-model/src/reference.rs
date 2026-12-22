@@ -2,7 +2,6 @@ use std::{fmt, str::FromStr};
 
 use capsid_oci_spec::distribution::{Reference, Registry, Selector, Tag};
 use capsid_protocol::ContentDigest;
-use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 
@@ -12,10 +11,10 @@ const DOCKER_HUB: &str = "docker.io";
 
 const DEFAULT_TAG: &str = "latest";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(try_from = "String", into = "String")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegistryReference(Reference);
+
+capsid_core::text_serde!(RegistryReference);
 
 impl RegistryReference {
     pub fn registry(&self) -> &str {
@@ -115,20 +114,6 @@ impl FromStr for RegistryReference {
             ));
         }
         Ok(normalized)
-    }
-}
-
-impl TryFrom<String> for RegistryReference {
-    type Error = Error;
-
-    fn try_from(value: String) -> Result<Self> {
-        value.parse()
-    }
-}
-
-impl From<RegistryReference> for String {
-    fn from(value: RegistryReference) -> Self {
-        value.to_string()
     }
 }
 

@@ -1,4 +1,4 @@
-use capsid_core::encoding;
+use capsid_core::{encoding, named_enum};
 use serde::{Deserialize, Serialize};
 
 use crate::{AttemptId, CheckpointId};
@@ -48,17 +48,15 @@ pub enum Action {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Phase {
-    Preparing,
-
-    Quiesced,
-
-    Bound,
-
-    Running,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum Phase {
+        Preparing = "preparing",
+        Quiesced = "quiesced",
+        Bound = "bound",
+        Running = "running",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

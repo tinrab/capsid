@@ -9,7 +9,10 @@
 use capsid_core::{len_u64, units::MIB};
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::{Error, Result};
+use crate::{
+    Error, Result,
+    conversion::{to_u32, to_usize},
+};
 
 pub const CONTENT_TYPE: &str = "application/x-capsid-entries";
 
@@ -32,8 +35,7 @@ pub fn encode(frames: &[impl AsRef<[u8]>]) -> Result<Vec<u8>> {
 }
 
 fn push(encoded: &mut Vec<u8>, frame: &[u8]) -> Result<()> {
-    let length =
-        u32::try_from(frame.len()).map_err(|_| Error::invalid("a frame holds less than 4 GiB"))?;
+    let length = to_u32(frame.len(), "a frame's length")?;
     encoded.extend_from_slice(&length.to_be_bytes());
     encoded.extend_from_slice(frame);
     Ok(())
@@ -62,8 +64,7 @@ pub fn decode(mut body: &[u8], max_frames: usize, max_bytes: u64) -> Result<Vec<
             )));
         }
 
-        let length =
-            usize::try_from(length).map_err(|_| Error::invalid("a frame is longer than memory"))?;
+        let length = to_usize(length, "a frame's length")?;
         if rest.len() < length {
             return Err(Error::invalid("a body ends inside a frame"));
         }
@@ -100,7 +101,9 @@ pub fn decode_message<T: DeserializeOwned>(encoded: &[u8]) -> Result<(T, Vec<Vec
 
     let head = frames.remove(0);
     if len_u64(head.len()) > MAX_HEAD_BYTES {
-        return Err(Error::invalid("a ledger message's JSON exceeds 1 MiB"));
+        return Err(Error::invalid(format!(
+            "a ledger message's JSON exceeds {MAX_HEAD_BYTES} bytes"
+        )));
     }
     Ok((serde_json::from_slice(&head)?, frames))
 }

@@ -35,7 +35,10 @@ use capsid_model::{
         DeployRequest, FailoverPolicy, Inspection as WorkloadInspection, Kind, RemoveRequest, Spec,
     },
 };
-use capsid_protocol::{ContentDigest, lifecycle::InitStep};
+use capsid_protocol::{
+    ContentDigest,
+    lifecycle::{Command, InitStep},
+};
 use clap::Args;
 use futures_util::future::try_join_all;
 use serde::Serialize;
@@ -442,7 +445,7 @@ fn box_launch(
     }];
     launch.init = vec![InitStep {
         name: "work".to_owned(),
-        argv: vec![
+        command: Command::new(vec![
             "/bin/sh".to_owned(),
             "-ec".to_owned(),
             first_start(
@@ -451,10 +454,7 @@ fn box_launch(
                 start.version,
                 &found.file.dev.prebuild,
             ),
-        ],
-        environment: BTreeMap::new(),
-        user: None,
-        working_directory: None,
+        ]),
         timeout_ms: Some(millis(SETUP_TIMEOUT)),
     }];
     Ok(launch)

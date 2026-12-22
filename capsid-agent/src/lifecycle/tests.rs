@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use capsid_guest::Error;
+use capsid_protocol::lifecycle::Command;
 use rustix::process::{Gid, Uid};
 
 use super::*;
@@ -9,10 +10,7 @@ use crate::identity::Identity;
 fn step(name: &str, timeout_ms: Option<u64>) -> InitStep {
     InitStep {
         name: name.to_owned(),
-        argv: vec!["/bin/true".to_owned()],
-        environment: BTreeMap::new(),
-        user: None,
-        working_directory: None,
+        command: Command::new(vec!["/bin/true".to_owned()]),
         timeout_ms,
     }
 }
@@ -20,10 +18,7 @@ fn step(name: &str, timeout_ms: Option<u64>) -> InitStep {
 fn sidecar(name: &str) -> (Sidecar, LaunchContext) {
     let spec = Sidecar {
         name: name.to_owned(),
-        argv: vec!["/bin/sleep".to_owned(), "60".to_owned()],
-        environment: BTreeMap::new(),
-        user: None,
-        working_directory: None,
+        command: Command::new(vec!["/bin/sleep".to_owned(), "60".to_owned()]),
         readiness: None,
     };
     let context = LaunchContext {

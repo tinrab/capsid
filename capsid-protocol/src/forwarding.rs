@@ -1,5 +1,6 @@
 use std::{num::NonZeroU16, time::Duration};
 
+use capsid_core::is_default;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -66,7 +67,7 @@ pub struct Request {
 
     // From a TCP attachment, whose caller may run commands in the sandbox and
     // so may reach the ports that it doesn't declare too.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub attached: bool,
 }
 

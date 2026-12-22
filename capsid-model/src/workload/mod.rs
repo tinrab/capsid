@@ -7,10 +7,11 @@ mod rollout;
 use std::collections::{BTreeMap, BTreeSet};
 
 use capsid_core::{is_default, named_enum, one};
+use capsid_protocol::lifecycle::Command;
 use serde::{Deserialize, Serialize};
 
 pub use self::{
-    action::{ActionRequest, ActionSpec, ActionStarted, ActionStatusQuery, MAX_ACTIONS},
+    action::{ActionRequest, ActionStarted, ActionStatusQuery, MAX_ACTIONS},
     disruption::{
         Allowance, BUDGET_REASON, Budget, Disruption, HANDOVER_REASON, Handover, MAX_HANDOVER_MS,
         StopReason,
@@ -147,7 +148,7 @@ pub struct Template {
     pub ordering: Ordering,
 
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub actions: BTreeMap<Name, ActionSpec>,
+    pub actions: BTreeMap<Name, Command>,
 
     // A checkpoint, by name or ID, that new replicas start from: each
     // stateless one, and a stateful one whose claims have no volumes yet.

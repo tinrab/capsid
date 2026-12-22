@@ -7,6 +7,7 @@ use std::{
     str::{self, FromStr},
 };
 
+use capsid_core::units::{KIB, bytes_usize};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::Zeroize;
@@ -15,8 +16,9 @@ pub use self::credentials::{
     CredentialBinding, CredentialValue, CredentialValues, CredentialsRequest, MAX_CREDENTIALS, Part,
 };
 use crate::{
-    MAX_ENVIRONMENT_VALUE_BYTES, Signal,
+    MAX_ENVIRONMENT_VALUE_BYTES, SecretName, Signal,
     error::{Error, Result},
+    name::FILE_NAME,
 };
 
 // Where the guest agent writes an attempt's secret files.
@@ -26,13 +28,9 @@ pub const DIRECTORY: &str = "/run/capsid/secrets";
 // guest API's prefix.
 pub const PATH: &str = "/secrets";
 
-pub const MAX_SECRET_BYTES: usize = 64 * 1024;
+pub const MAX_SECRET_BYTES: usize = bytes_usize(64 * KIB);
 
 pub const MAX_FILES: usize = 16;
-
-const MAX_FILE_NAME_BYTES: usize = 128;
-
-const MAX_SECRET_NAME_BYTES: usize = 128;
 
 // What happens to a running attempt when a secret it follows gets a new
 // revision.
@@ -66,8 +64,9 @@ impl FromStr for OnChange {
         match value {
             "none" => Ok(Self::Nothing),
             "restart" => Ok(Self::Restart),
-            signal => signal.parse().map(Self::Signal).map_err(|_| {
+            signal => signal.parse().map(Self::Signal).map_err(|error| {
                 Error::invalid("a secret's change reaction is none, restart, or a signal")
+                    .with_source(error)
             }),
         }
     }
@@ -76,16 +75,16 @@ impl FromStr for OnChange {
 // A secret of the instance's project, by name: `NAME` follows its newest
 // revision and `NAME@3` keeps revision 3; `:restart` or `:SIGHUP` after it
 // says what a new revision does.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(try_from = "String", into = "String")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecretBinding {
-    pub secret: String,
+    pub secret: SecretName,
 
     pub revision: Option<NonZeroU64>,
 
     pub on_change: OnChange,
 }
+
+capsid_core::text_serde!(SecretBinding);
 
 impl SecretBinding {
     // The secret and revision whose value the binding takes; bindings that
@@ -93,7 +92,7 @@ impl SecretBinding {
     pub fn selector(&self) -> String {
         match self.revision {
             Some(revision) => format!("{}@{revision}", self.secret),
-            None => self.secret.clone(),
+            None => self.secret.to_string(),
         }
     }
 
@@ -123,39 +122,18 @@ impl FromStr for SecretBinding {
         let (secret, revision) = match selector.split_once('@') {
             Some((secret, revision)) => (
                 secret,
-                Some(revision.parse().map_err(|_| {
+                Some(revision.parse().map_err(|error| {
                     Error::invalid("a secret binding's revision is a positive number")
+                        .with_source(error)
                 })?),
             ),
             None => (selector, None),
         };
-        if secret.is_empty()
-            || secret.len() > MAX_SECRET_NAME_BYTES
-            || secret.contains(|c: char| c.is_whitespace() || c.is_control() || c == '/')
-        {
-            return Err(Error::invalid(
-                "a secret binding is NAME, NAME@REVISION, or either with :REACTION",
-            ));
-        }
         Ok(Self {
-            secret: secret.to_owned(),
+            secret: secret.parse()?,
             revision,
             on_change,
         })
-    }
-}
-
-impl TryFrom<String> for SecretBinding {
-    type Error = Error;
-
-    fn try_from(value: String) -> Result<Self> {
-        value.parse()
-    }
-}
-
-impl From<SecretBinding> for String {
-    fn from(value: SecretBinding) -> Self {
-        value.to_string()
     }
 }
 
@@ -197,29 +175,16 @@ impl Delivery {
         }
 
         if self.files.len() > MAX_FILES {
-            return Err(Error::invalid("an attempt takes at most 16 secret files"));
+            return Err(Error::invalid(format!(
+                "an attempt takes at most {MAX_FILES} secret files"
+            )));
         }
 
         for name in self.files.keys() {
-            validate_file_name(name)?;
+            FILE_NAME.validate(name)?;
         }
         credentials::validate(&self.credentials)
     }
-}
-
-pub(crate) fn validate_file_name(name: &str) -> Result<()> {
-    if name.is_empty()
-        || name.len() > MAX_FILE_NAME_BYTES
-        || name.starts_with('.')
-        || !name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
-    {
-        return Err(Error::invalid(
-            "secret file and credential names are up to 128 letters, digits, '-', '_', or '.', and do not start with '.'",
-        ));
-    }
-    Ok(())
 }
 
 // Checks a value bound to an environment variable.
@@ -228,9 +193,9 @@ pub fn validate_environment_value(value: &[u8]) -> Result<()> {
         || value.contains(&0)
         || str::from_utf8(value).is_err()
     {
-        return Err(Error::invalid(
-            "a secret in the environment must be UTF-8 without NUL, at most 4096 bytes",
-        ));
+        return Err(Error::invalid(format!(
+            "a secret in the environment must be UTF-8 without NUL, at most {MAX_ENVIRONMENT_VALUE_BYTES} bytes"
+        )));
     }
     Ok(())
 }

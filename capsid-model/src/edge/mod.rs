@@ -302,9 +302,7 @@ fn validate_path(path: &str) -> Result<()> {
 }
 
 // The host names that a project may give to its routes.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(try_from = "String", into = "String")]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Hosts {
     #[default]
     None,
@@ -314,6 +312,8 @@ pub enum Hosts {
     // This domain and the names below it.
     Below(String),
 }
+
+capsid_core::text_serde!(Hosts);
 
 impl Hosts {
     // What both allow. A level can take a domain below its parent's, and no
@@ -347,12 +347,6 @@ impl fmt::Display for Hosts {
     }
 }
 
-impl From<Hosts> for String {
-    fn from(hosts: Hosts) -> Self {
-        hosts.to_string()
-    }
-}
-
 impl FromStr for Hosts {
     type Err = Error;
 
@@ -365,14 +359,6 @@ impl FromStr for Hosts {
                 Ok(Self::Below(domain.to_owned()))
             }
         }
-    }
-}
-
-impl TryFrom<String> for Hosts {
-    type Error = Error;
-
-    fn try_from(value: String) -> Result<Self> {
-        value.parse()
     }
 }
 

@@ -857,7 +857,10 @@ pub fn shard_of(key: &str, shards: u16) -> u16 {
 pub fn instance_name(class: &Name, key: &str) -> Result<Name> {
     DURABLE_KEY.validate(key)?;
     let digest = ContentDigest::of(key.as_bytes());
-    Name::create(format!("{class}-{}", &digest.hex()[..KEY_HASH_LEN]))
+    Ok(Name::create(format!(
+        "{class}-{}",
+        &digest.hex()[..KEY_HASH_LEN]
+    ))?)
 }
 
 // `class/key`, as the CLI writes a sandbox.

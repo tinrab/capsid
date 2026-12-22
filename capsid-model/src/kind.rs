@@ -66,7 +66,7 @@ pub fn validate_kind_name(name: &str) -> Result<()> {
 }
 
 pub fn validate_finalizer(name: &str) -> Result<()> {
-    NAME.validate(name)
+    Ok(NAME.validate(name)?)
 }
 
 // Who reconciles a kind's objects: a script of the kind's project, or the

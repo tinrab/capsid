@@ -187,14 +187,14 @@ named_enum! {
 
 // What a budget counts: one item, or what everything costs at the prices that
 // apply to the project.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(try_from = "String", into = "String")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Measure {
     Cost,
 
     Item(Item),
 }
+
+capsid_core::text_serde!(Measure);
 
 const COST: &str = "cost";
 
@@ -291,20 +291,6 @@ impl FromStr for Measure {
             return Ok(Self::Cost);
         }
         value.parse().map(Self::Item)
-    }
-}
-
-impl TryFrom<String> for Measure {
-    type Error = Error;
-
-    fn try_from(value: String) -> Result<Self> {
-        value.parse()
-    }
-}
-
-impl From<Measure> for String {
-    fn from(value: Measure) -> Self {
-        value.to_string()
     }
 }
 

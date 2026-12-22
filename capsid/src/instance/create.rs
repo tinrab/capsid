@@ -28,7 +28,7 @@ use capsid_model::{
 use capsid_protocol::{
     Probe, Signal,
     identity::{CertificateFile, Delivery, TokenFile},
-    lifecycle::InitStep,
+    lifecycle::{Command, InitStep},
     secrets,
 };
 use clap::Args;
@@ -509,10 +509,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
             .zip(1..)
             .map(|(command, index)| InitStep {
                 name: format!("init-{index}"),
-                argv: shell(command),
-                environment: BTreeMap::new(),
-                user: None,
-                working_directory: None,
+                command: Command::new(shell(command)),
                 timeout_ms: None,
             })
             .collect(),

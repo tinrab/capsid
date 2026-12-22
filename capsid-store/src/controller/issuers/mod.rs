@@ -325,7 +325,7 @@ impl ControllerStore {
         self.check_secret_bindings(delivery.bindings())?;
         let project = self.project();
         for binding in delivery.credentials.values() {
-            issuer_by_name(&self.connection, project, &binding.issuer)?;
+            issuer_by_name(&self.connection, project, binding.issuer.as_str())?;
         }
         Ok(())
     }
@@ -614,7 +614,7 @@ fn create(
     binding: &CredentialBinding,
     wall: UnixMillis,
 ) -> Result<Credential> {
-    let issuer = issuer_by_name(tx, instance.project, &binding.issuer)?;
+    let issuer = issuer_by_name(tx, instance.project, binding.issuer.as_str())?;
     let live = records::count(tx, LIVE, [issuer.id])?;
     if live >= u64::from(issuer.spec.max_live()) {
         return Err(StoreError::conflict(format!(

@@ -232,7 +232,10 @@ pub struct Owner {
 impl Owner {
     // The name of the owned volume: `WORKLOAD-CLAIM-ORDINAL`.
     pub fn volume_name(&self) -> Result<Name> {
-        Name::create(format!("{}-{}-{}", self.workload, self.claim, self.ordinal))
+        Ok(Name::create(format!(
+            "{}-{}-{}",
+            self.workload, self.claim, self.ordinal
+        ))?)
     }
 }
 

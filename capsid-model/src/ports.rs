@@ -1,13 +1,10 @@
 use std::{fmt, net::Ipv4Addr, num::NonZeroU16, str::FromStr};
 
 use capsid_protocol::forwarding;
-use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(try_from = "String", into = "String")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublishedPort {
     pub bind_address: Ipv4Addr,
 
@@ -15,6 +12,8 @@ pub struct PublishedPort {
 
     pub guest_port: NonZeroU16,
 }
+
+capsid_core::text_serde!(PublishedPort);
 
 impl PublishedPort {
     // Whether one host can listen for only one of the two.
@@ -71,20 +70,6 @@ impl fmt::Display for PublishedPort {
             "{}:{}:{}",
             self.bind_address, self.host_port, self.guest_port
         )
-    }
-}
-
-impl TryFrom<String> for PublishedPort {
-    type Error = Error;
-
-    fn try_from(value: String) -> Result<Self> {
-        value.parse()
-    }
-}
-
-impl From<PublishedPort> for String {
-    fn from(value: PublishedPort) -> Self {
-        value.to_string()
     }
 }
 

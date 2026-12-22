@@ -7,6 +7,7 @@ use std::{
 };
 
 use capsid_core::{is_default, named_enum};
+use capsid_protocol::name::NameRule;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
@@ -15,7 +16,6 @@ use crate::{
     cluster::Labels,
     edge,
     error::{Error, Result},
-    name::NameRule,
     profile::{self, Restriction, Terms},
     script::HostSettings,
     time::UnixMillis,
@@ -41,13 +41,9 @@ pub const MAX_DEPTH: usize = 5;
 
 const MAX_DOMAINS: usize = 64;
 
-pub const PROJECT_NAME: NameRule = NameRule::dns_label(
-    "project names require 1 to 63 lowercase letters, digits, or hyphens and start and end with a letter or digit",
-);
+pub const PROJECT_NAME: NameRule = NameRule::dns_label("a project name");
 
-pub const PROJECT_KIND: NameRule = NameRule::dns_label(
-    "a project kind requires 1 to 63 lowercase letters, digits, or hyphens and starts and ends with a letter or digit",
-);
+pub const PROJECT_KIND: NameRule = NameRule::dns_label("a project kind");
 
 // The names of a project path, each checked, at most `MAX_DEPTH` of them.
 pub fn path_names(path: &str) -> Result<Vec<&str>> {

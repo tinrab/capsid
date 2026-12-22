@@ -24,10 +24,10 @@ pub const MAX_PRICES: u64 = 1_000;
 
 // An amount in a currency that Capsid does not know, kept as a whole number of
 // its 10^-12 parts and written as a decimal, such as `0.0011`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(try_from = "String", into = "String")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Money(u128);
+
+capsid_core::text_serde!(Money);
 
 impl Money {
     pub fn whole(amount: u64) -> Self {
@@ -66,20 +66,6 @@ impl FromStr for Money {
             .and_then(|whole| whole.checked_add(fraction))
             .map(Self)
             .ok_or_else(invalid)
-    }
-}
-
-impl TryFrom<String> for Money {
-    type Error = Error;
-
-    fn try_from(value: String) -> Result<Self> {
-        value.parse()
-    }
-}
-
-impl From<Money> for String {
-    fn from(value: Money) -> Self {
-        value.to_string()
     }
 }
 

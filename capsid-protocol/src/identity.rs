@@ -2,7 +2,10 @@ use std::{fmt, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    name::NameRule,
+};
 
 // Where the guest agent writes an attempt's credentials.
 pub const DIRECTORY: &str = "/run/capsid/identity";
@@ -27,7 +30,9 @@ const MAX_CERTIFICATE_NAMES: usize = 32;
 
 const MAX_AUDIENCE_BYTES: usize = 256;
 
-const MAX_NAME_BYTES: usize = 64;
+const TOKEN_FILE_NAME: NameRule = NameRule::dns_label("a token file name");
+
+const CERTIFICATE_FILE_NAME: NameRule = NameRule::dns_label("a certificate file name");
 
 // The guest API path that issues a token, under the guest API's prefix.
 pub const TOKEN_PATH: &str = "/identity";
@@ -62,7 +67,9 @@ impl Delivery {
 
     pub fn validate(&self) -> Result<()> {
         if self.tokens.len() > MAX_TOKEN_FILES {
-            return Err(Error::invalid("an attempt takes at most 8 token files"));
+            return Err(Error::invalid(format!(
+                "an attempt takes at most {MAX_TOKEN_FILES} token files"
+            )));
         }
 
         for (index, file) in self.tokens.iter().enumerate() {
@@ -112,7 +119,7 @@ pub struct CertificateFile {
 
 impl CertificateFile {
     pub fn validate(&self) -> Result<()> {
-        validate_file_name(&self.name, "a certificate file name")?;
+        CERTIFICATE_FILE_NAME.validate(&self.name)?;
         if self.names.is_empty() || self.names.len() > MAX_CERTIFICATE_NAMES {
             return Err(Error::invalid(format!(
                 "a certificate file names 1 to {MAX_CERTIFICATE_NAMES} DNS names"
@@ -143,22 +150,6 @@ impl FromStr for CertificateFile {
     }
 }
 
-fn validate_file_name(name: &str, what: &str) -> Result<()> {
-    let bytes = name.as_bytes();
-    if bytes.is_empty()
-        || bytes.len() > MAX_NAME_BYTES
-        || !bytes
-            .iter()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
-        || bytes[0] == b'-'
-    {
-        return Err(Error::invalid(format!(
-            "{what} is 1 to 64 lowercase letters, digits, and dashes"
-        )));
-    }
-    Ok(())
-}
-
 // A token for `audience`, written to `<name>.jwt`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -174,7 +165,7 @@ pub struct TokenFile {
 
 impl TokenFile {
     pub fn validate(&self) -> Result<()> {
-        validate_file_name(&self.name, "a token file name")?;
+        TOKEN_FILE_NAME.validate(&self.name)?;
         validate_audience(&self.audience)
     }
 }
@@ -201,9 +192,9 @@ fn validate_audience(audience: &str) -> Result<()> {
         || audience.len() > MAX_AUDIENCE_BYTES
         || audience.chars().any(char::is_control)
     {
-        return Err(Error::invalid(
-            "an audience is 1 to 256 bytes without control characters",
-        ));
+        return Err(Error::invalid(format!(
+            "an audience is 1 to {MAX_AUDIENCE_BYTES} bytes without control characters"
+        )));
     }
     Ok(())
 }

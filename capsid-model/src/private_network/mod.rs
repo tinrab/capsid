@@ -11,7 +11,7 @@ use std::{
 };
 
 use capsid_core::{range, string_newtype};
-use capsid_protocol::forwarding;
+use capsid_protocol::{forwarding, name::NameRule};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -23,7 +23,6 @@ use crate::{
     fault::{CallFault, ReplicaFault},
     ledger,
     load::Wakes,
-    name::NameRule,
 };
 
 pub use self::http::{
@@ -44,30 +43,29 @@ string_newtype! {
     error = Error;
 }
 
-const PRIVATE_NAME_MESSAGE: &str =
-    "private names must be lowercase DNS labels, excluding numeric labels, UUIDs, and localhost";
-
-const PRIVATE_NAME: NameRule = NameRule::dns_label(PRIVATE_NAME_MESSAGE);
+const PRIVATE_NAME: NameRule = NameRule::dns_label("a private name");
 
 impl DnsLabel {
     pub fn create(value: impl Into<String>) -> Result<Self> {
         let value = value.into();
         PRIVATE_NAME.validate(&value)?;
         if value == "localhost" || value.bytes().all(|byte| byte.is_ascii_digit()) {
-            return Err(Error::invalid(PRIVATE_NAME_MESSAGE));
+            return Err(Error::invalid(
+                "a private name is neither a number nor localhost",
+            ));
         }
         Ok(Self(value))
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(try_from = "String", into = "String")]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ServicePort {
     pub service: DnsLabel,
 
     pub port: NonZeroU16,
 }
+
+capsid_core::text_serde!(ServicePort);
 
 impl FromStr for ServicePort {
     type Err = Error;
@@ -94,20 +92,6 @@ impl fmt::Display for ServicePort {
     }
 }
 
-impl TryFrom<String> for ServicePort {
-    type Error = Error;
-
-    fn try_from(value: String) -> Result<Self> {
-        value.parse()
-    }
-}
-
-impl From<ServicePort> for String {
-    fn from(value: ServicePort) -> Self {
-        value.to_string()
-    }
-}
-
 impl ServicePort {
     fn validate_distinct(ports: &[Self]) -> Result<()> {
         let mut seen = BTreeSet::new();
@@ -120,14 +104,14 @@ impl ServicePort {
 
 // Who may call a backend, by name in the network's project: the replicas of a
 // workload, or one instance.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(try_from = "String", into = "String")]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Caller {
     Workload(Name),
 
     Instance(Name),
 }
+
+capsid_core::text_serde!(Caller);
 
 impl FromStr for Caller {
     type Err = Error;
@@ -149,20 +133,6 @@ impl fmt::Display for Caller {
             Self::Workload(name) => write!(formatter, "workload/{name}"),
             Self::Instance(name) => write!(formatter, "instance/{name}"),
         }
-    }
-}
-
-impl TryFrom<String> for Caller {
-    type Error = Error;
-
-    fn try_from(value: String) -> Result<Self> {
-        value.parse()
-    }
-}
-
-impl From<Caller> for String {
-    fn from(value: Caller) -> Self {
-        value.to_string()
     }
 }
 
@@ -293,14 +263,14 @@ pub struct NetworkSpec {
 
 // A service of a network above, `NETWORK/SERVICE`, which a network below
 // imports under the service's name.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(try_from = "String", into = "String")]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Import {
     pub network: DnsLabel,
 
     pub service: DnsLabel,
 }
+
+capsid_core::text_serde!(Import);
 
 impl FromStr for Import {
     type Err = Error;
@@ -319,20 +289,6 @@ impl FromStr for Import {
 impl fmt::Display for Import {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}/{}", self.network, self.service)
-    }
-}
-
-impl TryFrom<String> for Import {
-    type Error = Error;
-
-    fn try_from(value: String) -> Result<Self> {
-        value.parse()
-    }
-}
-
-impl From<Import> for String {
-    fn from(value: Import) -> Self {
-        value.to_string()
     }
 }
 

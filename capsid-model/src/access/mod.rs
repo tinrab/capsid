@@ -171,14 +171,14 @@ impl FromStr for Action {
 }
 
 // Actions a role grants: `kind.verb`, `kind.*`, `*.verb`, or `*`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(try_from = "String", into = "String")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ActionPattern {
     pub kind: Option<ObjectKind>,
 
     pub verb: Option<Verb>,
 }
+
+capsid_core::text_serde!(ActionPattern);
 
 impl ActionPattern {
     pub const ANY: Self = Self {
@@ -246,20 +246,6 @@ impl FromStr for ActionPattern {
             verb => Some(Verb::from_name(verb).ok_or_else(invalid)?),
         };
         Ok(Self { kind, verb })
-    }
-}
-
-impl TryFrom<String> for ActionPattern {
-    type Error = Error;
-
-    fn try_from(value: String) -> Result<Self> {
-        value.parse()
-    }
-}
-
-impl From<ActionPattern> for String {
-    fn from(pattern: ActionPattern) -> Self {
-        pattern.to_string()
     }
 }
 

@@ -40,7 +40,6 @@ pub mod logs;
 pub mod management;
 pub mod metrics;
 mod mounts;
-mod name;
 pub mod oauth;
 pub mod oidc;
 mod operation;
@@ -79,8 +78,9 @@ pub mod workspace;
 use serde::{Deserialize, Serialize};
 
 pub use capsid_protocol::{
-    AttemptId, CheckpointId, DurableClassId, InstanceId, RequestId, WorkspaceAttachmentId,
-    WorkspaceGrantId, WorkspaceId,
+    AttemptId, CheckpointId, DurableClassId, InstanceId, Name, RequestId, SecretName, Selector,
+    WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
+    name::{DURABLE_KEY, IMAGE_ALIAS, NAME, SECRET_NAME, SELECTOR},
 };
 pub use egress::{EgressPolicy, EgressSelector, PolicyReference};
 pub use error::{Error, Result};
@@ -97,7 +97,6 @@ pub use instance::{
     SleepCopy, SleepReason, StartupStage,
 };
 pub use mounts::{VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest};
-pub use name::{DURABLE_KEY, IMAGE_ALIAS, NAME, Name, SECRET_NAME, SELECTOR, SecretName, Selector};
 pub use operation::{Operation, OperationKind, OperationSource, OperationState};
 pub use ports::PublishedPort;
 pub use reference::RegistryReference;

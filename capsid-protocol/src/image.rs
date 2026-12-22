@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, fmt, io};
 
-use capsid_core::{Category, ErrorReport, truncate};
+use capsid_core::{Category, ErrorReport, named_enum, truncate};
 use serde::{Deserialize, Serialize};
 
 use crate::reason;
@@ -56,7 +56,7 @@ impl ImageDefaults {
     }
 }
 
-capsid_core::named_enum! {
+named_enum! {
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum FailureCategory {

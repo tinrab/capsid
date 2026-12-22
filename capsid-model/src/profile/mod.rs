@@ -4,6 +4,7 @@ use capsid_core::{
     is_default, len_u64, named_enum,
     units::{KIB, MIB},
 };
+use capsid_protocol::name::NameRule;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -16,7 +17,6 @@ use crate::{
     function,
     gpu::{self, Kind, Kinds},
     job, ledger,
-    name::NameRule,
     placement::{Priority, Tolerations},
     project::{
         Budget, EgressMode, Limit, MAX_NETWORK_MIB, Policy, PortRange, Quota, Shortfall, present,
@@ -46,9 +46,7 @@ const MAX_DATASET_MIB: u64 = 16 * MIB;
 // The largest object of a bucket, 1 TiB, as large as a file of a dataset.
 const MAX_OBJECT_MIB: u64 = MIB;
 
-pub const PROFILE_NAME: NameRule = NameRule::dns_label(
-    "profile names require 1 to 63 lowercase letters, digits, or hyphens and start and end with a letter or digit",
-);
+pub const PROFILE_NAME: NameRule = NameRule::dns_label("a profile name");
 
 named_enum! {
     // The largest single object of a kind that a project may create.

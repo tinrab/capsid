@@ -3,8 +3,9 @@ use capsid_model::{
     Instance, InstanceId, Name, RequestId, WorkloadId,
     event::Detail,
     time::UnixMillis,
-    workload::{ActionSpec, State, Workload},
+    workload::{State, Workload},
 };
+use capsid_protocol::lifecycle::Command;
 
 use crate::{
     controller::{
@@ -21,7 +22,7 @@ pub struct ActionRun {
 
     pub instance: Instance,
 
-    pub action: ActionSpec,
+    pub action: Command,
 }
 
 impl ControllerStore {

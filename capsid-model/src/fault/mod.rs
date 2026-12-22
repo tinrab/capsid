@@ -27,9 +27,7 @@ pub const MAX_TARGETS: usize = 64;
 
 // The instances a fault names: one instance by name or ID, every replica of
 // a workload (`workload/NAME`), or one replica (`workload/NAME/ORDINAL`).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(try_from = "String", into = "String")]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Target {
     Instance(String),
 
@@ -37,6 +35,8 @@ pub enum Target {
 
     Replica { workload: Name, ordinal: u16 },
 }
+
+capsid_core::text_serde!(Target);
 
 impl FromStr for Target {
     type Err = Error;
@@ -62,14 +62,6 @@ impl FromStr for Target {
     }
 }
 
-impl TryFrom<String> for Target {
-    type Error = Error;
-
-    fn try_from(value: String) -> Result<Self> {
-        value.parse()
-    }
-}
-
 impl fmt::Display for Target {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -79,12 +71,6 @@ impl fmt::Display for Target {
                 write!(formatter, "workload/{workload}/{ordinal}")
             }
         }
-    }
-}
-
-impl From<Target> for String {
-    fn from(target: Target) -> Self {
-        target.to_string()
     }
 }
 

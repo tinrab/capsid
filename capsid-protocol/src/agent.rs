@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, fmt};
 
-use capsid_core::{Category, encoding, len_u64};
+use capsid_core::{Category, encoding, is_default, len_u64};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -214,7 +214,7 @@ pub enum GuestState {
         sidecars: Vec<SidecarStatus>,
 
         // The application is set up and waits for `GuestAction::Continue`.
-        #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+        #[serde(default, skip_serializing_if = "is_default")]
         set_up: bool,
     },
 

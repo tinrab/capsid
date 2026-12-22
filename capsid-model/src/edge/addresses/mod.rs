@@ -265,9 +265,7 @@ impl Peer {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(try_from = "String", into = "String")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PeerAddress {
     // The host's default gateway at the time.
     Gateway,
@@ -275,18 +273,14 @@ pub enum PeerAddress {
     Ip(IpAddr),
 }
 
+capsid_core::text_serde!(PeerAddress);
+
 impl fmt::Display for PeerAddress {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Gateway => formatter.write_str(GATEWAY),
             Self::Ip(address) => address.fmt(formatter),
         }
-    }
-}
-
-impl From<PeerAddress> for String {
-    fn from(address: PeerAddress) -> Self {
-        address.to_string()
     }
 }
 
@@ -307,22 +301,14 @@ impl FromStr for PeerAddress {
     }
 }
 
-impl TryFrom<String> for PeerAddress {
-    type Error = Error;
-
-    fn try_from(value: String) -> Result<Self> {
-        value.parse()
-    }
-}
-
 // A tag on the announced route, whose meaning the provider defines.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(try_from = "String", into = "String")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Community {
     Standard(u16, u16),
     Large(u32, u32, u32),
 }
+
+capsid_core::text_serde!(Community);
 
 impl fmt::Display for Community {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -330,12 +316,6 @@ impl fmt::Display for Community {
             Self::Standard(asn, value) => write!(formatter, "{asn}:{value}"),
             Self::Large(asn, first, second) => write!(formatter, "{asn}:{first}:{second}"),
         }
-    }
-}
-
-impl From<Community> for String {
-    fn from(community: Community) -> Self {
-        community.to_string()
     }
 }
 
@@ -360,14 +340,6 @@ impl FromStr for Community {
         community.map_err(|error| {
             Error::invalid(format!("invalid BGP community {value}")).with_source(error)
         })
-    }
-}
-
-impl TryFrom<String> for Community {
-    type Error = Error;
-
-    fn try_from(value: String) -> Result<Self> {
-        value.parse()
     }
 }
 

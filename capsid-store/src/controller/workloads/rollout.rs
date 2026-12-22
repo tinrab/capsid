@@ -159,7 +159,9 @@ pub(crate) fn restart_for_secret(
 
         let current = revision(tx, workload.revision)?;
         if !current.spec.launch.secrets.bindings().any(|binding| {
-            binding.secret == secret && binding.follows() && binding.on_change == OnChange::Restart
+            binding.secret.as_str() == secret
+                && binding.follows()
+                && binding.on_change == OnChange::Restart
         }) {
             continue;
         }

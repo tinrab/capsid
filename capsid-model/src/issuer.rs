@@ -164,7 +164,7 @@ pub struct PutIssuer {
 }
 
 pub fn validate_issuer_name(name: &str) -> Result<()> {
-    NAME.validate(name)
+    Ok(NAME.validate(name)?)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
