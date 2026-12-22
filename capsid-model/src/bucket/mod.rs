@@ -1,16 +1,16 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    str::FromStr,
-    time::Duration,
-};
+use std::{collections::BTreeMap, str::FromStr, time::Duration};
 
-use capsid_core::units::{MIB, SECOND_MS};
+use capsid_core::{
+    named_enum,
+    units::{MIB, SECOND_MS},
+};
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     BucketId, CustomObjectId, Name, NodeId, ProjectId, RequestId,
     access::Principal,
+    binding::{check_bindings, parse_binding},
     error::{Error, Result},
     name::NameRule,
     time::UnixMillis,
@@ -31,8 +31,6 @@ const MAX_METADATA_BYTES: usize = 2_048;
 const MAX_CONTENT_TYPE_BYTES: usize = 256;
 
 pub const MAX_LIST: u32 = 1_000;
-
-const MAX_BINDINGS: usize = 16;
 
 // Unfinished uploads of one project on the leader, parts included.
 pub const MAX_UPLOADS: usize = 64;
@@ -514,13 +512,14 @@ pub struct Inspection {
     pub owner: Option<CustomObjectId>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Access {
-    Read,
-
-    Write,
+named_enum! {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum Access {
+        Read = "read",
+        #[default]
+        Write = "write",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -539,13 +538,7 @@ impl FromStr for Binding {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
-        let (name, access) = match value.split_once(':') {
-            None => (value, Access::Write),
-            Some((name, "read")) => (name, Access::Read),
-            Some((name, "write")) => (name, Access::Write),
-            Some(_) => return Err(Error::invalid("bucket access must be read or write")),
-        };
-        let name: Name = name.parse()?;
+        let (name, access): (Name, Access) = parse_binding(value)?;
         validate_name(&name)?;
         Ok(Self {
             name,
@@ -556,21 +549,13 @@ impl FromStr for Binding {
 }
 
 impl Binding {
-    pub fn validate_all(bindings: &[Self]) -> Result<()> {
-        if bindings.len() > MAX_BINDINGS {
-            return Err(Error::invalid(format!(
-                "at most {MAX_BINDINGS} buckets may be bound"
-            )));
-        }
-
-        let mut seen = BTreeSet::new();
+    pub fn validate_all<'a>(bindings: impl IntoIterator<Item = &'a Self>) -> Result<()> {
+        let mut names = Vec::new();
         for binding in bindings {
             validate_name(&binding.name)?;
-            if !seen.insert(binding.name.as_str()) {
-                return Err(Error::invalid("duplicate bucket binding"));
-            }
+            names.push(&binding.name);
         }
-        Ok(())
+        check_bindings("bucket", names)
     }
 }
 

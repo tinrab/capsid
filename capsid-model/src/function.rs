@@ -936,7 +936,9 @@ pub struct AnswersRequest {
 impl Validate for AnswersRequest {
     fn validate(&self) -> Result<()> {
         if self.calls.len().max(self.received.len()) > MAX_BATCH {
-            return Err(batch_size());
+            return Err(Error::invalid(format!(
+                "a request names at most {MAX_BATCH} calls"
+            )));
         }
 
         range::check("wait_ms", self.wait_ms, 0..=MAX_WAIT_MS)?;
@@ -972,13 +974,11 @@ impl Validate for CancelRequest {
 
 fn check_batch(calls: usize) -> Result<()> {
     if calls == 0 || calls > MAX_BATCH {
-        return Err(batch_size());
+        return Err(Error::invalid(format!(
+            "a request names 1 to {MAX_BATCH} calls"
+        )));
     }
     Ok(())
-}
-
-fn batch_size() -> Error {
-    Error::invalid(format!("a request names 1 to {MAX_BATCH} calls"))
 }
 
 // What a runner gets when it asks for a call.

@@ -24,7 +24,7 @@ impl Policy {
         *self == Self::Never
     }
 
-    pub fn validate(self, auto_remove: bool) -> Result<()> {
+    pub fn check(self, auto_remove: bool) -> Result<()> {
         if auto_remove && !self.is_never() {
             return Err(Error::invalid(
                 "automatic restart cannot be combined with automatic removal",
@@ -70,7 +70,7 @@ pub enum Phase {
         running_since: Option<UnixMillis>,
     },
 
-    RetryPolicy {
+    Backoff {
         plan: Box<Plan>,
 
         #[serde(default, skip_serializing_if = "Option::is_none")]

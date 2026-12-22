@@ -35,8 +35,6 @@ pub const CHUNK_BYTES: u64 = 8 * MIB;
 
 const MAX_PATH_BYTES: usize = 1_024;
 
-const RESERVED: [&str; 4] = ["/dev", "/proc", "/sys", "/run/capsid"];
-
 const NEWEST: &str = "newest";
 
 const NEW: &str = "new";
@@ -436,7 +434,7 @@ impl Mount {
         let mut nested_targets: Vec<&str> = Vec::new();
         let mut written = BTreeSet::new();
         for mount in mounts {
-            if !path::is_guest_target(&mount.target, &RESERVED) {
+            if !path::is_guest_target(&mount.target) {
                 return Err(Error::invalid("invalid or reserved dataset target"));
             }
 

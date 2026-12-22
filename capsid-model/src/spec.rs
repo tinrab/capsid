@@ -4,11 +4,11 @@ use std::{
 };
 
 use capsid_core::{
-    is_default, len_u64, named_enum,
+    is_default, len_u64, named_enum, range,
     units::{DAY_MS, MINUTE_MS},
 };
 use capsid_protocol::{
-    ContentDigest, ExecOverrides, MAX_ARG_BYTES, Probe, ProcessSettings, Signal,
+    ContentDigest, MAX_ARG_BYTES, Probe, ProcessSettings, Signal,
     identity::Delivery,
     image::ImageDefaults,
     lifecycle::{DEFAULT_STOP_GRACE_MS, InitStep, Sidecar},
@@ -17,7 +17,7 @@ use capsid_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Demand, EgressPolicy, Name, PublishedPort, Resources, Runtime, Standby, Validate, VolumeMount,
+    EgressPolicy, Name, PublishedPort, Resources, Runtime, Standby, Validate, VolumeMount,
     VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bucket, bundle, ca,
     cluster::Labels,
     dataset,
@@ -25,13 +25,13 @@ use crate::{
     error::{Error, Result},
     event,
     image::PreparedRecord,
-    kms,
-    ledger::Binding,
+    kms, ledger,
     mounts::{Access, validate_disjoint},
     placement::{Priority, Rules},
     private_network::{Attachment, tcp_ports},
     reference::MAX_REFERENCE_BYTES,
     restart::Policy,
+    runtime::Demand,
     validate_secrets,
     workload::{REPLICA_ENVIRONMENT, REPLICA_ORDINAL_ENVIRONMENT, WORKLOAD_ENVIRONMENT},
 };
@@ -190,7 +190,7 @@ pub struct Launch {
     pub egress: EgressPolicy,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ledgers: Vec<Binding>,
+    pub ledgers: Vec<ledger::Binding>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub buckets: Vec<bucket::Binding>,
@@ -234,20 +234,6 @@ pub struct Launch {
 }
 
 impl Launch {
-    pub fn demand(&self) -> Demand<'_> {
-        Demand {
-            egress: self.egress,
-            private_network: self.private_network.is_some(),
-            volumes: !self.mounts.is_empty(),
-            workspaces: !self.workspaces.is_empty(),
-            datasets: &self.datasets,
-            vcpus: self.resources.vcpus,
-            gpus: self.resources.gpu.is_some(),
-            shared_memory: self.resources.shm_mib.is_some(),
-            published_ports: &self.published_ports,
-        }
-    }
-
     pub fn new(image: String) -> Self {
         Self {
             image,
@@ -327,80 +313,7 @@ impl Launch {
 
 impl Validate for Launch {
     fn validate(&self) -> Result<()> {
-        self.runtime.validate(&self.demand())?;
         validate_image(&self.image)?;
-        if let Some(attachment) = &self.private_network {
-            attachment.validate()?;
-        }
-
-        validate_secrets(&self.secrets, &self.environment)?;
-        validate_lifetime(self.lifetime_ms)?;
-        if len_u64(self.durables.len()) > MAX_CLASSES {
-            return Err(Error::invalid(format!(
-                "a launch names at most {MAX_CLASSES} durable classes"
-            )));
-        }
-
-        Binding::validate_all(&self.ledgers)?;
-        bucket::Binding::validate_all(&self.buckets)?;
-        kms::Binding::validate_all(self.kms.iter())?;
-        ca::Binding::validate_all(self.ca.iter())?;
-        if let Some(budget) = &self.children {
-            budget.validate()?;
-        }
-
-        self.identity.validate()?;
-        ca::validate_delivery(&self.identity)?;
-        if let Some(probe) = &self.readiness {
-            probe.validate()?;
-        }
-
-        if let Some(probe) = &self.liveness {
-            probe.validate_liveness()?;
-            if self.restart.is_never() {
-                return Err(Error::invalid(
-                    "a liveness check stops the application for its restart policy to replace; set restart to on_failure or unless_stopped",
-                ));
-            }
-        }
-
-        VolumeMountRequest::validate_all(&self.mounts)?;
-        WorkspaceMountRequest::validate_all(&self.workspaces)?;
-        validate_disjoint(
-            self.workspaces.iter().map(|mount| mount.target.as_str()),
-            self.mounts.iter().map(|mount| mount.target.as_str()),
-        )?;
-        bundle::Mount::validate_all(&self.bundles)?;
-        bundle::validate_disjoint(
-            &self.bundles,
-            self.workspaces
-                .iter()
-                .map(|mount| mount.target.as_str())
-                .chain(self.mounts.iter().map(|mount| mount.target.as_str())),
-        )?;
-        dataset::Mount::validate_all(
-            &self.datasets,
-            self.workspaces
-                .iter()
-                .map(|mount| mount.target.as_str())
-                .chain(self.mounts.iter().map(|mount| mount.target.as_str()))
-                .chain(self.bundles.iter().map(|mount| mount.target.as_str())),
-        )?;
-        if self.datasets.iter().any(dataset::Mount::writes) && !self.restart.is_never() {
-            return Err(Error::invalid(
-                "a new version of a dataset is published when its sandbox ends; set restart to never",
-            ));
-        }
-
-        PublishedPort::validate_all(&self.published_ports)?;
-        tcp_ports(
-            &self.published_ports,
-            &self.exposed_ports,
-            self.private_network.as_ref(),
-        )?;
-        self.resources.validate()?;
-        self.placement.validate()?;
-        validate_process_input(&self.argv, &self.environment)?;
         if self
             .entrypoint
             .as_ref()
@@ -409,14 +322,159 @@ impl Validate for Launch {
             return Err(Error::invalid("invalid entrypoint override"));
         }
 
-        ExecOverrides {
-            user: self.user.clone(),
-            working_directory: self.working_directory.clone(),
-            environment: Default::default(),
+        VolumeMountRequest::validate_all(&self.mounts)?;
+        WorkspaceMountRequest::validate_all(&self.workspaces)?;
+        Shared {
+            argv: &self.argv,
+            environment: &self.environment,
+            secrets: &self.secrets,
+            process: &self.process(ProcessSettings::default()),
+            restart: self.restart,
+            lifetime_ms: self.lifetime_ms,
+            volumes: targets(&self.mounts, |mount| &mount.target),
+            workspaces: targets(&self.workspaces, |mount| &mount.target),
+            bundles: &self.bundles,
+            datasets: &self.datasets,
+            published_ports: &self.published_ports,
+            exposed_ports: &self.exposed_ports,
+            durables: &self.durables,
+            private_network: self.private_network.as_ref(),
+            egress: self.egress,
+            ledgers: &self.ledgers,
+            buckets: &self.buckets,
+            kms: &self.kms,
+            ca: &self.ca,
+            children: self.children.as_ref(),
+            identity: &self.identity,
+            resources: &self.resources,
+            runtime: self.runtime,
+            placement: &self.placement,
         }
-        .validate()?;
-        self.process(ProcessSettings::default()).validate()?;
+        .check()
+    }
+}
+
+fn targets<T>(mounts: &[T], target: impl Fn(&T) -> &String) -> Vec<&str> {
+    mounts.iter().map(|mount| target(mount).as_str()).collect()
+}
+
+// What a launch and the instance it becomes have in common, so that both pass
+// the same checks. They declare the fields twice because `RunSpec` flattens
+// `Launch` and refuses unknown fields, which serde can't do through a second
+// flattened struct.
+struct Shared<'a> {
+    argv: &'a [String],
+    environment: &'a BTreeMap<String, String>,
+    secrets: &'a secrets::Delivery,
+    process: &'a ProcessSettings,
+    restart: Policy,
+    lifetime_ms: Option<u64>,
+    // Where the volumes and workspaces are mounted.
+    volumes: Vec<&'a str>,
+    workspaces: Vec<&'a str>,
+    bundles: &'a [bundle::Mount],
+    datasets: &'a [dataset::Mount],
+    published_ports: &'a [PublishedPort],
+    exposed_ports: &'a [NonZeroU16],
+    durables: &'a BTreeSet<Name>,
+    private_network: Option<&'a Attachment>,
+    egress: EgressPolicy,
+    ledgers: &'a [ledger::Binding],
+    buckets: &'a [bucket::Binding],
+    kms: &'a [kms::Binding],
+    ca: &'a [ca::Binding],
+    children: Option<&'a ChildBudget>,
+    identity: &'a Delivery,
+    resources: &'a Resources,
+    runtime: Runtime,
+    placement: &'a Rules,
+}
+
+impl Shared<'_> {
+    fn check(&self) -> Result<()> {
+        self.runtime.check(&Demand {
+            egress: self.egress,
+            private_network: self.private_network.is_some(),
+            volumes: !self.volumes.is_empty(),
+            workspaces: !self.workspaces.is_empty(),
+            datasets: self.datasets,
+            vcpus: self.resources.vcpus,
+            gpus: self.resources.gpu.is_some(),
+            shared_memory: self.resources.shm_mib.is_some(),
+            published_ports: self.published_ports,
+        })?;
+        self.resources.validate()?;
+        self.placement.validate()?;
+        self.check_process()?;
+        self.check_mounts()?;
+        self.check_access()?;
+
+        PublishedPort::validate_all(self.published_ports)?;
+        if let Some(attachment) = self.private_network {
+            attachment.validate()?;
+        }
+
+        tcp_ports(
+            self.published_ports,
+            self.exposed_ports,
+            self.private_network,
+        )?;
         Ok(())
+    }
+
+    fn check_process(&self) -> Result<()> {
+        validate_process_input(self.argv, self.environment)?;
+        validate_secrets(self.secrets, self.environment)?;
+        self.process.validate()?;
+        if self.process.liveness.is_some() && self.restart.is_never() {
+            return Err(Error::invalid(
+                "a liveness check stops the application for its restart policy to replace; set restart to on_failure or unless_stopped",
+            ));
+        }
+
+        if let Some(lifetime) = self.lifetime_ms {
+            range::check("lifetime_ms", lifetime, 1..=MAX_LIFETIME_MS)?;
+        }
+        Ok(())
+    }
+
+    fn check_mounts(&self) -> Result<()> {
+        validate_disjoint(
+            self.workspaces.iter().copied(),
+            self.volumes.iter().copied(),
+        )?;
+        let mut taken = self.workspaces.clone();
+        taken.extend(&self.volumes);
+        bundle::Mount::validate_all(self.bundles)?;
+        bundle::validate_disjoint(self.bundles, taken.iter().copied())?;
+        taken.extend(targets(self.bundles, |mount| &mount.target));
+        dataset::Mount::validate_all(self.datasets, taken)?;
+        if self.datasets.iter().any(dataset::Mount::writes) && !self.restart.is_never() {
+            return Err(Error::invalid(
+                "a new version of a dataset is published when its sandbox ends; set restart to never",
+            ));
+        }
+        Ok(())
+    }
+
+    // What the guest may reach through the guest API.
+    fn check_access(&self) -> Result<()> {
+        if len_u64(self.durables.len()) > MAX_CLASSES {
+            return Err(Error::invalid(format!(
+                "a launch names at most {MAX_CLASSES} durable classes"
+            )));
+        }
+
+        ledger::Binding::validate_all(self.ledgers)?;
+        bucket::Binding::validate_all(self.buckets)?;
+        kms::Binding::validate_all(self.kms)?;
+        ca::Binding::validate_all(self.ca)?;
+        if let Some(budget) = self.children {
+            budget.validate()?;
+        }
+
+        self.identity.validate()?;
+        ca::validate_delivery(self.identity)
     }
 }
 
@@ -429,13 +487,6 @@ const MAX_SLEEP_AFTER_MS: u64 = 30 * DAY_MS;
 
 // How long a call waits for the sandbox that it wakes.
 pub const WAKE_WAIT_MS: u64 = 2 * MINUTE_MS;
-
-fn validate_lifetime(lifetime_ms: Option<u64>) -> Result<()> {
-    if lifetime_ms.is_some_and(|lifetime| lifetime == 0 || lifetime > MAX_LIFETIME_MS) {
-        return Err(Error::invalid("lifetime must be between 1 ms and 30 days"));
-    }
-    Ok(())
-}
 
 // The flattened launch takes its own fields; what is left over is unknown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -529,7 +580,7 @@ impl RunSpec {
 impl Validate for RunSpec {
     fn validate(&self) -> Result<()> {
         let launch = &self.launch;
-        launch.restart.validate(self.auto_remove)?;
+        launch.restart.check(self.auto_remove)?;
         Sleeper {
             runtime: launch.runtime,
             auto_remove: self.auto_remove,
@@ -537,8 +588,8 @@ impl Validate for RunSpec {
             credentials: !launch.secrets.credentials.is_empty(),
             pinned: launch.placement.node.is_some(),
         }
-        .validate(self.sleep_after_ms, self.standby)?;
-        self.standby.validate(self.standby_every_ms)?;
+        .check(self.sleep_after_ms, self.standby)?;
+        self.standby.check(self.standby_every_ms)?;
         launch.validate()
     }
 }
@@ -554,7 +605,7 @@ struct Sleeper {
 }
 
 impl Sleeper {
-    fn validate(&self, sleep_after_ms: Option<u64>, standby: Standby) -> Result<()> {
+    fn check(&self, sleep_after_ms: Option<u64>, standby: Standby) -> Result<()> {
         if sleep_after_ms.is_none() && standby == Standby::None {
             return Ok(());
         }
@@ -581,15 +632,12 @@ impl Sleeper {
 }
 
 pub(crate) fn validate_sleep_after(after_ms: u64) -> Result<()> {
-    if (MIN_SLEEP_AFTER_MS..=MAX_SLEEP_AFTER_MS).contains(&after_ms) {
-        Ok(())
-    } else {
-        Err(Error::invalid(format!(
-            "a sandbox sleeps after being idle for {} minute to {} days",
-            MIN_SLEEP_AFTER_MS / MINUTE_MS,
-            MAX_SLEEP_AFTER_MS / DAY_MS
-        )))
-    }
+    range::check(
+        "sleep_after_ms",
+        after_ms,
+        MIN_SLEEP_AFTER_MS..=MAX_SLEEP_AFTER_MS,
+    )?;
+    Ok(())
 }
 
 pub fn process_defaults(defaults: &ImageDefaults) -> Result<ProcessSettings> {
@@ -677,7 +725,7 @@ pub struct InstanceSpec {
     pub egress: EgressPolicy,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ledgers: Vec<Binding>,
+    pub ledgers: Vec<ledger::Binding>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub buckets: Vec<bucket::Binding>,
@@ -719,20 +767,6 @@ pub struct InstanceSpec {
 }
 
 impl InstanceSpec {
-    pub fn demand(&self) -> Demand<'_> {
-        Demand {
-            egress: self.egress,
-            private_network: self.private_network.is_some(),
-            volumes: !self.mounts.is_empty(),
-            workspaces: !self.workspaces.is_empty(),
-            datasets: &self.datasets,
-            vcpus: self.resources.vcpus,
-            gpus: self.resources.gpu.is_some(),
-            shared_memory: self.resources.shm_mib.is_some(),
-            published_ports: &self.published_ports,
-        }
-    }
-
     // Checks that a restore of a checkpoint captured with `captured` may run
     // as this spec. What the guest's memory already holds must match: the
     // image, the command, its environment and secrets, the resources, and
@@ -814,13 +848,13 @@ impl InstanceSpec {
 
 impl Validate for InstanceSpec {
     fn validate(&self) -> Result<()> {
-        self.runtime.validate(&self.demand())?;
-        self.resources.validate()?;
-        validate_process_input(&self.argv, &self.environment)?;
-        validate_secrets(&self.secrets, &self.environment)?;
-        self.process.validate()?;
-        self.restart.validate(self.auto_remove)?;
-        validate_lifetime(self.lifetime_ms)?;
+        if self.argv.first().is_none_or(String::is_empty) {
+            return Err(Error::invalid(
+                "an instance needs a command to run, from its spec or its image",
+            ));
+        }
+
+        self.restart.check(self.auto_remove)?;
         Sleeper {
             runtime: self.runtime,
             auto_remove: self.auto_remove,
@@ -828,40 +862,37 @@ impl Validate for InstanceSpec {
             credentials: !self.secrets.credentials.is_empty(),
             pinned: self.placement.node.is_some(),
         }
-        .validate(self.sleep_after_ms, self.standby)?;
-        self.standby.validate(self.standby_every_ms)?;
-        self.identity.validate()?;
-        ca::validate_delivery(&self.identity)?;
-        self.placement.validate()?;
+        .check(self.sleep_after_ms, self.standby)?;
+        self.standby.check(self.standby_every_ms)?;
         VolumeMount::validate_all(&self.mounts)?;
         WorkspaceMount::validate_all(&self.workspaces)?;
-        validate_disjoint(
-            self.workspaces.iter().map(|mount| mount.target.as_str()),
-            self.mounts.iter().map(|mount| mount.target.as_str()),
-        )?;
-        bundle::Mount::validate_all(&self.bundles)?;
-        bundle::validate_disjoint(
-            &self.bundles,
-            self.workspaces
-                .iter()
-                .map(|mount| mount.target.as_str())
-                .chain(self.mounts.iter().map(|mount| mount.target.as_str())),
-        )?;
-        dataset::Mount::validate_all(
-            &self.datasets,
-            self.workspaces
-                .iter()
-                .map(|mount| mount.target.as_str())
-                .chain(self.mounts.iter().map(|mount| mount.target.as_str()))
-                .chain(self.bundles.iter().map(|mount| mount.target.as_str())),
-        )?;
-        PublishedPort::validate_all(&self.published_ports)?;
-        if let Some(attachment) = &self.private_network {
-            attachment.validate()?;
+        Shared {
+            argv: &self.argv,
+            environment: &self.environment,
+            secrets: &self.secrets,
+            process: &self.process,
+            restart: self.restart,
+            lifetime_ms: self.lifetime_ms,
+            volumes: targets(&self.mounts, |mount| &mount.target),
+            workspaces: targets(&self.workspaces, |mount| &mount.target),
+            bundles: &self.bundles,
+            datasets: &self.datasets,
+            published_ports: &self.published_ports,
+            exposed_ports: &self.exposed_ports,
+            durables: &self.durables,
+            private_network: self.private_network.as_ref(),
+            egress: self.egress,
+            ledgers: &self.ledgers,
+            buckets: &self.buckets,
+            kms: &self.kms,
+            ca: &self.ca,
+            children: self.children.as_ref(),
+            identity: &self.identity,
+            resources: &self.resources,
+            runtime: self.runtime,
+            placement: &self.placement,
         }
-
-        self.tcp_ports()?;
-        Ok(())
+        .check()
     }
 }
 
@@ -879,7 +910,7 @@ mod tests {
     use capsid_core::testing::Result;
 
     use super::*;
-    use crate::NetworkId;
+    use crate::{NetworkId, testing::instance_spec};
 
     #[test]
     fn test_run_specs_reject_unknown_fields_and_need_an_image() -> Result {
@@ -1011,11 +1042,11 @@ mod tests {
         for (extra, refusal) in [
             (
                 serde_json::json!({"sleep_after_ms": MINUTE_MS - 1}),
-                "1 minute to 30 days",
+                "sleep_after_ms must be between",
             ),
             (
                 serde_json::json!({"sleep_after_ms": MAX_SLEEP_AFTER_MS + 1}),
-                "1 minute to 30 days",
+                "sleep_after_ms must be between",
             ),
             (serde_json::json!({"runtime": "gvisor"}), "Firecracker"),
             (
@@ -1028,6 +1059,77 @@ mod tests {
             ),
         ] {
             let error = run(extra)?.validate().err().map(|error| error.to_string());
+            assert!(
+                error
+                    .as_deref()
+                    .is_some_and(|error| error.contains(refusal)),
+                "{error:?} does not mention {refusal}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_an_instance_passes_the_checks_of_a_launch() -> Result {
+        let valid = instance_spec();
+        assert!(valid.validate().is_ok());
+        let budget = ChildBudget {
+            max: 0,
+            vcpus: 1,
+            memory_mib: 128,
+            images: vec!["alpine".to_owned()],
+        };
+        let kms: kms::Binding = "orders".parse()?;
+        for (broken, refusal) in [
+            (
+                InstanceSpec {
+                    argv: Vec::new(),
+                    ..valid.clone()
+                },
+                "needs a command",
+            ),
+            (
+                InstanceSpec {
+                    argv: vec![String::new()],
+                    ..valid.clone()
+                },
+                "needs a command",
+            ),
+            (
+                InstanceSpec {
+                    children: Some(budget),
+                    ..valid.clone()
+                },
+                "children budget",
+            ),
+            (
+                InstanceSpec {
+                    kms: vec![kms.clone(), kms],
+                    ..valid.clone()
+                },
+                "bound twice",
+            ),
+            (
+                InstanceSpec {
+                    process: ProcessSettings {
+                        liveness: Some(Probe::http("8080:/health")?),
+                        ..valid.process.clone()
+                    },
+                    ..valid.clone()
+                },
+                "liveness check",
+            ),
+            (
+                InstanceSpec {
+                    datasets: vec!["models:new=/models".parse()?],
+                    runtime: Runtime::Gvisor,
+                    restart: Policy::OnFailure,
+                    ..valid
+                },
+                "set restart to never",
+            ),
+        ] {
+            let error = broken.validate().err().map(|error| error.to_string());
             assert!(
                 error
                     .as_deref()

@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, str::FromStr};
+use std::str::FromStr;
 
 use capsid_core::{
     is_default, len_u64, named_enum,
@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     KmsKeyId, Name, ProjectId, Validate,
+    binding::{check_bindings, parse_binding},
     error::{Error, Result},
     time::UnixMillis,
 };
@@ -29,8 +30,6 @@ pub const MAX_SEALED_BYTES: u64 = 96 * KIB;
 const MIN_ROTATION_MS: u64 = DAY_MS;
 
 const MAX_ROTATION_MS: u64 = 3_650 * DAY_MS;
-
-const MAX_BINDINGS: usize = 16;
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -55,12 +54,13 @@ impl KeyType {
 }
 
 named_enum! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Access {
         // Only what reveals nothing: encrypt, data keys, rewrap, verify, and
         // the public key.
         Encrypt = "encrypt",
+        #[default]
         All = "all",
     }
 }
@@ -72,48 +72,22 @@ named_enum! {
 pub struct Binding {
     pub name: Name,
 
-    #[serde(default = "full_access")]
+    #[serde(default)]
     pub access: Access,
-}
-
-fn full_access() -> Access {
-    Access::All
 }
 
 impl FromStr for Binding {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
-        let (name, access) = match value.split_once(':') {
-            None => (value, Access::All),
-            Some((name, access)) => (
-                name,
-                Access::from_name(access)
-                    .ok_or_else(|| Error::invalid("KMS key access must be encrypt or all"))?,
-            ),
-        };
-        Ok(Self {
-            name: name.parse()?,
-            access,
-        })
+        let (name, access) = parse_binding(value)?;
+        Ok(Self { name, access })
     }
 }
 
 impl Binding {
-    pub fn validate_all<'a>(bindings: impl ExactSizeIterator<Item = &'a Self>) -> Result<()> {
-        if bindings.len() > MAX_BINDINGS {
-            return Err(Error::invalid(format!(
-                "at most {MAX_BINDINGS} KMS keys may be bound"
-            )));
-        }
-
-        let mut seen = BTreeSet::new();
-        for binding in bindings {
-            if !seen.insert(binding.name.as_str()) {
-                return Err(Error::invalid("duplicate KMS key binding"));
-            }
-        }
-        Ok(())
+    pub fn validate_all<'a>(bindings: impl IntoIterator<Item = &'a Self>) -> Result<()> {
+        check_bindings("KMS key", bindings.into_iter().map(|binding| &binding.name))
     }
 }
 

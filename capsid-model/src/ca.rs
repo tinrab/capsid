@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AuthorityId, Name, ProjectId, Validate,
+    binding::{check_bindings, parse_binding},
     edge::validate_host,
     error::{Error, Result},
     time::UnixMillis,
@@ -21,8 +22,6 @@ pub const MAX_AUTHORITIES: u64 = 64;
 const MAX_DOMAINS: usize = 16;
 
 const MAX_NAMES: usize = 32;
-
-const MAX_BINDINGS: usize = 16;
 
 const MAX_CSR_BYTES: u64 = 16 * KIB;
 
@@ -73,11 +72,12 @@ impl Kind {
 }
 
 named_enum! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Access {
         // Only the bundle of roots, to verify what the authority issued.
         Trust = "trust",
+        #[default]
         Issue = "issue",
     }
 }
@@ -89,49 +89,25 @@ named_enum! {
 pub struct Binding {
     pub name: Name,
 
-    #[serde(default = "issue_access")]
+    #[serde(default)]
     pub access: Access,
-}
-
-fn issue_access() -> Access {
-    Access::Issue
 }
 
 impl FromStr for Binding {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
-        let (name, access) = match value.split_once(':') {
-            None => (value, Access::Issue),
-            Some((name, access)) => (
-                name,
-                Access::from_name(access).ok_or_else(|| {
-                    Error::invalid("certificate authority access must be issue or trust")
-                })?,
-            ),
-        };
-        Ok(Self {
-            name: name.parse()?,
-            access,
-        })
+        let (name, access) = parse_binding(value)?;
+        Ok(Self { name, access })
     }
 }
 
 impl Binding {
-    pub fn validate_all<'a>(bindings: impl ExactSizeIterator<Item = &'a Self>) -> Result<()> {
-        if bindings.len() > MAX_BINDINGS {
-            return Err(Error::invalid(format!(
-                "at most {MAX_BINDINGS} certificate authorities may be bound"
-            )));
-        }
-
-        let mut seen = BTreeSet::new();
-        for binding in bindings {
-            if !seen.insert(binding.name.as_str()) {
-                return Err(Error::invalid("duplicate certificate authority binding"));
-            }
-        }
-        Ok(())
+    pub fn validate_all<'a>(bindings: impl IntoIterator<Item = &'a Self>) -> Result<()> {
+        check_bindings(
+            "certificate authority",
+            bindings.into_iter().map(|binding| &binding.name),
+        )
     }
 }
 

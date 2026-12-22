@@ -415,6 +415,7 @@ impl ClaimRequest {
 impl Validate for ClaimRequest {
     fn validate(&self) -> Result<()> {
         self.settings.validate()?;
+        ca::validate_delivery(&self.settings.identity)?;
         validate_secrets(&self.settings.secrets, &self.settings.environment)
     }
 }
@@ -622,6 +623,17 @@ mod tests {
             environment: BTreeMap::new(),
             readiness: None,
         })
+    }
+
+    #[test]
+    fn test_a_claim_refuses_a_certificate_for_an_invalid_name() -> Result {
+        let mut claim = ClaimRequest::new(RequestId::new());
+        assert!(claim.validate().is_ok());
+        for (file, valid) in [("tls=web:db.internal", true), ("tls=web:not a host", false)] {
+            claim.settings.identity.certificates = vec![file.parse()?];
+            assert_eq!(claim.validate().is_ok(), valid, "{file}");
+        }
+        Ok(())
     }
 
     #[test]

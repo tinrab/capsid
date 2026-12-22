@@ -24,20 +24,20 @@ named_enum! {
 capsid_core::sql_text!(Runtime);
 
 // What a launch or an instance asks of its runtime.
-pub struct Demand<'a> {
-    pub egress: EgressPolicy,
-    pub private_network: bool,
-    pub volumes: bool,
-    pub workspaces: bool,
-    pub datasets: &'a [dataset::Mount],
-    pub vcpus: u8,
-    pub gpus: bool,
-    pub shared_memory: bool,
-    pub published_ports: &'a [PublishedPort],
+pub(crate) struct Demand<'a> {
+    pub(crate) egress: EgressPolicy,
+    pub(crate) private_network: bool,
+    pub(crate) volumes: bool,
+    pub(crate) workspaces: bool,
+    pub(crate) datasets: &'a [dataset::Mount],
+    pub(crate) vcpus: u8,
+    pub(crate) gpus: bool,
+    pub(crate) shared_memory: bool,
+    pub(crate) published_ports: &'a [PublishedPort],
 }
 
 impl Runtime {
-    pub fn validate(self, demand: &Demand<'_>) -> Result<()> {
+    pub(crate) fn check(self, demand: &Demand<'_>) -> Result<()> {
         let missing = match self {
             Self::Host => return validate_host(demand),
             Self::Firecracker if demand.gpus => Some("gpus"),

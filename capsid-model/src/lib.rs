@@ -3,6 +3,7 @@ pub mod activity;
 pub mod admission;
 pub mod api;
 pub mod autoscale;
+mod binding;
 pub mod bucket;
 pub mod bundle;
 pub mod ca;
@@ -100,7 +101,7 @@ pub use name::{DURABLE_KEY, IMAGE_ALIAS, NAME, Name, SECRET_NAME, SELECTOR, Secr
 pub use operation::{Operation, OperationKind, OperationSource, OperationState};
 pub use ports::PublishedPort;
 pub use reference::RegistryReference;
-pub use runtime::{ARCHITECTURE, Demand, OPERATING_SYSTEM, Resources, Runtime, RuntimeMode};
+pub use runtime::{ARCHITECTURE, OPERATING_SYSTEM, Resources, Runtime, RuntimeMode};
 pub use secrets::{
     SecretBindings, SecretReference, restarts_on_change, validate_secret_bindings, validate_secrets,
 };

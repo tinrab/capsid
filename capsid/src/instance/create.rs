@@ -472,10 +472,10 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
     validate_secrets(&secrets, &environment)?;
     Binding::validate_all(&args.ledgers)?;
     bucket::Binding::validate_all(&args.buckets)?;
-    kms::Binding::validate_all(args.kms.iter())?;
-    ca::Binding::validate_all(args.ca.iter())?;
+    kms::Binding::validate_all(&args.kms)?;
+    ca::Binding::validate_all(&args.ca)?;
     PublishedPort::validate_all(&args.published_ports)?;
-    args.restart.validate(args.auto_remove)?;
+    args.restart.check(args.auto_remove)?;
     let readiness = match (args.readiness_http, args.readiness_file) {
         (Some(value), _) => Some(Probe::http(&value)?),
         (_, Some(path)) => Some(Probe::File { path }),

@@ -39,7 +39,6 @@ const GVISOR_TASKS: u64 = 8192;
 // launch, which any host that holds the image can do.
 pub fn validate_image(root: &StateRoot, spec: &InstanceSpec) -> Result<()> {
     spec.validate()?;
-    spec.process.validate()?;
     image::check_prepared(root, &spec.image, spec.runtime)?;
     bundle::check(root, &spec.bundles)?;
     let request = capsid_protocol::GuestRequest {
@@ -57,11 +56,6 @@ pub fn validate_image(root: &StateRoot, spec: &InstanceSpec) -> Result<()> {
     };
     let mut frame = Vec::new();
     capsid_protocol::write_frame(&mut frame, &request)?;
-    if spec.argv.is_empty() || spec.argv[0].is_empty() {
-        return Err(Error::internal(
-            "invalid application arguments or environment",
-        ));
-    }
     Ok(())
 }
 

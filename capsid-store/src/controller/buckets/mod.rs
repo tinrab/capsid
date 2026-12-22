@@ -313,7 +313,7 @@ pub(crate) fn pin(
     project: ProjectId,
     bindings: &mut [Binding],
 ) -> Result<()> {
-    Binding::validate_all(bindings)?;
+    Binding::validate_all(&*bindings)?;
     for binding in bindings {
         let bucket: Bucket =
             named::find_named(connection, Scope::Project(project), binding.name.as_str())?;

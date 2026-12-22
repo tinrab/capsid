@@ -8,12 +8,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, InstanceId, LedgerId, NAME, Name, NodeId, ProjectId, RequestId, Validate,
+    binding::{check_bindings, parse_binding},
     cluster::valid_key,
     error::{Error, Result},
     time::UnixMillis,
 };
-
-pub const MAX_BINDINGS: usize = 16;
 
 // Ledgers in the whole cluster.
 pub const MAX_LEDGERS: u64 = 4096;
@@ -94,13 +93,14 @@ impl Target {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Access {
-    Read,
-
-    Append,
+named_enum! {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum Access {
+        Read = "read",
+        #[default]
+        Append = "append",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,14 +119,9 @@ impl FromStr for Binding {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
-        let (name, access) = match value.split_once(':') {
-            None => (value, Access::Append),
-            Some((name, "read")) => (name, Access::Read),
-            Some((name, "append")) => (name, Access::Append),
-            Some(_) => return Err(Error::invalid("ledger access must be read or append")),
-        };
+        let (name, access) = parse_binding(value)?;
         Ok(Self {
-            name: name.parse()?,
+            name,
             access,
             ledger: None,
         })
@@ -134,18 +129,8 @@ impl FromStr for Binding {
 }
 
 impl Binding {
-    pub fn validate_all(bindings: &[Self]) -> Result<()> {
-        if bindings.len() > MAX_BINDINGS {
-            return Err(Error::invalid("at most 16 ledgers may be bound"));
-        }
-
-        let mut seen = BTreeSet::new();
-        for binding in bindings {
-            if !seen.insert(binding.name.as_str()) {
-                return Err(Error::invalid("duplicate ledger binding"));
-            }
-        }
-        Ok(())
+    pub fn validate_all<'a>(bindings: impl IntoIterator<Item = &'a Self>) -> Result<()> {
+        check_bindings("ledger", bindings.into_iter().map(|binding| &binding.name))
     }
 }
 

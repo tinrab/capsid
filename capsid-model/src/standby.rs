@@ -1,5 +1,5 @@
 use capsid_core::{
-    is_default, named_enum,
+    is_default, named_enum, range,
     units::{DAY_MS, MINUTE_MS},
 };
 use serde::{Deserialize, Serialize};
@@ -52,7 +52,7 @@ named_enum! {
 }
 
 impl Standby {
-    pub fn validate(self, every_ms: Option<u64>) -> Result<()> {
+    pub fn check(self, every_ms: Option<u64>) -> Result<()> {
         let Some(every) = every_ms else {
             return Ok(());
         };
@@ -71,15 +71,8 @@ pub fn every_ms(asked: Option<u64>, shortest: u64) -> u64 {
 }
 
 pub fn validate_every(every_ms: u64) -> Result<()> {
-    if (MIN_EVERY_MS..=MAX_EVERY_MS).contains(&every_ms) {
-        Ok(())
-    } else {
-        Err(Error::invalid(format!(
-            "a sandbox is saved every {} minute to {} day",
-            MIN_EVERY_MS / MINUTE_MS,
-            MAX_EVERY_MS / DAY_MS
-        )))
-    }
+    range::check("standby_every_ms", every_ms, MIN_EVERY_MS..=MAX_EVERY_MS)?;
+    Ok(())
 }
 
 // The saves of a sandbox that has a standby while it runs.
@@ -152,10 +145,10 @@ mod tests {
     #[test]
     fn test_only_a_standby_that_is_always_there_takes_an_interval() {
         assert!(Standby::Asleep.validate(None).is_ok());
-        assert!(Standby::Asleep.validate(Some(MINUTE_MS)).is_err());
-        assert!(Standby::Always.validate(Some(MINUTE_MS)).is_ok());
-        assert!(Standby::Always.validate(Some(MINUTE_MS - 1)).is_err());
-        assert!(Standby::Always.validate(Some(DAY_MS + 1)).is_err());
+        assert!(Standby::Asleep.check(Some(MINUTE_MS)).is_err());
+        assert!(Standby::Always.check(Some(MINUTE_MS)).is_ok());
+        assert!(Standby::Always.check(Some(MINUTE_MS - 1)).is_err());
+        assert!(Standby::Always.check(Some(DAY_MS + 1)).is_err());
         assert_eq!(every_ms(None, MINUTE_MS), DEFAULT_EVERY_MS);
         assert_eq!(every_ms(Some(MINUTE_MS), DAY_MS), DAY_MS);
     }

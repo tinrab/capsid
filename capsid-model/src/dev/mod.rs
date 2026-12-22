@@ -397,7 +397,7 @@ impl Validate for File {
             }
         }
 
-        if !is_guest_target(&environment.working_directory, &[]) {
+        if !is_guest_target(&environment.working_directory) {
             return Err(Error::invalid(
                 "environment.working_directory is an absolute path below /",
             ));
@@ -413,7 +413,7 @@ impl Validate for File {
             validate_sleep_after(self.dev.sleep_after_ms)?;
         }
 
-        self.dev.standby.validate(self.dev.standby_every_ms)?;
+        self.dev.standby.check(self.dev.standby_every_ms)?;
 
         if self.sync.exclude.len() > MAX_EXCLUDES {
             return Err(Error::invalid(format!(

@@ -15,8 +15,6 @@ pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 pub const MAX_ENTRIES: usize = copy::MAX_ENTRIES;
 
-const RESERVED: [&str; 4] = ["/dev", "/proc", "/sys", "/run/capsid"];
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -91,7 +89,7 @@ impl FromStr for Mount {
 // The guest publishes a bundle into an existing parent directory, so the
 // target names a new or replaceable directory below one.
 fn validate_target(target: &str) -> Result<()> {
-    if !path::is_guest_target(target, &RESERVED) {
+    if !path::is_guest_target(target) {
         return Err(Error::invalid("invalid or reserved bundle target"));
     }
     Ok(())

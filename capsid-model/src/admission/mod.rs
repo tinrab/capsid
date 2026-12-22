@@ -99,9 +99,14 @@ fn default_timeout_ms() -> u32 {
 impl Validate for HookSpec {
     fn validate(&self) -> Result<()> {
         if self.operations.is_empty() {
-            return Err(Error::invalid(
-                "a hook applies to at least one of deploy, create, and run",
-            ));
+            let names = Operation::ALL
+                .iter()
+                .map(|operation| operation.as_str())
+                .collect::<Vec<_>>();
+            return Err(Error::invalid(format!(
+                "a hook applies to at least one of {}",
+                names.join(", ")
+            )));
         }
 
         range::check(

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, PreparationId, ProjectId, RegistryReference, RequestId, Result, Runtime,
-    project::Share, script::HOST_IMAGE, worker::CleanupState,
+    project::Share, script::HOST_IMAGE, versions, worker::CleanupState,
 };
 
 // The image `capsid build` runs, imported into the building project.
@@ -68,7 +68,7 @@ impl ConversionKey {
         let recipe = serde_json::json!({
             "manifest":manifest,"assets":assets,"platform":"linux/amd64",
             "preparer":PREPARER,"builder_protocol":BUILDER_VERSION,
-            "guest_protocol":GUEST_PROTOCOL,"prepared_schema":3,
+            "guest_protocol":GUEST_PROTOCOL,"prepared_schema":versions::PREPARED_IMAGE,
             "block_size":BLOCK_SIZE,"min_output_mib":MIN_OUTPUT_MIB,"max_output_mib":MAX_OUTPUT_MIB
         });
         Ok(Self(ContentDigest::of(&serde_json::to_vec(&recipe)?)))
