@@ -6,4 +6,4 @@ mod listener;
 pub mod storage;
 
 pub use controller::Controller;
-pub use listener::{Attempt, AttemptGateway, Peer, listen};
+pub use listener::{Attempt, AttemptGateway, GatewayService, Peer};

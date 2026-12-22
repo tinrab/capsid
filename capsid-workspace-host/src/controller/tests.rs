@@ -2,11 +2,12 @@ use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
-    Instance, InstanceSpec, RequestId, Runtime, Standby, Valid, VolumeMount,
+    Instance, InstanceSpec, RequestId, Valid, VolumeMount,
+    testing::instance_spec,
     volume::{self, Filesystem},
     workspace::{CreateRequest, Quota, STORAGE_TARGET},
 };
-use capsid_store::testing::{self, new_instance, node, valid_name};
+use capsid_store::testing::{new_instance, node, valid_name};
 
 use super::*;
 
@@ -32,46 +33,14 @@ pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
         .create_instance(new_instance(
             RequestId::new(),
             InstanceSpec {
-                datasets: Vec::new(),
-                tags: Default::default(),
-                image_mib: 0,
-                lifetime_ms: None,
-                sleep_after_ms: None,
-                standby: Standby::None,
-                standby_every_ms: None,
-                bundles: Vec::new(),
-                runtime: Runtime::Firecracker,
-                workspaces: Vec::new(),
                 name: valid_name("storage"),
-                image: testing::image_id('0'),
                 argv: vec!["/bin/capsid-workspace".into()],
-                environment: Default::default(),
-                process: Default::default(),
-                resources: Default::default(),
-                private_network: None,
-                secrets: Default::default(),
-                ledgers: Default::default(),
-                buckets: Default::default(),
-                kms: Default::default(),
-                ca: Default::default(),
-                children: None,
-                restart: Default::default(),
-                auto_remove: false,
                 mounts: vec![VolumeMount {
                     volume: volume.id,
                     target: STORAGE_TARGET.into(),
                     read_only: false,
                 }],
-                egress: Default::default(),
-                published_ports: Vec::new(),
-                exposed_ports: Vec::new(),
-                events: Default::default(),
-                functions: Default::default(),
-                durables: Default::default(),
-                identity: Default::default(),
-                placement: Default::default(),
-                priority: Default::default(),
-                preemptible: false,
+                ..instance_spec()
             },
         ))?
         .instance;

@@ -9,7 +9,7 @@ use capsid_cluster_registry::placement::require_online_worker;
 use capsid_error::{Error, Result};
 use capsid_host::{
     StateRoot,
-    net::{self, Upgrade, hop, relay_until_eof},
+    net::{self, Upgrade, body, hop, relay_until_eof},
 };
 use capsid_model::NodeId;
 use capsid_placement::node::Capability;
@@ -20,10 +20,8 @@ use capsid_protocol::{
 };
 use capsid_runtime::Channel;
 use capsid_store::ControllerStore;
-use http_body_util::{BodyExt as _, Full, Limited};
+use http_body_util::{BodyExt as _, Limited};
 use hyper::{
-    body::Bytes,
-    client::conn::http1,
     http::{self, Request},
     upgrade::OnUpgrade,
 };
@@ -31,7 +29,7 @@ use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    task, time,
+    time,
 };
 
 use crate::controller::grants::spec;
@@ -53,6 +51,7 @@ pub const PROTOCOL: &str = "capsid-workspace-v1";
 #[serde(deny_unknown_fields)]
 pub struct Plan {
     pub target: Target,
+
     pub authority: GrantSpec,
 }
 
@@ -139,29 +138,16 @@ pub fn relay<C, F>(
     });
 }
 
-struct Handshake(task::JoinHandle<()>);
-
-impl Drop for Handshake {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-pub async fn http_open<T>(stream: T, path: &str, body: &impl Serialize) -> Result<Attachment>
+pub async fn http_open<T>(stream: T, path: &str, request: &impl Serialize) -> Result<Attachment>
 where
     T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let bytes = serde_json::to_vec(body)?;
+    let bytes = serde_json::to_vec(request)?;
     if bytes.len() > MAX_MESSAGE_BYTES {
         return Err(Error::invalid("workspace source request exceeds bound"));
     }
 
-    let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
-        .await
-        .map_err(|error| Error::internal("workspace data handshake failed").with_source(error))?;
-    let _handshake = Handshake(task::spawn(async move {
-        let _ = connection.with_upgrades().await;
-    }));
+    let mut sender = net::handshake(stream).await?;
     let request = net::upgrade_request(
         Request::builder()
             .method("POST")
@@ -169,7 +155,7 @@ where
             .header("host", "capsid"),
         PROTOCOL,
     )
-    .body(Full::new(Bytes::from(bytes)))
+    .body(body::full(bytes))
     .map_err(|error| Error::internal("workspace data request is invalid").with_source(error))?;
     match net::upgrade(&mut sender, request, PROTOCOL).await? {
         Upgrade::Switched(upgraded) => Ok(Box::new(upgraded)),

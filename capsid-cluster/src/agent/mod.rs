@@ -36,7 +36,7 @@ use capsid_recovery as recovery;
 use capsid_runtime::Drivers;
 use capsid_worker::{Host, HostBudget, Worker, WorkerConfig};
 use capsid_worker_journal::WorkerJournal;
-use capsid_workspace_host::gateway as workspace;
+use capsid_workspace_host::{GatewayService, gateway as workspace};
 pub use host::HostWorker;
 use peer_ingress::PeerIngress;
 use serde::{Deserialize, Serialize};
@@ -591,8 +591,8 @@ struct Services {
     link: MemberLink,
     worker: Enrolled,
     egress: capsid_egress_authority::Authority,
-    workspace_gateway: workspace::Service,
-    guest_gateway: guest::Service,
+    workspace_gateway: GatewayService,
+    guest_gateway: GatewayService,
     shards: Shards,
     claims: ServiceTask<Error>,
     delivery: Delivery,
@@ -614,7 +614,7 @@ impl Services {
         let (root, mode) = (host.root.clone(), host.mode);
         let egress = capsid_egress_authority::Authority::start(root.clone(), link.clone())?;
         let workspace_gateway =
-            workspace::Service::start(root.clone(), mode, workspaces::connector(root.clone()));
+            workspace::start(root.clone(), mode, workspaces::connector(root.clone()));
         let streams = Streams::default();
         let shards = Shards::new(root.clone(), Arc::new(ReplicaPeers::new(root.clone())));
         let session = watch::Sender::new(None);
@@ -638,7 +638,7 @@ impl Services {
         };
 
         let calls = CallCounter::default();
-        let guest_gateway = guest::Service::start(
+        let guest_gateway = guest::start(
             root.clone(),
             mode,
             link.clone(),

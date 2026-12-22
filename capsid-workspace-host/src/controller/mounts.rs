@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, sync::Arc, time::Instant};
+use std::{collections::BTreeSet, sync::Arc};
 
 use capsid_attachment::{Broker, Operation, Target};
 use capsid_controller::Context;
@@ -31,15 +31,18 @@ enum Action {
 #[derive(Clone)]
 struct Work {
     attachment: Attachment,
+
     binding: workspace::Mount,
+
     target: Target,
+
     action: Action,
 }
 
 pub(crate) struct Controller {
     broker: Arc<Broker>,
+
     tasks: Tasks<WorkspaceAttachmentId, Work, Observation>,
-    next: BTreeMap<WorkspaceAttachmentId, Instant>,
 }
 
 impl Controller {
@@ -47,26 +50,19 @@ impl Controller {
         Self {
             broker,
             tasks: Tasks::new(handle),
-            next: BTreeMap::new(),
         }
     }
 
     pub(crate) fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
         self.collect(context)?;
         let values = context.store.list_reconciling_workspace_attachments()?;
-        self.next
-            .retain(|id, _| values.iter().any(|value| value.id == *id));
-        if values.is_empty() {
-            return Ok(());
-        }
-
-        let start = self.tasks.first(values.len());
-        for index in 0..values.len() {
+        let retained: BTreeSet<_> = values.iter().map(|value| value.id).collect();
+        self.tasks.retain(|id| retained.contains(id));
+        for position in self.tasks.round(values.len()) {
             if self.tasks.len() >= MAX_PENDING {
                 break;
             }
 
-            let position = (start + index) % values.len();
             let value = context
                 .store
                 .find_workspace_attachment(values[position].id)?;
@@ -120,17 +116,13 @@ impl Controller {
                 )?;
             }
 
-            self.next.insert(id, context.now + RETRY_DELAY);
+            self.tasks.delay(id, context.now + RETRY_DELAY);
         }
         Ok(())
     }
 
     fn due(&self, context: &Context<'_>, value: &Attachment) -> bool {
-        !self.tasks.contains(&value.id)
-            && self
-                .next
-                .get(&value.id)
-                .is_none_or(|next| *next <= context.now)
+        self.tasks.ready(&value.id, context.now)
             && !self
                 .tasks
                 .works()
@@ -166,7 +158,7 @@ impl Controller {
         let root = context.root.to_owned();
         self.tasks
             .spawn(id, work, "workspace guest operation", async move {
-                run(&selected, broker, &root).await
+                run(&selected, &broker, &root).await
             });
     }
 }
@@ -208,7 +200,7 @@ fn action(context: &mut Context<'_>, value: &Attachment) -> Result<Option<Action
     Ok(None)
 }
 
-async fn run(work: &Work, broker: Arc<Broker>, root: &StateRoot) -> Result<Observation> {
+async fn run(work: &Work, broker: &Arc<Broker>, root: &StateRoot) -> Result<Observation> {
     let result = perform(work, broker).await?;
     let name = match work.action {
         Action::Mount => Some("workspace_mount_reply"),
@@ -221,7 +213,7 @@ async fn run(work: &Work, broker: Arc<Broker>, root: &StateRoot) -> Result<Obser
     Ok(result)
 }
 
-async fn control(work: &Work, broker: Arc<Broker>, action: GuestAction) -> Result<GuestResult> {
+async fn control(work: &Work, broker: &Arc<Broker>, action: GuestAction) -> Result<GuestResult> {
     let request_id = format!("workspace-{}", work.attachment.execution.id);
     let operation = Operation::WorkspaceClient { request_id, action };
     let mut channel = broker.open(work.target.clone(), operation).await?;
@@ -233,69 +225,11 @@ enum Observation {
     Mount(MountStatus),
 }
 
-async fn perform(work: &Work, broker: Arc<Broker>) -> Result<Observation> {
-    if matches!(work.action, Action::Probe) {
-        if matches!(
-            control(work, broker, GuestAction::Capabilities).await?,
-            GuestResult::Capabilities {
-                workspace_mounts: true
-            }
-        ) {
-            return Ok(Observation::Capable);
-        }
-        return Err(Error::unsupported(
-            "guest runtime does not support dynamic workspace mounts",
-        ));
-    }
-
-    if let Action::Unmount { force } = work.action {
-        let current = control(
-            work,
-            Arc::clone(&broker),
-            GuestAction::WorkspaceMountStatus {
-                grant: work.binding.grant,
-            },
-        )
-        .await?;
-        if let GuestResult::WorkspaceMount {
-            version: VERSION,
-            status,
-        } = current
-        {
-            if status.binding != work.binding {
-                return Err(Error::denied(
-                    "guest cleanup status changed the accepted mount",
-                ));
-            }
-
-            if status.state == workspace::MountState::Detached
-                || (status.state == workspace::MountState::Detaching && !force)
-            {
-                return Ok(Observation::Mount(status));
-            }
-            if status.state == workspace::MountState::Busy {
-                // Retry cleanup without discarding the busy observation. The
-                // unmount request itself returns Detaching before its child
-                // can report EBUSY to init.
-                let _ = control(
-                    work,
-                    broker,
-                    GuestAction::WorkspaceUnmount {
-                        grant: work.binding.grant,
-                        force,
-                    },
-                )
-                .await?;
-                return Ok(Observation::Mount(status));
-            }
-        }
-    }
-
+async fn perform(work: &Work, broker: &Arc<Broker>) -> Result<Observation> {
     let action = match work.action {
-        Action::Probe => {
-            return Err(Error::internal(
-                "workspace capability probe has no mount action",
-            ));
+        Action::Probe => return probe(work, broker).await,
+        Action::Unmount { force } => {
+            return unmount(work, broker, force).await.map(Observation::Mount);
         }
         Action::Mount => GuestAction::WorkspaceMount {
             binding: work.binding.clone(),
@@ -303,17 +237,51 @@ async fn perform(work: &Work, broker: Arc<Broker>) -> Result<Observation> {
         Action::Inspect => GuestAction::WorkspaceMountStatus {
             grant: work.binding.grant,
         },
-        Action::Unmount { force } => GuestAction::WorkspaceUnmount {
-            grant: work.binding.grant,
-            force,
-        },
     };
+    request(work, broker, action).await.map(Observation::Mount)
+}
+
+async fn probe(work: &Work, broker: &Arc<Broker>) -> Result<Observation> {
+    match control(work, broker, GuestAction::Capabilities).await? {
+        GuestResult::Capabilities {
+            workspace_mounts: true,
+        } => Ok(Observation::Capable),
+        _ => Err(Error::unsupported(
+            "guest runtime does not support dynamic workspace mounts",
+        )),
+    }
+}
+
+// Asks for the unmount unless the guest is done with it or already at it.
+async fn unmount(work: &Work, broker: &Arc<Broker>, force: bool) -> Result<MountStatus> {
+    let grant = work.binding.grant;
+    let current = request(work, broker, GuestAction::WorkspaceMountStatus { grant }).await?;
+    if current.binding != work.binding {
+        return Err(Error::denied(
+            "guest cleanup status changed the accepted mount",
+        ));
+    }
+
+    let detaching = current.state == workspace::MountState::Detaching;
+    if current.state == workspace::MountState::Detached || detaching && !force {
+        return Ok(current);
+    }
+
+    let asked = request(work, broker, GuestAction::WorkspaceUnmount { grant, force }).await?;
+    // The unmount answers Detaching before its child can report EBUSY to
+    // init, so a retry keeps the busy observation.
+    if current.state == workspace::MountState::Busy {
+        return Ok(current);
+    }
+    Ok(asked)
+}
+
+async fn request(work: &Work, broker: &Arc<Broker>, action: GuestAction) -> Result<MountStatus> {
     match control(work, broker, action).await? {
         GuestResult::WorkspaceMount {
             version: VERSION,
             status,
-        } => Ok(Observation::Mount(status)),
-        GuestResult::Error { category, message } => Err(Error::failure(category, message)),
+        } => Ok(status),
         _ => Err(Error::internal(
             "guest returned a different workspace mount protocol",
         )),

@@ -2,25 +2,18 @@ use std::{pin::Pin, sync::Arc, time::Duration};
 
 use capsid_attachment::{MAX_DATA_STREAMS, workspace::Source};
 use capsid_client::Attachment;
-use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
-use capsid_host::{ServiceTask, StateRoot, net, with_deadline};
+use capsid_host::{StateRoot, net, with_deadline};
 use capsid_model::{Instance, RuntimeMode, cluster::WorkerSession};
 use capsid_protocol::{
     VERSION,
     ports::WORKSPACE_CLIENT,
     workspace::{self, ClientRequest, DataResponse},
 };
-use capsid_worker::InstanceFeed;
-use tokio::{
-    io::{AsyncReadExt as _, AsyncWriteExt as _},
-    net::UnixStream,
-    sync::watch,
-};
+use tokio::{net::UnixStream, sync::watch};
 
 use crate::{
-    conversion::to_usize,
-    listener::{Attempt, AttemptGateway, Peer, listen},
+    listener::{Attempt, AttemptGateway, GatewayService, Peer},
     storage,
 };
 
@@ -28,53 +21,24 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(8);
 
 const MAX_LISTENERS: usize = 128;
 
-const MAX_SOURCE_FRAME_BYTES: usize = 4096;
-
 pub type Connection = Pin<Box<dyn Future<Output = Result<Attachment>> + Send>>;
 
 // Opens a workspace data stream through the cluster for a worker's session.
 pub type Connector = Arc<dyn Fn(WorkerSession, Source) -> Connection + Send + Sync>;
 
-pub struct Service {
-    handle: InstanceFeed,
-    session: watch::Sender<Option<WorkerSession>>,
-    task: ServiceTask<Error>,
-}
-
-impl Service {
-    pub fn start(root: StateRoot, mode: RuntimeMode, connect: Connector) -> Self {
-        let (session, current) = watch::channel(None);
-        let gateway = Gateway {
-            root: root.clone(),
-            connect,
-            session: current,
-        };
-        let (handle, task) = listen(root, mode, Arc::new(gateway), MAX_DATA_STREAMS);
-        Self {
-            handle,
-            session,
-            task,
-        }
-    }
-
-    pub fn handle(&self) -> InstanceFeed {
-        self.handle.clone()
-    }
-
-    pub fn update(&self, session: Option<WorkerSession>) {
-        self.session.send_replace(session);
-    }
-
-    pub async fn shutdown(self) {
-        if let Err(error) = self.task.shutdown().await {
-            diagnostic::error!("workspace gateway: {}", error.report());
-        }
-    }
+pub fn start(root: StateRoot, mode: RuntimeMode, connect: Connector) -> GatewayService {
+    GatewayService::start(root.clone(), mode, MAX_DATA_STREAMS, |session| Gateway {
+        root,
+        connect,
+        session,
+    })
 }
 
 struct Gateway {
     root: StateRoot,
+
     connect: Connector,
+
     session: watch::Receiver<Option<WorkerSession>>,
 }
 
@@ -103,15 +67,8 @@ impl AttemptGateway for Gateway {
 }
 
 async fn forward(gateway: &Gateway, attempt: &Attempt, mut guest: UnixStream) -> Result<()> {
-    let opened = with_deadline(OPEN_TIMEOUT, "workspace source admission", async {
-        let count = to_usize(guest.read_u32().await?, "workspace source frame")?;
-        if count == 0 || count > MAX_SOURCE_FRAME_BYTES {
-            return Err(Error::invalid("invalid workspace source frame"));
-        }
-
-        let mut bytes = vec![0; count];
-        guest.read_exact(&mut bytes).await?;
-        let request: ClientRequest = serde_json::from_slice(&bytes)?;
+    let mut backend = with_deadline(OPEN_TIMEOUT, "workspace source admission", async {
+        let request: ClientRequest = net::read_frame(&mut guest).await?;
         if request.version != VERSION {
             return Err(Error::unsupported("unsupported workspace source protocol"));
         }
@@ -130,17 +87,12 @@ async fn forward(gateway: &Gateway, attempt: &Attempt, mut guest: UnixStream) ->
         let session = (*gateway.session.borrow())
             .ok_or_else(|| Error::busy("workspace source worker is disconnected"))?;
         let stream = (gateway.connect)(session, source).await?;
-        let mut response = Vec::new();
-        capsid_protocol::write_frame(
-            &mut response,
-            &DataResponse::Connected {
-                grant: source.grant,
-            },
-        )?;
-        guest.write_all(&response).await?;
+        let response = DataResponse::Connected {
+            grant: source.grant,
+        };
+        net::write_frame(&mut guest, &response).await?;
         Ok::<_, Error>(stream)
     })
     .await??;
-    let mut backend = opened;
     Ok(net::relay_until_eof(&mut guest, &mut backend).await?)
 }

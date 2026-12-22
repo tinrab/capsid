@@ -2297,6 +2297,7 @@ dependencies = [
  "capsid-runtime",
  "capsid-store",
  "capsid-worker",
+ "futures-util",
  "http-body-util",
  "hyper",
  "hyper-util",

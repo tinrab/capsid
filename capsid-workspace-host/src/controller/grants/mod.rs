@@ -1,8 +1,4 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use capsid_attachment::{Broker, Target};
 use capsid_controller::Context;
@@ -34,17 +30,22 @@ enum Action {
 #[derive(Clone)]
 struct Work {
     attachment: Attachment,
+
     storage: InstanceId,
+
     current_storage_attempt: AttemptId,
+
     issued_storage_attempt: AttemptId,
+
     target: Target,
+
     action: Action,
 }
 
 pub(crate) struct Controller {
     broker: Arc<Broker>,
+
     tasks: Tasks<WorkspaceAttachmentId, Work, StorageResult>,
-    next: BTreeMap<WorkspaceAttachmentId, Instant>,
 }
 
 fn running(instance: &Instance) -> bool {
@@ -78,7 +79,6 @@ impl Controller {
         Self {
             broker,
             tasks: Tasks::new(handle),
-            next: BTreeMap::new(),
         }
     }
 
@@ -87,20 +87,15 @@ impl Controller {
         observe_terminations(context)?;
         let values = context.store.list_reconciling_workspace_attachments()?;
         let retained: BTreeSet<_> = values.iter().map(|value| value.id).collect();
-        self.next.retain(|id, _| retained.contains(id));
-        if values.is_empty() {
-            return Ok(());
-        }
-
-        let start = self.tasks.first(values.len());
+        self.tasks.retain(|id| retained.contains(id));
+        let round = self.tasks.round(values.len());
         // Revoke and new grant work precedes periodic status reads.
         for priority in 0..3 {
-            for index in 0..values.len() {
+            for position in round.clone() {
                 if self.tasks.len() >= CAPACITY {
                     return Ok(());
                 }
 
-                let position = (start + index) % values.len();
                 let (value, storage) = self.settle(context, values[position].id)?;
                 if self.due(context, &value, &storage, priority) {
                     self.tasks.advance(position);
@@ -128,7 +123,7 @@ impl Controller {
             } else {
                 RETRY_DELAY
             };
-            self.next.insert(id, context.now + delay);
+            self.tasks.delay(id, context.now + delay);
         }
         Ok(())
     }
@@ -152,7 +147,7 @@ impl Controller {
             )
         {
             store.begin_workspace_revocation(value.id, value.execution.id)?;
-            self.next.remove(&value.id);
+            self.tasks.end_delay(&value.id);
             value = store.find_workspace_attachment(value.id)?;
         }
 
@@ -162,7 +157,7 @@ impl Controller {
             && running(&client)
         {
             if store.renew_workspace_execution(value.id, value.execution.id, client.attempt)? {
-                self.next.remove(&value.id);
+                self.tasks.end_delay(&value.id);
                 value = store.find_workspace_attachment(value.id)?;
             } else {
                 store.block_workspace_attachment(
@@ -184,11 +179,7 @@ impl Controller {
         priority: u8,
     ) -> bool {
         grant_priority(value.execution.grant) == Some(priority)
-            && !self.tasks.contains(&value.id)
-            && self
-                .next
-                .get(&value.id)
-                .is_none_or(|until| context.now >= *until)
+            && self.tasks.ready(&value.id, context.now)
             && !self.tasks.works().any(|work| work.storage == storage.id)
     }
 
@@ -213,7 +204,7 @@ impl Controller {
                     value.execution.grant,
                     reason::of(&error),
                 )?;
-                self.next.insert(value.id, context.now + RETRY_DELAY);
+                self.tasks.delay(value.id, context.now + RETRY_DELAY);
                 return Ok(());
             }
         };
@@ -270,12 +261,10 @@ fn grant_priority(grant: Grant) -> Option<u8> {
 fn revoke_required(value: &Attachment, client: &Instance, storage: &Instance) -> bool {
     let changed = client.attempt != value.execution.attempt
         || client.desired != DesiredState::Running
+        || client.observed.ended()
         || matches!(
             client.observed,
-            ObservedState::Stopped { .. }
-                | ObservedState::Failed { .. }
-                | ObservedState::Deleting
-                | ObservedState::Removed
+            ObservedState::Deleting | ObservedState::Removed
         )
         || issued(value.execution.grant).is_some_and(|attempt| attempt != storage.attempt);
     changed

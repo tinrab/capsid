@@ -2,11 +2,7 @@ pub(crate) mod grants;
 mod mounts;
 mod tasks;
 
-use std::{
-    collections::BTreeMap,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use capsid_attachment::{
     self as attachment, Access, Broker, Operation, Target, workspace::check_instance,
@@ -48,15 +44,19 @@ enum Side {
 #[derive(Clone)]
 struct Work {
     workspace: Workspace,
+
     attempt: AttemptId,
+
     target: Target,
 }
 
 pub struct Controller {
     broker: Arc<Broker>,
+
     tasks: Tasks<WorkspaceId, Work, StorageResult>,
-    retry: BTreeMap<WorkspaceId, Instant>,
+
     grants: grants::Controller,
+
     mounts: mounts::Controller,
 }
 
@@ -67,7 +67,6 @@ impl Controller {
             mounts: mounts::Controller::new(handle.clone(), Arc::clone(&broker)),
             tasks: Tasks::new(handle),
             broker,
-            retry: BTreeMap::new(),
         }
     }
 
@@ -76,17 +75,13 @@ impl Controller {
         self.mounts.poll(context)?;
         self.collect(context)?;
         let values = context.store.list_changing_workspaces()?;
-        if values.is_empty() {
-            return Ok(());
-        }
-
-        let start = self.tasks.first(values.len());
-        for index in 0..values.len() {
+        let changing: BTreeSet<_> = values.iter().map(|value| value.id).collect();
+        self.tasks.retain(|id| changing.contains(id));
+        for position in self.tasks.round(values.len()) {
             if self.tasks.len() >= CAPACITY {
                 break;
             }
 
-            let position = (start + index) % values.len();
             let workspace = &values[position];
             if self.ready(context, workspace) {
                 self.tasks.advance(position);
@@ -105,7 +100,7 @@ impl Controller {
                     work.attempt,
                     reason::of(&error),
                 )?;
-                self.retry.insert(id, context.now + RETRY_DELAY);
+                self.tasks.delay(id, context.now + RETRY_DELAY);
             }
         }
         Ok(())
@@ -113,11 +108,7 @@ impl Controller {
 
     fn ready(&self, context: &Context<'_>, workspace: &Workspace) -> bool {
         matches!(workspace.state, State::Creating | State::Deleting { .. })
-            && !self.tasks.contains(&workspace.id)
-            && self
-                .retry
-                .get(&workspace.id)
-                .is_none_or(|until| context.now >= *until)
+            && self.tasks.ready(&workspace.id, context.now)
             && !self
                 .tasks
                 .works()
@@ -141,7 +132,7 @@ impl Controller {
                     instance.attempt,
                     reason::of(&error),
                 )?;
-                self.retry.insert(workspace.id, context.now + RETRY_DELAY);
+                self.tasks.delay(workspace.id, context.now + RETRY_DELAY);
                 return Ok(());
             }
         };
@@ -258,7 +249,7 @@ fn apply(store: &mut ControllerStore, work: &Work, result: StorageResult) -> Res
             return Err(Error::failure(category, message));
         }
         _ => {
-            return Err(Error::invalid(
+            return Err(Error::internal(
                 "workspace receipt differs from the accepted allocation",
             ));
         }
