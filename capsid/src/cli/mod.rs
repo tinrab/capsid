@@ -316,12 +316,12 @@ pub(crate) enum DaemonCommands {
     Whoami,
 
     #[command(
-        about = "Mutating API requests in the selected project, or with --all-projects in every project: who sent them, to which route, and how they ended"
+        about = "List the mutating API requests in the selected project, or with --all-projects in every project: who sent them, to which route, and how they ended"
     )]
     Activity(activity::ActivityArgs),
 
     #[command(
-        about = "Changes to instances, workloads, job runs, pending runs, volumes, durable sandboxes, and job groups, in commit order; --follow keeps printing them as they happen"
+        about = "List the changes to the records of the selected project, in commit order; --follow keeps printing them as they happen"
     )]
     Events(events::EventsArgs),
 
@@ -343,7 +343,7 @@ pub(crate) enum DaemonCommands {
     #[command(about = "Show the limits of this daemon's cluster")]
     Limits,
 
-    #[command(about = "What the selected project used, or every project with --all-projects")]
+    #[command(about = "Show what the selected project used, or every project with --all-projects")]
     Usage(usage::UsageArgs),
 
     #[command(

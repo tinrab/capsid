@@ -55,7 +55,7 @@ pub(crate) struct LoginArgs {
 #[derive(Subcommand)]
 pub(crate) enum Command {
     #[command(
-        about = "Your own sessions, or everyone's in the selected project where you hold session.read"
+        about = "List your own sessions, or everyone's in the selected project where you hold session.read"
     )]
     Ls,
 

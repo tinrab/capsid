@@ -195,13 +195,17 @@ impl Request for Revisions {
 
 pub(crate) struct JobRuns {
     pub target: String,
+
+    pub after: Option<String>,
 }
 
 impl Request for JobRuns {
-    type Reply = Vec<Run>;
+    type Reply = Page<Run>;
 
-    fn run(self, context: Context<'_>) -> Result<Vec<Run>> {
-        Ok(context.store.list_job_runs(&self.target)?)
+    fn run(self, context: Context<'_>) -> Result<Page<Run>> {
+        Ok(context
+            .store
+            .page_job_runs(&self.target, self.after.as_deref())?)
     }
 }
 

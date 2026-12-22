@@ -12,7 +12,7 @@ import subprocess
 import uuid
 
 from acceptance_arguments import LAYOUT, suite_parser
-from acceptance_http import fetch_ready, listening, unused_port
+from acceptance_http import fetch_ready, free_endpoint, listening, unused_port
 from acceptance_network import command, reenter_namespace
 from acceptance_process import stop, terminal
 from acceptance_suite import suite
@@ -282,7 +282,7 @@ def bring_up(mesh):
     """The controller, both workers, and the attachment proxy."""
     session = mesh.session
     session.start()
-    endpoint = f"127.0.0.1:{unused_port()}"
+    endpoint = free_endpoint()
     config = ("--peer-config", mesh.controller.config)
     cluster = session.json("cluster", "init", "--endpoint", endpoint, *config)
     assert cluster["control_transport"] == "libp2p", cluster

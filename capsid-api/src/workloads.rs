@@ -83,8 +83,16 @@ async fn revisions(
     state.reply(control::Revisions { target }).await
 }
 
-async fn runs(state: ApiState, Path(target): Path<String>) -> Result<Json<Vec<Run>>> {
-    state.reply(control::JobRuns { target }).await
+async fn runs(
+    state: ApiState,
+    Path(target): Path<String>,
+    Query(query): Query<PageQuery>,
+) -> Result<Listed<Run>> {
+    let after = query.after;
+    state
+        .call(control::JobRuns { target, after })
+        .await
+        .map(Listed)
 }
 
 async fn run(state: ApiState, Path((target, run)): Path<(String, JobRunId)>) -> Result<Json<Run>> {

@@ -196,6 +196,13 @@ impl FromStr for ProjectTarget {
     }
 }
 
+impl ProjectTarget {
+    // As it was written, for a request's body or query.
+    pub(crate) fn into_named(self) -> String {
+        self.0
+    }
+}
+
 impl fmt::Display for ProjectTarget {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&route::project_target(&self.0))

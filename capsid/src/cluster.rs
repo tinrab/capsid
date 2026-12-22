@@ -88,7 +88,7 @@ pub(crate) enum DaemonCommand {
     #[command(subcommand, about = "Addresses that several edges serve")]
     Address(address::Command),
 
-    #[command(about = "The SSH gateway's host key as a line of OpenSSH's known_hosts")]
+    #[command(about = "Show the SSH gateway's host key as a line of OpenSSH's known_hosts")]
     SshHostKey(SshHostKeyArgs),
 
     Peers,

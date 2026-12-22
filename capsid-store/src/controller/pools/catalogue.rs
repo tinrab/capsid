@@ -37,7 +37,7 @@ const LIST_POOLS: &str = concat!(
 
 const INSERT_POOL: &str = "
     INSERT INTO sandbox_pools (id, name, record, project)
-    VALUES (?1, ?2, ?3, json_extract(?3, '$.project'))";
+    VALUES (?1, ?2, ?3, ?4)";
 
 impl ControllerStore {
     pub fn list_pools(&self) -> Result<Vec<Pool>> {
@@ -126,7 +126,12 @@ impl ControllerStore {
             records::execute(
                 &tx,
                 INSERT_POOL,
-                params![record.id, record.spec.name, records::encode(&record)?],
+                params![
+                    record.id,
+                    record.spec.name,
+                    records::encode(&record)?,
+                    record.project
+                ],
             )?;
             events::record(&tx, None, &record, now)?;
             record

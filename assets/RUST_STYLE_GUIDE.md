@@ -114,7 +114,8 @@ Where older code differs, change it to match when you touch it.
   Records, requests, replies, and wire messages use `deny_unknown_fields`; only a document that another party writes, such as a registry's or an OIDC provider's, leaves it out, with a comment that says whose it is.
   Byte fields in JSON are base64 strings, serialized with the `capsid_core::encoding` module.
   String types serialize with `#[serde(try_from = "String", into = "String")]`, and serde default functions are named `default_<field>`.
-  A stored record carries a `schema_version` field and is read through `capsid_host::read_record` and the `Versioned` trait; its boot field is `host_boot_id`.
+  A stored record carries a `schema_version` field and is read through `capsid_host::read_record` and the `Versioned` trait.
+  A record of a process holds a `ProcessOnBoot`; one that only a boot ends names that boot in `host_boot_id`.
 - **SQL.** Statements are named constants (`PUT_X`, `INSERT_X`, `UPDATE_X`, `DELETE_X`, `X_BY_ID`, `LIST_X`), except `PRAGMA` and transaction statements, and run through `capsid_database::records`; schemas live in `.sql` files beside their owner, loaded with `include_str!`.
   An `INSERT` names its columns and binds each one, instead of reading it back out of the record with `json_extract`.
   `u64` and `NonZeroU64` bind directly through rusqlite's `fallible_uint`, and caps compared with `records::count` are `u64`.

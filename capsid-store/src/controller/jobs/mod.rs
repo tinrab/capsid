@@ -1,4 +1,8 @@
-use capsid_database::{Resource, Result, StoreError, records, target::Target};
+use capsid_database::{
+    Resource, Result, StoreError,
+    records::{self, Page},
+    target::Target,
+};
 use capsid_model::{
     DesiredState, Instance, InstanceId, JobRunId, ObservedState, OperationKind, RequestId,
     WorkloadId,
@@ -37,7 +41,13 @@ const INSERT_JOB_RUN: &str = "
     INSERT INTO job_runs (id, workload, state, record)
     VALUES (?1, ?2, json_extract(?3, '$.state.kind'), ?3)";
 
-const LIST_JOB_RUNS: &str = "SELECT record FROM job_runs WHERE workload = ?1 ORDER BY rowid";
+// Pages in the order the runs started. The runs of a workload are only removed
+// together, so the run a page ended at is still there for the next one.
+const PAGE_JOB_RUNS: &str = "
+    SELECT id, record FROM job_runs
+    WHERE workload = ?1
+        AND (?2 IS NULL OR rowid > (SELECT rowid FROM job_runs WHERE id = ?2))
+    ORDER BY rowid";
 
 pub(crate) fn find(connection: &Connection, id: JobRunId) -> Result<Run> {
     records::find(connection, JOB_RUN_BY_ID, [id], Resource::JobRun, id)
@@ -348,7 +358,11 @@ impl ControllerStore {
         Ok(run)
     }
 
-    pub fn list_job_runs(&self, target: impl Into<Target<WorkloadId>>) -> Result<Vec<Run>> {
+    pub fn page_job_runs(
+        &self,
+        target: impl Into<Target<WorkloadId>>,
+        after: Option<&str>,
+    ) -> Result<Page<Run>> {
         let tx = self.connection.snapshot()?;
         let workload = named::find_named::<Workload>(&tx, self.scope, target)?;
         if workload.job.is_none() {
@@ -357,7 +371,7 @@ impl ControllerStore {
             ));
         }
 
-        records::list(&tx, LIST_JOB_RUNS, [workload.id])
+        records::page(&tx, PAGE_JOB_RUNS, params![workload.id, after])
     }
 
     pub fn get_job_submission(&self, id: RequestId) -> Result<Option<JobRunId>> {

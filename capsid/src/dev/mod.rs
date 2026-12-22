@@ -81,13 +81,13 @@ pub(crate) enum Command {
     #[command(about = "Stop an instance's box and services; --purge removes its project")]
     Down(instance::DownArgs),
 
-    #[command(about = "The instances below the current project")]
+    #[command(about = "List the instances below the current project")]
     Ls,
 
     #[command(about = "Push the working tree to an instance's box, then run a command there")]
     Exec(commands::ExecArgs),
 
-    #[command(about = "A shell in an instance's box, after a push")]
+    #[command(about = "Open a shell in an instance's box, after a push")]
     Shell(instance::InstanceArgs),
 
     #[command(about = "Push the working tree to an instance's box; --watch keeps pushing")]
@@ -96,7 +96,7 @@ pub(crate) enum Command {
     #[command(about = "Copy a path from an instance's box into the working tree")]
     Pull(commands::PullArgs),
 
-    #[command(about = "The box's changes to tracked files, as a patch")]
+    #[command(about = "Show the box's changes to tracked files, as a patch")]
     Diff(instance::InstanceArgs),
 
     #[command(about = "Forward ports of an instance's box to this machine's loopback")]

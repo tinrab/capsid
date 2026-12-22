@@ -292,7 +292,13 @@ fn test_job_deadline_is_observational_and_finished_data_requires_operator_cleanu
         ),
         Err(ref error) if error.is_busy()
     ));
-    assert_eq!(store.list_job_runs(workload.id.to_string())?.len(), 1);
+    assert_eq!(
+        store
+            .page_job_runs(workload.id.to_string(), None)?
+            .records
+            .len(),
+        1
+    );
     Ok(())
 }
 

@@ -66,7 +66,13 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     );
     cases.hidden(
         &[route::WORKLOAD_RUNS],
-        dispatch(workloads::JobRuns { target: web() }, &mut world.core),
+        dispatch(
+            workloads::JobRuns {
+                target: web(),
+                after: None,
+            },
+            &mut world.core,
+        ),
     );
     cases.hidden(
         &[route::WORKLOAD_RUN],

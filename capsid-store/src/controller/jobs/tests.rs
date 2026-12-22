@@ -385,7 +385,7 @@ fn test_group_cancellation_suppresses_an_already_accepted_retry_without_replacin
     assert!(!store.start_job(&run, instance.id, plan, &[candidate(node())], now)?);
     assert_eq!(store.find_instance(instance.id)?.attempt, instance.attempt);
     assert_eq!(store.inspect_job_group("group")?.occupied, 1);
-    assert_eq!(store.list_job_runs("batch")?.len(), 2);
+    assert_eq!(store.page_job_runs("batch", None)?.records.len(), 2);
     assert!(matches!(
         store
             .find_job_run("batch", initial.job.ok_or("missing initial run")?)?
@@ -457,6 +457,12 @@ fn test_grouped_retry_limit_rolls_back_new_run_and_preserves_original_receipts()
         };
         assert!(store.observe_job(&run, &finished, UnixMillis::now())?);
     }
+    let started = store.page_job_runs("batch", None)?.records;
+    let first = started.first().ok_or("missing run")?.id.to_string();
+    assert_eq!(
+        store.page_job_runs("batch", Some(&first))?.records,
+        started[1..]
+    );
     let rejected = RequestId::new();
     assert!(matches!(
         store.retry_job("batch", &retry(rejected), now),
@@ -464,7 +470,7 @@ fn test_grouped_retry_limit_rolls_back_new_run_and_preserves_original_receipts()
     ));
     assert_eq!(store.find_workload("batch")?, selected);
     assert_eq!(
-        len_u64(store.list_job_runs("batch")?.len()),
+        len_u64(store.page_job_runs("batch", None)?.records.len()),
         group::MAX_RETAINED_RUNS
     );
     assert!(
@@ -483,7 +489,11 @@ fn test_grouped_retry_limit_rolls_back_new_run_and_preserves_original_receipts()
     assert_eq!(store.get_job_submission(last_request)?, selected.job);
     assert_eq!(
         store.get_job_submission(deploy)?,
-        store.list_job_runs("batch")?.first().map(|run| run.id)
+        store
+            .page_job_runs("batch", None)?
+            .records
+            .first()
+            .map(|run| run.id)
     );
     Ok(())
 }
@@ -684,7 +694,7 @@ fn minute(index: u64) -> UnixMillis {
 }
 
 fn runs(store: &ControllerStore) -> Result<usize> {
-    Ok(store.list_job_runs("batch")?.len())
+    Ok(store.page_job_runs("batch", None)?.records.len())
 }
 
 #[test]

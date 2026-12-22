@@ -56,7 +56,7 @@ pub(crate) enum Command {
     },
 
     #[command(
-        about = "Relationships on one object, held by one subject, or else in the selected project"
+        about = "List the relationships on one object, held by one subject, or else in the selected project"
     )]
     Ls {
         #[arg(long, conflicts_with = "subject")]

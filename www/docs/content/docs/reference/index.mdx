@@ -55,8 +55,9 @@ Stopped ones don't count, but they keep their disk until you remove them.
 
 ## Request IDs
 
-Commands that change something print a request ID.
-If you don't know whether a command worked, because the connection dropped for example, run it again with `--request-id ID`.
+Commands that start or stop something, such as `run`, `deploy`, and `volume create`, print a request ID.
+Commands that only write or remove a record, such as `profile put`, print none, and you can run them again as they are.
+If a command printed one and you don't know whether it worked, because the connection dropped for example, run it again with `--request-id ID`.
 You get the first result back, and nothing happens twice.
 
 Capsid remembers a request ID for 24 hours.

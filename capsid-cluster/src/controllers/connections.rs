@@ -11,25 +11,27 @@ use capsid_cluster_protocol::{
 };
 use capsid_core::{len_u64, sync, units::bytes_usize};
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
+use capsid_host::{
+    StateRoot,
+    net::{self, body},
+};
 use capsid_identity::{Identity, SigningRequest};
 use capsid_model::{cluster::Role, time::UnixMillis};
 use capsid_raft::{BasicNode, MemberId, Request as RaftRequest, Response as RaftResponse};
-use http_body_util::{BodyExt, Full, Limited};
+use http_body_util::{BodyExt, Limited};
 use hyper::{
     body::Bytes,
-    client::conn::http1::{self, SendRequest},
+    client::conn::http1::SendRequest,
     http::{
         Request, StatusCode,
         header::{CONTENT_TYPE, HOST},
     },
 };
-use hyper_util::rt::TokioIo;
 use serde::Serialize;
 
 use crate::controllers::{controller_address, peer_info};
 
-type Sender = SendRequest<Full<Bytes>>;
+type Sender = SendRequest<body::Body>;
 
 // Controller client certificates outlive many Raft messages; reissue one shortly
 // before it expires.
@@ -143,12 +145,7 @@ impl ControllerConnections {
             &[],
         )
         .await?;
-        let (sender, connection) = http1::handshake(TokioIo::new(stream))
-            .await
-            .map_err(HttpError::from)?;
-        // Ends when either side closes the connection or drops its sender.
-        tokio::spawn(connection);
-        Ok(sender)
+        Ok(net::handshake(stream).await?)
     }
 
     fn credentials(&self, identity: &Identity) -> Result<capsid_identity::Issued> {
@@ -199,7 +196,7 @@ async fn exchange(
                 .uri(route.path())
                 .header(HOST, CLUSTER_HOST)
                 .header(CONTENT_TYPE, "application/json")
-                .body(Full::new(body))
+                .body(body::full(body))
                 .map_err(HttpError::from)?;
             let response = sender
                 .send_request(request)

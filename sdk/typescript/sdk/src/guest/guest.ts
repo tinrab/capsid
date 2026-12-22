@@ -1,5 +1,3 @@
-import { existsSync } from 'node:fs';
-
 import { NotFound } from '../errors.ts';
 import type {
   Broker,
@@ -11,10 +9,9 @@ import type {
   Handover,
   LifecycleEvent,
 } from '../generated/api.ts';
-import { GUEST_SOCKET } from '../generated/constants.ts';
 import { segment } from '../route.ts';
 import { milliseconds } from '../time.ts';
-import { type Query, Transport } from '../transport.ts';
+import { type Query, Transport, guestTarget } from '../transport.ts';
 import { Bucket } from './bucket.ts';
 import { Child, type ChildDefinition } from './child.ts';
 import { Ledger } from './ledger.ts';
@@ -228,12 +225,7 @@ let shared: Guest | undefined;
 // loopback address of a sandbox without one.
 export function guest(): Guest {
   if (shared === undefined) {
-    const socket = process.env.CAPSID_SOCKET ?? GUEST_SOCKET;
-    const reached =
-      process.env.CAPSID_SOCKET !== undefined || existsSync(socket)
-        ? { socket }
-        : { url: 'http://127.0.0.1:7377' };
-    shared = new Guest(new Transport({ ...reached, prefix: '/v1' }));
+    shared = new Guest(new Transport(guestTarget('/v1')));
   }
   return shared;
 }

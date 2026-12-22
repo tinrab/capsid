@@ -9,6 +9,7 @@ use std::{
 
 use capsid_client::Client;
 use capsid_error::{Error, Result};
+use capsid_host::net;
 use capsid_model::{
     AttemptId, ChildBudget, EgressPolicy, Instance, InstanceId, Name, RegistryReference, RequestId,
     Runtime, SecretBindings, Selector, Validate,
@@ -24,8 +25,7 @@ use capsid_model::{
 };
 use capsid_protocol::{ContentDigest, LOG_RETENTION_BYTES};
 use clap::{Args, Subcommand};
-use http_body_util::Full;
-use hyper::{Request, body::Bytes, header::HOST};
+use hyper::{Request, header::HOST};
 use serde::Deserialize;
 use tokio::time::sleep;
 
@@ -661,9 +661,9 @@ async fn fetch(
         request = request.header(field, value.trim());
     }
 
-    let body = Bytes::from(data.unwrap_or_default().to_owned());
+    let body = net::body::full(data.unwrap_or_default().to_owned());
     let request = request
-        .body(Full::new(body))
+        .body(body)
         .map_err(|error| Error::invalid("invalid request").with_source(error))?;
 
     let host = script_hosts(client)

@@ -2,13 +2,12 @@ use std::{error, io, process::ExitCode};
 
 use capsid_client::Attachment;
 use capsid_error::{Error, Result};
-use http_body_util::{BodyExt as _, Full};
+use capsid_host::net;
+use http_body_util::BodyExt as _;
 use hyper::{
     Request, Response,
     body::{Body, Bytes},
-    client::conn::http1,
 };
-use hyper_util::rt::TokioIo;
 
 pub(crate) fn check_request(method: &str, path: &str) -> Result<()> {
     if !path.starts_with('/') || path.contains(['\r', '\n', ' ']) {
@@ -28,14 +27,10 @@ pub(crate) fn check_request(method: &str, path: &str) -> Result<()> {
 // Sends one request and prints the body of its response as it arrives.
 pub(crate) async fn exchange(
     remote: Attachment,
-    request: Request<Full<Bytes>>,
+    request: Request<net::body::Body>,
 ) -> Result<ExitCode> {
     let unanswered = |error| Error::busy("the guest did not answer").with_source(error);
-    let (mut sender, connection) = http1::handshake(TokioIo::new(remote))
-        .await
-        .map_err(unanswered)?;
-    // It ends with the response.
-    tokio::spawn(connection);
+    let mut sender = net::handshake(remote).await?;
     let response = sender.send_request(request).await.map_err(unanswered)?;
     print_response(response, &mut io::stdout()).await
 }
@@ -80,9 +75,8 @@ mod tests {
     // then closes the connection.
     async fn printed(bytes: &[u8]) -> Result<(bool, Vec<u8>)> {
         let (near, mut far) = duplex(1024);
-        let (mut sender, connection) = http1::handshake(TokioIo::new(near)).await?;
-        tokio::spawn(connection);
-        let request = Request::get("/").body(Full::new(Bytes::new()))?;
+        let mut sender = net::handshake(near).await?;
+        let request = Request::get("/").body(net::body::empty())?;
         let response = sender.send_request(request);
         // The client takes no answer before its request is out.
         far.read_buf(&mut Vec::new()).await?;
