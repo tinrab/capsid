@@ -4,6 +4,7 @@ use capsid_core::testing::Result;
 use capsid_model::{
     NodeId,
     cluster_file::{ClusterFile, HostRole},
+    release::Formats,
 };
 
 use crate::{
@@ -13,7 +14,7 @@ use crate::{
         probe::{Probe, parse},
     },
     install::record::HostRecord,
-    version::VERSION,
+    version::{self, VERSION},
 };
 
 const CLUSTER: &str = r#"
@@ -60,14 +61,14 @@ fn applied(file: &ClusterFile, name: &str) -> Result<Probe> {
 }
 
 fn actions(file: &ClusterFile, probes: &[Probe]) -> Result<Vec<Vec<Action>>> {
-    Ok(plan(file, probes)?
+    Ok(plan(file, probes, false)?
         .into_iter()
         .map(|host| host.actions)
         .collect())
 }
 
 fn refusal(file: &ClusterFile, probes: &[Probe]) -> String {
-    match plan(file, probes) {
+    match plan(file, probes, false) {
         Ok(plan) => format!("{plan:?}"),
         Err(error) => error.to_string(),
     }
@@ -144,7 +145,7 @@ fn test_hosts_the_file_cannot_be_applied_to_are_all_named() -> Result {
     };
     let refusal = refusal(&file, &[lacking, other]);
     assert!(refusal.contains("c1: it has no /dev/kvm"), "{refusal}");
-    assert!(refusal.contains("w1: it runs Capsid 0.0.1"), "{refusal}");
+    assert!(refusal.contains("w1: it has Capsid 0.0.1"), "{refusal}");
     Ok(())
 }
 
@@ -168,7 +169,59 @@ fn test_a_role_change_a_foreign_member_and_a_lone_controller_are_refused() -> Re
     let lone = refusal(&three, &[Probe::default(), alone.clone(), Probe::default()]);
     assert!(lone.contains("w1: it already runs a Capsid"), "{lone}");
     // The controller that starts the cluster keeps what it has.
-    assert!(plan(&three, &[alone, Probe::default(), Probe::default()]).is_ok());
+    assert!(plan(&three, &[alone, Probe::default(), Probe::default()], false).is_ok());
+    Ok(())
+}
+
+// The host after another release with these formats installed it.
+fn on_release(mut probe: Probe, formats: &Formats) -> Result<Probe> {
+    probe.current = Some("0.0.1".to_owned());
+    probe.has_release = false;
+    probe.installed = Some(serde_json::from_value(serde_json::json!({
+        "version": "0.0.1",
+        "formats": formats,
+    }))?);
+    Ok(probe)
+}
+
+#[test]
+fn test_an_upgrade_is_asked_for_and_needs_equal_formats() -> Result {
+    let file = file(CLUSTER)?;
+    let same = version::formats();
+    let old = [
+        on_release(applied(&file, "c1")?, &same)?,
+        on_release(applied(&file, "w1")?, &same)?,
+    ];
+    let refused = refusal(&file, &old);
+    assert!(
+        refused.contains("c1: it runs Capsid 0.0.1; --upgrade"),
+        "{refused}"
+    );
+    let upgraded: Vec<Vec<Action>> = plan(&file, &old, true)?
+        .into_iter()
+        .map(|host| host.actions)
+        .collect();
+    assert_eq!(
+        upgraded,
+        vec![vec![Action::CopyRelease, Action::Upgrade]; 2]
+    );
+
+    let changed = Formats {
+        store_schema: same.store_schema - 1,
+        ..same
+    };
+    let mut other = old;
+    other[1] = on_release(applied(&file, "w1")?, &changed)?;
+    let Err(error) = plan(&file, &other, true) else {
+        return Err("accepted another store schema".into());
+    };
+    let error = error.to_string();
+    assert!(
+        error.contains("w1: Capsid 0.0.1 can't be upgraded"),
+        "{error}"
+    );
+    assert!(error.contains("store_schema from"), "{error}");
+    assert!(!error.contains("c1:"), "{error}");
     Ok(())
 }
 
@@ -177,7 +230,7 @@ fn test_a_probe_reads_what_a_host_answers() -> Result {
     let file = file(CLUSTER)?;
     let record = applied(&file, "w1")?.record.ok_or("no record")?;
     let answer = format!(
-        "arch=x86_64\nsystemd=\nkvm=\nos=ID=ubuntu\nos=ID=debian\nmissing=dnsmasq\ncurrent={VERSION}\nrelease=\njoined=worker\nactive=\nunit={}  -\nrecord\n{}\n",
+        "arch=x86_64\nsystemd=\nkvm=\nos=ID=ubuntu\nos=ID=debian\nmissing=dnsmasq\ncurrent={VERSION}\nrelease=\njoined=worker\nactive=\nunit={}  -\nrecord\n{}\ncurrent-release\n",
         record.unit_digest.hex(),
         serde_json::to_string_pretty(&record)?
     );
@@ -188,7 +241,8 @@ fn test_a_probe_reads_what_a_host_answers() -> Result {
     assert_eq!(probe.record, Some(record));
     assert!(probe.active && probe.has_release);
 
-    let fedora = parse(b"arch=aarch64\nsystemd=\nos=ID=fedora\nmissing=nft\nrecord\n")?;
+    let fedora =
+        parse(b"arch=aarch64\nsystemd=\nos=ID=fedora\nmissing=nft\nrecord\n\ncurrent-release\n")?;
     assert_eq!(fedora.problems.len(), 3, "{:?}", fedora.problems);
     assert!(parse(b"arch=x86_64\nsyst").is_err());
     Ok(())

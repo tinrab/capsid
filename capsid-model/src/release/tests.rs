@@ -21,6 +21,11 @@ fn formats() -> Formats {
         builder_protocol: 3,
         peer_network: 2,
         host_record: 1,
+        prepared_image: 4,
+        container_image: 3,
+        workspace_journal: 1,
+        peer_identity: 1,
+        peer_memory: 2,
     }
 }
 
@@ -68,35 +73,41 @@ fn test_a_release_names_its_files_inside_it() -> Result {
     let mut missing = release();
     missing.files.remove(JAILER);
     assert!(missing.validate().is_err());
-    let mut version = release();
-    version.version = "1.0 && rm".to_owned();
-    assert!(version.validate().is_err());
+    for version in ["", "..", ".next", "-1", "1/2", "1.0 && true"] {
+        let mut changed = release();
+        changed.version = version.to_owned();
+        assert!(changed.validate().is_err(), "{version:?}");
+    }
     Ok(())
 }
 
 #[test]
-fn test_formats_name_what_changed() {
-    let next = Formats {
-        store_schema: 36,
-        guest_protocol: 13,
-        ..formats()
+fn test_formats_name_what_changed() -> Result {
+    let mut installed = serde_json::to_value(formats())?;
+    let read = |formats: &serde_json::Value| -> Result<NamedFormats> {
+        Ok(serde_json::from_value(formats.clone())?)
     };
-    assert_eq!(formats().changes(&formats()), []);
+    assert_eq!(read(&installed)?.changes(&formats()), []);
+    installed["store_schema"] = 34.into();
+    installed["retired"] = 7.into();
+    installed
+        .as_object_mut()
+        .ok_or("formats are an object")?
+        .remove("peer_memory");
+    let changes: Vec<String> = read(&installed)?
+        .changes(&formats())
+        .iter()
+        .map(FormatChange::to_string)
+        .collect();
     assert_eq!(
-        formats().changes(&next),
+        changes,
         [
-            FormatChange {
-                name: "store_schema",
-                from: 35,
-                to: 36
-            },
-            FormatChange {
-                name: "guest_protocol",
-                from: 12,
-                to: 13
-            },
+            "peer_memory from none to 2",
+            "retired from 7 to none",
+            "store_schema from 34 to 35",
         ]
     );
+    Ok(())
 }
 
 #[test]

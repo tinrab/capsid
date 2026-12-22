@@ -54,6 +54,9 @@ pub use process::{
 
 pub const VERSION: u32 = 12;
 
+// The journal a workspace's guest keeps on its volume.
+pub const WORKSPACE_JOURNAL: u32 = 1;
+
 // Every guest request and response of every version starts with its version.
 // A peer reads it alone first, so it can name a mismatch instead of failing to
 // parse a message whose shape changed.

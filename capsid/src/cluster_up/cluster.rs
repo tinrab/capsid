@@ -7,15 +7,18 @@ use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_identity::{ControlTransport, Info};
 use capsid_model::{
-    NodeId,
+    CheckpointId, Instance, NodeId,
     access::Whoami,
-    api::route,
+    api::{ALL_PROJECTS, route},
     certificate::AcmeAccount,
+    checkpoint::Checkpoint,
     cluster::Role,
     cluster_file::{ClusterFile, Host},
     edge::{Access, AllowEdge, Limits, PutRoute, Route, RouteSpec, Target},
 };
 use capsid_placement::node::Ingress;
+use capsid_protocol::ContentDigest;
+use serde::Serialize;
 
 use crate::{cluster_up::host::Remote, wait};
 
@@ -191,6 +194,46 @@ fn found<T>(answer: ClientResult<T>) -> Result<Option<T>> {
         Err(error) if error.category() == Category::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+// The memory that only the Firecracker of the release before can restore.
+#[derive(Debug, Default, Serialize)]
+pub(crate) struct Stranded {
+    // Names of sandboxes that sleep in a checkpoint of it.
+    pub(crate) sandboxes: Vec<String>,
+
+    pub(crate) checkpoints: Vec<CheckpointId>,
+}
+
+pub(crate) async fn stranded(leader: &Client, firecracker: &ContentDigest) -> Result<Stranded> {
+    let every = leader.clone().in_project(Some(ALL_PROJECTS.to_owned()));
+    let checkpoints: Vec<Checkpoint> = every.get(route::CHECKPOINTS).await?;
+    let checkpoints: Vec<CheckpointId> = checkpoints
+        .into_iter()
+        .filter(|checkpoint| {
+            checkpoint
+                .manifest
+                .as_ref()
+                .is_some_and(|manifest| manifest.compatibility.firecracker.digest != *firecracker)
+        })
+        .map(|checkpoint| checkpoint.id)
+        .collect();
+    let instances: Vec<Instance> = every.get(route::INSTANCES).await?;
+    let sandboxes = instances
+        .into_iter()
+        .filter(|instance| {
+            instance.asleep()
+                && instance
+                    .sleep
+                    .as_ref()
+                    .is_some_and(|sleep| checkpoints.contains(&sleep.checkpoint))
+        })
+        .map(|instance| instance.spec.name.to_string())
+        .collect();
+    Ok(Stranded {
+        sandboxes,
+        checkpoints,
+    })
 }
 
 pub(crate) async fn nodes(leader: &Client) -> Result<Vec<Node>> {

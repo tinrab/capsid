@@ -62,6 +62,21 @@ def manifest(root, version, formats):
     }
 
 
+def change_assets(guest, version):
+    """Give the runtime disk another digest, as nearly every release does."""
+    manifest = guest / "builder.json"
+    assets = json.loads(manifest.read_text())
+    runtime = assets["artifacts"]["runtime.ext4"]
+    disk = guest / runtime["path"]
+    disk.chmod(0o644)
+    subprocess.run(["tune2fs", "-L", version[:16], str(disk)], check=True)
+    changed = digest(disk)
+    runtime["path"] = f"{changed}-runtime.ext4"
+    runtime["digest"] = f"sha256:{changed}"
+    disk.rename(guest / runtime["path"])
+    manifest.write_text(json.dumps(assets, indent=2) + "\n")
+
+
 def pack(root, top, destination):
     """A tar with sorted entries, owner 0, and time 0, so the same files give
     the same archive."""
@@ -87,9 +102,11 @@ def main():
     parser.add_argument("--output", type=Path, default=REPO / "dist")
     parser.add_argument(
         "--version",
-        help="The version in release.json instead of the binary's own, for suites that upgrade",
+        help="Build a release of this version with other guest assets, for suites that upgrade",
     )
     args = parser.parse_args()
+    if args.version:
+        os.environ["CAPSID_RELEASE_VERSION"] = args.version
     if not os.environ.get("CC_x86_64_unknown_linux_musl"):
         parser.error("enter nix develop to select the musl compiler")
 
@@ -110,7 +127,7 @@ def main():
                 text=True,
             ).stdout
         )
-        version = args.version or report["version"]
+        version = report["version"]
         source = firecracker()
         for name, destination in FIRECRACKER_FILES.items():
             (root / destination).parent.mkdir(parents=True, exist_ok=True)
@@ -126,6 +143,8 @@ def main():
             check=True,
             stdout=subprocess.DEVNULL,
         )
+        if args.version:
+            change_assets(root / "guest", args.version)
         release = manifest(root, version, report["formats"])
         (root / "release.json").write_text(json.dumps(release, indent=2) + "\n")
         name = archive_name(version)

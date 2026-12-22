@@ -92,10 +92,9 @@ def main():
             }
 
         manifest = {
-            "schema_version": 3,
+            "schema_version": 4,
             "architecture": "x86_64",
             "guest_protocol_version": PROTOCOL_VERSION,
-            "firecracker_version": "1.17.0",
             "kernel": artifact("vmlinux"),
             "runtime": artifact("runtime.ext4"),
             "application": artifact("application.ext4"),

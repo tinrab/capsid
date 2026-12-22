@@ -6,15 +6,18 @@ use std::{
 use capsid_error::{Error, Result};
 use capsid_model::{
     cluster_file::{ClusterFile, Host, HostRole},
-    release::Release,
+    release::{RELEASE_FILE, Release},
 };
 use capsid_protocol::ContentDigest;
 use serde::Serialize;
 
 use crate::{
     cluster_up::probe::Probe,
-    install::unit::{Edge, Setup},
-    version::VERSION,
+    install::{
+        release::refusal,
+        unit::{Edge, Setup},
+    },
+    version::{self, VERSION},
 };
 
 // What `capsid cluster up` does to one host.
@@ -22,6 +25,9 @@ use crate::{
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Action {
     CopyRelease,
+
+    // Stops with the rest of the cluster, and starts on this program's release.
+    Upgrade,
 
     StartCluster,
 
@@ -39,6 +45,7 @@ impl fmt::Display for Action {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::CopyRelease => "copy the release",
+            Self::Upgrade => "upgrade",
             Self::StartCluster => "start the cluster",
             Self::Join => "join the cluster",
             Self::Install => "install",
@@ -96,8 +103,8 @@ pub(crate) fn setup(file: &ClusterFile, host: &Host) -> Result<Setup> {
 
 // The actions that bring the hosts to what the file says, in the file's order.
 // `probes` has one for each host of the file, in the same order.
-pub(crate) fn plan(file: &ClusterFile, probes: &[Probe]) -> Result<Vec<HostPlan>> {
-    let exists = check(file, probes)?;
+pub(crate) fn plan(file: &ClusterFile, probes: &[Probe], upgrade: bool) -> Result<Vec<HostPlan>> {
+    let exists = check(file, probes, upgrade)?;
     let mut first = !exists;
     file.hosts
         .iter()
@@ -116,7 +123,9 @@ pub(crate) fn plan(file: &ClusterFile, probes: &[Probe]) -> Result<Vec<HostPlan>
                     .record
                     .as_ref()
                     .is_some_and(|record| record.setup == setup);
-            if probe.joined.is_none() {
+            if probe.runs_another_release() {
+                actions.push(Action::Upgrade);
+            } else if probe.joined.is_none() {
                 actions.push(Action::Install);
                 let starts = first && host.role == HostRole::Controller;
                 if starts {
@@ -149,7 +158,7 @@ pub(crate) fn plan(file: &ClusterFile, probes: &[Probe]) -> Result<Vec<HostPlan>
 
 // Refuses hosts that this file can't be applied to, naming all of them, and
 // tells whether the cluster exists already.
-fn check(file: &ClusterFile, probes: &[Probe]) -> Result<bool> {
+fn check(file: &ClusterFile, probes: &[Probe], upgrade: bool) -> Result<bool> {
     let exists = file
         .hosts
         .iter()
@@ -163,12 +172,8 @@ fn check(file: &ClusterFile, probes: &[Probe]) -> Result<bool> {
             problem(lacks.clone());
         }
 
-        if let Some(current) = &probe.current
-            && current != VERSION
-        {
-            problem(format!(
-                "it runs Capsid {current}, and this program is {VERSION}"
-            ));
+        if let Some(why) = keeps_release(probe, upgrade) {
+            problem(why);
         }
 
         let role = probe
@@ -199,6 +204,31 @@ fn check(file: &ClusterFile, probes: &[Probe]) -> Result<bool> {
         )));
     }
     Ok(exists)
+}
+
+// Why the host's release can't be replaced, if it is another one.
+fn keeps_release(probe: &Probe, upgrade: bool) -> Option<String> {
+    let current = probe
+        .current
+        .as_ref()
+        .filter(|_| probe.runs_another_release())?;
+    if probe.joined.is_none() {
+        return Some(format!(
+            "it has Capsid {current} and isn't in the cluster; upgrade it there first with capsid install --upgrade, from the release {VERSION}"
+        ));
+    }
+
+    let Some(installed) = &probe.installed else {
+        return Some(format!("its Capsid {current} has no {RELEASE_FILE}"));
+    };
+    let next = version::formats();
+    let changes = installed.formats.changes(&next);
+    if !changes.is_empty() {
+        return Some(refusal(installed, VERSION, &changes));
+    }
+
+    (!upgrade)
+        .then(|| format!("it runs Capsid {current}; --upgrade moves the cluster to {VERSION}"))
 }
 
 fn is_member(host: &Host, probe: &Probe) -> bool {

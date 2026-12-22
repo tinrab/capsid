@@ -128,6 +128,39 @@ Point `capsid.example.com` at the edge's public address.
 `agree_terms = true` says that you agree to the CA's terms of service, which is Let's Encrypt unless you name another `directory`.
 Your context then uses `https://capsid.example.com`, which works once the DNS record and the certificate are there.
 
+## Upgrade it
+
+Get the new release on your machine, and use its own `capsid`:
+
+```sh
+capsid cluster up cluster.toml --upgrade --release capsid-NEW-x86_64-linux.tar.zst --plan
+capsid cluster up cluster.toml --upgrade --release capsid-NEW-x86_64-linux.tar.zst
+```
+
+The new release is copied to every host first.
+Then every daemon stops, workers before controllers, and starts again on the new release, so two releases never run at the same time.
+Sandboxes keep running, and so do the published ports of services, but for that time nobody can start, stop, or enter a sandbox, and edges serve no routes.
+
+Nothing converts what the old release wrote, so both releases must have the same **formats**, which `release.json` lists.
+If one differs, the upgrade is refused before anything changes, and the message names it.
+Such a release needs a new cluster.
+
+| What was there before      | After the upgrade                                                                               |
+| -------------------------- | ----------------------------------------------------------------------------------------------- |
+| Running sandboxes          | They run on, with the agent and Firecracker they started with                                   |
+| Images                     | They still boot, with the kernel and agent they were prepared with; `capsid pull` gets new ones |
+| Checkpoints                | They restore if Firecracker is the same program in both releases                                |
+| Sleeping sandboxes         | They wake under the same condition; otherwise the upgrade is refused until you wake them        |
+| The release that was there | It stays in `/opt/capsid/releases`, and so does any that a sandbox still runs from              |
+
+`--plan` lists the checkpoints and sleeping sandboxes that a new Firecracker can't restore.
+With `--yes`, the upgrade goes on and those sandboxes lose their memory.
+
+A worker boots only the kernels and agents of releases it had itself.
+So after an upgrade, pull the images you use again before you add a worker: a new host never had the old ones.
+
+To go back, run `cluster up --upgrade` with the old release and its `capsid`.
+
 ## Remove a host
 
 ```sh

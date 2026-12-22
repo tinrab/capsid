@@ -1,7 +1,10 @@
 use std::str;
 
 use capsid_error::{Error, Result};
-use capsid_model::{cluster_file::HostRole, release::ARCHITECTURE};
+use capsid_model::{
+    cluster_file::HostRole,
+    release::{ARCHITECTURE, OtherRelease, RELEASE_FILE},
+};
 
 use crate::{
     cluster_up::host::{Remote, printable},
@@ -19,6 +22,9 @@ use crate::{
 
 // Ends the lines of the probe; the host's record follows it.
 const RECORD: &str = "record";
+
+// Ends the host's record; the `release.json` of its current release follows.
+const RELEASE: &str = "current-release";
 
 // What a host answered before anything on it changes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -43,6 +49,17 @@ pub(crate) struct Probe {
     pub(crate) unit_digest: Option<String>,
 
     pub(crate) record: Option<HostRecord>,
+
+    // The version and formats of the current release.
+    pub(crate) installed: Option<OtherRelease>,
+}
+
+impl Probe {
+    pub(crate) fn runs_another_release(&self) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|current| current != VERSION)
+    }
 }
 
 pub(crate) async fn probe(remote: &Remote) -> Result<Probe> {
@@ -78,7 +95,10 @@ for unit in {CONTROLLER_UNIT} {WORKER_UNIT}; do
   [ -e {UNITS}/$unit ] && echo unit=$(sha256sum < {UNITS}/$unit)
 done
 echo {RECORD}
-[ ! -e {HOST_RECORD} ] || cat {HOST_RECORD}
+[ -e {HOST_RECORD} ] && cat {HOST_RECORD}
+echo
+echo {RELEASE}
+[ ! -e {CURRENT}/{RELEASE_FILE} ] || cat {CURRENT}/{RELEASE_FILE}
 ",
         tools = tools.join(" "),
         controller = controller.display(),
@@ -89,17 +109,32 @@ echo {RECORD}
 pub(crate) fn parse(answer: &[u8]) -> Result<Probe> {
     let answer = str::from_utf8(answer)
         .map_err(|error| Error::invalid("the answer is not UTF-8").with_source(error))?;
-    let (lines, record) = answer
+    let cut = || Error::invalid("the answer was cut off");
+    let (lines, rest) = answer
         .split_once(&format!("\n{RECORD}\n"))
-        .ok_or_else(|| Error::invalid("the answer was cut off"))?;
+        .ok_or_else(cut)?;
+    let (record, installed) = rest.split_once(&format!("\n{RELEASE}\n")).ok_or_else(cut)?;
     let mut probe = Probe {
-        record: if record.trim().is_empty() {
-            None
-        } else {
-            Some(HostRecord::parse(record.as_bytes())?)
+        installed: match installed.trim() {
+            "" => None,
+            installed => Some(serde_json::from_str(installed)?),
         },
         ..Probe::default()
     };
+    // The record of another release may be one this program can't read; the
+    // formats of the two then differ, which is what the operator hears.
+    let same = probe
+        .installed
+        .as_ref()
+        .is_none_or(|installed| installed.version == VERSION);
+    if !record.trim().is_empty() {
+        match HostRecord::parse(record.as_bytes()) {
+            Ok(record) => probe.record = Some(record),
+            Err(error) if same => return Err(error),
+            Err(_) => {}
+        }
+    }
+
     let mut arch = "";
     let mut systemd = false;
     let mut kvm = false;

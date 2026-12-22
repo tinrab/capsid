@@ -11,10 +11,10 @@ fn firecracker() -> Firecracker {
     Firecracker {
         firecracker: PathBuf::from("/opt/firecracker"),
         jailer: Some(PathBuf::from("/opt/jailer")),
-        guest: Guest {
+        guest: Guest::new(GuestBundle {
             kernel: ContentDigest::of(b"kernel"),
             runtime: ContentDigest::of(b"runtime"),
-        },
+        }),
     }
 }
 

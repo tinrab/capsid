@@ -8,7 +8,7 @@ use capsid_artifact::ArtifactCache;
 pub use capsid_attempt::network::DEFAULT_DNS_UPSTREAM;
 use capsid_attempt::network::NetworkOptions;
 use capsid_cluster::agent;
-use capsid_core::{ErrorReport, diagnostic};
+use capsid_core::{ErrorReport, diagnostic, files};
 use capsid_dataset as dataset;
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, StorageOptions};
@@ -81,10 +81,15 @@ impl RuntimeOptions {
         }
 
         let guest_assets = self.guest_assets;
-        let loaded = guest_assets
+        let mut loaded = guest_assets
             .as_deref()
             .map(preparation::guest_assets)
             .transpose()?;
+        if let Some(assets) = &mut loaded {
+            files::private_directory(&root)?;
+            preparation::remember_bundles(&root, &mut assets.guest)?;
+        }
+
         let docker = self
             .docker_socket
             .map(|socket| {

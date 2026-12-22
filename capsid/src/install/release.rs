@@ -9,7 +9,7 @@ use std::{
 
 use capsid_core::units::GIB;
 use capsid_error::{Error, Result};
-use capsid_model::release::{CAPSID, RELEASE_FILE, Release};
+use capsid_model::release::{CAPSID, FormatChange, OtherRelease, RELEASE_FILE, Release};
 use capsid_protocol::ContentDigest;
 use rustix::fs::syncfs;
 use ruzstd::decoding::StreamingDecoder;
@@ -299,6 +299,59 @@ fn replace_link(target: &Path, link: &Path) -> Result<()> {
     symlink(target, &partial)?;
     fs::rename(&partial, link)?;
     Ok(())
+}
+
+// Refuses to replace the current release with one of other formats, since
+// nothing migrates what it wrote.
+pub(crate) fn check_upgrade(next: &Release) -> Result<()> {
+    let installed: OtherRelease =
+        serde_json::from_slice(&fs::read(Path::new(CURRENT).join(RELEASE_FILE))?)?;
+    let changes = installed.formats.changes(&next.formats);
+    if changes.is_empty() {
+        return Ok(());
+    }
+    Err(Error::precondition_failed(refusal(
+        &installed,
+        &next.version,
+        &changes,
+    )))
+}
+
+pub(crate) fn refusal(from: &OtherRelease, to: &str, changes: &[FormatChange]) -> String {
+    let changes: Vec<String> = changes.iter().map(FormatChange::to_string).collect();
+    format!(
+        "Capsid {} can't be upgraded to {} in place, since formats changed: {}",
+        from.version,
+        to,
+        changes.join(", ")
+    )
+}
+
+// Removes the releases that aren't in `kept` and that no process runs from: a
+// supervisor that started before an upgrade still runs the old release.
+pub(crate) fn sweep<'a>(releases: &Path, kept: impl Iterator<Item = &'a String>) -> Result<()> {
+    let kept: BTreeSet<&str> = kept.map(String::as_str).collect();
+    let running = programs()?;
+    for entry in fs::read_dir(releases)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let path = entry.path();
+        let keep = name
+            .to_str()
+            .is_none_or(|name| name.starts_with('.') || kept.contains(name));
+        if !keep && !running.iter().any(|program| program.starts_with(&path)) {
+            fs::remove_dir_all(&path)?;
+        }
+    }
+    Ok(())
+}
+
+// The executables of the host's processes; one that ends meanwhile, or a
+// thread of the kernel, has none.
+fn programs() -> Result<BTreeSet<PathBuf>> {
+    Ok(fs::read_dir("/proc")?
+        .filter_map(|entry| fs::read_link(entry.ok()?.path().join("exe")).ok())
+        .collect())
 }
 
 // The version `/opt/capsid/current` points at.

@@ -9,18 +9,14 @@ use std::{
 use capsid_core::len_u64;
 use capsid_error::{ImageError, Result};
 use capsid_host::{IMAGE_MANIFEST, StateRoot};
-use capsid_model::{ARCHITECTURE, Runtime, image::ObjectSpec};
+use capsid_model::{ARCHITECTURE, Runtime, image::ObjectSpec, versions};
 use capsid_protocol::{ContentDigest, ProcessSettings, read_bounded, validate_process_input};
-use capsid_runtime::{Artifact, docker::ContainerImage, firecracker};
+use capsid_runtime::{Artifact, docker::ContainerImage};
 use serde::{Deserialize, Serialize};
 
 use crate::{ManifestSpec, Writer};
 
 pub const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
-
-const MANIFEST_SCHEMA: u32 = 3;
-
-const CONTAINER_SCHEMA: u32 = 3;
 
 fn io_error(path: &Path) -> impl FnOnce(io::Error) -> ImageError + '_ {
     move |source| ImageError::Io {
@@ -35,7 +31,6 @@ struct Manifest {
     schema_version: u32,
     architecture: String,
     guest_protocol_version: u32,
-    firecracker_version: String,
     kernel: Artifact,
     runtime: Artifact,
     application: Artifact,
@@ -70,10 +65,9 @@ pub(crate) fn encode_manifest(
     process: ProcessSettings,
 ) -> serde_json::Result<Vec<u8>> {
     serde_json::to_vec(&Manifest {
-        schema_version: MANIFEST_SCHEMA,
+        schema_version: versions::PREPARED_IMAGE,
         architecture: ARCHITECTURE.to_owned(),
         guest_protocol_version: capsid_protocol::VERSION,
-        firecracker_version: firecracker::VERSION.to_owned(),
         kernel,
         runtime,
         application,
@@ -152,7 +146,7 @@ pub fn container_manifest(
     }
 
     serde_json::to_vec(&ContainerManifest {
-        schema_version: CONTAINER_SCHEMA,
+        schema_version: versions::CONTAINER_IMAGE,
         architecture: ARCHITECTURE.to_owned(),
         runtime,
         manifest: manifest.clone(),
@@ -169,7 +163,7 @@ enum Prepared {
 impl Prepared {
     fn parse(bytes: &[u8]) -> Result<Self, ImageError> {
         if let Ok(container) = serde_json::from_slice::<ContainerManifest>(bytes) {
-            if container.schema_version != CONTAINER_SCHEMA
+            if container.schema_version != versions::CONTAINER_IMAGE
                 || container.architecture != ARCHITECTURE
             {
                 return Err(ImageError::UnsupportedContainer);
@@ -255,10 +249,9 @@ fn cache_object(artifact: &Artifact) -> Result<ObjectSpec, ImageError> {
 
 fn parse_manifest(bytes: &[u8]) -> Result<Manifest, ImageError> {
     let manifest: Manifest = serde_json::from_slice(bytes)?;
-    if manifest.schema_version != MANIFEST_SCHEMA
+    if manifest.schema_version != versions::PREPARED_IMAGE
         || manifest.guest_protocol_version != capsid_protocol::VERSION
         || manifest.architecture != ARCHITECTURE
-        || manifest.firecracker_version != firecracker::VERSION
     {
         return Err(ImageError::Unsupported);
     }
@@ -407,10 +400,9 @@ mod tests {
             size_bytes: 20,
         };
         let manifest = Manifest {
-            schema_version: MANIFEST_SCHEMA,
+            schema_version: versions::PREPARED_IMAGE,
             architecture: ARCHITECTURE.to_owned(),
             guest_protocol_version: capsid_protocol::VERSION,
-            firecracker_version: firecracker::VERSION.to_owned(),
             kernel: artifact(),
             runtime: artifact(),
             application: artifact(),

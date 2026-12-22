@@ -1,5 +1,6 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
+    fmt,
     path::{Component, Path},
 };
 
@@ -63,20 +64,79 @@ pub struct Formats {
     pub peer_network: u32,
 
     pub host_record: u32,
+
+    pub prepared_image: u32,
+
+    pub container_image: u32,
+
+    pub workspace_journal: u32,
+
+    pub peer_identity: u32,
+
+    pub peer_memory: u32,
 }
 
-// A format whose value differs between two releases.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// The formats of a release by name, as another release reads them: it may
+// know more or fewer of them.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(transparent)]
+pub struct NamedFormats(BTreeMap<String, u32>);
+
+// What one release reads of another's `release.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct OtherRelease {
+    pub version: String,
+
+    pub formats: NamedFormats,
+}
+
+// A format whose value differs between two releases, or that one lacks.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormatChange {
-    pub name: &'static str,
+    pub name: String,
 
-    pub from: u32,
+    pub from: Option<u32>,
 
-    pub to: u32,
+    pub to: Option<u32>,
+}
+
+impl fmt::Display for FormatChange {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let show = |value: Option<u32>| value.map_or_else(|| "none".to_owned(), |v| v.to_string());
+        write!(
+            formatter,
+            "{} from {} to {}",
+            self.name,
+            show(self.from),
+            show(self.to)
+        )
+    }
+}
+
+impl NamedFormats {
+    // The formats that change from these to `next`.
+    pub fn changes(&self, next: &Formats) -> Vec<FormatChange> {
+        let next: BTreeMap<&str, u32> = next.named().into_iter().collect();
+        let names: BTreeSet<&str> = self
+            .0
+            .keys()
+            .map(String::as_str)
+            .chain(next.keys().copied())
+            .collect();
+        names
+            .into_iter()
+            .map(|name| FormatChange {
+                name: name.to_owned(),
+                from: self.0.get(name).copied(),
+                to: next.get(name).copied(),
+            })
+            .filter(|change| change.from != change.to)
+            .collect()
+    }
 }
 
 impl Formats {
-    fn named(&self) -> [(&'static str, u32); 17] {
+    fn named(&self) -> [(&'static str, u32); 22] {
         [
             ("api", self.api),
             ("cluster_protocol", self.cluster_protocol),
@@ -95,17 +155,12 @@ impl Formats {
             ("builder_protocol", self.builder_protocol),
             ("peer_network", self.peer_network),
             ("host_record", self.host_record),
+            ("prepared_image", self.prepared_image),
+            ("container_image", self.container_image),
+            ("workspace_journal", self.workspace_journal),
+            ("peer_identity", self.peer_identity),
+            ("peer_memory", self.peer_memory),
         ]
-    }
-
-    // The formats that change from these to `next`.
-    pub fn changes(&self, next: &Self) -> Vec<FormatChange> {
-        self.named()
-            .into_iter()
-            .zip(next.named())
-            .filter(|((_, from), (_, to))| from != to)
-            .map(|((name, from), (_, to))| FormatChange { name, from, to })
-            .collect()
     }
 }
 
@@ -155,7 +210,10 @@ impl Release {
             )));
         }
 
-        let usable = !self.version.is_empty()
+        // It names a directory, so it can't be `..` or hidden.
+        let usable = self
+            .version
+            .starts_with(|first: char| first.is_ascii_alphanumeric())
             && self
                 .version
                 .bytes()

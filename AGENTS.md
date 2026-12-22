@@ -327,7 +327,7 @@ Keep these out of commits:
 - **Unsafe code:** the workspace denies `unsafe_code`; system calls go through `rustix` and `nix`.
   The few exceptions, such as the `pre_exec` hooks in `capsid-agent`, allow it on one function and explain the invariant in a `// SAFETY:` comment.
 - **One sentence per line:** write new Markdown prose with each sentence on its own line.
-- **Formats:** a change to a stored or wire format bumps its constant: in `capsid-model/src/versions.rs`, or the crate's own `VERSION`, such as the guest protocol's.
+- **Formats:** a change to a stored or wire format bumps its constant: in `capsid-model/src/versions.rs`, or the crate's own `VERSION`, such as the guest protocol's; a new constant also goes into `Formats` in `capsid-model/src/release` and into `capsid version`.
   `capsid version --json` and a release's `release.json` list them as `formats`, and `capsid cluster up` refuses to upgrade a cluster in place across a release whose formats differ, since nothing migrates old state.
 - **Lock files:** `Cargo.lock` is checked in, and the justfile builds with `--locked`; let cargo manage it.
 - **Work files:** temporary work files, notes, and todo lists go in `wip/`.

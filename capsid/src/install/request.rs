@@ -38,6 +38,9 @@ pub(crate) struct Request {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub join: Option<Join>,
+
+    // Whether this release may replace another one on the host.
+    pub upgrade: bool,
 }
 
 #[derive(Serialize, Deserialize)]

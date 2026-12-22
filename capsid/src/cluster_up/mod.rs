@@ -18,6 +18,7 @@ use capsid_model::{
     NodeId,
     cluster::Role,
     cluster_file::{ClusterFile, HostRole, MAX_FILE_BYTES},
+    release::{FIRECRACKER, Release},
 };
 use capsid_protocol::read_bounded;
 use clap::Args;
@@ -30,7 +31,7 @@ use zeroize::Zeroizing;
 pub(crate) use crate::cluster_up::down::{DownArgs, down};
 use crate::{
     cluster_up::{
-        cluster::Controllers,
+        cluster::{Controllers, Stranded},
         host::Remote,
         plan::{Action, HostPlan},
         probe::Probe,
@@ -63,6 +64,20 @@ pub(crate) struct UpArgs {
     )]
     release: Option<PathBuf>,
 
+    #[arg(
+        long,
+        requires = "release",
+        help = "Move a cluster on another release to this one: every daemon stops, then starts on it, while sandboxes keep running"
+    )]
+    upgrade: bool,
+
+    #[arg(
+        long,
+        requires = "upgrade",
+        help = "Upgrade although sandboxes sleep whose memory the new Firecracker can't restore"
+    )]
+    yes: bool,
+
     #[command(flatten)]
     ssh: SshConfig,
 }
@@ -83,7 +98,8 @@ struct Report<'a> {
     applied: bool,
     hosts: &'a [HostPlan],
     // Nodes of the cluster that no host of the file is.
-    unlisted: &'a [NodeId],
+    unlisted: Vec<NodeId>,
+    stranded: Stranded,
     // The operator's context is new or changed.
     context_changed: bool,
 }
@@ -106,20 +122,47 @@ struct Hosts {
 
 pub(crate) async fn up(args: UpArgs, output: Output) -> Result<ExitCode> {
     let hosts = Hosts::reach(&args.file, args.ssh, output).await?;
-    let plans = plan::plan(&hosts.file, &hosts.probes)?;
+    let plans = plan::plan(&hosts.file, &hosts.probes, args.upgrade)?;
+    let upgrades = plans.iter().any(|plan| plan.does(Action::Upgrade));
+    let archive = if upgrades || !args.plan {
+        Archive::open(&plans, args.release.as_deref())?
+    } else {
+        None
+    };
+    let stranded = match &archive {
+        Some(archive) if upgrades => hosts.stranded(&plans, &archive.release, output).await?,
+        _ => Stranded::default(),
+    };
     if args.plan {
-        return report(&hosts, &plans, &[], false, false, output);
+        return report(
+            Report {
+                applied: false,
+                stranded,
+                ..Report::of(&hosts, &plans)
+            },
+            output,
+        );
     }
 
-    let program = program(&plans, args.release.as_deref())?;
+    if !stranded.sandboxes.is_empty() && !args.yes {
+        return Err(Error::precondition_failed(format!(
+            "nothing was changed: the new Firecracker can't wake the sandboxes that sleep now: {}; wake them with capsid exec, or pass --yes to lose their memory",
+            stranded.sandboxes.join(", ")
+        )));
+    }
+
+    if let Some(archive) = &archive {
+        hosts.copy_release(&plans, archive, output).await?;
+    }
+
     hosts.start(&plans).await?;
+    if upgrades {
+        hosts.upgrade(&plans, output).await?;
+    }
+
     let controllers = hosts.controllers(&plans)?;
     if !controllers.is_empty() {
         controllers.check_one_cluster().await?;
-    }
-
-    if let Some((archive, program)) = &program {
-        hosts.copy_release(&plans, archive, program, output).await?;
     }
 
     let mut nodes = hosts.install_controllers(&plans, controllers).await?;
@@ -135,35 +178,51 @@ pub(crate) async fn up(args: UpArgs, output: Output) -> Result<ExitCode> {
     cluster::configure(&hosts.file, &leader, &nodes.edges(&hosts.file)).await?;
     let unlisted = cluster::unlisted(&members, &nodes.ids);
     let changed = operator::keep_context(&hosts.file, &leader).await?;
-    report(&hosts, &plans, &unlisted, true, changed, output)
+    report(
+        Report {
+            applied: true,
+            unlisted,
+            context_changed: changed,
+            stranded,
+            ..Report::of(&hosts, &plans)
+        },
+        output,
+    )
 }
 
-fn report(
-    hosts: &Hosts,
-    plans: &[HostPlan],
-    unlisted: &[NodeId],
-    applied: bool,
-    context_changed: bool,
-    output: Output,
-) -> Result<ExitCode> {
-    let cluster = hosts.file.name.as_str();
-    let report = Report {
-        cluster,
-        applied,
-        hosts: plans,
-        unlisted,
-        context_changed,
-    };
+impl<'a> Report<'a> {
+    fn of(hosts: &'a Hosts, plans: &'a [HostPlan]) -> Self {
+        Self {
+            cluster: hosts.file.name.as_str(),
+            applied: false,
+            hosts: plans,
+            unlisted: Vec::new(),
+            stranded: Stranded::default(),
+            context_changed: false,
+        }
+    }
+}
+
+fn report(report: Report<'_>, output: Output) -> Result<ExitCode> {
+    let cluster = report.cluster;
     output.show(&report, |out| {
-        plan::show(out, plans)?;
-        for node in unlisted {
+        plan::show(out, report.hosts)?;
+        for name in &report.stranded.sandboxes {
+            writeln!(out, "sandbox {name} sleeps in memory that the new Firecracker can't restore")?;
+        }
+
+        for checkpoint in &report.stranded.checkpoints {
+            writeln!(out, "checkpoint {checkpoint} can't be restored by the new Firecracker")?;
+        }
+
+        for node in &report.unlisted {
             writeln!(
                 out,
                 "node {node} is in the cluster and not in the file; capsid cluster drain and capsid cluster forget remove it"
             )?;
         }
 
-        if applied {
+        if report.applied {
             writeln!(out, "cluster {cluster} is up; the context {cluster} is active")?;
         }
         Ok(())
@@ -179,26 +238,41 @@ fn read_file(path: &Path) -> Result<ClusterFile> {
     Ok(ClusterFile::parse(path, &text)?)
 }
 
-// The archive and its `capsid`, when a host needs the release.
-fn program(plans: &[HostPlan], archive: Option<&Path>) -> Result<Option<(PathBuf, Vec<u8>)>> {
-    let lacking: Vec<&str> = plans
-        .iter()
-        .filter(|plan| plan.does(Action::CopyRelease))
-        .map(|plan| plan.name.as_str())
-        .collect();
-    if lacking.is_empty() {
-        return Ok(None);
-    }
+// The release archive on this machine, with what a host needs before it can
+// receive the rest.
+struct Archive {
+    path: PathBuf,
+    release: Release,
+    program: Vec<u8>,
+}
 
-    let archive = archive.ok_or_else(|| {
-        Error::invalid(format!(
-            "{} lack the release; name it with --release capsid-{VERSION}-x86_64-linux.tar.zst",
-            lacking.join(", ")
-        ))
-    })?;
-    let (release, program) = release::program(File::open(archive)?)?;
-    plan::check_release(&release)?;
-    Ok(Some((archive.to_owned(), program)))
+impl Archive {
+    // Opens the archive when a host needs the release, or an upgrade needs to
+    // know what is in it.
+    fn open(plans: &[HostPlan], archive: Option<&Path>) -> Result<Option<Self>> {
+        let lacking: Vec<&str> = plans
+            .iter()
+            .filter(|plan| plan.does(Action::CopyRelease) || plan.does(Action::Upgrade))
+            .map(|plan| plan.name.as_str())
+            .collect();
+        if lacking.is_empty() {
+            return Ok(None);
+        }
+
+        let path = archive.ok_or_else(|| {
+            Error::invalid(format!(
+                "{} lack the release; name it with --release capsid-{VERSION}-x86_64-linux.tar.zst",
+                lacking.join(", ")
+            ))
+        })?;
+        let (release, program) = release::program(File::open(path)?)?;
+        plan::check_release(&release)?;
+        Ok(Some(Self {
+            path: path.to_owned(),
+            release,
+            program,
+        }))
+    }
 }
 
 // The members of the cluster as its hosts are installed.
@@ -273,6 +347,7 @@ impl Hosts {
                 .zip(&self.probes)
                 .filter(|((_, _), probe)| probe.joined.is_some() && !probe.active)
                 .filter(|((_, _), probe)| probe.unit_digest.is_some())
+                .filter(|((plan, _), _)| !plan.does(Action::Upgrade))
                 .map(|((plan, remote), _)| async {
                     remote
                         .run(&[
@@ -286,6 +361,67 @@ impl Hosts {
                 }),
         )
         .await?;
+        Ok(())
+    }
+
+    // What the cluster would lose to another Firecracker.
+    async fn stranded(
+        &self,
+        plans: &[HostPlan],
+        release: &Release,
+        output: Output,
+    ) -> Result<Stranded> {
+        let answers = self
+            .file
+            .hosts
+            .iter()
+            .zip(&self.probes)
+            .all(|(host, probe)| host.role == HostRole::Worker || probe.active);
+        // An upgrade that was cut off stopped them, after it asked.
+        if !answers {
+            output.progress(
+                "a controller is stopped, so the cluster can't say which sandboxes sleep in memory that the new Firecracker can't restore",
+            );
+            return Ok(Stranded::default());
+        }
+
+        let Some(firecracker) = release.files.get(FIRECRACKER) else {
+            return Ok(Stranded::default());
+        };
+        let leader = self.controllers(plans)?.leader().await?;
+        cluster::stranded(&leader, &firecracker.digest).await
+    }
+
+    // Moves the hosts of another release to this one. Two releases never run
+    // at once: every daemon stops before the first starts again. Controllers
+    // start together, since they need a majority of each other.
+    async fn upgrade(&self, plans: &[HostPlan], output: Output) -> Result<()> {
+        let of = |role: HostRole| {
+            plans
+                .iter()
+                .zip(&self.remotes)
+                .filter(move |(plan, _)| plan.role == role && plan.does(Action::Upgrade))
+        };
+        output.progress("stopping the daemons");
+        for role in [HostRole::Worker, HostRole::Controller] {
+            try_join_all(of(role).map(|(_, remote)| async move {
+                remote.run(&["systemctl", "stop", unit_name(role)]).await
+            }))
+            .await?;
+        }
+
+        for role in [HostRole::Controller, HostRole::Worker] {
+            try_join_all(of(role).map(|(plan, remote)| async move {
+                let request = Request {
+                    setup: plan.setup.clone(),
+                    seal: None,
+                    join: None,
+                    upgrade: true,
+                };
+                install(remote, &request).await
+            }))
+            .await?;
+        }
         Ok(())
     }
 
@@ -303,8 +439,7 @@ impl Hosts {
     async fn copy_release(
         &self,
         plans: &[HostPlan],
-        archive: &Path,
-        program: &[u8],
+        archive: &Archive,
         output: Output,
     ) -> Result<()> {
         for (plan, remote) in plans.iter().zip(&self.remotes) {
@@ -314,10 +449,12 @@ impl Hosts {
 
             output.progress(format_args!("copying the release to {}", plan.name));
             let place = format!("mkdir -p {OPT} && cat > {BOOTSTRAP} && chmod 755 {BOOTSTRAP}");
-            remote.feed(&["sh", "-c", &place], &mut &*program).await?;
-            let mut archive = AsyncFile::open(archive).await?;
             remote
-                .feed(&[BOOTSTRAP, "install", "--receive"], &mut archive)
+                .feed(&["sh", "-c", &place], &mut archive.program.as_slice())
+                .await?;
+            let mut contents = AsyncFile::open(&archive.path).await?;
+            remote
+                .feed(&[BOOTSTRAP, "install", "--receive"], &mut contents)
                 .await?;
             remote.run(&["rm", "-f", BOOTSTRAP]).await?;
         }
@@ -362,6 +499,7 @@ impl Hosts {
                     } else {
                         None
                     },
+                    upgrade: false,
                 };
                 install(remote, &request).await?;
             }
@@ -421,6 +559,7 @@ impl Hosts {
                 } else {
                     None
                 },
+                upgrade: false,
             };
             nodes.ids[index] = install(&self.remotes[index], &request).await?.node;
         }

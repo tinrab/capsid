@@ -47,7 +47,7 @@ The supervisor asks and the agent answers.
 Each message is a piece of JSON with its length in front, at most 64 KiB, and names the attempt it's meant for.
 
 The protocol has a version number, and the two sides must match exactly.
-A Firecracker guest boots the agent on the runtime disk of the host's guest assets, and the worker refuses an image prepared with other assets, so after an upgrade an old image has to be prepared again.
+A Firecracker guest boots the agent on the runtime disk its image was prepared with, which must be from the worker's guest assets or from those of a release it had before with the same guest protocol.
 A container mounts the agent from the host's guest assets directly.
 
 ## The guest API

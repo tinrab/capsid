@@ -77,6 +77,7 @@ A CA that wants an account binding, or has private roots, is set with [`capsid c
 | --------------------------------- | ------------------------------------------------------------------------- |
 | copy the release                  | The host doesn't have this version under `/opt/capsid/releases`           |
 | install                           | It isn't in the cluster yet, or its daemon is stopped and its service old |
+| upgrade                           | It runs another release, and you passed `--upgrade`                       |
 | start the cluster                 | No controller of the file is in a cluster; the first one starts it        |
 | join the cluster                  | The cluster exists, and the host isn't in it                              |
 | change the service and restart it | The file or the host's service changed                                    |
@@ -86,7 +87,7 @@ On the host, `capsid install` does the work, and [Installation](/docs/installati
 `cluster up` refuses, before it changes any host:
 
 - a host that isn't x86-64, runs no systemd, has no `/dev/kvm`, or lacks packages on another distribution than Debian and Ubuntu;
-- a host that runs another version of Capsid;
+- a host that runs another version of Capsid, without `--upgrade` or with other formats;
 - a host whose role changed, that belongs to another cluster, or that runs a Capsid of its own and isn't the file's first controller.
 
 ## Secrets
@@ -101,6 +102,7 @@ Your context's token is in your configuration directory, readable only by you.
 | ------------------------------------------------------ | ------------------------------------------------------------------------ |
 | `capsid cluster up FILE --plan`                        | Prints the actions and changes nothing                                   |
 | `capsid cluster up FILE [--release ARCHIVE]`           | Applies the file; a host without the release needs the archive           |
+| `capsid cluster up FILE --upgrade --release ARCHIVE`   | Moves the cluster to another release with the same formats               |
 | `capsid cluster down FILE`                             | Stops every daemon and keeps the rest                                    |
 | `capsid cluster down FILE --purge --yes`               | Stops every sandbox, and removes Capsid and its state from every host    |
 | `capsid cluster down FILE --host NAME [--timeout 10m]` | Drains one host, takes it out of the cluster, and removes Capsid from it |

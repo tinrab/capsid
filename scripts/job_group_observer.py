@@ -8,6 +8,7 @@ import traceback
 from collections import Counter
 
 from acceptance_process import process, vmms
+from guest_images import STATE_RECORD_VERSION
 
 
 class GroupObserver:
@@ -85,8 +86,9 @@ class GroupObserver:
                     raise AssertionError(
                         f"live VMM has neither an application record nor a management grant: {attempt}"
                     ) from None
-                # capsid-model/src/versions.rs: STATE_RECORD
-                assert job["schema_version"] == 3, job["schema_version"]
+                assert job["schema_version"] == STATE_RECORD_VERSION, job[
+                    "schema_version"
+                ]
                 assert job["config"]["purpose"]["kind"] == "files", job["config"]
                 assert job["config"]["attempt"] == attempt
                 assert (

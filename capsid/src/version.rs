@@ -9,7 +9,12 @@ use crate::output::Output;
 
 const SCHEMA_VERSION: u32 = 2;
 
-pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
+// `scripts/release.py --version` builds a release of another version, for the
+// suites that upgrade.
+pub(crate) const VERSION: &str = match option_env!("CAPSID_RELEASE_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
 
 #[derive(Serialize)]
 struct Report {
@@ -39,6 +44,11 @@ pub(crate) fn formats() -> Formats {
         builder_protocol: builder::VERSION,
         peer_network: capsid_p2p::VERSION,
         host_record: versions::HOST_RECORD,
+        prepared_image: versions::PREPARED_IMAGE,
+        container_image: versions::CONTAINER_IMAGE,
+        workspace_journal: capsid_protocol::WORKSPACE_JOURNAL,
+        peer_identity: capsid_p2p::IDENTITY_VERSION,
+        peer_memory: capsid_p2p::MEMORY_RESERVATION_VERSION,
     }
 }
 

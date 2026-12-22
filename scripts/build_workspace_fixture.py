@@ -175,10 +175,9 @@ def main():
     shutil.rmtree(tree)
     bundle = json.loads(args.assets.read_text())
     manifest = {
-        "schema_version": 3,
+        "schema_version": 4,
         "architecture": "x86_64",
         "guest_protocol_version": PROTOCOL_VERSION,
-        "firecracker_version": "1.17.0",
         "argv": ["/app/hello", "long"],
         "env": {},
         "process": FIXTURE_PROCESS,

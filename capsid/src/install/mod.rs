@@ -71,6 +71,7 @@ pub(crate) struct InstallArgs {
             "edge",
             "no_worker",
             "args",
+            "upgrade",
         ],
         help = "Only receive a release: read its archive from standard input, check it, and keep it under /opt/capsid/releases"
     )]
@@ -89,10 +90,27 @@ pub(crate) struct InstallArgs {
             "edge",
             "no_worker",
             "args",
+            "upgrade",
         ],
         help = "Read what to install from standard input, as capsid cluster up sends it"
     )]
     request: bool,
+
+    #[arg(
+        long,
+        conflicts_with_all = [
+            "join",
+            "api_listen",
+            "ssh_listen",
+            "labels",
+            "taints",
+            "edge",
+            "no_worker",
+            "args",
+        ],
+        help = "Replace the release on this host with this one, and keep the daemon's flags; both must have the same formats"
+    )]
+    upgrade: bool,
 
     #[arg(
         long,
@@ -164,6 +182,17 @@ pub(crate) struct InstallArgs {
 
 impl InstallArgs {
     fn request(self) -> Result<Request> {
+        if self.upgrade {
+            let record = HostRecord::load()?
+                .ok_or_else(|| Error::not_found("no Capsid is installed on this host"))?;
+            return Ok(Request {
+                setup: record.setup,
+                seal: None,
+                join: None,
+                upgrade: true,
+            });
+        }
+
         let join = match &self.join {
             Some(file) => Some(Join {
                 grant: private_read(file)?,
@@ -198,6 +227,7 @@ impl InstallArgs {
             setup,
             seal: None,
             join,
+            upgrade: false,
         })
     }
 }
@@ -286,13 +316,18 @@ async fn apply(request: Request, output: Output) -> Result<Installed> {
     packages::check_host()?;
     let source = release::own()?;
     let release = release::open(&source)?;
-    if let Some(current) = release::current()?
-        && current != release.version
+    let current = release::current()?;
+    if let Some(current) = &current
+        && *current != release.version
     {
-        return Err(Error::conflict(format!(
-            "Capsid {current} is installed on this host; remove it with capsid uninstall --purge --yes before installing {}",
-            release.version
-        )));
+        if !request.upgrade {
+            return Err(Error::conflict(format!(
+                "Capsid {current} is installed on this host; capsid install --upgrade replaces it with {}",
+                release.version
+            )));
+        }
+
+        release::check_upgrade(&release)?;
     }
 
     let previous = HostRecord::load()?;
@@ -345,6 +380,9 @@ async fn apply(request: Request, output: Output) -> Result<Installed> {
     let socket = (role == HostRole::Controller).then(|| Path::new(DEFAULT_SOCKET));
     service::start(false, name, socket).await?;
     record.store()?;
+    // The release before this one stays, to go back to.
+    let kept = [Some(release.version.clone()), current];
+    release::sweep(Path::new(RELEASES), kept.iter().flatten())?;
     Ok(Installed {
         version: release.version,
         role,

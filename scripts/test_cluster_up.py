@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Make, change, stop, and remove a cluster on three Ubuntu hosts with
-`capsid cluster up` and `capsid cluster down`, over SSH from this machine.
+`capsid cluster up` and `capsid cluster down`, over SSH from this machine, and
+upgrade it to a later release.
 
-It needs a release from `just release`, and boots the hosts itself under QEMU.
+It needs two releases, from `just release` and `just release --version`, and
+boots the hosts itself under QEMU.
 """
 
 import json
@@ -10,6 +12,7 @@ import os
 import subprocess
 import tarfile
 import time
+import tomllib
 
 from acceptance_arguments import suite_parser
 from acceptance_suite import REPO, suite
@@ -22,9 +25,17 @@ CREDENTIALS = "operator.json"
 LEFTOVERS = "/opt/capsid /etc/capsid /var/lib/capsid /var/lib/capsid-worker /usr/local/bin/capsid /etc/systemd/system/capsid.service /etc/systemd/system/capsid-worker.service"
 
 
-def release_archive():
-    archives = sorted((REPO / "dist").glob("capsid-*-x86_64-linux.tar.zst"))
-    return archives[-1] if archives else REPO / "dist/capsid.tar.zst"
+CURRENT_RELEASE = "/opt/capsid/current/release.json"
+BOOT_ID = "/proc/sys/kernel/random/boot_id"
+
+
+def workspace_version():
+    manifest = tomllib.loads((REPO / "capsid/Cargo.toml").read_text())
+    return manifest["package"]["version"]
+
+
+def archive(version):
+    return REPO / f"dist/capsid-{version}-x86_64-linux.tar.zst"
 
 
 def entry(host, name, role, **fields):
@@ -48,6 +59,9 @@ class Operator:
         self.archive = archive
         self.file = report.root / "cluster.toml"
         self.contexts = report.root / "contexts"
+        directory = report.root / archive.name.removesuffix(".tar.zst")
+        directory.mkdir()
+        self.capsid = directory / "capsid"
         with (
             zstd.open(archive) as stream,
             tarfile.open(fileobj=stream, mode="r|") as tar,
@@ -55,9 +69,8 @@ class Operator:
             for member in tar:
                 if member.name.endswith("/bin/capsid"):
                     member.name = "capsid"
-                    tar.extract(member, report.root, filter="data")
+                    tar.extract(member, directory, filter="data")
                     break
-        self.capsid = report.root / "capsid"
 
     def write(self, *hosts, head=""):
         self.file.write_text(f'name = "suite"\n{head}\n' + "\n".join(hosts))
@@ -103,12 +116,18 @@ def pid(host, unit):
 
 
 def main():
-    parser = suite_parser(__doc__, release=release_archive())
+    version = workspace_version()
+    next_version = f"{version}.next"
+    parser = suite_parser(
+        __doc__, release=archive(version), next_release=archive(next_version)
+    )
     args = parser.parse_args()
 
     def requires():
         if not args.release.is_file():
             return "no release in dist/; run just release"
+        if not args.next_release.is_file():
+            return f"nothing to upgrade to; run just release --version {next_version}"
         return missing(COUNT)
 
     with suite(args, "cup", requires=requires) as report:
@@ -254,6 +273,73 @@ def main():
             and all(done == ["start"] for done in actions(restarted).values())
             and member("exec", "box", "--", "ls", "/kept").strip() == "/kept",
         )
+
+        member("run", "-d", "--name", "nap", IMAGE, "--", "sleep", "infinity")
+        booted = member("exec", "nap", "--", "cat", BOOT_ID)
+        member("sleep", "nap")
+        asleep = answer("inspect", "nap")["sleep"]
+        attempt = answer("inspect", "box")["attempt"]
+        before = [pid(host, "capsid") for host in hosts.all]
+        upgrader = Operator(report, hosts, args.next_release.resolve())
+        unasked = upgrader.cluster("up", check=False)
+        report.check(
+            "a later release is refused without --upgrade",
+            unasked.returncode != 0
+            and f"c1: it runs Capsid {version}; --upgrade" in unasked.stderr,
+        )
+
+        second.ssh(f"cp -L {CURRENT_RELEASE} release.json")
+        second.ssh(
+            """sudo sed -i 's/"store_schema": [0-9]*/"store_schema": 1/' """
+            + CURRENT_RELEASE
+        )
+        differs = upgrader.cluster(
+            "up", "--upgrade", "--release", upgrader.archive, check=False
+        )
+        second.ssh(f"sudo cp release.json {CURRENT_RELEASE}")
+        report.check(
+            "an upgrade across store schemas is refused before anything changes",
+            differs.returncode != 0
+            and "store_schema from 1 to" in differs.stderr
+            and "c1: " not in differs.stderr
+            and before == [pid(host, "capsid") for host in hosts.all],
+        )
+
+        upgraded = upgrader.up("--upgrade")
+        installed = [
+            host.ssh("readlink /opt/capsid/current; ls /opt/capsid/releases").stdout
+            for host in hosts.all
+        ]
+        report.check(
+            "--upgrade moves every host and keeps the release before it",
+            all(
+                done == ["copy_release", "upgrade"]
+                for done in actions(upgraded).values()
+            )
+            and upgraded["stranded"] == {"sandboxes": [], "checkpoints": []}
+            and all(
+                listing.split()
+                == [f"/opt/capsid/releases/{next_version}", version, next_version]
+                for listing in installed
+            ),
+        )
+        report.check(
+            "a sandbox runs on through the upgrade",
+            answer("inspect", "box")["attempt"] == attempt
+            and member("exec", "box", "--", "ls", "/kept").strip() == "/kept",
+        )
+        report.check(
+            "a sandbox that slept through the upgrade wakes with its memory",
+            asleep is not None
+            and member("exec", "nap", "--", "cat", BOOT_ID) == booted,
+        )
+        member("stop", "box")
+        member("start", "box")
+        report.check(
+            "an image prepared before the upgrade boots after it",
+            member("exec", "box", "--", "echo", "up").strip() == "up",
+        )
+        operator = upgrader
 
         # A leader that leaves steps down halfway through its own removal.
         first.ssh("sudo systemctl stop capsid")

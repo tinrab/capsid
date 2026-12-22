@@ -106,6 +106,18 @@ This checks that the host has everything, such as KVM and the right versions, an
 It prints their fingerprint, which should be the same on every host.
 Run it as the user the daemon runs as: as root it checks the jailer, and as anyone else what a confined daemon needs.
 
+### Upgrade
+
+Unpack the new release on the server, and run its `capsid install`:
+
+```sh
+sudo capsid-NEW/bin/capsid install --upgrade
+```
+
+The daemon restarts on the new release with the flags it had, and sandboxes keep running.
+Both releases must have the same formats, or the upgrade is refused.
+[Upgrade a cluster](/docs/guides/set-up-a-cluster#upgrade-it) lists what happens to images, checkpoints, and sleeping sandboxes; for a cluster, use `capsid cluster up --upgrade` there instead.
+
 ### Remove Capsid
 
 ```sh

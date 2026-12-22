@@ -4,6 +4,7 @@ use std::{
     net::SocketAddr,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
 };
 
 use capsid_core::testing::Result;
@@ -31,6 +32,9 @@ use crate::{
 };
 
 const VERSION: &str = "0.1.0-alpha.4";
+
+// A test that runs until it is killed.
+const WAITS: &str = "install::tests::test_waits_for_its_input_to_close";
 
 // An unpacked release in `root`: the four files every release has, with a
 // `release.json` that names them.
@@ -256,6 +260,37 @@ fn test_a_received_archive_with_a_changed_file_is_not_kept() -> Result {
     let archive = archive(source.path())?;
     assert!(release::receive(archive.as_slice(), releases.path()).is_err());
     assert_eq!(fs::read_dir(releases.path())?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn test_a_sweep_keeps_named_releases_and_those_in_use() -> Result {
+    let releases = TempDir::new()?;
+    for version in ["1", "2", "3"] {
+        fs::create_dir(releases.path().join(version))?;
+    }
+    let program = releases.path().join("2/sleep");
+    fs::copy(fs::canonicalize("/proc/self/exe")?, &program)?;
+    // The test binary, started from release 2, waits to be killed.
+    let mut running = Command::new(&program)
+        .args(["--ignored", "--exact", WAITS])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()?;
+    release::sweep(releases.path(), [&"3".to_owned()].into_iter())?;
+    let left = |version: &str| releases.path().join(version).exists();
+    assert_eq!([left("1"), left("2"), left("3")], [false, true, true]);
+    running.kill()?;
+    running.wait()?;
+    release::sweep(releases.path(), [&"3".to_owned()].into_iter())?;
+    assert!(!left("2"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the sweep test, which starts it"]
+fn test_waits_for_its_input_to_close() -> Result {
+    io::stdin().read_line(&mut String::new())?;
     Ok(())
 }
 
