@@ -334,7 +334,8 @@ class CliSession:
         self.daemon.wait(timeout=5)
 
     def remove_everything(self, timeout=300):
-        """Remove every workload, pool, function, and instance in every project.
+        """Remove every script, durable class, workload, pool, function, and
+        instance in every project.
 
         Nothing happens when the daemon doesn't run. Something may go by itself
         meanwhile, so what counts is that no instance is left running."""
@@ -348,6 +349,19 @@ class CliSession:
         def attempt(*argv):
             self.execute("--all-projects", *argv, expected=None, timeout=timeout)
 
+        for project in self.json("project", "ls"):
+            scoped = ("--project", project["path"])
+            # Capsid keeps the hosts of scripts and the sandboxes of durables.
+            for script in self.json(*scoped, "script", "ls"):
+                self.execute(*scoped, "script", "rm", script["name"], expected=None)
+            for durable in self.json(*scoped, "durable", "class", "ls"):
+                name = durable["spec"]["name"]
+                for entry in self.json(*scoped, "durable", "ls", name):
+                    key = f"{name}/{entry['key']}"
+                    self.execute(
+                        *(*scoped, "durable", "rm", key, "--yes"), expected=None
+                    )
+                self.execute(*scoped, "durable", "class", "rm", name, expected=None)
         for workload in every("workload", "ls"):
             attempt("workload", "rm", workload["id"])
         for pool in every("pool", "ls"):
@@ -363,6 +377,15 @@ class CliSession:
             0.5,
             description="the end of every instance",
         )
+
+    def save_instances(self):
+        """Write the record and the logs of every instance to the report's
+        directory, for a suite that failed."""
+        for instance in self.json("--all-projects", "ps"):
+            kept = self.report_dir / instance["id"]
+            kept.with_suffix(".json").write_text(json.dumps(instance, indent=2))
+            logs = self.execute("--all-projects", "logs", instance["id"], expected=None)
+            kept.with_suffix(".log").write_text(logs.stdout + logs.stderr)
 
     def remember(self, *categories):
         """Note the processes that the state directory names now, for

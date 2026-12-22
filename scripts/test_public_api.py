@@ -258,7 +258,7 @@ def main():
             return first.wait(find, 120, description="a leader", daemon=False)
 
         current = leader()
-        current.command("profile", "set", "operators", "--hosts", DOMAIN)
+        current.command("profile", "put", "operators", "--hosts", DOMAIN)
         current.command("project", "create", "ops", "--profile", "operators")
         current.import_image(LAYOUT, "base", "--project", "ops")
         current.command(

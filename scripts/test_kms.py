@@ -410,7 +410,7 @@ def versions(report, session, ciphertext):
         and "BEGIN CERTIFICATE" in issued,
     )
 
-    session.command("kms", "rm", "orders")
+    session.command("kms", "rm", "orders", "--yes")
     report.check(
         "a removed key is gone",
         [key["name"] for key in session.json("kms", "ls")] == ["signer"],

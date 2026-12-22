@@ -25,17 +25,12 @@ with every row it had.
 """
 
 import concurrent.futures
-import sys
 
 from acceptance_arguments import suite_parser
 from acceptance_process import terminal
 from acceptance_suite import REPO, suite
 from cli_session import CliSession
 from cluster_fixture import Cluster
-
-sys.path.insert(0, str(REPO / "sdk/python"))
-
-from capsid.options import DEFAULT_IMAGE  # noqa: E402
 
 EXAMPLE = REPO / "examples/durable/counter.toml"
 NOTES = REPO / "examples/durable/notes.toml"
@@ -199,8 +194,8 @@ def storage_checks(session, report, root, image, pool):
     )
 
     for target in ("notes/kitchen", "notes/garage", "notes/busy", "notes/alarm"):
-        session.json("durable", "rm", target)
-    session.json("durable", "rm", "queue/busy")
+        session.json("durable", "rm", target, "--yes")
+    session.json("durable", "rm", "queue/busy", "--yes")
     for name in ("notes", "queue"):
         session.wait(
             lambda name=name: session.json("durable", "ls", name) == [], timeout=180
@@ -214,12 +209,7 @@ def cluster_suite(args):
     with suite(args, image=args.image) as report:
         root, output = report.root, report.directory
         state = report.state()
-        session = CliSession(
-            args.capsid,
-            state,
-            output,
-            args.assets,
-        )
+        session = CliSession(args.capsid, state, output, args.assets)
         cluster = Cluster(report, session, 3, cpus=None)
 
         report.diagnose(
@@ -232,11 +222,7 @@ def cluster_suite(args):
 
         def fetch(path, *arguments, timeout=240):
             result = session.execute(
-                "durable",
-                "fetch",
-                "notes/kitchen",
-                path,
-                *arguments,
+                *("durable", "fetch", "notes/kitchen", path, *arguments),
                 expected=None,
                 timeout=timeout,
             )
@@ -245,31 +231,13 @@ def cluster_suite(args):
         session.start()
         session.command("pull", args.image, timeout=900)
         session.wait(lambda: terminal(state, ["preparations"]), timeout=60)
-        session.initialize_cluster()
-        nodes = [cluster.join(index) for index in range(3)]
-        for index in range(3):
-            cluster.start(index, ["pool=durables"] if index < 2 else [])
-        # The controller's own worker has no ingress that the others reach,
-        # so it drains, and keeps no replica.
-        controller = next(
-            node["id"]
-            for node in session.json("cluster", "nodes")
-            if node["id"] not in nodes
-        )
-        session.command("cluster", "drain", controller, "--timeout", "1s", "-d")
+        # The controller's own worker keeps no replica.
+        pool = {"labels": ["pool=durables"]}
+        nodes = cluster.up([pool, pool, {}], drain_controller=True)
 
-        session.json(
-            "durable",
-            "class",
-            "create",
-            notes(
-                root,
-                args.image,
-                "notes",
-                idle_ms=600_000,
-                labels={"pool": "durables"},
-            ),
-        )
+        labels = {"pool": "durables"}
+        defined = notes(root, args.image, "notes", idle_ms=600_000, labels=labels)
+        session.json("durable", "class", "create", defined)
 
         def replicated():
             current = session.json("durable", "shards", "notes")
@@ -323,41 +291,20 @@ def cluster_suite(args):
             "the new sandbox writes on",
             fetch("/notes?text=row4", "-X", "POST") == "4",
         )
-        session.execute("durable", "rm", "notes/kitchen", expected=None)
+        session.execute("durable", "rm", "notes/kitchen", "--yes", expected=None)
         report.succeed()
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument("--image", default=DEFAULT_IMAGE)
-    parser.add_argument(
-        "--cluster",
-        action="store_true",
-        help="run a controller and three workers, and lose the worker of a key with storage",
-    )
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets", "image", "cluster").parse_args()
     if args.cluster:
         cluster_suite(args)
         return
     with suite(args, image=args.image) as report:
         root = report.root
-        session = CliSession(
-            args.capsid,
-            root,
-            report.directory,
-            args.assets,
-        )
+        session = CliSession(args.capsid, root, report.directory, args.assets)
         report.defer(session.stop_daemon)
-
-        # Supervisors outlive the daemon, so stop what the suite left running.
-        @report.defer
-        def stop_instances():
-            if not session.running:
-                return
-            for instance in session.json("--all-projects", "ps", expected=None) or []:
-                session.execute(
-                    "--all-projects", "stop", instance["id"], expected=None, timeout=120
-                )
+        report.defer(session.remove_everything)
 
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)
         report.defer(pool.shutdown, wait=False, cancel_futures=True)
@@ -446,7 +393,7 @@ def main():
         updated = session.json(
             "durable",
             "class",
-            "update",
+            "set",
             "counter",
             definition("counter-v2.toml", greeting="v2"),
         )
@@ -486,7 +433,7 @@ def main():
             "durable", "class", "rm", "counter", contains="remove them first"
         )
         removed_name = first["durable"]["instance_name"]
-        session.json("durable", "rm", "counter/room-1")
+        session.json("durable", "rm", "counter/room-1", "--yes")
         session.wait(
             lambda: all(
                 entry["key"] != "room-1"
@@ -505,7 +452,7 @@ def main():
         report.check("a removed key starts fresh", fetch("room-1") == "1")
 
         for key in ["room-1", "room-2", "room-3"]:
-            session.json("durable", "rm", f"counter/{key}")
+            session.json("durable", "rm", f"counter/{key}", "--yes")
         session.wait(
             lambda: session.json("durable", "ls", "counter") == [], timeout=180
         )
@@ -581,7 +528,7 @@ def main():
             contains="which alone goes on from it",
         )
         removed_name = before["room-2"]["durable"]["instance_name"]
-        session.json("durable", "rm", "resume/room-2")
+        session.json("durable", "rm", "resume/room-2", "--yes")
         session.wait(
             lambda: all(
                 entry["key"] != "room-2"
@@ -594,7 +541,7 @@ def main():
             checkpoint_state(checkpoints["room-2"]) == "deleted"
             and removed_name not in volumes(),
         )
-        session.json("durable", "rm", "resume/room-1")
+        session.json("durable", "rm", "resume/room-1", "--yes")
         session.wait(lambda: session.json("durable", "ls", "resume") == [], timeout=180)
         session.json("durable", "class", "rm", "resume")
 

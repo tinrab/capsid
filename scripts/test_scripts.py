@@ -389,8 +389,10 @@ def main():
                 "missing": True,
             },
         )
-        written = session.execute("bucket", "get", "assets", "notes/a.txt", "-")
-        kept = session.execute("bucket", "rm", "assets", expected=None)
+        written = session.execute(
+            "bucket", "object", "get", "assets", "notes/a.txt", "-"
+        )
+        kept = session.execute("bucket", "rm", "assets", "--yes", expected=None)
         report.check(
             "the script's object is the bucket's, and the binding keeps the bucket",
             written.stdout == "hello" and kept.returncode != 0,
@@ -493,9 +495,9 @@ def main():
         known("slow")
         pending = background("script", "fetch", "slow", "/")
         session.wait(
-            lambda: session.json("bucket", "objects", "assets", "--prefix", "slow/")[
-                "objects"
-            ],
+            lambda: session.json(
+                "bucket", "object", "ls", "assets", "--prefix", "slow/"
+            )["objects"],
             timeout=30,
         )
         deploy(
@@ -604,7 +606,7 @@ def main():
         # unless they ask for more, and at most 50 ms.
         session.command(
             "profile",
-            "set",
+            "put",
             "scripts-plan",
             "--ceiling",
             "script_cpu_ms=50",
@@ -672,7 +674,7 @@ def main():
         # The host reports invocations every minute and the controller samples
         # usage every minute, so a used-up budget refuses within a few.
         session.command(
-            "profile", "set", "scripts-plan", "--budget", "script_invocations=2/day"
+            "profile", "put", "scripts-plan", "--budget", "script_invocations=2/day"
         )
         for _ in range(3):
             fetch("hello", project="other")
@@ -701,13 +703,13 @@ def main():
         assert invocations >= 2000, usage
         session.wait(lambda: "budget" in outcomes(), timeout=30)
         report.check("script meters count invocations and a used-up budget answers 429")
-        session.command("profile", "set", "scripts-plan", "--clear-budgets")
+        session.command("profile", "put", "scripts-plan", "--clear-budgets")
         session.wait(
             lambda: fetch("hello", project="other", expected=None).returncode == 0,
             timeout=30,
         )
 
-        session.command("project", "rm", "other", "--purge", "--wait", timeout=900)
+        session.command("project", "rm", "other", "--purge", "--yes", timeout=900)
         session.refused("project", "inspect", "other", contains="not found")
         session.command("project", "create", "other")
         report.check(
@@ -776,9 +778,9 @@ def main():
             "ledgered",
         ):
             session.json("script", "rm", name)
-        session.json("bucket", "rm", "assets")
-        session.json("ledger", "rm", "journal")
-        session.json("ledger", "rm", "audit")
+        session.json("bucket", "rm", "assets", "--yes")
+        session.json("ledger", "rm", "journal", "--yes")
+        session.json("ledger", "rm", "audit", "--yes")
         session.command("route", "rm", "hello")
         session.wait(lambda: session.json("ps") == [], timeout=180)
         report.check(
@@ -921,7 +923,7 @@ def ledgered(report, session, script, deploy, known, fetch):
     )
     read = session.command("--json", "ledger", "read", "journal")
     kinds = [json.loads(line)["kind"] for line in read.splitlines() if line.strip()]
-    kept = session.execute("ledger", "rm", "journal", expected=None)
+    kept = session.execute("ledger", "rm", "journal", "--yes", expected=None)
     report.check(
         "the entries are the ledger's, and the binding keeps the ledger",
         kinds[-4:] == ["claim", "data", "data", "release"] and kept.returncode != 0,
@@ -1006,9 +1008,11 @@ def operator(report, session, script, deploy, known, fetch, args):
     )  # fmt: skip
 
     def seen():
-        listed = session.json("bucket", "objects", "assets", "--prefix", "events/")
+        listed = session.json("bucket", "object", "ls", "assets", "--prefix", "events/")
         states = [
-            session.execute("bucket", "get", "assets", entry["key"], "-").stdout
+            session.execute(
+                "bucket", "object", "get", "assets", entry["key"], "-"
+            ).stdout
             for entry in listed.get("objects", [])
         ]
         return states or None
@@ -1094,7 +1098,7 @@ def counter(report, session, script, deploy, known, fetch, base):
     session.command("kind", "deploy", kind)
     session.command("project", "create", "default/tenant")
     session.command(
-        "role", "create", "counter-writer",
+        "role", "put", "counter-writer",
         "--action", "object.read", "--action", "object.write",
     )  # fmt: skip
     credentials = base / "counter-writer.json"
@@ -1113,7 +1117,7 @@ def counter(report, session, script, deploy, known, fetch, base):
         path.write_text(
             f'kind = "counter"\nname = "{name}"\n\n[spec]\ncount = {count}\n'
         )
-        return member.execute(*below, "object", "apply", path, expected=None)
+        return member.execute(*below, "object", "put", path, expected=None)
 
     bad = apply("bad", '"three"')
     applied = apply("one", 3)
@@ -1130,7 +1134,7 @@ def counter(report, session, script, deploy, known, fetch, base):
         return json.loads(fetch("counter").stdout)
 
     def reconciled():
-        found = member.json(*below, "object", "get", "counter", "one")
+        found = member.json(*below, "object", "inspect", "counter", "one")
         return found if found.get("status", {}).get("ready") else None
 
     found = session.wait(reconciled, timeout=300, interval=1)
@@ -1142,11 +1146,11 @@ def counter(report, session, script, deploy, known, fetch, base):
     )
 
     member.command(*below, "object", "rm", "counter", "one")
-    held = member.json(*below, "object", "get", "counter", "one")
+    held = member.json(*below, "object", "inspect", "counter", "one")
     gone = session.wait(
         lambda: (
             member.execute(
-                *below, "object", "get", "counter", "one", expected=None
+                *below, "object", "inspect", "counter", "one", expected=None
             ).returncode
             != 0
         ),
@@ -1291,10 +1295,10 @@ def python_operator(report, session, base):
     session.command("kind", "deploy", kind)
     applied = base / "pycounter-one.toml"
     applied.write_text('kind = "pycounter"\nname = "one"\n\n[spec]\n')
-    session.command("object", "apply", applied)
+    session.command("object", "put", applied)
 
     def reconciled():
-        found = session.json("object", "get", "pycounter", "one")
+        found = session.json("object", "inspect", "pycounter", "one")
         return found if found.get("status", {}).get("ready") else None
 
     found = session.wait(reconciled, timeout=300, interval=1)
@@ -1302,7 +1306,7 @@ def python_operator(report, session, base):
     gone = session.wait(
         lambda: (
             session.execute(
-                "object", "get", "pycounter", "one", expected=None
+                "object", "inspect", "pycounter", "one", expected=None
             ).returncode
             != 0
         ),
@@ -1394,7 +1398,9 @@ def streams(report, session, script, deploy, known, edge, api_key):
     digest = hashlib.sha256(large).hexdigest()
     with ask(keeper, "PUT", body=large) as response:
         stored = (response.status, json.loads(response.read()))
-    head = session.json("bucket", "objects", "assets", "--prefix", "large")["objects"]
+    head = session.json("bucket", "object", "ls", "assets", "--prefix", "large")[
+        "objects"
+    ]
     served = hashlib.sha256()
     with ask(keeper, "GET") as response:
         length = int(response.headers["content-length"])
@@ -1496,7 +1502,7 @@ def streams(report, session, script, deploy, known, edge, api_key):
         session.command("route", "rm", name)
         session.json("script", "rm", name)
     session.command("function", "rm", "chat-chat")
-    session.json("bucket", "rm", "answers")
+    session.json("bucket", "rm", "answers", "--yes")
 
 
 if __name__ == "__main__":

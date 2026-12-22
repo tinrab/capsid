@@ -134,12 +134,12 @@ def main():
         issuer.write_bytes(pebble_get("/roots/0"))
 
         session.command(
-            *("certificate", "acme", "set"),
+            *("certificate", "acme", "put"),
             *("--directory", f"https://127.0.0.1:{acme}/dir"),
             *("--contact", "ops@example.com", "--agree-terms"),
             *("--roots", authority),
         )
-        session.command("profile", "set", "customer", "--hosts", "apps.example")
+        session.command("profile", "put", "customer", "--hosts", "apps.example")
         session.command("project", "create", "acme", "--profile", "customer")
         session.import_image(LAYOUT, "base", "--project", "acme")
         manifest = root / "web.toml"

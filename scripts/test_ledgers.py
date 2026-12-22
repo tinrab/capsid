@@ -95,12 +95,7 @@ class Writer:
 def single(args):
     with suite(args) as report:
         root = report.root
-        session = CliSession(
-            args.capsid,
-            root,
-            report.directory,
-            args.assets,
-        )
+        session = CliSession(args.capsid, root, report.directory, args.assets)
         report.defer(session.stop_daemon)
         session.start()
 
@@ -113,12 +108,9 @@ def single(args):
 
         session.command(
             "profile",
-            "set",
+            "put",
             "beta-plan",
-            "--ledger-size",
-            "1MiB",
-            "--ceiling",
-            "ledger_append_rate=2",
+            *("--ledger-size", "1MiB", "--ceiling", "ledger_append_rate=2"),
         )
         session.command("project", "create", "beta", "--profile", "beta-plan")
         for name, size in (("small", ["--max-size", "1MiB"]), ("other", [])):
@@ -380,7 +372,7 @@ def single(args):
         )
         report.check("appends and what ledgers store are metered", True)
 
-        removed = ledger("rm", "events")
+        removed = ledger("rm", "events", "--yes")
         listed = ledger("ls")
         report.check(
             "a removed ledger leaves the list",
@@ -397,40 +389,17 @@ def cluster_suite(args):
     with suite(args) as report:
         root, output = report.root, report.directory
         state = report.state()
-        session = CliSession(
-            args.capsid,
-            state,
-            output,
-            args.assets,
-        )
+        session = CliSession(args.capsid, state, output, args.assets)
         cluster = Cluster(report, session, 3, cpus=None)
 
         def ledger(*argv):
             return session.json("ledger", *argv, timeout=90)
 
-        report.diagnose(
-            session,
-            {
-                "ledger": ("ledger", "inspect", "events"),
-            },
-        )
+        report.diagnose(session, {"ledger": ("ledger", "inspect", "events")})
 
-        session.start()
-        session.initialize_cluster()
-        nodes = [cluster.join(index) for index in range(3)]
-        labels = {
-            node: [f"zone={zone}"] for node, zone in zip(nodes, ZONES, strict=True)
-        }
-        for index, node in enumerate(nodes):
-            cluster.start(index, labels[node])
-        # The controller's own worker has no ingress that the others reach,
-        # so it drains, and keeps no replica.
-        controller = next(
-            node["id"]
-            for node in session.json("cluster", "nodes")
-            if node["id"] not in nodes
-        )
-        session.command("cluster", "drain", controller, "--timeout", "1s", "-d")
+        # The controller's own worker keeps no replica.
+        zones = [{"labels": [f"zone={zone}"]} for zone in ZONES]
+        nodes = cluster.up(zones, drain_controller=True)
 
         ledger("create", "events", "--spread", "zone")
 
@@ -484,7 +453,7 @@ def cluster_suite(args):
             and sequencer not in moved["replicas"],
         )
 
-        cluster.start(nodes.index(sequencer), labels[sequencer])
+        cluster.start(nodes.index(sequencer), **zones[nodes.index(sequencer)])
         back = session.wait(
             lambda: settled(lambda record: sequencer in record["replicas"]),
             timeout=120,
@@ -507,7 +476,7 @@ def cluster_suite(args):
             again["generation"] > back["generation"],
         )
 
-        cluster.start(nodes.index(second), labels[second])
+        cluster.start(nodes.index(second), **zones[nodes.index(second)])
         session.wait(
             lambda: settled(lambda record: second in record["replicas"]),
             timeout=120,
@@ -593,7 +562,7 @@ def cluster_suite(args):
             and any(path.parent.name == "snapshots" for path in files)
             and not found,
         )
-        ledger("rm", "events")
+        ledger("rm", "events", "--yes")
         report.succeed()
 
 
@@ -653,17 +622,11 @@ def check_fork(report, session, ledger, entries, epoch, output):
         and after["next"] == before["next"]
         and after["epoch"] == before["epoch"],
     )
-    ledger("rm", "events-copy")
+    ledger("rm", "events-copy", "--yes")
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument(
-        "--cluster",
-        action="store_true",
-        help="run a controller and three workers, lose and drain the ledger's workers",
-    )
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets", "cluster").parse_args()
     if args.cluster:
         cluster_suite(args)
     else:

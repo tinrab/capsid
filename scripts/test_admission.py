@@ -14,17 +14,12 @@ with `--failure deny` refuses while one with `--failure allow` admits and
 records the failure.
 """
 
-import sys
 import uuid
 
 from acceptance_arguments import suite_parser
 from acceptance_process import terminal
-from acceptance_suite import REPO, suite
+from acceptance_suite import suite
 from cli_session import FAILURE, CliSession, seal_key
-
-sys.path.insert(0, str(REPO / "sdk/python"))
-
-from capsid.options import DEFAULT_IMAGE  # noqa: E402
 
 PLATFORM = "platform"
 TEAM = "platform/team"
@@ -60,13 +55,12 @@ export default {{
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument("--image", default=DEFAULT_IMAGE)
+    parser = suite_parser(__doc__, "capsid", "assets", "image")
     args = parser.parse_args()
     with suite(args, image=args.image) as report:
         base = report.root
         root = report.state()
-        key = base / "seal.key"
+        key = seal_key(args.capsid, base / "seal.key")
         session = CliSession(
             args.capsid,
             root,
@@ -76,29 +70,7 @@ def main():
         )
         report.defer(session.stop_daemon)
 
-        # Hosts and replicas have supervisors that outlive the daemon.
-        @report.defer
-        def remove_instances():
-            if not session.running:
-                return
-            for workload in (
-                session.json("--all-projects", "workload", "ls", expected=None) or []
-            ):
-                session.execute(
-                    "--all-projects",
-                    "workload",
-                    "rm",
-                    workload["id"],
-                    expected=None,
-                    timeout=300,
-                )
-            for instance in session.json("--all-projects", "ps", expected=None) or []:
-                session.execute(
-                    "--all-projects", "stop", instance["id"], expected=None, timeout=120
-                )
-                session.execute("--all-projects", "rm", instance["id"], expected=None)
-
-        seal_key(session.capsid, key)
+        report.defer(session.remove_everything)
 
         def host(project):
             """The ID of a serving replica of the project's script host."""
@@ -122,18 +94,13 @@ def main():
             (directory / "script.toml").write_text(f'name = "{name}"\n')
             (directory / "index.js").write_text(source)
             session.command(
-                "--project",
-                project,
-                "script",
-                "deploy",
-                directory,
-                "--timeout",
-                "300s",
+                *("--project", project, "script", "deploy", directory),
+                *("--timeout", "300s"),
                 timeout=360,
             )
 
         def hook(project, name, *extra):
-            session.command("--project", project, "hook", "set", name, *extra)
+            session.command("--project", project, "hook", "put", name, *extra)
 
         def manifest(name, image):
             path = base / f"{name}.toml"
@@ -146,11 +113,7 @@ def main():
 
         def deploy(path, *extra, expected=0):
             return session.execute(
-                "--project",
-                TEAM,
-                "deploy",
-                *extra,
-                path,
+                *("--project", TEAM, "deploy", *extra, path),
                 expected=expected,
                 timeout=300,
             )
@@ -209,7 +172,7 @@ def main():
             (TEAM, "order", {"kind": "changed", "paths": ["environment"]}),
             (PLATFORM, "order", {"kind": "changed", "paths": ["environment.ORDER"]}),
         ], plan["admission"]
-        report.check("a plan shows each hooks change")
+        report.check("a plan shows each hook's change")
 
         request_id = str(uuid.uuid4())
         deploy(web, "--request-id", request_id)
@@ -237,15 +200,8 @@ def main():
         for name in ("policy", "order"):
             extra = ["--mode", "mutate"] if name == "order" else []
             hook(
-                PLATFORM,
-                name,
-                "--script",
-                name,
-                "--on",
-                "deploy",
-                *extra,
-                "--failure",
-                "allow",
+                *(PLATFORM, name, "--script", name, "--on", "deploy"),
+                *(*extra, "--failure", "allow"),
             )
         deploy(manifest("late", args.image))
         hooks = session.json("--project", PLATFORM, "hook", "ls")

@@ -152,8 +152,10 @@ def main():
             "--writable-mib", "64", "--dataset", "weights:1=/m", "--entrypoint", "/bin/busybox",
             "base", "--", "sleep", "3600", timeout=120,
         )  # fmt: skip
-        session.refused("dataset", "rm", "weights", contains="reader")
-        session.refused("dataset", "rm", "weights", "--version", "1", contains="reader")
+        session.refused("dataset", "rm", "weights", "--yes", contains="reader")
+        session.refused(
+            "dataset", "rm", "weights", "--yes", "--version", "1", contains="reader"
+        )
         session.command("stop", "reader", timeout=60)
         session.command("rm", "reader", timeout=60)
         report.check("a version in use is kept")

@@ -492,11 +492,13 @@ class Controllers:
         return path
 
     def close(self):
-        """Stop the controllers one after the other, which loses the quorum."""
+        """Stop the controllers one after the other, which loses the quorum, and
+        what their own workers left running."""
         stuck = []
         for controller in self.sessions:
             try:
                 controller.stop_daemon()
             except AssertionError as error:
                 stuck.append(str(error))
+            stop_attempts(controller.root)
         assert not stuck, stuck

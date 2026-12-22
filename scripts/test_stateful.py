@@ -139,7 +139,9 @@ def main():
         session.command("--json", "scale", "db", "--replicas", "1")
         session.wait(lambda: sorted(replicas("db")) == [0], 120)
         assert volumes()["db-data-1"]["state"]["kind"] == "ready"
-        refused = session.execute("volume", "rm", "db-data-0", expected=FAILURE)
+        refused = session.execute(
+            "volume", "rm", "db-data-0", "--yes", expected=FAILURE
+        )
         assert "belongs to a replica" in refused.stderr, refused.stderr
         session.command("--json", "scale", "db", "--replicas", "2")
         live = ready("db", 2)
@@ -167,7 +169,7 @@ def main():
         session.json("deploy", manifest("db"), timeout=300)
         live = ready("db", 2)
         assert read(live[1], "/data/marker") == "kept"
-        session.command("workload", "rm", "db", "--volumes", timeout=300)
+        session.command("workload", "rm", "db", "--volumes", "--yes", timeout=300)
         session.wait(lambda: not volumes(), 60)
         report.check("workload rm keeps the volumes and a redeploy adopts them")
 
@@ -176,7 +178,7 @@ def main():
             "deploy", manifest("web", replicas=1), expected=FAILURE, timeout=300
         )
         assert "is not this workload's" in refused.stderr, refused.stderr
-        session.command("volume", "rm", "web-data-0")
+        session.command("volume", "rm", "web-data-0", "--yes")
         report.check("a volume with a claimed name and another owner is refused")
 
         # A replica's checkpoint seeds another workload: each new replica
@@ -209,7 +211,7 @@ def main():
         assert replicas("src")[0]["instance"]["id"] == source
         report.check("a replica checkpoint seeds the replicas of another workload")
 
-        session.command("workload", "rm", "copy", "--volumes", timeout=300)
+        session.command("workload", "rm", "copy", "--volumes", "--yes", timeout=300)
         session.command("checkpoint", "rm", "warm", timeout=300)
         session.wait(
             lambda: all(
@@ -218,7 +220,7 @@ def main():
             ),
             120,
         )
-        session.command("workload", "rm", "src", "--volumes", timeout=300)
+        session.command("workload", "rm", "src", "--volumes", "--yes", timeout=300)
 
         report.succeed()
 

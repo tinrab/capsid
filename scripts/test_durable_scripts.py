@@ -218,12 +218,7 @@ def cluster_suite(args):
         )
         cluster = Cluster(report, session, 3, cpus=None)
 
-        report.diagnose(
-            session,
-            {
-                "shards": ("durable", "shards", "counters"),
-            },
-        )
+        report.diagnose(session, {"shards": ("durable", "shards", "counters")})
 
         def shards():
             return session.json("durable", "shards", "counters")
@@ -236,11 +231,7 @@ def cluster_suite(args):
             text = result.stdout.strip()
             return int(text) if result.returncode == 0 and text.isdigit() else None
 
-        session.start()
-        session.initialize_cluster()
-        nodes = [cluster.join(index) for index in range(3)]
-        for index in range(3):
-            cluster.start(index)
+        nodes = cluster.up()
 
         definition = base / "counters.toml"
         definition.write_text(CLASS)
@@ -421,13 +412,7 @@ def cluster_suite(args):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument(
-        "--cluster",
-        action="store_true",
-        help="run a controller and three workers, and lose the worker of a shard's owner",
-    )
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets", "cluster").parse_args()
     if args.cluster:
         cluster_suite(args)
         return
@@ -444,27 +429,12 @@ def main():
         )
         report.defer(session.stop_daemon)
 
-        # A failed run removes the class and the script, and so the host,
-        # whose supervisor outlives the daemon.
+        report.defer(session.remove_everything)
+
         @report.defer
-        def stop_instances():
-            if not session.running:
-                return
-            for instance in session.json("--all-projects", "ps", expected=None) or []:
-                if not report.passed:
-                    logs = session.execute(
-                        "--all-projects", "logs", instance["id"], expected=None
-                    )
-                    (output / f"{instance['id']}.log").write_text(
-                        logs.stdout + logs.stderr
-                    )
-            session.execute("durable", "class", "rm", "counters", expected=None)
-            session.execute("durable", "class", "rm", "rooms", expected=None)
-            session.execute("script", "rm", "counter", expected=None)
-            session.wait(
-                lambda: session.json("--all-projects", "ps", expected=None) == [],
-                timeout=180,
-            )
+        def save_instances():
+            if not report.passed and session.running:
+                session.save_instances()
 
         def fetch_text(path):
             """What the script answers, or None when the request failed."""
@@ -672,7 +642,7 @@ def main():
             fetch("/beta") == 1 and fetch("/beta") == 2 and fetch("/alpha/get") == 6,
         )
 
-        removed_key = session.json("durable", "rm", "counters/beta")
+        removed_key = session.json("durable", "rm", "counters/beta", "--yes")
         report.check(
             "capsid durable rm deletes one key's storage, and its count starts again",
             removed_key == {"class": class_id, "key": "beta"}

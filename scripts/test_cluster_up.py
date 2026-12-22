@@ -235,7 +235,7 @@ def main():
             c1, w1.replace('"worker"', '"controller"'), entry(third, "c3", "controller")
         )
         refused = operator.cluster("up", check=False)
-        kept_role = operator.cluster("down", "--host", "w1", check=False)
+        kept_role = operator.cluster("down", "--host", "w1", "--yes", check=False)
         report.check(
             "a changed role is refused before anything changes",
             refused.returncode != 0
@@ -249,8 +249,8 @@ def main():
         operator.write(c1, w1, w2, head=head)
         operator.up()
         grown = answer("cluster", "nodes")
-        operator.cluster("down", "--host", "w2")
-        operator.cluster("down", "--host", "w1")
+        operator.cluster("down", "--host", "w2", "--yes")
+        operator.cluster("down", "--host", "w1", "--yes")
         report.check(
             "a host added to the file joins, and down --host removes it",
             len(grown) == 3
@@ -363,7 +363,7 @@ def main():
                     leading = name
             time.sleep(1)
         first.ssh("sudo capsid up")
-        operator.cluster("down", "--host", leading)
+        operator.cluster("down", "--host", leading, "--yes")
         voters = answer("cluster", "controllers")["voters"]
         report.check("down --host removes the controller that leads", len(voters) == 2)
 

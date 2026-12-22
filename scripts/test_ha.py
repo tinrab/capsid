@@ -637,7 +637,7 @@ def main():
             ),
             180,
         )
-        current.json("durable", "rm", "rooms/r1")
+        current.json("durable", "rm", "rooms/r1", "--yes")
         current.wait(lambda: current.json("durable", "ls", "rooms") == [], 180)
         current.json("durable", "class", "rm", "rooms")
         rejoin(old, current)
@@ -832,7 +832,7 @@ def main():
         assert restored.split() == ["backed-up"], restored
         current.command("stop", "writer", timeout=120)
         current.command("rm", "writer", timeout=120)
-        current.command("volume", "rm", "kept", timeout=300)
+        current.command("volume", "rm", "kept", "--yes", timeout=300)
         current.command("volume", "backup", "rm", backup["id"], timeout=120)
         rejoin(old, current)
         report.check("a volume backup restores from the new leader")
@@ -871,7 +871,7 @@ def main():
             120,
         )
         current.command(*tenant, "ledger", "create", "doomed-events")
-        current.command("project", "rm", "before-failover", "--purge")
+        current.command("project", "rm", "before-failover", "--purge", "--yes")
         old = current
         old.crash_daemon()
         current = leader(excluding=old)

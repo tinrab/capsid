@@ -174,7 +174,7 @@ def main():
         # Each project takes a plan of its own, so changing one plan leaves the
         # other project alone.
         for project in ("alpha", "beta"):
-            session.command("profile", "set", f"{project}-plan")
+            session.command("profile", "put", f"{project}-plan")
             session.command(
                 "project", "create", project, "--profile", f"{project}-plan"
             )
@@ -370,7 +370,7 @@ def main():
         # Forwarded TCP and `cp` reach a published sandbox over the network
         # endpoint; remote runs cannot publish, so this one runs on the
         # controller.
-        session.command("profile", "set", "alpha-plan", "--host-ports", "20000-20999")
+        session.command("profile", "put", "alpha-plan", "--host-ports", "20000-20999")
         published = 20000 + int.from_bytes(os.urandom(2), "big") % 1000
         program = (
             "/bin/busybox mkdir -p /tmp/www; echo forwarded > /tmp/www/data;"
@@ -556,7 +556,7 @@ def main():
         )
         session.command(
             "role",
-            "create",
+            "put",
             "log-reader",
             "--action",
             "instance.read",
@@ -576,7 +576,7 @@ def main():
         brief.refused("ps", contains="invalid or expired token")
         report.check("revoked and expired tokens are refused on their next request")
 
-        session.command("profile", "set", "beta-plan", "--vcpus", 1)
+        session.command("profile", "put", "beta-plan", "--vcpus", 1)
         stderr = beta.refused(
             "run",
             "-d",
@@ -591,7 +591,7 @@ def main():
         )
         assert "project beta uses 1 of 1 vCPUs; this needs 1" in stderr, stderr
         report.check("a quota refuses a run with the numbers")
-        session.command("profile", "set", "beta-plan", "--unset", "vcpus")
+        session.command("profile", "put", "beta-plan", "--unset", "vcpus")
 
         # A project at its limit of a cluster-wide kind of record is refused
         # with the limit's name while another project still creates one, and
@@ -600,7 +600,7 @@ def main():
             usage = session.json("project", "usage", project)
             return next(entry for entry in usage if entry["limit"] == "ledgers")
 
-        session.command("profile", "set", "beta-plan", "--ledgers", 1)
+        session.command("profile", "put", "beta-plan", "--ledgers", 1)
         beta.command("ledger", "create", "first")
         stderr = beta.refused("ledger", "create", "second", contains="ledgers")
         assert "project beta uses 1 of 1 ledgers" in stderr, stderr
@@ -612,7 +612,7 @@ def main():
             "quota": 1,
             "unit": "ledgers",
         }
-        session.command("profile", "set", "beta-plan", "--unset", "ledgers")
+        session.command("profile", "put", "beta-plan", "--unset", "ledgers")
         beta.command("ledger", "create", "second")
         assert ledger_limit("beta")["quota"] == 512
         assert "quota" not in ledger_limit("default")
@@ -636,7 +636,7 @@ def main():
             )
 
         session.command(
-            "profile", "set", "beta-plan", "--ceiling", "instance_memory_mib=256"
+            "profile", "put", "beta-plan", "--ceiling", "instance_memory_mib=256"
         )
         stderr = beta.refused(
             *large("--memory-mib", 512), contains="instance_memory_mib"
@@ -661,7 +661,7 @@ def main():
         # beta take, never the cluster's, and none above beta's own terms.
         beta.refused(
             "profile",
-            "set",
+            "put",
             "resale",
             "--ceiling",
             "instance_memory_mib=512",
@@ -672,7 +672,7 @@ def main():
         beta_member.refused("project", "restrict", "--vcpus", 1, contains="may not")
         beta.command("project", "restrict", "--ceiling", "instance_memory_mib")
         session.command(
-            "profile", "set", "beta-plan", "--ceiling", "instance_memory_mib"
+            "profile", "put", "beta-plan", "--ceiling", "instance_memory_mib"
         )
         session.refused("profile", "rm", "beta-plan", contains="projects still use")
         report.check(
@@ -680,7 +680,7 @@ def main():
         )
 
         # Moving a project to another profile changes its limits at once.
-        session.command("profile", "set", "small-plan", "--ceiling", "instance_vcpus=1")
+        session.command("profile", "put", "small-plan", "--ceiling", "instance_vcpus=1")
         session.command("project", "set", "beta", "--profile", "small-plan")
         beta.refused(*large("--cpus", 2, "--memory-mib", 128), contains="small-plan")
         session.command("project", "set", "beta", "--profile", "beta-plan")
@@ -716,7 +716,7 @@ def main():
             for item in session.json("project", "usage", "alpha")
             if item["limit"] == "vcpus"
         )
-        session.command("profile", "set", "alpha-plan", "--vcpus", used + 1)
+        session.command("profile", "put", "alpha-plan", "--vcpus", used + 1)
         alpha.json("deploy", service(1), timeout=300)
         alpha.command("deploy", "-d", service(2))
         blocked = session.wait(
@@ -732,7 +732,7 @@ def main():
             90,
         )
         assert "vCPUs" in blocked["blocked"], blocked
-        session.command("profile", "set", "alpha-plan", "--unset", "vcpus")
+        session.command("profile", "put", "alpha-plan", "--unset", "vcpus")
         session.wait(
             lambda: all(phase["kind"] == "succeeded" for phase in rollout_phases()),
             180,
@@ -792,7 +792,7 @@ def main():
         assert totals and all(t["project"] == alpha_id for t in totals), totals
         exported = alpha_member.json("usage", "export")["buckets"]
         assert all(b["project"] == alpha_id for b in exported), exported
-        session.command("profile", "set", "beta-plan", "--token-requests-per-minute", 5)
+        session.command("profile", "put", "beta-plan", "--token-requests-per-minute", 5)
         for _ in range(10):
             limited = beta.execute("ps", expected=None)
             if limited.returncode != 0:
@@ -800,7 +800,7 @@ def main():
         assert "requests a minute" in limited.stderr, limited
         assert alpha.json("ps") is not None, "another project shared beta's rate"
         session.command(
-            "profile", "set", "beta-plan", "--token-requests-per-minute", "none"
+            "profile", "put", "beta-plan", "--token-requests-per-minute", "none"
         )
         quota = session.json("profile", "inspect", "beta-plan")["quota"]
         assert "token_requests_per_minute" not in quota, quota
@@ -810,14 +810,14 @@ def main():
 
         # A platform on Capsid: the provider sells x a plan; x sells its
         # customer acme a profile of its own; acme runs a shop below itself.
-        session.command("profile", "set", "platform-plan", "--vcpus", 2)
+        session.command("profile", "put", "platform-plan", "--vcpus", 2)
         session.command(
             "project", "create", "x", "--kind", "platform", "--profile", "platform-plan"
         )
         platform = token("x", "x-admin", "admin")
-        platform.command("profile", "set", "customer", "--projects", 1)
+        platform.command("profile", "put", "customer", "--projects", 1)
         platform.refused(
-            "profile", "set", "rich", "--vcpus", 4, contains="more than project x's"
+            "profile", "put", "rich", "--vcpus", 4, contains="more than project x's"
         )
         platform.command(
             "project", "create", "x/acme", "--kind", "customer", "--profile", "customer"
@@ -873,7 +873,7 @@ def main():
             for entry in granted
         ), granted
         ana.command("project", "rm", "x/dev-ana/fork-1")
-        ana.command("--project", "x/dev-ana", "volume", "rm", "scratch")
+        ana.command("--project", "x/dev-ana", "volume", "rm", "scratch", "--yes")
         ana.command("project", "rm", "x/dev-ana")
         platform.command(
             "access",
@@ -955,7 +955,7 @@ def main():
         report.check("suspending a platform stops its customers and resume starts them")
 
         session.refused("project", "rm", "x", contains="still holds")
-        session.command("project", "rm", "x", "--purge", "--wait", timeout=900)
+        session.command("project", "rm", "x", "--purge", "--yes", timeout=900)
         session.refused("project", "inspect", "x/acme/shop", contains="not found")
         acme.refused("ps", contains="invalid or expired token")
         report.check("a purge removes a platform and every project below it")
@@ -968,7 +968,7 @@ def main():
         )
         held = session.refused("project", "rm", "alpha", contains="still holds")
         assert unnamed in held, held
-        session.command("project", "rm", "alpha", "--purge", "--wait", timeout=900)
+        session.command("project", "rm", "alpha", "--purge", "--yes", timeout=900)
         session.refused("project", "inspect", "alpha", contains="not found")
         alpha_member.refused("ps", contains="invalid or expired token")
         assert record_id(beta.json("inspect", "web")) == beta_web["id"]

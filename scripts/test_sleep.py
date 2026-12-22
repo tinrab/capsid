@@ -339,7 +339,7 @@ def standby(session, report, image, workers):
     single = Sleeper(session, "single", image, "--node", nodes[1])
     single.sleep()
     workers.kill(1)
-    session.command("cluster", "forget", nodes[1], timeout=60)
+    session.command("cluster", "forget", nodes[1], "--yes", timeout=60)
     session.wait(
         lambda: guarded.inspect()["worker"] == nodes[0] and guarded.asleep(),
         60,

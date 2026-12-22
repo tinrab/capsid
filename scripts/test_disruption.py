@@ -178,7 +178,7 @@ def main():
         session.wait(updated, timeout=600)
         report.check("a stop first update waits on the budget until it is loosened")
 
-        session.command("workload", "rm", "db", "--volumes", timeout=300)
+        session.command("workload", "rm", "db", "--volumes", "--yes", timeout=300)
         session.wait(
             lambda: all(
                 v["state"]["kind"] == "removed" for v in session.json("volume", "ls")

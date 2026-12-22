@@ -146,7 +146,7 @@ def main():
 
         # The drained worker's replica moved beside the other, which leaves
         # no vCPU for another workload.
-        session.command("workload", "rm", "db", "--volumes", timeout=300)
+        session.command("workload", "rm", "db", "--volumes", "--yes", timeout=300)
         session.wait(
             lambda: all(
                 v["state"]["kind"] == "removed" for v in session.json("volume", "ls")

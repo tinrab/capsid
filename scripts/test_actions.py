@@ -44,21 +44,15 @@ def main():
         report.defer(registry.close)
         image = f"{registry.authority}/test/app:latest"
         api = free_endpoint()
-        key = root / "seal.key"
-        (root / "s").mkdir(mode=0o700)
-        seal_key(args.capsid, key)
+        key = seal_key(args.capsid, root / "seal.key")
         session = CliSession(
             args.capsid,
-            root / "s",
+            report.state(),
             report.directory,
             args.assets,
             daemon_args=(
-                "--registry-http-loopback",
-                registry.authority,
-                "--api-listen",
-                api,
-                "--seal-file",
-                key,
+                *("--registry-http-loopback", registry.authority),
+                *("--api-listen", api, "--seal-file", key),
             ),
         )
         report.defer(session.stop_daemon)
@@ -105,12 +99,9 @@ def main():
 
         session.command(
             "role",
-            "create",
+            "put",
             "web-actions",
-            "--action",
-            "workload.read",
-            "--action",
-            "workload.act",
+            *("--action", "workload.read", "--action", "workload.act"),
         )
         # The listener starts once the cluster identity exists.
         session.wait(lambda: listening(api), 30)
@@ -124,7 +115,6 @@ def main():
         assert actions()[-1]["by"].startswith("token actor"), actions()
         report.check("workload act runs actions without exec")
 
-        session.command("workload", "rm", "web", timeout=300)
         report.succeed()
 
 

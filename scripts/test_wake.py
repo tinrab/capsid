@@ -174,7 +174,7 @@ def main():
         first = replica()
 
         # One replica's memory, so it can't wake beside another sandbox.
-        session.command("profile", "set", "team", "--memory", "128")
+        session.command("profile", "put", "team", "--memory", "128")
         session.command("project", "create", "team", "--profile", "team")
         team = ("--project", "team")
         session.import_image(LAYOUT, "base", *team)
@@ -448,7 +448,9 @@ def main():
             and in_database("/bin/busybox cat /data/value").stdout == "two\n",
         )
         put_to_sleep("db", *team)
-        session.command(*team, "workload", "rm", "db", "--volumes", timeout=WAKE_WAIT)
+        session.command(
+            *team, "workload", "rm", "db", "--volumes", "--yes", timeout=WAKE_WAIT
+        )
         session.wait(
             lambda: session.json(*team, "workload", "ls") == [],
             120,

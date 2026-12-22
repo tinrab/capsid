@@ -179,12 +179,12 @@ def main():
             for name in ("data", "state")
         }
         cluster.kill(0)
-        lost = session.json("cluster", "forget", nodes[0])
+        lost = session.json("cluster", "forget", nodes[0], "--yes")
         assert lost["node"] == nodes[0]
         expected = [*originals.values(), durable["durable"]["volume"]]
         assert sorted(lost["volumes"]) == sorted(expected), lost
         assert lost == session.json(
-            "cluster", "forget", nodes[0], "--request-id", lost["request_id"]
+            "cluster", "forget", nodes[0], "--yes", "--request-id", lost["request_id"]
         )
         listed = session.json("cluster", "nodes")
         assert next(node for node in listed if node["id"] == nodes[0])["lost"]

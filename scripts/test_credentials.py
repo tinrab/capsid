@@ -194,7 +194,7 @@ def main():
         session.command("start", "app", timeout=300)
         session.wait(lambda: running("app"), 120)
         last = read("app", "username")
-        session.refused("issuer", "rm", "orders", contains="still bound by")
+        session.refused("issuer", "rm", "orders", contains="still used by")
         remove("app")
         session.wait(lambda: last not in users(), 60)
         session.wait(

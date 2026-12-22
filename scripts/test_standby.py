@@ -416,7 +416,9 @@ def box(session, report, image):
     saved.save()
     report.check("a box from a capsid.toml is saved while it runs")
     with contextlib.chdir(tree):
-        session.command("dev", "down", "--instance", "box", "--purge", timeout=300)
+        session.command(
+            "dev", "down", "--instance", "box", "--purge", "--yes", timeout=300
+        )
 
 
 def main():
@@ -454,7 +456,7 @@ def main():
             "a stop drops the saves", "latest" not in counter.inspect().get("saves", {})
         )
         session.command("rm", "counter", timeout=COMMAND_WAIT)
-        session.command("volume", "rm", "work", timeout=COMMAND_WAIT)
+        session.command("volume", "rm", "work", "--yes", timeout=COMMAND_WAIT)
         session.wait(lambda: session.json("--all-projects", "ps") == [], 120)
         for worker in workers.workers:
             session.wait(lambda root=worker.root: terminal(root), 60)

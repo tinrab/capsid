@@ -322,7 +322,7 @@ def main():
             "volume", "move", "data", "--node", nodes[1], timeout=300
         )
         assert detached["worker"] == nodes[1]
-        session.command("volume", "rm", "data")
+        session.command("volume", "rm", "data", "--yes")
         session.command("workload", "rm", "web")
         report.check(
             "capsid move takes a sandbox and its volume back and moves a detached volume"
@@ -381,7 +381,7 @@ def main():
         )
         assert boot(third["instance"]["id"]) == service_boot
         session.command("workload", "rm", "stateful")
-        session.command("volume", "rm", "state")
+        session.command("volume", "rm", "state", "--yes")
         report.check(
             "drain and workload move take a service with its volume and memory"
         )
@@ -433,7 +433,7 @@ def main():
         assert again["instance"]["id"] == after["instance"]["id"], again
         session.wait(lambda: status(source)["phase"] == "drained", timeout=120)
         session.command("cluster", "resume", source)
-        session.json("durable", "rm", "rooms/r1")
+        session.json("durable", "rm", "rooms/r1", "--yes")
         session.wait(lambda: session.json("durable", "ls", "rooms") == [], timeout=180)
         session.json("durable", "class", "rm", "rooms")
         report.check(

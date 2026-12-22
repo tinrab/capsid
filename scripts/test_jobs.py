@@ -414,7 +414,7 @@ def main():
                 )
             )
             remove("reader")
-            session.command("volume", "rm", "results")
+            session.command("volume", "rm", "results", "--yes")
             report.check(
                 "finite job named volume result survives instance removal and is readable by another job"
             )

@@ -149,7 +149,7 @@ port = 8080
             return created["secret"]
 
         session.start()
-        session.command("profile", "set", "customer", "--hosts", "apps.example")
+        session.command("profile", "put", "customer", "--hosts", "apps.example")
         for project in ("acme", "globex"):
             session.command("project", "create", project, "--profile", "customer")
             session.import_image(LAYOUT, "base", "--project", project)
