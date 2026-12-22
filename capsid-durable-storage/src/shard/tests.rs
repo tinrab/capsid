@@ -41,7 +41,7 @@ fn fixture() -> Result<Fixture> {
 fn local(store: &mut ShardStore, commit: &Commit, limit: u64) -> Result<Applied, Error> {
     store.claim(commit.generation, commit.generation)?;
     let base = store.version(&object_name(&commit.key))?;
-    store.apply(commit, commit.generation, base, limit)
+    store.apply(commit, 0, commit.generation, base, limit)
 }
 
 // Applies a commit that arrives at its own generation, as an owner sends it.
@@ -51,12 +51,13 @@ fn apply(
     base: Option<Version>,
     limit: u64,
 ) -> Result<Applied, Error> {
-    store.apply(commit, commit.generation, base, limit)
+    store.apply(commit, 0, commit.generation, base, limit)
 }
 
 fn version(generation: u64, sequence: u64) -> Version {
     Version {
         generation,
+        claim: 0,
         sequence,
     }
 }
@@ -271,7 +272,7 @@ fn test_a_commit_interrupted_after_it_was_kept_is_finished_on_the_next_use() -> 
     let name = object_name(KEY);
     let directory = fixture.root.durable_shard(class, 3);
     let second = filled(class, 2, 3, 2);
-    fs::write(directory.object_pending(&name), second.encode()?)?;
+    fs::write(directory.object_pending(&name), encode_pending(0, &second)?)?;
     let file = OpenOptions::new()
         .write(true)
         .open(directory.object(&name))?;
@@ -281,7 +282,7 @@ fn test_a_commit_interrupted_after_it_was_kept_is_finished_on_the_next_use() -> 
     assert!(!directory.object_pending(&name).exists());
 
     // A kept commit that was already recorded is dropped.
-    fs::write(directory.object_pending(&name), second.encode()?)?;
+    fs::write(directory.object_pending(&name), encode_pending(0, &second)?)?;
     local(&mut fixture.store, &filled(class, 3, 1, 3), LIMIT)?;
     assert!(!directory.object_pending(&name).exists());
     assert_eq!(bytes(fixture.store.read(KEY)?)?, (vec![3; 4096], 3));
@@ -450,12 +451,68 @@ fn test_the_alarm_index_follows_commits_and_copies() -> Result {
     fourth.alarm_at_ms = Some(11_000);
     let name = object_name(KEY);
     let directory = fixture.root.durable_shard(class, 3);
-    fs::write(directory.object_pending(&name), fourth.encode()?)?;
+    fs::write(directory.object_pending(&name), encode_pending(0, &fourth)?)?;
     assert_eq!(fixture.store.version(&name)?, Some(version(2, 5)));
     let mut expected = vec![(KEY.to_owned(), 11_000), ("other".to_owned(), 8_000)];
     let mut found = alarms(&fixture.store)?;
     expected.sort();
     found.sort();
     assert_eq!(found, expected);
+    Ok(())
+}
+
+#[test]
+fn test_a_fence_that_could_not_be_stored_is_not_taken() -> Result {
+    let mut fixture = fixture()?;
+    local(&mut fixture.store, &filled(fixture.class, 1, 1, 1), LIMIT)?;
+
+    // A directory in the place of the state's file fails the write.
+    let state = fixture.root.durable_shard(fixture.class, 3).state();
+    fs::remove_file(&state)?;
+    fs::create_dir(&state)?;
+    let name = object_name(KEY);
+    let writer = Writer {
+        generation: 5,
+        claim: 2,
+    };
+    assert!(fixture.store.fence(2, 2).is_err());
+    assert!(fixture.store.fence_key(&name, writer).is_err());
+    assert_eq!(fixture.store.state.generation, 1);
+    assert!(fixture.store.state.keys.is_empty());
+
+    fs::remove_dir(&state)?;
+    assert_eq!(fixture.store.fence(2, 2)?, Fence::Accepted);
+    assert_eq!(fixture.store.fence_key(&name, writer)?, None);
+    let mut reopened = ShardStore::open(&fixture.root, fixture.class, 3)?;
+    assert_eq!(reopened.state.generation, 2);
+    let older = Writer { claim: 1, ..writer };
+    assert_eq!(reopened.fence_key(&name, older)?, Some(writer));
+    Ok(())
+}
+
+#[test]
+fn test_a_commit_of_a_newer_claim_is_not_taken_for_the_one_in_its_place() -> Result {
+    let mut fixture = fixture()?;
+    let class = fixture.class;
+    fixture.store.claim(1, 1)?;
+    let first = filled(class, 1, 1, 1);
+    assert_eq!(
+        fixture.store.apply(&first, 7, 1, None, LIMIT)?,
+        Applied::Applied
+    );
+    let second = filled(class, 1, 1, 2);
+    assert_eq!(
+        fixture.store.apply(&second, 8, 1, None, LIMIT)?,
+        Applied::Behind
+    );
+
+    // Its whole copy then replaces the other.
+    let name = object_name(KEY);
+    let mut copy = fixture.store.export(&name)?.ok_or("nothing to export")?;
+    assert_eq!(copy.version, Version::of(&first, 7));
+    copy.version = Version::of(&second, 8);
+    copy.data = vec![2; 4096];
+    fixture.store.install(&name, &copy, LIMIT, Fencing::Key)?;
+    assert_eq!(bytes(fixture.store.read(KEY)?)?, (vec![2; 4096], 1));
     Ok(())
 }

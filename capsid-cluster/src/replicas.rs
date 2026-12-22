@@ -7,10 +7,11 @@ use capsid_core::{
     diagnostic::{Level, RepeatedBy},
     units::MIB,
 };
-use capsid_durable_storage::{Peers, Reply, Request, Sending, Shards};
+use capsid_durable_storage::{Reply, Request, Shards};
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot};
 use capsid_model::{NodeId, durable::MAX_STORAGE_MIB};
+use capsid_quorum::{Peers, Sending};
 use tokio::{task, time};
 use tokio_rustls::server::TlsStream;
 
@@ -49,8 +50,8 @@ impl ReplicaPeers {
     }
 }
 
-impl Peers for ReplicaPeers {
-    fn send(&self, node: NodeId, request: Request) -> Sending<'_> {
+impl Peers<Request, Reply> for ReplicaPeers {
+    fn send(&self, node: NodeId, request: Request) -> Sending<'_, Reply> {
         Box::pin(async move {
             let connections = match request {
                 Request::Claim { .. } | Request::Apply { .. } => &self.commits,

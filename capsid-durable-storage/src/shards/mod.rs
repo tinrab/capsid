@@ -1,12 +1,16 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    future::Future,
-    pin::Pin,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
-use capsid_core::{ErrorReport as _, len_u64, millis, sync::lock, units::MIB};
+use capsid_core::{
+    ErrorReport as _,
+    diagnostic::{Level, RepeatedBy},
+    len_u64, millis,
+    sync::lock,
+    units::MIB,
+};
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, poll_until_async};
 use capsid_model::{
@@ -16,9 +20,10 @@ use capsid_model::{
     time::UnixMillis,
 };
 use capsid_protocol::durable::{Acknowledged, Commit, SandboxSeat, StoredAlarm};
+use capsid_quorum::{CLAIM_GRACE, Peers, REQUEST_TIMEOUT, Slots};
 use tokio::{
     sync::{Mutex as AsyncMutex, mpsc, oneshot},
-    task, time,
+    task,
 };
 
 use crate::{
@@ -27,29 +32,22 @@ use crate::{
     replica::{
         self, ClaimRound, CommitRound, Next, ObjectClaim, Outcome, Reply, Request, Routed, Transfer,
     },
-    shard::{Applied, ObjectFile, ShardStore, Stored, Version, object_name, remove_others},
+    shard::{Applied, ObjectFile, ShardStore, Stored, Version, Writer, object_name, remove_others},
 };
 
-const OWNER_LEASE: Duration = Duration::from_millis(OWNER_LEASE_MS);
+const OWNER_LEASE_TTL: Duration = Duration::from_millis(OWNER_LEASE_MS);
 
-// How long a replica may take to answer a claim or a commit.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+// The number of an owner's claims, as `Writer` says.
+const OWNER_CLAIM: u64 = 0;
 
 // How long a replica may take to send or take a whole object.
-const COPY_TIMEOUT: Duration = Duration::from_secs(120);
+const COPY_TIMEOUT: Duration = Duration::from_mins(2);
 
 // How long a new owner waits for the leader to record that it copied a shard
 // to new replicas, and how often it looks.
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
 
 const SETTLE_INTERVAL: Duration = Duration::from_millis(100);
-
-pub type Sending<'a> = Pin<Box<dyn Future<Output = Result<Reply>> + Send + 'a>>;
-
-// The way to the other workers that keep a shard's replicas.
-pub trait Peers: Send + Sync {
-    fn send(&self, node: NodeId, request: Request) -> Sending<'_>;
-}
 
 // The attempt that commits to or reads from a shard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,19 +58,6 @@ pub struct Caller {
 
     pub project: ProjectId,
 }
-
-enum Slot {
-    Closed,
-
-    Open(ShardStore),
-
-    // The worker no longer keeps the shard; the slot stays so that a request
-    // already past the routes finds it gone.
-    Removed,
-}
-
-// One lock for each shard, held while a request uses its files.
-type Slots = BTreeMap<ShardKey, Arc<Mutex<Slot>>>;
 
 #[derive(Default)]
 struct Table {
@@ -98,7 +83,7 @@ struct Inner {
     // This worker, as its routes name it; unknown until the first routes.
     node: Mutex<Option<NodeId>>,
 
-    peers: Arc<dyn Peers>,
+    peers: Arc<dyn Peers<Request, Reply>>,
 
     // Locked before `slots` wherever both are.
     table: Mutex<Table>,
@@ -107,7 +92,10 @@ struct Inner {
     // heartbeat that it answered.
     contact: Mutex<Option<Instant>>,
 
-    slots: Mutex<Slots>,
+    slots: Slots<ShardKey, ShardStore>,
+
+    // Why the size of a shard could not be read for the last report.
+    unread: Mutex<RepeatedBy<ShardKey>>,
 
     // The generation at which this worker claimed each shard it owns.
     claimed: Mutex<BTreeMap<ShardKey, u64>>,
@@ -119,14 +107,18 @@ struct Inner {
     // here, since its last claim of it.
     objects: Mutex<BTreeMap<KeyName, Held>>,
 
+    // The number of the last claim of a key's object.
+    last_claim: Mutex<u64>,
+
     keys: Keys,
 }
 
-// A key-fenced object that this worker claimed for the key's sandbox: at
-// which generations, and the version its next commit follows.
+// A key-fenced object that this worker claimed for the key's sandbox: as
+// which writer, at which generation of the shard, and the version its next
+// commit follows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Held {
-    key_generation: u64,
+    writer: Writer,
 
     shard_generation: u64,
 
@@ -152,17 +144,19 @@ pub struct Loaded {
 pub struct Shards(Arc<Inner>);
 
 impl Shards {
-    pub fn new(root: StateRoot, peers: Arc<dyn Peers>) -> Self {
+    pub fn new(root: StateRoot, peers: Arc<dyn Peers<Request, Reply>>) -> Self {
         Self(Arc::new(Inner {
             root,
             node: Mutex::default(),
             peers,
             table: Mutex::default(),
             contact: Mutex::default(),
-            slots: Mutex::default(),
+            slots: Slots::default(),
+            unread: Mutex::new(RepeatedBy::at(Level::Warning)),
             claimed: Mutex::default(),
             claiming: Mutex::default(),
             objects: Mutex::default(),
+            last_claim: Mutex::default(),
             keys: Keys::default(),
         }))
     }
@@ -193,7 +187,7 @@ impl Shards {
                 table.seats.values().any(|seat| {
                     seat.class == *class
                         && seat.key == *key
-                        && seat.generation == held.key_generation
+                        && seat.generation == held.writer.generation
                 })
             });
             let kept: BTreeSet<ShardKey> = table
@@ -202,19 +196,9 @@ impl Shards {
                 .filter(|(_, route)| keeps(node, route))
                 .map(|(key, _)| *key)
                 .collect();
-            // A request in progress finishes before its shard is marked.
-            let slots: Vec<(ShardKey, Arc<Mutex<Slot>>)> = lock(&self.0.slots)
-                .iter()
-                .map(|(key, slot)| (*key, Arc::clone(slot)))
-                .collect();
-            for (key, slot) in slots {
-                let mut slot = lock(&slot);
-                if !kept.contains(&key) {
-                    *slot = Slot::Removed;
-                } else if matches!(*slot, Slot::Removed) {
-                    *slot = Slot::Closed;
-                }
-            }
+            // A request in progress finishes before its shard's store closes.
+            self.0.slots.keep(|key| kept.contains(key));
+            lock(&self.0.unread).retain(|key| kept.contains(key));
 
             lock(&self.0.claimed).retain(|key, generation| {
                 table.routes.get(key).is_some_and(|route| {
@@ -239,7 +223,7 @@ impl Shards {
     fn lease(&self) -> Result<()> {
         let contact = *lock(&self.0.contact);
         match contact {
-            Some(at) if at.elapsed() < OWNER_LEASE => Ok(()),
+            Some(at) if at.elapsed() < OWNER_LEASE_TTL => Ok(()),
             Some(at) => Err(Error::busy(format!(
                 "this worker last reached its controller {} ms ago, past its {OWNER_LEASE_MS} ms lease on durable shards",
                 millis(at.elapsed())
@@ -250,18 +234,11 @@ impl Shards {
         }
     }
 
-    // The route of a shard that `caller` owns at `generation`, where `key`
-    // belongs, while the worker's lease holds.
-    fn owned(
-        &self,
-        caller: Caller,
-        class: DurableClassId,
-        shard: u16,
-        generation: u64,
-        key: &str,
-    ) -> Result<DurableRoute> {
-        let route = self.owned_shard(caller, class, shard, generation)?;
-        check_key_shard(&route, key, shard)?;
+    // The route of the shard that `caller` owns and `call` names, where the
+    // call's key belongs, while the worker's lease holds.
+    fn owned(&self, caller: Caller, call: &ObjectCall) -> Result<DurableRoute> {
+        let route = self.owned_shard(caller, call.class, call.shard, call.generation)?;
+        check_key_shard(&route, &call.key, call.shard)?;
         Ok(route)
     }
 
@@ -358,13 +335,8 @@ impl Shards {
     // Applies a commit from the shard's owner to this worker's replica, and
     // answers once a majority of the shard's replicas have it.
     pub async fn commit(&self, caller: Caller, commit: Commit) -> Result<Acknowledged> {
-        let route = self.owned(
-            caller,
-            commit.class,
-            commit.shard,
-            commit.generation,
-            &commit.key,
-        )?;
+        let route = self.owned_shard(caller, commit.class, commit.shard, commit.generation)?;
+        check_key_shard(&route, &commit.key, commit.shard)?;
         self.ready(&route).await?;
         let started = Instant::now();
         let limit = limit_bytes(&route);
@@ -387,7 +359,7 @@ impl Shards {
                     )));
                 }
 
-                match store.apply(&applied, applied.generation, base, limit)? {
+                match store.apply(&applied, OWNER_CLAIM, applied.generation, base, limit)? {
                     Applied::Applied => Ok(base),
                     Applied::Behind => Err(Error::conflict(format!(
                         "durable {}/{} changed during its commit",
@@ -400,17 +372,7 @@ impl Shards {
         let local = self.node()?;
         let mut round = CommitRound::new(Some(local), &route.replicas);
         let first = round.receive(local, Some(&Reply::Applied));
-        let apply = Request::Apply {
-            generation: commit.generation,
-            base,
-            commit: Arc::clone(&commit),
-        };
-        let targets: Vec<NodeId> = round
-            .targets()
-            .into_iter()
-            .filter(|node| *node != local)
-            .collect();
-        self.replicate(route, &commit, round, first, apply, &targets)
+        self.replicate(route, &commit, OWNER_CLAIM, base, round, first)
             .await?;
         self.0
             .keys
@@ -421,21 +383,30 @@ impl Shards {
         })
     }
 
-    // Sends a commit to `targets` and waits until a majority of the
-    // replicas hold it, or it can't be durable; copies to replicas that are
-    // behind go on after the answer.
+    // Sends a commit over `base`, made after its writer's claim number
+    // `claim`, to the replicas of `round`, and waits until a majority hold
+    // it, or it can't be durable; copies to replicas that are behind go on
+    // after the answer.
     async fn replicate(
         &self,
         route: DurableRoute,
-        commit: &Commit,
+        commit: &Arc<Commit>,
+        claim: u64,
+        base: Option<Version>,
         round: CommitRound,
         first: Next,
-        apply: Request,
-        targets: &[NodeId],
     ) -> Result<()> {
+        let apply = Request::Apply {
+            generation: route.generation,
+            claim,
+            base,
+            commit: Arc::clone(commit),
+        };
+        let targets = round.targets();
+        let outstanding = targets.len();
         let (sent, replies) = mpsc::unbounded_channel();
         for node in targets {
-            self.deliver(*node, apply.clone(), REQUEST_TIMEOUT, sent.clone());
+            self.deliver(node, apply.clone(), REQUEST_TIMEOUT, sent.clone());
         }
 
         let (outcome, done) = oneshot::channel();
@@ -443,10 +414,11 @@ impl Shards {
             shards: self.clone(),
             route,
             key: commit.key.clone(),
+            writer: Version::of(commit, claim).writer(),
             round,
             sent,
             replies,
-            outstanding: targets.len(),
+            outstanding,
             behind: Vec::new(),
         };
         task::spawn(follow.run(first, outcome));
@@ -461,35 +433,19 @@ impl Shards {
 
     // Reads an object's database for the shard's owner, once its worker
     // claimed the shard's generation.
-    pub async fn read(
-        &self,
-        caller: Caller,
-        class: DurableClassId,
-        key: &str,
-        shard: u16,
-        generation: u64,
-    ) -> Result<Option<Stored>> {
-        let route = self.owned(caller, class, shard, generation, key)?;
+    pub async fn read(&self, caller: Caller, call: ObjectCall) -> Result<Option<Stored>> {
+        let route = self.owned(caller, &call)?;
         self.ready(&route).await?;
-        let key = key.to_owned();
-        self.with_claimed(route, move |store| store.read(&key))
+        self.with_claimed(route, move |store| store.read(&call.key))
             .await
     }
 
     // What this worker keeps of an object, for the shard's owner, once its
     // worker claimed the shard's generation.
-    pub async fn describe(
-        &self,
-        caller: Caller,
-        class: DurableClassId,
-        key: &str,
-        shard: u16,
-        generation: u64,
-    ) -> Result<Option<StoredState>> {
-        let route = self.owned(caller, class, shard, generation, key)?;
+    pub async fn describe(&self, caller: Caller, call: ObjectCall) -> Result<Option<StoredState>> {
+        let route = self.owned(caller, &call)?;
         self.ready(&route).await?;
-        let key = key.to_owned();
-        self.with_claimed(route, move |store| store.describe(&key))
+        self.with_claimed(route, move |store| store.describe(&call.key))
             .await
     }
 
@@ -512,6 +468,12 @@ impl Shards {
             kept.into_iter()
                 .filter_map(|(class, shard)| {
                     let bytes = shards.with_store(class, shard, |store| store.stored_bytes());
+                    let failure = bytes.as_ref().err();
+                    lock(&shards.0.unread).update(
+                        (class, shard),
+                        &format!("reading the size of shard {shard} of durable class {class}"),
+                        failure.map(|error| error.report().to_string()),
+                    );
                     bytes.ok().map(|bytes| ((class, shard), bytes))
                 })
                 .collect()
@@ -575,14 +537,18 @@ impl Shards {
     // the commits of the key's older sandboxes.
     pub async fn object(&self, seat: &Seat) -> Result<Loaded> {
         self.lease()?;
+        let writer = Writer {
+            generation: seat.generation,
+            claim: self.next_claim(),
+        };
         let route = self.sandbox_route(seat).await?;
         let name = object_name(&seat.key);
-        let round = ClaimRound::new(None, seat.generation, seat.since, &route.replicas, &[]);
+        let round = ClaimRound::new(None, writer, seat.since, &route.replicas, &[]);
         let object = ObjectClaim {
             key: seat.key.clone(),
-            generation: seat.generation,
+            writer,
         };
-        let round = self.ask(&route, round, Some(object)).await?;
+        let round = self.ask(&route, round, Some(object)).await;
         let mut file = None;
         for transfer in round.plan()? {
             file = Some(self.spread(&route, &round, &transfer, None).await?);
@@ -600,7 +566,7 @@ impl Shards {
         lock(&self.0.objects).insert(
             (seat.class, seat.key.clone()),
             Held {
-                key_generation: seat.generation,
+                writer,
                 shard_generation: route.generation,
                 version,
                 bytes,
@@ -615,6 +581,14 @@ impl Shards {
             // What a removed key of the same name stored reads as nothing.
             file: file.filter(|file| file.version.generation >= seat.since),
         })
+    }
+
+    // Above that of every claim this worker made before, also before a
+    // restart, since it starts at the clock.
+    fn next_claim(&self) -> u64 {
+        let mut last = lock(&self.0.last_claim);
+        *last = (*last + 1).max(UnixMillis::now().as_ms());
+        *last
     }
 
     // Sends a commit of a key's sandbox to its shard's replicas, and answers
@@ -637,7 +611,7 @@ impl Shards {
         let started = Instant::now();
         let name = (seat.class, seat.key.clone());
         let current = |held: &Held| {
-            held.key_generation == seat.generation && held.shard_generation == route.generation
+            held.writer.generation == seat.generation && held.shard_generation == route.generation
         };
         let known = lock(&self.0.objects).get(&name).copied().filter(current);
         let held = if let Some(held) = known {
@@ -668,22 +642,19 @@ impl Shards {
 
         let commit = Arc::new(commit);
         let round = CommitRound::new(None, &route.replicas);
-        let apply = Request::Apply {
-            generation: route.generation,
-            base,
-            commit: Arc::clone(&commit),
-        };
-        let targets = round.targets();
+        let claim = held.writer.claim;
         let replicated = self
-            .replicate(route, &commit, round, Next::Wait, apply, &targets)
+            .replicate(route, &commit, claim, base, round, Next::Wait)
             .await;
         let mut objects = lock(&self.0.objects);
         match replicated {
             Ok(()) => {
                 let bytes = commit.bytes();
-                if let Some(held) = objects.get_mut(&name) {
-                    held.version = Some(Version::of(&commit));
-                    held.bytes = bytes;
+                if let Some(current) = objects.get_mut(&name)
+                    && current.writer == held.writer
+                {
+                    current.version = Some(Version::of(&commit, claim));
+                    current.bytes = bytes;
                 }
 
                 self.0
@@ -860,14 +831,17 @@ impl Shards {
     // that answered without it, until a majority hold it.
     async fn claim(&self, route: &DurableRoute) -> Result<()> {
         let local = self.node()?;
-        // A key-fenced shard's versions carry their keys' generations, which
+        // A key-fenced shard's versions carry their sandboxes' writers, which
         // the keeper's claim leaves as they are.
-        let stamp = match route.fencing {
-            Fencing::Shard => route.generation,
-            Fencing::Key => 0,
+        let writer = match route.fencing {
+            Fencing::Shard => Writer {
+                generation: route.generation,
+                claim: OWNER_CLAIM,
+            },
+            Fencing::Key => Writer::default(),
         };
-        let round = ClaimRound::new(Some(local), stamp, 0, &route.replicas, &route.previous);
-        let round = self.ask(route, round, None).await?;
+        let round = ClaimRound::new(Some(local), writer, 0, &route.replicas, &route.previous);
+        let round = self.ask(route, round, None).await;
         for transfer in round.plan()? {
             self.spread(route, &round, &transfer, Some(local)).await?;
         }
@@ -889,6 +863,8 @@ impl Shards {
             .await?;
         copy.version = transfer.stamped;
         let copy = Arc::new(copy);
+        // The claim of a whole shard is no writer of its objects.
+        let writer = local.is_none().then(|| round.writer());
         let mut copied = BTreeSet::new();
         for target in &transfer.targets {
             let install = Request::Install {
@@ -896,6 +872,7 @@ impl Shards {
                 shard: route.shard,
                 generation: route.generation,
                 name: transfer.name.clone(),
+                writer,
                 copy: Arc::clone(&copy),
             };
             if matches!(
@@ -915,46 +892,37 @@ impl Shards {
         Ok(Arc::unwrap_or_clone(copy))
     }
 
-    // Sends a claim to every target of `round` and takes their answers; a
-    // claim of a key's object brings the key's generation.
+    // Sends a claim to every target of `round` and takes their answers. A
+    // claim of a key's object goes on soon after a majority answered, since
+    // the next commit finds the replicas that are behind; one of the whole
+    // shard waits for each replica, so that a new one gets its copies.
     async fn ask(
         &self,
         route: &DurableRoute,
         mut round: ClaimRound,
         object: Option<ObjectClaim>,
-    ) -> Result<ClaimRound> {
+    ) -> ClaimRound {
+        let early = object.is_some();
+        let nodes = round.targets();
         let request = Request::Claim {
             class: route.class,
             shard: route.shard,
             generation: route.generation,
             object,
         };
-        let (sent, mut replies) = mpsc::unbounded_channel();
-        for node in round.targets() {
-            self.deliver(node, request.clone(), REQUEST_TIMEOUT, sent.clone());
-        }
-
-        drop(sent);
-        let mut answers = Vec::new();
-        while let Some((node, reply)) = replies.recv().await {
-            match &reply {
-                Ok(Reply::Claimed { .. }) => {}
-                Ok(other) => answers.push(format!("worker {node} answered {other:?}")),
-                Err(error) => answers.push(format!("worker {node}: {}", error.report())),
+        let send = |node| {
+            let (shards, request) = (self.clone(), request.clone());
+            async move { shards.send(node, request, REQUEST_TIMEOUT).await }
+        };
+        let take = |node, reply: Result<Reply>| {
+            match reply {
+                Ok(reply) => round.receive(node, Some(&reply)),
+                Err(error) => round.failed(node, error.report().to_string()),
             }
-
-            round.receive(node, reply.as_ref().ok());
-        }
-
-        if let Err(error) = round.plan()
-            && !answers.is_empty()
-        {
-            return Err(Error::failure(
-                error.category(),
-                format!("{}; {}", error.report(), answers.join("; ")),
-            ));
-        }
-        Ok(round)
+            early && round.is_decided()
+        };
+        capsid_quorum::ask(nodes, send, take, CLAIM_GRACE).await;
+        round
     }
 
     // A whole copy of the object `name` at `version` from worker `source`,
@@ -994,13 +962,15 @@ impl Shards {
             .unwrap_or_else(|| Error::busy(format!("no replica sent durable object {name}"))))
     }
 
-    // The request that copies the whole file of `key` from `source`: this
+    // The request that copies the whole file of `key` for a commit of
+    // `writer` from `source`: this
     // worker, the owner's, or a replica that took a key's commit.
     async fn copy_from(
         &self,
         route: &DurableRoute,
         source: NodeId,
         key: &str,
+        writer: Writer,
     ) -> Result<Option<Request>> {
         let name = object_name(key);
         let copy = self.export_from(route, source, &name).await?;
@@ -1009,6 +979,7 @@ impl Shards {
             shard: route.shard,
             generation: route.generation,
             name,
+            writer: Some(writer),
             copy: Arc::new(copy),
         }))
     }
@@ -1049,12 +1020,7 @@ impl Shards {
             return task::spawn_blocking(move || shards.serve(node, &request)).await?;
         }
 
-        time::timeout(timeout, self.0.peers.send(node, request))
-            .await
-            .map_err(|elapsed| {
-                Error::busy(format!("replica worker {node} did not answer in time"))
-                    .with_source(elapsed)
-            })?
+        capsid_quorum::send(&*self.0.peers, node, request, timeout).await
     }
 
     // Sends a request in the background; its answer comes on `replies`.
@@ -1090,21 +1056,10 @@ impl Shards {
                 return Err(gone(class, shard));
             }
 
-            Arc::clone(
-                lock(&self.0.slots)
-                    .entry((class, shard))
-                    .or_insert_with(|| Arc::new(Mutex::new(Slot::Closed))),
-            )
+            self.0.slots.slot((class, shard))
         };
-        let mut slot = lock(&slot);
-        if matches!(*slot, Slot::Closed) {
-            *slot = Slot::Open(ShardStore::open(&self.0.root, class, shard)?);
-        }
-
-        let Slot::Open(store) = &mut *slot else {
-            return Err(gone(class, shard));
-        };
-        use_store(store)
+        slot.with(|| ShardStore::open(&self.0.root, class, shard), use_store)?
+            .ok_or_else(|| gone(class, shard))
     }
 
     // Runs `use_store` on the store of a shard whose route this worker's
@@ -1136,6 +1091,7 @@ struct Follow {
     shards: Shards,
     route: DurableRoute,
     key: String,
+    writer: Writer,
     round: CommitRound,
     sent: mpsc::UnboundedSender<Answer>,
     replies: mpsc::UnboundedReceiver<Answer>,
@@ -1162,7 +1118,10 @@ impl Follow {
             if let Some(source) = self.source()
                 && let Some(node) = self.behind.pop()
             {
-                match self.shards.copy_from(&self.route, source, &self.key).await {
+                let copy = self
+                    .shards
+                    .copy_from(&self.route, source, &self.key, self.writer);
+                match copy.await {
                     Ok(Some(request)) => {
                         self.outstanding += 1;
                         self.shards

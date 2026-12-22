@@ -12,7 +12,12 @@ use capsid_core::units::{KIB, bytes_usize};
 use capsid_durable_storage::Caller;
 use capsid_error::{Error, Result};
 use capsid_host::net::Framed;
-use capsid_model::{DurableClassId, durable::StoredState, private_network::Seat, time::UnixMillis};
+use capsid_model::{
+    DurableClassId,
+    durable::{ObjectCall, StoredState},
+    private_network::Seat,
+    time::UnixMillis,
+};
 use capsid_protocol::{
     durable::{
         Acknowledged, AlarmQuery, Commit, MAX_ENCODED_COMMIT_BYTES, NotedAlarm, ObjectQuery,
@@ -47,6 +52,16 @@ fn caller(context: &Context) -> Caller {
         instance: instance.id,
         attempt: instance.attempt,
         project: instance.project,
+    }
+}
+
+// The object a script host's request names, at the shard's generation it owns.
+fn call(class: DurableClassId, key: String, query: &ObjectQuery) -> ObjectCall {
+    ObjectCall {
+        class,
+        key,
+        shard: query.shard,
+        generation: query.generation,
     }
 }
 
@@ -169,7 +184,7 @@ pub(crate) async fn object(
     let read = context
         .gateway
         .shards
-        .read(caller(&context), class, &key, query.shard, query.generation)
+        .read(caller(&context), call(class, key.clone(), &query))
         .await?;
     let Some(stored) = read else {
         return Err(Error::not_found(format!(
@@ -199,7 +214,7 @@ pub(crate) async fn object_state(
     let state = context
         .gateway
         .shards
-        .describe(caller(&context), class, &key, query.shard, query.generation)
+        .describe(caller(&context), call(class, key, &query))
         .await?;
     Ok(Json(state))
 }
