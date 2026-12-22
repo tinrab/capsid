@@ -1,4 +1,5 @@
-"""Own an explicit direct or relay peer path in the disposable network namespace."""
+"""The path between a controller and its worker over libp2p, direct or through a relay,
+which a case can cut."""
 
 import json
 import subprocess
@@ -6,53 +7,113 @@ import subprocess
 from acceptance_http import unused_port
 from proxy_fixture import command, end, wait_for
 
+PROTOCOLS = ["capsid-control-v1", "capsid-bulk-v1", "capsid-data-v1"]
+# Tables of nftables, by what they are for.
+GUARD = "capsid_restricted_direct_guard"
+PARTITION = "capsid_restricted_partition"
+
+
+def peer(identity, addresses=(), protocols=()):
+    return {
+        "id": identity,
+        "addresses": list(addresses),
+        "protocols": list(protocols),
+        "gossip": False,
+    }
+
+
+def block(table, *rules):
+    """Drop what leaves this namespace and matches one of `rules`."""
+    body = "".join(f"{rule} counter drop;\n" for rule in rules)
+    subprocess.run(
+        ["nft", "-f", "-"],
+        input=(
+            f"table inet {table} {{\nchain output {{\n"
+            f"type filter hook output priority -10; policy accept;\n{body}}}\n}}\n"
+        ).encode(),
+        check=True,
+        capture_output=True,
+        timeout=10,
+    )
+
+
+def unblock(table):
+    command(["nft", "delete", "table", "inet", table])
+
 
 class PeerPath:
-    def __init__(self, session, root, report, relayed=False):
+    def __init__(self, session, root, directory, peers):
         self.session = session
         self.root = root
-        self.report = report
-        self.relayed = relayed
-        self.process = None
+        self.directory = directory
+        self.relayed = peers == "relay"
+        self.relay = None
+        self.relay_state = root / "relay"
         self.cut = False
         self.guarded = False
-        self.addresses = {}
-        self.relays = []
-        self.extra_peers = []
-        self.record = None
 
     def local(self, *args, check=True):
         result = subprocess.run(
-            [self.session.capsid, "--json", *args],
+            [self.session.capsid, "--json", "peer", *args],
             capture_output=True,
             timeout=10,
-            check=False,
+            check=check,
             env=self.session.environment,
         )
-        if check and result.returncode != 0:
-            raise RuntimeError(
-                f"peer fixture command failed: {result.stderr.decode(errors='replace')}"
-            )
         return json.loads(result.stdout) if result.returncode == 0 else None
 
-    def configure(self, identities, addresses):
-        self.addresses = {
-            name: f"{address}/p2p/{identities[name]}"
-            for name, address in addresses.items()
+    def inspect(self, state):
+        """What a running peer says of itself."""
+        return self.local("inspect", "--state-dir", state)
+
+    def profiles(self, states):
+        """Give the controller and the worker in `states` their identities, and return
+        the `--peer-config` of each."""
+        identities = {
+            role: self.local("init", "--state-dir", state / "peer")["peer"]
+            for role, state in states.items()
         }
-        self.ports = [int(address.rsplit("/", 1)[1]) for address in addresses.values()]
-        if not self.relayed:
-            return
-        directory = self.root / "relay" / "peer"
-        directory.parent.mkdir(mode=0o700)
-        peer = self.local("peer", "init", "--state-dir", directory)["peer"]
+        self.ports = {role: unused_port() for role in states}
+        relays, others = [], []
+        controller = f"/ip4/127.0.0.1/tcp/{self.ports['controller']}"
+        if self.relayed:
+            relay, address = self.start_relay(identities.values())
+            relays, others = [address], [peer(relay, [address])]
+            controller = f"{address}/p2p-circuit"
+        known = {
+            # The worker dials, so the controller learns its address from it.
+            "controller": peer(identities["worker"], protocols=PROTOCOLS),
+            "worker": peer(
+                identities["controller"],
+                [f"{controller}/p2p/{identities['controller']}"],
+                PROTOCOLS,
+            ),
+        }
+        paths = {}
+        for role, other in known.items():
+            paths[role] = self.root / f"{role}-peer.json"
+            paths[role].write_text(
+                json.dumps(
+                    {
+                        "network": "capsid-restricted",
+                        "listen": [f"/ip4/127.0.0.1/tcp/{self.ports[role]}"],
+                        "advertise": [],
+                        "relays": relays,
+                        "limits": {},
+                        "peers": [other, *others],
+                        "protocols": [],
+                        "topics": [],
+                    }
+                )
+            )
+        return paths
+
+    def start_relay(self, identities):
+        """Run a relay for the given peers, drop their direct connections, and return
+        the relay's identity and address."""
+        relay = self.local("init", "--state-dir", self.relay_state)["peer"]
         self.relay_port = unused_port()
         endpoint = f"/ip4/127.0.0.1/tcp/{self.relay_port}"
-        relay_address = f"{endpoint}/p2p/{peer}"
-        self.relays = [relay_address]
-        self.extra_peers = [
-            {"id": peer, "addresses": [relay_address], "protocols": [], "gossip": False}
-        ]
         profile = self.root / "relay-profile.json"
         profile.write_text(
             json.dumps(
@@ -60,15 +121,7 @@ class PeerPath:
                     "network": "capsid-restricted",
                     "listen": [endpoint],
                     "advertise": [endpoint],
-                    "peers": [
-                        {
-                            "id": identity,
-                            "addresses": [],
-                            "protocols": [],
-                            "gossip": False,
-                        }
-                        for identity in identities.values()
-                    ],
+                    "peers": [peer(identity) for identity in identities],
                     "protocols": [],
                     "topics": [],
                     "relays": [],
@@ -77,87 +130,59 @@ class PeerPath:
                 }
             )
         )
-        self.directory = directory
-        with (self.report / "relay.log").open("wb") as log:
-            self.process = subprocess.Popen(
+        with (self.directory / "relay.log").open("wb") as log:
+            self.relay = subprocess.Popen(
                 [
-                    self.session.capsid,
-                    "peer",
-                    "run",
-                    "--state-dir",
-                    directory,
-                    "--config",
-                    profile,
+                    *(self.session.capsid, "peer", "run"),
+                    *("--state-dir", self.relay_state, "--config", profile),
                 ],
                 stdin=subprocess.DEVNULL,
                 stdout=log,
                 stderr=log,
                 env=self.session.environment,
             )
-        wait_for(lambda: self.status(check=False), timeout=10)
-        ports = ", ".join(map(str, self.ports))
-        self.rules(
-            "capsid_restricted_direct_guard",
-            f"ip daddr 127.0.0.1 tcp dport {{ {ports} }} tcp flags & (syn | ack) == syn counter drop;",
+
+        def answers():
+            assert self.relay.poll() is None, "the relay exited; see relay.log"
+            return self.local("inspect", "--state-dir", self.relay_state, check=False)
+
+        wait_for(answers, timeout=10)
+        ports = ", ".join(map(str, self.ports.values()))
+        block(
+            GUARD,
+            f"ip daddr 127.0.0.1 tcp dport {{ {ports} }} tcp flags & (syn | ack) == syn",
         )
         self.guarded = True
-        self.addresses = {
-            name: f"{relay_address}/p2p-circuit/p2p/{identity}"
-            for name, identity in identities.items()
-        }
-
-    def rules(self, name, rule):
-        result = subprocess.run(
-            ["nft", "-f", "-"],
-            input=(
-                f"table inet {name} {{\nchain output {{\ntype filter hook output priority -10; policy accept;\n{rule}\n}}\n}}\n"
-            ).encode(),
-            check=False,
-            capture_output=True,
-            timeout=10,
-        )
-
-        if result.returncode != 0:
-            raise RuntimeError(
-                f"peer path firewall failed: {result.stderr.decode(errors='replace')}"
-            )
-
-    def status(self, check=True):
-        if self.process is not None and self.process.poll() is not None:
-            raise RuntimeError("relay exited; inspect relay.log")
-        return self.local("peer", "inspect", "--state-dir", self.directory, check=check)
+        return relay, f"{endpoint}/p2p/{relay}"
 
     def partition(self):
-        ports = ", ".join(map(str, [self.relay_port] if self.relayed else self.ports))
-        self.rules(
-            "capsid_restricted_partition",
-            f"ip daddr 127.0.0.1 tcp dport {{ {ports} }} counter drop; ip saddr 127.0.0.1 tcp sport {{ {ports} }} counter drop;",
+        """Cut the controller off from the worker."""
+        ports = [self.relay_port] if self.relayed else self.ports.values()
+        ports = ", ".join(map(str, ports))
+        block(
+            PARTITION,
+            f"ip daddr 127.0.0.1 tcp dport {{ {ports} }}",
+            f"ip saddr 127.0.0.1 tcp sport {{ {ports} }}",
         )
         self.cut = True
 
     def heal(self):
         if self.cut:
-            command(["nft", "delete", "table", "inet", "capsid_restricted_partition"])
+            unblock(PARTITION)
             self.cut = False
 
     def observe(self):
-        if self.relayed:
-            record = self.status()["status"]["relay_server"]
-            assert (
-                record["accepted_circuits"] > 0 and record["traffic"]["bytes_read"] > 0
-            ), record
-            self.record = record
-        return {
-            "relayed": self.relayed,
-            "direct_dials_blocked": self.guarded,
-            "relay": self.record,
-        }
+        """What the relay carried, or None for a direct path."""
+        if not self.relayed:
+            return None
+        record = self.inspect(self.relay_state)["status"]["relay_server"]
+        assert record["accepted_circuits"] > 0, record
+        assert record["traffic"]["bytes_read"] > 0, record
+        return record
 
     def close(self):
         self.heal()
-        end(self.process)
+        end(self.relay)
         if self.guarded:
-            command(
-                ["nft", "delete", "table", "inet", "capsid_restricted_direct_guard"]
-            )
+            unblock(GUARD)
             self.guarded = False

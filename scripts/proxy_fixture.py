@@ -1,7 +1,9 @@
-"""Process control for the egress proxy example and the upstream fixture it reaches."""
+"""The upstream that suites of restricted egress reach, in a network namespace of its
+own, and process control for the egress proxy example."""
 
 import http.server
 import json
+import secrets
 import select
 import socket
 import socketserver
@@ -14,6 +16,9 @@ import time
 from pathlib import Path
 
 from acceptance_process import wait_until
+from certificate_fixture import signed
+
+UPSTREAM_DNS = "1.2.3.53"
 
 
 def wait_for(probe, timeout=5):
@@ -56,9 +61,108 @@ def end(process):
                 process.wait(timeout=5)
 
 
-def fixture(config_path):
-    config = json.loads(config_path.read_text())
-    root = Path(config["root"])
+def enter(pid, arguments):
+    """Run a command in the network namespace of a process."""
+    return command(["nsenter", f"--net=/proc/{pid}/ns/net", "--", *arguments])
+
+
+class Upstream:
+    """What `serve` runs, behind a veth pair that takes the default route of the
+    suite's own network namespace.
+
+    `page.fixture.test` is a public address there, with a certificate that
+    `authority` signed. Its `/v1` paths want `token` as a bearer.
+    """
+
+    def __init__(self, report):
+        self.root = root = report.root
+        self.authority = signed(root, "page", "DNS:page.fixture.test")
+        self.token = secrets.token_hex(24)
+        self.set_token(self.token)
+        command(["ip", "link", "set", "lo", "up"])
+        command(["sysctl", "-qw", "net.ipv4.ip_forward=1"])
+        with (report.directory / "upstream.log").open("wb") as log:
+            self.process = subprocess.Popen(
+                ["unshare", "--net", sys.executable, __file__, root],
+                stdin=subprocess.PIPE,
+                stdout=log,
+                stderr=log,
+            )
+        report.defer(self.close)
+        self.ready("namespace-ready")
+        pair = ["fixture0", "type", "veth", "peer", "name", "fixture1"]
+        command(["ip", "link", "add", *pair])
+        command(["ip", "link", "set", "fixture1", "netns", str(self.process.pid)])
+        command(["ip", "addr", "add", "10.44.0.1/30", "dev", "fixture0"])
+        command(["ip", "link", "set", "fixture0", "up"])
+        for arguments in [
+            ["ip", "link", "set", "lo", "up"],
+            ["ip", "addr", "add", "10.44.0.2/30", "dev", "fixture1"],
+            ["ip", "link", "set", "fixture1", "up"],
+            ["ip", "addr", "add", "1.2.3.4/32", "dev", "lo"],
+            ["ip", "addr", "add", f"{UPSTREAM_DNS}/32", "dev", "lo"],
+        ]:
+            enter(self.process.pid, arguments)
+        # A confined attempt's uplink is ready once it has copied this route.
+        command(["ip", "route", "add", "default", "via", "10.44.0.2"])
+        (root / "configured").touch()
+        self.ready("serving")
+
+    def ready(self, name):
+        def seen():
+            assert self.process.poll() is None, "the upstream exited; see upstream.log"
+            return (self.root / name).exists()
+
+        wait_for(seen)
+
+    def set_token(self, token):
+        path = self.root / "broker.token"
+        path.touch(mode=0o600)
+        path.write_text(token)
+
+    def observed(self):
+        """The last request for a `/v1` path, and how many there were."""
+        return json.loads((self.root / "broker-observed.json").read_text())
+
+    def requests(self):
+        return self.observed()["requests"]
+
+    def forget_requests(self):
+        (self.root / "broker-observed.json").unlink()
+
+    def datagrams(self):
+        """The payloads that arrived at UDP port 443."""
+        path = self.root / "udp-observed.log"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def questions(self):
+        """The names that the DNS server was asked for."""
+        path = self.root / "dns-questions.log"
+        return set(path.read_text().splitlines()) if path.exists() else set()
+
+    def continue_streams(self):
+        """Let `/v1/stream` send its second event."""
+        (self.root / "broker-continue").touch()
+
+    def expect_stall(self):
+        """Forget the last stream of `/v1/stall`."""
+        for name in ("broker-stall-open", "broker-stall-closed"):
+            (self.root / name).unlink(missing_ok=True)
+
+    def stalled(self):
+        """Whether a stream of `/v1/stall` sent its first event and hangs."""
+        return (self.root / "broker-stall-open").exists()
+
+    def stall_closed(self):
+        """Whether the other side ended that stream before its 20 seconds."""
+        return (self.root / "broker-stall-closed").exists()
+
+    def close(self):
+        end(self.process)
+        assert self.process.returncode == 0, "the upstream failed; see upstream.log"
+
+
+def serve(root):
     (root / "namespace-ready").touch()
     wait_for(lambda: (root / "configured").exists())
     ending = threading.Event()
@@ -71,7 +175,7 @@ def fixture(config_path):
             pass
 
         def do_GET(self):
-            if self.path.startswith("/v1/") and config.get("broker_token_file"):
+            if self.path.startswith("/v1/"):
                 self.broker()
                 return
             self.send_response(200)
@@ -178,7 +282,7 @@ def fixture(config_path):
             self.wfile.flush()
 
         def broker(self):
-            token = Path(config["broker_token_file"]).read_text()
+            token = (root / "broker.token").read_text()
             authenticated = self.headers.get("Authorization") == "Bearer " + token
             stripped = all(
                 self.headers.get(name) is None
@@ -271,10 +375,10 @@ def fixture(config_path):
     plain = Server(("1.2.3.4", 80), Handler)
     secure = Server(("1.2.3.4", 443), Handler)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(config["certificate"], config["key"])
+    context.load_cert_chain(root / "page.crt", root / "page.key")
     secure.socket = context.wrap_socket(secure.socket, server_side=True)
     dns = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    dns.bind(("1.2.3.53", 53))
+    dns.bind((UPSTREAM_DNS, 53))
     dns.settimeout(0.2)
     rebinding = 0
 
@@ -362,3 +466,7 @@ def fixture(config_path):
             assert not thread.is_alive()
         dns.close()
         datagrams.close()
+
+
+if __name__ == "__main__":
+    serve(Path(sys.argv[1]))

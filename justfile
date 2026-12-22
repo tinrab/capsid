@@ -432,7 +432,7 @@ test-egress-proxy *args:
     cargo build --locked --package capsid-daemon --example egress_proxy --jobs 4
     {{ python }} scripts/test_egress_proxy.py "$@"
 
-# Exercise restricted networking and broker lifecycles; preparation faults need a fault-injection build.
+# Exercise one case of restricted egress, such as `--case workloads`; some need a fault-injection build.
 [positional-arguments]
 test-restricted-network *args:
     {{ python }} scripts/test_restricted_network.py "$@"

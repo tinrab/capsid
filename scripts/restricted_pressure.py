@@ -1,7 +1,6 @@
-"""Stall application data streams and require stop and stream release over control."""
+"""Fill a worker's data streams with commands nobody reads, and check that control still
+gets through."""
 
-import json
-import signal
 import subprocess
 import time
 import uuid
@@ -9,242 +8,100 @@ import uuid
 from proxy_fixture import end
 
 
-def run(session, root, report, instance, execution_state, replace):
-    def command(*args):
-        return session.json(*args)
+def run(lab):
+    session, instance = lab.session, lab.service
+    states = {"controller": session.root, "worker": lab.execution}
 
-    def active(directory):
-        result = subprocess.run(
-            [
-                session.capsid,
-                "--json",
-                "peer",
-                "inspect",
-                "--state-dir",
-                directory / "peer",
-            ],
-            capture_output=True,
-            check=True,
-            timeout=10,
-            env=session.environment,
-        )
-        return json.loads(result.stdout)["active_streams"]
+    def active():
+        return {
+            name: lab.peer_path.inspect(state / "peer")["active_streams"]
+            for name, state in states.items()
+        }
 
-    peers = {"controller": session.root, "worker": execution_state}
-
-    baseline = {name: active(directory) for name, directory in peers.items()}
-
-    def relay():
-        directory = root / "relay" / "peer"
-        if not directory.exists():
-            return None
-        result = subprocess.run(
-            [session.capsid, "--json", "peer", "inspect", "--state-dir", directory],
-            capture_output=True,
-            timeout=10,
-            env=session.environment,
-        )
-        if result.returncode != 0:
-            return None
-        status = json.loads(result.stdout)["status"]["relay_server"]
-        return {key: value for key, value in status.items() if "circuit" in key}
-
-    limits = json.loads(
-        subprocess.run(
-            [
-                session.capsid,
-                "--json",
-                "peer",
-                "inspect",
-                "--state-dir",
-                execution_state / "peer",
-            ],
-            capture_output=True,
-            check=True,
-            timeout=10,
-            env=session.environment,
-        ).stdout
-    )["status"]["limits"]
-    data_permits = limits["management_streams"] - limits["management_reserved"]
+    limits = lab.peer_path.inspect(lab.execution / "peer")["status"]["limits"]
+    permits = limits["management_streams"] - limits["management_reserved"]
+    evidence = {"limits": limits, "before": active()}
     stalled = []
-    evidence = {
-        "instance": instance["id"],
-        "attempt": instance["attempt"],
-        "baseline_active_streams": baseline,
-        "limits": limits,
-        "relay_before": relay(),
-    }
-    destination = report / "management-pressure.json"
+
+    def ended():
+        """The error of each command that ended."""
+        return [path.read_text() for child, path in stalled if child.poll() is not None]
+
     try:
-        # Unbounded output with unread client pipes stalls every forwarding hop.
-        for _ in range(data_permits + 2):
-            stalled.append(
-                subprocess.Popen(
+        # Output without end into pipes that nobody reads stalls every hop.
+        for index in range(permits + 2):
+            errors = lab.directory / f"stalled-{index}.log"
+            with errors.open("wb") as log:
+                child = subprocess.Popen(
                     [
-                        session.capsid,
-                        "--socket",
-                        session.socket_path,
-                        "exec",
-                        "-i",
-                        instance["id"],
-                        "--",
-                        "/bin/busybox",
-                        "cat",
-                        "/dev/zero",
+                        *(session.capsid, "--socket", session.socket_path),
+                        *("exec", "-i", instance["id"], "--"),
+                        *("/bin/busybox", "cat", "/dev/zero"),
                     ],
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
+                    stderr=log,
                     env=session.environment,
                 )
-            )
+            stalled.append((child, errors))
             time.sleep(0.2)
-        samples = []
-
-        def saturated_streams():
-            value = {name: active(path) for name, path in peers.items()}
-            samples.append(value)
-            return value if value["worker"] >= data_permits else None
-
-        try:
-            saturated = session.wait(saturated_streams, timeout=30)["worker"]
-        except TimeoutError:
-            evidence["samples"] = samples[-5:]
-            evidence["clients"] = [
-                {
-                    "code": process.poll(),
-                    "stderr": process.stderr.read().decode(errors="replace")[-400:]
-                    if process.poll() is not None
-                    else None,
-                }
-                for process in stalled
-            ]
-            raise
-        # Excess tickets wait for at most the pending lifetime, then fail.
-        session.wait(
-            lambda: sum(process.poll() is not None for process in stalled) >= 2,
-            timeout=15,
+        session.wait(lambda: active()["worker"] >= permits, timeout=30)
+        evidence["full"] = active()
+        # The two commands over the limit wait for a stream until they give up.
+        session.wait(lambda: len(ended()) >= 2, timeout=15)
+        evidence["refused"] = refused = ended()
+        assert len(refused) == 2, refused
+        lab.report.check(
+            "a command that finds no stream says that it didn't start, or that it can't know",
+            all(
+                ("capacity is unavailable" in error and "not started" in error)
+                or "uncertain" in error
+                for error in refused
+            ),
         )
-        rejected = []
-        for process in stalled:
-            if process.poll() is not None:
-                rejected.append(
-                    {
-                        "code": process.returncode,
-                        "stderr": process.stderr.read().decode(errors="replace")[-400:],
-                    }
-                )
-        evidence.update(
-            {
-                "saturated_worker_streams": saturated,
-                "saturated_controller_streams": active(session.root),
-                "rejected_excess_opens": rejected,
-            }
-        )
-        for name, directory in peers.items():
-            status = json.loads(
-                subprocess.run(
-                    [
-                        session.capsid,
-                        "--json",
-                        "peer",
-                        "inspect",
-                        "--state-dir",
-                        directory / "peer",
-                    ],
-                    capture_output=True,
-                    check=True,
-                    timeout=10,
-                    env=session.environment,
-                ).stdout
-            )["status"]
-            evidence[f"{name}_peer_failures"] = {
-                "failures": status["failures"],
-                "last_error": status["last_error"],
-                "connections": status["connections"],
-            }
-        evidence["relay_after_excess"] = relay()
-        assert len(rejected) == 2, evidence
-        # Excess tickets expire unclaimed: a typed capacity failure, never uncertainty.
-        # A claimed ticket whose stream later breaks is explicitly uncertain instead.
-        outcomes = [
-            "not_started"
-            if "capacity is unavailable" in value["stderr"]
-            and "not started" in value["stderr"]
-            else "uncertain"
-            if "uncertain" in value["stderr"]
-            else "unexpected"
-            for value in rejected
-        ]
-        evidence["excess_outcomes"] = outcomes
-        assert "unexpected" not in outcomes, evidence
-        # Heartbeats keep the worker online beyond several reporting intervals.
+        # Several of the worker's reports.
         time.sleep(8)
-        nodes = command("cluster", "nodes")
-        evidence["nodes_while_saturated"] = nodes
-        assert any(
-            node["id"] == instance["worker"] and node["availability"] == "online"
-            for node in nodes
-        ), evidence
-        assert active(execution_state) >= data_permits, evidence
+        assert active()["worker"] >= permits
+        lab.report.check(
+            "a worker with every data stream in use stays online",
+            lab.listed()["availability"] == "online",
+        )
         started = time.monotonic()
         session.command("stop", instance["id"], timeout=60)
-        evidence["stop_seconds"] = round(time.monotonic() - started, 3)
-        stopped = session.wait(
-            lambda: (
-                value
-                if (value := session.inspect(instance["id"]))["observed"]["kind"]
-                == "stopped"
-                else None
-            ),
+        evidence["stop_seconds"] = time.monotonic() - started
+        session.wait(
+            lambda: session.inspect(instance["id"])["observed"]["kind"] == "stopped",
             timeout=30,
         )
-        evidence["stopped"] = stopped
-        assert evidence["stop_seconds"] < 30, evidence
-
-        # Stopping the attempt releases peer streams even while every client stays
-        # blocked writing to its own unread output pipe.
-        # Short polls and heartbeats hold at most one stream briefly.
-        def drained():
-            values = [
-                {name: active(path) for name, path in peers.items()} for _ in range(3)
-            ]
-            return values if all(max(v.values()) <= 1 for v in values) else None
-
-        released = session.wait(drained, timeout=30)
-        evidence["released_active_streams"] = released
-        evidence["clients_still_blocked_after_release"] = sum(
-            process.poll() is None for process in stalled
+        lab.report.check(
+            "a sandbox stops within 30 seconds while every data stream is in use",
+            evidence["stop_seconds"] < 30,
         )
+
+        def drained():
+            # A poll or a heartbeat holds at most one stream for a moment.
+            return all(max(active().values()) <= 1 for _ in range(3))
+
+        session.wait(drained, timeout=30)
+        lab.report.check("stopping the sandbox frees its streams, though nobody reads")
     finally:
-        for process in stalled:
-            if process.poll() is None:
-                process.send_signal(signal.SIGKILL)
-            end(process)
-        destination.write_text(json.dumps(evidence, indent=2) + "\n")
-    replacement = replace()
-    assert replacement["attempt"] != instance["attempt"]
-    # Relayed circuits may be replaced; an uncertain exec is retried only explicitly
-    # with its original request and attempt identities.
-    request = str(uuid.uuid4())
+        for child, _ in stalled:
+            child.kill()
+            child.stdout.close()
+            end(child)
+        lab.save("pressure", evidence)
+    lab.start_service()
+    # A relayed circuit may be replaced meanwhile, and then the command is retried under
+    # its own ID.
     probe = (
-        "exec",
-        replacement["id"],
-        "--request-id",
-        request,
-        "--attempt",
-        replacement["attempt"],
-        "--",
-        "/bin/busybox",
-        "echo",
-        "pressure-ok",
+        *("exec", lab.service["id"], "--request-id", str(uuid.uuid4())),
+        *("--attempt", lab.service["attempt"]),
+        *("--", "/bin/busybox", "echo", "after-pressure"),
     )
-    first = session.execute(*probe, expected=None)
-    if first.returncode != 0:
-        assert "uncertain" in first.stderr, first.stderr
-        evidence["uncertain_exec_retried"] = first.stderr.splitlines()[-1]
-        first = session.execute(*probe)
-    assert "pressure-ok" in first.stdout
-    evidence["replacement"] = replacement
-    destination.write_text(json.dumps(evidence, indent=2) + "\n")
-    return replacement
+    answer = session.execute(*probe, expected=None)
+    if answer.returncode != 0:
+        assert "uncertain" in answer.stderr, answer.stderr
+        answer = session.execute(*probe)
+    lab.report.check(
+        "the restarted sandbox takes commands again", "after-pressure" in answer.stdout
+    )

@@ -142,39 +142,20 @@ HOST = [
     ("egress", "network", "test_egress.py", []),
     ("egress-faults", "network", "test_egress_faults.py", []),
     ("egress-proxy", "network", "test_egress_proxy.py", []),
-    (
-        "restricted-workloads",
-        "network",
-        "test_restricted_network.py",
-        ["--vm", "--broker", "--workloads", "--scripts"],
-    ),
-    (
-        "restricted-enrolled",
-        "network",
-        "test_restricted_network.py",
-        ["--vm", "--broker", "--workloads", "--enrolled"],
-    ),
-    (
-        "restricted-admission-busy",
-        "network",
-        "test_restricted_network.py",
-        ["--vm", "--broker", "--workloads", "--admission-busy"],
-    ),
     *(
         (
-            f"restricted-preparation-{category.replace('_', '-')}",
+            f"restricted-{case}",
             "network",
             "test_restricted_network.py",
-            [
-                "--vm",
-                "--broker",
-                "--workloads",
-                "--enrolled",
-                "--preparation-rejected",
-                category,
-            ],
+            ["--case", case],
         )
-        for category in ("permission_denied", "quota_exceeded")
+        for case in (
+            "workloads",
+            "enrolled",
+            "admission-busy",
+            "grant-denied",
+            "grant-quota",
+        )
     ),
     ("ssh", "network", "test_remote.py", []),
     ("ingress", "network", "test_remote_ingress.py", []),
@@ -190,23 +171,19 @@ ROOT = [
     ("containers-gvisor-jailed", "root", "test_containers.py", GVISOR),
     ("egress-docker", "root", "test_egress.py", DOCKER),
     ("egress-gvisor", "root", "test_egress.py", GVISOR),
-    (
-        "restricted-network-docker",
-        "root",
-        "test_restricted_network.py",
-        ["--vm", "--broker", *DOCKER],
-    ),
-    (
-        "restricted-network-gvisor-jailed",
-        "root",
-        "test_restricted_network.py",
-        ["--vm", "--broker", *GVISOR],
-    ),
-    (
-        "brokered-network-docker",
-        "root",
-        "test_restricted_network.py",
-        ["--vm", "--broker", "--brokered", *DOCKER],
+    *(
+        (
+            f"restricted-{case}",
+            "root",
+            "test_restricted_network.py",
+            ["--case", case],
+        )
+        for case in (
+            "sandbox",
+            "sandbox-gvisor",
+            "sandbox-docker",
+            "sandbox-docker-brokered",
+        )
     ),
     ("publisher-unit", "root", "test_publisher_unit.py", []),
     ("gvisor", "root", "test_gvisor.py", []),
@@ -225,12 +202,6 @@ ROOT = [
         ["--enrolled"],
     ),
     (
-        "restricted-network",
-        "root",
-        "test_restricted_network.py",
-        ["--vm", "--broker"],
-    ),
-    (
         "crawler-swarm",
         "root",
         "test_crawler_swarm.py",
@@ -247,7 +218,7 @@ ROOT = [
         "restricted-workloads-jailed",
         "jailed",
         "test_restricted_network.py",
-        ["--vm", "--broker", "--workloads", "--scripts"],
+        ["--case", "workloads"],
     ),
     ("ledgers-cluster-jailed", "jailed", "test_ledgers.py", ["--cluster"]),
     ("stateful-cluster-jailed", "jailed", "test_stateful_cluster.py", []),

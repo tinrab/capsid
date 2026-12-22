@@ -1,200 +1,120 @@
-"""Cancel an unstarted attempt while grant and cleanup replies are held."""
+"""Stop or remove a job while its worker still waits for the egress grant."""
 
 import json
-import time
 import uuid
 
+from acceptance_process import holds
+from restricted_preparation import JOB, WAITING_FOR_GRANT, definition
 
-def run(session, execution_state, report, definition, policy, mode, worker):
+
+def run(lab, *, action):
+    session = lab.session
     flags = session.root / "faults"
     flags.mkdir(mode=0o700, exist_ok=True)
     launch = flags / "egress_launch_delayed"
-    cleanup = flags / "egress_termination_reply"
-    launch.write_text("hold a committed successful grant reply\n")
     launch.with_suffix(".hold").touch()
-    request_id = str(uuid.uuid4())
-    cancellation_id = str(uuid.uuid4())
-    snapshots = []
-
-    def command(*args):
-        return session.json(*args)
-
+    launch.touch()
+    path, request = definition(lab), str(uuid.uuid4())
+    armed = [launch]
     try:
-        print(f"CANCELLATION: holding a grant reply before {mode}", flush=True)
-        session.command(
-            "--json",
-            "deploy",
-            definition,
-            "--egress-policy",
-            policy,
-            "--request-id",
-            request_id,
-            "--detach",
-        )
+        lab.deploy(path, request=request)
         session.wait(lambda: launch.with_suffix(".reached").exists(), timeout=120)
-        pending = session.wait(
-            lambda: (
-                value
-                if (value := command("workload", "inspect", "preparation-job"))["job"][
-                    "state"
-                ]["kind"]
-                == "preparing"
-                and value["instance"]["observed"]
-                == {
-                    "kind": "pending",
-                    "stage": "preparation",
-                    "reason": "authority_unavailable",
-                }
-                else None
-            )
-        )
-        instance = pending["instance"]
-        workload = pending["workload"]["id"]
-        run_id = pending["job"]["id"]
-        grant = command("egress", "status", instance["id"])["grant"]
-        assert grant["usage"] == {"requests": 0, "bytes": 0, "active": 0}
-        directory = execution_state / "attempts" / instance["attempt"]
 
-        def no_launch():
-            assert worker.poll() is None, "worker exited during cancellation"
-            assert not (directory / "launch.intent").exists()
-            assert not (directory / "supervisor.json").exists()
+        def waiting():
+            value = lab.inspect(JOB)
+            instance = value.get("instance")
+            held = instance and instance["observed"] == WAITING_FOR_GRANT
+            return value if held else None
+
+        pending = session.wait(waiting)
+        instance = pending["instance"]
+        workload, job_run = pending["workload"]["id"], pending["job"]["id"]
+        grant = lab.details(instance)["grant"]
+        assert grant["usage"] == {"requests": 0, "bytes": 0, "active": 0}, grant
+        directory = lab.execution / "attempts" / instance["attempt"]
+
+        def never_launched():
+            assert lab.worker.poll() is None, "the worker exited; see worker.log"
+            return (
+                not (directory / "launch.intent").exists()
+                and not (directory / "supervisor.json").exists()
+            )
 
         def job():
-            return session.request("GET", f"/v1/workloads/{workload}/runs/{run_id}")
+            return session.request("GET", f"/v1/workloads/{workload}/runs/{job_run}")
 
-        def retained_grant():
-            return command("egress", "grant", grant["id"])
+        def revoked():
+            value = session.json("egress", "grant", grant["id"])
+            return value if value["state"]["kind"] == "revoked" else None
 
         cleanup = flags / f"egress_termination_reply-{instance['attempt']}"
-        cleanup.write_text("lose cleanup acknowledgement after commitment\n")
+        acknowledged = cleanup.with_suffix(".reached")
         cleanup.with_suffix(".hold").touch()
-        path = (
+        cleanup.touch()
+        armed.append(cleanup)
+        target = (
             f"/v1/instances/{instance['id']}/stop"
-            if mode == "stop"
+            if action == "stop"
             else f"/v1/workloads/{workload}/remove"
         )
-        accepted = session.request("POST", path, {"request_id": cancellation_id})
-        session.wait(lambda: cleanup.with_suffix(".reached").exists())
-        session.wait(lambda: retained_grant()["state"]["kind"] == "revoked")
-        stopping = session.wait(
-            lambda: (
-                value
-                if (value := job())["state"]["kind"] in ("stopping", "finished")
-                else None
-            )
-        )
-        assert stopping["attempts"] == 0
-        no_launch()
-        assert directory.exists(), "resources removed before cleanup acknowledgement"
-        first_ack = json.loads(cleanup.with_suffix(".reached").read_text())
-        assert first_ack["binding"] == instance["attempt"]
-        # Releasing an old successful response must not resume the cancelled intent.
-        launch.unlink()
-        time.sleep(0.5)
-        no_launch()
-        session.crash_daemon()
-        cleanup.with_suffix(".reached").unlink(missing_ok=True)
-        deadline = time.monotonic() + 6
-        while time.monotonic() < deadline:
-            no_launch()
-            assert directory.exists()
-            snapshots.append(
-                {"no_launch_intent": True, "cleanup_resources_retained": True}
-            )
-            time.sleep(0.25)
-        session.start()
-        session.wait(lambda: cleanup.with_suffix(".reached").exists(), timeout=30)
-        second_ack = json.loads(cleanup.with_suffix(".reached").read_text())
-        assert second_ack["process"] != first_ack["process"]
-        no_launch()
-        assert directory.exists()
+        accepted = session.request("POST", target, {"request_id": str(uuid.uuid4())})
+        session.wait(acknowledged.exists)
+        session.wait(revoked)
+        session.wait(lambda: job()["state"]["kind"] in ("stopping", "finished"))
         assert job()["attempts"] == 0
+        assert directory.exists(), "the attempt went before its cleanup was confirmed"
+        first = json.loads(acknowledged.read_text())
+        assert first["binding"] == instance["attempt"], first
+        # The grant's late reply must not start what was cancelled.
+        launch.unlink()
+        holds(never_launched, 0.5)
+        session.crash_daemon()
+        acknowledged.unlink(missing_ok=True)
+        holds(lambda: never_launched() and directory.exists(), 6)
+        session.start()
+        session.wait(acknowledged.exists, timeout=30)
+        assert json.loads(acknowledged.read_text())["process"] != first["process"]
+        assert directory.exists() and job()["attempts"] == 0
+        lab.report.check(
+            f"a job that a {action} ends while it waits for its grant never launches",
+            never_launched(),
+        )
         cleanup.unlink()
 
-        expected = "stopped" if mode == "stop" else "removed"
-        final_instance = session.wait(
-            lambda: (
-                value
-                if (value := command("inspect", instance["id"]))["observed"]["kind"]
-                == expected
-                else None
-            ),
+        expected = "stopped" if action == "stop" else "removed"
+        session.wait(
+            lambda: session.inspect(instance["id"])["observed"]["kind"] == expected,
             timeout=30,
         )
-        assert final_instance["attempt"] == instance["attempt"]
-        completed = session.wait(
-            lambda: value if (value := job())["state"]["kind"] == "finished" else None
-        )
-        assert completed["attempts"] == 0
+        session.wait(lambda: job()["state"]["kind"] == "finished")
+        completed = job()
+        assert completed["attempts"] == 0, completed
         assert completed["state"]["result"] == {
             "kind": "cancelled",
             "attempt": instance["attempt"],
-        }
-        if mode == "remove":
+        }, completed
+        if action == "remove":
             session.wait(
-                lambda: (
-                    command("workload", "inspect", workload)["workload"]["state"][
-                        "kind"
-                    ]
-                    == "removed"
-                )
+                lambda: lab.inspect(workload)["workload"]["state"]["kind"] == "removed"
             )
             assert not directory.exists()
         else:
-            assert (
-                session.request("GET", f"/v1/operations/{accepted['id']}")["state"][
-                    "kind"
-                ]
-                == "complete"
-            )
-        replay = command(
-            "deploy",
-            definition,
-            "--egress-policy",
-            policy,
-            "--request-id",
-            request_id,
-            "--detach",
+            operation = session.request("GET", f"/v1/operations/{accepted['id']}")
+            assert operation["state"]["kind"] == "complete", operation
+        assert revoked()["usage"] == grant["usage"]
+        replay = lab.deploy(path, request=request)
+        assert replay["workload"]["id"] == workload, replay
+        assert replay["job_submission"]["id"] == job_run, replay
+        lab.report.check(
+            f"the {action} completes after a crash of the controller, and a replayed submission returns its result",
+            never_launched()
+            and replay["job_submission"]["state"] == completed["state"],
         )
-        assert replay["workload"]["id"] == workload
-        assert replay["job_submission"]["id"] == run_id
-        assert replay["job_submission"]["state"] == completed["state"]
-        no_launch()
-        retained = retained_grant()
-        assert retained["id"] == grant["id"]
-        assert (
-            retained["state"]["kind"] == "revoked"
-            and retained["usage"] == grant["usage"]
-        )
-        (report / "preparation-cancelled.json").write_text(
-            json.dumps(
-                {
-                    "mode": mode,
-                    "accepted": accepted,
-                    "while_offline": snapshots,
-                    "cleanup_before_restart": first_ack,
-                    "cleanup_after_restart": second_ack,
-                    "completed": completed,
-                    "instance": final_instance,
-                    "grant": retained,
-                    "replayed_submission": replay["job_submission"],
-                },
-                indent=2,
-            )
-            + "\n"
-        )
-        print(
-            "CANCELLATION: no VM, original run cancelled, cleanup acknowledged after restart",
-            flush=True,
-        )
-        return grant["id"]
+        lab.grants.append(grant["id"])
     finally:
-        for flag in [launch, cleanup]:
+        for flag in armed:
             flag.unlink(missing_ok=True)
             flag.with_suffix(".hold").unlink(missing_ok=True)
-        if session.daemon.poll() is not None:
+        if not session.running:
             session.start()
-        for workload in command("workload", "ls"):
-            if workload["name"] == "preparation-job":
-                session.command("workload", "rm", workload["id"])
+        lab.remove(JOB)

@@ -12,7 +12,8 @@ import sys
 import threading
 import time
 
-from acceptance_network import Namespace, command, ready, stop
+from acceptance_network import Namespace, command, ready
+from acceptance_process import stop
 
 DNS = "93.184.216.53"
 WEB = "93.184.216.34"

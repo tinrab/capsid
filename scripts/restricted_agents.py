@@ -1,253 +1,152 @@
-"""Run an agent tree whose model calls go through a credential broker.
+"""A tree of agents whose model calls go through a credential broker.
 
-A planner with brokered egress (public access plus the policy's broker routes)
-calls a fake streaming model, starts answerers that call it through their own
-attempts' grants, follows one answerer's live output, and runs a command in it.
-Runs inside test_restricted_network's namespace, whose fixture upstream serves
-`page.fixture.test` with a test CA.
+A planner with public access and one broker route calls a fake streaming model, starts
+answerers that call it under grants of their own, follows the output of one, and runs a
+command in it.
 """
 
 import json
 import signal
-import subprocess
-import time
 
-from acceptance_process import kill, remember
-from acceptance_process import process as process_alive
-from acceptance_suite import REPO
-from cli_session import CliSession
-from cluster_fixture import enroll
-from host_prerequisites import jailed
+from acceptance_arguments import LEDGER_IMAGE
+from acceptance_process import kill
+from manifest import write_manifest
+from restricted_lab import broker_route
 
 QUESTIONS = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"]
 ANSWERERS = 3
+IMAGE = "ledger-examples"
+LIMITS = {
+    "concurrent": 4,
+    "requests": 64,
+    "bytes": 1048576,
+    "lifetime_seconds": 600,
+    "idle_seconds": 30,
+}
 
 
-def replica_configs(execution, ordinal):
-    """Attempt configurations of answerer replica `ordinal`."""
-    for path in (execution / "attempts").glob("*/supervisor.json"):
+def attempts_of(lab, ordinal):
+    """The directories of the attempts of answerer replica `ordinal`."""
+    for path in (lab.execution / "attempts").glob("*/supervisor.json"):
         try:
-            config = json.loads(path.read_bytes())
+            environment = json.loads(path.read_bytes())["spec"]["environment"]
         except (FileNotFoundError, json.JSONDecodeError):
             continue
-        replica = (
-            config.get("spec", {}).get("environment", {}).get("CAPSID_REPLICA", "")
-        )
+        replica = environment.get("CAPSID_REPLICA", "")
         if replica.startswith("answerers-") and replica.endswith(f"-{ordinal}"):
-            yield path
+            yield path.parent
 
 
-def answerer_vm(execution, ordinal):
-    """The running VMM of answerer replica `ordinal`, if any."""
-    for path in replica_configs(execution, ordinal):
+def running_vmm(lab, ordinal):
+    """The VMM of answerer replica `ordinal`, with the name of its attempt."""
+    for directory in attempts_of(lab, ordinal):
         try:
-            status = json.loads((path.parent / "status.json").read_bytes())
+            runtime = json.loads((directory / "status.json").read_bytes())["runtime"]
         except (FileNotFoundError, json.JSONDecodeError):
             continue
-        if status.get("runtime", {}).get("kind") == "running":
-            return {**status["runtime"]["process"], "attempt": path.parent.name}
+        if runtime["kind"] == "running":
+            return directory.name, runtime["process"]
     return None
 
 
-def run(root, report, image, assets, enrolled):
-    state = root / "capsid"
-    state.mkdir(mode=0o700)
-    key_path = root / "authority.key"
-    session = CliSession(
-        REPO / "target/debug/capsid",
-        state,
-        report,
-        assets,
-        daemon_args=[
-            "--dns-upstream",
-            "1.2.3.53",
-            "--seal-file",
-            str(key_path),
-        ],
-        default_egress=None,
-        environment={"SSL_CERT_FILE": str(root / "ca.pem")},
-        worker=not enrolled,
+def run(lab):
+    session, check, token = lab.session, lab.report.check, lab.upstream.token
+    secret = session.json("secret", "put", "model-key", input=token)["reference"]
+    model = broker_route(
+        secret,
+        "/v1/messages",
+        limits=LIMITS,
+        # The SDK's API version must reach the upstream.
+        request_headers=["anthropic-version"],
+        response_headers=["request-id"],
     )
-    execution = root / "worker" if enrolled else state
-    worker = None
-    identities = {}
-    token = (root / "broker.token").read_bytes()
-    subprocess.run(
-        [session.capsid, "keyring", "keygen", "--output", key_path],
-        capture_output=True,
-        check=True,
-        timeout=10,
+    brokers = {"model": lab.publish("model", model)}
+    policy = {"brokers": brokers, "permissions": [], "limits": LIMITS}
+    lab.publish("agents", {"kind": "policy", "spec": policy})
+    session.import_image(LEDGER_IMAGE, IMAGE)
+    for name in ("tasks", "answers"):
+        session.command("ledger", "create", name)
+    planner = write_manifest(
+        lab.root,
+        {
+            "name": "planner",
+            "kind": "job",
+            "image": IMAGE,
+            "argv": [
+                *("python", "/app/agents.py", "plan"),
+                *(IMAGE, str(ANSWERERS), *QUESTIONS),
+            ],
+            "ledgers": [
+                {"name": "tasks", "access": "append"},
+                {"name": "answers", "access": "append"},
+            ],
+            "children": {
+                "max": 1,
+                "vcpus": ANSWERERS,
+                "memory_mib": ANSWERERS * 256,
+                "images": [IMAGE],
+            },
+            "resources": {"vcpus": 1, "memory_mib": 256, "writable_mib": 64},
+            "job": {"timeout_ms": 300000},
+        },
     )
+    session.command(
+        *("deploy", "--detach", planner, "--egress-policy", "brokered:agents"),
+        timeout=400,
+    )
+    # The planner can finish only if the answerer that loses its VM restarts as the
+    # same replica and does its share.
+    attempt, vmm = session.wait(lambda: running_vmm(lab, 1), 300)
+    assert kill(vmm, signal.SIGKILL), vmm
+    attempts = {attempt}
 
-    def command(*args, timeout=60):
-        return session.json(*args, timeout=timeout)
+    def finished():
+        attempts.update(directory.name for directory in attempts_of(lab, 1))
+        value = session.json("workload", "inspect", "planner")
+        job = value.get("job")
+        return value if job and job["state"]["kind"] == "finished" else None
 
-    def publish(name, definition):
-        path = root / f"{name}.json"
-        path.write_text(json.dumps(definition))
-        return command("egress", "put", name, "--file", path)["reference"]
-
-    try:
-        session.start()
-        if enrolled:
-            worker, _ = enroll(
-                session,
-                root,
-                execution,
-                report,
-                dns_upstream="1.2.3.53",
-                capability="restricted_egress",
-            )
-        secret = session.json(
-            "secret", "put", "model-key", input=token.decode(), timeout=10
-        )
-        limits = {
-            "concurrent": 4,
-            "requests": 64,
-            "bytes": 1048576,
-            "lifetime_seconds": 600,
-            "idle_seconds": 30,
-        }
-        route = publish(
-            "model",
-            {
-                "kind": "broker",
-                "spec": {
-                    "upstream": {"host": "page.fixture.test", "port": 443},
-                    "methods": ["POST"],
-                    "paths": ["/v1/messages"],
-                    "secret": secret["reference"],
-                    "credential_header": "authorization",
-                    "credential_prefix": "Bearer ",
-                    # The SDK's API version must reach the upstream.
-                    "request_headers": ["anthropic-version"],
-                    "response_headers": ["request-id"],
-                    "limits": limits,
-                },
-            },
-        )
-        publish(
-            "agents",
-            {
-                "kind": "policy",
-                "spec": {
-                    "brokers": {"model": route},
-                    "permissions": [],
-                    "limits": limits,
-                },
-            },
-        )
-        session.command(
-            "image", "import", "--name", "ledger-examples", image, timeout=300
-        )
-        for name in ("tasks", "answers"):
-            session.command("ledger", "create", name)
-        planner = root / "planner.toml"
-        planner.write_text(
-            'name = "planner"\nkind = "job"\nimage = "ledger-examples"\n'
-            "argv = "
-            + json.dumps(
-                [
-                    "python",
-                    "/app/agents.py",
-                    "plan",
-                    "ledger-examples",
-                    str(ANSWERERS),
-                    *QUESTIONS,
-                ]
-            )
-            + "\n"
-            'ledgers = [{ name = "tasks", access = "append" }, { name = "answers", access = "append" }]\n'
-            f'children = {{ max = 1, vcpus = {ANSWERERS}, memory_mib = {ANSWERERS * 256}, images = ["ledger-examples"] }}\n\n'
-            "[resources]\nvcpus = 1\nmemory_mib = 256\nwritable_mib = 64\n\n"
-            "[job]\ntimeout_ms = 300000\n"
-        )
-        started = time.monotonic()
-        session.command(
-            "deploy", "-d", planner, "--egress-policy", "brokered:agents", timeout=400
-        )
-        # Kill one answerer's VM as soon as it runs. The planner can finish only
-        # if that answerer restarts as the same replica and does its share.
-        killed = session.wait(lambda: answerer_vm(execution, 1), 300)
-        assert kill(killed, signal.SIGKILL), killed
-        attempts = {killed["attempt"]}
-
-        def finished():
-            attempts.update(path.parent.name for path in replica_configs(execution, 1))
-            job = command("workload", "inspect", "planner")
-            state = (job.get("job") or {}).get("state", {})
-            return job["job"] if state.get("kind") == "finished" else None
-
-        run = {"job_submission": session.wait(finished, 400)}
-        seconds = round(time.monotonic() - started, 2)
-        assert len(attempts) >= 2, attempts
-        remember(execution, identities, ("attempts",))
-        instance = command("workload", "inspect", "planner")["instance"]
-        output = session.command("logs", instance["id"])
-        assert run["job_submission"]["state"]["result"]["outcome"] == {
-            "kind": "code",
-            "value": 0,
-        }, (run, output)
-        summary = json.loads(
-            next(line for line in output.splitlines() if line.startswith("{"))
-        )
-        (report / "agents.json").write_text(json.dumps(summary, indent=2) + "\n")
-        assert summary["outline"].startswith("answer to plan:"), summary
-        answers = summary["answers"]
-        assert [item["reply"] for item in answers] == [
-            f"answer to {question}" for question in QUESTIONS
-        ], answers
-        assert len({item["worker"] for item in answers}) == ANSWERERS, answers
-        assert "answered" in summary["followed"], summary
-        probe = summary["probe"]
-        assert probe["state"] == "exited", probe
-        assert probe["outcome"] == {"kind": "code", "value": 0}, probe
-        assert len(probe["stdout"].split()) == len(QUESTIONS) // ANSWERERS, probe
-        [model] = summary["brokers"]
-        assert model["name"] == "model" and model["paths"] == ["/v1/messages"]
-        # Brokered egress keeps public access; no proxy settings reach the guest.
-        assert "CAPSID_BROKER_URL" in summary["environment"], summary
-        assert "HTTP_PROXY" not in summary["environment"], summary
-        observed = json.loads((root / "broker-observed.json").read_text())
-        # The restarted answerer may ask again for a task it had started.
-        assert observed["requests"] >= 1 + len(QUESTIONS), observed
-        assert observed["credential_matches"], observed
-        ledger_text = session.command("ledger", "read", "answers")
-        for text in (output, ledger_text, json.dumps(summary)):
-            assert token.decode() not in text
-        for workload in session.json("workload", "ls"):
-            session.command("workload", "rm", workload["id"])
-        session.wait(lambda: session.json("ps") == [], 120)
-        session.wait(
-            lambda: all(not process_alive(record) for record in identities.values()),
-            60,
-        )
-        first_tokens = [item["first_token"] for item in answers]
-        return {
-            "scope": f"{'jailed' if jailed() else 'confined'}_firecracker_brokered_agent_tree",
-            "execution": "enrolled" if enrolled else "local",
-            "checks": [
-                "planner_and_answerers_call_the_model_through_their_own_brokered_grants",
-                "streamed_replies_arrive_through_the_broker",
-                "children_inherit_the_parents_pinned_policy",
-                "parent_follows_a_running_childs_output",
-                "parent_runs_a_command_in_a_running_child",
-                "killed_answerer_restarts_as_the_same_replica",
-                "credential_absent_from_logs_ledgers_and_guest_replies",
-                "public_egress_without_proxy_settings",
-                "all_processes_ended",
-            ],
-            "seconds": seconds,
-            "planner_first_token": summary["first_token"],
-            "answer_first_token": [min(first_tokens), max(first_tokens)],
-            "answer_seconds": [
-                min(item["seconds"] for item in answers),
-                max(item["seconds"] for item in answers),
-            ],
-        }
-    finally:
-        remember(execution, identities, ("attempts",))
-        if worker is not None:
-            worker.terminate()
-            worker.wait(timeout=30)
-        session.stop_daemon()
+    value = session.wait(finished, 400)
+    output = session.command("logs", value["instance"]["id"])
+    outcome = value["job"]["state"]["result"]["outcome"]
+    assert outcome == {"kind": "code", "value": 0}, (value, output)
+    lines = output.splitlines()
+    summary = json.loads(next(line for line in lines if line.startswith("{")))
+    lab.save("agents", summary)
+    assert summary["outline"].startswith("answer to plan:"), summary
+    answers = summary["answers"]
+    replies = [answer["reply"] for answer in answers]
+    check(
+        "a planner gets each answer from the model through its answerers",
+        replies == [f"answer to {question}" for question in QUESTIONS]
+        and len({answer["worker"] for answer in answers}) == ANSWERERS,
+    )
+    check(
+        "an answerer whose VM was killed restarts as the same replica",
+        len(attempts) > 1,
+    )
+    probe = summary["probe"]
+    check(
+        "a planner follows a running answerer's output and runs a command in it",
+        "answered" in summary["followed"]
+        and probe["state"] == "exited"
+        and probe["outcome"] == {"kind": "code", "value": 0}
+        and len(probe["stdout"].split()) == len(QUESTIONS) // ANSWERERS,
+    )
+    [broker] = summary["brokers"]
+    assert broker["name"] == "model" and broker["paths"] == ["/v1/messages"], broker
+    check(
+        "brokered egress keeps public access, without proxy settings in the guest",
+        "CAPSID_BROKER_URL" in summary["environment"]
+        and "HTTP_PROXY" not in summary["environment"],
+    )
+    observed = lab.upstream.observed()
+    # The restarted answerer may ask again for a task it had started.
+    assert observed["requests"] >= 1 + len(QUESTIONS), observed
+    texts = (output, session.command("ledger", "read", "answers"), json.dumps(summary))
+    check(
+        "the model gets the credential, which no log, ledger, or reply of a guest has",
+        observed["credential_matches"] and not any(token in text for text in texts),
+    )
+    session.remove_everything()
+    lab.finish(token)

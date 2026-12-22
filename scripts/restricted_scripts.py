@@ -1,11 +1,9 @@
-"""Run the project's script host under restricted egress with a broker route.
-
-Runs inside test_restricted_network's namespace before the workload scenarios,
-against its `native` policy: the fixture page through the egress proxy, the
-`api` broker route through `env.CAPSID_BROKER_URL`, and no other host.
-"""
+"""A script under a restricted egress policy: the page through the proxy, a broker route
+through `env.CAPSID_BROKER_URL`, and no other host."""
 
 import json
+
+from restricted_lab import broker_route, page_policy
 
 SOURCE = """
 const read = async (attempt) => {
@@ -30,10 +28,14 @@ export default {
 """
 
 
-def run(session, root, report):
-    """Returns the names of the checks that passed."""
-    session.json("script", "host", "--egress-policy", "native")
-    script = root / "egress-script"
+def run(lab):
+    session, upstream, check = lab.session, lab.upstream, lab.report.check
+    token = upstream.token
+    secret = session.json("secret", "put", "script-api", input=token)["reference"]
+    route = lab.publish("script-api", broker_route(secret, "/v1/stream"))
+    lab.publish("scripts", page_policy({"api": route}))
+    session.command("script", "host", "--egress-policy", "scripts")
+    script = lab.root / "egress-script"
     script.mkdir()
     (script / "script.toml").write_text('name = "egress"\n')
     (script / "index.js").write_text(SOURCE)
@@ -41,10 +43,7 @@ def run(session, root, report):
         "script", "deploy", script, "--timeout", "300s", timeout=360
     )
     assert deployed["state"] == "ready", deployed
-
-    # The fixture holds a broker stream after its first event until this
-    # exists, as the workload scenarios that follow also need.
-    (root / "broker-continue").touch()
+    upstream.continue_streams()
 
     def answer():
         result = session.execute(
@@ -53,30 +52,27 @@ def run(session, root, report):
         return json.loads(result.stdout) if result.returncode == 0 else None
 
     replies = session.wait(answer, timeout=30)
-    (report / "script-egress.json").write_text(json.dumps(replies, indent=2) + "\n")
-    checks = []
+    lab.save("script-egress", replies)
     page, broker, other = replies["page"], replies["broker"], replies["other"]
-    assert page.get("status") == 200 and "allowed-page" in page["body"], replies
-    checks.append("a_script_reaches_an_allowed_host_through_the_egress_proxy")
+    assert page.get("status") == 200, replies
+    check(
+        "a script reaches an allowed host through the egress proxy",
+        "allowed-page" in page["body"],
+    )
     assert broker.get("status") == 200 and "data: first" in broker["body"], replies
-    observations = root / "broker-observed.json"
-    observed = json.loads(observations.read_text())
-    assert observed["requests"] == 1, observed
+    observed = upstream.observed()
     assert observed["credential_matches"] and observed["caller_overrides_removed"]
-    # The workload scenarios count the fixture's broker requests from zero.
-    observations.unlink()
-    checks.append("a_script_reaches_a_broker_route_through_its_env")
-    assert other.get("status") != 200, replies
-    checks.append("a_script_cannot_reach_a_host_outside_the_policy")
-    token = (root / "broker.token").read_text()
+    check("a script reaches a broker route through its env", observed["requests"] == 1)
+    check("a script can't reach a host outside the policy", other.get("status") != 200)
     records = session.command("script", "logs", "egress", timeout=60)
-    assert token not in records
-    assert token not in json.dumps(session.json("script", "inspect", "egress"))
-    checks.append("broker_credentials_stay_out_of_script_records")
-    session.json("script", "rm", "egress")
+    check(
+        "a script's logs and record don't have the credential",
+        token not in records + session.command("--json", "script", "inspect", "egress"),
+    )
+    session.command("script", "rm", "egress")
     # The host goes with the project's last script.
     session.wait(
         lambda: not session.json("script", "host").keys() & {"workload", "instances"},
         timeout=180,
     )
-    return checks
+    upstream.forget_requests()

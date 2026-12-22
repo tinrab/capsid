@@ -9,7 +9,7 @@ loses the reason once a smaller revision places it.
 """
 
 from acceptance_arguments import suite_parser
-from acceptance_network import stop
+from acceptance_process import stop
 from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import start_cluster
