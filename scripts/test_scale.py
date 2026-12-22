@@ -8,17 +8,14 @@ doesn't need room for them. The suite checks what happens, not how fast;
 Requires a fault-injection build.
 """
 
-import http.client
 import json
 import sqlite3
-import subprocess
 from collections import Counter
 
 from acceptance_arguments import suite_parser
-from acceptance_process import wait_until
+from acceptance_process import stop
 from acceptance_suite import suite
-from cli_session import CliSession
-from cluster_fixture import free_endpoint, join, start_worker
+from cluster_fixture import Controllers, join, start_worker
 
 WORKERS = 8
 SERVICES = 4
@@ -37,82 +34,17 @@ def main():
     total = SERVICES * replicas
     with suite(args, workers=WORKERS, sandboxes=total) as report:
         root = report.root
-        controllers, workers, states = [], [], []
+        controllers = Controllers(report, args.capsid, args.assets, worker=False)
+        controllers.up()
+        current = controllers.leader()
+        workers, states = [], []
 
         @report.defer
-        def stop():
+        def stop_workers():
             for child in workers:
                 child.terminate()
-            for child in workers:
-                child.wait(timeout=60)
-            for controller in controllers:
-                controller.stop_daemon()
+            assert all([stop(child, 60) for child in workers]), "a worker was killed"
 
-        for index in range(3):
-            state = root / f"c{index}"
-            state.mkdir(mode=0o700)
-            logs = report.directory / f"c{index}"
-            logs.mkdir(mode=0o700)
-            controller = CliSession(
-                args.capsid,
-                state,
-                logs,
-                args.assets,
-                worker=False,
-            )
-            controller.address, controller.api = free_endpoint(), free_endpoint()
-            controllers.append(controller)
-
-        def status(controller):
-            return controller.json("cluster", "controllers")
-
-        def leader(excluding=None):
-            def find():
-                for controller in controllers:
-                    if controller is excluding or controller.daemon.poll() is not None:
-                        continue
-                    try:
-                        if status(controller)["role"] == "leader":
-                            return controller
-                    except AssertionError:
-                        continue
-                return None
-
-            return wait_until(find, 60, ignored=(OSError, http.client.HTTPException))
-
-        first = controllers[0]
-        first.start()
-        first.command(
-            "cluster", "init", "--endpoint", first.address, "--api-listen", first.api
-        )
-        for controller in controllers[1:]:
-            enrollment = root / f"{controller.root.name}.json"
-            first.command(
-                "cluster", "token", "--role", "controller", "--output", enrollment
-            )
-            subprocess.run(
-                [
-                    controller.capsid,
-                    "node",
-                    "join-controller",
-                    "--state-dir",
-                    controller.root,
-                    "--enrollment-file",
-                    enrollment,
-                    "--address",
-                    controller.address,
-                    "--api-listen",
-                    controller.api,
-                ],
-                capture_output=True,
-                check=True,
-                timeout=30,
-                env=controller.environment,
-            )
-            controller.start()
-        first.wait(lambda: len(status(first)["voters"]) == 3, 120)
-
-        current = leader()
         nodes = []
         for index in range(WORKERS):
             state = root / f"w{index}"
@@ -133,7 +65,7 @@ def main():
                     arguments=("--control-only",),
                 )
             )
-        current.command("image", "import", args.layout, "--name", "base", timeout=300)
+        current.import_image(args.layout, "base")
         report.check("eight workers join three controllers")
 
         def instances(controller):
@@ -160,7 +92,7 @@ def main():
         report["running_when_the_leader_was_lost"] = started
         old = current
         old.crash_daemon()
-        current = leader(excluding=old)
+        current = controllers.leader(excluding=old)
         report.check("requests are answered while replicas start")
 
         current.wait(lambda: running(current) == total, settle, interval=0.5)

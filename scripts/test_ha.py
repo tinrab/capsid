@@ -14,7 +14,6 @@ database can't be trusted, and follows once it starts again.
 Requires a fault-injection build.
 """
 
-import http.client
 import json
 import signal
 import subprocess
@@ -22,11 +21,11 @@ import threading
 import uuid
 
 from acceptance_arguments import suite_parser
-from acceptance_http import fetch_ready, listening, unused_port
-from acceptance_process import process, remember, wait_until
+from acceptance_http import fetch_ready, unused_port
+from acceptance_process import process, stop
 from acceptance_suite import suite
-from cli_session import FAILURE, CliSession, seal_key
-from cluster_fixture import enroll, free_endpoint
+from cli_session import FAILURE
+from cluster_fixture import Cluster, Controllers
 from committed_image import commit
 from registry_fixture import RegistryFixture
 from service_programs import COUNTER, LOOP
@@ -62,97 +61,25 @@ def main():
         registry = RegistryFixture(args.layout)
         report.defer(registry.close)
         # Only the first controller has a seal file; the others unseal from it.
-        seal = root / "seal.key"
-        seal_key(args.capsid, seal)
-        controllers = []
-        for index in range(3):
-            state = root / f"c{index}"
-            state.mkdir(mode=0o700)
-            (state / "faults").mkdir(mode=0o700)
+        # And no `--api-listen`: each daemon serves the network API at the
+        # address its membership stores, from `cluster init` or
+        # `node join-controller`.
+        controllers = Controllers(
+            report,
+            args.capsid,
+            args.assets,
+            seal=True,
+            daemon_args=(
+                *("--registry-http-loopback", registry.authority),
+                *("--taint", HOST_TAINT),
+            ),
+        )
+        for controller, offset in zip(controllers, CLOCK_OFFSETS_MS, strict=True):
+            faults = controller.root / "faults"
+            faults.mkdir(mode=0o700)
             # Three hosts' clocks never agree exactly.
-            offset = CLOCK_OFFSETS_MS[index]
-            (state / "faults" / "clock_offset_ms").write_text(str(offset))
-            logs = report.directory / f"c{index}"
-            logs.mkdir(mode=0o700)
-            api = free_endpoint()
-            controller = CliSession(
-                args.capsid,
-                state,
-                logs,
-                args.assets,
-                # No `--api-listen`: each daemon serves the network API at the
-                # address its membership stores, from `cluster init` or
-                # `node join-controller`.
-                daemon_args=(
-                    "--registry-http-loopback",
-                    registry.authority,
-                    "--taint",
-                    HOST_TAINT,
-                    *(("--seal-file", seal) if index == 0 else ()),
-                ),
-            )
-            controller.address = free_endpoint()
-            controller.api = api
-            controllers.append(controller)
-        execution = root / "w"
-        worker = proxy = None
-        identities = {}
-
-        @report.defer
-        def check_processes():
-            report["observed_processes"] = list(identities.values())
-            assert not any(process(record) for record in identities.values()), (
-                "an observed process outlived the suite"
-            )
-
-        @report.defer
-        def stop_controllers():
-            for controller in controllers:
-                controller.stop_daemon()
-
-        @report.defer
-        def stop_worker():
-            for child in (proxy, worker):
-                if child is not None:
-                    child.terminate()
-                    child.wait(timeout=30)
-
-        @report.defer
-        def remove_workloads():
-            remember(execution, identities, ("attempts",))
-            current = next(
-                (controller for controller in controllers if running(controller)),
-                None,
-            )
-            if current is not None:
-                for workload in current.json("workload", "ls"):
-                    current.command("workload", "rm", workload["id"])
-
-        @report.defer
-        def clear_faults():
-            for controller in controllers:
-                for flag in (controller.root / "faults").iterdir():
-                    flag.unlink()
-
-        def running(controller):
-            return controller.daemon is not None and controller.daemon.poll() is None
-
-        def status(controller):
-            return controller.json("cluster", "controllers")
-
-        def leader(excluding=None):
-            def find():
-                for controller in controllers:
-                    if controller is excluding or not running(controller):
-                        continue
-                    try:
-                        if status(controller)["role"] == "leader":
-                            return controller
-                    except AssertionError:
-                        continue
-                return None
-
-            return wait_until(find, 60, ignored=(OSError, http.client.HTTPException))
+            (faults / "clock_offset_ms").write_text(str(offset))
+        leader = controllers.leader
 
         def live_vmms():
             count = 0
@@ -205,12 +132,12 @@ def main():
                 reached = old.root / "faults" / f"{seam}.reached"
                 old.wait(reached.exists, 120)
             before = node_epoch(old)
-            term = status(old)["term"]
+            term = old.status()["term"]
             old.crash_daemon()
             if seam:
                 release(seam)
             new = leader(excluding=old)
-            assert status(new)["term"] > term
+            assert new.status()["term"] > term
             # The replicated registry shows the old session until the worker
             # reconnects to the new leader under its new controller epoch.
             epoch = new.wait(
@@ -227,65 +154,32 @@ def main():
             )
             return old, new
 
-        def unsealed(controller):
-            return not controller.json("keyring", "inspect")["sealed"]
-
         def rejoin(old, new):
             """Restart a killed leader and check that it follows the new one."""
             old.start()
             old.wait(
                 lambda: (
-                    (value := status(old))["role"] == "follower"
+                    (value := old.status())["role"] == "follower"
                     and value["leader"] == status_member[new.root]
                 ),
                 60,
             )
             assert leader() is new
-            old.wait(lambda: unsealed(old), 60)
+            old.wait(old.unsealed, 60)
 
         status_member = {}
-        first = controllers[0]
-        first.start()
-        first.command(
-            "cluster", "init", "--endpoint", first.address, "--api-listen", first.api
-        )
+        controllers.up()
         image = f"{registry.authority}/test/app:latest"
-        for controller in controllers[1:]:
-            enrollment = root / f"{controller.root.name}.json"
-            first.command(
-                "cluster", "token", "--role", "controller", "--output", enrollment
-            )
-            subprocess.run(
-                [
-                    controller.capsid,
-                    "node",
-                    "join-controller",
-                    "--state-dir",
-                    controller.root,
-                    "--enrollment-file",
-                    enrollment,
-                    "--address",
-                    controller.address,
-                    "--api-listen",
-                    controller.api,
-                ],
-                capture_output=True,
-                check=True,
-                timeout=30,
-                env=controller.environment,
-            )
-            controller.start()
-        first.wait(lambda: len(status(first)["voters"]) == 3, 120)
         for controller in controllers:
-            status_member[controller.root] = status(controller)["member"]
+            status_member[controller.root] = controller.status()["member"]
         report.check("three controllers form one group")
 
         for controller in controllers:
-            controller.wait(lambda controller=controller: unsealed(controller), 60)
+            controller.wait(controller.unsealed, 60)
         report.check("controllers without a seal file unseal from a peer")
 
         current = leader()
-        follower = next(c for c in controllers if c is not current)
+        follower = controllers.followers()[0]
         read = follower.execute("--json", "workload", "ls")
         assert "may be stale" in read.stderr, read.stderr
         refused = follower.execute(
@@ -296,26 +190,9 @@ def main():
         assert current.json("workload", "ls") == []
         report.check("follower reads warn and writes name the leader")
 
-        # A cluster token whose credentials list every controller's network
-        # API, followers first, so a change starts at a follower.
-        servers = []
-        for controller in sorted(controllers, key=lambda c: c is current):
-            current.wait(lambda: listening(controller.api), 30)
-            node = controller.json("whoami")["controller"]
-            servers += ["--server", f"{node}={controller.api}"]
-        credentials = root / "ha-credentials.json"
-        current.command(
-            "token",
-            "create",
-            "ha",
-            "--role",
-            "cluster-admin",
-            "--on",
-            "cluster",
-            "--credentials",
-            credentials,
-            *servers,
-        )
+        # The credentials list every controller's network API, followers first,
+        # so a change starts at a follower.
+        credentials = controllers.credentials("ha", root / "ha-credentials.json")
 
         with_token = current.with_credentials(credentials).command
 
@@ -331,17 +208,11 @@ def main():
         # A context made from credentials that name one controller learns
         # the others from `whoami`.
         single = root / "single-credentials.json"
+        known = follower.json("whoami")["controller"]
         current.command(
-            "token",
-            "create",
-            "single",
-            "--role",
-            "cluster-admin",
-            "--on",
-            "cluster",
-            "--credentials",
-            single,
-            *servers[:2],
+            *("token", "create", "single", "--role", "cluster-admin"),
+            *("--on", "cluster", "--credentials", single),
+            *("--server", f"{known}={follower.api}"),
         )
         config = root / "client-config"
         config.mkdir(mode=0o700)
@@ -375,16 +246,19 @@ def main():
             "controllers store their api addresses and whoami refreshes a context"
         )
 
-        worker, node = enroll(
-            first,
-            root,
-            execution,
-            report.directory,
-            initialize=False,
-        )
-        first.wait(lambda: node_epoch(first), 60)
-
         current = leader()
+        cluster = Cluster(report, current, 1, cpus=None)
+        execution = cluster.workers[0].root
+        report.defer(controllers.remove_everything)
+
+        @report.defer
+        def clear_faults():
+            for controller in controllers:
+                for flag in (controller.root / "faults").iterdir():
+                    flag.unlink()
+
+        [node] = cluster.up()
+        current.wait(lambda: node_epoch(current), 60)
         # Warm the worker's image cache so the paused run below is the only one.
         current.command("deploy", definition("job", COUNTER), timeout=300)
         # A paused leader stops serving artifacts, so followers must hold the
@@ -412,7 +286,6 @@ def main():
             "a token created before the leader died works against the new leader"
         )
         result = current.json("workload", "wait", "dispatch", timeout=300)
-        remember(execution, identities, ("attempts",))
         assert result["attempts"] == 1, result
         assert result["state"]["result"]["outcome"] == {"kind": "code", "value": 0}
         logs = current.command("logs", inspect(current, "dispatch")["instance"]["id"])
@@ -423,7 +296,6 @@ def main():
         report.check("restarted leader follows without dispatching")
 
         current.command("deploy", definition("service", LOOP, kind="service"))
-        remember(execution, identities, ("attempts",))
         before = inspect(current, "service")
         pause("rollout_before_create")
         current.command(
@@ -447,7 +319,6 @@ def main():
             )
 
         after = current.wait(rolled, 180)
-        remember(execution, identities, ("attempts",))
         current.wait(lambda: live_vmms() == 1, 60)
         assert after["instance"]["id"] != before["instance"]["id"]
         rejoin(old, current)
@@ -480,7 +351,6 @@ def main():
         assert current.wait(lambda: healthy_since(current), 60) == since
         before = {"workload": {"revision": settled}}
         current.wait(rolled, 120)
-        remember(execution, identities, ("attempts",))
         current.wait(lambda: live_vmms() == 1, 60)
         rejoin(old, current)
         report.check("a rollout keeps its healthy time and deadline under a new leader")
@@ -551,7 +421,6 @@ def main():
             timeout=300,
         )
         result = current.json("workload", "wait", "artifacts-after", timeout=300)
-        remember(execution, identities, ("attempts",))
         assert result["state"]["result"]["outcome"] == {"kind": "code", "value": 0}
         logs = current.command(
             "logs", inspect(current, "artifacts-after")["instance"]["id"]
@@ -566,7 +435,7 @@ def main():
         # whose command is the shell rather than the base image's echo. A
         # commit extends a source archive in the leader's own cache, which an
         # import puts there.
-        current.command("image", "import", args.layout, "--name", "base", timeout=300)
+        current.import_image(args.layout, "base")
         current.command(
             "run",
             "-d",
@@ -741,7 +610,6 @@ def main():
             node,
             timeout=300,
         )
-        remember(execution, identities, ("attempts",))
         forked = current.command(
             "exec", "forked", "--", "/bin/sh", "-c", "cat /saved", timeout=60
         )
@@ -825,7 +693,6 @@ def main():
         )
         current.command("start", "writer", timeout=300)
         current.wait(lambda: writer_running() or None, 120)
-        remember(execution, identities, ("attempts",))
         restored = current.command(
             "exec", "writer", "--", "/bin/sh", "-c", "cat /data/marker", timeout=60
         )
@@ -871,7 +738,7 @@ def main():
             120,
         )
         current.command(*tenant, "ledger", "create", "doomed-events")
-        current.command("project", "rm", "before-failover", "--purge", "--yes")
+        current.command("project", "rm", "before-failover", "--purge", "--yes", "-d")
         old = current
         old.crash_daemon()
         current = leader(excluding=old)
@@ -923,7 +790,7 @@ def main():
         placed = host.wait(lambda: resident(host), 120)
         assert placed["worker"] == host_node, placed
         host.wait(lambda: (host.root / "attempts" / placed["attempt"]).exists(), 30)
-        remember(host.root, identities, ("attempts",))
+        host.remember()
         before = host.wait(lambda: ticks(host), 60, ignored=(AssertionError,))
         # The host's controller and worker die together; its VM does not.
         host.crash_daemon()
@@ -949,8 +816,9 @@ def main():
         assert resident(host)["attempt"] == placed["attempt"]
         host.command("stop", "resident", timeout=120)
         host.command("rm", "resident", timeout=120)
+        host.processes_gone(60)
         report.check(
-            "a sandbox on a controllers host runs on while it loses and regains the lead"
+            "a sandbox on a controller's host runs on while it loses and regains the lead"
         )
 
         port, public = unused_port(), unused_port()
@@ -965,7 +833,7 @@ def main():
             )
 
         current.command("deploy", web("one"), timeout=300)
-        proxy = serve_proxy(current, root, report.directory, public)
+        report.defer(stop, serve_proxy(current, root, report.directory, public), 30)
         current.wait(lambda: fetch_ready(public) == b"one\n", 120)
         old = leader()
         old.crash_daemon()
@@ -977,7 +845,6 @@ def main():
         # publisher holds the declared port until it rejoins and withdraws.
         rejoin(old, current)
         current.command("deploy", web("two"), timeout=300)
-        remember(execution, identities, ("attempts",))
         current.wait(lambda: fetch_ready(public) == b"two\n", 120)
         assert fetch_ready(port) == b"two\n"
         report.check("published service keeps serving and proxy follows the new leader")
@@ -1002,10 +869,8 @@ def main():
         for workload in current.json("workload", "ls"):
             current.command("workload", "rm", workload["id"])
         current.wait(lambda: current.json("ps") == [], 120)
-        current.wait(
-            lambda: all(not process(record) for record in identities.values()), 60
-        )
-        report.check("all owned instances and observed processes are removed")
+        current.wait(lambda: live_vmms() == 0, 60)
+        report.check("every instance is removed, and no VM is left")
         report.succeed()
 
 

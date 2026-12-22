@@ -8,7 +8,7 @@ import subprocess
 from acceptance_arguments import suite_parser
 from acceptance_suite import suite
 from cli_session import FAILURE, CliSession, seal_key
-from cluster_fixture import Cluster, free_endpoint
+from cluster_fixture import Cluster, Controller, join_controller
 
 
 def main():
@@ -16,7 +16,7 @@ def main():
     args = parser.parse_args()
     with suite(args) as report:
         root, output = report.root, report.directory
-        seal = root / "seal.key"
+        seal = seal_key(args.capsid, root / "seal.key")
         state = report.state()
         session = CliSession(
             args.capsid,
@@ -32,22 +32,9 @@ def main():
 
         def sandbox(name, node):
             session.command(
-                "run",
-                "-d",
-                "--node",
-                node,
-                "--name",
-                name,
-                "--memory-mib",
-                "128",
-                "--writable-mib",
-                "32",
-                "--entrypoint",
-                "/bin/busybox",
-                "base",
-                "--",
-                "sleep",
-                "3600",
+                *("run", "-d", "--node", node, "--name", name),
+                *("--memory-mib", "128", "--writable-mib", "32"),
+                *("--entrypoint", "/bin/busybox", "base", "--", "sleep", "3600"),
             )
             session.wait(
                 lambda: session.inspect(name)["observed"]["kind"] == "running", 120
@@ -73,12 +60,8 @@ def main():
                 return None
             return json.loads(path.read_bytes()).get("runtime", {}).get("kind")
 
-        seal_key(capsid, seal)
-        session.start()
-        session.initialize_cluster()
+        [node] = cluster.up()
         session.json("secret", "put", "kept", input="before the snapshot")
-        node = cluster.join(0)
-        cluster.start(0)
         session.import_image(args.layout, "base")
         before = sandbox("before", node)
 
@@ -104,28 +87,13 @@ def main():
             shutil.move(path, lost / path.name)
         shutil.move(state / "cluster", lost / "cluster")
 
-        restored = offline(
-            "cluster",
-            "snapshot",
-            "restore",
-            snapshot,
-            "--state-dir",
-            state,
-            "--seal-file",
-            seal,
+        restore = (
+            *("cluster", "snapshot", "restore", snapshot),
+            *("--state-dir", state, "--seal-file", seal),
         )
+        restored = offline(*restore)
         assert restored["index"] == header["index"], restored
-        refused = offline(
-            "cluster",
-            "snapshot",
-            "restore",
-            snapshot,
-            "--state-dir",
-            state,
-            "--seal-file",
-            seal,
-            expected=FAILURE,
-        )
+        refused = offline(*restore, expected=FAILURE)
         assert "already holds a controller" in refused, refused
         report.check("a restore writes only into an empty controller")
 
@@ -155,38 +123,15 @@ def main():
         report.check("the worker takes new commands from the restored controller")
 
         # The restored controller grows back into a group with the usual join.
-        (root / "c2").mkdir(mode=0o700)
-        second = CliSession(capsid, root / "c2", output / "c2", args.assets)
-        (output / "c2").mkdir(exist_ok=True)
-        enrollment = root / "c2.json"
-        session.command(
-            "cluster", "token", "--role", "controller", "--output", enrollment
-        )
-        subprocess.run(
-            [
-                capsid,
-                "node",
-                "join-controller",
-                "--state-dir",
-                second.root,
-                "--enrollment-file",
-                enrollment,
-                "--address",
-                free_endpoint(),
-                "--api-listen",
-                free_endpoint(),
-            ],
-            capture_output=True,
-            check=True,
-            timeout=30,
-            env=second.environment,
-        )
+        logs = output / "c2"
+        logs.mkdir()
+        second = Controller(capsid, report.state("c2"), logs, args.assets)
         report.defer(second.stop_daemon)
-        second.start()
+        join_controller(session, second)
         session.wait(
             lambda: len(session.json("cluster", "controllers")["voters"]) == 2, 120
         )
-        second.wait(lambda: not second.json("keyring", "inspect")["sealed"], 60)
+        second.wait(second.unsealed, 60)
         assert {s["name"] for s in second.json("secret", "ls")} == {"kept"}
         report.check("a controller joins the restored one")
 

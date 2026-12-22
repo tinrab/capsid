@@ -24,8 +24,9 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 from acceptance_arguments import LAYOUT, suite_parser
 from acceptance_http import unused_port
 from acceptance_suite import suite
-from cli_session import FAILURE, CliSession, seal_key
-from cluster_fixture import free_endpoint
+from certificate_fixture import signed
+from cli_session import FAILURE
+from cluster_fixture import Controllers
 from oidc_fixture import OidcProvider, b64url
 
 DOMAIN = "capsid.localhost"
@@ -47,42 +48,6 @@ PERSON = "alice@acme.example"
 # Where the registered client says it listens; nothing does, since the suite
 # reads the redirect instead of following it.
 CLIENT_REDIRECT = "http://127.0.0.1:9/callback"
-
-
-def certificate(directory, name):
-    """A CA, and the edge's certificate from it for `name` and one level of
-    names below it, which rustls takes only apart from its issuer."""
-    curve = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes"]
-
-    def openssl(*argv):
-        subprocess.run(["openssl", *map(str, argv)], check=True, capture_output=True)
-
-    # The edge reads every pair in its directory, so the CA lives beside it.
-    ca, ca_key = directory.parent / "ca.pem", directory.parent / "ca.key"
-    openssl(
-        "req", "-x509", *curve, "-days", "2", "-subj", "/CN=test CA",
-        "-addext", "basicConstraints=critical,CA:TRUE",
-        "-addext", "keyUsage=critical,keyCertSign,cRLSign",
-        "-keyout", ca_key, "-out", ca,
-    )  # fmt: skip
-    request = directory / "site.csr"
-    openssl(
-        "req", "-new", *curve, "-subj", f"/CN={name}",
-        "-keyout", directory / "site.key", "-out", request,
-    )  # fmt: skip
-    extensions = directory / "site.ext"
-    extensions.write_text(
-        f"subjectAltName=DNS:{name},DNS:*.{name}\nbasicConstraints=CA:FALSE\n"
-        "keyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n"
-    )
-    openssl(
-        "x509", "-req", "-in", request, "-CA", ca, "-CAkey", ca_key,
-        "-CAcreateserial", "-CAserial", directory.parent / "ca.srl",
-        "-days", "2", "-extfile", extensions, "-out", directory / "site.crt",
-    )  # fmt: skip
-    request.unlink()
-    extensions.unlink()
-    return ca
 
 
 def edge_status(port, path, trusted, headers=None):
@@ -171,93 +136,22 @@ def main():
         root = report.root
         certificates = root / "certificates"
         certificates.mkdir(mode=0o700)
-        trusted = certificate(certificates, PROJECT_DOMAIN)
-        seal = root / "seal.key"
-        seal_key(args.capsid, seal)
+        # One level of names below the project's. The edge reads every pair in its
+        # directory, so the CA lives beside it.
+        names = (f"DNS:{PROJECT_DOMAIN}", f"DNS:*.{PROJECT_DOMAIN}")
+        trusted = signed(certificates, "site", *names, authority=root)
         # Three controllers, each with its worker and an edge on it.
-        controllers = []
-        for index in range(3):
-            state = root / f"c{index}"
-            state.mkdir(mode=0o700)
-            logs = report.directory / f"c{index}"
-            logs.mkdir(mode=0o700)
-            port = unused_port()
-            controller = CliSession(
-                args.capsid,
-                state,
-                logs,
-                args.assets,
-                daemon_args=[
-                    *(("--seal-file", seal) if index == 0 else ()),
-                    *("--edge", f"127.0.0.1:{port}"),
-                    *("--edge-certificates", certificates),
-                ],
+        controllers = Controllers(report, args.capsid, args.assets, seal=True)
+        for controller in controllers:
+            controller.edge = unused_port()
+            controller.daemon_args += (
+                *("--edge", f"127.0.0.1:{controller.edge}"),
+                *("--edge-certificates", certificates),
             )
-            controller.address = free_endpoint()
-            controller.api = free_endpoint()
-            controller.edge = port
-            controllers.append(controller)
-            report.defer(controller.stop_daemon)
-        first = controllers[0]
-        first.start()
-        first.command(
-            "cluster", "init", "--endpoint", first.address, "--api-listen", first.api
-        )
-        for controller in controllers[1:]:
-            enrollment = root / f"{controller.root.name}.json"
-            first.command(
-                "cluster", "token", "--role", "controller", "--output", enrollment
-            )
-
-            def join(controller=controller, enrollment=enrollment):
-                joined = subprocess.run(
-                    [
-                        controller.capsid, "node", "join-controller",
-                        "--state-dir", controller.root,
-                        "--enrollment-file", enrollment,
-                        "--address", controller.address,
-                        "--api-listen", controller.api,
-                    ],
-                    capture_output=True,
-                    text=True,
-                    timeout=30,
-                    env=controller.environment,
-                )  # fmt: skip
-                # The previous controller's change of membership may still be
-                # settling.
-                if "undergoing a configuration change" in joined.stderr:
-                    return False
-                if joined.returncode != 0:
-                    raise RuntimeError(f"join-controller failed: {joined.stderr}")
-                return True
-
-            first.wait(join, 60, 2, description="a controller joined", daemon=False)
-            controller.start()
-        first.wait(
-            lambda: len(first.json("cluster", "controllers")["voters"]) == 3, 120
-        )
-
-        def running(controller):
-            return controller.daemon is not None and controller.daemon.poll() is None
-
-        def leader():
-            def find():
-                for controller in controllers:
-                    if not running(controller):
-                        continue
-                    found = controller.execute(
-                        "--json", "cluster", "controllers", expected=None
-                    )
-                    if (
-                        found.returncode == 0
-                        and json.loads(found.stdout)["role"] == "leader"
-                    ):
-                        return controller
-                return None
-
-            return first.wait(find, 120, description="a leader", daemon=False)
-
-        current = leader()
+        report.defer(controllers.remove_everything)
+        controllers.up()
+        current = controllers.leader()
+        followers = controllers.followers()
         current.command("profile", "put", "operators", "--hosts", DOMAIN)
         current.command("project", "create", "ops", "--profile", "operators")
         current.import_image(LAYOUT, "base", "--project", "ops")
@@ -282,7 +176,6 @@ def main():
             }
             return client
 
-        followers = [c for c in controllers if c is not current]
         agent = remote(followers[0].edge, "agent")
         failures = []
 
@@ -364,7 +257,7 @@ def main():
         # The leader stops with its edge; the others reach its successor. The
         # sandbox may have been on the stopped node, so only the API is asked.
         current.stop_daemon()
-        survivor = next(c for c in followers if running(c))
+        survivor = next(c for c in followers if c.running)
         after = remote(survivor.edge, "agent")
         started = time.monotonic()
         after.wait(

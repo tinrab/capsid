@@ -491,6 +491,11 @@ class Controllers:
         )
         return path
 
+    def remove_everything(self):
+        """`CliSession.remove_everything` at the leader, if a controller runs."""
+        if any(controller.running for controller in self.sessions):
+            self.leader().remove_everything()
+
     def close(self):
         """Stop the controllers one after the other, which loses the quorum, and
         what their own workers left running."""
