@@ -103,7 +103,7 @@ pub async fn inspect(root: &StateRoot, role: Role) -> Result<Inspection> {
     if binding.as_ref().is_some_and(|binding| {
         binding.version != versions::STATE_RECORD
             || binding.cluster != member.cluster.id
-            || binding.node != member.certificate.member.node
+            || binding.node != member.node()
             || binding.role != role
     }) {
         return Err(Error::conflict(
@@ -133,7 +133,7 @@ pub async fn inspect(root: &StateRoot, role: Role) -> Result<Inspection> {
         None => None,
     };
     Ok(Inspection {
-        node: member.certificate.member.node,
+        node: member.node(),
         role,
         cluster: member.cluster.id,
         control_transport: member.cluster.control_transport,

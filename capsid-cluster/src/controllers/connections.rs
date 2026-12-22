@@ -7,9 +7,9 @@ use std::{
 };
 
 use capsid_cluster_protocol::{
-    CLUSTER_HOST, CONTROLLER_BODY_LIMIT, Controller, HttpError, Route, Traffic, connect_tls,
+    CLUSTER_HOST, Controller, HttpError, MAX_CONTROLLER_BODY_BYTES, Route, Traffic, connect_tls,
 };
-use capsid_core::sync;
+use capsid_core::{len_u64, sync, units::bytes_usize};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_identity::{Identity, SigningRequest};
@@ -95,7 +95,7 @@ impl ControllerConnections {
         body: &impl Serialize,
     ) -> Result<Vec<u8>> {
         let body = Bytes::from(serde_json::to_vec(body)?);
-        if body.len() > CONTROLLER_BODY_LIMIT {
+        if len_u64(body.len()) > MAX_CONTROLLER_BODY_BYTES {
             return Err(Error::invalid("controller request exceeds its size limit"));
         }
 
@@ -203,7 +203,7 @@ async fn exchange(
                 .await
                 .map_err(HttpError::from)?;
             let status = response.status();
-            let bytes = Limited::new(response.into_body(), route.response_limit())
+            let bytes = Limited::new(response.into_body(), bytes_usize(route.max_reply_bytes()))
                 .collect()
                 .await
                 .map_err(HttpError::Body)?

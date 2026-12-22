@@ -4,7 +4,7 @@ use std::{
 };
 
 use capsid_client::Attachment;
-use capsid_core::sync;
+use capsid_core::{len_u64, sync};
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot};
 use capsid_identity::{ControlTransport, Credentials, Info};
@@ -13,6 +13,7 @@ use hyper::{
     body::{Bytes, Incoming},
     client::conn::http2::{self, SendRequest},
     http::{Request, Response},
+    upgrade::Upgraded,
 };
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use serde::Serialize;
@@ -83,6 +84,14 @@ struct Open {
     _connection: Arc<ServiceTask<Error>>,
 }
 
+fn encoded(route: Route, body: &impl Serialize) -> Result<Bytes> {
+    let body = serde_json::to_vec(body)?;
+    if len_u64(body.len()) > route.max_request_bytes() {
+        return Err(Error::invalid("cluster request exceeds its size limit"));
+    }
+    Ok(body.into())
+}
+
 impl Link {
     pub fn new(root: StateRoot) -> Self {
         Self {
@@ -113,12 +122,45 @@ impl Link {
         route: Route,
         body: &impl Serialize,
     ) -> Result<Vec<u8>> {
-        let body = serde_json::to_vec(body)?;
-        if body.len() > route.request_limit() {
-            return Err(Error::invalid("cluster request exceeds its size limit"));
-        }
+        let body = encoded(route, body)?;
+        self.attempt(info, |target| {
+            client::exchange(self, info, target, credentials, route, body.clone())
+        })
+        .await
+    }
 
-        let body = Bytes::from(body);
+    // Takes a connection to the leader over for `protocol`, with the request
+    // `body` of `route`.
+    pub async fn upgrade(
+        &self,
+        info: &Info,
+        credentials: Credentials<'_>,
+        route: Route,
+        protocol: &str,
+        body: &impl Serialize,
+    ) -> Result<TokioIo<Upgraded>> {
+        let body = encoded(route, body)?;
+        self.attempt(info, |target| {
+            client::upgrade(
+                &self.shared.root,
+                info,
+                target,
+                credentials,
+                route,
+                protocol,
+                body.clone(),
+            )
+        })
+        .await
+    }
+
+    // Asks one controller after the other until one answers with a success or
+    // may have acted on the request. Of an attempt's two results, the outer
+    // error is the transport's and the inner one the controller's.
+    async fn attempt<T, F>(&self, info: &Info, attempt: impl Fn(Controller) -> F) -> Result<T>
+    where
+        F: Future<Output = Result<Result<T>>>,
+    {
         let mut pending = self.controllers(info)?;
         let mut tried = Vec::new();
         let mut last = None;
@@ -128,13 +170,12 @@ impl Link {
             }
 
             tried.push(target);
-            let result = client::exchange(self, info, target, credentials, route, body.clone());
-            let error = match result.await {
-                Ok(Ok(bytes)) => {
+            let error = match attempt(target).await {
+                Ok(Ok(answer)) => {
                     let mut state = sync::lock(&self.shared.state);
                     state.answered(target);
                     state.leader = Some(target);
-                    return Ok(bytes);
+                    return Ok(answer);
                 }
                 // The connection still works, whatever the answer.
                 Ok(Err(refusal)) => {

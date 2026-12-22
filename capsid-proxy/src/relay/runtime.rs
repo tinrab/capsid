@@ -11,10 +11,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_attachment::direct;
 use capsid_client::Stream;
 use capsid_cluster_protocol::{
-    DATA_PROTOCOL, RelayConnectivity,
+    DATA_PROTOCOL, RelayConnectivity, WorkerProtocol,
     relay::{MAX_RELAY_WORKERS, RelayAssignment, RelayPoll},
 };
 use capsid_core::{
@@ -211,7 +210,7 @@ async fn forward<T: Stream + 'static>(socket: T, context: RelayContext) -> Resul
     {
         let client = hello.client_hello();
         let protocols = client.alpn().map_or_default(Iterator::collect::<Vec<_>>);
-        if !matches!(protocols.as_slice(), [only] if direct::WORKER_PROTOCOLS.contains(only)) {
+        if !matches!(protocols.as_slice(), [only] if WorkerProtocol::parse(only).is_some()) {
             return Err(Error::denied(
                 "relay requires an authorized worker protocol",
             ));
@@ -388,7 +387,7 @@ impl<'a> Relay<'a> {
     fn start(root: &'a StateRoot, destination: NodeAddress) -> Result<Self> {
         let agent = Agent::begin(root)?;
         let status = RelayStatus {
-            node: agent.renewer.membership().certificate.member.node,
+            node: agent.renewer.membership().node(),
             agent: agent.tag,
             process: agent.process.clone(),
             destination,

@@ -6,11 +6,8 @@ use capsid_attachment::{
 };
 use capsid_client::Attachment;
 use capsid_cluster_registry::placement::require_online_worker;
-use capsid_error::{Error, Result};
-use capsid_host::{
-    StateRoot,
-    net::{self, Upgrade, body, hop, relay_until_eof},
-};
+use capsid_error::Result;
+use capsid_host::{StateRoot, net::relay_until_eof};
 use capsid_model::NodeId;
 use capsid_placement::node::Capability;
 use capsid_protocol::{
@@ -20,17 +17,10 @@ use capsid_protocol::{
 };
 use capsid_runtime::Channel;
 use capsid_store::ControllerStore;
-use http_body_util::{BodyExt as _, Limited};
-use hyper::{
-    http::{self, Request},
-    upgrade::OnUpgrade,
-};
+use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
-use tokio::{
-    io::{AsyncRead, AsyncWrite},
-    time,
-};
+use tokio::time;
 
 use crate::controller::grants::spec;
 
@@ -41,9 +31,6 @@ const UPGRADE_TIMEOUT: Duration = Duration::from_secs(3);
 
 // How often an open data stream checks that its grant still holds.
 const CHECK_INTERVAL: Duration = Duration::from_secs(1);
-
-// The largest source request this side sends and the largest refusal body it reads.
-const MAX_MESSAGE_BYTES: usize = 4096;
 
 pub const PROTOCOL: &str = "capsid-workspace-v1";
 
@@ -136,50 +123,6 @@ pub fn relay<C, F>(
             _ = relay_until_eof(&mut wire, &mut backend) => {},
         }
     });
-}
-
-pub async fn http_open<T>(stream: T, path: &str, request: &impl Serialize) -> Result<Attachment>
-where
-    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
-    let bytes = serde_json::to_vec(request)?;
-    if bytes.len() > MAX_MESSAGE_BYTES {
-        return Err(Error::invalid("workspace source request exceeds bound"));
-    }
-
-    let mut sender = net::handshake(stream).await?;
-    let request = net::upgrade_request(
-        Request::builder()
-            .method("POST")
-            .uri(path)
-            .header("host", "capsid"),
-        PROTOCOL,
-    )
-    .body(body::full(bytes))
-    .map_err(|error| Error::internal("workspace data request is invalid").with_source(error))?;
-    match net::upgrade(&mut sender, request, PROTOCOL).await? {
-        Upgrade::Switched(upgraded) => Ok(Box::new(upgraded)),
-        Upgrade::Refused(response) => {
-            let status = response.status();
-            let body = Limited::new(response.into_body(), MAX_MESSAGE_BYTES)
-                .collect()
-                .await
-                .map_err(|error| {
-                    Error::internal("workspace data refusal is unreadable").with_source(error)
-                })?
-                .to_bytes();
-            Err(Error::response(status, &body))
-        }
-    }
-}
-
-pub fn require_upgrade(headers: &http::HeaderMap) -> Result<()> {
-    if !hop::requests_upgrade(headers, PROTOCOL) {
-        return Err(Error::invalid(
-            "workspace data requires its HTTP upgrade protocol",
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -7,10 +7,7 @@ use std::{
 };
 
 use capsid_client::Attachment;
-use capsid_cluster_protocol::{
-    BLOB_ALPN, CHECKPOINT_ALPN, Call, DURABLE_ALPN, EDGE_ALPN, INGRESS_ALPN, LEDGER_ALPN,
-    PRIVATE_SERVICE_ALPN, REPLICA_ALPN, REQUEST_TIMEOUT, Route, SEGMENT_ALPN, relay::Plan,
-};
+use capsid_cluster_protocol::{Call, REQUEST_TIMEOUT, Route, WorkerProtocol, relay::Plan};
 use capsid_core::{len_u64, sync};
 use capsid_error::{Error, Result};
 use capsid_host::net::{SESSION_TTL, read_frame, write_frame};
@@ -30,23 +27,6 @@ use crate::{
     Access, Broker, ClaimState, Delegated, Destination, Entry, Failure, MAX_TICKET_BYTES,
     Operation, Target, Ticket, at_capacity,
 };
-
-pub const ALPN: &[u8] = b"capsid-attachment-v3";
-
-// What a worker serves to others. A controller and a relay pass these on to it
-// without reading them.
-pub const WORKER_PROTOCOLS: [&[u8]; 10] = [
-    ALPN,
-    PRIVATE_SERVICE_ALPN,
-    EDGE_ALPN,
-    DURABLE_ALPN,
-    REPLICA_ALPN,
-    SEGMENT_ALPN,
-    LEDGER_ALPN,
-    CHECKPOINT_ALPN,
-    BLOB_ALPN,
-    INGRESS_ALPN,
-];
 
 pub const GRANT_TTL: Duration = Duration::from_secs(60);
 
@@ -455,7 +435,7 @@ pub async fn connect(delegation: &Delegation, socket: Attachment) -> Result<TlsS
             &delegation.cluster,
             delegation.credentials(),
             delegation.ticket.target.node(),
-            ALPN,
+            WorkerProtocol::Attachment,
             socket,
         )
         .await?;

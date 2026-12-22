@@ -146,7 +146,7 @@ pub async fn renew_locked(root: &StateRoot, role: Role) -> Result<MemberInfo> {
         },
     )
     .await?;
-    if certificate.member.node != membership.certificate.member.node
+    if certificate.member.node != membership.node()
         || certificate.member.cluster != membership.cluster.id
         || certificate.member.role != role
     {

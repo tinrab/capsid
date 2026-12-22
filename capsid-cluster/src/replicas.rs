@@ -1,120 +1,106 @@
-use std::{collections::BTreeMap, time::Duration};
+use std::time::Duration;
 
 use capsid_client::Stream;
-use capsid_cluster_protocol::REPLICA_ALPN;
-use capsid_core::{ErrorReport as _, diagnostic, len_u64, units::MIB};
+use capsid_cluster_protocol::WorkerProtocol;
+use capsid_core::{
+    ErrorReport as _,
+    diagnostic::{Level, RepeatedBy},
+    units::MIB,
+};
 use capsid_durable_storage::{Peers, Reply, Request, Sending, Shards};
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot};
-use capsid_model::{DurableClassId, NodeId, durable::MAX_STORAGE_MIB};
-use capsid_protocol::forwarding;
-use tokio::{
-    io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _},
-    task, time,
-};
-use tokio_rustls::server;
+use capsid_model::{NodeId, durable::MAX_STORAGE_MIB};
+use tokio::{task, time};
+use tokio_rustls::server::TlsStream;
 
-use crate::private_services;
+use crate::{
+    ingress_server::Ends,
+    peer_connections::{self, PeerConnections},
+};
 
 // How often the worker claims the shards that moved to its hosts.
 const CLAIM_INTERVAL: Duration = Duration::from_secs(1);
 
+// The longest message between replicas: a whole object at the largest
+// storage a class may have, and its header.
+const MAX_MESSAGE_BYTES: u64 = (MAX_STORAGE_MIB as u64 + 1) * MIB;
+
+// `Shards` gives up sooner, by what it asks for.
+const REQUEST_TIMEOUT: Duration = Duration::from_mins(3);
+
 // The way from this worker to the other workers that keep its shards'
-// replicas: one connection per request, over the cluster's TLS.
+// replicas. Whole objects travel on connections of their own, so that no commit
+// waits behind one.
 pub(crate) struct ReplicaPeers {
-    root: StateRoot,
+    commits: PeerConnections,
+
+    copies: PeerConnections,
 }
 
 impl ReplicaPeers {
     pub(crate) fn new(root: StateRoot) -> Self {
-        Self { root }
-    }
-
-    async fn request(&self, node: NodeId, request: Request) -> Result<Reply> {
-        let mut stream = private_services::connect_peer(&self.root, node, REPLICA_ALPN).await?;
-        write_message(&mut stream, &request.encode()?).await?;
-        Reply::decode(&read_message(&mut stream).await?)
+        let connections =
+            |root| PeerConnections::new(root, WorkerProtocol::Replica, MAX_MESSAGE_BYTES);
+        Self {
+            commits: connections(root.clone()),
+            copies: connections(root),
+        }
     }
 }
 
 impl Peers for ReplicaPeers {
     fn send(&self, node: NodeId, request: Request) -> Sending<'_> {
-        Box::pin(self.request(node, request))
+        Box::pin(async move {
+            let connections = match request {
+                Request::Claim { .. } | Request::Apply { .. } => &self.commits,
+                Request::Install { .. } | Request::Fetch { .. } => &self.copies,
+            };
+            let reply = connections
+                .call(node, request.encode()?, REQUEST_TIMEOUT)
+                .await?;
+            Reply::decode(&reply)
+        })
     }
 }
 
-async fn write_message(stream: &mut (impl AsyncWrite + Unpin), message: &[u8]) -> Result<()> {
-    stream.write_u64(len_u64(message.len())).await?;
-    stream.write_all(message).await?;
-    stream.flush().await?;
-    Ok(())
-}
-
-// The longest message between replicas: a whole object at the largest
-// storage a class may have, and its header.
-fn max_message_bytes() -> u64 {
-    (u64::from(MAX_STORAGE_MIB) + 1) * MIB
-}
-
-async fn read_message(stream: &mut (impl AsyncRead + Unpin)) -> Result<Vec<u8>> {
-    let length = stream.read_u64().await?;
-    let most = max_message_bytes();
-    if length > most {
-        return Err(Error::invalid(format!(
-            "a replica message holds at most {most} bytes, not {length}"
-        )));
-    }
-
-    let mut message = vec![0; usize::try_from(length)?];
-    stream.read_exact(&mut message).await?;
-    Ok(message)
-}
-
-// Takes one request from the worker of a shard's owner.
+// Serves the requests from the worker of a shard's owner.
 pub(crate) async fn incoming<T>(
-    root: StateRoot,
+    Ends { from, .. }: Ends,
     shards: Shards,
-    mut stream: server::TlsStream<T>,
+    stream: TlsStream<T>,
 ) -> Result<()>
 where
     T: Stream + 'static,
 {
-    let from = private_services::peer_worker(&root, &stream, "a replica request")?;
-    let message = capsid_host::with_deadline(
-        forwarding::CONNECT_TIMEOUT,
-        "replica request",
-        read_message(&mut stream),
-    )
-    .await??;
-    let request = Request::decode(&message)?;
-    let reply = task::spawn_blocking(move || shards.serve(from, &request)).await??;
-    write_message(&mut stream, &reply.encode()?).await?;
-    stream.shutdown().await?;
-    Ok(())
+    peer_connections::serve(stream, MAX_MESSAGE_BYTES, move |message| {
+        let shards = shards.clone();
+        async move {
+            let request = Request::decode(&message)?;
+            task::spawn_blocking(move || shards.serve(from, &request))
+                .await??
+                .encode()
+        }
+    })
+    .await
 }
 
 // Claims, every second, the shards that moved to this worker's hosts, so
-// their storage is copied before their first request. A failure is logged
-// when it first happens or changes.
+// their storage is copied before their first request.
 pub(crate) fn claims(shards: Shards) -> ServiceTask<Error> {
     ServiceTask::spawn("durable shard claims", move |stop| async move {
-        let mut logged: BTreeMap<(DurableClassId, u16), String> = BTreeMap::new();
+        let mut logged = RepeatedBy::at(Level::Warning);
         loop {
-            let failures: BTreeMap<_, _> = shards
-                .claim_owned()
-                .await
-                .into_iter()
-                .map(|(key, error)| (key, error.report().to_string()))
-                .collect();
+            let failures = shards.claim_owned().await;
+            logged.retain(|key| failures.iter().any(|(failed, _)| failed == key));
             for ((class, shard), error) in &failures {
-                if logged.get(&(*class, *shard)) != Some(error) {
-                    diagnostic::warning!(
-                        "claim of shard {shard} of durable class {class} failed: {error}"
-                    );
-                }
+                logged.update(
+                    (*class, *shard),
+                    &format!("claim of shard {shard} of durable class {class}"),
+                    Some(error.report().to_string()),
+                );
             }
 
-            logged = failures;
             tokio::select! {
                 () = stop.cancelled() => return Ok(()),
                 () = time::sleep(CLAIM_INTERVAL) => {}

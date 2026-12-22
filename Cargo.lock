@@ -1692,6 +1692,8 @@ dependencies = [
  "capsid-placement",
  "capsid-protocol",
  "capsid-worker-journal",
+ "hyper",
+ "hyper-util",
  "serde",
  "serde_json",
  "tempfile",
@@ -1876,7 +1878,6 @@ dependencies = [
 name = "capsid-proxy"
 version = "0.1.0-alpha.3"
 dependencies = [
- "capsid-attachment",
  "capsid-attempt",
  "capsid-authority",
  "capsid-client",
@@ -2315,7 +2316,6 @@ dependencies = [
  "capsid-store",
  "capsid-worker",
  "futures-util",
- "http-body-util",
  "hyper",
  "hyper-util",
  "rustix 1.1.5",

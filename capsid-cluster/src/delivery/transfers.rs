@@ -495,7 +495,7 @@ fn used_datasets(root: &StateRoot, journal: &WorkerJournal) -> Result<BTreeSet<K
 // The worker that holds checkpoint `id` for this one to read, when its
 // routes name one and a way to reach it.
 fn holder(root: &StateRoot, id: CheckpointId) -> Result<Option<NodeId>> {
-    let here = load_membership(root, Role::Worker)?.certificate.member.node;
+    let here = load_membership(root, Role::Worker)?.node();
     Ok(RouteTable::load(root)?.and_then(|table| {
         table
             .checkpoints
@@ -508,7 +508,7 @@ fn holder(root: &StateRoot, id: CheckpointId) -> Result<Option<NodeId>> {
 
 // The routes of the checkpoints that this worker copies or has a copy of.
 fn copies(root: &StateRoot) -> Result<Option<Vec<CheckpointRoute>>> {
-    let here = load_membership(root, Role::Worker)?.certificate.member.node;
+    let here = load_membership(root, Role::Worker)?.node();
     Ok(RouteTable::load(root)?.map(|table| {
         table
             .checkpoints

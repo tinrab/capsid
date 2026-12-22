@@ -4,8 +4,8 @@ use std::{
 };
 
 use capsid_attempt::private_network;
-use capsid_client::Stream;
-use capsid_cluster_protocol::{EXECUTION_BODY_LIMIT, PRIVATE_SERVICE_ALPN, sessions::Node};
+use capsid_client::{Attachment, Stream};
+use capsid_cluster_protocol::{MAX_EXECUTION_BODY_BYTES, WorkerProtocol, sessions::Node};
 use capsid_core::{IgnoreNotFound, len_u64, sync::lock};
 use capsid_error::{Error, Result};
 use capsid_host::{
@@ -39,7 +39,7 @@ use tokio::{
 };
 use tokio_rustls::server;
 
-use crate::private_calls::CallCounter;
+use crate::{ingress_server::Ends, private_calls::CallCounter};
 
 // How long one backend's worker may take to accept a connection before the
 // caller's worker tries the next; all of them share `GUEST_TIMEOUT`, which the
@@ -52,7 +52,7 @@ const MAX_CONNECTIONS: usize = 1024;
 
 // Half of what the reply to a worker's poll may hold, which also carries its
 // commands.
-const MAX_TABLE_BYTES: usize = EXECUTION_BODY_LIMIT / 2;
+const MAX_TABLE_BYTES: u64 = MAX_EXECUTION_BODY_BYTES / 2;
 
 // What a worker holds of the private service policy: the routes the
 // controller compiled for it, and how to reach the workers their backends
@@ -176,7 +176,7 @@ impl RouteTable {
     // Refuses a table that a worker could not receive.
     pub(crate) fn digest(&self) -> Result<ContentDigest> {
         let bytes = serde_json::to_vec(self)?;
-        if bytes.len() > MAX_TABLE_BYTES {
+        if len_u64(bytes.len()) > MAX_TABLE_BYTES {
             return Err(Error::quota_exceeded(format!(
                 "the private routes of this worker take {} bytes, more than the {MAX_TABLE_BYTES} a worker holds; spread their callers over more workers",
                 bytes.len()
@@ -187,7 +187,7 @@ impl RouteTable {
 
     pub(crate) fn load(root: &StateRoot) -> Result<Option<Self>> {
         // The stored file ends in a newline.
-        let limit = len_u64(MAX_TABLE_BYTES) + 1;
+        let limit = MAX_TABLE_BYTES + 1;
         Ok(capsid_host::read_json_within(&root.private_routes(), limit).ignore_not_found()?)
     }
 
@@ -202,26 +202,25 @@ impl RouteTable {
     }
 }
 
-// Connects to worker `node` for `alpn`, over the ingress this worker's routes
+// Connects to worker `node` for `protocol`, over the ingress this worker's routes
 // name for it.
 pub(crate) async fn connect_peer(
     root: &StateRoot,
     node: NodeId,
-    alpn: &[u8],
-) -> Result<impl Stream + use<>> {
+    protocol: WorkerProtocol,
+) -> Result<Attachment> {
     let member = load_membership(root, Role::Worker)?;
     let ingress = RouteTable::require(root)?
         .ingress
         .get(&node)
         .copied()
         .ok_or_else(|| Error::busy(format!("this worker has no route to worker {node}")))?;
-    let socket = p2p::connect_data(root, ingress).await?;
-    capsid_cluster_protocol::connect_worker(
+    p2p::connect_worker(
+        root,
         &member.cluster,
         member.credentials(),
-        node,
-        alpn,
-        socket,
+        (node, ingress),
+        protocol,
     )
     .await
 }
@@ -280,7 +279,7 @@ async fn outgoing(root: &StateRoot, calls: &CallCounter, mut stream: UnixStream)
     let member = load_membership(root, Role::Worker)?;
     let instance =
         WorkerJournal::open(&root.worker_db())?.find_execution_instance(source.instance)?;
-    if instance.worker != member.certificate.member.node {
+    if instance.worker != member.node() {
         return Err(Error::denied("private source belongs to another worker"));
     }
 
@@ -359,7 +358,7 @@ async fn reach(
     calls: &CallCounter,
     member: &Membership,
     source: &ConnectRequest,
-) -> Result<(impl Stream + use<>, InstanceId)> {
+) -> Result<(Attachment, InstanceId)> {
     let deadline = Instant::now() + HOLD_TIMEOUT;
     let mut waiting = None;
     let mut tried: Option<Vec<Endpoint>> = None;
@@ -422,7 +421,7 @@ async fn connect(
     table: &RouteTable,
     route: &CallRoute,
     source: &ConnectRequest,
-) -> Result<(impl Stream + use<>, InstanceId)> {
+) -> Result<(Attachment, InstanceId)> {
     let canary = route.canary.as_ref();
     let backends = publication::ordered(
         route.backends.clone(),
@@ -477,14 +476,13 @@ async fn dial(
     backend: Endpoint,
     ingress: Ingress,
     call: &Call,
-) -> Result<impl Stream + use<>> {
-    let socket = p2p::connect_data(root, ingress).await?;
-    let mut remote = capsid_cluster_protocol::connect_worker(
+) -> Result<Attachment> {
+    let mut remote = p2p::connect_worker(
+        root,
         &member.cluster,
         member.credentials(),
-        backend.node,
-        PRIVATE_SERVICE_ALPN,
-        socket,
+        (backend.node, ingress),
+        WorkerProtocol::PrivateService,
     )
     .await?;
     write_frame(&mut remote, call).await?;
@@ -495,16 +493,15 @@ async fn dial(
     Ok(remote)
 }
 
-pub async fn incoming<T>(
+pub(crate) async fn incoming<T>(
     root: StateRoot,
+    ends: Ends,
     calls: CallCounter,
     mut stream: server::TlsStream<T>,
 ) -> Result<()>
 where
     T: Stream + 'static,
 {
-    let member = load_membership(&root, Role::Worker)?;
-    let source_node = peer_worker(&root, &stream, "a private call")?;
     // A worker without routes has nothing to read a call for.
     RouteTable::require(&root)?;
     let call: Call = capsid_host::with_deadline(
@@ -523,7 +520,7 @@ where
     let caller = Endpoint {
         instance: call.source.instance,
         attempt: call.source.attempt,
-        node: source_node,
+        node: ends.from,
     };
     if !route.callers.contains(&caller) {
         return Err(Error::denied(
@@ -552,12 +549,11 @@ where
             caller: identity,
         })
     };
-    let node = member.certificate.member.node;
     let attempt = call.attempt;
     let backend = call.backend;
     let opened = {
         let root = root.clone();
-        task::spawn_blocking(move || guest(&root, node, &call)).await??
+        task::spawn_blocking(move || guest(&root, ends.here, &call)).await??
     };
     let mut guest = UnixStream::from_std(opened)?;
     write_frame(&mut stream, &forwarding::Response::new(attempt, true)).await?;
@@ -601,25 +597,4 @@ fn guest(root: &StateRoot, node: NodeId, call: &Call) -> Result<StdUnixStream> {
         }
         Ok(())
     })
-}
-
-// The worker at the other end of a connection, from its certificate; `what`
-// names the connection for the refusal.
-pub(crate) fn peer_worker<T>(
-    root: &StateRoot,
-    stream: &server::TlsStream<T>,
-    what: &str,
-) -> Result<NodeId> {
-    let member = load_membership(root, Role::Worker)?;
-    let certificate = stream
-        .get_ref()
-        .1
-        .peer_certificates()
-        .and_then(|certificates| certificates.first())
-        .ok_or_else(|| Error::denied(format!("{what} needs a worker certificate")))?;
-    Ok(capsid_identity::member_node(
-        member.cluster.id,
-        Role::Worker,
-        certificate.as_ref(),
-    )?)
 }

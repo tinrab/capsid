@@ -113,7 +113,7 @@ fn validate(
 ) -> Result<()> {
     if snapshot.version != versions::CLUSTER_PROTOCOL
         || snapshot.cluster != member.cluster.id
-        || snapshot.node != member.certificate.member.node
+        || snapshot.node != member.node()
         || !snapshot.route.valid()
         || snapshot.route.version != versions::STATE_RECORD
         || snapshot.ingress.len() != snapshot.route.targets.len()
@@ -225,7 +225,7 @@ impl<'a> ServiceProxy<'a> {
         }
 
         let status = ProxyStatus {
-            node: member.certificate.member.node,
+            node: member.node(),
             agent: agent.tag,
             process: agent.process.clone(),
             workload: None,

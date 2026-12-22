@@ -1,22 +1,20 @@
 use std::{
+    io,
     net::SocketAddr,
     os::{fd::AsFd, unix::net::UnixStream},
     sync::Arc,
 };
 
-use capsid_attachment::direct;
 use capsid_client::Stream;
-use capsid_cluster_protocol::{
-    BLOB_ALPN, CHECKPOINT_ALPN, DURABLE_ALPN, EDGE_ALPN, LEDGER_ALPN, PRIVATE_SERVICE_ALPN,
-    REPLICA_ALPN, SEGMENT_ALPN,
-};
+use capsid_cluster_protocol::WorkerProtocol;
 use capsid_durable_storage::Shards;
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot, net};
-use capsid_identity::{PeerDigest, ScopedGrant, grant_live};
+use capsid_identity::{Membership, PeerDigest, ScopedGrant, grant_live, peer_certificate};
 use capsid_ledger_storage::Ledgers;
 use capsid_membership::{load_membership, p2p::Origin};
 use capsid_model::{
+    NodeId,
     cluster::{Endpoint, Role},
     time::UnixMillis,
 };
@@ -30,11 +28,12 @@ use tokio::{
     net::{TcpListener, UnixStream as TokioUnixStream},
     task,
 };
-use tokio_rustls::TlsAcceptor;
+use tokio_rustls::{TlsAcceptor, rustls::CommonState, server::TlsStream};
 
 use crate::{
     attachments::direct_worker,
-    blobs, checkpoint_reads, durables,
+    blobs::{self, BlobHolders},
+    checkpoint_reads, durables,
     edge::{self, Shares},
     ledgers,
     private_calls::CallCounter,
@@ -47,16 +46,21 @@ const MAX_CONNECTIONS: usize = 1024;
 #[derive(Clone)]
 pub struct Serving {
     pub(crate) calls: CallCounter,
+
     pub(crate) shares: Shares,
+
     pub(crate) shards: Shards,
+
     pub(crate) ledgers: Ledgers,
+
+    pub(crate) holders: BlobHolders,
 }
 
 pub fn server_capable(root: &StateRoot) -> Result<bool> {
     let membership = load_membership(root, Role::Worker)?;
     Ok(capsid_identity::serves_worker_name(
         &membership.certificate.certificate,
-        membership.certificate.member.node,
+        membership.node(),
     )?)
 }
 
@@ -73,7 +77,13 @@ pub async fn listen(
     }
 
     let listener = TcpListener::bind(SocketAddr::from(endpoint)).await?;
-    Ok(accept(root, listener, direct, private))
+    Ok(accept(
+        root,
+        listener,
+        net::configure_socket,
+        direct,
+        private,
+    ))
 }
 
 // Serves a daemon's worker to its own host, and to the controller beside it,
@@ -84,12 +94,19 @@ pub fn listen_local(
     private: Serving,
 ) -> Result<ServiceTask<Error>> {
     let listener = net::bind_owned_socket(&root.ingress_socket())?;
-    Ok(accept(root, listener, Some(direct), Some(private)))
+    Ok(accept(
+        root,
+        listener,
+        |_| Ok(()),
+        Some(direct),
+        Some(private),
+    ))
 }
 
 fn accept<L>(
     root: StateRoot,
     listener: L,
+    configure: fn(&L::Stream) -> io::Result<()>,
     direct: Option<direct_worker::Context>,
     private: Option<Serving>,
 ) -> ServiceTask<Error>
@@ -103,11 +120,42 @@ where
             MAX_CONNECTIONS,
             stop,
             "worker ingress",
-            move |socket| serve(root.clone(), socket, direct.clone(), private.clone(), None),
+            move |socket| {
+                let (root, direct, private) = (root.clone(), direct.clone(), private.clone());
+                async move {
+                    configure(&socket)?;
+                    serve(root, socket, direct, private, None).await
+                }
+            },
         )
         .await;
         Ok(())
     })
+}
+
+// The two workers of a connection: this one, and the one that opened it.
+#[derive(Clone, Copy)]
+pub(crate) struct Ends {
+    pub here: NodeId,
+
+    pub from: NodeId,
+}
+
+impl Ends {
+    fn create(
+        membership: &Membership,
+        connection: &CommonState,
+        origin: Option<&Origin>,
+    ) -> Result<Self> {
+        let certificate = peer_certificate(connection, "a connection between workers")?;
+        if let Some(origin) = origin {
+            origin.worker(&PeerDigest::of(certificate))?;
+        }
+        Ok(Self {
+            here: membership.node(),
+            from: capsid_identity::member_node(membership.cluster.id, Role::Worker, certificate)?,
+        })
+    }
 }
 
 pub async fn serve<T>(
@@ -121,121 +169,110 @@ where
     T: Stream + AsFd + 'static,
 {
     let membership = load_membership(&root, Role::Worker)?;
-    let mut config = capsid_identity::node_server(
+    let offered = WorkerProtocol::ALL
+        .iter()
+        .filter(|protocol| match protocol {
+            WorkerProtocol::Ingress => true,
+            WorkerProtocol::Attachment => direct.is_some(),
+            _ => private.is_some(),
+        })
+        .map(|protocol| protocol.alpn().to_vec())
+        .collect();
+    let config = capsid_identity::node_server(
         &membership.cluster,
         &membership.certificate.certificate,
         &membership.key,
-        vec![capsid_cluster_protocol::INGRESS_ALPN.to_vec()],
+        offered,
     )?;
-    if private.is_some() {
-        config.alpn_protocols.extend([
-            PRIVATE_SERVICE_ALPN.to_vec(),
-            EDGE_ALPN.to_vec(),
-            DURABLE_ALPN.to_vec(),
-            REPLICA_ALPN.to_vec(),
-            SEGMENT_ALPN.to_vec(),
-            LEDGER_ALPN.to_vec(),
-            CHECKPOINT_ALPN.to_vec(),
-            BLOB_ALPN.to_vec(),
-        ]);
-    }
-
-    if direct.is_some() {
-        config.alpn_protocols.push(direct::ALPN.to_vec());
-    }
-
     let stream = capsid_host::with_deadline(
         forwarding::CONNECT_TIMEOUT,
         "ingress TLS accept",
         TlsAcceptor::from(Arc::new(config)).accept(socket),
     )
     .await??;
-    let protocol = stream.get_ref().1.alpn_protocol().map(<[u8]>::to_vec);
-    let edge = protocol.as_deref() == Some(EDGE_ALPN);
-    let durable = protocol.as_deref() == Some(DURABLE_ALPN);
-    let replica = protocol.as_deref() == Some(REPLICA_ALPN);
-    let segment = protocol.as_deref() == Some(SEGMENT_ALPN);
-    let ledger = protocol.as_deref() == Some(LEDGER_ALPN);
-    let checkpoint = protocol.as_deref() == Some(CHECKPOINT_ALPN);
-    let blob = protocol.as_deref() == Some(BLOB_ALPN);
-    if edge
-        || durable
-        || replica
-        || segment
-        || ledger
-        || checkpoint
-        || blob
-        || protocol.as_deref() == Some(PRIVATE_SERVICE_ALPN)
-    {
-        if let Some(origin) = &origin {
-            let certificate = stream
-                .get_ref()
-                .1
-                .peer_certificates()
-                .and_then(|c| c.first())
-                .ok_or_else(|| Error::denied("private source certificate missing"))?;
-            origin.worker(&PeerDigest::of(certificate.as_ref()))?;
+    let protocol = stream
+        .get_ref()
+        .1
+        .alpn_protocol()
+        .and_then(WorkerProtocol::parse)
+        .ok_or_else(|| Error::denied("a connection to a worker names its protocol"))?;
+    let ends = || Ends::create(&membership, stream.get_ref().1, origin.as_ref());
+    let serving = || private.ok_or_else(|| Error::unsupported("private services unavailable"));
+    // Each protocol's handler is large; boxing keeps this dispatcher small.
+    match protocol {
+        WorkerProtocol::Attachment => {
+            let direct =
+                direct.ok_or_else(|| Error::unsupported("direct attachments unavailable"))?;
+            Box::pin(direct_worker::serve(root, stream, direct, origin)).await
         }
-
-        let Serving {
-            calls,
-            shares,
-            shards,
-            ledgers,
-        } = private.ok_or_else(|| Error::unsupported("private services unavailable"))?;
-        if edge {
-            return Box::pin(edge::incoming(root, shares, calls, shards, stream)).await;
+        WorkerProtocol::Ingress => {
+            Box::pin(relay_published(root, &membership, stream, origin)).await
         }
-
-        if durable {
-            return Box::pin(durables::incoming(root, shards, calls, stream)).await;
+        WorkerProtocol::PrivateService => {
+            let (ends, serving) = (ends()?, serving()?);
+            Box::pin(private_services::incoming(
+                root,
+                ends,
+                serving.calls,
+                stream,
+            ))
+            .await
         }
-
-        if replica {
-            return Box::pin(replicas::incoming(root, shards, stream)).await;
+        WorkerProtocol::Edge => {
+            let (ends, serving) = (ends()?, serving()?);
+            Box::pin(edge::incoming(root, ends, serving, stream)).await
         }
-
-        if segment {
-            return Box::pin(ledgers::incoming_segment(root, ledgers, stream)).await;
+        WorkerProtocol::Durable => {
+            let (ends, serving) = (ends()?, serving()?);
+            Box::pin(durables::incoming(
+                root,
+                ends,
+                serving.shards,
+                serving.calls,
+                stream,
+            ))
+            .await
         }
-
-        if ledger {
-            return Box::pin(ledgers::incoming_calls(root, ledgers, stream)).await;
+        WorkerProtocol::Replica => {
+            let (ends, serving) = (ends()?, serving()?);
+            Box::pin(replicas::incoming(ends, serving.shards, stream)).await
         }
-
-        if checkpoint {
-            return Box::pin(checkpoint_reads::incoming(root, stream)).await;
+        WorkerProtocol::Segment => {
+            let (ends, serving) = (ends()?, serving()?);
+            Box::pin(ledgers::incoming_segment(ends, serving.ledgers, stream)).await
         }
-
-        if blob {
-            return Box::pin(blobs::incoming(root, stream)).await;
+        WorkerProtocol::Ledger => {
+            let (ends, serving) = (ends()?, serving()?);
+            Box::pin(ledgers::incoming_calls(ends, serving.ledgers, stream)).await
         }
-
-        // Each protocol's handler is large; boxing keeps this dispatcher small.
-        return Box::pin(private_services::incoming(root, calls, stream)).await;
+        WorkerProtocol::Checkpoint => {
+            let ends = ends()?;
+            Box::pin(checkpoint_reads::incoming(root, ends, stream)).await
+        }
+        WorkerProtocol::Blob => {
+            ends()?;
+            Box::pin(blobs::incoming(serving()?.holders, stream)).await
+        }
     }
+}
 
-    if stream.get_ref().1.alpn_protocol() == Some(direct::ALPN) {
-        let direct = direct.ok_or_else(|| Error::unsupported("direct attachments unavailable"))?;
-        return Box::pin(direct_worker::serve(root, stream, direct, origin)).await;
-    }
-
-    if stream.get_ref().1.alpn_protocol() != Some(capsid_cluster_protocol::INGRESS_ALPN) {
-        return Err(Error::denied("ingress ALPN required"));
-    }
-
+// Carries a service proxy's connection to the port its grant names.
+async fn relay_published<T>(
+    root: StateRoot,
+    membership: &Membership,
+    mut stream: TlsStream<T>,
+    origin: Option<Origin>,
+) -> Result<()>
+where
+    T: Stream + 'static,
+{
     if let Some(origin) = &origin {
         origin.proxy(None)?;
     }
 
-    let certificate = stream
-        .get_ref()
-        .1
-        .peer_certificates()
-        .and_then(|certificates| certificates.first())
-        .ok_or_else(|| Error::denied("ingress client certificate required"))?;
-    let (grant, expires) = IngressGrant::read(certificate.as_ref())?;
-    if grant.cluster != membership.cluster.id || grant.node != membership.certificate.member.node {
+    let certificate = peer_certificate(stream.get_ref().1, "a published port")?;
+    let (grant, expires) = IngressGrant::read(certificate)?;
+    if grant.cluster != membership.cluster.id || grant.node != membership.node() {
         return Err(Error::denied(
             "ingress grant belongs to another worker or cluster",
         ));
@@ -247,7 +284,6 @@ where
 
     let guest = task::spawn_blocking(move || guest(&root, &grant)).await??;
     let mut guest = TokioUnixStream::from_std(guest)?;
-    let mut stream = stream;
     // Certificate expiry bounds new admissions. Established TCP sessions survive refresh.
     Ok(net::relay(&mut stream, &mut guest).await?)
 }

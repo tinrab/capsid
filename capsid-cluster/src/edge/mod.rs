@@ -15,10 +15,9 @@ use std::{
 
 use capsid_client::{Attachment, Stream};
 use capsid_cluster_protocol::{
-    API_PROTOCOL, EDGE_ALPN, EXECUTION_BODY_LIMIT, Route, sessions::Node,
+    API_PROTOCOL, MAX_EXECUTION_BODY_BYTES, Route, WorkerProtocol, sessions::Node,
 };
 use capsid_core::{IgnoreNotFound as _, diagnostic, len_u64};
-use capsid_durable_storage::Shards;
 use capsid_edge::{
     Calling, Challenging, Connected, Connecting, Entering, Managed, Opening, Syncing, Upstream,
     Waiting,
@@ -48,7 +47,7 @@ use tokio::{net::UnixStream, sync::watch, task};
 use tokio_rustls::server;
 
 use crate::{
-    durables,
+    durables::{self, Answer},
     edge::{
         addresses::{AddressView, Credential, Order},
         api::EdgeApiRequest,
@@ -57,6 +56,7 @@ use crate::{
         passes::EnterRequest,
         traffic::Uncounted,
     },
+    ingress_server::{self, Ends},
     private_calls::CallCounter,
 };
 
@@ -70,10 +70,10 @@ const FAR_BACKEND_TIMEOUT: Duration = Duration::from_secs(3);
 const LEADER_TIMEOUT: Duration = Duration::from_secs(15);
 
 // Beside the private routes, which may take as much, in the reply to a poll.
-const MAX_SHARE_BYTES: usize = EXECUTION_BODY_LIMIT / 4;
+const MAX_SHARE_BYTES: u64 = MAX_EXECUTION_BODY_BYTES / 4;
 
 // Leaves room for the addresses and ports in the same share.
-const MAX_TABLE_BYTES: usize = MAX_SHARE_BYTES / 4 * 3;
+const MAX_TABLE_BYTES: u64 = MAX_SHARE_BYTES / 4 * 3;
 
 // What a worker holds of the edge. It keeps it on disk, so that requests go on
 // without a leader.
@@ -240,7 +240,7 @@ impl Share {
 
     pub(crate) fn digest(&self) -> Result<ContentDigest> {
         let bytes = serde_json::to_vec(self)?;
-        if bytes.len() > MAX_SHARE_BYTES {
+        if len_u64(bytes.len()) > MAX_SHARE_BYTES {
             return Err(Error::quota_exceeded(format!(
                 "the routes and keys of the edge take {} bytes, more than the {MAX_SHARE_BYTES} an edge holds",
                 bytes.len()
@@ -251,7 +251,7 @@ impl Share {
 
     pub(crate) fn load(root: &StateRoot) -> Result<Option<Self>> {
         // The stored file ends in a newline.
-        let limit = len_u64(MAX_SHARE_BYTES) + 1;
+        let limit = MAX_SHARE_BYTES + 1;
         Ok(capsid_host::read_json_within(&root.edge_share(), limit).ignore_not_found()?)
     }
 
@@ -284,21 +284,22 @@ impl Share {
 // of a key. The projects that take the most leave it, until the rest fits.
 pub(crate) fn fit(
     table: &mut Table,
-    most: usize,
+    most: u64,
     owner: impl Fn(ProjectId) -> Result<ProjectId>,
 ) -> Result<()> {
-    let mut sizes: BTreeMap<ProjectId, usize> = BTreeMap::new();
+    let mut sizes: BTreeMap<ProjectId, u64> = BTreeMap::new();
     for route in &table.routes {
-        *sizes.entry(owner(route.project)?).or_default() += serde_json::to_vec(route)?.len();
+        *sizes.entry(owner(route.project)?).or_default() +=
+            len_u64(serde_json::to_vec(route)?.len());
     }
 
     for (digest, key) in &table.keys {
         let bytes = digest.len() + serde_json::to_vec(key)?.len();
-        *sizes.entry(owner(key.project)?).or_default() += bytes;
+        *sizes.entry(owner(key.project)?).or_default() += len_u64(bytes);
     }
 
     let mut dropped = BTreeSet::new();
-    while sizes.values().sum::<usize>() > most {
+    while sizes.values().sum::<u64>() > most {
         let Some(largest) = sizes
             .iter()
             .max_by_key(|(_, bytes)| **bytes)
@@ -384,16 +385,6 @@ enum Call {
     Durable { call: ObjectCall },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Answer {
-    Open,
-    Full,
-
-    // The worker has no owner of the shard at the call's generation.
-    Moved,
-}
-
 // The edge's way to replicas through their workers.
 pub(crate) struct Replicas {
     shares: Shares,
@@ -438,20 +429,20 @@ impl Replicas {
             .and_then(|serving| serving.ingress.get(&node))
             .copied()
             .ok_or_else(|| Error::busy("the replica's worker can't be reached"))?;
-        let socket = p2p::connect_data(root, ingress).await?;
-        let mut stream = capsid_cluster_protocol::connect_worker(
+        let mut stream = p2p::connect_worker(
+            root,
             &member.cluster,
             member.credentials(),
-            node,
-            EDGE_ALPN,
-            socket,
+            (node, ingress),
+            WorkerProtocol::Edge,
         )
         .await?;
         write_frame(&mut stream, &call).await?;
         Ok(match read_frame(&mut stream).await? {
-            Answer::Open => Connected::Open(Box::new(stream)),
+            Answer::Open => Connected::Open(stream),
             Answer::Full => Connected::Full,
             Answer::Moved => Connected::Moved,
+            Answer::Failed(failure) => return Err(failure.error()),
         })
     }
 }
@@ -527,15 +518,10 @@ impl Upstream for Replicas {
                 origin,
                 client,
             };
-            let stream = capsid_cluster_protocol::upgrade_connect(
-                root,
-                &member.cluster,
-                member.credentials(),
-                Route::EdgeApi,
-                API_PROTOCOL,
-                &request,
-            )
-            .await?;
+            let stream = self
+                .link
+                .upgrade(&member, Route::EdgeApi, API_PROTOCOL, &request)
+                .await?;
             Ok(Box::new(stream) as Attachment)
         })
     }
@@ -577,29 +563,24 @@ impl Upstream for Replicas {
 // the limit is checked here.
 pub(crate) async fn incoming<T>(
     root: StateRoot,
-    shares: Shares,
-    calls: CallCounter,
-    shards: Shards,
+    Ends { here, from: edge }: Ends,
+    ingress_server::Serving {
+        calls,
+        shares,
+        shards,
+        ..
+    }: ingress_server::Serving,
     mut stream: server::TlsStream<T>,
 ) -> Result<()>
 where
     T: Stream + 'static,
 {
-    let member = load_membership(&root, Role::Worker)?;
-    let certificate = stream
-        .get_ref()
-        .1
-        .peer_certificates()
-        .and_then(|certificates| certificates.first())
-        .ok_or_else(|| Error::denied("an edge needs a worker certificate"))?;
-    let edge = capsid_identity::member_node(member.cluster.id, Role::Worker, certificate.as_ref())?;
     let call: Call = capsid_host::with_deadline(
         forwarding::CONNECT_TIMEOUT,
         "request of an edge",
         read_frame(&mut stream),
     )
     .await??;
-    let node = member.certificate.member.node;
     let (backend, port) = match call {
         Call::Replica { backend, port } => (backend, port),
         Call::Durable { call } => {
@@ -607,14 +588,16 @@ where
                 return Err(Error::denied("the worker may not be an edge"));
             }
 
-            let Ok(held) = durables::host(&root, &shards, &calls, node, &call).await else {
-                write_frame(&mut stream, &Answer::Moved).await?;
-                return Ok(());
+            let held = match durables::host(&root, &shards, &calls, here, &call).await {
+                Ok(held) => held,
+                Err(error) => {
+                    write_frame(&mut stream, &Answer::unopened(&error)).await?;
+                    return Ok(());
+                }
             };
             write_frame(&mut stream, &Answer::Open).await?;
             let stream = durables::framed(stream);
-            return durables::proxy(stream, Box::new(held), call.class, call.key, Sender::Edge)
-                .await;
+            return durables::proxy(stream, held, call.class, call.key, Sender::Edge).await;
         }
     };
     // Before it reads the share, so that a drain cannot miss it.
@@ -634,7 +617,7 @@ where
 
     let guest = task::spawn_blocking(move || {
         let backend = Backend {
-            node,
+            node: here,
             instance: backend.instance,
             attempt: backend.attempt,
             port,

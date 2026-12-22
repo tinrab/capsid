@@ -12,7 +12,7 @@ use capsid_model::{
 };
 use capsid_placement::node::Capability;
 use capsid_protocol::{
-    GuestAction, copy,
+    GuestAction, copy, reason,
     workspace::{GrantSpec, StorageRequest},
 };
 use serde::{Deserialize, Serialize};
@@ -224,6 +224,13 @@ pub struct Failure {
 }
 
 impl Failure {
+    pub fn of(error: &Error) -> Self {
+        Self {
+            category: error.category(),
+            message: reason::of(error),
+        }
+    }
+
     pub fn error(self) -> Error {
         Error::failure(self.category, self.message)
     }

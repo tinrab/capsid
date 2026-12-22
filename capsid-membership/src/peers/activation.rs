@@ -83,7 +83,7 @@ pub fn activate(
     let desired = Activation {
         version: versions::STATE_RECORD,
         cluster: membership.cluster.id,
-        node: membership.certificate.member.node,
+        node: membership.node(),
         role,
         expected,
         peer,

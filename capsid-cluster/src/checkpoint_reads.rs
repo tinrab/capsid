@@ -1,44 +1,39 @@
-use std::{collections::BTreeMap, fs::File, time::Duration};
+use std::{
+    collections::BTreeMap,
+    fs::File,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use capsid_client::Stream;
-use capsid_cluster_protocol::CHECKPOINT_ALPN;
-use capsid_core::{ErrorReport as _, len_u64};
+use capsid_cluster_protocol::WorkerProtocol;
+use capsid_core::sync::lock;
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
-use capsid_membership::load_membership;
-use capsid_model::{CheckpointId, NodeId, checkpoint::Manifest, cluster::Role};
-use capsid_protocol::forwarding;
+use capsid_host::{StateRoot, with_deadline};
+use capsid_model::{CheckpointId, NodeId, checkpoint::Manifest};
 use capsid_transfer::{EXTENT_BYTES, Part, read_extent_from};
 use serde::{Deserialize, Serialize};
-use tokio::{
-    io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _},
-    task, time,
+use tokio::task;
+use tokio_rustls::server::TlsStream;
+
+use crate::{
+    ingress_server::Ends,
+    peer_connections::{self, Connection},
+    private_services::RouteTable,
 };
-use tokio_rustls::server;
 
-use crate::private_services::{self, RouteTable};
+const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
-// How long a reader's connection may wait between requests.
-const IDLE_TIMEOUT: Duration = Duration::from_mins(1);
-
-// How many times a reader connects again for one request.
-const ATTEMPTS: usize = 3;
-
-const MAX_REQUEST_BYTES: u64 = 4096;
-
-// A manifest of at most 1 MiB, or an extent and its marker, and the reply's
-// own marker.
-const MAX_REPLY_BYTES: u64 = 2 * (EXTENT_BYTES as u64 + 1);
-
-const READ: u8 = 0;
-
-const REFUSED: u8 = 1;
+// A manifest of at most 1 MiB, or an extent and its marker.
+const MAX_MESSAGE_BYTES: u64 = 2 * (EXTENT_BYTES as u64 + 1);
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReadRequest {
     checkpoint: CheckpointId,
+
     part: Part,
+
     offset: u64,
 }
 
@@ -53,8 +48,8 @@ struct Held {
 impl Held {
     // Opens the files of `checkpoint` for `reader`, if this worker's routes
     // name it as a reader of a checkpoint held here.
-    fn open(root: &StateRoot, checkpoint: CheckpointId, reader: NodeId) -> Result<Self> {
-        let here = load_membership(root, Role::Worker)?.certificate.member.node;
+    fn open(root: &StateRoot, checkpoint: CheckpointId, ends: Ends) -> Result<Self> {
+        let Ends { here, from: reader } = ends;
         let routed = RouteTable::load(root)?.is_some_and(|table| {
             table.checkpoints.iter().any(|route| {
                 route.checkpoint == checkpoint
@@ -69,7 +64,7 @@ impl Held {
         }
 
         let directory = root.checkpoint(checkpoint);
-        let manifest = capsid_transfer::read_manifest(&directory, MAX_REPLY_BYTES)?;
+        let manifest = capsid_transfer::read_manifest(&directory, MAX_MESSAGE_BYTES)?;
         let parsed: Manifest = serde_json::from_slice(&manifest)?;
         let mut files = BTreeMap::new();
         for (name, _) in capsid_checkpoint::files(&parsed) {
@@ -97,53 +92,43 @@ impl Held {
     }
 }
 
-// Serves the reads of one worker that restores checkpoints held here, until
-// it closes the connection or stays idle.
-pub(crate) async fn incoming<T>(root: StateRoot, mut stream: server::TlsStream<T>) -> Result<()>
+// Serves the reads of one worker that restores checkpoints held here.
+pub(crate) async fn incoming<T>(root: StateRoot, ends: Ends, stream: TlsStream<T>) -> Result<()>
 where
     T: Stream + 'static,
 {
-    let reader = private_services::peer_worker(&root, &stream, "a checkpoint read")?;
-    let mut held: Option<Held> = None;
-    loop {
-        let Ok(Ok(message)) =
-            time::timeout(IDLE_TIMEOUT, read_message(&mut stream, MAX_REQUEST_BYTES)).await
-        else {
-            return Ok(());
-        };
-        let request: ReadRequest = serde_json::from_slice(&message)?;
-        let answer = task::block_in_place(|| {
-            let open = match held.take() {
-                Some(open) if open.checkpoint == request.checkpoint => open,
-                _ => Held::open(&root, request.checkpoint, reader)?,
-            };
-            let bytes = open.read(&request.part, request.offset);
-            held = Some(open);
-            bytes
-        });
-        let mut reply = Vec::new();
-        match answer {
-            Ok(bytes) => {
-                reply.push(READ);
-                reply.extend_from_slice(&bytes);
-            }
-            Err(error) => {
-                reply.push(REFUSED);
-                reply.extend_from_slice(error.report().to_string().as_bytes());
-            }
+    let held: Arc<Mutex<Option<Arc<Held>>>> = Arc::default();
+    peer_connections::serve(stream, MAX_MESSAGE_BYTES, move |message| {
+        let (root, held) = (root.clone(), Arc::clone(&held));
+        async move {
+            let request: ReadRequest = serde_json::from_slice(&message)?;
+            task::spawn_blocking(move || {
+                let open = {
+                    let mut held = lock(&held);
+                    match &*held {
+                        Some(open) if open.checkpoint == request.checkpoint => Arc::clone(open),
+                        _ => {
+                            let open = Arc::new(Held::open(&root, request.checkpoint, ends)?);
+                            *held = Some(Arc::clone(&open));
+                            open
+                        }
+                    }
+                };
+                open.read(&request.part, request.offset)
+            })
+            .await?
         }
-
-        write_message(&mut stream, &reply).await?;
-    }
+    })
+    .await
 }
 
-// Reads one checkpoint from the worker that holds it, over one connection
-// that it opens again when it breaks.
+// Reads one checkpoint from the worker that holds it, over one connection, on
+// which the holder keeps the files open.
 pub(crate) struct HolderReads {
     root: StateRoot,
     holder: NodeId,
     checkpoint: CheckpointId,
-    stream: Option<Box<dyn Stream>>,
+    connection: Option<Connection>,
 }
 
 impl HolderReads {
@@ -152,7 +137,7 @@ impl HolderReads {
             root,
             holder,
             checkpoint,
-            stream: None,
+            connection: None,
         }
     }
 
@@ -162,65 +147,25 @@ impl HolderReads {
             part,
             offset,
         })?;
-        let mut failure = None;
-        for _ in 0..ATTEMPTS {
-            match self.exchange(&request).await {
-                Ok(reply) => return answer(&reply),
-                Err(error) => {
-                    self.stream = None;
-                    failure = Some(error);
+        with_deadline(READ_TIMEOUT, "checkpoint read", async {
+            // A connection that outlived its limits breaks during a long copy,
+            // so what was asked on it is asked again on a new one.
+            if let Some(connection) = &self.connection {
+                let read = connection.call(request.clone()).await;
+                if read.is_ok() || !connection.closed() {
+                    return read;
                 }
             }
-        }
-        Err(failure.unwrap_or_else(|| Error::internal("no attempt to read the checkpoint")))
-    }
 
-    async fn exchange(&mut self, request: &[u8]) -> Result<Vec<u8>> {
-        if self.stream.is_none() {
-            let stream =
-                private_services::connect_peer(&self.root, self.holder, CHECKPOINT_ALPN).await?;
-            self.stream = Some(Box::new(stream));
-        }
-
-        let stream = self
-            .stream
-            .as_mut()
-            .ok_or_else(|| Error::internal("no connection to the checkpoint's holder"))?;
-        capsid_host::with_deadline(forwarding::CONNECT_TIMEOUT, "checkpoint read", async {
-            write_message(stream, request).await?;
-            read_message(stream, MAX_REPLY_BYTES).await
+            let connection = Connection::connect(
+                &self.root,
+                self.holder,
+                WorkerProtocol::Checkpoint,
+                MAX_MESSAGE_BYTES,
+            )
+            .await?;
+            self.connection.insert(connection).call(request).await
         })
         .await?
     }
-}
-
-fn answer(reply: &[u8]) -> Result<Vec<u8>> {
-    match reply.split_first() {
-        Some((&READ, bytes)) => Ok(bytes.to_vec()),
-        Some((&REFUSED, reason)) => Err(Error::conflict(format!(
-            "the checkpoint's holder refused the read: {}",
-            String::from_utf8_lossy(reason)
-        ))),
-        _ => Err(Error::invalid("invalid reply from the checkpoint's holder")),
-    }
-}
-
-async fn write_message(stream: &mut (impl AsyncWrite + Unpin), message: &[u8]) -> Result<()> {
-    stream.write_u64(len_u64(message.len())).await?;
-    stream.write_all(message).await?;
-    stream.flush().await?;
-    Ok(())
-}
-
-async fn read_message(stream: &mut (impl AsyncRead + Unpin), most: u64) -> Result<Vec<u8>> {
-    let length = stream.read_u64().await?;
-    if length > most {
-        return Err(Error::invalid(format!(
-            "a checkpoint read holds at most {most} bytes, not {length}"
-        )));
-    }
-
-    let mut message = vec![0; usize::try_from(length)?];
-    stream.read_exact(&mut message).await?;
-    Ok(message)
 }

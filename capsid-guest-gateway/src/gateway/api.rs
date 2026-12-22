@@ -7,7 +7,7 @@ use axum::{
     response::Response,
 };
 use capsid_authority::MAX_READ_WAIT;
-use capsid_cluster_protocol::{API_PROTOCOL, Route, upgrade_connect};
+use capsid_cluster_protocol::{API_PROTOCOL, Route};
 use capsid_error::{Error, Result};
 use capsid_host::{
     net::{
@@ -123,15 +123,10 @@ async fn stream(
         .map_err(|error| Error::invalid("invalid request to the API").with_source(error))?;
     let opening = async {
         let member = load_membership(&gateway.root, Role::Worker)?;
-        let leader = upgrade_connect(
-            &gateway.root,
-            &member.cluster,
-            member.credentials(),
-            Route::GuestApi,
-            API_PROTOCOL,
-            &head,
-        )
-        .await?;
+        let leader = gateway
+            .link
+            .upgrade(&member, Route::GuestApi, API_PROTOCOL, &head)
+            .await?;
         let mut sender = net::handshake(leader).await?;
         Ok::<_, Error>(hop::forward_upgrade(upstream, Some(switch), &mut sender).await?)
     };

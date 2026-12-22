@@ -150,10 +150,11 @@ impl Tickets {
         }
 
         let root = self.root.clone();
+        let link = self.link.clone();
         let (management, handles) = (self.management.clone(), self.handles.clone());
         self.channels.spawn(async move {
             let id = ticket.id;
-            if let Err(error) = serve(&root, session, ticket, management, handles).await {
+            if let Err(error) = serve(&root, &link, session, ticket, management, handles).await {
                 diagnostic::error!("worker attachment {id}: {}", error.report());
             }
             id
@@ -509,6 +510,7 @@ fn framed(value: &impl Serialize) -> Result<Prepared> {
 
 async fn serve(
     root: &StateRoot,
+    link: &MemberLink,
     session: WorkerSession,
     ticket: Ticket,
     management: ManagementHandle,
@@ -517,18 +519,17 @@ async fn serve(
     // Claim transport capacity before any guest side effect. A ticket that cannot
     // obtain a stream expires unclaimed, so the controller knows it never started.
     let member = load_membership(root, Role::Worker)?;
-    let channel = capsid_cluster_protocol::upgrade_connect(
-        root,
-        &member.cluster,
-        member.credentials(),
-        Route::Attachment,
-        ATTACHMENT_PROTOCOL,
-        &Claim {
-            session,
-            ticket: ticket.id,
-        },
-    )
-    .await?;
+    let channel = link
+        .upgrade(
+            &member,
+            Route::Attachment,
+            ATTACHMENT_PROTOCOL,
+            &Claim {
+                session,
+                ticket: ticket.id,
+            },
+        )
+        .await?;
     answer(root, session, ticket, channel, management, &handles).await
 }
 
@@ -565,10 +566,7 @@ pub async fn answer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
         }
         Err(error) => (None, Err(error)),
     };
-    let failure = prepared.as_ref().err().map(|error| Failure {
-        category: error.category(),
-        message: reason::of(&error),
-    });
+    let failure = prepared.as_ref().err().map(Failure::of);
     write_frame(&mut channel, &Handshake { failure })
         .await
         .map_err(|error| {

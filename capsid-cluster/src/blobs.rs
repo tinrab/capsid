@@ -11,12 +11,16 @@ use std::{
 };
 
 use capsid_artifact::blob::{self, Blobs};
-use capsid_attachment::Failure;
 use capsid_client::Stream;
-use capsid_cluster_protocol::{BLOB_ALPN, CHUNK_BYTES, Call, Route};
-use capsid_core::{ErrorReport as _, diagnostic, len_u64, throttle::Every, units::MIB};
+use capsid_cluster_protocol::{CHUNK_BYTES, Call, Route, WorkerProtocol};
+use capsid_core::{
+    ErrorReport as _,
+    diagnostic::{Level, Repeated},
+    throttle::Every,
+    units::MIB,
+};
 use capsid_error::{Error, Result};
-use capsid_guest_gateway::blobs::{self, BlobReply, BlobStep, HolderRequest, Holders, Stepping};
+use capsid_guest_gateway::blobs::{BlobReply, BlobStep, HolderRequest, Holders, Stepping};
 use capsid_host::{ServiceTask, StateRoot};
 use capsid_membership::{MemberLink, load_membership};
 use capsid_model::{
@@ -24,45 +28,33 @@ use capsid_model::{
     bucket::{BlobCopy, HeldBlob, Piece},
     cluster::{Role, WorkerSession},
 };
-use capsid_protocol::{ContentDigest, reason};
+use capsid_protocol::ContentDigest;
 use capsid_worker_journal::WorkerJournal;
 use serde::{Deserialize, Serialize};
-use tokio::{
-    io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _},
-    sync::watch,
-    task, time,
-};
-use tokio_rustls::server;
+use tokio::{sync::watch, task, time};
+use tokio_rustls::server::TlsStream;
 
-use crate::private_services::{self, RouteTable};
+use crate::{
+    peer_connections::{self, PeerConnections},
+    private_services::RouteTable,
+};
 
 // A piece in base64 inside JSON, with room to spare.
 const MAX_MESSAGE_BYTES: u64 = 4 * MIB;
 
-// How long a connection may wait between steps.
-const IDLE_TIMEOUT: Duration = Duration::from_mins(1);
-
 // How long a hold copies before it answers, so a spread asks again.
-const SLICE: Duration = Duration::from_secs(5);
+const HOLD_TIMEOUT: Duration = Duration::from_secs(5);
 
-// How long a step on another worker may take, a hold's slice among it.
+// How long a step on another worker may take, `HOLD_TIMEOUT` among it.
 const STEP_TIMEOUT: Duration = Duration::from_secs(30);
 
 // How often a worker looks for copies to make.
-const INTERVAL: Duration = Duration::from_secs(2);
+const COPY_INTERVAL: Duration = Duration::from_secs(2);
 
 const SWEEP_INTERVAL: Duration = Duration::from_hours(1);
 
 // The most blobs one call asks the leader about.
 const MAX_ASKED: usize = 1_000;
-
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "outcome", rename_all = "snake_case", deny_unknown_fields)]
-enum Answer {
-    Done { reply: BlobReply },
-
-    Failed { failure: Failure },
-}
 
 // The blobs a worker copied, and those it asks whether to keep.
 #[derive(Serialize, Deserialize)]
@@ -86,26 +78,6 @@ impl Call for BlobsRequest {
     }
 }
 
-async fn write_message(stream: &mut (impl AsyncWrite + Unpin), message: &[u8]) -> Result<()> {
-    stream.write_u64(len_u64(message.len())).await?;
-    stream.write_all(message).await?;
-    stream.flush().await?;
-    Ok(())
-}
-
-async fn read_message(stream: &mut (impl AsyncRead + Unpin)) -> Result<Vec<u8>> {
-    let length = stream.read_u64().await?;
-    if length > MAX_MESSAGE_BYTES {
-        return Err(Error::invalid(format!(
-            "a blob step holds at most {MAX_MESSAGE_BYTES} bytes, not {length}"
-        )));
-    }
-
-    let mut message = vec![0; usize::try_from(length)?];
-    stream.read_exact(&mut message).await?;
-    Ok(message)
-}
-
 async fn blocking<T: Send + 'static>(
     root: &StateRoot,
     project: ProjectId,
@@ -122,13 +94,17 @@ pub(crate) struct BlobHolders {
     root: StateRoot,
 
     node: Arc<OnceLock<NodeId>>,
+
+    others: PeerConnections,
 }
 
 impl BlobHolders {
     pub(crate) fn new(root: StateRoot) -> Self {
+        let others = PeerConnections::new(root.clone(), WorkerProtocol::Blob, MAX_MESSAGE_BYTES);
         Self {
             root,
             node: Arc::default(),
+            others,
         }
     }
 
@@ -150,17 +126,11 @@ impl BlobHolders {
             )
             .with_source(error)
         })?;
-        let mut stream = private_services::connect_peer(&self.root, holder, BLOB_ALPN).await?;
-        let message = serde_json::to_vec(request)?;
-        let reply = capsid_host::with_deadline(STEP_TIMEOUT, "blob step", async {
-            write_message(&mut stream, &message).await?;
-            read_message(&mut stream).await
-        })
-        .await??;
-        match serde_json::from_slice(&reply)? {
-            Answer::Done { reply } => Ok(reply),
-            Answer::Failed { failure } => Err(failure.error()),
-        }
+        let reply = self
+            .others
+            .call(holder, serde_json::to_vec(request)?, STEP_TIMEOUT)
+            .await?;
+        Ok(serde_json::from_slice(&reply)?)
     }
 }
 
@@ -211,7 +181,9 @@ async fn copy_from(
                 },
             };
             let BlobReply::Data(data) = holders.step(from, request).await? else {
-                return Err(blobs::unexpected());
+                return Err(Error::unexpected_reply(format_args!(
+                    "worker {from}, which holds the blob,"
+                )));
             };
             if data.is_empty() {
                 return Err(Error::invalid(format!(
@@ -292,8 +264,8 @@ async fn serve(holders: &BlobHolders, request: HolderRequest) -> Result<BlobRepl
                 let digest = digest.clone();
                 blocking(root, project, move |blobs| blobs.touch(&digest)).await?
             };
-            let held =
-                touched || copy_from(holders, project, &digest, bytes, from, Some(SLICE)).await?;
+            let held = touched
+                || copy_from(holders, project, &digest, bytes, from, Some(HOLD_TIMEOUT)).await?;
             Ok(BlobReply::Holding(held))
         }
         BlobStep::Read { digest, offset } => blocking(root, project, move |blobs| {
@@ -304,30 +276,19 @@ async fn serve(holders: &BlobHolders, request: HolderRequest) -> Result<BlobRepl
     }
 }
 
-// Serves the steps of one member, a worker or a controller's own worker,
-// until it closes the connection or stays idle.
-pub(crate) async fn incoming<T>(root: StateRoot, mut stream: server::TlsStream<T>) -> Result<()>
+// Serves the steps of one member, a worker or a controller's own worker.
+pub(crate) async fn incoming<T>(holders: BlobHolders, stream: TlsStream<T>) -> Result<()>
 where
     T: Stream + 'static,
 {
-    private_services::peer_worker(&root, &stream, "a blob step")?;
-    let holders = BlobHolders::new(root);
-    loop {
-        let Ok(Ok(message)) = time::timeout(IDLE_TIMEOUT, read_message(&mut stream)).await else {
-            return Ok(());
-        };
-        let request: HolderRequest = serde_json::from_slice(&message)?;
-        let answer = match serve(&holders, request).await {
-            Ok(reply) => Answer::Done { reply },
-            Err(error) => Answer::Failed {
-                failure: Failure {
-                    category: error.category(),
-                    message: reason::of(&error),
-                },
-            },
-        };
-        write_message(&mut stream, &serde_json::to_vec(&answer)?).await?;
-    }
+    peer_connections::serve(stream, MAX_MESSAGE_BYTES, move |message| {
+        let holders = holders.clone();
+        async move {
+            let request = serde_json::from_slice(&message)?;
+            Ok(serde_json::to_vec(&serve(&holders, request).await?)?)
+        }
+    })
+    .await
 }
 
 // Makes the copies that this worker's routes ask for and sweeps the blobs
@@ -342,12 +303,12 @@ pub(crate) struct Keeper {
 
 impl Keeper {
     pub(crate) fn new(
-        root: StateRoot,
+        holders: BlobHolders,
         link: MemberLink,
         session: watch::Receiver<Option<WorkerSession>>,
     ) -> Self {
         Self {
-            holders: BlobHolders::new(root),
+            holders,
             link,
             session,
         }
@@ -365,20 +326,15 @@ impl Keeper {
 
     async fn run(self) {
         let mut swept = Every::new(SWEEP_INTERVAL);
-        let mut last = None;
+        let mut failures = Repeated::at(Level::Warning);
         loop {
             let sweep = swept.due();
-            let error = self
-                .pass(sweep)
-                .await
-                .err()
-                .map(|error| error.report().to_string());
-            if error.is_some() && error != last {
-                diagnostic::warning!("blobs of buckets: {}", error.as_deref().unwrap_or_default());
-            }
-
-            last = error;
-            time::sleep(INTERVAL).await;
+            let failure = self.pass(sweep).await.err();
+            failures.update(
+                "blobs of buckets",
+                failure.map(|error| error.report().to_string()),
+            );
+            time::sleep(COPY_INTERVAL).await;
         }
     }
 

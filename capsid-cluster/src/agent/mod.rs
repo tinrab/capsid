@@ -452,7 +452,7 @@ impl Agent {
         let membership = client.renewer.membership();
         let record = Record {
             cluster: membership.cluster.id,
-            node: membership.certificate.member.node,
+            node: membership.node(),
             agent: client.heartbeats.tag,
             host_boot_id: capsid_host::boot_id()?,
             process: capsid_host::process_identity(process::id())?,
@@ -608,8 +608,11 @@ impl Services {
     ) -> Result<Self> {
         let (root, mode) = (host.root.clone(), host.mode);
         let egress = capsid_egress_authority::Authority::start(root.clone(), link.clone())?;
-        let workspace_gateway =
-            workspace::start(root.clone(), mode, workspaces::connector(root.clone()));
+        let workspace_gateway = workspace::start(
+            root.clone(),
+            mode,
+            workspaces::connector(root.clone(), link.clone()),
+        );
         let streams = Streams::default();
         let shards = Shards::new(root.clone(), Arc::new(ReplicaPeers::new(root.clone())));
         let session = watch::Sender::new(None);
@@ -633,6 +636,7 @@ impl Services {
         };
 
         let calls = CallCounter::default();
+        let holders = BlobHolders::new(root.clone());
         let guest_gateway = guest::start(
             root.clone(),
             mode,
@@ -646,7 +650,7 @@ impl Services {
                     calls.clone(),
                 )),
                 ledgers: Arc::new(LedgerClient::new(root.clone(), ledgers.clone())),
-                holders: Arc::new(BlobHolders::new(root.clone())),
+                holders: Arc::new(holders.clone()),
             },
         );
         let keys = LeaderKeys::new(link.clone(), session.subscribe(), Handle::current());
@@ -706,6 +710,7 @@ impl Services {
             shares: shares.clone(),
             shards: shards.clone(),
             ledgers: ledgers.clone(),
+            holders: holders.clone(),
         };
         let serving = private.is_some().then(|| local.clone());
         let direct = || attachments.direct(worker.management());
@@ -724,7 +729,7 @@ impl Services {
             })
             .transpose()?;
         let logs = log_export::start(root.clone(), link.clone(), session.subscribe());
-        let blobs = Keeper::new(root.clone(), link.clone(), session.subscribe()).start();
+        let blobs = Keeper::new(holders, link.clone(), session.subscribe()).start();
         let (edge, announcer) = match edge {
             Some(listen) => {
                 let replicas =

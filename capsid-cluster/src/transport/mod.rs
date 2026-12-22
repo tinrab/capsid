@@ -184,8 +184,7 @@ impl Connection {
                 .registry(move |registry| {
                     registry.authorize_peer(transport_peer, &certificate, UnixMillis::now())
                 })
-                .await
-                .map_err(|_| Error::denied("management peer binding is not authorized"))?;
+                .await?;
             transport.arm(binding);
         }
         Ok(peer)

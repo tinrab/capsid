@@ -5,7 +5,7 @@
 use capsid_error::Result;
 use capsid_host::net::{read_message, write_message};
 use capsid_model::ledger::{Answer, Call, MAX_MESSAGE_BYTES};
-use capsid_protocol::{entries, reason};
+use capsid_protocol::entries;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
 
@@ -46,10 +46,7 @@ pub async fn answer<T: AsyncWrite + Unpin>(
         Ok((answer, bodies)) => entries::encode_message(&Outcome::Answered { answer }, &bodies)?,
         Err(error) => entries::encode_message(
             &Outcome::Failed {
-                failure: Failure {
-                    category: error.category(),
-                    message: reason::of(&error),
-                },
+                failure: Failure::of(&error),
             },
             &[] as &[Vec<u8>],
         )?,

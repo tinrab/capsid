@@ -39,15 +39,14 @@ pub fn recovery_request(
         Ok(Pending {
             request: RecoveryRequest {
                 cluster: membership.cluster.id,
-                node: membership.certificate.member.node,
+                node: membership.node(),
                 request_id: RequestId::new(),
                 csr: key.csr,
             },
             key: key.key,
         })
     })?;
-    if pending.request.cluster != membership.cluster.id
-        || pending.request.node != membership.certificate.member.node
+    if pending.request.cluster != membership.cluster.id || pending.request.node != membership.node()
     {
         return Err(Error::conflict(
             "recovery request belongs to different node history",
@@ -65,7 +64,7 @@ pub async fn recover(
     let mut membership = load_membership(root, role)?;
     let member = &response.certificate.member;
     if response.request.cluster != membership.cluster.id
-        || response.request.node != membership.certificate.member.node
+        || response.request.node != membership.node()
         || member.cluster != response.request.cluster
         || member.node != response.request.node
         || member.role != role

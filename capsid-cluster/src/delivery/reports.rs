@@ -3,8 +3,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_cluster_protocol::EXECUTION_BODY_LIMIT;
-use capsid_core::IgnoreNotFound as _;
+use capsid_cluster_protocol::MAX_EXECUTION_BODY_BYTES;
+use capsid_core::{IgnoreNotFound as _, len_u64};
 use capsid_durable_storage::Shards;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
@@ -36,7 +36,7 @@ use crate::{
 const MAX_OBSERVATIONS: usize = 64;
 
 // Leaves room in a request for the volumes beside the observations.
-const MAX_OBSERVATION_BYTES: usize = EXECUTION_BODY_LIMIT / 2;
+const MAX_OBSERVATION_BYTES: u64 = MAX_EXECUTION_BODY_BYTES / 2;
 
 // Changes that no signal announced are noticed this late.
 const CHECK_INTERVAL: Duration = Duration::from_secs(1);
@@ -282,7 +282,7 @@ fn reportable(root: &StateRoot, mut outbox: Vec<Observation>) -> Result<Vec<Obse
 fn batch(outbox: Vec<Observation>) -> Result<Vec<Observation>> {
     let (mut batch, mut bytes) = (Vec::new(), 0);
     for observation in outbox.into_iter().take(MAX_OBSERVATIONS) {
-        bytes += serde_json::to_vec(&observation)?.len();
+        bytes += len_u64(serde_json::to_vec(&observation)?.len());
         if bytes > MAX_OBSERVATION_BYTES && !batch.is_empty() {
             break;
         }

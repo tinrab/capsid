@@ -1,6 +1,6 @@
 use capsid_core::IgnoreNotFound;
 use capsid_host::StateRoot;
-use capsid_model::cluster::Endpoint;
+use capsid_model::{NodeId, cluster::Endpoint};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -21,6 +21,10 @@ pub struct Membership {
 }
 
 impl Membership {
+    pub fn node(&self) -> NodeId {
+        self.certificate.member.node
+    }
+
     pub fn credentials(&self) -> Credentials<'_> {
         Credentials {
             certificate: &self.certificate.certificate,

@@ -1,39 +1,20 @@
 use std::sync::Arc;
 
-use capsid_cluster_protocol::Route;
 use capsid_error::Result;
 use capsid_host::net;
-use capsid_identity::PeerDigest;
 use capsid_workspace_host::data;
-use http_body_util::Full;
-use hyper::{
-    body::{Bytes, Incoming},
-    http::{Request, Response},
-    upgrade,
-};
 
 use crate::{
     dispatch::WorkspaceDataCheck,
-    transport::{
-        Connection,
-        routes::{body, parse, submit},
-    },
+    transport::routes::{Received, Reply, submit},
     workspaces::WorkspaceDataRequest,
 };
 
-pub(crate) async fn open(
-    mut request: Request<Incoming>,
-    peer: Option<PeerDigest>,
-    connection: Connection,
-) -> Result<Response<Full<Bytes>>> {
-    let route = Route::WorkspaceData;
-    let peer = connection.admit(route, peer).await?;
-    data::require_upgrade(request.headers())?;
-    let upgrade = upgrade::on(&mut request);
-    let input: WorkspaceDataRequest = parse(
-        &body(request, route).await?,
-        "invalid workspace data request",
-    )?;
+pub(crate) async fn open(received: Received<'_>) -> Result<Reply> {
+    let connection = received.connection.clone();
+    let (peer, input, upgrade) = received
+        .admit_upgrade::<WorkspaceDataRequest>(data::PROTOCOL)
+        .await?;
     let (source, node) = (input.source, input.session.node);
     let permit = connection.attachments.data_permit(source.grant)?;
     let plan = submit(&connection, peer.clone(), input).await?;

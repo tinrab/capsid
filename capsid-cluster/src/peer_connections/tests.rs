@@ -7,6 +7,8 @@ use super::*;
 
 const MAX: u64 = MIB;
 
+const TIMEOUT: Duration = Duration::from_secs(1);
+
 fn node() -> NodeId {
     NodeId::from_uuid(Uuid::from_u128(7))
 }
@@ -14,7 +16,7 @@ fn node() -> NodeId {
 // A connector to an in-memory server that answers each message with itself
 // reversed, after a delay the message names in its first byte, so later
 // requests can be answered first. A message starting with 0xff fails.
-fn connector(opened: Arc<AtomicUsize>) -> Connector {
+fn reversing(opened: Arc<AtomicUsize>) -> Connector {
     Arc::new(move |_node| {
         let opened = Arc::clone(&opened);
         Box::pin(async move {
@@ -28,7 +30,7 @@ fn connector(opened: Arc<AtomicUsize>) -> Connector {
                 time::sleep(Duration::from_millis(delay)).await;
                 Ok(message.into_iter().rev().collect())
             }));
-            Ok(Box::new(client) as Box<dyn Stream>)
+            Ok(Box::new(client) as Attachment)
         })
     })
 }
@@ -36,9 +38,9 @@ fn connector(opened: Arc<AtomicUsize>) -> Connector {
 #[tokio::test(start_paused = true)]
 async fn test_answers_come_back_to_their_requests_in_any_order() -> Result {
     let opened = Arc::new(AtomicUsize::new(0));
-    let pool = PeerConnections::new(connector(Arc::clone(&opened)), MAX);
-    let slow = pool.request(node(), vec![50, 1, 2]);
-    let fast = pool.request(node(), vec![1, 3, 4]);
+    let pool = PeerConnections::over(reversing(Arc::clone(&opened)), MAX);
+    let slow = pool.call(node(), vec![50, 1, 2], TIMEOUT);
+    let fast = pool.call(node(), vec![1, 3, 4], TIMEOUT);
     let (slow, fast) = tokio::join!(slow, fast);
     assert_eq!(slow?, vec![2, 1, 50]);
     assert_eq!(fast?, vec![4, 3, 1]);
@@ -48,23 +50,23 @@ async fn test_answers_come_back_to_their_requests_in_any_order() -> Result {
 
 #[tokio::test(start_paused = true)]
 async fn test_a_failure_comes_back_with_its_category() -> Result {
-    let pool = PeerConnections::new(connector(Arc::new(AtomicUsize::new(0))), MAX);
+    let pool = PeerConnections::over(reversing(Arc::new(AtomicUsize::new(0))), MAX);
     let error = pool
-        .request(node(), vec![0xff])
+        .call(node(), vec![0xff], TIMEOUT)
         .await
         .err()
         .ok_or("the request succeeded")?;
     assert_eq!(error.category(), Category::Conflict);
     // The connection still carries the next request.
-    assert_eq!(pool.request(node(), vec![0, 9]).await?, vec![9, 0]);
+    assert_eq!(pool.call(node(), vec![0, 9], TIMEOUT).await?, vec![9, 0]);
     Ok(())
 }
 
 #[tokio::test(start_paused = true)]
 async fn test_a_message_over_the_cap_is_refused_before_it_is_sent() -> Result {
     let opened = Arc::new(AtomicUsize::new(0));
-    let pool = PeerConnections::new(connector(Arc::clone(&opened)), 8);
-    assert!(pool.request(node(), vec![0; 9]).await.is_err());
+    let pool = PeerConnections::over(reversing(Arc::clone(&opened)), 8);
+    assert!(pool.call(node(), vec![0; 9], TIMEOUT).await.is_err());
     assert_eq!(opened.load(Ordering::Acquire), 0);
     Ok(())
 }
@@ -82,7 +84,7 @@ async fn test_a_dropped_connection_fails_its_requests_and_the_next_reconnects() 
             if first {
                 tokio::spawn(async move {
                     let mut server = server;
-                    let _ = read_message(&mut server, MAX).await;
+                    let _ = read(&mut server, MAX).await;
                     drop(server);
                 });
             } else {
@@ -92,12 +94,12 @@ async fn test_a_dropped_connection_fails_its_requests_and_the_next_reconnects() 
                     |message: Vec<u8>| async move { Ok(message) },
                 ));
             }
-            Ok(Box::new(client) as Box<dyn Stream>)
+            Ok(Box::new(client) as Attachment)
         })
     });
-    let pool = PeerConnections::new(connector, MAX);
-    assert!(pool.request(node(), vec![1]).await.is_err());
-    assert_eq!(pool.request(node(), vec![2]).await?, vec![2]);
+    let pool = PeerConnections::over(connector, MAX);
+    assert!(pool.call(node(), vec![1], TIMEOUT).await.is_err());
+    assert_eq!(pool.call(node(), vec![2], TIMEOUT).await?, vec![2]);
     assert_eq!(opened.load(Ordering::Acquire), 2);
     Ok(())
 }
@@ -105,10 +107,45 @@ async fn test_a_dropped_connection_fails_its_requests_and_the_next_reconnects() 
 #[tokio::test(start_paused = true)]
 async fn test_an_old_connection_takes_no_new_requests() -> Result {
     let opened = Arc::new(AtomicUsize::new(0));
-    let pool = PeerConnections::new(connector(Arc::clone(&opened)), MAX);
-    pool.request(node(), vec![0]).await?;
-    time::advance(MAX_AGE).await;
-    pool.request(node(), vec![0]).await?;
+    let pool = PeerConnections::over(reversing(Arc::clone(&opened)), MAX);
+    pool.call(node(), vec![0], TIMEOUT).await?;
+    time::advance(RENEW_INTERVAL).await;
+    pool.call(node(), vec![0], TIMEOUT).await?;
     assert_eq!(opened.load(Ordering::Acquire), 2);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_a_request_that_gets_no_answer_ends_at_its_deadline() -> Result {
+    let opened = Arc::new(AtomicUsize::new(0));
+    let pool = PeerConnections::over(reversing(Arc::clone(&opened)), MAX);
+    let error = pool
+        .call(node(), vec![200], Duration::from_millis(100))
+        .await
+        .err()
+        .ok_or("the request succeeded")?;
+    assert_eq!(error.category(), Category::TimedOut);
+
+    // The connection forgot it, so it closes once it is idle.
+    let connection = lock(&pool.connections)
+        .get(&node())
+        .cloned()
+        .ok_or("no connection")?;
+    assert!(!connection.closed());
+    time::sleep(IDLE_TIMEOUT * 2).await;
+    assert!(connection.closed());
+    pool.call(node(), vec![0], TIMEOUT).await?;
+    assert_eq!(opened.load(Ordering::Acquire), 2);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_a_connection_that_carried_its_bytes_takes_no_new_requests() -> Result {
+    let (client, _server) = duplex(1);
+    let connection = Connection::open(Box::new(client), MAX);
+    assert!(connection.takes(MAX_BYTES + 1));
+    connection.shared.bytes.store(MAX_BYTES, Ordering::Release);
+    assert!(connection.takes(0));
+    assert!(!connection.takes(1));
     Ok(())
 }

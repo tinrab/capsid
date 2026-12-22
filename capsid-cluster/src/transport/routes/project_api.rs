@@ -1,28 +1,22 @@
 use capsid_client::Attachment;
-use capsid_cluster_protocol::{API_PROTOCOL, Route};
+use capsid_cluster_protocol::API_PROTOCOL;
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::{
     GuestCall, GuestOperation, GuestReply, ScriptOperation,
     api::{ApiReply, ApiRequest, ApiStream},
     calls::GuestCallRequest,
 };
-use capsid_host::net::{self, hop};
+use capsid_host::net;
 use capsid_identity::PeerDigest;
-use http_body_util::Full;
-use hyper::{
-    body::{Bytes, Incoming},
-    http::{Request, Response},
-    upgrade::{self, OnUpgrade},
-};
+use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
-use serde::de::DeserializeOwned;
 use tokio::time;
 
 use crate::{
     project_api::{ApiCaller, Serving},
     transport::{
         Connection,
-        routes::{UPGRADE_TIMEOUT, body, parse, submit},
+        routes::{Received, Reply, UPGRADE_TIMEOUT, submit},
     },
 };
 
@@ -30,16 +24,9 @@ use crate::{
 // the instance's current attempt sent it, from a script host of the script's
 // project when it names a script, then the API serves it with the roles of
 // the script or of the sandbox's workload.
-pub(crate) async fn forward(
-    request: Request<Incoming>,
-    peer: Option<PeerDigest>,
-    connection: &Connection,
-) -> Result<ApiReply> {
-    let peer = connection.admit(Route::ProjectApi, peer).await?;
-    let request: ApiRequest = parse(
-        &body(request, Route::ProjectApi).await?,
-        "invalid project API request",
-    )?;
+pub(crate) async fn forward(received: Received<'_>) -> Result<ApiReply> {
+    let connection = received.connection;
+    let (peer, request) = received.admit::<ApiRequest>().await?;
     let stream = ApiStream {
         session: request.session,
         instance: request.instance,
@@ -53,18 +40,9 @@ pub(crate) async fn forward(
 // A sandbox's request to the project API that upgrades, such as an exec
 // session: the guest authority checks the sandbox as for its other requests,
 // then the API serves the connection as the script or the sandbox's workload.
-pub(crate) async fn stream(
-    request: Request<Incoming>,
-    peer: Option<PeerDigest>,
-    connection: &Connection,
-) -> Result<Response<Full<Bytes>>> {
-    let peer = connection.admit(Route::GuestApi, peer).await?;
-    let (stream, upgrade): (ApiStream, _) = api_stream(
-        request,
-        Route::GuestApi,
-        "invalid stream to the project API",
-    )
-    .await?;
+pub(crate) async fn stream(received: Received<'_>) -> Result<Reply> {
+    let connection = received.connection;
+    let (peer, stream, upgrade) = received.admit_upgrade::<ApiStream>(API_PROTOCOL).await?;
     let caller = caller(connection, peer, stream).await?;
     let api = connection.api()?;
     Ok(switch_to_api(upgrade, move |stream| {
@@ -72,30 +50,12 @@ pub(crate) async fn stream(
     }))
 }
 
-// The request of a stream to the API, which takes its connection over, and
-// the upgrade that the connection becomes.
-pub(crate) async fn api_stream<T: DeserializeOwned>(
-    mut request: Request<Incoming>,
-    route: Route,
-    invalid: &'static str,
-) -> Result<(T, OnUpgrade)> {
-    let upgrade = upgrade::on(&mut request);
-    let upgrading = hop::requests_upgrade(request.headers(), API_PROTOCOL);
-    let stream = parse(&body(request, route).await?, invalid)?;
-    if !upgrading {
-        return Err(Error::invalid(
-            "a stream to the API takes the connection over",
-        ));
-    }
-    Ok((stream, upgrade))
-}
-
 // Switches the connection to the API's protocol; `serve` serves it once it
 // upgrades, if it does in time.
 pub(crate) fn switch_to_api(
     upgrade: OnUpgrade,
     serve: impl FnOnce(Attachment) -> Serving + Send + 'static,
-) -> Response<Full<Bytes>> {
+) -> Reply {
     tokio::spawn(async move {
         if let Ok(Ok(upgraded)) = time::timeout(UPGRADE_TIMEOUT, upgrade).await {
             serve(Box::new(TokioIo::new(upgraded))).await;
@@ -125,8 +85,6 @@ async fn caller(connection: &Connection, peer: PeerDigest, stream: ApiStream) ->
             workload,
             instance: stream.instance,
         }),
-        _ => Err(Error::internal(
-            "guest authority returned an unexpected reply",
-        )),
+        _ => Err(Error::unexpected_reply("the guest authority")),
     }
 }

@@ -13,7 +13,7 @@ use capsid_host::{
     StateRoot,
     net::{self, read_frame},
 };
-use capsid_identity::{PeerDigest, grant_live};
+use capsid_identity::{PeerDigest, grant_live, peer_certificate};
 use capsid_membership::{MemberLink, load_membership, p2p};
 use capsid_model::{
     cluster::{Role, WorkerSession},
@@ -70,16 +70,11 @@ async fn admit<T: Stream>(
     let session = (*context.current.borrow_and_update())
         .ok_or_else(|| Error::busy("worker attachment session is not connected"))?;
     let member = load_membership(root, Role::Worker)?;
-    let certificate = stream
-        .get_ref()
-        .1
-        .peer_certificates()
-        .and_then(|c| c.first())
-        .ok_or_else(|| Error::denied("attachment client certificate required"))?;
-    let (grant, expires) = DirectGrant::read_from(origin, certificate.as_ref())?;
-    let fingerprint = PeerDigest::of(certificate.as_ref());
+    let certificate = peer_certificate(stream.get_ref().1, "an attachment")?;
+    let (grant, expires) = DirectGrant::read_from(origin, certificate)?;
+    let fingerprint = PeerDigest::of(certificate);
     if grant.cluster != member.cluster.id
-        || grant.node != member.certificate.member.node
+        || grant.node != member.node()
         || grant.node != session.node
         || !grant_live(expires, UnixMillis::now(), GRANT_TTL)
     {

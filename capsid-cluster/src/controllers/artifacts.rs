@@ -81,9 +81,7 @@ pub enum Fetch {
     },
 }
 
-pub fn serve(root: &StateRoot, body: &[u8]) -> Result<Vec<u8>> {
-    let fetch: Fetch =
-        serde_json::from_slice(body).map_err(|_| Error::invalid("invalid artifact request"))?;
+pub fn serve(root: &StateRoot, fetch: Fetch) -> Result<Vec<u8>> {
     let (image, object, offset) = match fetch {
         Fetch::Image {
             image,

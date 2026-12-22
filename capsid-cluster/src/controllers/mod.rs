@@ -5,7 +5,7 @@ pub mod keyring;
 use std::{net::SocketAddr, sync::Arc};
 
 use capsid_authority::{Authority, ReplicatedConnection, prepare_join};
-use capsid_cluster_protocol::{Grant, Route};
+use capsid_cluster_protocol::{Call, Grant, Route};
 use capsid_cluster_registry::Registry;
 use capsid_core::files;
 use capsid_error::{Error, Result};
@@ -40,10 +40,21 @@ pub struct JoinReply {
     identity: Identity,
 }
 
+impl Call for JoinRequest {
+    type Reply = JoinReply;
+
+    fn route(&self) -> Route {
+        Route::JoinController
+    }
+}
+
 fn controller_address(address: &str) -> Result<SocketAddr> {
-    address
-        .parse()
-        .map_err(|_| Error::busy("controller address is unset"))
+    if address.is_empty() {
+        return Err(Error::busy("controller address is unset"));
+    }
+    address.parse().map_err(|error| {
+        Error::corrupt(format!("invalid controller address {address:?}")).with_source(error)
+    })
 }
 
 fn peer_info(identity: &Identity, address: SocketAddr) -> Result<Info> {
@@ -55,7 +66,7 @@ fn peer_info(identity: &Identity, address: SocketAddr) -> Result<Info> {
 
 pub fn authorize(identity: &Identity, der: &[u8]) -> Result<NodeId> {
     capsid_identity::member_node(identity.info.id, Role::Controller, der)
-        .map_err(|_| Error::denied("not a controller of this cluster"))
+        .map_err(|error| Error::denied("not a controller of this cluster").with_source(error))
 }
 
 pub fn check_removed(authority: &Authority, identity: &Arc<Identity>, node: NodeId) -> Result<()> {
@@ -141,11 +152,10 @@ async fn join_cluster(
         return Err(Error::conflict("this node already belongs to a cluster"));
     }
 
-    let bytes = capsid_cluster_protocol::request_bytes(
+    let reply = capsid_cluster_protocol::call(
         root,
         &grant.cluster,
         None,
-        Route::JoinController,
         &JoinRequest {
             token: grant.token.clone(),
             node,
@@ -154,7 +164,6 @@ async fn join_cluster(
         },
     )
     .await?;
-    let reply: JoinReply = serde_json::from_slice(&bytes)?;
     if reply.identity.info.id != grant.cluster.id
         || reply.identity.info.ca_certificate != grant.cluster.ca_certificate
     {

@@ -1,8 +1,7 @@
 use std::{
     collections::HashMap,
     convert::Infallible,
-    fs, future, io,
-    net::SocketAddr,
+    fs, future,
     num::NonZeroU64,
     sync::{
         Arc, Mutex, OnceLock,
@@ -11,15 +10,20 @@ use std::{
     time::Duration,
 };
 
-use capsid_attachment::{Broker, direct};
+use capsid_attachment::Broker;
 use capsid_authority::{Authority, ReplicatedConnection};
 use capsid_client::Stream;
-use capsid_cluster_protocol::{HTTP2, HttpError, REQUEST_TIMEOUT};
+use capsid_cluster_protocol::{HTTP2, HttpError, REQUEST_TIMEOUT, WorkerProtocol};
 use capsid_cluster_registry::Registry;
 use capsid_controller::ExecutionHandle;
 use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, sync};
 use capsid_error::{Error, Result};
-use capsid_host::{ServiceTask, StateRoot, net, secret::Keyring, with_deadline};
+use capsid_host::{
+    ServiceTask, StateRoot,
+    net::{self, Acceptor},
+    secret::Keyring,
+    with_deadline,
+};
 use capsid_identity::{ControlTransport, Identity, PeerDigest};
 use capsid_membership::p2p::{self, Network, PeerTraffic};
 use capsid_model::time::UnixMillis;
@@ -257,6 +261,8 @@ impl Accepting {
         stop: CancellationToken,
     ) -> Result<()> {
         let mut clients = JoinSet::new();
+        let mut local = Acceptor::new(local, "cluster socket");
+        let mut tcp = tcp.map(|tcp| Acceptor::new(tcp, "cluster listener"));
         let lead = Arc::clone(&self.connection.lead);
         let mut changes = lead.leadership.changes();
         let mut wanted = *changes.borrow_and_update();
@@ -278,14 +284,8 @@ impl Accepting {
                 () = time::sleep(LEADERSHIP_RETRY), if wanted && !leading => {
                     self.lead().await;
                 }
-                accepted = local.accept() => {
-                    let Ok((stream, _)) = accepted else { break };
-                    self.serve(&mut clients, stream, None);
-                }
-                accepted = accept_tcp(tcp.as_ref()) => {
-                    let Ok((stream, _)) = accepted else { break };
-                    self.serve_tcp(&mut clients, stream);
-                }
+                stream = local.next() => self.serve(&mut clients, stream, None),
+                stream = accept_tcp(&mut tcp) => self.serve_tcp(&mut clients, stream),
                 incoming = p2p::incoming(&mut network) => {
                     let Some(incoming) = incoming else { break };
                     self.serve_peer(&mut clients, incoming);
@@ -345,6 +345,11 @@ impl Accepting {
         };
         let (acceptor, ingress) = (self.acceptor.clone(), Arc::clone(&self.ingress));
         clients.spawn(async move {
+            // It fails only for a client that is gone.
+            if net::configure_socket(&stream).is_err() {
+                return;
+            }
+
             let Ok(Ok(hello)) = with_deadline(
                 forwarding::CONNECT_TIMEOUT,
                 "TLS hello",
@@ -354,9 +359,9 @@ impl Accepting {
             else {
                 return;
             };
-            if !direct::WORKER_PROTOCOLS
+            if !WorkerProtocol::ALL
                 .iter()
-                .any(|protocol| hello.offers(protocol))
+                .any(|protocol| hello.offers(protocol.alpn()))
             {
                 return client(hello.stream, acceptor, connection, permit).await;
             }
@@ -421,9 +426,9 @@ fn bind_local(root: &StateRoot) -> Result<UnixListener> {
     Ok(UnixListener::bind(path)?)
 }
 
-async fn accept_tcp(listener: Option<&TcpListener>) -> io::Result<(TcpStream, SocketAddr)> {
+async fn accept_tcp(listener: &mut Option<Acceptor<TcpListener>>) -> TcpStream {
     match listener {
-        Some(listener) => listener.accept().await,
+        Some(listener) => listener.next().await,
         None => future::pending().await,
     }
 }

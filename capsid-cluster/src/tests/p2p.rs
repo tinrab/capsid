@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, fs, future, net::TcpListener, sync, time::Durat
 
 use capsid_authority::Authority;
 use capsid_cluster_protocol::{
-    AsNode, BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, IdentityQuery, Traffic,
+    AsNode, BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, IdentityQuery, Traffic, WorkerProtocol,
 };
 use capsid_core::{Category, files, testing::Result};
 use capsid_durable_storage::Shards;
@@ -21,6 +21,7 @@ use tokio::{net::TcpStream, time};
 
 use crate::{
     Service,
+    blobs::BlobHolders,
     edge::Shares,
     ingress_server::{self, Serving},
     ledgers::SegmentPeers,
@@ -695,9 +696,9 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
     // certificate belongs to the authenticated peer opening this data stream.
     for (member, substituted) in [(&destination_member, true), (&source_member, false)] {
         let mut client = capsid_identity::client(&member.cluster, Some(member.credentials()))?;
-        client.alpn_protocols = vec![capsid_cluster_protocol::PRIVATE_SERVICE_ALPN.to_vec()];
+        client.alpn_protocols = vec![WorkerProtocol::PrivateService.alpn().to_vec()];
         let name = rustls::pki_types::ServerName::try_from(capsid_identity::worker_name(
-            destination_member.certificate.member.node,
+            destination_member.node(),
         ))?;
         let shares = Shares::open(destination.clone())?;
         let serving = async {
@@ -726,6 +727,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
                                 Arc::new(SegmentPeers::new(destination.clone())),
                                 Arc::new(NoLedgerKeys),
                             ),
+                            holders: BlobHolders::new(destination.clone()),
                         }),
                         Some(origin),
                     )

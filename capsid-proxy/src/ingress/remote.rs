@@ -1,6 +1,7 @@
 use std::{num::NonZeroU16, path::PathBuf, sync::Arc};
 
 use capsid_client::Attachment;
+use capsid_cluster_protocol::WorkerProtocol;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_identity::private_read;
@@ -79,18 +80,13 @@ impl Remote {
         capsid_host::with_deadline(
             forwarding::CONNECT_TIMEOUT,
             "worker ingress connection",
-            async {
-                let transport = p2p::connect_data(&self.root, config.ingress).await?;
-                let stream = capsid_cluster_protocol::connect_worker(
-                    &config.cluster,
-                    credential.credentials(),
-                    config.node,
-                    capsid_cluster_protocol::INGRESS_ALPN,
-                    transport,
-                )
-                .await?;
-                Ok::<Attachment, Error>(Box::new(stream))
-            },
+            p2p::connect_worker(
+                &self.root,
+                &config.cluster,
+                credential.credentials(),
+                (config.node, config.ingress),
+                WorkerProtocol::Ingress,
+            ),
         )
         .await?
     }

@@ -237,7 +237,7 @@ async fn test_expired_tls_credentials_recover_with_the_same_node_and_unchanged_w
         replay.certificate.certificate
     );
     let actual = recover(&worker, replay, Role::Worker).await?;
-    assert_eq!(actual.node, before.certificate.member.node);
+    assert_eq!(actual.node, before.node());
     assert_ne!(
         actual.certificate_sha256,
         before.certificate.member.certificate_sha256
@@ -390,7 +390,7 @@ async fn test_expired_proxy_recovery_preserves_its_role_journal_and_route_files(
         replay.certificate.certificate
     );
     let recovered = recover(&proxy, replay, Role::Proxy).await?;
-    assert_eq!(recovered.node, before.certificate.member.node);
+    assert_eq!(recovered.node, before.node());
     assert_eq!(recovered.role, Role::Proxy);
     assert_ne!(
         recovered.certificate_sha256,

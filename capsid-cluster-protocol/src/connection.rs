@@ -2,7 +2,7 @@ use std::{error::Error as StdError, io, path::Path, time::Duration};
 
 use capsid_client::Attachment;
 use capsid_error::{Error, Result};
-use capsid_host::{StateRoot, present};
+use capsid_host::{StateRoot, net, present};
 use capsid_identity::{ControlTransport, Info, LOCAL_CONTROLLER};
 use capsid_model::cluster::{Endpoint, Role};
 use capsid_p2p::{LocalReply, LocalRequest, PeerId, Tunnel};
@@ -132,6 +132,7 @@ pub async fn connect_destination(
         match destination {
             NodeAddress::Tcp { endpoint } => {
                 let stream = TcpStream::connect(endpoint).await.map_err(unreachable)?;
+                net::configure_socket(&stream)?;
                 Ok(Box::new(stream) as Attachment)
             }
             NodeAddress::Libp2p { peer } => {

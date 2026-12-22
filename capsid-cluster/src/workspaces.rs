@@ -2,11 +2,11 @@ use std::sync::Arc;
 
 use capsid_attachment::workspace::Source;
 use capsid_client::Attachment;
-use capsid_cluster_protocol::{Route, any_controller, connect_tls};
+use capsid_cluster_protocol::Route;
 use capsid_cluster_registry::Worker;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
-use capsid_membership::load_membership;
+use capsid_membership::{MemberLink, load_membership};
 use capsid_model::cluster::{Role, WorkerSession};
 use capsid_placement::node::Capability;
 use capsid_workspace_host::{data, gateway::Connector};
@@ -40,21 +40,24 @@ pub fn execute(worker: Worker<'_>, request: WorkspaceDataRequest) -> Result<data
     data::select(root, store, request.source, request.session.node)
 }
 
-pub fn connector(root: StateRoot) -> Connector {
+pub fn connector(root: StateRoot, link: MemberLink) -> Connector {
     Arc::new(move |session, source| {
-        let root = root.clone();
-        Box::pin(async move { connect(&root, session, source).await })
+        let (root, link) = (root.clone(), link.clone());
+        Box::pin(async move { connect(&root, &link, session, source).await })
     })
 }
 
-async fn connect(root: &StateRoot, session: WorkerSession, source: Source) -> Result<Attachment> {
+// Only the leader serves workspace data.
+async fn connect(
+    root: &StateRoot,
+    link: &MemberLink,
+    session: WorkerSession,
+    source: Source,
+) -> Result<Attachment> {
     let member = load_membership(root, Role::Worker)?;
-    // Only the leader serves workspace data; try each controller in turn.
-    let (info, credentials) = (&member.cluster, member.credentials());
-    any_controller(root, info, |target| async move {
-        let route = Route::WorkspaceData;
-        let tls = connect_tls(root, info, target, route.traffic(), Some(credentials), &[]).await?;
-        data::http_open(tls, route.path(), &WorkspaceDataRequest { session, source }).await
-    })
-    .await
+    let request = WorkspaceDataRequest { session, source };
+    let stream = link
+        .upgrade(&member, Route::WorkspaceData, data::PROTOCOL, &request)
+        .await?;
+    Ok(Box::new(stream))
 }

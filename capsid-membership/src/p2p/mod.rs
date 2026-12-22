@@ -5,13 +5,13 @@ use std::{collections::BTreeSet, future, io, mem, time::Duration};
 pub use authority::{Origin, with_authority};
 use capsid_client::Attachment;
 use capsid_cluster_protocol::{
-    BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, connect_destination,
+    BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, WorkerProtocol, connect_destination,
 };
 use capsid_core::{ErrorReport, diagnostic, len_u64, procfs, units::KIB};
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, present};
-use capsid_identity::{Identity as ClusterIdentity, Info, private_read};
-use capsid_model::{ClusterId, versions};
+use capsid_identity::{Credentials, Identity as ClusterIdentity, Info, private_read};
+use capsid_model::{ClusterId, NodeId, versions};
 use capsid_network::protection;
 use capsid_p2p::{
     Config, Identity, Incoming, Inspection, LocalReply, LocalRequest, LocalServer, Management,
@@ -57,6 +57,21 @@ pub async fn connect_data(root: &StateRoot, ingress: Ingress) -> Result<Attachme
         }
         None => Ok(Box::new(UnixStream::connect(root.ingress_socket()).await?)),
     }
+}
+
+// Connects to worker `node` over its ingress, for `protocol`.
+pub async fn connect_worker(
+    root: &StateRoot,
+    cluster: &Info,
+    credentials: Credentials<'_>,
+    (node, ingress): (NodeId, Ingress),
+    protocol: WorkerProtocol,
+) -> Result<Attachment> {
+    let transport = connect_data(root, ingress).await?;
+    let stream =
+        capsid_cluster_protocol::connect_worker(cluster, credentials, node, protocol, transport)
+            .await?;
+    Ok(Box::new(stream))
 }
 
 pub fn normalize_peer_profile(config: &Config) -> Result<Config> {

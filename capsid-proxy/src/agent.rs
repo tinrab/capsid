@@ -101,7 +101,7 @@ pub(crate) fn read_status<S: DeserializeOwned>(
     let member = load_membership(root, Role::Proxy)?;
     let status = private_read(path)?;
     let (node, process) = writer(&status);
-    if node != member.certificate.member.node {
+    if node != member.node() {
         return Err(Error::corrupt("status file belongs to another node"));
     }
 
