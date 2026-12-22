@@ -6,6 +6,11 @@ pub const GIB: u64 = 1024 * MIB;
 
 pub const TIB: u64 = 1024 * GIB;
 
+// For the sizes that are counted in MiB.
+pub const MIB_PER_GIB: u32 = 1024;
+
+pub const MIB_PER_TIB: u32 = 1024 * MIB_PER_GIB;
+
 pub const SECOND_MS: u64 = 1000;
 
 pub const SECOND_NANOS: u64 = 1_000_000_000;

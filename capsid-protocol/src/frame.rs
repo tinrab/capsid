@@ -47,8 +47,11 @@ pub fn read_bounded(reader: impl Read, max: u64) -> io::Result<Vec<u8>> {
 #[derive(Default)]
 pub struct FrameDecoder {
     header: [u8; frame::HEADER_BYTES],
+
     header_read: usize,
+
     body: Vec<u8>,
+
     body_read: usize,
 }
 

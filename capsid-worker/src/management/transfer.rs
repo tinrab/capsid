@@ -43,7 +43,7 @@ pub fn run<T: AsyncRead + AsyncWrite + Unpin>(
 ) -> Result<()> {
     let mut wire = SyncIoBridge::new(DeadlineIo {
         inner,
-        deadline: Box::pin(time::sleep(copy::DEADLINE)),
+        deadline: Box::pin(time::sleep(copy::TRANSFER_TIMEOUT)),
         cancel: Box::pin(cancel.cancelled_owned()),
     });
     let mut may_have_written = false;
@@ -98,7 +98,7 @@ fn transfer<T: AsyncRead + AsyncWrite + Unpin>(
         }
     };
     let channel = control.ready()?;
-    let mut guest = channel.open(ports::COPY, copy::DEADLINE)?;
+    let mut guest = channel.open(ports::COPY, copy::TRANSFER_TIMEOUT)?;
     write_frame(&mut guest, request)?;
     let first: Response = read_frame(&mut guest)?;
     match (&request.action, upload, first) {

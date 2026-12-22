@@ -258,7 +258,7 @@ fn entry_state<'a>(entry: &'a Entry, request: &DirectRequest) -> Result<&'a Gran
 // attachment may run.
 fn windows(operation: &Operation) -> (Duration, Duration) {
     match operation {
-        Operation::ManagedCopy { .. } => (MANAGED_CLAIM_TTL, copy::DEADLINE),
+        Operation::ManagedCopy { .. } => (MANAGED_CLAIM_TTL, copy::TRANSFER_TIMEOUT),
         Operation::Copy { action, .. } => (CLAIM_TTL, action.deadline()),
         _ => (CLAIM_TTL, SESSION_TTL),
     }

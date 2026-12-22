@@ -6,7 +6,7 @@ use std::{
 
 use capsid_core::{
     is_default,
-    units::{KIB, MIB, MINUTE_MS},
+    units::{KIB, MIB, MIB_PER_GIB, MINUTE_MS},
 };
 use capsid_protocol::{ContentDigest, path::is_guest_target, validate_process_input};
 use serde::{Deserialize, Serialize};
@@ -62,7 +62,7 @@ const DEFAULT_VCPUS: u8 = 2;
 
 const DEFAULT_MEMORY_MIB: u32 = 4096;
 
-const DEFAULT_WRITABLE_MIB: u32 = 16 * 1024;
+const DEFAULT_WRITABLE_MIB: u32 = 16 * MIB_PER_GIB;
 
 // `capsid.toml`: what a repository's code needs to run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

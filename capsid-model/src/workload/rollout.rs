@@ -24,6 +24,7 @@ const MAX_PROGRESS_DEADLINE_MS: u64 = DAY_MS;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Migration {
     pub node: NodeId,
 
@@ -266,6 +267,7 @@ pub struct Revert {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Selection {
     pub revision: RevisionId,
 
@@ -274,7 +276,7 @@ pub struct Selection {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum UpdatePhase {
     Preparing {
         blocked: Option<String>,
@@ -316,6 +318,7 @@ impl UpdatePhase {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Rollout {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub migration: Option<Migration>,

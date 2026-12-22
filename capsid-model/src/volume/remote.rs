@@ -22,8 +22,11 @@ pub const MAX_BYTES: usize = bytes_usize(512 * KIB);
 #[serde(deny_unknown_fields)]
 pub struct Snapshot {
     pub protocol: u32,
+
     pub cluster: ClusterId,
+
     pub node: NodeId,
+
     pub volumes: Vec<Volume>,
 }
 
@@ -32,7 +35,9 @@ pub struct Snapshot {
 #[serde(deny_unknown_fields)]
 pub struct Report {
     pub protocol: u32,
+
     pub digest: Option<ContentDigest>,
+
     pub volumes: Vec<Volume>,
 }
 

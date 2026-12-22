@@ -13,7 +13,7 @@ use crate::{
 
 pub const MAX_ACTIVE: usize = 2;
 
-pub const DEADLINE: Duration = Duration::from_secs(300);
+pub const TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub const MAX_HISTORY: usize = 256;
 
@@ -27,7 +27,7 @@ pub const MAX_BYTES: u64 = 256 * MIB;
 pub const MAX_LAYER_BYTES: u64 = 4 * GIB;
 
 // A layer can hold gigabytes, so its transfer gets longer than a copy's.
-pub const LAYER_DEADLINE: Duration = Duration::from_mins(30);
+pub const LAYER_TIMEOUT: Duration = Duration::from_mins(30);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -92,9 +92,9 @@ impl Action {
 
     pub fn deadline(&self) -> Duration {
         match self {
-            Self::Layer | Self::Tree { .. } => LAYER_DEADLINE,
-            Self::Fs { .. } => fs::DEADLINE,
-            Self::Download { .. } | Self::Upload { .. } => DEADLINE,
+            Self::Layer | Self::Tree { .. } => LAYER_TIMEOUT,
+            Self::Fs { .. } => fs::OPERATION_TIMEOUT,
+            Self::Download { .. } | Self::Upload { .. } => TRANSFER_TIMEOUT,
         }
     }
 

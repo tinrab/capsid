@@ -210,6 +210,7 @@ pub struct Timing {
 
 #[derive(Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 struct TimingFields {
     interval_ms: Option<u64>,
 

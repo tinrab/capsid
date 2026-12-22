@@ -19,7 +19,7 @@ const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 // A commit reads the sandbox's layer and packs the image before it answers,
 // and a push uploads every layer.
-const COMMIT_TIMEOUT: Duration = copy::LAYER_DEADLINE.saturating_add(Duration::from_secs(300));
+const COMMIT_TIMEOUT: Duration = copy::LAYER_TIMEOUT.saturating_add(Duration::from_secs(300));
 
 // The parts of a request that stay the same when it is sent again.
 #[derive(Debug, Clone)]

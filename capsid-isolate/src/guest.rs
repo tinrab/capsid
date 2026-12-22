@@ -2,7 +2,7 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use capsid_core::{Category, ErrorReport as _, OCTET_STREAM};
 use capsid_model::{
-    durable::{FAILURE_HEADER, HEADER_PREFIX as DURABLE_HEADER_PREFIX, SHARD_WAIT},
+    durable::{FAILURE_HEADER, HEADER_PREFIX as DURABLE_HEADER_PREFIX, SHARD_TIMEOUT},
     script::{MAX_WALL_MS, SCRIPT_HEADER},
 };
 use capsid_protocol::{
@@ -38,7 +38,7 @@ const GUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 // A call to an object on another host takes as long as the longest request
 // may, after waiting for a shard that moves.
-const DURABLE_TIMEOUT: Duration = Duration::from_millis(MAX_WALL_MS).saturating_add(SHARD_WAIT);
+const DURABLE_TIMEOUT: Duration = Duration::from_millis(MAX_WALL_MS).saturating_add(SHARD_TIMEOUT);
 
 // Where the guest API is, and the places of scripts' requests to it.
 #[derive(Clone)]

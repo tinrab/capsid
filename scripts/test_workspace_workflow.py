@@ -50,7 +50,7 @@ def main():
             return session.wait(
                 lambda: (
                     result
-                    if (result := attachment(value))["execution"]["mount"]["kind"]
+                    if (result := attachment(value))["execution"]["mount"]
                     == state
                     and (fresh is None or result["execution"]["id"] != fresh)
                     else None

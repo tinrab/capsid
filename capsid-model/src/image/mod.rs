@@ -52,6 +52,7 @@ impl AssetImage {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct ObjectSpec {
     pub digest: ContentDigest,
 
@@ -130,6 +131,7 @@ pub struct BuildImageRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct PushReceipt {
     pub reference: RegistryReference,
 
@@ -173,7 +175,7 @@ named_enum! {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum State {
     Queued,
 
@@ -224,6 +226,7 @@ impl State {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct ResolvedSource {
     pub manifest: ContentDigest,
 
@@ -232,6 +235,7 @@ pub struct ResolvedSource {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Preparation {
     pub id: PreparationId,
 
@@ -293,6 +297,7 @@ named_enum! {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct CatalogEntry {
     // The project that holds the name.
     pub project: ProjectId,
@@ -324,6 +329,7 @@ pub struct ImageInspection {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct ImageCacheInspection {
     pub source_archive: CachedSource,
 
@@ -334,7 +340,7 @@ pub struct ImageCacheInspection {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "state", rename_all = "snake_case")]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CachedSource {
     Present { bytes: u64 },
 
@@ -345,7 +351,7 @@ pub enum CachedSource {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "state", rename_all = "snake_case")]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CachedPreparation {
     NoResult,
 
@@ -358,6 +364,7 @@ pub enum CachedPreparation {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct CacheFootprint {
     pub bytes: u64,
 

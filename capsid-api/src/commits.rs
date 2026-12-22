@@ -52,7 +52,7 @@ async fn commit(
         .await?;
     let scratch = scratch::create(&state.root, "commit")?;
     let (digest, bytes) = capsid_host::with_deadline(
-        copy::LAYER_DEADLINE,
+        copy::LAYER_TIMEOUT,
         "sandbox layer transfer",
         read_layer(
             &state,

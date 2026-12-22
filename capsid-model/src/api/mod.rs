@@ -64,6 +64,7 @@ pub const PEER_DATA_PROTOCOL: &str = "capsid-peer-data-v1";
 // How every failure reads, from the API, the CLI under `--json`, and the MCP
 // server alike. Some carry more fields, such as a ledger's `next` and `epoch`
 // on a refused write.
+// no-slop-allow: require-deny-unknown-fields -- some failures carry more fields, such as a ledger's `next` and `epoch`
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct FailureBody<'a> {
@@ -117,6 +118,7 @@ pub struct RunRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Creation {
     pub instance: Instance,
 
@@ -292,6 +294,7 @@ pub struct Dependents {
 // keeps it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct ArtifactReceipt {
     pub artifact: ContentDigest,
 
@@ -302,6 +305,7 @@ pub struct ArtifactReceipt {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Revocation {
     pub revoked: NodeId,
 }
@@ -323,6 +327,7 @@ pub struct ClaimRelease {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct CacheUsage {
     pub limit_bytes: u64,
 
@@ -344,6 +349,7 @@ pub struct CacheUsage {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct AttachmentUsage {
     pub controller_streams: usize,
 
@@ -368,6 +374,7 @@ pub struct AttachmentUsage {
     pub workspace_data_per_worker_limit: usize,
 }
 
+// no-slop-allow: require-deny-unknown-fields -- a daemon of another version may answer, and `api_version` says so
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Health {
@@ -384,6 +391,7 @@ pub struct Health {
 }
 
 // The limits a client may want to know before it asks for more.
+// no-slop-allow: require-deny-unknown-fields -- a daemon of another version may answer, and `api_version` in `Health` says so
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Limits {

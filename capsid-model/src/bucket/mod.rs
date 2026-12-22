@@ -56,7 +56,7 @@ pub const BLOB_GONE_MS: u64 = 60 * SECOND_MS;
 
 // A write waits this long for a majority of its blob's holders to hold it,
 // and a second more for each `MAJORITY_RATE` bytes.
-const MAJORITY_WAIT: Duration = Duration::from_secs(60);
+const MAJORITY_TIMEOUT: Duration = Duration::from_secs(60);
 
 const MAJORITY_RATE: u64 = 4 * MIB;
 
@@ -67,7 +67,7 @@ const MIN_NAME_BYTES: usize = 3;
 const BUCKET_NAME: NameRule = NameRule::dns_label("a bucket's name").at_least(MIN_NAME_BYTES);
 
 pub fn majority_wait(bytes: u64) -> Duration {
-    MAJORITY_WAIT + Duration::from_secs(bytes / MAJORITY_RATE)
+    MAJORITY_TIMEOUT + Duration::from_secs(bytes / MAJORITY_RATE)
 }
 
 pub fn validate_name(name: &Name) -> Result<()> {

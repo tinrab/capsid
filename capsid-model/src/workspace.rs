@@ -198,21 +198,17 @@ impl Grant {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum MountState {
-    Pending,
-
-    Mounting,
-
-    Mounted,
-
-    Busy,
-
-    Detached,
-
-    Failed,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum MountState {
+        Pending = "pending",
+        Mounting = "mounting",
+        Mounted = "mounted",
+        Busy = "busy",
+        Detached = "detached",
+        Failed = "failed",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -265,6 +261,7 @@ impl Attachment {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Inspection {
     pub runs: Vec<RequestId>,
 

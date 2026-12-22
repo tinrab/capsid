@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, str::FromStr};
 
 use capsid_core::{
     is_default, named_enum, range, string_newtype,
-    units::{MIB, SECOND_MS},
+    units::{MIB, MIB_PER_GIB, SECOND_MS},
 };
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
@@ -25,7 +25,7 @@ pub const REPLICAS: usize = 3;
 // otherwise, and the most a spec or a profile may allow.
 pub const DEFAULT_MAX_MIB: u32 = 1024;
 
-pub(crate) const MAX_MAX_MIB: u32 = 16 * 1024;
+pub(crate) const MAX_MAX_MIB: u32 = 16 * MIB_PER_GIB;
 
 // One append: entries, and bytes of entries.
 pub const MAX_BATCH_ENTRIES: usize = 1000;

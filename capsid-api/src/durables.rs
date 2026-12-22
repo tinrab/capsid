@@ -16,7 +16,7 @@ use capsid_model::{
     api::route,
     durable::{
         ClassRequest, DELETE_HEADER, Durable, DurableClass, HEADER_PREFIX, INSPECT_HEADER,
-        Inspected, Inspection, Removed, SHARD_WAIT, Shard, StoredKey,
+        Inspected, Inspection, Removed, SHARD_TIMEOUT, Shard, StoredKey,
     },
     script::CONTROL_PORT,
 };
@@ -232,7 +232,7 @@ async fn sandbox_fetch(
 }
 
 // Sends the request to the host that owns the shard of `key`, and again,
-// until `SHARD_WAIT` passes, while the shard has no owner or its host answers
+// until `SHARD_TIMEOUT` passes, while the shard has no owner or its host answers
 // that it doesn't hold it. With `marker`, the delete or inspect header, the
 // host answers for the object itself instead of passing the request to its
 // code.
@@ -244,7 +244,7 @@ async fn script_fetch(
     body: Bytes,
     marker: Option<&'static str>,
 ) -> Result<HyperResponse<Incoming>> {
-    let deadline = Instant::now() + SHARD_WAIT;
+    let deadline = Instant::now() + SHARD_TIMEOUT;
     loop {
         let control::Owned { class: id, owner } = state
             .call(control::ScriptOwner {

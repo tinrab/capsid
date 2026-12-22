@@ -10,7 +10,7 @@ use capsid_core::units::bytes_usize;
 use capsid_error::{Error, Result};
 use capsid_model::{
     DURABLE_KEY, DurableClassId, Name,
-    durable::{FAILURE_HEADER, ObjectCall, SHARD_WAIT},
+    durable::{FAILURE_HEADER, ObjectCall, SHARD_TIMEOUT},
 };
 use tokio::time::{self, Duration, Instant};
 
@@ -144,7 +144,7 @@ fn marked(result: Result<Response>) -> Response {
 // Sends a request to an object of a script class of the instance's
 // project, at the owner of the key's shard, on this worker or another. A
 // shard that is moving, or whose owner answers that it no longer holds it,
-// is tried again until `SHARD_WAIT` passes.
+// is tried again until `SHARD_TIMEOUT` passes.
 async fn forward(
     context: &Context,
     class: DurableClassId,
@@ -155,7 +155,7 @@ async fn forward(
     let Prepared { mut parts, body } = request;
     durables::address(&mut parts.headers, class, &key, Sender::Cluster)?;
 
-    let deadline = Instant::now() + SHARD_WAIT;
+    let deadline = Instant::now() + SHARD_TIMEOUT;
     loop {
         let route = context
             .gateway

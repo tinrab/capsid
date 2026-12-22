@@ -1,7 +1,7 @@
 use capsid_client::Attachment;
 use capsid_model::{
     DURABLE_KEY,
-    durable::{ObjectCall, SHARD_WAIT, shard_of},
+    durable::{ObjectCall, SHARD_TIMEOUT, shard_of},
     edge::{Destination, KeySource, TableRoute},
 };
 use hyper::HeaderMap;
@@ -51,7 +51,7 @@ pub(crate) fn key(
 
 // Connects to the worker of the owner of the key's shard, as the edge's
 // table has it. A shard without an owner, or whose owner's worker answers
-// that it moved, waits for the table to change, for at most `SHARD_WAIT`.
+// that it moved, waits for the table to change, for at most `SHARD_TIMEOUT`.
 pub(crate) async fn enter(
     upstream: &dyn Upstream,
     admission: &Admission,
@@ -59,7 +59,7 @@ pub(crate) async fn enter(
     key: &str,
     deadline: Option<Instant>,
 ) -> Result<Attachment, Refusal> {
-    let patience = SHARD_WAIT.min(route.limits.wait_timeout());
+    let patience = SHARD_TIMEOUT.min(route.limits.wait_timeout());
     let mut attempts = Attempts::start(upstream, route, patience, deadline);
     let mut queued = None;
     loop {

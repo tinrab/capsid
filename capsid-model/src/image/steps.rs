@@ -1,6 +1,9 @@
 use std::path::Path;
 
-use capsid_core::{len_u64, units::KIB};
+use capsid_core::{
+    len_u64,
+    units::{KIB, MIB_PER_GIB},
+};
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
@@ -25,7 +28,7 @@ const DEFAULT_VCPUS: u8 = 2;
 
 const DEFAULT_MEMORY_MIB: u32 = 2048;
 
-const DEFAULT_WRITABLE_MIB: u32 = 16 * 1024;
+const DEFAULT_WRITABLE_MIB: u32 = 16 * MIB_PER_GIB;
 
 const DEFAULT_TIMEOUT_SECONDS: u64 = 30 * 60;
 

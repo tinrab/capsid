@@ -51,7 +51,7 @@ pub const MAX_REGISTRATIONS: u64 = 1024;
 pub const REGISTRATION_TTL_MS: u64 = 30 * DAY_MS;
 
 // RFC 8414.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ServerMetadata {
     pub issuer: String,
@@ -101,7 +101,7 @@ impl ServerMetadata {
 }
 
 // RFC 9728.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ResourceMetadata {
     pub resource: String,
@@ -115,6 +115,7 @@ pub struct ResourceMetadata {
 
 // What a client registers, RFC 7591; Capsid keeps the redirect URIs and the
 // name, and takes only public clients.
+// no-slop-allow: require-deny-unknown-fields -- the client writes it, and RFC 7591 lets it say more
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Registration {
@@ -133,7 +134,7 @@ pub struct Registration {
     pub response_types: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Registered {
     pub client_id: String,
@@ -166,6 +167,7 @@ pub struct Client {
 // The reply of the token endpoint.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct TokenReply {
     pub access_token: String,
 
@@ -180,7 +182,7 @@ pub struct TokenReply {
 }
 
 // An OAuth error, RFC 6749 §5.2.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Refusal {
     pub error: String,

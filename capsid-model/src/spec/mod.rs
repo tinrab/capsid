@@ -365,29 +365,52 @@ fn targets<T>(mounts: &[T], target: impl Fn(&T) -> &String) -> Vec<&str> {
 // flattened struct.
 struct Shared<'a> {
     argv: &'a [String],
+
     environment: &'a BTreeMap<String, String>,
+
     secrets: &'a secrets::Delivery,
+
     process: &'a ProcessSettings,
+
     restart: Policy,
+
     lifetime_ms: Option<u64>,
+
     // Where the volumes and workspaces are mounted.
     volumes: Vec<&'a str>,
+
     workspaces: Vec<&'a str>,
+
     bundles: &'a [bundle::Mount],
+
     datasets: &'a [dataset::Mount],
+
     published_ports: &'a [PublishedPort],
+
     exposed_ports: &'a [NonZeroU16],
+
     durables: &'a BTreeSet<Name>,
+
     private_network: Option<&'a Attachment>,
+
     egress: EgressPolicy,
+
     ledgers: &'a [ledger::Binding],
+
     buckets: &'a [bucket::Binding],
+
     kms: &'a [kms::Binding],
+
     ca: &'a [ca::Binding],
+
     children: Option<&'a ChildBudget>,
+
     identity: &'a Delivery,
+
     resources: &'a Resources,
+
     runtime: Runtime,
+
     placement: &'a Rules,
 }
 
@@ -599,9 +622,13 @@ impl Validate for RunSpec {
 // checkpoint, so it takes what one takes.
 struct Sleeper {
     runtime: Runtime,
+
     auto_remove: bool,
+
     workspaces: bool,
+
     credentials: bool,
+
     pinned: bool,
 }
 

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::{
-    SECRET_NAME, Validate,
+    SecretName, Validate,
     error::{Error, Result},
     web_url::{HTTP_OR_HTTPS, web_url},
 };
@@ -33,7 +33,7 @@ pub struct Sink {
 
     // The names of the project's secrets that hold their values.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub headers: BTreeMap<String, String>,
+    pub headers: BTreeMap<String, SecretName>,
 }
 
 impl Sink {
@@ -59,9 +59,6 @@ impl Validate for Sink {
             )));
         }
 
-        for secret in self.headers.values() {
-            SECRET_NAME.validate(secret)?;
-        }
         Ok(())
     }
 }
@@ -117,6 +114,7 @@ impl LogStream {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct RetainedLog {
     pub start: u64,
 
@@ -189,10 +187,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_a_sink_is_a_plain_url_with_headers_from_secrets() {
+    fn test_a_sink_is_a_plain_url_with_headers_from_secrets() -> Result {
+        let secret = SecretName::create("otel-key")?;
         let sink = |url: &str, header: &str| Sink {
             url: url.into(),
-            headers: [(header.to_owned(), "otel-key".to_owned())].into(),
+            headers: [(header.to_owned(), secret.clone())].into(),
         };
         let url = "https://otel.example/v1/logs";
         assert!(sink(url, "authorization").validate().is_ok());
@@ -211,6 +210,7 @@ mod tests {
         ] {
             assert!(sink(url, header).validate().is_err(), "{url} {header}");
         }
+        Ok(())
     }
 
     #[test]

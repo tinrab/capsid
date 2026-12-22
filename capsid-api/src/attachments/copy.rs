@@ -226,7 +226,7 @@ async fn managed(
             match backend {
                 Ok(channel) => {
                     let _ = time::timeout(
-                        copy::DEADLINE,
+                        copy::TRANSFER_TIMEOUT,
                         proxy_session(upgraded, channel, client.peer),
                     )
                     .await;
@@ -274,7 +274,7 @@ async fn open_managed(
         )
         .await?;
     let response: copy::Response = capsid_host::with_deadline(
-        copy::DEADLINE,
+        copy::TRANSFER_TIMEOUT,
         "management asset or guest startup",
         channel.read_frame(),
     )

@@ -21,6 +21,7 @@ pub struct RevisionInspection {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Acquisition {
     pub revision: RevisionId,
 
@@ -31,7 +32,7 @@ pub struct Acquisition {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AcquisitionState {
     Deferred,
 
@@ -79,6 +80,7 @@ impl AcquisitionState {
 
 #[derive(Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Inspection {
     #[serde(default)]
     pub autoscale: Option<autoscale::Inspection>,
@@ -120,6 +122,7 @@ pub struct Inspection {
 
 #[derive(Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct ReplicaInspection {
     pub replica: Replica,
 

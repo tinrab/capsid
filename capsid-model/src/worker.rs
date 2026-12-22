@@ -1,21 +1,22 @@
+use capsid_core::named_enum;
 use serde::{Deserialize, Serialize};
 
 use crate::{AttemptId, InstanceId, ObservedState, ProcessIdentity, time::BootId};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum CleanupState {
-    #[default]
-    Pending,
-
-    TerminationConfirmed,
-
-    ResourcesRemoved,
+named_enum! {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum CleanupState {
+        #[default]
+        Pending = "pending",
+        TerminationConfirmed = "termination_confirmed",
+        ResourcesRemoved = "resources_removed",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct WorkerRecord {
     pub instance: InstanceId,
 

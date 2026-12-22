@@ -83,6 +83,7 @@ pub struct Formats {
 pub struct NamedFormats(BTreeMap<String, u32>);
 
 // What one release reads of another's `release.json`.
+// no-slop-allow: require-deny-unknown-fields -- another release writes it, and may say more
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct OtherRelease {
     pub version: String,

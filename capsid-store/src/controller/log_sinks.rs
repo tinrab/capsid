@@ -69,7 +69,7 @@ impl ControllerStore {
         match sink {
             Some(sink) => {
                 for secret in sink.headers.values() {
-                    if secrets::get(&tx, project, secret)?.is_none() {
+                    if secrets::get(&tx, project, secret.as_str())?.is_none() {
                         return Err(StoreError::conflict(format!(
                             "secret {secret} does not exist"
                         )));
@@ -137,7 +137,7 @@ impl ControllerStore {
         };
         let mut headers = BTreeMap::new();
         for (name, secret) in sink.headers {
-            let reference = secrets::get(&tx, project, &secret)?
+            let reference = secrets::get(&tx, project, secret.as_str())?
                 .ok_or_else(|| StoreError::conflict(format!("secret {secret} does not exist")))?
                 .reference;
             let value = self.resolve_secret(keyring, Scope::Project(project), reference)?;
@@ -154,7 +154,7 @@ impl ControllerStore {
 #[cfg(test)]
 mod tests {
     use capsid_core::testing::Result;
-    use capsid_model::{RequestId, project::CreateRequest, time::UnixMillis};
+    use capsid_model::{RequestId, SecretName, project::CreateRequest, time::UnixMillis};
 
     use super::*;
     use crate::testing::{self, keyring, new_instance, small_spec};
@@ -174,10 +174,11 @@ mod tests {
     fn sink(headers: &[(&str, &str)]) -> Result<Valid<Sink>> {
         let headers = headers
             .iter()
-            .map(|(name, secret)| ((*name).to_owned(), (*secret).to_owned()));
+            .map(|(name, secret)| Ok(((*name).to_owned(), SecretName::create(*secret)?)))
+            .collect::<Result<_>>()?;
         Ok(Valid::create(Sink {
             url: "https://otel.example/v1/logs".into(),
-            headers: headers.collect(),
+            headers,
         })?)
     }
 

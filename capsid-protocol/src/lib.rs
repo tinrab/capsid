@@ -63,6 +63,7 @@ pub const WORKSPACE_JOURNAL: u32 = 1;
 // Every guest request and response of every version starts with its version.
 // A peer reads it alone first, so it can name a mismatch instead of failing to
 // parse a message whose shape changed.
+// no-slop-allow: require-deny-unknown-fields -- it reads the version from the start of any message
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Versioned {

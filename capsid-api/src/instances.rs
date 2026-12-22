@@ -356,7 +356,7 @@ impl ApiState {
                 },
             )
             .await?;
-        capsid_host::with_deadline(fs::DEADLINE, "file operation", async {
+        capsid_host::with_deadline(fs::OPERATION_TIMEOUT, "file operation", async {
             channel.write_all(&sent).await?;
             channel.flush().await?;
             let reply: fs::Reply = channel.read_frame().await?;

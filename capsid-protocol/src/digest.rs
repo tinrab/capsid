@@ -122,6 +122,7 @@ capsid_core::sql_text!(ContentDigest);
 #[derive(Clone, Default)]
 pub struct Hasher {
     state: Sha256,
+
     bytes: u64,
 }
 
@@ -142,6 +143,7 @@ impl Hasher {
 
 pub struct HashingReader<R> {
     inner: R,
+
     hasher: Hasher,
 }
 
@@ -172,6 +174,7 @@ impl<R: Read> Read for HashingReader<R> {
 
 pub struct HashingWriter<W> {
     inner: W,
+
     hasher: Hasher,
 }
 

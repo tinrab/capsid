@@ -39,7 +39,7 @@ class WorkspaceFaults:
         return self.session.wait(
             lambda: (
                 current
-                if (current := self.attachment(value))["execution"]["mount"]["kind"]
+                if (current := self.attachment(value))["execution"]["mount"]
                 == "mounted"
                 and (fresh is None or current["execution"]["id"] != fresh)
                 else None
@@ -94,7 +94,7 @@ class WorkspaceFaults:
         return self.session.wait(
             lambda: (
                 current
-                if (current := self.attachment(value))["execution"]["mount"]["kind"]
+                if (current := self.attachment(value))["execution"]["mount"]
                 == "detached"
                 and current["execution"]["grant"]["kind"] == "revoked"
                 else None
@@ -161,7 +161,7 @@ class WorkspaceFaults:
         mount_flag = self.arm(f"workspace_mount_reply-{grant}", hold=True)
         self.release(grant_flag)
         assert self.reached(mount_flag)["binding"] == grant
-        assert self.attachment(attached)["execution"]["mount"]["kind"] == "mounting"
+        assert self.attachment(attached)["execution"]["mount"] == "mounting"
         self.session.wait(
             lambda: (
                 self.shell(

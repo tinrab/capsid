@@ -3,7 +3,7 @@ use std::{fmt, str::FromStr, time::Duration};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    NodeId, RequestId, Selector, api::route, cluster::Labels, placement::Rules, project,
+    NodeId, ProjectId, RequestId, Selector, api::route, cluster::Labels, placement::Rules, project,
     relocation::MoveRequest,
 };
 use clap::Args;
@@ -189,8 +189,9 @@ impl FromStr for ProjectTarget {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
-        // An ID keeps the rule for names too.
-        project::path_names(value)?;
+        if value.parse::<ProjectId>().is_err() {
+            project::path_names(value)?;
+        }
         Ok(Self(value.to_owned()))
     }
 }
@@ -204,7 +205,6 @@ impl fmt::Display for ProjectTarget {
 #[cfg(test)]
 mod tests {
     use capsid_core::testing::Result;
-    use capsid_model::ProjectId;
 
     use super::*;
 

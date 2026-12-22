@@ -44,6 +44,7 @@ pub struct State {
 #[derive(Debug, Clone)]
 pub struct Schedule {
     cron: Cron,
+
     zone: TimeZone,
 }
 

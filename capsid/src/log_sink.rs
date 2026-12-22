@@ -3,7 +3,7 @@ use std::{io::Write, process::ExitCode};
 use capsid_client::Client;
 use capsid_error::Result;
 use capsid_model::{
-    Validate as _,
+    SecretName, Validate as _,
     api::route,
     logs::{SetSinkRequest, Sink, SinkStatus},
 };
@@ -41,7 +41,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let sink = Sink {
                 url,
                 headers: parse::pairs("--header", "NAME=SECRET", headers, |secret| {
-                    Ok(secret.to_owned())
+                    Ok(SecretName::create(secret)?)
                 })?,
             };
             sink.validate()?;

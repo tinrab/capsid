@@ -18,7 +18,7 @@ pub const MAX_MODE: u32 = 0o7777;
 pub const MAX_DATA_BYTES: u64 = MIB;
 
 // How long one operation may take, its data included.
-pub const DEADLINE: Duration = Duration::from_secs(60);
+pub const OPERATION_TIMEOUT: Duration = Duration::from_secs(60);
 
 // What a page of a listing's entries may take in the reply's frame, which
 // holds 64 KiB.

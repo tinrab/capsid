@@ -281,7 +281,7 @@ impl ControllerStore {
             request_id: request.request_id,
             action_digest: protocol::action_digest(&request.action)?,
             created_at: now,
-            expires_at: now + copy::DEADLINE,
+            expires_at: now + copy::TRANSFER_TIMEOUT,
             desired: Desired::Open,
         };
         intent.validate()?;

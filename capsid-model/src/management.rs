@@ -159,7 +159,7 @@ impl Validate for Intent {
         if self.id == self.source_attempt
             || self.request_id.is_internal()
             || self.expires_at <= self.created_at
-            || self.expires_at.duration_since(self.created_at) > copy::DEADLINE
+            || self.expires_at.duration_since(self.created_at) > copy::TRANSFER_TIMEOUT
         {
             return Err(Error::invalid("invalid management identity or expiry"));
         }

@@ -120,7 +120,7 @@ pub const FAILURE_HEADER: &str = "x-capsid-durable-failure";
 
 // How long a request waits for a shard that is moving, or has no owner yet,
 // before it is refused.
-pub const SHARD_WAIT: Duration = Duration::from_secs(10);
+pub const SHARD_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn default_ready_timeout_ms() -> u64 {
     MINUTE_MS

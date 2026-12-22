@@ -229,6 +229,7 @@ pub struct RotateRequest {
 // A P-256 public key in JWK form (RFC 7517, RFC 7518 section 6.2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Jwk {
     pub kty: String,
 
@@ -248,6 +249,7 @@ pub struct Jwk {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Jwks {
     pub keys: Vec<Jwk>,
 }
@@ -256,6 +258,7 @@ pub struct Jwks {
 // 1.0, section 3), with only what verifying a token needs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Discovery {
     pub issuer: String,
 
@@ -282,6 +285,7 @@ impl Discovery {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Claims {
     pub iss: String,
 
@@ -304,6 +308,7 @@ pub struct Claims {
 // The attempt a credential names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct AttemptClaims {
     pub project: ProjectId,
 

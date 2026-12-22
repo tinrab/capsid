@@ -29,7 +29,7 @@ pub(crate) async fn deliver_bundles(
     bundle::check(&state.root, &mounts)?;
     for mount in &mounts {
         capsid_host::with_deadline(
-            copy::DEADLINE,
+            copy::TRANSFER_TIMEOUT,
             "bundle delivery",
             deliver(state, target.clone(), mount),
         )
