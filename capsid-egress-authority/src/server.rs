@@ -1,5 +1,6 @@
 use std::{convert::Infallible, fs, os::unix::fs::MetadataExt as _, time::Duration};
 
+use capsid_core::units::{self, KIB};
 use capsid_error::{Error, Result};
 #[cfg(feature = "fault-injection")]
 use capsid_fault as fault;
@@ -32,7 +33,7 @@ const MAX_CONNECTIONS: usize = 8;
 
 const MAX_HEADERS: usize = 16;
 
-const MAX_BUFFER_BYTES: usize = 16 * 1024;
+const MAX_BUFFER_BYTES: usize = units::bytes_usize(16 * KIB);
 
 const JOB_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -60,17 +61,19 @@ async fn request(source: Source, request: HttpRequest<Incoming>) -> Result<Respo
     )
     .collect()
     .await
-    .map_err(|_| unavailable())?
+    .map_err(|error| Error::invalid("unreadable network authority request").with_source(error))?
     .to_bytes();
     let credential = path == route::EGRESS_CREDENTIAL;
     let action = match path.as_str() {
         route::EGRESS_LOCAL => Action::Account {
-            request: serde_json::from_slice(&bytes)
-                .map_err(|_| Error::invalid("invalid network authority frame"))?,
+            request: serde_json::from_slice(&bytes).map_err(|error| {
+                Error::invalid("invalid network authority frame").with_source(error)
+            })?,
         },
         route::EGRESS_CREDENTIAL => Action::Credential {
-            request: serde_json::from_slice(&bytes)
-                .map_err(|_| Error::invalid("invalid credential authority frame"))?,
+            request: serde_json::from_slice(&bytes).map_err(|error| {
+                Error::invalid("invalid credential authority frame").with_source(error)
+            })?,
         },
         _ => {
             return Err(Error::not_found("unknown network authority operation"));

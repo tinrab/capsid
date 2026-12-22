@@ -5,7 +5,7 @@ use std::{
 };
 
 use capsid_cluster_protocol::Claim;
-use capsid_core::{len_u64, sync};
+use capsid_core::{len_u64, sync, units::KIB};
 use capsid_error::{Error, Result};
 use capsid_host::net;
 use capsid_model::{
@@ -182,10 +182,10 @@ impl Broker {
         target: Destination,
         operation: Operation,
     ) -> Result<Channel> {
-        if serde_json::to_vec(&operation)?.len() > MAX_TICKET_BYTES {
+        if len_u64(serde_json::to_vec(&operation)?.len()) > MAX_TICKET_BYTES {
             return Err(Error::invalid(format!(
                 "attachment request exceeds {} KiB",
-                MAX_TICKET_BYTES / 1024
+                MAX_TICKET_BYTES / KIB
             )));
         }
 
@@ -233,10 +233,11 @@ impl Broker {
                 receive,
             ).await?
         }
-        .map_err(|_| {
+        .map_err(|error| {
             Error::internal(
                 "remote attachment closed before preparation was reported; command outcome may be uncertain",
             )
+            .with_source(error)
         })??;
         Ok(Channel::new(stream, &cancel, registration))
     }
@@ -325,7 +326,7 @@ impl Broker {
                     continue;
                 }
 
-                let size = serde_json::to_vec(&entry.ticket)?.len() + 1;
+                let size = len_u64(serde_json::to_vec(&entry.ticket)?.len()) + 1;
                 if bytes + size > MAX_OFFER_BYTES {
                     continue;
                 }

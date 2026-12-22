@@ -1,7 +1,7 @@
 use std::{num::NonZeroU64, sync::Arc, time::Instant};
 
 use capsid_cluster_protocol::Claim;
-use capsid_core::{Category, sync, testing::Result};
+use capsid_core::{Category, sync, testing::Result, units};
 use capsid_error::{self as error, Error};
 use capsid_model::{
     AttemptId, InstanceId, NodeId, ProjectId, RequestId, WorkspaceAttachmentId, WorkspaceGrantId,
@@ -179,7 +179,7 @@ async fn test_workspace_data_capacity_preserves_control_and_bounded_poll_bodies(
             Capability::WorkspaceData,
         ]),
     )?;
-    assert!(serde_json::to_vec(&tickets)?.len() <= MAX_OFFER_BYTES);
+    assert!(serde_json::to_vec(&tickets)?.len() <= units::bytes_usize(MAX_OFFER_BYTES));
     // The worker has the control tickets from the first poll, and claims them.
     assert!(!tickets.is_empty());
     assert!(tickets.iter().all(|ticket| ticket.operation.is_data()));
@@ -565,7 +565,7 @@ async fn test_global_capacity_and_command_bytes_are_bounded_before_publication()
             Operation::Control {
                 request_id: RequestId::new().to_string(),
                 action: GuestAction::Exec {
-                    argv: vec!["x".repeat(MAX_TICKET_BYTES)],
+                    argv: vec!["x".repeat(units::bytes_usize(MAX_TICKET_BYTES))],
                     overrides: Default::default(),
                 },
             },

@@ -457,6 +457,11 @@ impl Instance {
         self.sleep.is_some() || self.spec.sleep_after_ms.is_some() && starting
     }
 
+    pub fn is_running(&self) -> bool {
+        self.desired == DesiredState::Running
+            && matches!(self.observed, ObservedState::Running { .. })
+    }
+
     pub fn serves_traffic(&self) -> bool {
         self.desired == DesiredState::Running && self.observed_ready()
     }

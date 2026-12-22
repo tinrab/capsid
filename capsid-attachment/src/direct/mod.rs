@@ -11,7 +11,7 @@ use capsid_cluster_protocol::{
     BLOB_ALPN, CHECKPOINT_ALPN, Call, DURABLE_ALPN, EDGE_ALPN, INGRESS_ALPN, LEDGER_ALPN,
     PRIVATE_SERVICE_ALPN, REPLICA_ALPN, REQUEST_TIMEOUT, Route, SEGMENT_ALPN, relay::Plan,
 };
-use capsid_core::sync;
+use capsid_core::{len_u64, sync};
 use capsid_error::{Error, Result};
 use capsid_host::net::{SESSION_TTL, read_frame, write_frame};
 use capsid_identity::{Credentials, Identity, Info, PeerDigest, ScopedGrant, grant_live};
@@ -50,14 +50,14 @@ pub const WORKER_PROTOCOLS: [&[u8]; 10] = [
 
 pub const GRANT_TTL: Duration = Duration::from_secs(60);
 
-const DRAIN: Duration = Duration::from_secs(3);
+const DRAIN_GRACE: Duration = Duration::from_secs(3);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 const CLAIM_TTL: Duration = Duration::from_secs(10);
 const MANAGED_CLAIM_TTL: Duration = Duration::from_secs(45);
 const REAP_INTERVAL: Duration = Duration::from_millis(500);
 
 // A valid check may use the full control request budget after its polling delay.
-const LEASE: Duration = REQUEST_TIMEOUT.saturating_add(Duration::from_secs(2));
+const SERVING_TTL: Duration = REQUEST_TIMEOUT.saturating_add(Duration::from_secs(2));
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -102,11 +102,11 @@ impl DirectGrant {
     // Reads the grant a client presented and checks that the authenticated data
     // peer, when there is one, is the proxy the grant delegates to.
     pub fn read_from(origin: Option<&Origin>, certificate: &[u8]) -> Result<(Self, UnixMillis)> {
-        let (grant, expires) = Self::read(certificate)?;
+        let (grant, expires_at) = Self::read(certificate)?;
         if let Some(origin) = origin {
             origin.proxy(Some(grant.proxy))?;
         }
-        Ok((grant, expires))
+        Ok((grant, expires_at))
     }
 }
 
@@ -134,8 +134,9 @@ impl ScopedGrant for DirectGrant {
                 "certificate does not authorize an attachment",
             ));
         };
-        let operation = ContentDigest::from_hex(operation)
-            .map_err(|_| capsid_identity::Error::denied("noncanonical attachment grant"))?;
+        let operation = ContentDigest::from_hex(operation).map_err(|error| {
+            capsid_identity::Error::denied("noncanonical attachment grant").with_source(error)
+        })?;
         Ok(Self {
             cluster,
             node: capsid_identity::field(node)?,
@@ -157,10 +158,10 @@ impl Delegation {
     }
 
     pub fn validate(&self) -> Result<()> {
-        let (grant, expires) = DirectGrant::read_leaf(&self.certificate)?;
+        let (grant, expires_at) = DirectGrant::read_leaf(&self.certificate)?;
         if self.version != versions::CLUSTER_PROTOCOL
             || grant != DirectGrant::create(self.cluster.id, &self.ticket, self.proxy)?
-            || !grant_live(expires, UnixMillis::now(), GRANT_TTL)
+            || !grant_live(expires_at, UnixMillis::now(), GRANT_TTL)
             || self.destination.validate().is_err()
         {
             return Err(Error::denied(
@@ -197,12 +198,13 @@ pub(crate) struct Grant {
     _scope: Box<dyn Send>,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Action {
-    Claim,
-    Check,
-    Close,
+capsid_core::named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Action {
+        Claim = "claim",
+        Check = "check",
+        Close = "close",
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -274,7 +276,7 @@ impl Broker {
         held: Held,
     ) -> Result<Delegation> {
         let operation_bytes = serde_json::to_vec(&operation)?;
-        if operation_bytes.len() > MAX_TICKET_BYTES || target.node != plan.worker {
+        if len_u64(operation_bytes.len()) > MAX_TICKET_BYTES || target.node != plan.worker {
             return Err(Error::invalid(
                 "invalid attachment operation size or worker",
             ));
@@ -414,7 +416,7 @@ impl Broker {
 
                 state.claim = ClaimState::Serving;
                 entry.session = Some(request.session);
-                entry.deadline = (Instant::now() + LEASE).min(state.limit);
+                entry.deadline = (Instant::now() + SERVING_TTL).min(state.limit);
             }
             Action::Check => {
                 if state.claim != ClaimState::Serving || !ready {
@@ -423,7 +425,7 @@ impl Broker {
                     ));
                 }
 
-                entry.deadline = (Instant::now() + LEASE).min(state.limit);
+                entry.deadline = (Instant::now() + SERVING_TTL).min(state.limit);
             }
             Action::Close => match state.claim {
                 ClaimState::Pending => {
@@ -436,7 +438,7 @@ impl Broker {
                     // on the data path. Retain ownership while that tail drains,
                     // but give the caller its slot back for its next operation.
                     state.claim = ClaimState::Draining;
-                    entry.deadline = entry.deadline.min(Instant::now() + DRAIN);
+                    entry.deadline = entry.deadline.min(Instant::now() + DRAIN_GRACE);
                     state.grant.slot = None;
                 }
                 ClaimState::Draining => {}

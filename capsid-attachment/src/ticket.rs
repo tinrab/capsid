@@ -1,7 +1,10 @@
 use std::{fmt, num::NonZeroU16, time::Duration};
 
 use capsid_cluster_protocol::{Call, Route};
-use capsid_core::Category;
+use capsid_core::{
+    Category,
+    units::{KIB, MIB},
+};
 use capsid_error::Error;
 use capsid_model::{
     AttemptId, CallId, Instance, InstanceId, LedgerId, NodeId, ProjectId, RequestId, TicketId,
@@ -17,10 +20,10 @@ use serde::{Deserialize, Serialize};
 // How long a worker waits for more output, which is less than its reply may take.
 pub const MAX_LOG_WAIT: Duration = Duration::from_secs(2);
 
-pub const MAX_TICKET_BYTES: usize = 32 * 1024;
+pub const MAX_TICKET_BYTES: u64 = 32 * KIB;
 
 // Tickets that travel in one answer to a worker.
-pub(crate) const MAX_OFFER_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_OFFER_BYTES: u64 = MIB;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
