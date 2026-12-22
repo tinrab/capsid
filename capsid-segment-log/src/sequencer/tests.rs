@@ -29,7 +29,8 @@ use tokio::{
 use super::*;
 use crate::{
     mutation::{self, Mutation},
-    store::{SegmentStore, SnapshotMeta, fixed_cipher},
+    store::{SegmentStore, SnapshotMeta},
+    testing::fixed_cipher,
 };
 
 const LOG: &str = "test/log";

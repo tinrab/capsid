@@ -5,10 +5,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use capsid_core::{IgnoreNotFound as _, len_u64, units::MIB};
+use capsid_core::{
+    ErrorReport as _, IgnoreNotFound as _, diagnostic, len_u64,
+    units::{MIB, bytes_usize},
+};
 use capsid_error::{Error, Result};
-#[cfg(test)]
-use capsid_host::secret::SealingKey;
 use capsid_host::secret::{ENTRY_OVERHEAD, LedgerCipher, SNAPSHOT_IV_BYTES};
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
@@ -24,10 +25,10 @@ const CHUNK_BYTES: u64 = 8 * MIB;
 const RECORD_HEADER_BYTES: usize = 4 + 4 + 8 + 8;
 
 // The most one entry may hold; larger lengths are damage.
-const MAX_ENTRY_BYTES: usize = 16 * 1024 * 1024;
+const MAX_ENTRY_BYTES: u64 = 16 * MIB;
 
 // The most a record may hold: an entry's bytes, sealed.
-const MAX_RECORD_DATA_BYTES: usize = MAX_ENTRY_BYTES + ENTRY_OVERHEAD;
+const MAX_RECORD_DATA_BYTES: usize = bytes_usize(MAX_ENTRY_BYTES) + ENTRY_OVERHEAD;
 
 const STATE_FILE: &str = "state.json";
 
@@ -108,7 +109,8 @@ pub struct State {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub snapshots: Vec<SnapshotMeta>,
 
-    // Set before a divergent suffix is cut; the cut is finished on open.
+    // Set before the entries after it are cut; the cut is finished on open,
+    // or before the log changes again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truncate_after: Option<u64>,
 }
@@ -123,6 +125,14 @@ struct Location {
 
     // The record's bytes: the entry's, sealed.
     length: u32,
+}
+
+// Where the chunk files end: the last chunk, and its length.
+#[derive(Debug, Clone, Copy)]
+struct End {
+    chunk: u64,
+
+    length: u64,
 }
 
 // What an append at a generation came to on this replica.
@@ -152,6 +162,10 @@ pub enum Appended {
 //   divergent suffix, then clears the mark, then appends; a crash in between
 //   leaves a prefix of the new generation's log, and the cut is finished on
 //   open.
+// - A write or a cut that fails drops its entries from `locations` at once,
+//   and nothing more is written before the files are cut there too: whole
+//   records of a failed append would otherwise pass for those of the next
+//   one, which has the same indexes.
 // - A trim records the new base before it removes whole chunks below it.
 // - A snapshot is written to `partial.bin` and renamed into `snapshots/`
 //   before the state names it.
@@ -167,6 +181,9 @@ pub struct SegmentStore {
 
     // The index of `locations[0]`.
     start: u64,
+
+    // Where the files must be cut before anything else is written to them.
+    cut: Option<End>,
 }
 
 impl SegmentStore {
@@ -181,6 +198,7 @@ impl SegmentStore {
             state,
             locations: Vec::new(),
             start: 1,
+            cut: None,
         };
         store.recover()?;
         Ok(store)
@@ -255,8 +273,10 @@ impl SegmentStore {
     // Raises the accepted generation, as a claim does.
     pub(crate) fn accept(&mut self, generation: u64) -> Result<()> {
         if generation > self.state.accepted {
-            self.state.accepted = generation;
-            self.save()?;
+            self.save(State {
+                accepted: generation,
+                ..self.state.clone()
+            })?;
         }
         Ok(())
     }
@@ -294,6 +314,7 @@ impl SegmentStore {
             }
         }
 
+        self.finish_truncation()?;
         let matches = match prev {
             None => true,
             Some(prev) => {
@@ -310,16 +331,21 @@ impl SegmentStore {
             let fresh: Vec<&Entry> = entries.iter().filter(|entry| entry.index > last).collect();
             self.write(&fresh)?;
         } else {
-            self.state.truncate_after = Some(after);
-            self.save()?;
-            self.cut_after(after)?;
-            self.state.truncate_after = None;
-            self.save()?;
-            let all: Vec<&Entry> = entries.iter().collect();
-            self.write(&all)?;
+            // The entries through the base are committed, so the sequencer's
+            // are the same.
+            let after = after.max(self.first() - 1);
+            self.save(State {
+                truncate_after: Some(after),
+                ..self.state.clone()
+            })?;
+            self.finish_truncation()?;
+            let fresh: Vec<&Entry> = entries.iter().filter(|entry| entry.index > after).collect();
+            self.write(&fresh)?;
             if self.last_index() >= end {
-                self.state.log_generation = generation;
-                self.save()?;
+                self.save(State {
+                    log_generation: generation,
+                    ..self.state.clone()
+                })?;
             }
         }
 
@@ -488,6 +514,7 @@ impl SegmentStore {
             return Ok(());
         }
 
+        self.finish_truncation()?;
         capsid_host::rename_durable(&partial, &self.snapshot_path(meta.index))?;
         self.keep_snapshot(meta, keep)
     }
@@ -499,39 +526,34 @@ impl SegmentStore {
     // Takes a snapshot whose file is already in `snapshots/` as the newest,
     // and drops the oldest beyond `keep`. A snapshot the log doesn't reach
     // is kept alone, since the entries after the older ones are gone.
-    pub(crate) fn keep_snapshot(&mut self, meta: &SnapshotMeta, keep: usize) -> Result<()> {
-        if self.holds_snapshot(meta.index) {
-            return Ok(());
-        }
-
+    fn keep_snapshot(&mut self, meta: &SnapshotMeta, keep: usize) -> Result<()> {
         let covered = self.generation_at(meta.index) == Some(meta.generation);
+        let mut state = self.state.clone();
         let mut dropped = if covered {
             Vec::new()
         } else {
-            mem::take(&mut self.state.snapshots)
+            mem::take(&mut state.snapshots)
         };
-        self.state.snapshots.push(meta.clone());
-        let beyond = self.state.snapshots.len().saturating_sub(keep.max(1));
-        dropped.extend(self.state.snapshots.drain(..beyond));
+        state.snapshots.push(meta.clone());
+        let beyond = state.snapshots.len().saturating_sub(keep.max(1));
+        dropped.extend(state.snapshots.drain(..beyond));
+        // A snapshot is taken only of committed entries, and a trim may
+        // follow it before this replica hears of the commit.
+        state.committed = state.committed.max(meta.index);
         if covered {
-            self.save()?;
+            self.save(state)?;
         } else {
             // The log doesn't reach the snapshot, or holds another entry at
-            // its index: it starts after the snapshot. It keeps its log
-            // generation until it holds the sequencer's log to its end.
-            self.state.base = Some(Position {
+            // its index: it starts after the snapshot, without any entry it
+            // held. It keeps its log generation until it holds the
+            // sequencer's log to its end.
+            state.base = Some(Position {
                 index: meta.index,
                 generation: meta.generation,
             });
-            self.state.committed = self.state.committed.max(meta.index);
-            self.save()?;
-            self.locations.clear();
-            self.start = meta.index + 1;
-            for chunk in self.chunks()? {
-                fs::remove_file(self.chunk_path(chunk)).ignore_not_found()?;
-            }
-
-            capsid_host::sync_directory(self.directory.join(CHUNKS))?;
+            state.truncate_after = Some(0);
+            self.save(state)?;
+            self.finish_truncation()?;
         }
 
         for old in dropped {
@@ -558,6 +580,7 @@ impl SegmentStore {
         } else {
             limit
         };
+        self.finish_truncation()?;
         let through = through.min(limit).min(self.last_index());
         if through < self.first() {
             return Ok(self.first());
@@ -566,18 +589,25 @@ impl SegmentStore {
         let Some(generation) = self.generation_at(through) else {
             return Ok(self.first());
         };
-        self.state.base = Some(Position {
-            index: through,
-            generation,
-        });
-        self.save()?;
+        self.save(State {
+            base: Some(Position {
+                index: through,
+                generation,
+            }),
+            ..self.state.clone()
+        })?;
+        self.drop_trimmed()?;
+        Ok(self.first())
+    }
 
+    // Removes the chunks that hold only entries before the first index kept.
+    fn drop_trimmed(&mut self) -> Result<()> {
+        let first = self.first();
         let chunks = self.chunks()?;
         let mut removed = false;
         for pair in chunks.windows(2) {
-            // A chunk is whole below the trim point when the next one starts
-            // at or before the first index kept.
-            if pair[1] <= through + 1 {
+            // A chunk ends where the next one starts.
+            if pair[1] <= first {
                 fs::remove_file(self.chunk_path(pair[0])).ignore_not_found()?;
                 removed = true;
             }
@@ -587,7 +617,7 @@ impl SegmentStore {
             capsid_host::sync_directory(self.directory.join(CHUNKS))?;
             self.reload()?;
         }
-        Ok(self.first())
+        Ok(())
     }
 
     fn location(&self, index: u64) -> Option<Location> {
@@ -619,34 +649,18 @@ impl SegmentStore {
         Ok(chunks)
     }
 
-    fn save(&self) -> Result<()> {
-        capsid_host::atomic_json(&self.directory.join(STATE_FILE), &self.state)?;
+    // Takes a new state once it is stored, so that a generation whose save
+    // failed is not answered as accepted.
+    fn save(&mut self, state: State) -> Result<()> {
+        capsid_host::atomic_json(&self.directory.join(STATE_FILE), &state)?;
+        self.state = state;
         Ok(())
     }
 
     fn recover(&mut self) -> Result<()> {
         self.reload()?;
-        if let Some(after) = self.state.truncate_after {
-            self.cut_after(after)?;
-            self.state.truncate_after = None;
-            self.save()?;
-        }
-
-        // Finish a trim: chunks wholly below the base.
-        let first = self.first();
-        let chunks = self.chunks()?;
-        let mut removed = false;
-        for pair in chunks.windows(2) {
-            if pair[1] <= first {
-                fs::remove_file(self.chunk_path(pair[0])).ignore_not_found()?;
-                removed = true;
-            }
-        }
-
-        if removed {
-            self.reload()?;
-        }
-
+        self.finish_truncation()?;
+        self.drop_trimmed()?;
         let partial = self.directory.join(PARTIAL_SNAPSHOT);
         fs::remove_file(partial).ignore_not_found()?;
         Ok(())
@@ -702,45 +716,62 @@ impl SegmentStore {
         Ok(())
     }
 
+    // Finishes the cuts that a crash or an error interrupted: of the entries
+    // after `truncate_after`, and of the files. Everything that changes the
+    // log calls this first.
+    fn finish_truncation(&mut self) -> Result<()> {
+        if let Some(after) = self.state.truncate_after {
+            self.cut_after(after)?;
+            self.save(State {
+                truncate_after: None,
+                ..self.state.clone()
+            })?;
+        }
+        self.finish_cut()
+    }
+
     // Cuts every entry after `index`.
     fn cut_after(&mut self, index: u64) -> Result<()> {
-        if index >= self.start + len_u64(self.locations.len()) {
-            return Ok(());
+        let keep = usize::try_from((index + 1).saturating_sub(self.start))?;
+        if let Some(first) = self.locations.get(keep) {
+            self.cut = Some(End {
+                chunk: first.chunk,
+                length: first.offset,
+            });
+            self.locations.truncate(keep);
         }
 
-        // `index` is below the log's end, so `keep` is at most its length.
-        let keep = if index < self.start {
-            0
-        } else {
-            usize::try_from(index - self.start + 1)?
-        };
-        let cut = self.locations.get(keep).copied();
-        if let Some(cut) = cut {
-            for chunk in self.chunks()? {
-                if chunk > cut.chunk {
-                    fs::remove_file(self.chunk_path(chunk)).ignore_not_found()?;
-                }
-            }
+        if self.locations.is_empty() {
+            self.start = self.first();
+        }
+        self.finish_cut()
+    }
 
+    // Cuts the files where `cut` says, after the last entry of `locations`.
+    fn finish_cut(&mut self) -> Result<()> {
+        let Some(end) = self.cut else {
+            return Ok(());
+        };
+        for chunk in self.chunks()? {
+            if chunk > end.chunk || (chunk == end.chunk && end.length == 0) {
+                fs::remove_file(self.chunk_path(chunk)).ignore_not_found()?;
+            }
+        }
+
+        if end.length > 0 {
             let file = OpenOptions::new()
                 .write(true)
-                .open(self.chunk_path(cut.chunk))?;
-            file.set_len(cut.offset)?;
+                .open(self.chunk_path(end.chunk))?;
+            file.set_len(end.length)?;
             file.sync_all()?;
-            if cut.offset == 0 {
-                fs::remove_file(self.chunk_path(cut.chunk)).ignore_not_found()?;
-            }
-
-            capsid_host::sync_directory(self.directory.join(CHUNKS))?;
         }
 
-        self.locations.truncate(keep);
-        if self.locations.is_empty() {
-            self.start = index + 1;
-        }
+        capsid_host::sync_directory(self.directory.join(CHUNKS))?;
+        self.cut = None;
         Ok(())
     }
 
+    // Writes and syncs `entries`, which follow the last one, all or none.
     fn write(&mut self, entries: &[&Entry]) -> Result<()> {
         let Some(first) = entries.first() else {
             return Ok(());
@@ -753,42 +784,69 @@ impl SegmentStore {
             )));
         }
 
-        if self.locations.is_empty() {
+        if entries
+            .iter()
+            .any(|entry| len_u64(entry.data.len()) > MAX_ENTRY_BYTES)
+        {
+            return Err(Error::invalid(format!(
+                "an entry holds at most {MAX_ENTRY_BYTES} bytes"
+            )));
+        }
+
+        let held = self.locations.len();
+        if held == 0 {
             self.start = first.index;
         }
 
-        let mut chunk = self.locations.last().map(|location| location.chunk);
+        let end = self.locations.last().map_or(
+            End {
+                chunk: first.index,
+                length: 0,
+            },
+            |last| End {
+                chunk: last.chunk,
+                length: last.offset + len_u64(RECORD_HEADER_BYTES) + u64::from(last.length),
+            },
+        );
+        let written = self.write_records(entries, end);
+        if written.is_err() {
+            self.locations.truncate(held);
+            self.cut = Some(end);
+            if let Err(error) = self.finish_cut() {
+                diagnostic::warning!(
+                    "the records of a failed append stay in {} until its next write: {}",
+                    self.directory.display(),
+                    error.report()
+                );
+            }
+        }
+        written
+    }
+
+    // Writes entries from `end` on, starting new chunks as they fill.
+    fn write_records(&mut self, entries: &[&Entry], mut end: End) -> Result<()> {
         let mut file: Option<File> = None;
-        let mut size = match chunk {
-            Some(chunk) => fs::metadata(self.chunk_path(chunk))?.len(),
-            None => 0,
-        };
         let mut created = false;
         for entry in entries {
-            if entry.data.len() > MAX_ENTRY_BYTES {
-                return Err(Error::invalid(format!(
-                    "an entry holds at most {MAX_ENTRY_BYTES} bytes"
-                )));
-            }
-
-            if chunk.is_none() || size >= CHUNK_BYTES {
+            if end.length >= CHUNK_BYTES {
                 if let Some(file) = file.take() {
                     file.sync_data()?;
                 }
 
-                chunk = Some(entry.index);
-                size = 0;
-                created = true;
+                end = End {
+                    chunk: entry.index,
+                    length: 0,
+                };
             }
 
-            let current = chunk.unwrap_or(entry.index);
+            created |= end.length == 0;
             let handle = match &mut file {
                 Some(handle) => handle,
                 None => file.insert(
                     OpenOptions::new()
                         .create(true)
                         .append(true)
-                        .open(self.chunk_path(current))?,
+                        .open(self.chunk_path(end.chunk))?,
                 ),
             };
             let sealed = self
@@ -797,12 +855,12 @@ impl SegmentStore {
             let record = encode_record(entry.index, entry.generation, &sealed)?;
             handle.write_all(&record)?;
             self.locations.push(Location {
-                chunk: current,
-                offset: size,
+                chunk: end.chunk,
+                offset: end.length,
                 generation: entry.generation,
                 length: u32::try_from(sealed.len())?,
             });
-            size += len_u64(record.len());
+            end.length += len_u64(record.len());
         }
 
         if let Some(file) = file {
@@ -850,13 +908,6 @@ fn parse_record(bytes: &[u8], expected: u64) -> Option<(u64, u32)> {
 
     let data = bytes.get(RECORD_HEADER_BYTES..RECORD_HEADER_BYTES + size)?;
     (checksum(index, generation, data) == sum).then_some((generation, length))
-}
-
-// The cipher of the logs in tests, the same each time a store reopens.
-#[cfg(test)]
-pub(crate) fn fixed_cipher() -> Result<LedgerCipher> {
-    let key = SealingKey::from_bytes(&[7; 32])?;
-    Ok(LedgerCipher::create(&key)?)
 }
 
 fn read_iv(file: &mut File) -> Result<[u8; SNAPSHOT_IV_BYTES]> {

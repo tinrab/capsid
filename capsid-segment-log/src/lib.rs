@@ -5,6 +5,8 @@ mod store;
 
 #[cfg(test)]
 mod mutation;
+#[cfg(test)]
+mod testing;
 
 pub use protocol::{Claimed, Reply, Request};
 pub use replica::{Routed, serve};
