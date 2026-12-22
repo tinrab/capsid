@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
 import { type ConnectOptions, type Connection, connect } from './connect.ts';
-import { fromBody } from './errors.ts';
 import { Call, RemoteFunction } from './functions.ts';
 import type {
   Checkpoint as CheckpointRecord,
@@ -19,16 +18,11 @@ import type {
   Total,
   Whoami,
 } from './generated/api.ts';
+import { NEXT_HEADER } from './generated/constants.ts';
+import { segment } from './route.ts';
 import { Checkpoint, type CreateOptions, Sandbox } from './sandbox.ts';
+import { milliseconds } from './time.ts';
 import type { Query, Transport } from './transport.ts';
-
-function milliseconds(seconds: number): number {
-  return Math.round(seconds * 1000);
-}
-
-function segment(value: string): string {
-  return encodeURIComponent(value);
-}
 
 // The objects of one custom kind.
 export class Objects {
@@ -41,21 +35,20 @@ export class Objects {
     this.kind = kind;
   }
 
-  private route(name?: string, suffix = ''): string {
-    const base = `/kinds/${segment(this.kind)}/objects`;
-    return name === undefined ? base : `${base}/${segment(name)}${suffix}`;
+  private route(suffix = ''): string {
+    return `/kinds/${segment(this.kind)}/objects${suffix}`;
   }
 
   // Creates or updates an object; with `ifRevision`, only while its spec is
   // at that revision.
   apply(name: string, spec: unknown, options: { ifRevision?: number } = {}): Promise<CustomObject> {
-    return this.transport.call('POST', this.route(name), {
+    return this.transport.call('POST', this.route(`/${segment(name)}`), {
       body: { request_id: randomUUID(), spec, if_revision: options.ifRevision },
     });
   }
 
   get(name: string): Promise<CustomObject> {
-    return this.transport.call('GET', this.route(name));
+    return this.transport.call('GET', this.route(`/${segment(name)}`));
   }
 
   list(): Promise<CustomObject[]> {
@@ -64,7 +57,7 @@ export class Objects {
 
   // Removes an object once its finalizers let go, or at once with `force`.
   remove(name: string, options: { force?: boolean } = {}): Promise<CustomObject> {
-    return this.transport.call('POST', this.route(name, '/remove'), {
+    return this.transport.call('POST', this.route(`/${segment(name)}/remove`), {
       body: { force: options.force ?? false },
     });
   }
@@ -82,7 +75,7 @@ export interface EventsOptions {
 // A client of Capsid's API. Make one with `Client.connect`, and close it
 // when done if it started `capsid api`.
 export class Client {
-  readonly transport: Transport;
+  private readonly transport: Transport;
 
   private readonly connection: Connection;
 
@@ -118,21 +111,17 @@ export class Client {
     return new Sandbox(this.transport, name);
   }
 
-  async sandboxes(): Promise<Instance[]> {
-    const all: Instance[] = [];
+  // The project's sandboxes, and its other instances.
+  async *sandboxes(): AsyncGenerator<Instance> {
     let after: string | undefined;
-    while (true) {
-      const reply = await this.transport.send('GET', '/instances', { query: { after } });
-      if (reply.status !== 200) {
-        throw fromBody(reply.body, reply.status);
-      }
-      all.push(...(JSON.parse(reply.body.toString()) as Instance[]));
-      const next = reply.headers['x-capsid-next'];
-      if (typeof next !== 'string') {
-        return all;
-      }
-      after = next;
-    }
+    do {
+      const { body, headers } = await this.transport.read('GET', '/instances', {
+        query: { after },
+      });
+      yield* JSON.parse(body.toString()) as Instance[];
+      const next = headers[NEXT_HEADER];
+      after = typeof next === 'string' ? next : undefined;
+    } while (after !== undefined);
   }
 
   checkpoint(id: string): Checkpoint {
@@ -209,7 +198,7 @@ export class Client {
         name,
         role: options.role ?? 'member',
         on: options.on,
-        ttl_ms: options.ttl === undefined ? undefined : milliseconds(options.ttl),
+        ttl_ms: milliseconds(options.ttl),
       },
     });
   }
@@ -236,7 +225,7 @@ export class Client {
         role,
         object,
         subject,
-        ttl_ms: options.ttl === undefined ? undefined : milliseconds(options.ttl),
+        ttl_ms: milliseconds(options.ttl),
       },
     });
   }
@@ -250,8 +239,10 @@ export class Client {
   }
 
   // Usage totals grouped `by` meter, owner, function, gpu, tag, hour, or
-  // child, between `from` and `to` in milliseconds since the Unix epoch.
+  // child, between `from` and `to` in seconds since the Unix epoch.
   usage(options: { by?: string; from?: number; to?: number; tag?: string } = {}): Promise<Total[]> {
-    return this.transport.call('GET', '/usage', { query: options });
+    return this.transport.call('GET', '/usage', {
+      query: { ...options, from: milliseconds(options.from), to: milliseconds(options.to) },
+    });
   }
 }

@@ -3,29 +3,29 @@
 // releases it or another claims it, and every later write carries the
 // claim's epoch.
 
-import { randomUUID } from 'node:crypto';
+import { InvalidInput, TimedOut } from '../errors.ts';
+import { decodeFrames, encodeFrames } from '../frame.ts';
+import {
+  LEDGER_ENTRIES_TYPE,
+  MAX_LEDGER_WAIT_MS,
+  SNAPSHOT_DIGEST_HEADER,
+  SNAPSHOT_INDEX_HEADER,
+  SNAPSHOT_OBJECTS_TYPE,
+} from '../generated/constants.ts';
+import { passes, retried } from '../retry.ts';
+import { segment } from '../route.ts';
+import { milliseconds } from '../time.ts';
+import type { Query, Transport } from '../transport.ts';
+import { type Retried, requestHeaders } from './request.ts';
 
-import { TimedOut, fromBody } from '../errors.ts';
-import type { Query, Reply, Transport } from '../transport.ts';
-import { guest } from './index.ts';
+// A ledger that is moving or whose replicas are slow may take the same write
+// later, and recognizes its request ID for 60 s.
+const PASSING = new Set([503, 504]);
 
-export const ENTRIES = 'application/x-capsid-entries';
-
-// A snapshot that is a JSON list of bucket objects, which the ledger keeps
-// from being overwritten or deleted while it keeps the snapshot.
-export const SNAPSHOT_OBJECTS = 'application/x-capsid-snapshot-objects';
-
-const REQUEST_HEADER = 'x-capsid-request-id';
-const SNAPSHOT_INDEX_HEADER = 'x-capsid-snapshot-index';
-const SNAPSHOT_DIGEST_HEADER = 'x-capsid-snapshot-digest';
-
-// How long a write is sent again under its request ID after a 503, a 504, or
-// a dropped connection; the ledger recognizes a retry for 60 s.
-const RETRY_FOR_MS = 30_000;
-const RETRY_INTERVAL_MS = 500;
+const RETRY_TIMEOUT = 30;
 
 // The longest a read waits for entries.
-const MAX_WAIT = 30;
+export const MAX_WAIT = MAX_LEDGER_WAIT_MS / 1000;
 
 // A write whose retries ran out: the ledger may or may not hold it.
 export class UnknownOutcome extends TimedOut {}
@@ -37,6 +37,17 @@ export interface Appended {
   end: number;
   tail: number;
   epoch: number;
+}
+
+// A claim or a release: the epoch it began, and its entry's index.
+export interface Claimed {
+  epoch: number;
+  index: number;
+}
+
+export interface Trimmed {
+  // The first index the ledger keeps.
+  first: number;
 }
 
 export interface SnapshotRef {
@@ -91,102 +102,51 @@ export interface Snapshot {
   data: Buffer;
 }
 
-export function encodeFrames(frames: Uint8Array[]): Buffer {
-  return Buffer.concat(
-    frames.flatMap((frame) => {
-      const length = Buffer.alloc(4);
-      length.writeUInt32BE(frame.byteLength);
-      return [length, frame];
-    }),
-  );
-}
-
-export function decodeFrames(data: Buffer): Buffer[] {
-  const frames: Buffer[] = [];
-  let offset = 0;
-  while (offset < data.byteLength) {
-    if (offset + 4 > data.byteLength) {
-      throw new RangeError("a frame's length is cut short");
-    }
-    const length = data.readUInt32BE(offset);
-    offset += 4;
-    if (offset + length > data.byteLength) {
-      throw new RangeError('a frame is cut short');
-    }
-    frames.push(data.subarray(offset, offset + length));
-    offset += length;
-  }
-  return frames;
-}
-
-function bytes(value: Uint8Array | string): Buffer {
-  return typeof value === 'string' ? Buffer.from(value) : Buffer.from(value);
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 // A ledger bound to this sandbox, by its binding name. After `claim`, it
 // keeps the epoch and sends it with every write.
 export class Ledger {
+  private readonly transport: Transport;
+
   readonly name: string;
 
   epoch: number | undefined;
 
-  readonly transport: Transport;
-
-  constructor(name: string, transport?: Transport) {
+  constructor(transport: Transport, name: string) {
+    this.transport = transport;
     this.name = name;
-    this.transport = guest(transport);
   }
 
-  private path(route: string): string {
-    return `/ledgers/${encodeURIComponent(this.name)}${route}`;
-  }
-
-  private async get(route: string, query: Query = {}): Promise<Reply> {
-    const reply = await this.transport.send('GET', this.path(route), { query });
-    if (reply.status < 200 || reply.status >= 300) {
-      throw fromBody(reply.body, reply.status);
-    }
-    return reply;
+  private route(suffix: string): string {
+    return `/ledgers/${segment(this.name)}${suffix}`;
   }
 
   // Sends a write, and again under the same request ID while the ledger is
-  // busy or the connection drops, for up to `RETRY_FOR_MS`.
+  // busy or the connection drops, for up to `RETRY_TIMEOUT` seconds.
   private async write<T>(
     method: string,
-    route: string,
-    query: Query,
-    raw: Uint8Array,
-    contentType: string,
-    requestId: string | undefined,
+    suffix: string,
+    options: Retried & { query?: Query; raw?: Uint8Array; contentType?: string },
   ): Promise<T> {
-    const headers = { [REQUEST_HEADER]: requestId ?? randomUUID(), 'content-type': contentType };
-    const deadline = Date.now() + RETRY_FOR_MS;
-    for (;;) {
-      let reply: Reply;
-      try {
-        reply = await this.transport.send(method, this.path(route), { query, raw, headers });
-      } catch (error) {
-        if (Date.now() >= deadline) {
-          throw new UnknownOutcome('timed_out', `the connection failed: ${String(error)}`);
-        }
-        await sleep(RETRY_INTERVAL_MS);
-        continue;
+    const request = {
+      query: options.query,
+      raw: options.raw ?? new Uint8Array(),
+      headers: {
+        ...requestHeaders(options),
+        'content-type': options.contentType ?? LEDGER_ENTRIES_TYPE,
+      },
+    };
+    try {
+      return await retried(
+        () => this.transport.call<T>(method, this.route(suffix), request),
+        PASSING,
+        RETRY_TIMEOUT,
+      );
+    } catch (error) {
+      if (passes(error, PASSING)) {
+        const { reason, status, details } = error;
+        throw new UnknownOutcome(reason, { status, details, cause: error });
       }
-      if (reply.status >= 200 && reply.status < 300) {
-        return JSON.parse(reply.body.toString() || 'null') as T;
-      }
-      const refused = fromBody(reply.body, reply.status);
-      if (reply.status !== 503 && reply.status !== 504) {
-        throw refused;
-      }
-      if (Date.now() >= deadline) {
-        throw new UnknownOutcome('timed_out', refused.reason, reply.status, refused.details);
-      }
-      await sleep(RETRY_INTERVAL_MS);
+      throw error;
     }
   }
 
@@ -196,28 +156,26 @@ export class Ledger {
   // sandbox, answers the first append.
   append(
     entries: (Uint8Array | string)[],
-    options: { expectNext?: number; requestId?: string } = {},
+    options: { expectNext?: number } & Retried = {},
   ): Promise<Appended> {
     if (entries.length === 0) {
-      throw new RangeError('an append holds at least one entry');
+      throw new InvalidInput('an append holds at least one entry');
     }
-    return this.write(
-      'POST',
-      '/entries',
-      { expect_next: options.expectNext, epoch: this.epoch },
-      encodeFrames(entries.map(bytes)),
-      ENTRIES,
-      options.requestId,
-    );
+    return this.write('POST', '/entries', {
+      ...options,
+      query: { expect_next: options.expectNext, epoch: this.epoch },
+      raw: encodeFrames(entries.map((entry) => Buffer.from(entry))),
+    });
   }
 
   // The entries from `from`; with `wait`, waits that many seconds for one.
   async read(options: { from?: number; limit?: number; wait?: number } = {}): Promise<Page> {
-    const wait = Math.min(options.wait ?? 0, MAX_WAIT);
-    const reply = await this.get('/entries', {
-      from: options.from ?? 1,
-      limit: options.limit,
-      wait_ms: Math.round(wait * 1000),
+    const reply = await this.transport.read('GET', this.route('/entries'), {
+      query: {
+        from: options.from ?? 1,
+        limit: options.limit,
+        wait_ms: milliseconds(Math.min(options.wait ?? 0, MAX_WAIT)),
+      },
     });
     const [head, ...bodies] = decodeFrames(reply.body);
     const page = JSON.parse(head.toString()) as Omit<Page, 'entries' | 'snapshot'> & {
@@ -234,8 +192,10 @@ export class Ledger {
 
   // Every entry from `from` on, forever; when `from` was trimmed, the
   // snapshot that replaces the entries comes first.
-  async *follow(from = 1): AsyncGenerator<Entry | { snapshot: SnapshotRef }> {
-    let next = from;
+  async *follow(
+    options: { from?: number } = {},
+  ): AsyncGenerator<Entry | { snapshot: SnapshotRef }> {
+    let next = options.from ?? 1;
     for (;;) {
       const page = await this.read({ from: next, wait: MAX_WAIT });
       if (page.snapshot !== null) {
@@ -249,104 +209,87 @@ export class Ledger {
   // Where the ledger ends. With `linearizable`, a majority of its replicas
   // confirmed it, so every entry acknowledged before the call is below
   // `next`.
-  async tail(options: { linearizable?: boolean } = {}): Promise<Tail> {
-    const reply = await this.get('/tail', options.linearizable ? { linearizable: true } : {});
-    return JSON.parse(reply.body.toString()) as Tail;
+  tail(options: { linearizable?: boolean } = {}): Promise<Tail> {
+    return this.transport.call('GET', this.route('/tail'), {
+      query: { linearizable: options.linearizable },
+    });
   }
 
-  // Becomes the ledger's only writer and returns the new epoch. With
-  // `expectNext`, the claim succeeds only at that index, so of several
-  // candidates that read the same tail one wins.
-  async claim(options: { expectNext?: number; requestId?: string } = {}): Promise<number> {
-    const claimed = await this.write<{ epoch: number }>(
-      'POST',
-      '/claim',
-      { expect_next: options.expectNext },
-      new Uint8Array(),
-      ENTRIES,
-      options.requestId,
-    );
+  // Becomes the ledger's only writer, in a new epoch. With `expectNext`, the
+  // claim succeeds only at that index, so of several candidates that read the
+  // same tail one wins.
+  async claim(options: { expectNext?: number } & Retried = {}): Promise<Claimed> {
+    const claimed = await this.write<Claimed>('POST', '/claim', {
+      ...options,
+      query: { expect_next: options.expectNext },
+    });
     this.epoch = claimed.epoch;
-    return claimed.epoch;
+    return claimed;
   }
 
   // Gives up the claim; until the next claim the ledger takes no writes.
-  async release(requestId?: string): Promise<number> {
+  async release(options: Retried = {}): Promise<Claimed> {
     if (this.epoch === undefined) {
-      throw new RangeError('the ledger is not claimed by this sandbox');
+      throw new InvalidInput('this sandbox has not claimed the ledger');
     }
-    const released = await this.write<{ epoch: number }>(
-      'POST',
-      '/release',
-      { epoch: this.epoch },
-      new Uint8Array(),
-      ENTRIES,
-      requestId,
-    );
+    const released = await this.write<Claimed>('POST', '/release', {
+      ...options,
+      query: { epoch: this.epoch },
+    });
     this.epoch = undefined;
-    return released.epoch;
+    return released;
   }
 
   // Stores the application's state after every entry through `index`; the
   // ledger may then be trimmed up to `index`.
-  putSnapshot(index: number, data: Uint8Array | string, requestId?: string): Promise<SnapshotRef> {
-    return this.write(
-      'PUT',
-      `/snapshots/${index}`,
-      { epoch: this.epoch },
-      bytes(data),
-      'application/octet-stream',
-      requestId,
-    );
+  putSnapshot(
+    index: number,
+    data: Uint8Array | string,
+    options: Retried = {},
+  ): Promise<SnapshotRef> {
+    return this.write('PUT', `/snapshots/${index}`, {
+      ...options,
+      query: { epoch: this.epoch },
+      raw: Buffer.from(data),
+      contentType: 'application/octet-stream',
+    });
   }
 
   // Stores a list of bucket objects as the snapshot at `index`. Each object
-  // must have that ETag now, and can't be overwritten or deleted while the
+  // must have that ETag now, and can't be overwritten or removed while the
   // ledger keeps the snapshot.
   putSnapshotObjects(
     index: number,
     objects: SnapshotObject[],
-    requestId?: string,
+    options: Retried = {},
   ): Promise<SnapshotRef> {
-    return this.write(
-      'PUT',
-      `/snapshots/${index}`,
-      { epoch: this.epoch },
-      Buffer.from(JSON.stringify(objects)),
-      SNAPSHOT_OBJECTS,
-      requestId,
-    );
+    return this.write('PUT', `/snapshots/${index}`, {
+      ...options,
+      query: { epoch: this.epoch },
+      raw: Buffer.from(JSON.stringify(objects)),
+      contentType: SNAPSHOT_OBJECTS_TYPE,
+    });
   }
 
   // The snapshots the ledger keeps, oldest first.
-  async snapshots(): Promise<SnapshotRef[]> {
-    const reply = await this.get('/snapshots');
-    return JSON.parse(reply.body.toString()) as SnapshotRef[];
+  snapshots(): Promise<SnapshotRef[]> {
+    return this.transport.call('GET', this.route('/snapshots'));
   }
 
   // The bytes of the snapshot at `index`, or the latest.
   async snapshot(index: number | 'latest' = 'latest'): Promise<Snapshot> {
-    const reply = await this.get(`/snapshots/${index}`);
+    const { headers, body } = await this.transport.read('GET', this.route(`/snapshots/${index}`));
     return {
-      index: Number(reply.headers[SNAPSHOT_INDEX_HEADER]),
-      digest: String(reply.headers[SNAPSHOT_DIGEST_HEADER]),
-      objects: (reply.headers['content-type'] ?? '').startsWith(SNAPSHOT_OBJECTS),
-      data: reply.body,
+      index: Number(headers[SNAPSHOT_INDEX_HEADER]),
+      digest: String(headers[SNAPSHOT_DIGEST_HEADER]),
+      objects: (headers['content-type'] ?? '').startsWith(SNAPSHOT_OBJECTS_TYPE),
+      data: body,
     };
   }
 
-  // Drops the entries through `through`, at most the latest snapshot's
-  // index, and returns the first index kept, which is after the oldest
-  // snapshot the ledger keeps.
-  async trim(through: number, requestId?: string): Promise<number> {
-    const trimmed = await this.write<{ first: number }>(
-      'POST',
-      '/trim',
-      { through, epoch: this.epoch },
-      new Uint8Array(),
-      ENTRIES,
-      requestId,
-    );
-    return trimmed.first;
+  // Drops the entries through `through`, at most the latest snapshot's index.
+  // The ledger keeps those after the oldest snapshot it has.
+  trim(through: number, options: Retried = {}): Promise<Trimmed> {
+    return this.write('POST', '/trim', { ...options, query: { through, epoch: this.epoch } });
   }
 }

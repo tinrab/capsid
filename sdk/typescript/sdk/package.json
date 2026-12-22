@@ -22,6 +22,10 @@
     "./guest": {
       "types": "./dist/guest/index.d.ts",
       "default": "./dist/guest/index.js"
+    },
+    "./protocol": {
+      "types": "./dist/protocol.d.ts",
+      "default": "./dist/protocol.js"
     }
   },
   "scripts": {

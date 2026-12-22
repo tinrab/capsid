@@ -26,25 +26,25 @@ export class Room {
 
   async fetch(request) {
     const url = new URL(request.url);
-    const name = url.searchParams.get("name") ?? "anonymous";
+    const name = url.searchParams.get('name') ?? 'anonymous';
     // The edge names the API key that let the request in, as `key=NAME`.
-    const caller = request.headers.get("capsid-caller")?.replace(/^key=/, "") ?? "public";
+    const caller = request.headers.get('capsid-caller')?.replace(/^key=/, '') ?? 'public';
 
-    if (request.headers.get("upgrade") === "websocket") {
+    if (request.headers.get('upgrade') === 'websocket') {
       const { response } = this.ctx.sockets.accept(request, {
         attachment: { name, caller },
       });
       this.#broadcast({ joined: name });
       return response;
     }
-    if (request.method === "GET" && url.pathname.endsWith("/history")) {
+    if (request.method === 'GET' && url.pathname.endsWith('/history')) {
       return Response.json(this.history());
     }
-    if (request.method === "POST" && url.pathname.endsWith("/messages")) {
+    if (request.method === 'POST' && url.pathname.endsWith('/messages')) {
       const posted = await this.#post(name, caller, (await request.text()).trim());
       return Response.json(posted, { status: posted.error ? 429 : 200 });
     }
-    return new Response("not found\n", { status: 404 });
+    return new Response('not found\n', { status: 404 });
   }
 
   async socketMessage(socket, data) {
@@ -60,22 +60,22 @@ export class Room {
   // Callers reach this by name, as `env.ROOMS.get(room).history()` or
   // `capsid.Durable("rooms", room).history.remote()` from Python.
   history() {
-    return this.ctx.storage.sql("SELECT id, name, text, at FROM messages ORDER BY id");
+    return this.ctx.storage.sql('SELECT id, name, text, at FROM messages ORDER BY id');
   }
 
   async alarm() {
-    this.ctx.storage.sql("DELETE FROM messages WHERE at < ?", Date.now() - this.keepMs);
-    const [oldest] = this.ctx.storage.sql("SELECT min(at) AS at FROM messages");
+    this.ctx.storage.sql('DELETE FROM messages WHERE at < ?', Date.now() - this.keepMs);
+    const [oldest] = this.ctx.storage.sql('SELECT min(at) AS at FROM messages');
     if (oldest.at !== null) this.ctx.alarm.set(oldest.at + this.keepMs);
   }
 
   async #post(name, caller, text) {
     const limit = await this.env.LIMITS.get(caller).take();
-    if (!limit.allowed) return { error: "too many messages", retry_ms: limit.retryMs };
+    if (!limit.allowed) return { error: 'too many messages', retry_ms: limit.retryMs };
 
     const at = Date.now();
     const [{ id }] = this.ctx.storage.sql(
-      "INSERT INTO messages (name, text, at) VALUES (?, ?, ?) RETURNING id",
+      'INSERT INTO messages (name, text, at) VALUES (?, ?, ?) RETURNING id',
       name,
       text,
       at,
@@ -102,13 +102,13 @@ export class RateLimit {
 
   take() {
     const now = Date.now();
-    const bucket = this.ctx.storage.get("bucket") ?? { tokens: this.perMinute, at: now };
+    const bucket = this.ctx.storage.get('bucket') ?? { tokens: this.perMinute, at: now };
     const refilled = ((now - bucket.at) * this.perMinute) / 60_000;
     const tokens = Math.min(this.perMinute, bucket.tokens + refilled);
     if (tokens < 1) {
       return { allowed: false, retryMs: Math.ceil(((1 - tokens) * 60_000) / this.perMinute) };
     }
-    this.ctx.storage.put("bucket", { tokens: tokens - 1, at: now });
+    this.ctx.storage.put('bucket', { tokens: tokens - 1, at: now });
     return { allowed: true };
   }
 }

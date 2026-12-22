@@ -5,8 +5,10 @@
 
 import { NotFound } from '../errors.ts';
 import type { CustomObject, PutFinalizer, PutStatus, Work } from '../generated/api.ts';
+import { MAX_WORK_WAIT_MS } from '../generated/constants.ts';
+import { segment } from '../route.ts';
+import { deadline, sleep } from '../time.ts';
 import type { Transport } from '../transport.ts';
-import { guest } from './index.ts';
 
 // What `reconcile` asks for, written once it returns.
 export interface ReconcileContext {
@@ -15,23 +17,28 @@ export interface ReconcileContext {
   release(name: string): void;
 }
 
-// The object, with `status`, `removing_since`, and `finalizers` filled in;
-// returns nothing, or the seconds after which to run it again.
+// Asks for `reconcile` to run again for the object after `after_ms`, as a
+// script's reconciler does.
+export interface Reconciled {
+  after_ms?: number;
+}
+
+// Gets the object with `status`, `removing_since`, and `finalizers` filled in.
 export type Reconcile = (
   object: CustomObject & { status: unknown; removing_since: number | null; finalizers: string[] },
   ctx: ReconcileContext,
-) => Promise<number | undefined | void> | number | undefined | void;
+) => void | Reconciled | Promise<void | Reconciled>;
 
-// The first wait after a failure and the longest, in milliseconds.
-const RETRY_MS = 1_000;
+// The first wait after a failure and the longest.
+const RETRY = 1;
 
-const MOST_RETRY_MS = 300_000;
+const MOST_RETRY = 300;
 
-// The longest one ask for work waits, as the gateway allows.
-const MAX_WAIT_MS = 10_000;
+// How much longer than its wait an ask for work may take.
+const ANSWER_TIME = 30;
 
 // How long a sandbox that doesn't hold the kind waits before it asks again.
-const STANDBY_WAIT_MS = 5_000;
+const STANDBY_WAIT = 5;
 
 interface Due {
   object: CustomObject;
@@ -39,18 +46,8 @@ interface Due {
   failures: number;
 }
 
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const finish = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', finish);
-      resolve();
-    };
-    const timer = setTimeout(finish, signal?.aborted ? 0 : ms);
-    signal?.addEventListener('abort', finish, { once: true });
-  });
-}
-
+// Runs `reconcile` and writes what it asked for; returns the seconds after
+// which to run it again.
 async function run(
   transport: Transport,
   kind: string,
@@ -66,7 +63,7 @@ async function run(
   let status: { value: unknown } | undefined;
   const finalize: string[] = [];
   const release: string[] = [];
-  const route = `/kinds/${encodeURIComponent(kind)}/objects/${found.id}`;
+  const route = `/kinds/${segment(kind)}/objects/${found.id}`;
   const again = await reconcile(object, {
     status: (value) => {
       status = { value };
@@ -94,7 +91,7 @@ async function run(
     }
     throw error;
   }
-  return typeof again === 'number' ? again * 1000 : undefined;
+  return again?.after_ms === undefined ? undefined : again.after_ms / 1000;
 }
 
 // The objects to reconcile, and those that run now: one run at a time for
@@ -146,12 +143,12 @@ class Runs {
       again = await this.reconcile(object);
     } catch (error) {
       console.error(`capsid: reconciling ${object.kind_name}/${object.name} failed: ${error}`);
-      again = Math.min(RETRY_MS * 2 ** failures, MOST_RETRY_MS);
+      again = Math.min(RETRY * 2 ** failures, MOST_RETRY);
       failed = failures + 1;
     }
     // A change that arrived meanwhile runs at once.
     if (again !== undefined && !this.due.has(object.id)) {
-      this.due.set(object.id, { object, at: Date.now() + again, failures: failed });
+      this.due.set(object.id, { object, at: deadline(again), failures: failed });
     }
   }
 
@@ -162,7 +159,7 @@ class Runs {
     if (this.busy.size < this.workers) {
       const times = [...this.due].filter(([id]) => !this.busy.has(id)).map(([, { at }]) => at);
       if (times.length > 0) {
-        waits.push(sleep(Math.max(0, Math.min(...times) - Date.now()), signal));
+        waits.push(sleep(Math.max(0, Math.min(...times) - Date.now()) / 1000, signal));
       }
     }
     await (waits.length > 0 ? Promise.race(waits) : new Promise(() => {}));
@@ -176,19 +173,18 @@ class Runs {
 export interface OperatorOptions {
   // How many objects run at once.
   workers?: number;
-  transport?: Transport;
   // Ends the loop once aborted.
   signal?: AbortSignal;
 }
 
 export async function operator(
+  transport: Transport,
   kind: string,
   reconcile: Reconcile,
   options: OperatorOptions = {},
 ): Promise<void> {
-  const transport = guest(options.transport);
   const signal = options.signal;
-  const route = `/kinds/${encodeURIComponent(kind)}/work`;
+  const route = `/kinds/${segment(kind)}/work`;
   const runs = new Runs(options.workers ?? 8, (object) => run(transport, kind, reconcile, object));
   let after: number | undefined;
   let more = false;
@@ -198,8 +194,8 @@ export async function operator(
   while (!stopped()) {
     const everything = resyncAt <= Date.now();
     const asked = transport.call<Work>('POST', route, {
-      body: { after, all: everything, wait_ms: more ? 0 : MAX_WAIT_MS },
-      timeoutMs: MAX_WAIT_MS + 30_000,
+      body: { after, all: everything, wait_ms: more ? 0 : MAX_WORK_WAIT_MS },
+      timeout: MAX_WORK_WAIT_MS / 1000 + ANSWER_TIME,
       signal,
     });
     let work: Work;
@@ -208,7 +204,7 @@ export async function operator(
     } catch (error) {
       if (!stopped()) {
         console.error(`capsid: asking for the objects of kind ${kind} failed: ${error}`);
-        await sleep(STANDBY_WAIT_MS, signal);
+        await sleep(STANDBY_WAIT, signal);
       }
       continue;
     }
@@ -216,7 +212,7 @@ export async function operator(
       after = undefined;
       resyncAt = 0;
       runs.clear();
-      await sleep(STANDBY_WAIT_MS, signal);
+      await sleep(STANDBY_WAIT, signal);
       continue;
     }
     if (everything) {

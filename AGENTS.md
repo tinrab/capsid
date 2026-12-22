@@ -38,7 +38,7 @@ Run Python through `uv`; the justfile does this for every script.
 | Every acceptance suite, after building fixtures                                                           | `just test-all <report-dir>` (`--only <suite or group>`)                          |
 | Build the root-capable test VM, then drive it                                                             | `just vm-build`, `just vm up`, `just vm run <recipe>`                             |
 | Repository syntax rules                                                                                   | `cargo xtask no-slop` (`--fix`, `--fix-dry-run`, `-p <crate>`)                    |
-| The API's JSON Schema for the TypeScript SDK                                                              | `cargo xtask api-schema` (`--check`), then `pnpm --filter @capsidjs/sdk generate` |
+| The API's JSON Schema for the TypeScript SDK, and the constants both SDKs share with the model            | `cargo xtask api-schema` (`--check`), then `pnpm --filter @capsidjs/sdk generate` |
 
 - `just --list` describes every recipe; the acceptance suites live in `scripts/test_*.py`.
 - `just lint` runs `scripts/dev.py` first, which checks formatting, the local links in every Markdown file (`scripts/check_docs.py`), and Ruff, then `cargo xtask no-slop`, then `cargo xtask api-schema --check`; when `pnpm` is on the path, it checks that the TypeScript SDK's generated types match the schema and runs the workspace's lint, typecheck, and format check; Clippy comes last.
@@ -241,15 +241,15 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `scripts/`: fixture builders, the suite runner, and the acceptance suites with their shared modules.
 - `nix/`: the test VM.
 - `sdk/python`: the Python SDK, the `capsid` package.
-- `sdk/typescript`: the TypeScript packages published under `@capsidjs`: `sdk`, the client of the HTTP API with `@capsidjs/sdk/guest` for programs in a sandbox, whose types `scripts/generate.ts` writes from `schema/api.json`; `testing`, a fake daemon on a Unix socket that the SDK's tests run against, and ledgers kept in memory for the tests of a `Replica`; and `script`, the types of a script's handlers, `env`, and `ctx`.
-  They are ESM with no runtime dependencies, built with `tsc` and tested with `node --test`.
-- The root is a pnpm and Turborepo workspace of `www/docs`, the packages in `sdk/typescript`, and `examples/scripts/typed`; run `pnpm install`, `pnpm build`, `pnpm lint`, `pnpm typecheck`, and `pnpm test` from the root.
+- `sdk/typescript`: the TypeScript packages published under `@capsidjs`: `sdk`, the client of the HTTP API with `@capsidjs/sdk/guest` for programs in a sandbox and `@capsidjs/sdk/protocol` for fakes that answer it, whose types `scripts/generate.ts` writes from `schema/api.json`; `testing`, a fake daemon on a Unix socket that the SDK's tests run against, and ledgers kept in memory for the tests of a `Replica`; and `script`, the types of a script's handlers, `env`, and `ctx`.
+  They are ESM with no runtime dependencies, built with `tsc` and tested with `node --test`; their compiler, lint, and format settings are in `sdk/typescript` itself.
+- The root is a pnpm and Turborepo workspace of `www/docs`, the packages in `sdk/typescript`, `examples/databases`, and `examples/scripts/typed`; run `pnpm install`, `pnpm build`, `pnpm lint`, `pnpm typecheck`, and `pnpm test` from the root.
   Node and pnpm come from the host.
   `www/docs` is the documentation site, built with Fumadocs on TanStack Start; its pages are MDX files in `www/docs/content/docs`, and `pnpm lint` (Oxlint), `pnpm format` (Oxfmt), and `pnpm typecheck` check it.
   It has tabs for getting started and concepts, guides, reference, and architecture; `www/docs/README.md` says what belongs in each and how to write it.
   When a change alters a command, a manifest field, a limit, or how a part works, update its pages in the same change.
   `pnpm deploy:production` deploys it with Alchemy to a Cloudflare Worker at `capsid.rabzelj.com`, as `www/docs/README.md` describes.
-- `xtask`: the `no-slop` checker, and `api-schema`, which writes the JSON Schema of the API types that `capsid-model` and `capsid-protocol` derive behind their `schema` feature; it is a workspace member but not a default member, so plain cargo commands skip it.
+- `xtask`: the `no-slop` checker, and `api-schema`, which writes the JSON Schema of the API types that `capsid-model` and `capsid-protocol` derive behind their `schema` feature, and the constants that both SDKs share with them; it is a workspace member but not a default member, so plain cargo commands skip it.
 - Dependency versions are declared only in the root `[workspace.dependencies]`, and members use `x.workspace = true`; lints also live at the root.
   `xtask` declares the dependencies only it uses itself.
 

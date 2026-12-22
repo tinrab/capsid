@@ -10,11 +10,13 @@ export type Handler = (
   response: http.ServerResponse,
 ) => unknown;
 
-// Serves `handler` on a Unix socket in a new directory for the length of
-// `run`, which gets a transport to it.
-export async function served(handler: Handler, run: (transport: Transport) => Promise<void>) {
-  const directory = await mkdtemp(join(tmpdir(), 'capsid-sdk-'));
-  const socket = join(directory, 'api.sock');
+// Answers with `handler` for the length of `run`, on the Unix socket given or
+// else on a loopback port, whose URL `run` gets.
+export async function listening(
+  handler: Handler,
+  socket: string | undefined,
+  run: (url: string) => Promise<void>,
+) {
   const server = http.createServer(async (request, response) => {
     const chunks: Buffer[] = [];
     for await (const chunk of request) {
@@ -30,12 +32,25 @@ export async function served(handler: Handler, run: (transport: Transport) => Pr
       response,
     );
   });
-  await new Promise<void>((resolve) => server.listen(socket, resolve));
+  const address = socket === undefined ? { host: '127.0.0.1', port: 0 } : { path: socket };
+  await new Promise<void>((resolve) => server.listen(address, resolve));
   try {
-    await run(new Transport({ socket, prefix: '/v1' }));
+    const bound = server.address();
+    await run(typeof bound === 'object' ? `http://127.0.0.1:${bound?.port}` : '');
   } finally {
     server.closeAllConnections();
     server.close();
+  }
+}
+
+// Serves `handler` on a Unix socket in a new directory for the length of
+// `run`, which gets a transport to it.
+export async function served(handler: Handler, run: (transport: Transport) => Promise<void>) {
+  const directory = await mkdtemp(join(tmpdir(), 'capsid-sdk-'));
+  const socket = join(directory, 'api.sock');
+  try {
+    await listening(handler, socket, () => run(new Transport({ socket, prefix: '/v1' })));
+  } finally {
     await rm(directory, { recursive: true, force: true });
   }
 }

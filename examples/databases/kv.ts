@@ -1,6 +1,6 @@
 // A key-value store whose replicas keep their data only in memory, following
-// the `kv` ledger, or `KV_LEDGER`. A replica that starts, on any worker, reads the latest
-// snapshot and the entries after it, so the store keeps no volume.
+// the `kv` ledger, or `KV_LEDGER`. A replica that starts, on any worker, reads
+// the latest snapshot and the entries after it, so the store keeps no volume.
 //
 // The replica that holds the ledger's claim takes writes; another forwards a
 // write to it through the private network's holder name, `holder.kv`. A
@@ -17,17 +17,17 @@
 //   GET /role            holder or follower
 //   POST /crash          ends the process at once
 
-import http from "node:http";
+import http from 'node:http';
 
-import { Ledger, NotHolder, Replica } from "@capsidjs/sdk/guest";
-import type { Entry, Snapshot, State } from "@capsidjs/sdk/guest";
+import { NotHolder, guest } from '@capsidjs/sdk/guest';
+import type { Entry, Snapshot, State } from '@capsidjs/sdk/guest';
 
 const PORT = 8080;
-const LEDGER = process.env.KV_LEDGER ?? "kv";
-const HOLDER = process.env.KV_HOLDER ?? "holder.kv";
-const SNAPSHOT_EVERY = Number(process.env.KV_SNAPSHOT_EVERY ?? "1000");
+const LEDGER = process.env.KV_LEDGER ?? 'kv';
+const HOLDER = process.env.KV_HOLDER ?? 'holder.kv';
+const SNAPSHOT_EVERY = Number(process.env.KV_SNAPSHOT_EVERY ?? '1000');
 // Marks a write another replica forwarded, which isn't forwarded again.
-const FORWARDED = "x-kv-forwarded";
+const FORWARDED = 'x-kv-forwarded';
 
 class Memory implements State {
   index = 0;
@@ -40,7 +40,7 @@ class Memory implements State {
 
   apply(entries: Entry[]): void {
     for (const entry of entries) {
-      if (entry.kind === "data") {
+      if (entry.kind === 'data') {
         const write = JSON.parse(entry.data.toString()) as { key: string; value: string };
         this.items.set(write.key, write.value);
       }
@@ -60,19 +60,17 @@ class Memory implements State {
 }
 
 const memory = new Memory();
-const replica = await new Replica(new Ledger(LEDGER), memory, {
-  snapshotEvery: SNAPSHOT_EVERY,
-}).start();
+const replica = await guest().replica(LEDGER, memory, { snapshotEvery: SNAPSHOT_EVERY }).start();
 // A replica is ready once it holds every write acknowledged before it began.
 let ready = false;
-void replica.barrier(300).then(() => {
+void replica.barrier({ timeout: 300 }).then(() => {
   ready = true;
 });
 
-function reply(response: http.ServerResponse, status: number, body = "", index?: number) {
+function reply(response: http.ServerResponse, status: number, body = '', index?: number) {
   const headers: Record<string, string> = {};
   if (index !== undefined) {
-    headers["x-kv-index"] = String(index);
+    headers['x-kv-index'] = String(index);
   }
   response.writeHead(status, headers);
   response.end(body);
@@ -93,14 +91,14 @@ function forward(key: string, value: string): Promise<{ status: number; text: st
       {
         host: HOLDER,
         port: PORT,
-        method: "PUT",
+        method: 'PUT',
         path: `/${encodeURIComponent(key)}`,
-        headers: { [FORWARDED]: "1" },
+        headers: { [FORWARDED]: '1' },
       },
       async (response) =>
         resolve({ status: response.statusCode ?? 502, text: await body(response) }),
     );
-    sent.on("error", reject);
+    sent.on('error', reject);
     sent.end(value);
   });
 }
@@ -117,19 +115,19 @@ async function put(request: http.IncomingMessage, response: http.ServerResponse,
   }
   if (request.headers[FORWARDED] !== undefined) {
     // The holder moved after the name led here; the client tries again.
-    return reply(response, 503, "this replica no longer holds the ledger");
+    return reply(response, 503, 'this replica no longer holds the ledger');
   }
   try {
     const answer = await forward(key, value);
     return reply(response, answer.status, answer.text, Number(answer.text) || undefined);
   } catch {
-    return reply(response, 503, "no replica holds the ledger now");
+    return reply(response, 503, 'no replica holds the ledger now');
   }
 }
 
 async function get(response: http.ServerResponse, key: string, index: number, fresh: boolean) {
   await (fresh ? replica.barrier() : replica.waitFor(index));
-  if (key === "") {
+  if (key === '') {
     return reply(response, 200, JSON.stringify(Object.fromEntries(memory.items)));
   }
   const value = memory.items.get(key);
@@ -138,24 +136,24 @@ async function get(response: http.ServerResponse, key: string, index: number, fr
 
 http
   .createServer((request, response) => {
-    const url = new URL(request.url ?? "/", "http://kv");
+    const url = new URL(request.url ?? '/', 'http://kv');
     const key = decodeURIComponent(url.pathname.slice(1));
     const work = async () => {
-      if (request.method === "GET" && key === "health") {
-        return reply(response, ready ? 200 : 503, ready ? "ok" : "catching up");
+      if (request.method === 'GET' && key === 'health') {
+        return reply(response, ready ? 200 : 503, ready ? 'ok' : 'catching up');
       }
-      if (request.method === "GET" && key === "role") {
-        return reply(response, 200, replica.holding ? "holder" : "follower");
+      if (request.method === 'GET' && key === 'role') {
+        return reply(response, 200, replica.holding ? 'holder' : 'follower');
       }
-      if (request.method === "POST" && key === "crash") {
+      if (request.method === 'POST' && key === 'crash') {
         process.exit(1);
       }
-      if (request.method === "PUT") {
+      if (request.method === 'PUT') {
         return put(request, response, key);
       }
-      if (request.method === "GET") {
-        const index = Number(url.searchParams.get("index") ?? "0");
-        return get(response, key, index, url.searchParams.has("fresh"));
+      if (request.method === 'GET') {
+        const index = Number(url.searchParams.get('index') ?? '0');
+        return get(response, key, index, url.searchParams.has('fresh'));
       }
       return reply(response, 405);
     };

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { NotFound } from '../src/errors.ts';
-import { operator } from '../src/guest/index.ts';
+import { Guest } from '../src/guest/index.ts';
 import { type Handler, json, served } from './server.ts';
 
 function counter(id: string) {
@@ -46,14 +46,14 @@ test('test_an_operator_reconciles_the_objects_of_its_kind_and_writes_what_it_ask
       }
     },
     (transport) =>
-      operator(
+      new Guest(transport).operator(
         'counter',
         (found, ctx) => {
           assert.equal(found.removing_since, null);
           ctx.finalize('counter');
           ctx.status({ count: (found.spec as { count: number }).count });
         },
-        { transport, signal: stop.signal },
+        { signal: stop.signal },
       ),
   );
   assert.deepEqual(written, [
@@ -69,7 +69,7 @@ test('test_an_operator_with_more_objects_than_workers_asks_once_while_they_run',
   const ran: string[] = [];
   const stop = new AbortController();
   await served(work([counter('a'), counter('b'), counter('c')], asked), (transport) =>
-    operator(
+    new Guest(transport).operator(
       'counter',
       async (found) => {
         await new Promise((resolve) => setTimeout(resolve, 30));
@@ -78,7 +78,7 @@ test('test_an_operator_with_more_objects_than_workers_asks_once_while_they_run',
           stop.abort();
         }
       },
-      { transport, workers: 1, signal: stop.signal },
+      { workers: 1, signal: stop.signal },
     ),
   );
   assert.deepEqual(ran, ['a', 'b', 'c']);
@@ -90,7 +90,7 @@ test('test_an_operator_runs_again_after_its_reconcile_finds_something_missing', 
   let runs = 0;
   const stop = new AbortController();
   await served(work([counter('a')], []), (transport) =>
-    operator(
+    new Guest(transport).operator(
       'counter',
       () => {
         runs += 1;
@@ -98,9 +98,9 @@ test('test_an_operator_runs_again_after_its_reconcile_finds_something_missing', 
           stop.abort();
           return;
         }
-        throw new NotFound('not_found', 'no such child');
+        throw new NotFound('no such child');
       },
-      { transport, signal: stop.signal },
+      { signal: stop.signal },
     ),
   );
   assert.equal(runs, 2);

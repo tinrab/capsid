@@ -38,7 +38,7 @@ test('test_the_sandbox_example', async () => {
   const [copy] = await sandbox.fork(['scratch-copy']);
   await copy.remove();
   await sandbox.remove();
-  assert.deepEqual(await client.sandboxes(), []);
+  assert.deepEqual(await Array.fromAsync(client.sandboxes()), []);
 });
 
 test('test_the_functions_example', async () => {

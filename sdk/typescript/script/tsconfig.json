@@ -1,17 +1,1 @@
-{
-  "include": ["src", "test", "scripts"],
-  "compilerOptions": {
-    "strict": true,
-    "module": "NodeNext",
-    "moduleResolution": "NodeNext",
-    "target": "ES2023",
-    "lib": ["ES2023"],
-    "types": ["node"],
-    "isolatedModules": true,
-    "verbatimModuleSyntax": true,
-    "erasableSyntaxOnly": true,
-    "rewriteRelativeImportExtensions": true,
-    "skipLibCheck": true,
-    "noEmit": true
-  }
-}
+{ "extends": "../tsconfig.json" }

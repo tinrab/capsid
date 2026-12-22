@@ -38,7 +38,7 @@ def tree_digest(*roots):
     for root in map(Path, roots):
         paths = [root] if root.is_file() else root.rglob("*")
         for path in sorted(p for p in paths if p.is_file()):
-            if "__pycache__" in path.parts:
+            if {"__pycache__", "node_modules"} & set(path.parts):
                 continue
             hasher.update(str(path.relative_to(REPO)).encode() + b"\0")
             hasher.update(digest(path).encode())

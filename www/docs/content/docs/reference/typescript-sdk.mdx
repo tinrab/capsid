@@ -13,6 +13,7 @@ Three packages under `@capsidjs` cover TypeScript:
 
 Each is ESM only, has no runtime dependencies, and needs Node 22.18 or later.
 The request and reply types come from the Rust model, so a field that the API adds appears in the SDK's types with the release that adds it.
+Every duration that a method takes or an option names is in seconds; a record of the API keeps its own `_ms` fields.
 
 ## Connecting
 
@@ -70,23 +71,25 @@ await sandbox.remove();
 | `labels`      | none          | Labels its worker must have                                        |
 | `spec`        | none          | Any other field of the [run](/docs/reference/manifest), which wins |
 
-`client.sandbox(name)` names a sandbox that runs already.
+`client.sandbox(name)` names a sandbox that runs already, and `client.sandboxes()` yields the record of each.
 
-| Method                       | Does                                                                                                    |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `exec(argv, options)`        | Runs a command and returns `exitCode`, `outcome`, `stdout`, and `stderr`                                |
-| `spawn(argv, options)`       | Starts a command and returns a `Process`, whose `attach(offset)` and `wait(offset)` reach it later      |
-| `shell(argv, options)`       | Starts a command with its input open and returns its `Session`                                          |
-| `fs`                         | `stat`, `list`, `read`, `write`, `chmod`, `mkdir`, `remove`, and `rename`, each on one path             |
-| `logs(offset, wait)`         | The main process's output from `offset`, and where the next read starts                                 |
-| `follow(offset)`             | The main process's output as it comes, until it stops                                                   |
-| `checkpoint(options)`        | A `Checkpoint` of its memory and disks; it goes on running unless `keepRunning` is `false`              |
-| `fork(names)`                | New sandboxes from a checkpoint of this one, running once this returns; the checkpoint is removed after |
-| `inspect()`, `waitRunning()` | Its instance record, now or once it runs                                                                |
-| `stop()`, `remove()`         | Stops it, or removes it with its disk; removing one that is gone is no error                            |
+| Method                                  | Does                                                                                                       |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `exec(argv, options)`                   | Runs a command and returns `exitCode`, `outcome`, `stdout`, and `stderr`                                   |
+| `spawn(argv, options)`                  | Starts a command and returns a `Process`, whose `attach({ offset })` and `wait({ offset })` reach it later |
+| `shell(argv, options)`                  | Starts a command with its input open and returns its `Session`                                             |
+| `fs`                                    | The files, as below                                                                                        |
+| `logs({ offset, wait })`                | The main process's output from `offset` as `text`, and where the `next` read starts                        |
+| `follow({ offset })`                    | The main process's output as it comes, until it stops                                                      |
+| `checkpoint(options)`                   | A `Checkpoint` of its memory and disks; it goes on running unless `keepRunning` is `false`                 |
+| `fork(names)`                           | New sandboxes from a checkpoint of this one, running once this returns; the checkpoint is removed after    |
+| `inspect()`, `waitRunning({ timeout })` | Its instance record, now or once it runs                                                                   |
+| `stop()`, `remove()`                    | Stops it, or removes it with its disk; removing one that is gone is no error                               |
 
 `exec` takes `input`, written to standard input which then ends; `env`, `workdir`, and `user`; `tty`, a terminal's `rows` and `columns`; and `timeout` in seconds, after which the command gets SIGTERM and `exec` throws `TimedOut`.
 A command keeps running when the caller detaches or its connection drops.
+
+`fs` works on one path at a time: `stat(path, { follow })`, `list(path)`, which yields the entries of a directory, `read(path, { offset, length })`, `write(path, data, { append, mode })`, `chmod(path, mode)`, `mkdir(path, { parents })`, `remove(path, { recursive, missingOk })`, and `rename(from, to)`.
 Files move in pieces of 1 MiB, each a request of its own, so `write` with `append` stats the file first, or what a link leads to.
 
 A `Session` speaks the `capsid-exec-v1` protocol over one connection: `write(data)`, `end()`, `resize(size)`, and `signal(number)` go to the command, and `events()` yields its output as `{ stderr, bytes }` and returns how it exited.
@@ -107,8 +110,8 @@ console.log(await call.result());
 A function is called with JSON: positional `args`, and `kwargs` and `method` as options, which a [Python function](/docs/reference/python-sdk#functions) gets as its arguments.
 A result of a JSON call comes back as JSON.
 A value over 1 MiB goes in parts of 1 MiB, up to 100.
-What the function raises, a timeout, a cancelled call, and an expired result throw a `CallError`, whose `kind` is `raised`, `timed_out`, `cancelled`, or `expired`, and whose `details` hold the function's `type`, `message`, and `traceback`.
-`client.call(id)` names a call another process spawned; it has `result(timeout)`, `done()`, and `cancel()`.
+A call that ends without returning throws a `CallError`, whose `kind` is `raised`, `timed_out`, `failed`, `cancelled`, or `expired`; the `details` of one that raised hold the function's `type`, `message`, and `traceback`.
+`client.call(id)` names a call another process spawned; it has `inspect()`, `result({ timeout })`, which throws `TimedOut` when the call goes on for longer, `done()`, and `cancel()`.
 
 ## Objects and events
 
@@ -126,62 +129,84 @@ for await (const event of client.events({ kinds: ['object'] })) {
 
 ## Projects, tokens, and access
 
-| Method                                       | Does                                                                        |
-| -------------------------------------------- | --------------------------------------------------------------------------- |
-| `createProject(path, options)`, `projects()` | Creates a project below the current one, or lists them                      |
-| `createToken(name, options)`                 | A token with `role` on an object; its `bearer` is shown only here           |
-| `tokens()`, `revokeToken(name)`              |                                                                             |
-| `grant(role, object, subject, options)`      | Grants a [role](/docs/reference/roles), for `ttl` seconds or until revoked  |
-| `revoke(role, object, subject)`, `access()`  |                                                                             |
-| `usage(options)`                             | Usage totals, grouped `by` meter, owner, function, gpu, tag, hour, or child |
-| `whoami()`                                   | Who the client acts as, and its roles                                       |
-| `request(method, route, body, query)`        | Any other route of the API, such as `request('GET', '/volumes')`            |
+| Method                                       | Does                                                                                                                                 |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `createProject(path, options)`, `projects()` | Creates a project below the current one, or lists them                                                                               |
+| `createToken(name, options)`                 | A token with `role` on an object; its `bearer` is shown only here                                                                    |
+| `tokens()`, `revokeToken(name)`              |                                                                                                                                      |
+| `grant(role, object, subject, options)`      | Grants a [role](/docs/reference/roles), for `ttl` seconds or until revoked                                                           |
+| `revoke(role, object, subject)`, `access()`  |                                                                                                                                      |
+| `usage(options)`                             | Usage totals, grouped `by` meter, owner, function, gpu, tag, hour, or child, between `from` and `to` in seconds since the Unix epoch |
+| `whoami()`                                   | Who the client acts as, and its roles                                                                                                |
+| `request(method, route, body, query)`        | Any other route of the API, such as `request('GET', '/volumes')`                                                                     |
 
 ## Errors
 
-A failure of the API throws a `CapsidError` of its category's class: `InvalidInput`, `NotFound`, `Conflict`, `PreconditionFailed`, `Busy`, `QuotaExceeded`, `StorageFull`, `PermissionDenied`, `Unauthenticated`, `TimedOut`, `Unsupported`, or `Internal`.
+Every failure throws a `CapsidError` of its category's class: `InvalidInput`, `NotFound`, `Conflict`, `PreconditionFailed`, `Busy`, `QuotaExceeded`, `StorageFull`, `PermissionDenied`, `Unauthenticated`, `TimedOut`, `Unsupported`, or `Internal`.
 Each has `category`, `reason`, the HTTP `status`, and `details` with the failure's other fields.
+A request that gets no answer throws `Busy`, or `TimedOut` when it waited too long, without a `status`.
+`CallError` is an `Internal`, and the guest API's `UnknownOutcome` and `NotHolder` are a `TimedOut` and a `Conflict`.
 The names are those of the [Python SDK](/docs/reference/python-sdk#connection-and-errors).
 
 ## Inside a sandbox
 
-`@capsidjs/sdk/guest` has the [guest API](/docs/reference/guest-api) of the sandbox the program runs in, as `capsid.guest` does in Python: `identity`, `token`, `certificate`, `result`, `brokers`, `events`, `lifecycle`, `hold`, `handedOver`, `service` and `follow`, `spawn` and `children` with their `Child`, `operator`, `Ledger`, `Replica`, and `Bucket` with `buckets`.
+`guest()` from `@capsidjs/sdk/guest` is the [guest API](/docs/reference/guest-api) of the sandbox the program runs in, as `capsid.guest` is in Python:
+
+| Method                                                          | Does                                                          |
+| --------------------------------------------------------------- | ------------------------------------------------------------- |
+| `identity()`, `token(audience, { lifetime })`, `certificate()`  | Who the sandbox is, and proofs of it for others               |
+| `result(data)`                                                  | Posts the attempt's result                                    |
+| `brokers()`, `broker(name)`                                     | The broker routes, or one route's URL                         |
+| `events(options)`, `lifecycle(options)`                         | The project's events, and the sandbox's own, forever          |
+| `hold(seconds)`, `handedOver()`                                 | Keeps the sandbox awake, and answers a `stopping` event       |
+| `service(name)`, `followService(service)`                       | A private service, now or each time its ready backends change |
+| `spawn(definition, { requestId })`, `children()`, `child(name)` | Starts a child, lists them, or names one as a `Child`         |
+| `ledger(name)`, `replica(name, state, options)`                 | A `Ledger`, and a `Replica` that follows one                  |
+| `bucket(name)`, `buckets()`                                     | A `Bucket`, and the names of those bound                      |
+| `operator(kind, reconcile, options)`                            | Reconciles the objects of a kind                              |
+
+A `Child` has `inspect({ wait })`, `wait()`, `result({ replica, attempt })`, `logs(options)`, `follow({ replica, offset })`, `exec(argv, options)`, and `remove()`.
 
 ```ts
-import { operator } from '@capsidjs/sdk/guest';
+import { guest } from '@capsidjs/sdk/guest';
 
-await operator('counter', async (object, ctx) => {
+await guest().operator('counter', async (object, ctx) => {
   ctx.status({ seen: object.spec });
-  return 60;
+  return { after_ms: 60_000 };
 });
 ```
 
-`Ledger` and `Bucket` have the methods of the [Python SDK's](/docs/reference/python-sdk#ledgers), in camel case, with options in an object:
+`operator` reconciles the objects of a kind whose `workload` names this sandbox's workload, as [Run an operator in a sandbox](/docs/guides/run-an-operator-in-a-sandbox) describes, with up to `workers` objects at once, 8 by default, until `signal` aborts.
+`reconcile` gets the object and a `ctx` with `status`, `finalize`, and `release`, and returns nothing, or `{ after_ms }` to run again after that long, as a script's reconciler does.
+
+`Ledger` and `Bucket` have the operations of the [Python SDK's](/docs/reference/python-sdk#ledgers), in camel case, with everything optional in an object:
 
 ```ts
-import { Bucket, Ledger } from '@capsidjs/sdk/guest';
+import { guest } from '@capsidjs/sdk/guest';
 
-const events = new Ledger('events');
-await events.claim();
-await events.append(['first', 'second']);
-for await (const item of events.follow()) {
+const events = guest().ledger('events');
+const { epoch } = await events.claim();
+const { start, end } = await events.append(['first', 'second']);
+for await (const item of events.follow({ from: start })) {
   if ('snapshot' in item) continue;
-  console.log(item.index, item.data.toString());
+  console.log(epoch, item.index, item.data.toString());
+  if (item.index === end) break;
 }
 
-const reports = new Bucket('reports');
+const reports = guest().bucket('reports');
 const written = await reports.put('summary.json', '{}', { contentType: 'application/json' });
-await events.putSnapshotObjects(2, [{ bucket: 'reports', key: written.key, etag: written.etag }]);
+await events.putSnapshotObjects(end, [{ bucket: 'reports', key: written.key, etag: written.etag }]);
 ```
 
 A `Ledger` keeps the epoch after `claim` and sends it with later writes, and retries a 503, a 504, or a dropped connection under the write's request ID for 30 seconds before it throws `UnknownOutcome`.
+`claim` and `release` answer `{ epoch, index }`, and `trim` answers `{ first }`, the first index the ledger keeps.
 
-`Replica` follows a ledger into a state as the [Python SDK's](/docs/reference/python-sdk#ledgers) does, with the same four methods on the state, each of which may return a promise:
+A `Replica` follows a ledger into a state as the [Python SDK's](/docs/reference/python-sdk#ledgers) does, with the same four methods on the state, each of which may return a promise:
 
 ```ts
-import { Ledger, NotHolder, Replica } from '@capsidjs/sdk/guest';
+import { guest, NotHolder } from '@capsidjs/sdk/guest';
 
-const replica = await new Replica(new Ledger('kv'), state, { snapshotEvery: 1000 }).start();
+const replica = await guest().replica('kv', state, { snapshotEvery: 1000 }).start();
 try {
   const index = await replica.propose([JSON.stringify({ key: 'a', value: '1' })]);
   await replica.waitFor(index);
@@ -193,9 +218,6 @@ try {
 
 `replica.writing(async (writer) => ...)` runs a function as the holder, caught up, so `writer.append(entries)` appends right after the state's last entry, or after the writer's own append before it.
 `start()` releases the claim and exits on SIGTERM; `close()` releases it and stops.
-
-`operator(kind, reconcile, options)` reconciles the objects of a kind whose `workload` names this sandbox's workload, as [Run an operator in a sandbox](/docs/guides/run-an-operator-in-a-sandbox) describes, with up to `workers` objects at once, 8 by default, until `signal` aborts.
-`reconcile` gets the object and a `ctx` with `status`, `finalize`, and `release`, and returns the seconds after which to run it again, or nothing.
 
 ## Testing
 
@@ -217,7 +239,7 @@ Objects, events, tokens, and grants are kept as given, with no reconciler and no
 `capsid-fake-daemon [SOCKET]` serves one from the command line and prints its socket.
 
 `new FakeLedgers(names, { seed })` keeps ledgers in memory with the guest API's rules, as `capsid.testing.FakeLedgers` does in Python.
-`ledgers.transport(sandbox)` gives a transport to pass to `Ledger`, and `stop(sandbox)` tells a sandbox `stopping`.
+`ledgers.guest(sandbox)` gives that sandbox's guest API, with `ledger` and `replica`, and `stop(sandbox)` tells a sandbox `stopping`.
 With a seed, it also answers 503 and 504, with and without the write taking effect, takes the claim away, and trims to a snapshot, the same way each time for the same seed.
 
 ## Scripts in TypeScript

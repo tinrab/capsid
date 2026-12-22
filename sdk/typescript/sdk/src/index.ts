@@ -1,7 +1,22 @@
 export { Client, type EventsOptions, Objects } from './client.ts';
 export type { ConnectOptions } from './connect.ts';
-export * from './errors.ts';
-export { Call, CallError, RemoteFunction } from './functions.ts';
+export {
+  Busy,
+  CapsidError,
+  Conflict,
+  type FailureOptions,
+  Internal,
+  InvalidInput,
+  NotFound,
+  PermissionDenied,
+  PreconditionFailed,
+  QuotaExceeded,
+  StorageFull,
+  TimedOut,
+  Unauthenticated,
+  Unsupported,
+} from './errors.ts';
+export { Call, type CallEnd, CallError, RemoteFunction } from './functions.ts';
 export type * from './generated/api.ts';
 export {
   Checkpoint,
@@ -13,4 +28,3 @@ export {
   Sandbox,
 } from './sandbox.ts';
 export { type Output, Session } from './session.ts';
-export { type Request, type Server, type Target, Transport } from './transport.ts';

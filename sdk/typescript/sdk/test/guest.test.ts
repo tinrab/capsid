@@ -1,15 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { Busy, CapsidError } from '../src/errors.ts';
-import {
-  Bucket,
-  ENTRIES,
-  Ledger,
-  SNAPSHOT_OBJECTS,
-  decodeFrames,
-  encodeFrames,
-} from '../src/guest/index.ts';
+import { Busy, Conflict, InvalidInput } from '../src/errors.ts';
+import { decodeFrames, encodeFrames } from '../src/frame.ts';
+import { LEDGER_ENTRIES_TYPE, SNAPSHOT_OBJECTS_TYPE } from '../src/generated/constants.ts';
+import { Guest } from '../src/guest/index.ts';
 import { json, served } from './server.ts';
 
 const WRITER = { kind: 'attempt', instance: 'i', attempt: 'a' } as const;
@@ -32,7 +27,7 @@ test('test_a_ledger_keeps_its_claim_retries_a_busy_write_and_reads_frames', asyn
           busy -= 1;
           return json(response, 503, { failure: 'busy', reason: 'the ledger is moving' });
         }
-        assert.equal(headers['content-type'], ENTRIES);
+        assert.equal(headers['content-type'], LEDGER_ENTRIES_TYPE);
         assert.equal(url.searchParams.get('epoch'), String(epoch));
         const start = entries.length + 1;
         entries.push(...decodeFrames(body));
@@ -55,12 +50,12 @@ test('test_a_ledger_keeps_its_claim_retries_a_busy_write_and_reads_frames', asyn
             size_bytes: data.byteLength,
           })),
         };
-        response.writeHead(200, { 'content-type': ENTRIES });
+        response.writeHead(200, { 'content-type': LEDGER_ENTRIES_TYPE });
         return response.end(encodeFrames([Buffer.from(JSON.stringify(head)), ...page]));
       }
       if (route === 'GET /v1/ledgers/tasks/snapshots/latest') {
         response.writeHead(200, {
-          'content-type': SNAPSHOT_OBJECTS,
+          'content-type': SNAPSHOT_OBJECTS_TYPE,
           'x-capsid-snapshot-index': '2',
           'x-capsid-snapshot-digest': 'sha256:00',
         });
@@ -72,8 +67,9 @@ test('test_a_ledger_keeps_its_claim_retries_a_busy_write_and_reads_frames', asyn
       json(response, 404, { failure: 'not_found', reason: route });
     },
     async (transport) => {
-      const tasks = new Ledger('tasks', transport);
-      assert.equal(await tasks.claim(), 2);
+      const tasks = new Guest(transport).ledger('tasks');
+      await assert.rejects(tasks.release(), InvalidInput);
+      assert.deepEqual(await tasks.claim(), { epoch: 2, index: 1 });
       const appended = await tasks.append(['first', Buffer.from('second')]);
       assert.deepEqual(appended, { start: 1, end: 2, tail: 3, epoch: 2 });
       assert.equal(requests.length, 2);
@@ -88,7 +84,7 @@ test('test_a_ledger_keeps_its_claim_retries_a_busy_write_and_reads_frames', asyn
       assert.equal(snapshot.index, 2);
       assert.equal(snapshot.objects, true);
       await assert.rejects(tasks.release(), (error: Error) => {
-        assert.ok(error instanceof CapsidError && !(error instanceof Busy));
+        assert.ok(error instanceof Conflict && !(error instanceof Busy));
         assert.equal(error.details.epoch, 9);
         return true;
       });
@@ -136,7 +132,7 @@ test('test_a_bucket_puts_with_its_conditions_and_lists_a_page_at_a_time', async 
       json(response, 404, { failure: 'not_found', reason: route });
     },
     async (transport) => {
-      const reports = new Bucket('reports', transport);
+      const reports = new Guest(transport).bucket('reports');
       const put = await reports.put('a', 'one', { metadata: { owner: 'x' } });
       assert.equal(put.etag, '"1"');
       assert.deepEqual(put.metadata, { owner: 'x' });

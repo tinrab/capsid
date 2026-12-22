@@ -1,18 +1,9 @@
 import type { Duplex } from 'node:stream';
 
 import { Internal } from './errors.ts';
+import { encodeFrame, readFrames } from './frame.ts';
 import type { ExitOutcome, SessionEvent, SessionInput, Size } from './generated/api.ts';
-
-// The protocol of an attached command, as `capsid_host::net::http::EXEC_PROTOCOL`.
-export const EXEC_PROTOCOL = 'capsid-exec-v1';
-
-// A frame's length is a big-endian u32 before its JSON, at most 64 KiB.
-const MAX_FRAME_BYTES = 64 * 1024;
-
-const LENGTH_BYTES = 4;
-
-// The most input bytes one frame carries, as the CLI sends them.
-const CHUNK_BYTES = 4096;
+import { MAX_FRAME_BYTES, SESSION_CHUNK_BYTES } from './generated/constants.ts';
 
 export type Output = { stderr: boolean; bytes: Uint8Array };
 
@@ -21,28 +12,25 @@ export type Output = { stderr: boolean; bytes: Uint8Array };
 export class Session {
   private readonly socket: Duplex;
 
-  private buffer: Buffer;
+  private readonly head: Buffer;
 
-  // The offset of the next output byte, which `reattach` starts from.
+  // The offset of the next output byte, for `Process.attach` to go on from.
   offset: number;
 
   constructor(socket: Duplex, head: Buffer, offset = 0) {
     this.socket = socket;
-    this.buffer = head;
+    this.head = head;
     this.offset = offset;
   }
 
   private send(input: SessionInput) {
-    const body = Buffer.from(JSON.stringify(input));
-    const length = Buffer.alloc(LENGTH_BYTES);
-    length.writeUInt32BE(body.byteLength);
-    this.socket.write(Buffer.concat([length, body]));
+    this.socket.write(encodeFrame(Buffer.from(JSON.stringify(input))));
   }
 
   write(data: Uint8Array | string) {
     const bytes = typeof data === 'string' ? Buffer.from(data) : Buffer.from(data);
-    for (let start = 0; start < bytes.byteLength; start += CHUNK_BYTES) {
-      const chunk = bytes.subarray(start, start + CHUNK_BYTES);
+    for (let start = 0; start < bytes.byteLength; start += SESSION_CHUNK_BYTES) {
+      const chunk = bytes.subarray(start, start + SESSION_CHUNK_BYTES);
       this.send({ kind: 'data', bytes: chunk.toString('base64') });
     }
   }
@@ -64,36 +52,11 @@ export class Session {
     this.socket.destroy();
   }
 
-  private async frame(chunks: AsyncIterator<Buffer>): Promise<SessionEvent | undefined> {
-    while (true) {
-      if (this.buffer.byteLength >= LENGTH_BYTES) {
-        const length = this.buffer.readUInt32BE(0);
-        if (length === 0 || length > MAX_FRAME_BYTES) {
-          throw new Internal('internal', `a session frame of ${length} bytes`);
-        }
-        if (this.buffer.byteLength >= LENGTH_BYTES + length) {
-          const body = this.buffer.subarray(LENGTH_BYTES, LENGTH_BYTES + length);
-          this.buffer = this.buffer.subarray(LENGTH_BYTES + length);
-          return JSON.parse(body.toString()) as SessionEvent;
-        }
-      }
-      const next = await chunks.next();
-      if (next.done) {
-        return undefined;
-      }
-      this.buffer = Buffer.concat([this.buffer, next.value]);
-    }
-  }
-
   // The command's output as it comes, then how it exited.
   async *events(): AsyncGenerator<Output, ExitOutcome> {
-    const chunks = this.socket[Symbol.asyncIterator]() as AsyncIterator<Buffer>;
     try {
-      while (true) {
-        const event = await this.frame(chunks);
-        if (event === undefined) {
-          throw new Internal('internal', 'the session ended before the command exited');
-        }
+      for await (const frame of readFrames(this.head, this.socket, MAX_FRAME_BYTES)) {
+        const event = JSON.parse(frame.toString()) as SessionEvent;
         switch (event.kind) {
           case 'data': {
             const bytes = Buffer.from(event.bytes, 'base64');
@@ -107,7 +70,7 @@ export class Session {
           case 'exit':
             return event.outcome;
           case 'error':
-            throw new Internal('internal', event.message);
+            throw new Internal(event.message);
           default:
             break;
         }
@@ -115,5 +78,6 @@ export class Session {
     } finally {
       this.socket.destroy();
     }
+    throw new Internal('the session ended before the command exited');
   }
 }

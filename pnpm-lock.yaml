@@ -179,6 +179,21 @@ importers:
         specifier: ^2.11.13
         version: 2.11.14
 
+  examples/databases:
+    devDependencies:
+      '@capsidjs/sdk':
+        specifier: workspace:*
+        version: link:../../sdk/typescript/sdk
+      '@types/node':
+        specifier: ^26.6.6
+        version: 26.6.11
+      oxlint:
+        specifier: ^1.96.0
+        version: 1.96.0
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+
   examples/scripts/typed:
     devDependencies:
       '@capsidjs/script':

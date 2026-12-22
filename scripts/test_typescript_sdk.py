@@ -77,7 +77,7 @@ await box.fs.write('/root/note.txt', 'from typescript');
 seen.cat = text((await box.exec(['cat', '/root/note.txt'])).stdout);
 await box.exec(['sh', '-c', 'echo from the shell > /root/shell.txt']);
 seen.read = text(await box.fs.read('/root/shell.txt'));
-seen.listed = (await box.fs.list('/root')).map((entry) => entry.name).sort();
+seen.listed = (await Array.fromAsync(box.fs.list('/root'))).map((entry) => entry.name).sort();
 
 const shell = await box.shell(['sh']);
 shell.write('echo interactive\\nexit 5\\n');
@@ -110,7 +110,7 @@ while (Date.now() < deadline) {
 await counters.remove('one');
 
 await box.remove();
-seen.left = (await client.sandboxes())
+seen.left = (await Array.fromAsync(client.sandboxes()))
   .map((instance) => instance.spec.name)
   .filter((name) => name.startsWith('ts-box') || name.startsWith('ts-fork'));
 console.log(JSON.stringify(seen));
