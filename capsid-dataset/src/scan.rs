@@ -58,11 +58,10 @@ pub fn scan(directory: &Path, most: u64) -> Result<Scanned> {
                 Entry::Directory
             } else if kind.is_symlink() {
                 let target = fs::read_link(&path)?.into_os_string().into_string();
-                Entry::Link {
-                    target: target.map_err(|_| {
-                        Error::invalid(format!("{name} links to a path not in UTF-8"))
-                    })?,
-                }
+                // no-slop-allow: no-discarded-error -- the error is the target itself, which the message is about
+                let target = target
+                    .map_err(|_| Error::invalid(format!("{name} links to a path not in UTF-8")))?;
+                Entry::Link { target }
             } else if kind.is_file() {
                 total = total.saturating_add(child.metadata()?.len());
                 if total > most {

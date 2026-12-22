@@ -2,64 +2,17 @@ use std::{fs, num::NonZeroU64, path::PathBuf};
 
 use capsid_core::testing::Result;
 use capsid_model::{
-    Attempt, AttemptId, DesiredState, Instance, InstanceId, InstanceSpec, Name, ObservedState,
-    OperationId, ProjectId, Resources, Runtime, Standby, StartupStage,
+    Attempt, AttemptId, DesiredState, Instance, InstanceId, ObservedState, OperationId, ProjectId,
+    StartupStage,
     execution::{Command, Delivery},
     project::DEFAULT_NETWORK_MIB,
     restart::Control,
     standby::Saves,
+    testing::instance_spec,
     versions,
 };
-use capsid_protocol::ContentDigest;
 
 use crate::{WorkerJournal, testing::enrolled_journal};
-
-pub(crate) fn spec(name: &str) -> Result<InstanceSpec> {
-    Ok(InstanceSpec {
-        image_mib: 0,
-        lifetime_ms: None,
-        sleep_after_ms: None,
-        standby: Standby::None,
-        standby_every_ms: None,
-        runtime: Runtime::Firecracker,
-        workspaces: Vec::new(),
-        private_network: None,
-        secrets: Default::default(),
-        ledgers: Default::default(),
-        buckets: Default::default(),
-        kms: Default::default(),
-        ca: Default::default(),
-        children: None,
-        restart: Default::default(),
-        auto_remove: false,
-        mounts: Vec::new(),
-        bundles: Vec::new(),
-        egress: Default::default(),
-        published_ports: Vec::new(),
-        exposed_ports: Vec::new(),
-        events: Default::default(),
-        functions: Default::default(),
-        durables: Default::default(),
-        name: Name::create(name.to_owned())?,
-        image: ContentDigest::from_hex(&"a".repeat(64))?,
-        argv: vec!["/bin/true".to_owned()],
-        environment: Default::default(),
-        process: Default::default(),
-        resources: Resources {
-            vcpus: 1,
-            memory_mib: 128,
-            writable_mib: 32,
-            gpu: None,
-            shm_mib: None,
-        },
-        identity: Default::default(),
-        placement: Default::default(),
-        priority: Default::default(),
-        preemptible: false,
-        datasets: Vec::new(),
-        tags: Default::default(),
-    })
-}
 
 // An enrolled journal and the first command for a new instance, shaped as a
 // controller creates it.
@@ -76,7 +29,7 @@ impl Fixture {
         let root = tempfile::tempdir()?;
         fs::create_dir(root.path().join("worker"))?;
         let (journal, session) = enrolled_journal(&root.path().join("worker/worker.db"))?;
-        let spec = spec("accepted")?;
+        let spec = instance_spec();
         let pending = ObservedState::Pending {
             stage: StartupStage::Admission,
             reason: None,

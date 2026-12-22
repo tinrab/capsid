@@ -40,9 +40,9 @@ pub struct Budget {
 
 impl Budget {
     pub fn load() -> Result<&'static Self> {
-        BUDGET
-            .as_ref()
-            .map_err(|_| Error::internal("embedded network limits are invalid"))
+        BUDGET.as_ref().map_err(|error| {
+            Error::internal("embedded network limits are invalid").with_source(error)
+        })
     }
 
     fn render(&self, template: &str, mib_per_second: u32) -> String {

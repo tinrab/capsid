@@ -31,7 +31,7 @@ use capsid_core::{
     diagnostic::{Repeated, RepeatedBy},
     files, len_u64, procfs,
     throttle::Every,
-    units::{GIB, MIB},
+    units::{GIB, KIB, MIB},
 };
 use capsid_egress_authority::Source;
 use capsid_error::{Error, Result};
@@ -63,7 +63,7 @@ pub use crate::{
     sleeping_ports::Sleepers,
 };
 
-const TIB: u64 = 1024 * GIB;
+const TIB: u64 = KIB * GIB;
 
 const COLLECTION_INTERVAL: Duration = Duration::from_mins(1);
 

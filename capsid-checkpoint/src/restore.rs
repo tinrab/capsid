@@ -364,6 +364,6 @@ pub fn rebind(
 fn realtime_ns() -> Result<u64> {
     let elapsed = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
-        .map_err(|_| Error::internal("host clock is before the epoch"))?;
+        .map_err(|error| Error::internal("host clock is before the epoch").with_source(error))?;
     to_u64(elapsed.as_nanos(), "host clock nanoseconds")
 }

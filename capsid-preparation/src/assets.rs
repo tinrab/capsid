@@ -90,6 +90,7 @@ pub(crate) struct Assets {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Manifest {
     schema_version: u32,
     guest_protocol_version: u32,

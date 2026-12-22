@@ -22,16 +22,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Worker, admission::reserved_memory_mib, retention::remove_attempt_files};
 
-// Whether a job's record is kept after its helper is collected. A released
-// job is deleted; a retained one stays for its owner to read the outcome.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Disposal {
-    Retain,
-
-    Release,
+capsid_core::named_enum! {
+    // Whether a job's record is kept after its helper is collected. A released
+    // job is deleted; a retained one stays for its owner to read the outcome.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    pub enum Disposal {
+        Retain = "retain",
+        Release = "release",
+    }
 }
 
+// no-slop-allow: require-named-enum -- only a job's record names it, so the list of names would go unused
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Phase {
@@ -81,7 +82,7 @@ impl Job {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum State {
     Pending,
     Ready {

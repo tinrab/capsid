@@ -52,7 +52,7 @@ pub enum GuestLink {
 // optionally with a broker authority for credentialed routes; a restricted one
 // carries only the proxy's own upstream connections.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Uplink {
     None,
 

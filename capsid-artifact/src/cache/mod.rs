@@ -10,7 +10,7 @@ use std::{
 
 use capsid_core::{
     IgnoreNotFound, files,
-    units::{GIB, KIB, MINUTE_MS},
+    units::{GIB, KIB, MIB, MINUTE_MS},
 };
 use capsid_error::{Error, Result};
 use capsid_host::{DiskSpace, Entries, FileLock, IMAGE_MANIFEST, ProcessOnBoot, StateRoot};
@@ -30,7 +30,7 @@ use crate::image::{self, MAX_MANIFEST_BYTES};
 const MIN_DEFAULT_LIMIT_BYTES: u64 = 8 * GIB;
 
 // 1 PiB.
-const MAX_LIMIT_BYTES: u64 = 1024 * 1024 * GIB;
+const MAX_LIMIT_BYTES: u64 = MIB * GIB;
 
 // An unpacked image of a VM or the archive of a container image.
 const MAX_OBJECT_BYTES: u64 = 64 * GIB;
@@ -104,12 +104,12 @@ pub struct ManifestSpec {
     pub bytes: u64,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WriterKind {
-    Transfer,
-
-    Preparation,
+capsid_core::named_enum! {
+    #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+    pub enum WriterKind {
+        Transfer = "transfer",
+        Preparation = "preparation",
+    }
 }
 
 impl WriterKind {

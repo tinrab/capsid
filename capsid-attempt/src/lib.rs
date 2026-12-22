@@ -27,12 +27,12 @@ pub use channel::local_channel;
 use crate::network::NetworkOptions;
 pub use crate::process::{ProcessState, run_recorded, spawn_recorded};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DiskClaimState {
-    Unclaimed,
-
-    Claimed,
+capsid_core::named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum DiskClaimState {
+        Unclaimed = "unclaimed",
+        Claimed = "claimed",
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

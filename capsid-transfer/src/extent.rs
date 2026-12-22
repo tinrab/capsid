@@ -73,11 +73,9 @@ pub fn advance(offset: u64, size: u64, reply: &[u8]) -> Result<(u64, Option<&[u8
             (offset + len_u64(data.len()), Some(data))
         }
         Some((&HOLE, length)) => {
-            let length = u64::from_le_bytes(
-                length
-                    .try_into()
-                    .map_err(|_| Error::invalid("invalid transfer hole reply"))?,
-            );
+            let length = u64::from_le_bytes(length.try_into().map_err(|error| {
+                Error::invalid("invalid transfer hole reply").with_source(error)
+            })?);
             if length == 0 {
                 return Err(Error::invalid("invalid transfer hole reply"));
             }

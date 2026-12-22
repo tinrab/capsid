@@ -44,6 +44,7 @@ const MAX_HANDSHAKE_BYTES: usize = bytes_usize(64 * KIB);
 
 // A region of guest memory as Firecracker's handshake describes it: where it
 // is in the VMM, and where its bytes start in the memory file.
+// no-slop-allow: require-deny-unknown-fields -- Firecracker writes it, and may say more
 #[derive(Debug, Clone, Copy, Deserialize)]
 struct Region {
     base_host_virt_addr: u64,
@@ -100,12 +101,13 @@ fn run(listener: &UnixListener, vmm: u32, mut pieces: Pieces) -> Result<()> {
     }
 
     match pidfd_send_signal(&process, Signal::KILL) {
-        Ok(()) | Err(Errno::SRCH) => Err(error),
-        Err(kill) => Err(Error::internal(format!(
-            "the page server failed and could not kill its VMM ({kill}): {}",
-            error.report()
-        ))),
+        Ok(()) | Err(Errno::SRCH) => {}
+        Err(kill) => {
+            diagnostic::error!("the page server could not kill its VMM: {}", kill.report())
+        }
     }
+
+    Err(error)
 }
 
 // The VMM's connection, from a process of the VMM's user, and a pidfd of that

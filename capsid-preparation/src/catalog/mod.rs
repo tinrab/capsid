@@ -361,6 +361,7 @@ impl Controller {
         let entry = match self.lookup(lineage, name, None) {
             Ok(entry) => entry,
             Err(error) if error.is_not_found() => {
+                // no-slop-allow: no-discarded-error -- a name that is no ID keeps the error of the lookup
                 let id = name.parse::<PreparationId>().map_err(|_| error)?;
                 // A preparation is visible only through a name the project sees.
                 if !self.catalog.has_visible_name(lineage, id)? {

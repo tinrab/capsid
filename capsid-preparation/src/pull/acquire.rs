@@ -93,6 +93,7 @@ pub(crate) async fn acquire(
     fault::point(root, "pull_transferred", job.request.request_id)?;
     let (archive, publication) = pack(root, &cache, &image, &selection, &writer)?;
     fault::point(root, "pull_archived", job.request.request_id)?;
+    // no-slop-allow: no-discarded-error -- the error is the event itself, and the message says what happened
     events
         .send(Event::Acquired(archive, vec![writer, publication]))
         .map_err(|_| Error::internal("pull controller stopped receiving events"))?;
@@ -166,11 +167,13 @@ async fn resolve(
         objects,
     };
     let (accepted, ack) = mpsc::sync_channel(1);
+    // no-slop-allow: no-discarded-error -- the error is the event itself, and the message says what happened
     events
         .send(Event::Resolved(selection.clone(), accepted))
         .map_err(|_| Error::internal("pull controller stopped receiving events"))?;
-    ack.recv()
-        .map_err(|_| Error::internal("pull controller dropped the resolution"))?;
+    ack.recv().map_err(|error| {
+        Error::internal("pull controller dropped the resolution").with_source(error)
+    })?;
     Ok((image, selection, writer))
 }
 

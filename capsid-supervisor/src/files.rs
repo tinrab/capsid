@@ -16,7 +16,7 @@ use crate::{
     monitor::{POLL_INTERVAL, STARTUP_TIMEOUT, STOP_GRACE},
 };
 
-const MAX_MANAGEMENT_LIFETIME: Duration = Duration::from_mins(5);
+const MANAGEMENT_TTL: Duration = Duration::from_mins(5);
 
 pub(crate) fn supervise(
     attempt: &mut Attempt<'_>,
@@ -31,7 +31,7 @@ pub(crate) fn supervise(
     let expiry = Instant::now()
         + expires_at
             .duration_since(UnixMillis::now())
-            .min(MAX_MANAGEMENT_LIFETIME);
+            .min(MANAGEMENT_TTL);
     let config = attempt.config;
     let channel = Channel::of(attempt.state, &config.launch());
     let mut ready = false;
