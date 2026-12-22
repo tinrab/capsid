@@ -93,6 +93,15 @@ fn test_object_targets_name_grantable_objects() -> Result<()> {
     let workload: ObjectTarget = "workload/web".parse()?;
     assert_eq!(workload.kind, ObjectKind::Workload);
     assert_eq!(workload.to_string(), "workload/web");
+    for target in [
+        "route/web",
+        "api_key/ci",
+        "hook/scan",
+        "egress/web",
+        "fault/slow",
+    ] {
+        assert_eq!(target.parse::<ObjectTarget>()?.to_string(), target);
+    }
     assert!("workload".parse::<ObjectTarget>().is_err());
     assert!("cluster/x".parse::<ObjectTarget>().is_err());
     assert!("activity/x".parse::<ObjectTarget>().is_err());

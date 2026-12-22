@@ -86,9 +86,7 @@ named_enum! {
 
 impl ObjectKind {
     // Kinds a role can be granted on one object of, besides the cluster and
-    // a project: each has routes that name one record. Routes, hooks, API keys,
-    // and egress policies act on a whole project, so their roles are granted
-    // on it.
+    // a project: each has routes that name one record.
     fn grantable(self) -> bool {
         matches!(
             self,
@@ -106,7 +104,10 @@ impl ObjectKind {
                 | Self::Volume
                 | Self::Backup
                 | Self::Checkpoint
+                | Self::Hook
                 | Self::Network
+                | Self::Route
+                | Self::ApiKey
                 | Self::Ledger
                 | Self::Bucket
                 | Self::Dataset
@@ -114,6 +115,8 @@ impl ObjectKind {
                 | Self::Secret
                 | Self::Kms
                 | Self::Ca
+                | Self::Egress
+                | Self::Fault
         )
     }
 }

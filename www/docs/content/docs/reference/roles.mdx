@@ -74,8 +74,9 @@ It belongs to the project you create it in, and you can grant it there and below
 | `project` or `project/NAME` | That project, and the ones below it |
 | `instance/web`, for example | That one object                     |
 
-You can grant on single objects of these kinds: `instance`, `workload`, `job_group`, `pool`, `function`, `durable`, `script`, `kind`, `object`, `volume`, `backup`, `checkpoint`, `network`, `ledger`, `dataset`, `bucket`, `workspace`, `secret`, `kms`, `ca`, and `fault`.
+You can grant on single objects of these kinds: `instance`, `workload`, `job_group`, `pool`, `function`, `durable`, `script`, `kind`, `object`, `volume`, `backup`, `checkpoint`, `hook`, `network`, `route`, `api_key`, `ledger`, `dataset`, `bucket`, `workspace`, `secret`, `kms`, `ca`, `egress`, and `fault`.
 A token with grants only on some objects sees only those in lists.
+Opening a page behind a route for people takes `route.act` on the project, because a pass opens every page of the host.
 
 You can't give away more than you have.
 Granting a role takes `access.write` on the object, and every action in the role.
