@@ -1,8 +1,9 @@
 use capsid_error::{Error, Result};
 use capsid_model::NodeId;
+use capsid_quorum::{Fence, fence};
 
 use crate::{
-    protocol::{Claimed, MAX_MESSAGE_DATA_BYTES, Reply, Request},
+    protocol::{Claimed, MAX_MESSAGE_DATA_BYTES, MAX_MESSAGE_ENTRIES, Reply, Request},
     store::{Appended, SegmentStore},
 };
 
@@ -15,36 +16,7 @@ pub struct Routed {
     pub sequencer: NodeId,
 }
 
-// How a request's generation compares with the replica's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Fence {
-    Accepted,
-
-    Refused { generation: u64 },
-
-    Stale { generation: u64 },
-}
-
-// Checks a request's generation: older than what the replica accepted or
-// its routes name is refused, newer than its routes is stale, and the
-// routes' generation is accepted, which raises the replica's.
-pub(crate) fn fence(store: &mut SegmentStore, generation: u64, routed: u64) -> Result<Fence> {
-    let accepted = store.state().accepted;
-    if generation < accepted || generation < routed {
-        return Ok(Fence::Refused {
-            generation: accepted.max(routed),
-        });
-    }
-
-    if generation > routed {
-        return Ok(Fence::Stale { generation: routed });
-    }
-
-    store.accept(generation)?;
-    Ok(Fence::Accepted)
-}
-
-pub(crate) fn describe(store: &SegmentStore) -> Claimed {
+fn describe(store: &SegmentStore) -> Claimed {
     let state = store.state();
     Claimed {
         accepted: state.accepted,
@@ -72,8 +44,8 @@ pub fn serve(
         )));
     }
 
-    match fence(store, generation, routed.generation)? {
-        Fence::Accepted => {}
+    match fence(store.state().accepted, routed.generation, generation) {
+        Fence::Accepted => store.accept(generation)?,
         Fence::Refused { generation } => return Ok(Reply::Refused { generation }),
         Fence::Stale { generation } => return Ok(Reply::Stale { generation }),
     }
@@ -98,7 +70,7 @@ pub fn serve(
             }
         },
         Request::Fetch { from, .. } => Reply::Entries {
-            entries: store.read(*from, u64::MAX, usize::MAX, MAX_MESSAGE_DATA_BYTES)?,
+            entries: store.read(*from, u64::MAX, MAX_MESSAGE_ENTRIES, MAX_MESSAGE_DATA_BYTES)?,
         },
         Request::Confirm { .. } => Reply::Confirmed,
         Request::Install {
@@ -125,7 +97,7 @@ pub fn serve(
                     data,
                 }
             }
-            _ => Reply::Missing,
+            None => Reply::Missing,
         },
         Request::Trim { through, .. } => Reply::Trimmed {
             first: store.trim(*through)?,

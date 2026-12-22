@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fmt::Debug, sync::Mutex};
+use std::{collections::BTreeMap, fmt::Debug, fs, sync::Mutex};
 
 use capsid_core::{Category, testing::Result};
 use capsid_host::secret::SealingKey;
@@ -8,7 +8,6 @@ use capsid_model::{
         Answer, Appended, Claimed, DEFAULT_APPEND_RATE, EntryHeader, EntryKind, PageHeader, Trimmed,
     },
 };
-use capsid_segment_log::Sending;
 use tokio::time::Instant;
 
 use super::*;
@@ -31,8 +30,8 @@ struct Link {
     network: Arc<Network>,
 }
 
-impl Peers for Link {
-    fn send(&self, node: NodeId, request: Request) -> Sending<'_> {
+impl Peers<Request, Reply> for Link {
+    fn send(&self, node: NodeId, request: Request) -> Sending<'_, Reply> {
         Box::pin(async move {
             if lock(&self.network.down).contains(&node)
                 || lock(&self.network.down).contains(&self.from)
@@ -618,6 +617,54 @@ async fn test_a_restarted_worker_keeps_its_entries_and_a_removed_ledger_is_delet
     assert!(directory.exists());
     ledgers.route(fixture.nodes[1], &Routes::default())?;
     assert!(!directory.exists());
+    assert_eq!(
+        category(
+            ledgers
+                .store(fixture.ledger)
+                .await
+                .map(drop)
+                .map_err(Into::into)
+        ),
+        Some(Category::Conflict)
+    );
+    assert!(!directory.exists());
+
+    // It comes back empty.
+    fixture.publish(&fixture.route)?;
+    ledgers.store(fixture.ledger).await?;
+    assert!(directory.exists());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_a_sequencer_that_started_too_late_is_dropped() -> Result {
+    let mut fixture = Fixture::create(3)?;
+    fixture.settle(fixture.route.clone()).await?;
+    let (first, node) = (fixture.route.clone(), fixture.route.sequencer);
+    let ledgers = fixture.ledgers(node)?;
+    let late = ledgers.try_start(node, &first).await?;
+
+    let mut moved = first.clone();
+    moved.generation = 2;
+    moved.sequencer = fixture.nodes[1];
+    fixture.settle(moved).await?;
+    ledgers.started(node, &first, late);
+    assert!(lock(&ledgers.0.state).sequencing.is_empty());
+    assert!(ledgers.report().is_none());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_a_restarted_worker_reports_past_the_reports_it_sent_before() -> Result {
+    let before = UnixMillis::now().as_ms();
+    let mut fixture = Fixture::create(1)?;
+    fixture.settle(fixture.route.clone()).await?;
+    let ledgers = fixture.ledgers(fixture.route.sequencer)?;
+    let report = ledgers.report().ok_or("nothing was reported")?;
+    assert!(report.sequence >= before);
+    ledgers.reported(report.sequence);
+    let next = ledgers.report().ok_or("nothing was reported")?;
+    assert_eq!(next.sequence, report.sequence + 1);
     Ok(())
 }
 
@@ -765,8 +812,8 @@ async fn test_a_fork_starts_from_a_snapshot_and_takes_only_its_copy_until_done()
 // Fails every send, after it names the worker it went to.
 struct Recorder;
 
-impl Peers for Recorder {
-    fn send(&self, _node: NodeId, _request: Request) -> Sending<'_> {
+impl Peers<Request, Reply> for Recorder {
+    fn send(&self, _node: NodeId, _request: Request) -> Sending<'_, Reply> {
         Box::pin(async { Err(Error::not_found("the recorder only answers this")) })
     }
 }

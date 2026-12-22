@@ -54,6 +54,7 @@ members = [
     "capsid-protocol",
     "capsid-proxy",
     "capsid-publication",
+    "capsid-quorum",
     "capsid-raft",
     "capsid-recovery",
     "capsid-registry",
@@ -127,6 +128,7 @@ default-members = [
     "capsid-protocol",
     "capsid-proxy",
     "capsid-publication",
+    "capsid-quorum",
     "capsid-raft",
     "capsid-recovery",
     "capsid-registry",
@@ -217,6 +219,7 @@ capsid-raft = { version = "0.1.0-alpha.3", path = "capsid-raft" }
 capsid-registry = { version = "0.1.0-alpha.3", path = "capsid-registry" }
 capsid-relay = { version = "0.1.0-alpha.3", path = "capsid-relay" }
 capsid-runtime = { version = "0.1.0-alpha.3", path = "capsid-runtime" }
+capsid-quorum = { version = "0.1.0-alpha.3", path = "capsid-quorum" }
 capsid-segment-log = { version = "0.1.0-alpha.3", path = "capsid-segment-log" }
 capsid-ledger-storage = { version = "0.1.0-alpha.3", path = "capsid-ledger-storage" }
 capsid-store = { version = "0.1.0-alpha.3", path = "capsid-store" }

@@ -332,7 +332,6 @@ impl Sequencing {
     // last entry, and the window from the entries of the last
     // `DEDUPE_WINDOW_MS`.
     pub(crate) async fn open(
-        ledger: LedgerId,
         sequencer: Sequencer,
         route: LedgerRoute,
         now: UnixMillis,
@@ -340,7 +339,7 @@ impl Sequencing {
         let store = Arc::clone(sequencer.store());
         let (claim, window) = task::spawn_blocking(move || rebuild(&lock(&store), now)).await??;
         Ok(Self {
-            ledger,
+            ledger: route.ledger,
             sequencer,
             route: Mutex::new(route),
             claim: Arc::new(Mutex::new(claim)),

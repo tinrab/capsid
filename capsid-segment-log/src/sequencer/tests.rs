@@ -20,6 +20,7 @@ use std::{
 
 use capsid_core::{len_u64, sync::lock, testing::Result, uuid::Uuid};
 use capsid_protocol::ContentDigest;
+use capsid_quorum::Sending;
 use tokio::{
     runtime,
     task::{self, AbortHandle},
@@ -147,8 +148,8 @@ struct Net {
     from: NodeId,
 }
 
-impl Peers for Net {
-    fn send(&self, node: NodeId, request: Request) -> Sending<'_> {
+impl Peers<Request, Reply> for Net {
+    fn send(&self, node: NodeId, request: Request) -> Sending<'_, Reply> {
         Box::pin(async move {
             let delay = lock(&self.world).rng.millis(0, 10);
             time::sleep(delay).await;
@@ -836,8 +837,8 @@ struct Replicas {
     _directories: Vec<tempfile::TempDir>,
 }
 
-impl Peers for Replicas {
-    fn send(&self, node: NodeId, request: Request) -> Sending<'_> {
+impl Peers<Request, Reply> for Replicas {
+    fn send(&self, node: NodeId, request: Request) -> Sending<'_, Reply> {
         let scripted = lock(&self.script)(node, &request);
         let reply = scripted.unwrap_or_else(|| {
             replica::serve(
@@ -888,7 +889,7 @@ impl Replicas {
     }
 
     async fn start(self: &Arc<Self>) -> Result<Sequencer> {
-        let peers: Arc<dyn Peers> = Arc::<Self>::clone(self);
+        let peers: Arc<dyn Peers<Request, Reply>> = Arc::<Self>::clone(self);
         Ok(Sequencer::start(
             self.route.clone(),
             self.route.sequencer,

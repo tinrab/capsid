@@ -212,6 +212,14 @@ pub fn remove_synced(path: &Path) -> io::Result<()> {
     sync_parent(path)
 }
 
+// Removes a directory with all it holds, if it is there.
+pub fn remove_tree(path: &Path) -> io::Result<()> {
+    if fs::remove_dir_all(path).ignore_not_found()?.is_some() {
+        sync_parent(path)?;
+    }
+    Ok(())
+}
+
 pub fn rename_durable(source: &Path, target: &Path) -> io::Result<()> {
     fs::rename(source, target)?;
     let target_parent = parent(target)?;

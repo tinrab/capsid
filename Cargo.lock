@@ -1045,6 +1045,7 @@ dependencies = [
  "capsid-protocol",
  "capsid-proxy",
  "capsid-publication",
+ "capsid-quorum",
  "capsid-raft",
  "capsid-recovery",
  "capsid-relocation",
@@ -1298,6 +1299,7 @@ dependencies = [
  "capsid-host",
  "capsid-model",
  "capsid-protocol",
+ "capsid-quorum",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1664,6 +1666,7 @@ dependencies = [
  "capsid-host",
  "capsid-model",
  "capsid-protocol",
+ "capsid-quorum",
  "capsid-segment-log",
  "serde",
  "serde_json",
@@ -1922,6 +1925,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "capsid-quorum"
+version = "0.1.0-alpha.3"
+dependencies = [
+ "capsid-core",
+ "capsid-error",
+ "capsid-host",
+ "capsid-model",
+ "tokio",
+]
+
+[[package]]
 name = "capsid-raft"
 version = "0.1.0-alpha.3"
 dependencies = [
@@ -2055,6 +2069,7 @@ dependencies = [
  "capsid-host",
  "capsid-model",
  "capsid-protocol",
+ "capsid-quorum",
  "crc32fast",
  "serde",
  "serde_json",

@@ -32,6 +32,7 @@ capsid-database.workspace = true
 capsid-dataset.workspace = true
 capsid-durable-storage.workspace = true
 capsid-ledger-storage.workspace = true
+capsid-quorum.workspace = true
 capsid-segment-log.workspace = true
 capsid-edge.workspace = true
 capsid-egress.workspace = true
@@ -91,6 +92,7 @@ capsid-artifact = { workspace = true, features = ["testing"] }
 capsid-attachment = { workspace = true, features = ["testing"] }
 capsid-cluster-registry = { workspace = true, features = ["testing"] }
 capsid-host = { workspace = true, features = ["testing"] }
+capsid-ledger-storage = { workspace = true, features = ["testing"] }
 capsid-membership = { workspace = true, features = ["testing"] }
 capsid-publication.workspace = true
 capsid-runtime = { workspace = true, features = ["testing"] }

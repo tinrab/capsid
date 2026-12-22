@@ -16,7 +16,8 @@ use capsid_model::{
     ledger::{Answer, Call, MAX_MESSAGE_BYTES},
 };
 use capsid_protocol::entries;
-use capsid_segment_log::{Peers, Reply, Request, Sending};
+use capsid_quorum::{Peers, Sending};
+use capsid_segment_log::{Reply, Request};
 use serde::{Deserialize, Serialize};
 use tokio_rustls::server;
 
@@ -57,8 +58,8 @@ impl SegmentPeers {
     }
 }
 
-impl Peers for SegmentPeers {
-    fn send(&self, node: NodeId, request: Request) -> Sending<'_> {
+impl Peers<Request, Reply> for SegmentPeers {
+    fn send(&self, node: NodeId, request: Request) -> Sending<'_, Reply> {
         Box::pin(async move {
             let reply = self.pool.request(node, request.encode()?).await?;
             Reply::decode(&reply)

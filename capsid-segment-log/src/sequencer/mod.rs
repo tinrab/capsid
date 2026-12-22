@@ -45,19 +45,19 @@
 //   trims only up to its own snapshot.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
-    future::Future,
-    pin::Pin,
+    collections::BTreeMap,
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 
 use capsid_core::{ErrorReport as _, len_u64, retry::Backoff, sync::lock};
 use capsid_error::{Error, Result};
-use capsid_host::with_deadline;
 use capsid_model::NodeId;
+use capsid_quorum::{
+    CLAIM_GRACE, ClaimAnswers, Peers, Quorum, REQUEST_TIMEOUT, ask, majority, send,
+};
 use tokio::{
-    sync::{Mutex as AsyncMutex, Notify, mpsc, watch},
+    sync::{Mutex as AsyncMutex, Notify, watch},
     task::{self, AbortHandle},
     time::{self, Instant},
 };
@@ -65,18 +65,10 @@ use tokio::{
 #[cfg(test)]
 use crate::mutation::{Mutation, mutated};
 use crate::{
-    protocol::{Claimed, MAX_MESSAGE_DATA_BYTES, Reply, Request},
+    protocol::{Claimed, MAX_MESSAGE_DATA_BYTES, MAX_MESSAGE_ENTRIES, Reply, Request},
     replica::{self, Routed},
     store::{Entry, Position, SegmentStore, SnapshotMeta},
 };
-
-// How long one request to a replica may take.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
-
-// How long a claim that has its majorities still waits for the other
-// replicas' answers, which may hold a longer log, before a lost worker's
-// timeout.
-const CLAIM_GRACE: Duration = Duration::from_millis(250);
 
 // How long a new sequencer may take to align a majority to the log it
 // adopted.
@@ -93,17 +85,6 @@ const COMMIT_INTERVAL: Duration = Duration::from_millis(50);
 const RETRY_DELAY: Duration = Duration::from_millis(200);
 
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(2);
-
-pub type Sending<'a> = Pin<Box<dyn Future<Output = Result<Reply>> + Send + 'a>>;
-
-// The way from a sequencer to the other workers that keep its log.
-pub trait Peers: Send + Sync {
-    fn send(&self, node: NodeId, request: Request) -> Sending<'_>;
-}
-
-pub(crate) fn majority(replicas: usize) -> usize {
-    replicas / 2 + 1
-}
 
 // The replicas that must hold an entry before it is acknowledged.
 fn acknowledging(replicas: usize) -> usize {
@@ -140,78 +121,16 @@ impl SegmentRoute {
     }
 }
 
-// The claim of a generation: each replica's answer, and the log to adopt.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ClaimRound {
-    pub(crate) answers: BTreeMap<NodeId, Claimed>,
-
-    pub(crate) refused: Option<u64>,
-
-    // Why each replica that didn't answer failed, for the error.
-    pub(crate) missed: BTreeMap<NodeId, String>,
-}
-
-impl ClaimRound {
-    // The replica whose log to adopt: the greatest (log generation, last
-    // index), this worker's on a tie. Fails without a majority of the
-    // replicas and of `previous`.
-    pub(crate) fn adopt(&self, route: &SegmentRoute, local: NodeId) -> Result<(NodeId, Claimed)> {
-        if let Some(generation) = self.refused {
-            return Err(Error::conflict(format!(
-                "the claim of log {} was refused: it moved to generation {generation}",
-                route.log
-            )));
-        }
-
-        for (set, previous) in [(&route.replicas, false), (&route.previous, true)] {
-            if previous && skips_previous() {
-                continue;
-            }
-
-            if set.is_empty() {
-                continue;
-            }
-
-            let answered = set
-                .iter()
-                .filter(|node| self.answers.contains_key(node))
-                .count();
-            let needed = majority(set.len());
-            if answered < needed {
-                let missed: Vec<String> = self
-                    .missed
-                    .iter()
-                    .map(|(node, reason)| format!("{node}: {reason}"))
-                    .collect();
-                return Err(Error::busy(format!(
-                    "the claim of log {} reached {answered} of the {needed} replicas it needs ({})",
-                    route.log,
-                    missed.join("; ")
-                )));
-            }
-        }
-
-        let best = self
-            .answers
-            .values()
-            .map(rank)
-            .max()
-            .ok_or_else(|| Error::busy(format!("no replica of log {} answered", route.log)))?;
-        let node = if self
-            .answers
-            .get(&local)
-            .is_some_and(|claimed| rank(claimed) == best)
-        {
-            local
-        } else {
-            self.answers
-                .iter()
-                .find(|(_, claimed)| rank(claimed) == best)
-                .map(|(node, _)| *node)
-                .ok_or_else(|| Error::internal("a claim's best answer vanished"))?
-        };
-        Ok((node, self.answers[&node].clone()))
-    }
+// The replica whose log a claim adopts: the greatest (log generation, last
+// index), this worker's on a tie. Fails without the claim's majorities.
+fn adopt(claim: &ClaimAnswers<Claimed>, log: &str, local: NodeId) -> Result<(NodeId, Claimed)> {
+    claim.check(&format!("log {log}"))?;
+    claim
+        .answers()
+        .iter()
+        .max_by_key(|(node, claimed)| (rank(claimed), **node == local))
+        .map(|(node, claimed)| (*node, claimed.clone()))
+        .ok_or_else(|| Error::busy(format!("no replica of log {log} answered")))
 }
 
 // Whether a claim leaves out the replicas before a change, which the
@@ -265,7 +184,7 @@ struct Inner {
 
     store: Arc<Mutex<SegmentStore>>,
 
-    peers: Arc<dyn Peers>,
+    peers: Arc<dyn Peers<Request, Reply>>,
 
     progress: Mutex<Progress>,
 
@@ -313,7 +232,7 @@ impl Sequencer {
         route: SegmentRoute,
         local: NodeId,
         store: Arc<Mutex<SegmentStore>>,
-        peers: Arc<dyn Peers>,
+        peers: Arc<dyn Peers<Request, Reply>>,
     ) -> Result<Self> {
         if !route.replicas.contains(&local) {
             return Err(Error::invalid(format!(
@@ -344,10 +263,10 @@ impl Sequencer {
             }),
         };
 
-        let round = sequencer.claim().await;
-        let (source, adopted) = round.adopt(&route, local)?;
-        let local_claim = round
-            .answers
+        let claim = sequencer.claim().await;
+        let (source, adopted) = adopt(&claim, &route.log, local)?;
+        let local_claim = claim
+            .answers()
             .get(&local)
             .cloned()
             .ok_or_else(|| Error::internal("a sequencer's own replica didn't answer"))?;
@@ -369,8 +288,8 @@ impl Sequencer {
         }
 
         for node in sequencer.others() {
-            let next = round
-                .answers
+            let next = claim
+                .answers()
                 .get(&node)
                 .map_or(end + 1, |claimed| claimed.committed + 1);
             sequencer.replicate(Follower {
@@ -515,25 +434,26 @@ impl Sequencer {
             generation: self.inner.route.generation,
         };
         let needed = majority(self.inner.route.replicas.len());
-        let confirmed = |replies: &BTreeMap<NodeId, Result<Reply>>| {
-            replies
-                .values()
-                .filter(|reply| matches!(reply, Ok(Reply::Confirmed)))
-                .count()
-        };
-        let replies = self
-            .ask(
-                &request,
-                &self.inner.route.replicas,
-                |replies| refused(replies).is_some() || confirmed(replies) >= needed,
-                Duration::ZERO,
-            )
-            .await;
-        if let Some(generation) = refused(&replies) {
+        let mut confirmed = 0;
+        let mut refused = None;
+        self.ask(
+            &request,
+            self.inner.route.replicas.iter().copied(),
+            |_, reply| {
+                match reply {
+                    Ok(Reply::Confirmed) => confirmed += 1,
+                    Ok(Reply::Refused { generation }) => refused = Some(generation),
+                    _ => {}
+                }
+                refused.is_some() || confirmed >= needed
+            },
+            Duration::ZERO,
+        )
+        .await;
+        if let Some(generation) = refused {
             return Err(self.fence(generation));
         }
 
-        let confirmed = confirmed(&replies);
         if confirmed < needed {
             return Err(Error::busy(format!(
                 "{confirmed} of the {needed} replicas of log {} confirmed its generation",
@@ -648,20 +568,20 @@ impl Sequencer {
     // and answers once a majority hold it.
     async fn distribute(&self, snapshot: &SnapshotMeta) -> Result<()> {
         let needed = majority(self.inner.route.replicas.len());
-        let held = |results: &BTreeMap<NodeId, Result<()>>| {
-            1 + results.values().filter(|result| result.is_ok()).count()
-        };
-        let results = ask(
+        let mut held = 1;
+        ask(
             self.others(),
             |node| {
                 let (sequencer, snapshot) = (self.clone(), snapshot.clone());
                 async move { sequencer.install(node, &snapshot).await }
             },
-            |results| held(results) >= needed,
+            |_, installed: Result<()>| {
+                held += usize::from(installed.is_ok());
+                held >= needed
+            },
             Duration::ZERO,
         )
         .await;
-        let held = held(&results);
         if held < needed {
             self.usable(&lock(&self.inner.progress))?;
             return Err(Error::busy(format!(
@@ -681,20 +601,29 @@ impl Sequencer {
             through,
         };
         self.usable(&lock(&self.inner.progress))?;
-        let mut replies = self
-            .ask(
-                &request,
-                &self.inner.route.replicas,
-                |_| false,
-                Duration::ZERO,
-            )
-            .await;
-        if let Some(generation) = refused(&replies) {
+        let local = self.inner.local;
+        let mut trimmed = None;
+        let mut refused = None;
+        self.ask(
+            &request,
+            self.inner.route.replicas.iter().copied(),
+            |node, reply| {
+                match reply {
+                    Ok(Reply::Refused { generation }) => refused = Some(generation),
+                    reply if node == local => trimmed = Some(reply),
+                    _ => {}
+                }
+                false
+            },
+            Duration::ZERO,
+        )
+        .await;
+        if let Some(generation) = refused {
             return Err(self.fence(generation));
         }
-        match replies.remove(&self.inner.local) {
+        match trimmed {
             Some(Ok(Reply::Trimmed { first })) => Ok(first),
-            Some(Ok(other)) => Err(self.unexpected(self.inner.local, &other)),
+            Some(Ok(other)) => Err(self.unexpected(local, &other)),
             Some(Err(error)) => Err(error),
             None => Err(Error::internal("this worker's replica didn't trim")),
         }
@@ -783,88 +712,66 @@ impl Sequencer {
                 .on_store(move |store| replica::serve(store, routed, node, &request))
                 .await;
         }
-        with_deadline(
-            REQUEST_TIMEOUT,
-            &format!("worker {node}'s answer for log {}", inner.route.log),
-            inner.peers.send(node, request),
-        )
-        .await?
+        send(&*inner.peers, node, request, REQUEST_TIMEOUT).await
     }
 
     async fn ask(
         &self,
         request: &Request,
-        nodes: &[NodeId],
-        enough: impl Fn(&BTreeMap<NodeId, Result<Reply>>) -> bool,
+        nodes: impl IntoIterator<Item = NodeId>,
+        take: impl FnMut(NodeId, Result<Reply>) -> bool,
         grace: Duration,
-    ) -> BTreeMap<NodeId, Result<Reply>> {
+    ) {
         ask(
-            nodes.iter().copied(),
+            nodes,
             |node| {
                 let (sequencer, request) = (self.clone(), request.clone());
                 async move { sequencer.send(node, request).await }
             },
-            enough,
+            take,
             grace,
         )
-        .await
+        .await;
     }
 
-    async fn claim(&self) -> ClaimRound {
+    // Claims the generation at the replicas and at those before the change. A
+    // majority of each is enough to adopt from, so a lost worker's timeout
+    // doesn't hold the claim; a refusal ends it early too.
+    async fn claim(&self) -> ClaimAnswers<Claimed> {
         let route = &self.inner.route;
-        let previous: &[NodeId] = if skips_previous() {
-            &[]
-        } else {
-            &route.previous
+        let quorum = Quorum {
+            replicas: route.replicas.clone(),
+            previous: if skips_previous() {
+                Vec::new()
+            } else {
+                route.previous.clone()
+            },
         };
-        let targets: Vec<NodeId> = route
-            .replicas
-            .iter()
-            .chain(previous)
-            .copied()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
         let request = Request::Claim {
             log: route.log.clone(),
             generation: route.generation,
         };
-        // A majority of each set is enough to adopt from, so a lost worker's
-        // timeout doesn't hold the claim; a refusal ends it early too.
-        let claimed = |set: &[NodeId], replies: &BTreeMap<NodeId, Result<Reply>>| {
-            set.is_empty()
-                || set
-                    .iter()
-                    .filter(|node| matches!(replies.get(node), Some(Ok(Reply::Claimed(_)))))
-                    .count()
-                    >= majority(set.len())
-        };
-        let enough = |replies: &BTreeMap<NodeId, Result<Reply>>| {
-            refused(replies).is_some()
-                || claimed(&route.replicas, replies) && claimed(previous, replies)
-        };
-        let replies = self.ask(&request, &targets, enough, CLAIM_GRACE).await;
-        let mut round = ClaimRound {
-            answers: BTreeMap::new(),
-            refused: refused(&replies),
-            missed: BTreeMap::new(),
-        };
-        for (node, reply) in replies {
-            match reply {
-                Ok(Reply::Claimed(claimed)) => {
-                    round.answers.insert(node, claimed);
+        let members = quorum.members();
+        let mut claim = ClaimAnswers::new(quorum);
+        self.ask(
+            &request,
+            members,
+            |node, reply| {
+                match reply {
+                    Ok(Reply::Claimed(claimed)) => claim.answered(node, claimed),
+                    Ok(Reply::Refused { generation }) => claim.refused(generation),
+                    Ok(other) => {
+                        let error = self.unexpected(node, &other);
+                        claim.missed(node, error.report().to_string());
+                    }
+                    Err(error) => claim.missed(node, error.report().to_string()),
                 }
-                Ok(other) => {
-                    round
-                        .missed
-                        .insert(node, self.unexpected(node, &other).report());
-                }
-                Err(error) => {
-                    round.missed.insert(node, error.report());
-                }
-            }
-        }
-        round
+                claim.is_decided()
+            },
+            CLAIM_GRACE,
+        )
+        .await;
+        claim
     }
 
     // Copies the adopted log from `source` to this worker's replica: its
@@ -1114,54 +1021,6 @@ impl Sequencer {
     }
 }
 
-// The newest generation a replica refused a request for.
-fn refused(replies: &BTreeMap<NodeId, Result<Reply>>) -> Option<u64> {
-    replies
-        .values()
-        .filter_map(|reply| match reply {
-            Ok(Reply::Refused { generation }) => Some(*generation),
-            _ => None,
-        })
-        .max()
-}
-
-// Asks every node, each in its own task, and gathers their answers until all
-// are in or `grace` has passed since `enough` held for those so far.
-async fn ask<T, F>(
-    nodes: impl IntoIterator<Item = NodeId>,
-    send: impl Fn(NodeId) -> F,
-    enough: impl Fn(&BTreeMap<NodeId, Result<T>>) -> bool,
-    grace: Duration,
-) -> BTreeMap<NodeId, Result<T>>
-where
-    T: Send + 'static,
-    F: Future<Output = Result<T>> + Send + 'static,
-{
-    let (sent, mut received) = mpsc::unbounded_channel();
-    for node in nodes {
-        let answer = send(node);
-        let sent = sent.clone();
-        tokio::spawn(async move {
-            let _ = sent.send((node, answer.await));
-        });
-    }
-
-    drop(sent);
-    let mut answers = BTreeMap::new();
-    while !enough(&answers) {
-        let Some((node, answer)) = received.recv().await else {
-            return answers;
-        };
-        answers.insert(node, answer);
-    }
-
-    let deadline = Instant::now() + grace;
-    while let Ok(Some((node, answer))) = time::timeout_at(deadline, received.recv()).await {
-        answers.insert(node, answer);
-    }
-    answers
-}
-
 // A replica as its replicator knows it.
 struct Follower {
     node: NodeId,
@@ -1207,7 +1066,7 @@ impl Lacks {
         }
         Ok(Self::Entries {
             prev,
-            entries: store.read(next, last, usize::MAX, MAX_MESSAGE_DATA_BYTES)?,
+            entries: store.read(next, last, MAX_MESSAGE_ENTRIES, MAX_MESSAGE_DATA_BYTES)?,
         })
     }
 }

@@ -39,23 +39,16 @@ const SNAPSHOTS: &str = "snapshots";
 const PARTIAL_SNAPSHOT: &str = "partial.bin";
 
 // An entry of a log: its index, the generation whose sequencer wrote it, and
-// its bytes, which the log never reads.
-#[derive(Debug, Clone, PartialEq, Eq)]
+// its bytes, which the log never reads and a message carries after its JSON.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Entry {
     pub index: u64,
 
     pub generation: u64,
 
+    #[serde(skip)]
     pub data: Vec<u8>,
-}
-
-impl Entry {
-    pub fn position(&self) -> Position {
-        Position {
-            index: self.index,
-            generation: self.generation,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

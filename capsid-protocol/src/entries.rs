@@ -2,9 +2,9 @@
 // length and that many bytes. Unlike `capsid-core`'s frames, a frame may be
 // empty, since an entry may hold nothing.
 //
-// A message between workers about a ledger is the same: its first frame is
-// the JSON of the call or the answer, and the frames after it are the
-// bytes the call or the answer carries.
+// A message between workers about a ledger or a replica is the same: its
+// first frame is the JSON of the request or the answer, and the frames after
+// it are the bytes that one carries.
 
 use capsid_core::{len_u64, units::MIB};
 use serde::{Serialize, de::DeserializeOwned};
@@ -96,13 +96,13 @@ pub fn encode_message<T: Serialize>(head: &T, bodies: &[impl AsRef<[u8]>]) -> Re
 pub fn decode_message<T: DeserializeOwned>(encoded: &[u8]) -> Result<(T, Vec<Vec<u8>>)> {
     let mut frames = decode(encoded, usize::MAX, u64::MAX)?;
     if frames.is_empty() {
-        return Err(Error::invalid("a ledger message is empty"));
+        return Err(Error::invalid("a message between workers is empty"));
     }
 
     let head = frames.remove(0);
     if len_u64(head.len()) > MAX_HEAD_BYTES {
         return Err(Error::invalid(format!(
-            "a ledger message's JSON exceeds {MAX_HEAD_BYTES} bytes"
+            "a message's JSON exceeds {MAX_HEAD_BYTES} bytes"
         )));
     }
     Ok((serde_json::from_slice(&head)?, frames))

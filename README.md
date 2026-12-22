@@ -63,6 +63,7 @@
 - [capsid-disk](./capsid-disk): Instance and volume disks for Capsid: sparse backing files, ext4 formatting, and the leases that guard them.
 - [capsid-network](./capsid-network): Network namespaces for Capsid guests, with uplinks and nftables egress and protection rules.
 - [capsid-publication](./capsid-publication): Publishes Capsid guest ports on the host, with HTTP and TCP forwarders into the guest.
+- [capsid-quorum](./capsid-quorum): What Capsid's replicated storage shares: the generations that fence replicas, majorities, claims, requests to every replica, and each worker's table of stores.
 - [capsid-checkpoint](./capsid-checkpoint): Captures and restores Firecracker VM state for Capsid checkpoints, forks, and moves.
 - [capsid-transfer](./capsid-transfer): Moves Capsid disk images and checkpoints between hosts in resumable extents.
 - [capsid-volume](./capsid-volume): Named Capsid volumes: provisioning, backups, and moves between hosts.
