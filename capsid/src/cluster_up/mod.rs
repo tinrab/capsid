@@ -13,6 +13,7 @@ use std::{
 };
 
 use capsid_client::Client;
+use capsid_core::ErrorReport as _;
 use capsid_error::{Error, Result};
 use capsid_model::{
     NodeId,
