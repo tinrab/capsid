@@ -5,7 +5,7 @@ use capsid_cluster_registry::{Registry, placement::require_worker, testing::repo
 use capsid_core::{Category, files, testing::Result};
 use capsid_host::{StateRoot, testing::free_address};
 use capsid_identity::{Certificate, ControlTransport, Identity, Membership, SigningRequest};
-use capsid_membership::{RENEW_BEFORE, load_membership};
+use capsid_membership::{RENEWAL_MARGIN, load_membership};
 use capsid_model::{
     cluster::{Endpoint, Role},
     time::UnixMillis,
@@ -199,7 +199,7 @@ async fn test_agent_resumes_an_accepted_pending_renewal_before_the_regular_renew
             .member
             .expires_at
             .duration_since(UnixMillis::now())
-            > RENEW_BEFORE
+            > RENEWAL_MARGIN
     );
     let mut client = client_state(&worker)?;
     client.tick(report).await?;

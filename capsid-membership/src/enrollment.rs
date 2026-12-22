@@ -18,10 +18,11 @@ use crate::{
     load_membership, lock,
     node::publish,
     p2p::{self, Network, PeerTraffic},
-    peers, verify,
+    peers, retained, verify,
 };
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Pending {
     grant: Grant,
     node: NodeId,
@@ -284,25 +285,20 @@ async fn resume_enrolled(root: &StateRoot, grant: &Grant, role: Role) -> Result<
 }
 
 fn pending_enrollment(root: &StateRoot, grant: Grant, node: NodeId) -> Result<Pending> {
-    let path = root.enrollment_pending();
-    if let Some(pending) = private_read::<Pending>(&path).ignore_not_found()? {
-        if pending.node != node
-            || serde_json::to_vec(&pending.grant)? != serde_json::to_vec(&grant)?
-        {
-            return Err(Error::conflict(
-                "resume enrollment with its original node state and credential",
-            ));
-        }
-        return Ok(pending);
+    let requested = serde_json::to_vec(&grant)?;
+    let pending = retained(&root.enrollment_pending(), || {
+        let key = SigningRequest::generate()?;
+        Ok(Pending {
+            grant,
+            node,
+            csr: key.csr,
+            key: key.key,
+        })
+    })?;
+    if pending.node != node || serde_json::to_vec(&pending.grant)? != requested {
+        return Err(Error::conflict(
+            "resume enrollment with its original node state and credential",
+        ));
     }
-
-    let key = SigningRequest::generate()?;
-    let pending = Pending {
-        grant,
-        node,
-        csr: key.csr,
-        key: key.key,
-    };
-    capsid_host::atomic_json(&path, &pending)?;
     Ok(pending)
 }

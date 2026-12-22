@@ -28,7 +28,7 @@ use capsid_model::{
     cluster::{Endpoint, Role},
     time::UnixMillis,
 };
-use capsid_p2p::{Inspection, LocalReply, LocalRequest, PeerId};
+use capsid_p2p::{Inspection, PeerId};
 use capsid_placement::node::NodeAddress;
 use capsid_proxy::{FenceReceipt, FenceRequest, Ownership, routes::fencing};
 use hyper::upgrade::OnUpgrade;
@@ -53,8 +53,6 @@ const MAX_PEER_STREAMS: usize = 32;
 const PEER_UPGRADE_TIMEOUT: Duration = Duration::from_secs(5);
 
 const PEER_CHECK_INTERVAL: Duration = Duration::from_secs(2);
-
-const PEER_RUNTIME_TIMEOUT: Duration = Duration::from_secs(3);
 
 static PEER_ERRORS: ErrorLog = ErrorLog::new("peer attachment");
 
@@ -313,24 +311,9 @@ impl Service {
     // This controller's libp2p runtime, when it answers in time as the peer and
     // cluster `info` names.
     pub async fn peer_runtime(&self, info: &Info) -> Option<Box<Inspection>> {
-        let query = async {
-            let mut socket =
-                capsid_p2p::connect_control(&self.root.peer(), &LocalRequest::Inspect).await?;
-            capsid_p2p::receive_local::<LocalReply>(&mut socket).await
-        };
-        match time::timeout(PEER_RUNTIME_TIMEOUT, query).await {
-            Ok(Ok(LocalReply::Inspected(inspection)))
-                if Some(inspection.status.peer) == info.libp2p
-                    && inspection
-                        .status
-                        .management
-                        .as_ref()
-                        .is_some_and(|management| management.domain == info.id.to_string()) =>
-            {
-                Some(inspection)
-            }
-            _ => None,
-        }
+        let peer = info.libp2p?;
+        let inspection = p2p::inspect(&self.root).await.ok()?;
+        p2p::runtime_belongs_to(&inspection.status, peer, info.id).then_some(inspection)
     }
 
     pub async fn token(&self, role: Role, ttl: u32) -> Result<Grant> {

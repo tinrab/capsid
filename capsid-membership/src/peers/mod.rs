@@ -1,6 +1,6 @@
 mod activation;
 
-use std::{path::Path, time::Duration};
+use std::path::Path;
 
 pub(crate) use activation::check_activation;
 pub use activation::{Activation, activate, configure_profile};
@@ -17,20 +17,15 @@ use capsid_model::{
     time::UnixMillis,
     versions,
 };
-use capsid_p2p::{
-    Identity as PeerIdentity, Inspection as RuntimeStatus, LocalReply, LocalRequest, PeerId,
-};
+use capsid_p2p::{Identity as PeerIdentity, Inspection as RuntimeStatus, PeerId};
 use capsid_placement::node::NodeAddress;
 use capsid_protocol::reason;
 use serde::Serialize;
-use tokio::time;
 
 use crate::{
     load_membership, lock,
     p2p::{self, Network},
 };
-
-const INSPECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Serialize)]
 pub struct Inspection {
@@ -50,13 +45,12 @@ pub struct Inspection {
 
     pub local_peer: Option<PeerId>,
 
-    pub data_connectivity: DataConnectivity,
+    // A service proxy has none: the controller names its routes.
+    pub data_connectivity: Option<DataConnectivity>,
 
     pub binding: Option<Binding>,
 
     pub binding_state: BindingState,
-
-    pub authority_source: AuthoritySource,
 
     pub runtime: Option<RuntimeInspection>,
 }
@@ -67,44 +61,17 @@ pub enum DataConnectivity {
     Worker(Connectivity),
 
     Relay(RelayConnectivity),
-
-    ServiceProxy {
-        kind: ServiceProxy,
-
-        selection: RouteSelection,
-    },
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ServiceProxy {
-    ServiceProxy,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RouteSelection {
-    ControllerAuthorizedRoutes,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AuthoritySource {
-    LocalSnapshot,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BindingState {
-    Missing,
-
-    Revoked,
-
-    Expired,
-
-    Stale,
-
-    RetainedUnverified,
+capsid_core::named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+    pub enum BindingState {
+        Missing = "missing",
+        Revoked = "revoked",
+        Expired = "expired",
+        Stale = "stale",
+        RetainedUnverified = "retained_unverified",
+    }
 }
 
 #[derive(Serialize)]
@@ -127,14 +94,10 @@ impl RuntimeInspection {
 pub async fn inspect(root: &StateRoot, role: Role) -> Result<Inspection> {
     let member = load_membership(root, node_role(role)?)?;
     let data_connectivity = match role {
-        Role::Worker => DataConnectivity::Worker(Connectivity::load(root)?),
-        _ => match private_read(&root.relay_definition()).ignore_not_found()? {
-            Some(connectivity) => DataConnectivity::Relay(connectivity),
-            None => DataConnectivity::ServiceProxy {
-                kind: ServiceProxy::ServiceProxy,
-                selection: RouteSelection::ControllerAuthorizedRoutes,
-            },
-        },
+        Role::Worker => Some(DataConnectivity::Worker(Connectivity::load(root)?)),
+        _ => private_read(&root.relay_definition())
+            .ignore_not_found()?
+            .map(DataConnectivity::Relay),
     };
     let binding: Option<Binding> = private_read(&root.peer_binding()).ignore_not_found()?;
     if binding.as_ref().is_some_and(|binding| {
@@ -181,29 +144,19 @@ pub async fn inspect(root: &StateRoot, role: Role) -> Result<Inspection> {
         data_connectivity,
         binding,
         binding_state,
-        authority_source: AuthoritySource::LocalSnapshot,
         runtime,
     })
 }
 
 async fn inspect_runtime(root: &StateRoot, peer: PeerId, cluster: ClusterId) -> RuntimeInspection {
-    let query = async {
-        let mut socket = capsid_p2p::connect_control(&root.peer(), &LocalRequest::Inspect).await?;
-        capsid_p2p::receive_local::<LocalReply>(&mut socket).await
-    };
-    match time::timeout(INSPECT_TIMEOUT, query).await {
-        Ok(Ok(LocalReply::Inspected(inspection))) => {
-            if p2p::runtime_belongs_to(&inspection.status, peer, cluster) {
-                RuntimeInspection::Available(inspection)
-            } else {
-                RuntimeInspection::unavailable(
-                    "runtime identity or management domain differs from enrollment",
-                )
-            }
+    match p2p::inspect(root).await {
+        Ok(inspection) if p2p::runtime_belongs_to(&inspection.status, peer, cluster) => {
+            RuntimeInspection::Available(inspection)
         }
-        Ok(Ok(_)) => RuntimeInspection::unavailable("runtime rejected inspection"),
-        Ok(Err(error)) => RuntimeInspection::unavailable(reason::of(&error)),
-        Err(_) => RuntimeInspection::unavailable("runtime inspection timed out"),
+        Ok(_) => RuntimeInspection::unavailable(
+            "runtime identity or management domain differs from enrollment",
+        ),
+        Err(error) => RuntimeInspection::unavailable(reason::of(&error)),
     }
 }
 

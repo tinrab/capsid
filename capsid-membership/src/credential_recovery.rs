@@ -6,9 +6,10 @@ use capsid_identity::{MemberInfo, SigningRequest, private_read};
 use capsid_model::{RequestId, cluster::Role};
 use serde::{Deserialize, Serialize};
 
-use crate::{load_membership, lock, p2p::Network, peers::bind_membership, verify};
+use crate::{load_membership, lock, p2p::Network, peers::bind_membership, retained, verify};
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Pending {
     pub request: RecoveryRequest,
 
@@ -29,15 +30,13 @@ pub fn recovery_request(
     let _lock = lock(root)?;
     let membership = load_membership(root, role)?;
     let path = root.recovery_pending();
-    let retained = match replace {
-        PendingRequest::Resume => private_read::<Pending>(&path).ignore_not_found()?,
-        PendingRequest::Replace => None,
-    };
-    let pending = if let Some(pending) = retained {
-        pending
-    } else {
+    if replace == PendingRequest::Replace {
+        remove_synced(&path).ignore_not_found()?;
+    }
+
+    let pending = retained(&path, || {
         let key = SigningRequest::generate()?;
-        let pending = Pending {
+        Ok(Pending {
             request: RecoveryRequest {
                 cluster: membership.cluster.id,
                 node: membership.certificate.member.node,
@@ -45,10 +44,8 @@ pub fn recovery_request(
                 csr: key.csr,
             },
             key: key.key,
-        };
-        capsid_host::atomic_json(&path, &pending)?;
-        pending
-    };
+        })
+    })?;
     if pending.request.cluster != membership.cluster.id
         || pending.request.node != membership.certificate.member.node
     {

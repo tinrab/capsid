@@ -8,7 +8,7 @@ use std::{
 
 use capsid_attempt::lease::Leases;
 use capsid_cluster_protocol::sessions::{Ack, Connect, Connected, Disconnect, Heartbeat};
-use capsid_core::{Category, ErrorReport, diagnostic};
+use capsid_core::{ErrorReport, diagnostic};
 use capsid_durable_storage::Shards;
 use capsid_edge::{Edge, Listen};
 use capsid_error::{Error, Result};
@@ -19,7 +19,7 @@ use capsid_identity::{
 };
 use capsid_ledger_storage::Ledgers;
 use capsid_membership::{
-    self as membership, MemberLink, Renewer, load_membership,
+    self as membership, MemberLink, Renewer, fatal, load_membership,
     p2p::{Network, PeerTraffic},
     renew_locked,
 };
@@ -557,12 +557,7 @@ impl Agent {
                 controller_epoch: ack.session.controller_epoch,
                 sequence: ack.sequence,
             },
-            Err(error)
-                if matches!(
-                    error.category(),
-                    Category::PermissionDenied | Category::InvalidInput
-                ) =>
-            {
+            Err(error) if fatal(&error) => {
                 self.record.state = State::Unavailable {
                     reason: diagnostic(&error),
                 };

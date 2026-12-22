@@ -5,6 +5,7 @@ mod node;
 pub mod p2p;
 pub mod peers;
 mod renewal;
+mod retained;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
@@ -13,4 +14,5 @@ pub(crate) use enrollment::pending_authority;
 pub use link::MemberLink;
 pub(crate) use node::load_enrolled;
 pub use node::{load_membership, lock, lock_node, probe, start_peer, verify};
-pub use renewal::{RENEW_BEFORE, Renewer, renew, renew_locked};
+pub use renewal::{RENEWAL_MARGIN, Renewer, fatal, renew, renew_locked};
+pub(crate) use retained::retained;

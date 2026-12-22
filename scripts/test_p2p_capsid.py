@@ -520,7 +520,6 @@ def main():
         assert networking["node"] == node
         assert networking["local_peer"] == identities["worker"]
         assert networking["controller_peer"] == identities["controller"]
-        assert networking["authority_source"] == "local_snapshot"
         report["enrolled_worker_networking"] = networking
         worker_session.daemon = start(
             "worker",
