@@ -515,7 +515,7 @@
       read,
       // The entries from `from` on as they are appended; where they were
       // trimmed, the snapshot that holds them comes first.
-      follow: async function* (from = 1) {
+      follow: async function* ({ from = 1 } = {}) {
         let next = from;
         for (;;) {
           const page = await read({ from: next, wait: 30 });

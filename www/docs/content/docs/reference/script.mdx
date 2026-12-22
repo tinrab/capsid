@@ -341,7 +341,7 @@ export default {
 | ---------------------------------------------------- | --------------------------------------------------------------------------- |
 | `append(entries, { epoch, expectNext, requestId })`  | `start`, `end`, `tail`, and `epoch`; `entries` is one entry or a list       |
 | `read({ from, limit, wait })`                        | `next`, `tail`, `snapshot` when `from` was trimmed, and `entries`           |
-| `follow(from)`                                       | An async iterator of entries, after `{ snapshot }` when `from` was trimmed  |
+| `follow({ from })`                                   | An async iterator of entries, after `{ snapshot }` when `from` was trimmed  |
 | `tail({ linearizable })`                             | `first`, `next`, `epoch`, the `holder`, and the latest `snapshot`           |
 | `claim({ expectNext, requestId })`                   | `epoch` and `index`                                                         |
 | `release({ epoch, requestId })`                      | `epoch` and `index`                                                         |

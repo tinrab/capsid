@@ -146,12 +146,10 @@ export type Data = string | ArrayBuffer | ArrayBufferView;
 
 // A KMS key that `[kms]` binds.
 export interface KmsKey {
-  encrypt(data: Data, options?: { context?: Record<string, string> }): Promise<string>;
-  decrypt(ciphertext: string, options?: { context?: Record<string, string> }): Promise<Uint8Array>;
-  rewrap(ciphertext: string, options?: { context?: Record<string, string> }): Promise<string>;
-  dataKey(options?: {
-    context?: Record<string, string>;
-  }): Promise<{ plaintext: Uint8Array; ciphertext: string }>;
+  encrypt(data: Data, options?: { context?: Data }): Promise<string>;
+  decrypt(ciphertext: string, options?: { context?: Data }): Promise<Uint8Array>;
+  rewrap(ciphertext: string, options?: { context?: Data }): Promise<string>;
+  dataKey(options?: { context?: Data }): Promise<{ plaintext: Uint8Array; ciphertext: string }>;
   sign(data: Data): Promise<string>;
   verify(data: Data, signature: string): Promise<boolean>;
   publicKey(): Promise<{ publicKey: string; version: number }>;
@@ -220,7 +218,7 @@ export interface Ledger {
     options?: { epoch?: number; expectNext?: number; requestId?: string },
   ): Promise<Appended>;
   read(options?: { from?: number; limit?: number; wait?: number }): Promise<LedgerPage>;
-  follow(from?: number): AsyncIterable<LedgerEntry | { snapshot: SnapshotRef }>;
+  follow(options?: { from?: number }): AsyncIterable<LedgerEntry | { snapshot: SnapshotRef }>;
   tail(options?: { linearizable?: boolean }): Promise<LedgerTail>;
   claim(options?: {
     expectNext?: number;
