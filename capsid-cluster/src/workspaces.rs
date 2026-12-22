@@ -27,7 +27,6 @@ pub fn execute(worker: Worker<'_>, request: WorkspaceDataRequest) -> Result<data
         peer,
         epoch,
         now,
-        ..
     } = worker;
     registry.with_execution(peer, request.session, epoch, now, |report| {
         if !report.has(Capability::WorkspaceData) {
@@ -37,6 +36,7 @@ pub fn execute(worker: Worker<'_>, request: WorkspaceDataRequest) -> Result<data
         }
         Ok(())
     })?;
+    // Outside the transaction above, since it opens the registry again.
     data::select(root, store, request.source, request.session.node)
 }
 

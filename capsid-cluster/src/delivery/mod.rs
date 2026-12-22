@@ -32,6 +32,7 @@ pub(crate) struct TransferOptions {
     // The controller on this host keeps bundles that no instance here uses,
     // and sweeps them itself.
     pub beside_controller: bool,
+
     // A restore here may start while its checkpoint still arrives from the
     // worker that holds it.
     pub restores_lazily: bool,
@@ -74,9 +75,20 @@ impl Status {
     }
 }
 
-// What this worker's routes lead to and its reports tell of.
+// What the loops share: the way to the leader, what its routes lead to here,
+// and what the reports tell of.
 #[derive(Clone)]
-pub(crate) struct Routed {
+pub(crate) struct Handles {
+    pub(crate) root: StateRoot,
+
+    pub(crate) link: MemberLink,
+
+    pub(crate) signals: Signals,
+
+    pub(crate) calls: CallCounter,
+
+    pub(crate) shares: Shares,
+
     pub(crate) shards: Shards,
 
     pub(crate) ledgers: Ledgers,
@@ -94,51 +106,21 @@ pub(crate) struct Delivery {
 }
 
 impl Delivery {
-    pub(crate) fn start(
-        root: &StateRoot,
-        link: &MemberLink,
-        signals: &Signals,
-        calls: &CallCounter,
-        shares: &Shares,
-        routed: &Routed,
-        options: TransferOptions,
-    ) -> Result<Self> {
-        ArtifactCache::create(root, None)?;
+    pub(crate) fn start(handles: Handles, options: TransferOptions) -> Result<Self> {
+        ArtifactCache::create(&handles.root, None)?;
         let status = Status::default();
         Ok(Self {
             commands: SessionPoller::start(
                 "worker commands",
-                Commands::new(
-                    root.clone(),
-                    link.clone(),
-                    signals.clone(),
-                    calls.clone(),
-                    shares.clone(),
-                    routed.clone(),
-                    status.clone(),
-                ),
+                Commands::new(handles.clone(), status.clone()),
             ),
             reports: SessionPoller::start(
                 "worker reports",
-                Reports::new(
-                    root.clone(),
-                    link.clone(),
-                    signals.clone(),
-                    calls.clone(),
-                    shares.clone(),
-                    routed.clone(),
-                    status.clone(),
-                ),
+                Reports::new(handles.clone(), status.clone()),
             ),
             transfers: SessionPoller::start(
                 "worker transfers",
-                Transfers::new(
-                    root.clone(),
-                    link.clone(),
-                    signals.clone(),
-                    status.clone(),
-                    options,
-                ),
+                Transfers::new(handles, status.clone(), options),
             ),
             status,
         })
@@ -148,6 +130,12 @@ impl Delivery {
         for poller in [&self.commands, &self.reports, &self.transfers] {
             poller.update(session);
         }
+    }
+
+    pub(crate) fn check(&self) -> Result<()> {
+        self.commands.check()?;
+        self.reports.check()?;
+        self.transfers.check()
     }
 
     pub(crate) fn error(&self) -> Option<String> {

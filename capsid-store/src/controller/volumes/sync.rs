@@ -114,7 +114,7 @@ impl ControllerStore {
 
         // A reply lost before a new snapshot was installed is harmless. The next
         // response resends current intent; no old facts may overwrite it.
-        if report.digest.as_deref() != Some(protocol::digest(snapshot)?.as_str()) {
+        if report.digest != Some(protocol::digest(snapshot)?) {
             return Ok(());
         }
 

@@ -1,6 +1,6 @@
 use std::{
-    collections::BTreeMap, fs, future, io, iter, os::unix::net::UnixStream as StdUnixStream,
-    sync::Mutex, time::Duration,
+    collections::BTreeMap, fs, future, io, os::unix::net::UnixStream as StdUnixStream, sync::Mutex,
+    time::Duration,
 };
 
 use capsid_attempt::private_network;
@@ -19,7 +19,7 @@ use capsid_model::{
     checkpoint::CheckpointRoute,
     cluster::Role,
     fault::CallFault,
-    private_network::{CallRoute, ConnectRequest, Endpoint, Fencing, HOLD_TIMEOUT, Routes},
+    private_network::{CallRoute, ConnectRequest, Endpoint, HOLD_TIMEOUT, Routes},
     publication,
     time::UnixMillis,
 };
@@ -45,6 +45,10 @@ use crate::{ingress_server::Ends, private_calls::CallCounter};
 // caller's worker tries the next; all of them share `GUEST_TIMEOUT`, which the
 // only backend has for itself.
 const BACKEND_TIMEOUT: Duration = Duration::from_millis(750);
+
+// How soon a caller that waits tries again the replicas that refused it, such as
+// one that restarts its listener.
+const RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
 // From all sandboxes of this worker; each takes up to
 // `forwarding::MAX_CONNECTIONS` of them.
@@ -94,21 +98,12 @@ impl RouteTable {
             })
             .filter(|(id, ingress)| *id == node || ingress.destination().is_some())
             .collect();
-        let mut routes = store.private_routes(node)?;
-        let mut ingress = BTreeMap::new();
-        for route in &mut routes.calls {
-            route.backends.retain(|backend| {
-                reachable.get(&backend.node).is_some_and(|address| {
-                    ingress.insert(backend.node, *address);
-                    true
-                })
-            });
-        }
 
-        // The script hosts here call objects whose owners run elsewhere, and
-        // the owners here send commits to the shards' other replicas. Any
-        // worker with an ingress serves both, private networks or not.
-        let workers: BTreeMap<_, _> = nodes
+        // An instance here that calls durables reaches the sandbox of a key
+        // on any worker, the owners and sequencers here send to the other
+        // replicas, and a restore reads its checkpoint from the holder. Any
+        // worker with an ingress serves those, private networks or not.
+        let mut ingress: BTreeMap<_, _> = nodes
             .iter()
             .filter(|node| node.reported(&[]))
             .filter_map(|node| {
@@ -117,59 +112,20 @@ impl RouteTable {
             })
             .filter(|(id, ingress)| *id == node || ingress.destination().is_some())
             .collect();
-        for route in &routes.durables {
-            // A key-fenced shard's keeper, and the worker of any of its
-            // keys' sandboxes, reach every replica.
-            let owned = route.fencing == Fencing::Key
-                || route.owner.is_some_and(|owner| owner.node == node);
-            let peers = route.owner.map(|owner| owner.node).into_iter().chain(
-                owned
-                    .then(|| route.replicas.iter().chain(&route.previous).copied())
-                    .into_iter()
-                    .flatten(),
-            );
-            for peer in peers {
-                if let Some(address) = workers.get(&peer) {
-                    ingress.insert(peer, *address);
-                }
-            }
+        let mut routes = store.private_routes(node)?;
+        for route in &mut routes.calls {
+            route.backends.retain(|backend| {
+                reachable.get(&backend.node).is_some_and(|address| {
+                    ingress.entry(backend.node).or_insert(*address);
+                    true
+                })
+            });
         }
 
-        // A ledger's sequencer sends to its replicas, and the workers of the
-        // sandboxes that bind it call the sequencer.
-        for route in &routes.ledgers {
-            let sequences = route.sequencer == node;
-            let peers = iter::once(route.sequencer).chain(
-                sequences
-                    .then(|| route.replicas.iter().chain(&route.previous).copied())
-                    .into_iter()
-                    .flatten(),
-            );
-            for peer in peers {
-                if let Some(address) = workers.get(&peer) {
-                    ingress.insert(peer, *address);
-                }
-            }
-        }
-
-        // A worker that restores a checkpoint reads it from its holder.
-        let checkpoints = store.checkpoint_routes(node)?;
-        for route in &checkpoints {
-            if route.holder != node
-                && let Some(address) = workers.get(&route.holder)
-            {
-                ingress.insert(route.holder, *address);
-            }
-        }
-
-        // An instance here that calls durables reaches the sandbox of a key
-        // on any worker, and a write or a read of a bucket's object, or a
-        // copy of its blob, reaches the blob's holders on any worker.
-        ingress.extend(workers);
         Ok(Self {
             routes,
             ingress,
-            checkpoints,
+            checkpoints: store.checkpoint_routes(node)?,
         })
     }
 
@@ -351,8 +307,8 @@ async fn follow(
     }
 }
 
-// Connects to a backend. If there is none and the service can be woken, the
-// call waits until the routes name one. No byte of it has been sent before.
+// Connects to a backend. If none takes the connection and the service can be
+// woken, the call waits for one that does. No byte of it has been sent before.
 async fn reach(
     root: &StateRoot,
     calls: &CallCounter,
@@ -361,7 +317,6 @@ async fn reach(
 ) -> Result<(Attachment, InstanceId)> {
     let deadline = Instant::now() + HOLD_TIMEOUT;
     let mut waiting = None;
-    let mut tried: Option<Vec<Endpoint>> = None;
     loop {
         let mut routed = calls.watch_routes();
         let table = RouteTable::require(root)?;
@@ -370,31 +325,26 @@ async fn reach(
                 "this worker's private routes do not let the caller reach that service; a new caller waits for the next update from the controller",
             )
         })?;
-        if tried.as_ref() != Some(&route.backends) {
-            let connected = capsid_host::with_deadline(
-                GUEST_TIMEOUT,
-                "private worker connection",
-                connect(root, member, &table, route, source),
-            )
-            .await
-            .map_err(Error::from)
-            .flatten();
-            match connected {
-                Ok(remote) => return Ok(remote),
-                Err(error) if route.wakes.is_none() => return Err(error),
-                Err(_) => tried = Some(route.backends.clone()),
-            }
-        }
-
-        let wakes = route
-            .wakes
-            .ok_or_else(|| Error::busy("no worker has room for a replica of the service"))?;
+        let connected = capsid_host::with_deadline(
+            GUEST_TIMEOUT,
+            "private worker connection",
+            connect(root, member, &table, route, source),
+        )
+        .await
+        .map_err(Error::from)
+        .flatten();
+        let wakes = match (connected, route.wakes) {
+            (Ok(remote), _) => return Ok(remote),
+            (Err(error), None) => return Err(error),
+            (Err(_), Some(wakes)) => wakes,
+        };
         if waiting.is_none() {
             waiting = Some(calls.wait(wakes)?);
         }
 
         tokio::select! {
             _ = routed.changed() => {}
+            () = time::sleep(RETRY_INTERVAL) => {}
             () = time::sleep_until(deadline) => {
                 return Err(Error::timed_out("nothing that provides the private service got ready"));
             }

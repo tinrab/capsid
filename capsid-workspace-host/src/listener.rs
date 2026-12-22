@@ -106,6 +106,10 @@ impl GatewayService {
         self.session.send_replace(session);
     }
 
+    pub fn check(&self) -> Result<()> {
+        Ok(self.task.check()?)
+    }
+
     pub async fn shutdown(self) {
         if let Err(error) = self.task.shutdown().await {
             diagnostic::error!("{}: {}", self.name, error.report());

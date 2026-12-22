@@ -27,16 +27,16 @@ pub struct Snapshot {
     pub volumes: Vec<Volume>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Report {
     pub protocol: u32,
-    pub digest: Option<String>,
+    pub digest: Option<ContentDigest>,
     pub volumes: Vec<Volume>,
 }
 
-pub fn digest(snapshot: &Snapshot) -> Result<String> {
+pub fn digest(snapshot: &Snapshot) -> Result<ContentDigest> {
     let bytes = serde_json::to_vec(snapshot)?;
     if snapshot.protocol != versions::CLUSTER_PROTOCOL
         || len_u64(snapshot.volumes.len()) > CAPACITY
@@ -44,7 +44,7 @@ pub fn digest(snapshot: &Snapshot) -> Result<String> {
     {
         return Err(Error::invalid("unsupported or oversized volume catalogue"));
     }
-    Ok(ContentDigest::of(&bytes).hex().to_owned())
+    Ok(ContentDigest::of(&bytes))
 }
 
 pub fn same_allocation(left: &Volume, right: &Volume) -> bool {

@@ -1,15 +1,19 @@
 mod otlp;
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
-    mem,
+    collections::{BTreeMap, BTreeSet, HashMap},
     net::SocketAddr,
     time::{Duration, Instant},
 };
 
 use capsid_attempt::{logs::Exported, network::is_public};
 use capsid_cluster_protocol::{Call, Route};
-use capsid_core::{ErrorReport as _, diagnostic, len_u64, units::KIB};
+use capsid_core::{
+    ErrorReport as _,
+    diagnostic::{self, Level, Repeated},
+    len_u64,
+    units::{KIB, bytes_usize},
+};
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot, secret::Keyring};
 use capsid_membership::MemberLink;
@@ -25,11 +29,16 @@ use capsid_store::{ControllerStore, OpenSink};
 use capsid_worker_journal::WorkerJournal;
 use reqwest::{Client, StatusCode, Url, redirect};
 use serde::{Deserialize, Serialize};
-use tokio::{net, sync::watch, task::JoinSet, time};
+use tokio::{
+    net,
+    sync::watch,
+    task::{self, JoinError, JoinSet},
+    time,
+};
 
 pub(crate) use otlp::Source;
 
-const INTERVAL: Duration = Duration::from_secs(1);
+const PASS_INTERVAL: Duration = Duration::from_secs(1);
 
 // How soon a worker hears of a sink that changed.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(15);
@@ -40,7 +49,7 @@ const FIRST_RETRY_DELAY: Duration = Duration::from_secs(2);
 
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(60);
 
-const MAX_BATCH_BYTES: usize = 512 * 1024;
+const MAX_BATCH_BYTES: usize = bytes_usize(512 * KIB);
 
 // The start of a line that isn't finished, which may be a progress bar.
 const MAX_OPEN_BYTES: u64 = 16 * KIB;
@@ -57,7 +66,7 @@ pub(crate) struct LogSinksRequest {
 }
 
 // It holds secrets, so it is neither printed nor stored.
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LogSinks {
     pub sources: BTreeMap<InstanceId, Source>,
@@ -111,10 +120,7 @@ pub(crate) fn find(
         return Err(Error::invalid("too many instances"));
     }
 
-    let mut found = LogSinks {
-        sources: BTreeMap::new(),
-        sinks: BTreeMap::new(),
-    };
+    let mut found = LogSinks::default();
     for instance in &request.instances {
         if let Some(source) = store.log_source(request.session.node, *instance)? {
             found.sources.insert(
@@ -162,14 +168,13 @@ struct Destination {
     access: SinkAccess,
     retry_at: Option<Instant>,
     delay: Duration,
-    failing: bool,
+    failure: Repeated,
 }
 
 // A batch on its way, with how far it takes each attempt.
-struct Sent {
+struct Sending {
     sink: ProjectId,
     offsets: Vec<(AttemptId, u64)>,
-    result: Result<()>,
 }
 
 struct Exporter {
@@ -179,8 +184,9 @@ struct Exporter {
     followed: BTreeMap<AttemptId, Followed>,
     sinks: BTreeMap<ProjectId, Destination>,
     asked_at: Option<Instant>,
-    sending: JoinSet<Sent>,
-    failing: bool,
+    posts: JoinSet<Result<()>>,
+    sending: HashMap<task::Id, Sending>,
+    failure: Repeated,
 }
 
 pub(crate) fn start(
@@ -188,53 +194,56 @@ pub(crate) fn start(
     link: MemberLink,
     session: watch::Receiver<Option<WorkerSession>>,
 ) -> ServiceTask<Error> {
-    let mut exporter = Exporter {
-        root,
-        link,
-        session,
-        followed: BTreeMap::new(),
-        sinks: BTreeMap::new(),
-        asked_at: None,
-        sending: JoinSet::new(),
-        failing: false,
-    };
+    let mut exporter = Exporter::new(root, link, session);
     ServiceTask::spawn("log export", move |stop| async move {
         loop {
             tokio::select! {
                 () = stop.cancelled() => return Ok(()),
-                Some(sent) = exporter.sending.join_next() => {
-                    if let Ok(sent) = sent {
-                        exporter.settle(sent);
-                    }
+                Some(posted) = exporter.posts.join_next_with_id() => {
+                    exporter.settle(posted);
                     continue;
                 }
-                () = time::sleep(INTERVAL) => {}
+                () = time::sleep(PASS_INTERVAL) => {}
             }
 
-            match exporter.pass().await {
-                Ok(()) => exporter.failing = false,
-                Err(error) if !exporter.failing => {
-                    exporter.failing = true;
-                    diagnostic::warning!("log export: {}", error.report());
-                }
-                Err(_) => {}
-            }
+            let failure = exporter.pass().await.err();
+            exporter.failure.update(
+                "log export",
+                failure.map(|error| error.report().to_string()),
+            );
         }
     })
 }
 
 impl Exporter {
+    fn new(
+        root: StateRoot,
+        link: MemberLink,
+        session: watch::Receiver<Option<WorkerSession>>,
+    ) -> Self {
+        Self {
+            root,
+            link,
+            session,
+            followed: BTreeMap::new(),
+            sinks: BTreeMap::new(),
+            asked_at: None,
+            posts: JoinSet::new(),
+            sending: HashMap::new(),
+            failure: Repeated::at(Level::Warning),
+        }
+    }
+
     async fn pass(&mut self) -> Result<()> {
-        let records: BTreeMap<AttemptId, WorkerRecord> =
-            WorkerJournal::open(&self.root.worker_db())?
-                .list()?
-                .into_iter()
-                .filter(|record| {
-                    record.cleanup != CleanupState::ResourcesRemoved
-                        && self.root.attempt(record.attempt).exists()
-                })
-                .map(|record| (record.attempt, record))
-                .collect();
+        let mut records = BTreeMap::new();
+        for record in WorkerJournal::open(&self.root.worker_db())?.list()? {
+            if record.cleanup != CleanupState::ResourcesRemoved
+                && self.root.attempt(record.attempt).try_exists()?
+            {
+                records.insert(record.attempt, record);
+            }
+        }
+
         self.followed
             .retain(|attempt, followed| followed.sending || records.contains_key(attempt));
         self.assign(records).await?;
@@ -279,15 +288,19 @@ impl Exporter {
         let Some(session) = *self.session.borrow() else {
             return Ok(());
         };
-        let instances = open
-            .values()
-            .map(|record| record.instance)
-            .take(MAX_ASKED)
-            .collect();
-        let found = self
-            .link
-            .call(&LogSinksRequest { session, instances })
-            .await?;
+        let instances: BTreeSet<InstanceId> = open.values().map(|record| record.instance).collect();
+        let instances: Vec<InstanceId> = instances.into_iter().collect();
+        let mut found = LogSinks::default();
+        for asked in instances.chunks(MAX_ASKED) {
+            let request = LogSinksRequest {
+                session,
+                instances: asked.iter().copied().collect(),
+            };
+            let answer = self.link.call(&request).await?;
+            found.sources.extend(answer.sources);
+            found.sinks.extend(answer.sinks);
+        }
+
         self.asked_at = Some(Instant::now());
         for (attempt, record) in open {
             let Some(source) = found.sources.get(&record.instance) else {
@@ -322,7 +335,7 @@ impl Exporter {
                         access,
                         retry_at: None,
                         delay: FIRST_RETRY_DELAY,
-                        failing: false,
+                        failure: Repeated::at(Level::Warning),
                     };
                     self.sinks.insert(project, destination);
                 }
@@ -369,32 +382,39 @@ impl Exporter {
 
         if !offsets.is_empty() {
             let access = destination.access.clone();
-            self.sending.spawn(async move {
-                let sending = post(&access, batch.encode());
-                // Busy rather than timed out, so that `settle` keeps the lines.
-                let result = match time::timeout(SEND_TIMEOUT, sending).await {
-                    Ok(result) => result,
-                    Err(_) => Err(Error::busy("the log sink did not answer in time")),
-                };
-                Sent {
-                    sink,
-                    offsets,
-                    result,
-                }
+            let post = self.posts.spawn(async move {
+                time::timeout(SEND_TIMEOUT, post(&access, batch.encode()))
+                    .await
+                    // Busy rather than timed out, so that `settle` keeps the lines.
+                    .map_err(|error| {
+                        Error::busy("the log sink did not answer in time").with_source(error)
+                    })?
             });
+            self.sending.insert(post.id(), Sending { sink, offsets });
         }
         Ok(())
     }
 
-    fn settle(&mut self, sent: Sent) {
-        let refused = matches!(&sent.result, Err(error) if !error.is_busy());
-        for (attempt, offset) in sent.offsets {
+    fn settle(&mut self, posted: Result<(task::Id, Result<()>), JoinError>) {
+        let (post, result) = posted.unwrap_or_else(|error| {
+            let post = error.id();
+            // Busy, so that the lines are kept.
+            (
+                post,
+                Err(Error::busy("sending the lines stopped").with_source(error)),
+            )
+        });
+        let Some(Sending { sink, offsets }) = self.sending.remove(&post) else {
+            return;
+        };
+        let refused = matches!(&result, Err(error) if !error.is_busy());
+        for (attempt, offset) in offsets {
             let Some(followed) = self.followed.get_mut(&attempt) else {
                 continue;
             };
             followed.sending = false;
             // What a sink doesn't want, it won't want later either.
-            if sent.result.is_ok() || refused {
+            if result.is_ok() || refused {
                 followed.offset = offset;
                 if let Err(error) = Exported::until(offset, false).store(&self.root, attempt) {
                     diagnostic::warning!("log export of {attempt}: {}", error.report());
@@ -402,32 +422,26 @@ impl Exporter {
             }
         }
 
-        let Some(destination) = self.sinks.get_mut(&sent.sink) else {
+        let Some(destination) = self.sinks.get_mut(&sink) else {
             return;
         };
-        match sent.result {
-            Ok(()) => {
-                destination.retry_at = None;
-                destination.delay = FIRST_RETRY_DELAY;
-                destination.failing = false;
-            }
-            Err(error) => {
-                if !mem::replace(&mut destination.failing, true) {
-                    diagnostic::warning!("log sink of project {}: {}", sent.sink, error.report());
-                }
-
-                destination.retry_at = Some(Instant::now() + destination.delay);
-                destination.delay = (destination.delay * 2).min(MAX_RETRY_DELAY);
-            }
+        if result.is_ok() {
+            destination.retry_at = None;
+            destination.delay = FIRST_RETRY_DELAY;
+        } else {
+            destination.retry_at = Some(Instant::now() + destination.delay);
+            destination.delay = (destination.delay * 2).min(MAX_RETRY_DELAY);
         }
+
+        destination.failure.update(
+            &format!("log sink of project {sink}"),
+            result.err().map(|error| error.report().to_string()),
+        );
     }
 }
 
 fn ended(record: &WorkerRecord) -> bool {
-    matches!(
-        record.observed,
-        ObservedState::Stopped { .. } | ObservedState::Failed { .. } | ObservedState::Removed
-    )
+    record.observed.ended() || matches!(record.observed, ObservedState::Removed)
 }
 
 // Whole lines of a log from an offset on.

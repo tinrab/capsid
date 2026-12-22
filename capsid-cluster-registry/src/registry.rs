@@ -1,11 +1,17 @@
-use std::{net::SocketAddr, num::NonZeroU64, sync::Arc};
+use std::{collections::BTreeSet, net::SocketAddr, num::NonZeroU64, sync::Arc};
 
 use capsid_authority::{Authority, FIRST_MEMBER, ReplicatedConnection, registry_path};
 use capsid_database::records;
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, present};
 use capsid_identity::{Identity, PeerDigest};
-use capsid_model::{ClusterId, NodeId, access::ApiEndpoint, cluster::Endpoint, time::UnixMillis};
+use capsid_model::{
+    ClusterId, NodeId,
+    access::ApiEndpoint,
+    cluster::{Endpoint, WorkerSession},
+    time::UnixMillis,
+};
+use capsid_placement::node::Report;
 use capsid_protocol::ContentDigest;
 use capsid_store::ControllerStore;
 use rusqlite::{Connection, Params, params};
@@ -289,6 +295,51 @@ pub struct Worker<'a> {
     pub peer: &'a PeerDigest,
     pub epoch: NonZeroU64,
     pub now: Moment,
+}
+
+impl Worker<'_> {
+    // Runs a call of the worker's `session`, if that still holds, with what the
+    // worker last reported.
+    pub fn execute<T>(
+        self,
+        session: WorkerSession,
+        run: impl FnOnce(&mut ControllerStore, &Report) -> Result<T>,
+    ) -> Result<T> {
+        let Self {
+            registry,
+            store,
+            peer,
+            epoch,
+            now,
+            ..
+        } = self;
+        registry.with_execution(peer, session, epoch, now, |report| run(store, report))
+    }
+
+    // The same for a call that only an edge makes.
+    pub fn execute_edge<T>(
+        self,
+        session: WorkerSession,
+        run: impl FnOnce(&mut ControllerStore, &Report) -> Result<T>,
+    ) -> Result<T> {
+        let controllers = self.registry.controller_nodes()?;
+        self.execute(session, |store, report| {
+            check_edge(&controllers, store, session.node)?;
+            run(store, report)
+        })
+    }
+}
+
+// The workers beside controllers may run an edge, and those an operator allowed.
+pub fn check_edge(
+    controllers: &BTreeSet<NodeId>,
+    store: &ControllerStore,
+    node: NodeId,
+) -> Result<()> {
+    if !controllers.contains(&node) && !store.list_edge_nodes()?.contains(&node) {
+        return Err(Error::denied("the worker may not be an edge"));
+    }
+    Ok(())
 }
 
 // The time a registry check runs at: the wall clock dates certificates and

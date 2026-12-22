@@ -8,7 +8,7 @@ use std::{
 };
 
 use capsid_cluster_protocol::{Call, Route};
-use capsid_cluster_registry::{Moment, Registry};
+use capsid_cluster_registry::{Moment, Registry, Worker};
 use capsid_controller::{Context, Request};
 use capsid_core::{
     ErrorReport as _, IgnoreNotFound as _, diagnostic,
@@ -24,7 +24,7 @@ use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, watch};
 
-use crate::dispatch::{Caller, check_edge};
+use crate::{dispatch::Caller, polling::current_session};
 
 // A fetch from the leader, so an edge without a leader moves on to the
 // certificates it kept.
@@ -94,14 +94,19 @@ impl Request for Asked {
     fn run(self, context: Context<'_>) -> Result<Answer> {
         let Self { caller, request } = self;
         let mut registry = Registry::load(context.root, context.store)?;
-        let controllers = registry.controller_nodes()?;
-        let now = Moment {
-            wall: context.wall,
-            boot_ms: capsid_host::boot_time()?.ms,
+        let (keyring, challenges) = (context.keyring, context.challenges);
+        let worker = Worker {
+            root: context.root,
+            registry: &mut registry,
+            store: context.store,
+            peer: &caller.peer,
+            epoch: caller.epoch,
+            now: Moment {
+                wall: context.wall,
+                boot_ms: capsid_host::boot_time()?.ms,
+            },
         };
-        let (store, keyring, challenges) = (&*context.store, context.keyring, context.challenges);
-        registry.with_execution(&caller.peer, request.session, caller.epoch, now, |report| {
-            check_edge(&controllers, store, request.session.node)?;
+        worker.execute_edge(request.session, |store, report| {
             if !report.edge_tls.as_ref().is_some_and(|tls| tls.acme) {
                 return Err(Error::denied("the edge doesn't take ACME certificates"));
             }
@@ -168,8 +173,7 @@ impl Keeper {
     }
 
     async fn ask(&self, ask: Ask) -> Result<Answer> {
-        let session = (*self.session.borrow())
-            .ok_or_else(|| Error::busy("the worker has no connection to a controller"))?;
+        let session = current_session(&self.session)?;
         with_deadline(
             FETCH_TIMEOUT,
             "a question to the leader about certificates",
@@ -259,7 +263,10 @@ fn load(directory: &Path) -> (BTreeMap<String, String>, Managed) {
         Ok(entries) => entries,
         Err(error) if error.kind() == ErrorKind::NotFound => return (held, managed),
         Err(error) => {
-            diagnostic::error!("the edge's kept certificates can't be read: {error}");
+            diagnostic::error!(
+                "the edge's kept certificates can't be read: {}",
+                error.report()
+            );
             return (held, managed);
         }
     };

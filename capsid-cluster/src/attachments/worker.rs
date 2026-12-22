@@ -114,6 +114,10 @@ impl Attachments {
         self.poller.update(session);
     }
 
+    pub fn check(&self) -> Result<()> {
+        self.poller.check()
+    }
+
     pub async fn shutdown(self) -> Result<()> {
         self.poller.shutdown().await
     }

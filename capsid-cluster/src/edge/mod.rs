@@ -57,6 +57,7 @@ use crate::{
         traffic::Uncounted,
     },
     ingress_server::{self, Ends},
+    polling::current_session,
     private_calls::CallCounter,
 };
 
@@ -497,8 +498,7 @@ impl Upstream for Replicas {
 
     fn call(&self, call: RouteCall) -> Calling<'_> {
         let deciding = async move {
-            let session = (*self.session.borrow())
-                .ok_or_else(|| Error::busy("the worker has no connection to a controller"))?;
+            let session = current_session(&self.session)?;
             self.link.call(&RouteCallRequest { session, call }).await
         };
         Box::pin(async move {
@@ -508,8 +508,7 @@ impl Upstream for Replicas {
 
     fn open_api(&self, host: String, client: IpAddr, origin: String) -> Opening<'_> {
         Box::pin(async move {
-            let session = (*self.session.borrow())
-                .ok_or_else(|| Error::busy("the worker has no connection to a controller"))?;
+            let session = current_session(&self.session)?;
             let root = &self.shares.root;
             let member = load_membership(root, Role::Worker)?;
             let request = EdgeApiRequest {
@@ -528,8 +527,7 @@ impl Upstream for Replicas {
 
     fn enter(&self, host: String, ticket: String) -> Entering<'_> {
         let asking = async move {
-            let session = (*self.session.borrow())
-                .ok_or_else(|| Error::busy("the worker has no connection to a controller"))?;
+            let session = current_session(&self.session)?;
             let request = EnterRequest {
                 session,
                 host,

@@ -2,19 +2,16 @@ use std::time::Duration;
 
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
-use capsid_membership::MemberLink;
 use capsid_model::{cluster::WorkerSession, execution::Delivery, private_network::Network};
 use capsid_protocol::ContentDigest;
 use capsid_worker_journal::WorkerJournal;
 use tokio::time;
 
 use crate::{
-    delivery::{Loop, RETRY_INTERVAL, Routed, Status},
+    delivery::{Handles, Loop, RETRY_INTERVAL, Status},
     dispatch::{Polled, WorkerPoll, networks_digest},
-    edge::{Share, Shares},
-    enrolled::Signals,
+    edge::Share,
     polling::SessionWork,
-    private_calls::CallCounter,
     private_services::RouteTable,
 };
 
@@ -24,53 +21,31 @@ const REPEAT_INTERVAL: Duration = Duration::from_millis(200);
 
 // Asks the leader for work, which it answers as soon as there is some.
 pub(crate) struct Commands {
-    root: StateRoot,
-    link: MemberLink,
-    signals: Signals,
-    calls: CallCounter,
-    shares: Shares,
-    routed: Routed,
+    handles: Handles,
     status: Status,
 }
 
 impl Commands {
-    pub(crate) fn new(
-        root: StateRoot,
-        link: MemberLink,
-        signals: Signals,
-        calls: CallCounter,
-        shares: Shares,
-        routed: Routed,
-        status: Status,
-    ) -> Self {
-        Self {
-            root,
-            link,
-            signals,
-            calls,
-            shares,
-            routed,
-            status,
-        }
+    pub(crate) fn new(handles: Handles, status: Status) -> Self {
+        Self { handles, status }
     }
 
     async fn receive(&self, session: WorkerSession) -> Result<Polled> {
-        let mut journal = WorkerJournal::open(&self.root.worker_db())?;
+        let root = &self.handles.root;
+        let mut journal = WorkerJournal::open(&root.worker_db())?;
         let request = WorkerPoll {
             session,
             receipt: journal.get_execution_receipt()?,
             volumes: journal.volume_report()?.digest,
-            private_networks: self.networks()?,
-            withdrawn_gpus: capsid_host::read_json_optional(&self.root.withdrawn_gpus())?
+            private_networks: networks_held(root)?,
+            withdrawn_gpus: capsid_host::read_json_optional(&root.withdrawn_gpus())?
                 .unwrap_or_default(),
-            private_routes: RouteTable::load(&self.root)?
+            private_routes: RouteTable::load(root)?
                 .map(|routes| routes.digest())
                 .transpose()?,
-            edge: Share::load(&self.root)?
-                .map(|share| share.digest())
-                .transpose()?,
+            edge: Share::load(root)?.map(|share| share.digest()).transpose()?,
         };
-        let polled = self.link.call(&request).await?;
+        let polled = self.handles.link.call(&request).await?;
         if polled.session != session {
             return Err(Error::invalid(
                 "execution reply belongs to another worker session",
@@ -81,13 +56,16 @@ impl Commands {
         Ok(polled)
     }
 
-    fn networks(&self) -> Result<Option<ContentDigest>> {
-        let held: Option<Vec<Network>> =
-            capsid_host::read_json_optional(&self.root.private_networks())?;
-        held.map(|networks| networks_digest(&networks)).transpose()
-    }
-
     fn accept(&self, journal: &mut WorkerJournal, polled: &Polled) -> Result<()> {
+        let Handles {
+            root,
+            calls,
+            shares,
+            shards,
+            ledgers,
+            sleepers,
+            ..
+        } = &self.handles;
         if let Some(snapshot) = &polled.volumes {
             journal.accept_volumes(polled.session, snapshot)?;
         }
@@ -101,34 +79,29 @@ impl Commands {
         }
 
         if let Some(networks) = &polled.private_networks {
-            capsid_host::atomic_json(&self.root.private_networks(), networks)?;
+            capsid_host::atomic_json(&root.private_networks(), networks)?;
         }
 
         if let Some(withdrawn) = &polled.withdrawn_gpus {
-            capsid_host::atomic_json(&self.root.withdrawn_gpus(), withdrawn)?;
+            capsid_host::atomic_json(&root.withdrawn_gpus(), withdrawn)?;
         }
 
         if let Some(routes) = &polled.private_routes {
-            routes.store(&self.root)?;
-            self.calls.routes_changed();
-            let Routed {
-                shards, ledgers, ..
-            } = &self.routed;
+            routes.store(root)?;
+            calls.routes_changed();
             shards.route(polled.session.node, &routes.routes)?;
             ledgers.route(polled.session.node, &routes.routes)?;
         }
 
         if let Some(share) = &polled.edge {
-            self.shares.replace(share.clone())?;
+            shares.replace(share.clone())?;
         }
 
         let accepted = Self::accept_commands(journal, polled);
         // After the commands, so that a sandbox that woke is told to start
         // before it leaves the list, and keeps the connections held for it.
         if let Some(routes) = &polled.private_routes {
-            self.routed
-                .sleepers
-                .replace(routes.routes.sleepers.iter().cloned());
+            sleepers.replace(routes.routes.sleepers.iter().cloned());
         }
         accepted
     }
@@ -151,15 +124,20 @@ impl Commands {
     }
 }
 
+fn networks_held(root: &StateRoot) -> Result<Option<ContentDigest>> {
+    let held: Option<Vec<Network>> = capsid_host::read_json_optional(&root.private_networks())?;
+    held.map(|networks| networks_digest(&networks)).transpose()
+}
+
 impl SessionWork<WorkerSession> for Commands {
     async fn poll(&mut self, session: WorkerSession) {
         let received = self.receive(session).await;
         // Commands before the one that failed are accepted.
-        self.signals.accepted();
+        self.handles.signals.accepted();
         match received {
             Ok(polled) => {
-                self.status
-                    .set(Loop::Commands, polled.private_routes_error.clone());
+                let kept = (!polled.errors.is_empty()).then(|| polled.errors.join("; "));
+                self.status.set(Loop::Commands, kept);
                 if !polled.is_empty() && polled.commands.is_empty() {
                     time::sleep(REPEAT_INTERVAL).await;
                 }

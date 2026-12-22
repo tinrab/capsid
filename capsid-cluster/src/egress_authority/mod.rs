@@ -117,17 +117,10 @@ pub(crate) fn execute(
         return Err(denied());
     }
 
-    let Worker {
-        registry,
-        store,
-        peer,
-        epoch,
-        now,
-        ..
-    } = worker;
-    let cluster = registry.identity.info.id;
+    let now = worker.now.wall;
+    let cluster = worker.registry.identity.info.id;
     let session = request.session;
-    registry.with_execution(peer, session, epoch, now, |report| {
+    worker.execute(session, |store, report| {
         if !report.has(Capability::RestrictedEgress) {
             return Err(denied());
         }
@@ -136,7 +129,7 @@ pub(crate) fn execute(
             store,
             cluster,
             node: session.node,
-            now: now.wall,
+            now,
         };
         match request.action {
             Action::Launch {

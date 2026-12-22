@@ -1,18 +1,13 @@
 mod chunks;
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    num::NonZeroU64,
-    sync::Arc,
-    time::Instant,
-};
+use std::{collections::BTreeMap, num::NonZeroU64, sync::Arc, time::Instant};
 
 use capsid_attachment::{
     self as attachment, Access, Broker, Destination, direct,
     workspace::{self, Phase, Source},
 };
 use capsid_cluster_protocol::{Call, Route};
-use capsid_cluster_registry::{Moment, Registry, Worker};
+use capsid_cluster_registry::{Moment, Registry, Worker, check_edge};
 use capsid_controller::{Context, Request};
 use capsid_core::Category;
 use capsid_dataset::{Key, Output};
@@ -36,7 +31,6 @@ use capsid_model::{
 use capsid_placement::node::Capability;
 use capsid_protocol::{ContentDigest, reason};
 use capsid_proxy::routes::{self as proxy_routes, Close, Released, RoutePoll};
-use capsid_store::ControllerStore;
 use capsid_transfer::{Part, Step};
 use capsid_workspace_host::data;
 use serde::{Deserialize, Serialize};
@@ -68,7 +62,7 @@ pub(crate) struct WorkerPoll {
     pub receipt: Option<Receipt>,
     // Digests of what the worker holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub volumes: Option<String>,
+    pub volumes: Option<ContentDigest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_networks: Option<ContentDigest>,
     // The GPUs that the worker knows to be out of service, and why.
@@ -96,9 +90,9 @@ pub(crate) struct Polled {
     pub private_routes: Option<RouteTable>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edge: Option<Share>,
-    // Why the worker keeps the routes it has.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub private_routes_error: Option<String>,
+    // Why the worker keeps the routes, or the share of the edge, that it has.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<String>,
     // Instances the worker runs that a restored controller never made.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub strays: Vec<InstanceId>,
@@ -134,6 +128,12 @@ pub(crate) struct WorkerReport {
     pub session: WorkerSession,
     // Observations may follow a command whose receipt no poll has carried yet.
     pub receipt: Option<Receipt>,
+    pub changes: Changes,
+}
+
+#[derive(Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Changes {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub observations: Vec<Observation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -458,18 +458,9 @@ impl WorkerCall for RouteCallRequest {
     type Reply = Decision;
 
     fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<Decision> {
-        let Worker {
-            root,
-            registry,
-            store,
-            peer,
-            epoch,
-            now,
-        } = worker;
-        let controllers = registry.controller_nodes()?;
-        registry.with_execution(peer, self.session, epoch, now, |_| {
-            check_edge(&controllers, store, self.session.node)?;
-            calls::decide(root, store, &self.call, now.wall)
+        let (root, now) = (worker.root, worker.now.wall);
+        worker.execute_edge(self.session, |store, _| {
+            calls::decide(root, store, &self.call, now)
         })
     }
 }
@@ -478,19 +469,10 @@ impl WorkerCall for EnterRequest {
     type Reply = Option<Entered>;
 
     fn execute(self, worker: Worker<'_>, keyring: &Keyring) -> Result<Option<Entered>> {
-        let Worker {
-            registry,
-            store,
-            peer,
-            epoch,
-            now,
-            ..
-        } = worker;
-        let controllers = registry.controller_nodes()?;
+        let now = worker.now.wall;
         let ticket = ContentDigest::of(self.ticket.as_bytes());
-        registry.with_execution(peer, self.session, epoch, now, |_| {
-            check_edge(&controllers, store, self.session.node)?;
-            Ok(store.enter(&keyring.root()?, &self.host, ticket.hex(), now.wall)?)
+        worker.execute_edge(self.session, |store, _| {
+            Ok(store.enter(&keyring.root()?, &self.host, ticket.hex(), now)?)
         })
     }
 }
@@ -499,17 +481,7 @@ impl WorkerCall for EdgeApiRequest {
     type Reply = ();
 
     fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<()> {
-        let Worker {
-            registry,
-            store,
-            peer,
-            epoch,
-            now,
-            ..
-        } = worker;
-        let controllers = registry.controller_nodes()?;
-        registry.with_execution(peer, self.session, epoch, now, |_| {
-            check_edge(&controllers, store, self.session.node)?;
+        worker.execute_edge(self.session, |store, _| {
             if !self.names_host() {
                 return Err(Error::invalid(format!(
                     "{} is not an origin of {}",
@@ -532,16 +504,8 @@ impl WorkerCall for BlobsRequest {
     type Reply = Vec<bool>;
 
     fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<Vec<bool>> {
-        let Worker {
-            registry,
-            store,
-            peer,
-            epoch,
-            now,
-            ..
-        } = worker;
         let node = self.session.node;
-        registry.with_execution(peer, self.session, epoch, now, |_| {
+        worker.execute(self.session, |store, _| {
             store.blobs_copied(node, &self.copied)?;
             Ok(store.blobs_kept(node, &self.asked)?)
         })
@@ -552,15 +516,7 @@ impl WorkerCall for LedgerKeyRequest {
     type Reply = Vec<u8>;
 
     fn execute(self, worker: Worker<'_>, keyring: &Keyring) -> Result<Vec<u8>> {
-        let Worker {
-            registry,
-            store,
-            peer,
-            epoch,
-            now,
-            ..
-        } = worker;
-        registry.with_execution(peer, self.session, epoch, now, |_| {
+        worker.execute(self.session, |store, _| {
             Ok(store
                 .ledger_key(keyring, self.session.node, self.ledger)?
                 .expose()
@@ -573,15 +529,7 @@ impl WorkerCall for LogSinksRequest {
     type Reply = LogSinks;
 
     fn execute(self, worker: Worker<'_>, keyring: &Keyring) -> Result<LogSinks> {
-        let Worker {
-            registry,
-            store,
-            peer,
-            epoch,
-            now,
-            ..
-        } = worker;
-        registry.with_execution(peer, self.session, epoch, now, |_| {
+        worker.execute(self.session, |store, _| {
             log_export::find(store, keyring, &self)
         })
     }
@@ -683,22 +631,15 @@ impl Request for ConfigurePeer {
 }
 
 fn guest(worker: Worker<'_>, request: GuestCallRequest, keyring: &Keyring) -> Result<GuestReply> {
-    let Worker {
-        root,
-        registry,
-        store,
-        peer,
-        epoch,
-        now,
-    } = worker;
-    registry.with_execution(peer, request.session, epoch, now, |_| {
+    let (root, now) = (worker.root, worker.now.wall);
+    worker.execute(request.session, |store, _| {
         guest::execute(
             root,
             store,
             keyring,
             request.session.node,
             &request.call,
-            now.wall,
+            now,
         )
     })
 }
@@ -741,19 +682,12 @@ fn direct_attachment(
 }
 
 fn poll(worker: Worker<'_>, request: &WorkerPoll, keyring: &Keyring) -> Result<Held> {
-    let Worker {
-        registry,
-        store,
-        peer,
-        epoch,
-        now,
-        ..
-    } = worker;
+    let now = worker.now.wall;
     let node = request.session.node;
-    let cluster = registry.identity.info.id;
-    let nodes = registry.list_nodes_in(epoch, now)?;
-    let controllers = registry.controller_nodes()?;
-    registry.with_execution(peer, request.session, epoch, now, |report| {
+    let cluster = worker.registry.identity.info.id;
+    let nodes = worker.registry.list_nodes_in(worker.epoch, worker.now)?;
+    let controllers = worker.registry.controller_nodes()?;
+    worker.execute(request.session, |store, report| {
         let mut polled = Polled {
             session: request.session,
             commands: store.worker_commands(node, request.receipt.as_ref())?,
@@ -763,13 +697,13 @@ fn poll(worker: Worker<'_>, request: &WorkerPoll, keyring: &Keyring) -> Result<H
                 .filter(|withdrawn| *withdrawn != request.withdrawn_gpus),
             private_routes: None,
             edge: None,
-            private_routes_error: None,
+            errors: Vec::new(),
             strays: store.worker_strays(node)?,
             resend: store.take_worker_resend(node)?,
         };
         if report.has(Capability::Volumes) {
             let snapshot = store.volume_snapshot(cluster, node)?;
-            let held = request.volumes.as_deref() == Some(remote::digest(&snapshot)?.as_str());
+            let held = request.volumes == Some(remote::digest(&snapshot)?);
             polled.volumes = (!held).then_some(snapshot);
         }
 
@@ -788,30 +722,18 @@ fn poll(worker: Worker<'_>, request: &WorkerPoll, keyring: &Keyring) -> Result<H
         match routes.digest() {
             Ok(digest) if request.private_routes.as_ref() == Some(&digest) => {}
             Ok(_) => polled.private_routes = Some(routes),
-            Err(error) => polled.private_routes_error = Some(reason::of(&error)),
+            Err(error) => polled.errors.push(reason::of(&error)),
         }
 
-        let share = Share::compile(store, keyring, &nodes, &controllers, node, now.wall)?;
+        let share = Share::compile(store, keyring, &nodes, &controllers, node, now)?;
         routed |= report.edge.is_some() || report.serves_ingress();
         match share.digest() {
             Ok(digest) if request.edge.as_ref() == Some(&digest) => {}
             Ok(_) => polled.edge = Some(share),
-            Err(error) => polled.private_routes_error = Some(reason::of(&error)),
+            Err(error) => polled.errors.push(reason::of(&error)),
         }
         Ok(Held { polled, routed })
     })
-}
-
-// The workers beside controllers may run an edge, and those an operator allowed.
-pub(crate) fn check_edge(
-    controllers: &BTreeSet<NodeId>,
-    store: &ControllerStore,
-    node: NodeId,
-) -> Result<()> {
-    if !controllers.contains(&node) && !store.list_edge_nodes()?.contains(&node) {
-        return Err(Error::denied("the worker may not be an edge"));
-    }
-    Ok(())
 }
 
 pub(crate) fn networks_digest(networks: &[Network]) -> Result<ContentDigest> {
@@ -819,22 +741,20 @@ pub(crate) fn networks_digest(networks: &[Network]) -> Result<ContentDigest> {
 }
 
 fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
-    let Worker {
-        registry,
-        store,
-        peer,
-        epoch,
-        now,
-        ..
-    } = worker;
-    let node = request.session.node;
-    let cluster = registry.identity.info.id;
-    let controllers = registry.controller_nodes()?;
-    registry.with_execution(peer, request.session, epoch, now, |report| {
-        store.worker_receipt(node, request.receipt.as_ref())?;
+    let WorkerReport {
+        session,
+        receipt,
+        changes,
+    } = request;
+    let now = worker.now.wall;
+    let node = session.node;
+    let cluster = worker.registry.identity.info.id;
+    let controllers = worker.registry.controller_nodes()?;
+    worker.execute(*session, |store, report| {
+        store.worker_receipt(node, receipt.as_ref())?;
         let (mut acknowledged, mut refused) = (Vec::new(), Vec::new());
-        for observation in &request.observations {
-            match store.worker_observation(node, observation, now.wall) {
+        for observation in &changes.observations {
+            match store.worker_observation(node, observation, now) {
                 Ok(()) => acknowledged.push(ObservationAck {
                     instance: observation.instance.id,
                     attempt: observation.instance.attempt,
@@ -849,7 +769,7 @@ fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
             }
         }
 
-        if let Some(facts) = &request.volumes {
+        if let Some(facts) = &changes.volumes {
             if !report.has(Capability::Volumes) {
                 return Err(Error::denied("worker has no volume capability"));
             }
@@ -858,37 +778,37 @@ fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
             store.observe_volumes(&snapshot, facts)?;
         }
 
-        if let Some(traffic) = &request.traffic {
+        if let Some(traffic) = &changes.traffic {
             check_edge(&controllers, store, node)?;
-            store.report_traffic(traffic, now.wall)?;
+            store.report_traffic(traffic, now)?;
         }
 
-        store.settle_durable_shards(node, &request.shards_settled)?;
-        store.report_durable_activity(node, &request.durables, &request.alarms, now.wall)?;
-        if let Some(shards) = &request.shards {
+        store.settle_durable_shards(node, &changes.shards_settled)?;
+        store.report_durable_activity(node, &changes.durables, &changes.alarms, now)?;
+        if let Some(shards) = &changes.shards {
             shards.validate()?;
-            store.report_durable_shards(node, shards, now.wall)?;
+            store.report_durable_shards(node, shards, now)?;
         }
 
-        store.settle_ledgers(node, &request.ledgers_settled, now.wall)?;
-        if let Some(ledgers) = &request.ledgers {
-            store.report_ledgers(node, ledgers, now.wall)?;
+        store.settle_ledgers(node, &changes.ledgers_settled, now)?;
+        if let Some(ledgers) = &changes.ledgers {
+            store.report_ledgers(node, ledgers, now)?;
         }
 
-        let (commits, wall, now) = (store.commits(), now.wall, Instant::now());
-        if let Some(busy) = &request.busy {
+        let (commits, wall, now) = (store.commits(), now, Instant::now());
+        if let Some(busy) = &changes.busy {
             commits.loads().record_busy(busy, wall, now);
         }
 
-        if let Some(calls) = &request.calls {
+        if let Some(calls) = &changes.calls {
             commits.loads().record_calls(node, calls.clone(), now);
         }
 
-        if let Some(usage) = &request.usage {
+        if let Some(usage) = &changes.usage {
             commits.loads().record_usage(node, usage.clone(), now);
         }
         Ok(Reported {
-            session: request.session,
+            session: *session,
             acknowledged,
             refused,
         })

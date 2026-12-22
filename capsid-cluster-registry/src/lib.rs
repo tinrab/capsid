@@ -15,7 +15,7 @@ pub use bindings::authorize_peer;
 pub use certificates::authorize;
 pub(crate) use registry::accepted_epoch;
 pub use registry::{
-    Moment, Registry, Worker, api_endpoints, controller_epoch, controller_node, controllers,
-    ensure_capacity,
+    Moment, Registry, Worker, api_endpoints, check_edge, controller_epoch, controller_node,
+    controllers, ensure_capacity,
 };
 pub use sessions::check_epoch;
