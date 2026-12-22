@@ -95,11 +95,16 @@ pub(crate) struct SshConfig {
 #[derive(Serialize)]
 struct Report<'a> {
     cluster: &'a str,
+
     applied: bool,
+
     hosts: &'a [HostPlan],
+
     // Nodes of the cluster that no host of the file is.
     unlisted: Vec<NodeId>,
+
     stranded: Stranded,
+
     // The operator's context is new or changed.
     context_changed: bool,
 }
@@ -114,8 +119,11 @@ struct Installed {
 // each in the file's order.
 struct Hosts {
     file: ClusterFile,
+
     remotes: Vec<Remote>,
+
     probes: Vec<Probe>,
+
     // Holds the ssh connections for as long as they're used.
     _connections: TempDir,
 }
@@ -238,7 +246,9 @@ fn read_file(path: &Path) -> Result<ClusterFile> {
 // receive the rest.
 struct Archive {
     path: PathBuf,
+
     release: Release,
+
     program: Vec<u8>,
 }
 
@@ -275,6 +285,7 @@ impl Archive {
 // The members of the cluster as its hosts are installed.
 struct Nodes {
     controllers: Controllers,
+
     // The node of each host, in the file's order.
     ids: Vec<Option<NodeId>>,
 }

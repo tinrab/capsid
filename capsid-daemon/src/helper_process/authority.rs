@@ -13,6 +13,7 @@ use tokio::time::Instant;
 // The gateway's accounting authority, reached through the worker API socket.
 pub(crate) struct LocalAuthority {
     client: Client,
+
     handle: Handle,
 }
 

@@ -221,7 +221,9 @@ fn state_directory() -> Result<PathBuf> {
 
 struct Daemon {
     child: Child,
+
     socket: PathBuf,
+
     pid: NonZeroU32,
 }
 

@@ -222,8 +222,11 @@ pub async fn serve(config: Config) -> Result<Exit> {
 
 struct Controllers {
     images: preparation::Controller,
+
     publishers: Publishers,
+
     pulls: Puller,
+
     pruner: Pruner,
 }
 

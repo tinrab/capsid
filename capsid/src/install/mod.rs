@@ -226,11 +226,16 @@ pub(crate) struct UninstallArgs {
 #[derive(Serialize)]
 struct Installed {
     version: String,
+
     role: HostRole,
+
     unit: &'static str,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     node: Option<NodeId>,
+
     packages: Vec<&'static str>,
+
     restarted: bool,
 }
 
@@ -242,6 +247,7 @@ struct Received<'a> {
 #[derive(Serialize)]
 struct Uninstalled {
     units: Vec<&'static str>,
+
     purged: bool,
 }
 

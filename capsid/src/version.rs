@@ -19,8 +19,11 @@ pub(crate) const VERSION: &str = match option_env!("CAPSID_RELEASE_VERSION") {
 #[derive(Serialize)]
 struct Report {
     schema_version: u32,
+
     version: &'static str,
+
     fault_injection: bool,
+
     formats: Formats,
 }
 

@@ -406,9 +406,12 @@ impl<'a> From<&'a Inspection> for Inspected<'a> {
 #[derive(Serialize)]
 struct Used {
     limit: &'static str,
+
     used: u64,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     quota: Option<u64>,
+
     unit: &'static str,
 }
 

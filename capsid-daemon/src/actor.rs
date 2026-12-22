@@ -58,20 +58,35 @@ pub(crate) const DURABLE_INTERVAL: Duration = Duration::from_millis(250);
 
 pub(crate) struct Actor {
     pub(crate) core: Core,
+
     pub(crate) publishers: Publishers,
+
     pub(crate) workspaces: workspace::Controller,
+
     pub(crate) autoscale: autoscale::Controller,
+
     pub(crate) turn: workload::Turn,
+
     pub(crate) sealing: Sealing,
+
     pub(crate) leading: bool,
+
     pub(crate) swept: Every,
+
     pub(crate) bundles_swept: Every,
+
     pub(crate) reaped: Every,
+
     pub(crate) purged: Every,
+
     pub(crate) durables: Every,
+
     pub(crate) contacts: Contacts,
+
     pub(crate) issuers: Issuers,
+
     pub(crate) certificates: Certificates,
+
     pub(crate) addresses: Addresses,
 }
 

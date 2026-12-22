@@ -21,6 +21,7 @@ const EVENT_WAIT: Duration = Duration::from_secs(1);
 // The position in the daemon's events after which a probe looked.
 struct Cursor<'a> {
     client: &'a Client,
+
     after: u64,
 }
 
@@ -120,7 +121,9 @@ pub(crate) async fn until<T>(
 // fetched from `path`.
 pub(crate) struct Observed<'a, T> {
     client: &'a Client,
+
     path: String,
+
     first: Option<T>,
 }
 

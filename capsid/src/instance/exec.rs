@@ -80,20 +80,26 @@ pub(crate) struct ExecArgs {
 
 struct Selected {
     instance: InstanceId,
+
     attempt: AttemptId,
+
     request: RequestId,
 }
 
 struct Session {
     terminal: Terminal,
+
     options: session::Options,
+
     offset: u64,
 }
 
 #[derive(Serialize)]
 struct Detached {
     instance: InstanceId,
+
     attempt: AttemptId,
+
     request: RequestId,
 }
 

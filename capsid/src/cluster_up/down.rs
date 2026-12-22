@@ -65,6 +65,7 @@ pub(crate) struct DownArgs {
 #[derive(Serialize)]
 struct Removed<'a> {
     hosts: Vec<&'a str>,
+
     purged: bool,
 }
 

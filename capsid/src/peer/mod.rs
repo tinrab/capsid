@@ -148,6 +148,7 @@ pub(crate) struct DemoArgs {
 #[derive(Serialize)]
 struct Created {
     peer: PeerId,
+
     identity_version: u32,
 }
 

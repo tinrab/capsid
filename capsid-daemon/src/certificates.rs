@@ -70,10 +70,15 @@ impl From<capsid_acme::Error> for Failure {
 // order on a thread of its own, so the control actor never waits on the CA.
 pub(crate) struct Certificates {
     running: BTreeSet<String>,
+
     registering: bool,
+
     started: VecDeque<Instant>,
+
     planned: Every,
+
     sender: Sender<Done>,
+
     done: Receiver<Done>,
 }
 
@@ -261,8 +266,11 @@ impl Certificates {
 
 struct Task {
     directory: Directory,
+
     credentials: Zeroizing<String>,
+
     challenges: Challenges,
+
     due: Due,
 }
 

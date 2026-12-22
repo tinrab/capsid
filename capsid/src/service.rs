@@ -29,7 +29,9 @@ const MAX_UNIT_LEN: usize = 109;
 #[derive(Serialize)]
 struct Ready<'a> {
     socket: &'a Path,
+
     manager: &'a str,
+
     unit: &'a str,
 }
 

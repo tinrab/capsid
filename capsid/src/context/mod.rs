@@ -153,8 +153,11 @@ pub(crate) enum Command {
 #[serde(deny_unknown_fields)]
 struct Config {
     version: u32,
+
     active: String,
+
     contexts: BTreeMap<String, Endpoint>,
+
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     projects: BTreeMap<String, String>,
 }
@@ -173,8 +176,11 @@ impl Default for Config {
 #[derive(Serialize)]
 struct Inspection<'a> {
     name: &'a str,
+
     active: bool,
+
     endpoint: Endpoint,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     project: Option<&'a str>,
 }
@@ -187,6 +193,7 @@ struct Changed<'a> {
 #[derive(Serialize)]
 struct Listing<'a> {
     active: &'a str,
+
     contexts: &'a BTreeMap<String, Endpoint>,
 }
 
@@ -279,7 +286,9 @@ fn lookup(config: &Config, selected: &str) -> Result<Endpoint> {
 
 pub(crate) struct Selected {
     pub(crate) name: String,
+
     pub(crate) endpoint: Endpoint,
+
     pub(crate) project: Option<String>,
 }
 

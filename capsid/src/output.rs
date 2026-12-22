@@ -187,7 +187,9 @@ pub(crate) fn seconds(ms: u64) -> String {
 // each row with the project's path.
 pub(crate) struct Table {
     header: String,
+
     rows: Vec<String>,
+
     projects: Option<BTreeMap<ProjectId, String>>,
 }
 
@@ -273,7 +275,9 @@ impl Table {
 
 pub(crate) struct JsonFile {
     path: PathBuf,
+
     file: File,
+
     published: bool,
 }
 

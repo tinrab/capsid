@@ -51,7 +51,9 @@ impl Source {
 
 struct Console {
     file: File,
+
     original: Termios,
+
     raw: bool,
 }
 
@@ -93,8 +95,11 @@ impl Drop for ReaderTask {
 
 pub(crate) struct Terminal {
     input: Option<Source>,
+
     console: Option<Console>,
+
     sink: Sink,
+
     signal: Option<i32>,
 }
 
@@ -380,10 +385,15 @@ const HUNG_UP: &str = "local terminal hung up; guest command remains running";
 
 struct Exchange {
     sink: Sink,
+
     offset: u64,
+
     pending: Option<Input>,
+
     next_size: Option<Size>,
+
     signals: BTreeSet<i32>,
+
     writable: bool,
 }
 

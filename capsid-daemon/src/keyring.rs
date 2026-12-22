@@ -26,10 +26,15 @@ const KMS_ROTATION_INTERVAL: Duration = Duration::from_secs(60);
 
 pub(crate) struct Sealing {
     attempted: Every,
+
     rewrapped: Every,
+
     identity: Every,
+
     kms: Every,
+
     ssh_gateway_keys: Every,
+
     reported: Repeated,
 }
 

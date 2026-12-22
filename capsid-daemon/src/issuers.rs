@@ -32,7 +32,9 @@ const SWEEP_INTERVAL: Duration = Duration::from_secs(1);
 
 struct Running {
     step: CredentialStep,
+
     valid_until: Option<UnixMillis>,
+
     outcome: Receiver<Option<String>>,
 }
 
@@ -40,6 +42,7 @@ struct Running {
 // on a thread of its own, so the control actor never waits on a database.
 pub(crate) struct Issuers {
     running: BTreeMap<CredentialId, Running>,
+
     swept: Every,
 }
 
