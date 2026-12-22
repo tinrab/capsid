@@ -14,7 +14,7 @@ use capsid_core::{
 };
 use capsid_file::{
     Durability, Owner, Root, Snapshot,
-    operations::{self, Opening},
+    operations::{self, Opening, Page, Part, Removal},
     send_failure,
 };
 use capsid_guest::{Error, Result, Server, files::fd_path, transport::Transport};
@@ -439,15 +439,20 @@ fn serve_files(
     let mut data = Vec::new();
     let result = match operation {
         Operation::Stat { path, follow } => {
-            operations::stat(root, path, *follow).map(|entry| Reply::Stat { entry })
+            let entry = if *follow {
+                operations::stat(root, path)
+            } else {
+                operations::lstat(root, path)
+            };
+            entry.map(|entry| Reply::Stat { entry })
         }
         Operation::List { path, after } => operations::list(root, path, after.as_deref())
-            .map(|(entries, next)| Reply::Listed { entries, next }),
+            .map(|Page { entries, next }| Reply::Listed { entries, next }),
         Operation::Read {
             path,
             offset,
             length,
-        } => operations::read(root, path, *offset, *length).map(|(bytes, end)| {
+        } => operations::read(root, path, *offset, *length).map(|Part { bytes, end }| {
             data = bytes;
             Reply::Read {
                 length: len_u64(data.len()),
@@ -476,13 +481,24 @@ fn serve_files(
             times,
         } => operations::set(root, path, *mode, *size, *times).map(|()| Reply::Done),
         Operation::Mkdir { path, parents } => {
-            operations::mkdir(root, path, *parents, owner).map(|()| Reply::Done)
+            let made = if *parents {
+                operations::mkdir_all(root, path, owner)
+            } else {
+                operations::mkdir(root, path, owner)
+            };
+            made.map(|()| Reply::Done)
         }
         Operation::Remove {
             path,
             recursive,
             missing_ok,
-        } => operations::remove(root, path, *recursive, *missing_ok).map(|()| Reply::Done),
+        } => {
+            let removal = Removal {
+                recursive: *recursive,
+                missing_ok: *missing_ok,
+            };
+            operations::remove(root, path, removal).map(|()| Reply::Done)
+        }
         Operation::Rename { from, to } => operations::rename(root, from, to).map(|()| Reply::Done),
     };
     let reply = result.unwrap_or_else(|error| Reply::Failed {

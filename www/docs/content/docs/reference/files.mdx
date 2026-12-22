@@ -79,7 +79,7 @@ Each command is one request to `POST /v1/instances/SANDBOX/fs`, which callers wh
 | `op`     | Fields                                                                                     | Reply                                                |
 | -------- | ------------------------------------------------------------------------------------------ | ---------------------------------------------------- |
 | `stat`   | `path`, and `follow` to follow a final symlink                                             | `{"kind": "stat", "entry": ENTRY}`                   |
-| `list`   | `path`, and `after`, the `next` of the page before                                         | `{"kind": "listed", "entries": [...], "next": NAME}` |
+| `list`   | `path`, and `after`, the `next` of the page before                                         | `{"kind": "listed", "entries": [...], "next": TEXT}` |
 | `read`   | `path`, `offset`, `length`                                                                 | `{"kind": "read", "data": BASE64, "end": BOOL}`      |
 | `write`  | `path`, `offset`, `data` in base64, `create`, `truncate`, and `mode` for a file it creates | `{"kind": "done"}`                                   |
 | `set`    | `path`, and any of `mode`, `size`, and `times` as `{"accessed_ms": MS, "modified_ms": MS}` | `{"kind": "done"}`                                   |
@@ -88,7 +88,7 @@ Each command is one request to `POST /v1/instances/SANDBOX/fs`, which callers wh
 | `rename` | `from`, `to`                                                                               | `{"kind": "done"}`                                   |
 
 `expected_attempt` beside `operation` does what `--attempt` does.
-A listing has no `next` on its last page, and a read's `end` says the file ends with `data`.
+`next` is opaque text, and a listing has none on its last page, and a read's `end` says the file ends with `data`.
 `set` follows a final symlink, cuts or extends the file to `size`, and needs one of its fields; a `mode` is at most `0o7777`.
 The body of a request may be at most 2 MiB.
 

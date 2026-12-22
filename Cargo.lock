@@ -1429,6 +1429,7 @@ dependencies = [
 name = "capsid-file"
 version = "0.1.0-alpha.3"
 dependencies = [
+ "base64 0.22.1",
  "capsid-core",
  "capsid-protocol",
  "capsid-relay",
@@ -1780,6 +1781,7 @@ dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
  "capsid-core",
+ "capsid-protocol",
  "reqwest",
  "serde",
  "serde_json",

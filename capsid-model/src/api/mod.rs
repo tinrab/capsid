@@ -354,7 +354,7 @@ pub enum FsReply {
         entry: fs::Entry,
     },
 
-    // `next` is the name to pass as `after` for the next page, if any.
+    // `next` is what to pass as `after` for the next page, if any.
     Listed {
         entries: Vec<fs::Entry>,
 

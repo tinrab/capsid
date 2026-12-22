@@ -121,6 +121,7 @@ impl Root {
 #[derive(Debug, Clone, Copy)]
 pub struct Owner {
     uid: u32,
+
     gid: u32,
 }
 
@@ -232,21 +233,28 @@ pub(crate) fn selection(path: &[u8]) -> Result<Vec<u8>> {
     Ok(result)
 }
 
+// The names in a directory, without those of itself and its parent.
+pub(crate) fn listed(directory: impl AsFd) -> Result<impl Iterator<Item = Result<CString>>> {
+    let entries = fs::Dir::read_from(directory)?;
+    Ok(entries.filter_map(|entry| match entry {
+        Ok(entry) => {
+            let name = entry.file_name();
+            (!matches!(name.to_bytes(), b"." | b"..")).then(|| Ok(name.to_owned()))
+        }
+        Err(error) => Some(Err(error.into())),
+    }))
+}
+
 pub(crate) fn names(directory: &Root) -> Result<Vec<Vec<u8>>> {
     let mut names = Vec::new();
-    for entry in fs::Dir::read_from(&directory.fd)? {
-        let entry = entry?;
-        let name = entry.file_name().to_bytes();
-        if matches!(name, b"." | b"..") {
-            continue;
-        }
-
-        component(name)?;
+    for name in listed(directory)? {
+        let name = name?.into_bytes();
+        component(&name)?;
         if names.len() == MAX_ENTRIES {
             return Err(Error::invalid("copy directory exceeds entry limit"));
         }
 
-        names.push(name.to_vec());
+        names.push(name);
     }
 
     names.sort_unstable();
@@ -255,8 +263,11 @@ pub(crate) fn names(directory: &Root) -> Result<Vec<Vec<u8>>> {
 
 pub(crate) struct AtomicEntry {
     parent: Root,
+
     temporary: CString,
+
     file: Option<File>,
+
     published: bool,
 }
 

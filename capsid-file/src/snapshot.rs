@@ -30,7 +30,9 @@ pub(crate) const ROOT_NAME: &[u8] = b"root";
 #[derive(Debug)]
 pub struct Snapshot {
     pub(crate) tree: Tree,
+
     pub(crate) storage: TempDir,
+
     pub(crate) metadata: usize,
 }
 
@@ -43,7 +45,9 @@ pub struct Publication {
 
 struct CaptureDirectory {
     root: Root,
+
     path: Vec<u8>,
+
     names: vec::IntoIter<Vec<u8>>,
 }
 
@@ -61,7 +65,9 @@ impl CaptureDirectory {
 
 struct Selection {
     name: Vec<u8>,
+
     contents: bool,
+
     path: Vec<u8>,
 }
 
@@ -91,6 +97,7 @@ impl Selection {
 
 struct Capture {
     snapshot: Snapshot,
+
     total: u64,
 }
 
@@ -409,11 +416,17 @@ pub enum Durability {
 
 struct Publisher<'a> {
     snapshot: &'a Snapshot,
+
     parent: Root,
+
     name: CString,
+
     owner: Option<Owner>,
+
     durability: Durability,
+
     selected: Option<Root>,
+
     new_directories: Vec<(Vec<u8>, u32)>,
 }
 

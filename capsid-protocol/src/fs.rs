@@ -36,8 +36,8 @@ pub enum Operation {
         follow: bool,
     },
 
-    // The entries of a directory in name order, a page at a time, from the
-    // first name after `after`.
+    // The entries of a directory in name order, a page at a time: the first,
+    // or the one after the page whose `next` is `after`.
     List {
         path: String,
 
@@ -124,14 +124,6 @@ impl Operation {
                     path::MAX_BYTES
                 )));
             }
-        }
-
-        if let Self::List {
-            after: Some(after), ..
-        } = self
-            && !path::is_component(after.as_bytes())
-        {
-            return Err(Error::invalid("a listing continues after one name"));
         }
 
         match self {
@@ -238,7 +230,7 @@ pub enum Reply {
         entry: Entry,
     },
 
-    // `next` is the name to pass as `after` for the next page, if any.
+    // `next` is what to pass as `after` for the next page, if any.
     Listed {
         entries: Vec<Entry>,
 
@@ -302,11 +294,6 @@ mod tests {
             length: MAX_DATA_BYTES + 1,
         };
         assert!(read.validate().is_err());
-        let list = Operation::List {
-            path: "/".into(),
-            after: Some("a/b".into()),
-        };
-        assert!(list.validate().is_err());
         let set = |mode, size| Operation::Set {
             path: "/work/x".into(),
             mode,
