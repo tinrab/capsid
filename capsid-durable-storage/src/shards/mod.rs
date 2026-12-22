@@ -963,8 +963,8 @@ impl Shards {
     }
 
     // The request that copies the whole file of `key` for a commit of
-    // `writer` from `source`: this
-    // worker, the owner's, or a replica that took a key's commit.
+    // `writer` from `source`: this worker, the owner's, or a replica that took
+    // a key's commit.
     async fn copy_from(
         &self,
         route: &DurableRoute,
