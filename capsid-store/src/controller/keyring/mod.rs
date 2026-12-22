@@ -175,7 +175,7 @@ pub(crate) fn project_key(
     )?
     .ok_or_else(|| StoreError::corrupt("stored project key is corrupt"))?;
     Ok(term_key(connection, root, authority, term)?.open_key(
-        Context::project_key(authority, project.as_uuid(), generation, term)?,
+        Context::project_key(authority, project, generation, term)?,
         &envelope,
     )?)
 }
@@ -214,7 +214,7 @@ fn insert_project_key(
     let (term, sealer) = newest_term_key(connection, root, authority)?;
     let key = SealingKey::random()?;
     let envelope = sealer.seal_key(
-        Context::project_key(authority, project.as_uuid(), generation, term)?,
+        Context::project_key(authority, project, generation, term)?,
         &key,
     )?;
     records::execute(
@@ -443,11 +443,11 @@ impl ControllerStore {
             let sealer = term_key(&tx, root, authority, newest)?;
             for (project, generation, term, envelope) in stale {
                 let key = term_key(&tx, root, authority, term)?.open_key(
-                    Context::project_key(authority, project.as_uuid(), generation, term)?,
+                    Context::project_key(authority, project, generation, term)?,
                     &envelope,
                 )?;
                 let envelope = sealer.seal_key(
-                    Context::project_key(authority, project.as_uuid(), generation, newest)?,
+                    Context::project_key(authority, project, generation, newest)?,
                     &key,
                 )?;
                 records::execute(

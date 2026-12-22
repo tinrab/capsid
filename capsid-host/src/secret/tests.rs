@@ -13,14 +13,12 @@ use rustix::fs::{CWD, FileType, mknodat};
 use super::*;
 use crate::secret::shamir::MAX_SHARES;
 
+fn project(id: u128) -> ProjectId {
+    ProjectId::from_uuid(Uuid::from_u128(id))
+}
+
 fn context() -> Result<Context> {
-    Context::value(
-        Uuid::from_u128(1),
-        Uuid::from_u128(5),
-        Uuid::from_u128(2),
-        1,
-        1,
-    )
+    Context::value(Uuid::from_u128(1), project(5), Uuid::from_u128(2), 1, 1)
 }
 
 fn key() -> Result<SealingKey> {
@@ -74,11 +72,12 @@ fn test_every_changed_envelope_byte_is_rejected() -> testing::Result {
 #[test]
 fn test_every_context_field_and_purpose_is_authenticated_independently() -> testing::Result {
     let key = key()?;
-    let (authority, project, secret) = (Uuid::from_u128(1), Uuid::from_u128(5), Uuid::from_u128(2));
+    let (authority, secret) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    let (project, other) = (project(5), project(3));
     let envelope = key.seal(context()?, b"credential")?;
     for changed in [
         Context::value(Uuid::from_u128(3), project, secret, 1, 1)?,
-        Context::value(authority, Uuid::from_u128(3), secret, 1, 1)?,
+        Context::value(authority, other, secret, 1, 1)?,
         Context::value(authority, project, Uuid::from_u128(3), 1, 1)?,
         Context::value(authority, project, secret, 2, 1)?,
         Context::value(authority, project, secret, 1, 2)?,
@@ -197,9 +196,10 @@ fn test_empty_and_maximum_binary_values_round_trip_and_oversize_is_rejected() ->
 
 #[test]
 fn test_zero_context_identities_and_numbers_are_rejected() {
-    let (authority, project, secret) = (Uuid::from_u128(1), Uuid::from_u128(5), Uuid::from_u128(2));
+    let (authority, secret) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    let (project, zero) = (project(5), project(0));
     assert!(Context::value(Uuid::nil(), project, secret, 1, 1).is_err());
-    assert!(Context::value(authority, Uuid::nil(), secret, 1, 1).is_err());
+    assert!(Context::value(authority, zero, secret, 1, 1).is_err());
     assert!(Context::value(authority, project, Uuid::nil(), 1, 1).is_err());
     assert!(Context::value(authority, project, secret, 0, 1).is_err());
     assert!(Context::value(authority, project, secret, 1, 0).is_err());
@@ -566,20 +566,17 @@ fn test_a_volume_cipher_key_is_fixed_by_its_data_key() -> testing::Result {
 
 #[test]
 fn test_a_volume_key_opens_only_for_its_volume() -> testing::Result {
-    let project = SealingKey::random()?;
+    let sealing = SealingKey::random()?;
     let key = SealingKey::random()?;
-    let context = |volume| Context::volume_key(Uuid::from_u128(1), Uuid::from_u128(2), volume, 1);
-    let envelope = project.seal_key(context(Uuid::from_u128(3))?, &key)?;
+    let context = |volume| {
+        let volume = VolumeKeyId::from_uuid(Uuid::from_u128(volume));
+        Context::volume_key(Uuid::from_u128(1), project(2), volume, 1)
+    };
+    let envelope = sealing.seal_key(context(3)?, &key)?;
     assert_eq!(
-        project
-            .open_key(context(Uuid::from_u128(3))?, &envelope)?
-            .expose(),
+        sealing.open_key(context(3)?, &envelope)?.expose(),
         key.expose()
     );
-    assert!(
-        project
-            .open_key(context(Uuid::from_u128(4))?, &envelope)
-            .is_err()
-    );
+    assert!(sealing.open_key(context(4)?, &envelope).is_err());
     Ok(())
 }

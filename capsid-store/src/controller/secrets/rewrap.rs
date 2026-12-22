@@ -61,15 +61,8 @@ pub(crate) fn rewrap(
         let secret = Uuid::parse_str(&stored.secret).map_err(|error| {
             StoreError::corrupt("stored secret identity is corrupt").with_source(error)
         })?;
-        let context = |generation| {
-            Context::value(
-                authority,
-                project.as_uuid(),
-                secret,
-                stored.revision,
-                generation,
-            )
-        };
+        let context =
+            |generation| Context::value(authority, project, secret, stored.revision, generation);
         let value = project_key(connection, root, authority, project, stored.generation)?
             .open(context(stored.generation)?, &stored.envelope)?;
         let (newest, key) = current_project_key(connection, root, authority, project)?;

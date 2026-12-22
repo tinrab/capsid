@@ -54,13 +54,7 @@ pub(crate) const AUTHORITY_KEYS: SealedKeys<AuthorityId> = sealed_keys!(
     "authority",
     "root",
     |epoch, slot, generation| {
-        Context::ca_key(
-            epoch,
-            slot.project.as_uuid(),
-            slot.id.as_uuid(),
-            slot.version,
-            generation,
-        )
+        Context::ca_key(epoch, slot.project, slot.id, slot.version, generation)
     }
 );
 

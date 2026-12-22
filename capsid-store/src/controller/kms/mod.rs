@@ -43,13 +43,7 @@ pub(crate) const KMS_KEY_VERSIONS: SealedKeys<KmsKeyId> = sealed_keys!(
     "key",
     "version",
     |authority, slot, generation| {
-        Context::kms_key(
-            authority,
-            slot.project.as_uuid(),
-            slot.id.as_uuid(),
-            slot.version,
-            generation,
-        )
+        Context::kms_key(authority, slot.project, slot.id, slot.version, generation)
     }
 );
 
@@ -272,8 +266,8 @@ impl ControllerStore {
         let authority = self.authority_epoch().uuid();
         let open = |version| open_version(&self.connection, &root, authority, &key, version);
         let scope = |context| Scope {
-            project: key.project.as_uuid(),
-            key: key.id.as_uuid(),
+            project: key.project,
+            key: key.id,
             context,
         };
         Ok(match &**operation {

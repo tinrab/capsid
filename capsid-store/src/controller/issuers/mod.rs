@@ -196,8 +196,8 @@ fn password() -> Zeroizing<String> {
 fn context(authority: Uuid, credential: &Credential, generation: u64) -> Result<Context> {
     Ok(Context::credential(
         authority,
-        credential.project.as_uuid(),
-        credential.id.as_uuid(),
+        credential.project,
+        credential.id,
         generation,
     )?)
 }

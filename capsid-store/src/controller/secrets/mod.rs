@@ -228,7 +228,7 @@ fn resolve(
     .ok_or_else(|| StoreError::conflict("managed secret revision is unavailable"))?;
     let context = Context::value(
         authority,
-        project.as_uuid(),
+        project,
         reference.id,
         reference.revision.get(),
         generation,
@@ -541,7 +541,7 @@ impl ControllerStore {
         };
         let (generation, key) = current_project_key(&tx, &root, authority, project)?;
         let envelope = key.seal(
-            Context::value(authority, project.as_uuid(), id, revision, generation)?,
+            Context::value(authority, project, id, revision, generation)?,
             plaintext,
         )?;
 

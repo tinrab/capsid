@@ -11,7 +11,7 @@ use aws_lc_rs::{
     },
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use capsid_model::kms::KeyType;
+use capsid_model::{KmsKeyId, ProjectId, kms::KeyType};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -28,9 +28,9 @@ const PEM_LINE: usize = 64;
 // What a ciphertext is bound to: it opens only under the key and version
 // that made it, in its project, with the same context.
 pub struct Scope<'a> {
-    pub project: Uuid,
+    pub project: ProjectId,
 
-    pub key: Uuid,
+    pub key: KmsKeyId,
 
     pub context: &'a [u8],
 }
@@ -39,8 +39,8 @@ impl Scope<'_> {
     fn associated(&self, version: u32) -> Vec<u8> {
         let mut data =
             Vec::with_capacity(2 * size_of::<Uuid>() + size_of::<u32>() + self.context.len());
-        data.extend_from_slice(self.project.as_bytes());
-        data.extend_from_slice(self.key.as_bytes());
+        data.extend_from_slice(self.project.as_uuid().as_bytes());
+        data.extend_from_slice(self.key.as_uuid().as_bytes());
         data.extend_from_slice(&version.to_be_bytes());
         data.extend_from_slice(self.context);
         data

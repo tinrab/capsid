@@ -17,12 +17,7 @@ pub(crate) const CHECKPOINT_KEYS: SealedKeys<CheckpointId> = sealed_keys!(
     "checkpoint_keys",
     "checkpoint",
     |authority, slot, generation| {
-        Context::checkpoint_key(
-            authority,
-            slot.project.as_uuid(),
-            slot.id.as_uuid(),
-            generation,
-        )
+        Context::checkpoint_key(authority, slot.project, slot.id, generation)
     }
 );
 

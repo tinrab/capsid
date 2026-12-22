@@ -105,7 +105,7 @@ impl ControllerStore {
         };
         let envelope = password
             .map(|password| -> Result<Vec<u8>> {
-                let context = Context::bgp_password(epoch, address.id.as_uuid())?;
+                let context = Context::bgp_password(epoch, address.id)?;
                 Ok(keyring
                     .root()?
                     .seal(context, password.as_str().as_bytes())?)
@@ -152,7 +152,7 @@ impl ControllerStore {
             return Ok(None);
         };
         let corrupt = || StoreError::corrupt("a shared address's sealed BGP password is corrupt");
-        let context = Context::bgp_password(self.authority_epoch().uuid(), address.as_uuid())?;
+        let context = Context::bgp_password(self.authority_epoch().uuid(), address)?;
         let password = keyring
             .root()?
             .open(context, &envelope)

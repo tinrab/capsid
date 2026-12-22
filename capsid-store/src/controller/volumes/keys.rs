@@ -14,12 +14,7 @@ use crate::controller::{
 
 pub(crate) const VOLUME_KEYS: SealedKeys<VolumeKeyId> =
     sealed_keys!("volume_keys", "id", |authority, slot, generation| {
-        Context::volume_key(
-            authority,
-            slot.project.as_uuid(),
-            slot.id.as_uuid(),
-            generation,
-        )
+        Context::volume_key(authority, slot.project, slot.id, generation)
     });
 
 const VOLUME_KEY: &str = "SELECT key FROM volumes WHERE id = ?1";

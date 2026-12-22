@@ -120,7 +120,7 @@ fn seal(
     provider: OidcId,
     secret: &str,
 ) -> Result<()> {
-    let context = Context::oidc_client_secret(epoch, provider.as_uuid())?;
+    let context = Context::oidc_client_secret(epoch, provider)?;
     let envelope = keyring.root()?.seal(context, secret.as_bytes())?;
     records::update(
         connection,
@@ -247,7 +247,7 @@ impl ControllerStore {
             return Ok((provider, None));
         };
         let epoch = self.authority_epoch().uuid();
-        let context = Context::oidc_client_secret(epoch, provider.id.as_uuid())?;
+        let context = Context::oidc_client_secret(epoch, provider.id)?;
         Ok((provider, Some(keyring.root()?.open(context, &envelope)?)))
     }
 }

@@ -9,12 +9,7 @@ use crate::controller::{
 
 pub(crate) const LEDGER_KEYS: SealedKeys<LedgerId> =
     sealed_keys!("ledger_keys", "ledger", |authority, slot, generation| {
-        Context::ledger_key(
-            authority,
-            slot.project.as_uuid(),
-            slot.id.as_uuid(),
-            generation,
-        )
+        Context::ledger_key(authority, slot.project, slot.id, generation)
     });
 
 impl ControllerStore {
