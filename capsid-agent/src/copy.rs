@@ -7,7 +7,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::{ErrorReport as _, IgnoreNotFound, diagnostic, files, len_u64, sync::lock};
+use capsid_core::{
+    IgnoreNotFound, files, len_u64,
+    sync::lock,
+    units::{KIB, bytes_usize},
+};
 use capsid_file::{
     Durability, Owner, Root, Snapshot,
     operations::{self, Opening},
@@ -17,7 +21,7 @@ use capsid_guest::{Error, Result, Server, files::fd_path, transport::Transport};
 use capsid_protocol::{
     AttemptId, ContentDigest, HashingWriter, MAX_FRAME_BYTES, RequestId,
     copy::{self, Ack, Action, Measured, Receipt, Request, Response},
-    fs::{self as file_protocol, Operation, Reply},
+    fs::{Operation, Reply},
     ports, read_bounded, read_frame, reason, write_frame,
 };
 use capsid_relay::{Handshake, StopFlag};
@@ -26,11 +30,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{layer, pause::Pause, platform, tree};
 
-const WIRE_POLL: Duration = Duration::from_millis(100);
+const WIRE_INTERVAL: Duration = Duration::from_millis(100);
 
-const REJECTION_DRAIN: Duration = Duration::from_secs(2);
+const REJECTION_GRACE: Duration = Duration::from_secs(2);
 
-const LAYER_BUFFER_BYTES: usize = 256 * 1024;
+const LAYER_BUFFER_BYTES: usize = bytes_usize(256 * KIB);
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -198,6 +202,26 @@ struct Slot {
     id: RequestId,
 }
 
+impl Slot {
+    fn take(live: &Arc<Mutex<Live>>, id: RequestId) -> Result<Self> {
+        let mut held = lock(live);
+        if held.active.len() >= copy::MAX_ACTIVE {
+            return Err(Error::busy(format!(
+                "at most {} copies run at once",
+                copy::MAX_ACTIVE
+            )));
+        }
+        if !held.active.insert(id) {
+            return Err(Error::conflict("the copy is already running"));
+        }
+
+        Ok(Self {
+            live: Arc::clone(live),
+            id,
+        })
+    }
+}
+
 impl Drop for Slot {
     fn drop(&mut self) {
         lock(&self.live).active.remove(&self.id);
@@ -216,7 +240,7 @@ impl Wire {
         if remaining.is_zero() || self.stop.is_stopped() {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        Ok(remaining.min(WIRE_POLL))
+        Ok(remaining.min(WIRE_INTERVAL))
     }
 }
 
@@ -274,7 +298,7 @@ fn reject(wire: &mut Wire, response: &Response) -> Result<()> {
     respond(wire, response)?;
     // Keep the final diagnostic readable while an uploader stops its producer.
     // Drain only transport bytes; malformed or incomplete payloads stay private.
-    wire.deadline = wire.deadline.min(Instant::now() + REJECTION_DRAIN);
+    wire.deadline = wire.deadline.min(Instant::now() + REJECTION_GRACE);
     let mut discard = [0; 4096];
     while let Ok(count) = wire.read(&mut discard) {
         if count == 0 {
@@ -296,20 +320,30 @@ fn rejected(message: &str) -> Response {
 
 // A tree leaves only from an output after the application succeeded; every
 // other action needs the running application's owner.
-fn valid_request(
+fn check_request(
     request: &Request,
     attempt: AttemptId,
     owner: Option<Owner>,
     outputs: &[String],
-) -> bool {
+) -> Result<()> {
+    if request.version != capsid_protocol::VERSION {
+        return Err(Error::invalid("unsupported copy version"));
+    }
+    if request.attempt_id != attempt {
+        return Err(Error::conflict("the copy names another attempt"));
+    }
+
     let allowed = match &request.action {
         Action::Tree { path } => outputs.iter().any(|output| output.as_bytes() == path),
         _ => owner.is_some(),
     };
-    request.version == capsid_protocol::VERSION
-        && request.attempt_id == attempt
-        && allowed
-        && request.action.validate().is_ok()
+    if !allowed {
+        return Err(Error::conflict(match &request.action {
+            Action::Tree { .. } => "the directory is not an output of a finished application",
+            _ => "the application is not running",
+        }));
+    }
+    Ok(request.action.validate()?)
 }
 
 fn transfer(
@@ -317,7 +351,7 @@ fn transfer(
     attempt: AttemptId,
     gate: &Mutex<Gate>,
     disk: &Disk,
-    live: Arc<Mutex<Live>>,
+    live: &Arc<Mutex<Live>>,
     stop: StopFlag,
 ) -> Result<()> {
     let request: Request = read_frame(&mut handshake)?;
@@ -325,38 +359,21 @@ fn transfer(
         let gate = lock(gate);
         (gate.owner, gate.outputs.clone())
     };
-    if !valid_request(&request, attempt, owner, &outputs) {
-        return respond(
-            &mut handshake,
-            &rejected("invalid copy request, inactive application, boot, or service version"),
-        );
+    if let Err(error) = check_request(&request, attempt, owner, &outputs) {
+        return respond(&mut handshake, &rejected(&reason::of(&error)));
     }
 
     // An operation on files takes no copy slot: it is small, keeps no
     // receipt, and is safe to send again.
-    if let Action::Fs { operation } = &request.action {
-        let mut wire = Wire {
-            socket: handshake.into_socket(),
-            deadline: Instant::now() + file_protocol::DEADLINE,
-            stop,
-        };
-        let root = Root::open(platform::application_root())?;
-        return serve_files(&mut wire, &root, operation, owner);
-    }
-
-    {
-        let mut live = lock(&live);
-        if live.active.len() >= copy::MAX_ACTIVE || !live.active.insert(request.request_id) {
-            return respond(
-                &mut handshake,
-                &rejected("copy concurrency limit reached or request is already active"),
-            );
+    let _slot = if matches!(request.action, Action::Fs { .. }) {
+        None
+    } else {
+        match Slot::take(live, request.request_id) {
+            Ok(slot) => Some(slot),
+            Err(error) => {
+                return respond(&mut handshake, &rejected(&reason::of(&error)));
+            }
         }
-    }
-
-    let _slot = Slot {
-        live: Arc::clone(&live),
-        id: request.request_id,
     };
     let mut wire = Wire {
         socket: handshake.into_socket(),
@@ -366,8 +383,7 @@ fn transfer(
     let root = Root::open(platform::application_root())?;
     let scratch = fd_path(&disk.scratch);
     match &request.action {
-        // Served above, before it would take a slot.
-        Action::Fs { .. } => Ok(()),
+        Action::Fs { operation } => serve_files(&mut wire, &root, operation, owner),
         Action::Layer => send_layer(&mut wire, request.request_id),
         Action::Tree { path } => send_tree(&mut wire, request.request_id, path),
         Action::Download { path } => download(&mut wire, &root, path, &scratch, request.request_id),
@@ -376,7 +392,7 @@ fn transfer(
             identity,
             durable,
         } => {
-            let Some(record) = admit_upload(&mut wire, &request, disk, &live)? else {
+            let Some(record) = admit_upload(&mut wire, &request, disk, live)? else {
                 return Ok(());
             };
             let upload = Upload {
@@ -509,74 +525,38 @@ fn send_layer(wire: &mut Wire, request_id: RequestId) -> Result<()> {
 
     respond(wire, &Response::Ready)?;
     let mut pause = Pause::default();
-    let result = stream_layer(wire, request_id, upper, &mut pause);
+    let result = match pause.stop_all() {
+        Ok(()) => {
+            // gVisor may still hold writes that the upper directory doesn't show.
+            fs::sync();
+            send_measured(wire, request_id, |out, limit| {
+                layer::write(upper, out, limit)
+            })
+        }
+        Err(error) => refuse_measured(wire, &error),
+    };
     let released = pause.release();
     result.and(released)
 }
 
-// Until the layer is measured, the host can still be told why it gets none.
-fn measure_layer(upper: &Path, pause: &mut Pause) -> Result<(u64, ContentDigest)> {
-    pause.stop_all()?;
-    // gVisor may still hold writes that the upper directory doesn't show.
-    fs::sync();
-    let mut measure = HashingWriter::new(io::sink());
-    layer::write(upper, &mut measure, copy::MAX_LAYER_BYTES)?;
-    Ok((measure.length(), measure.digest()))
-}
-
-fn stream_layer(
-    wire: &mut Wire,
-    request_id: RequestId,
-    upper: &Path,
-    pause: &mut Pause,
-) -> Result<()> {
-    let (bytes, digest) = match measure_layer(upper, pause) {
-        Ok(measured) => measured,
-        Err(error) => {
-            let message = reason::of(&error);
-            write_frame(&mut *wire, &Measured::Rejected { message })?;
-            return Ok(());
-        }
-    };
-    write_frame(
-        &mut *wire,
-        &Measured::Ready {
-            bytes,
-            digest: digest.clone(),
-        },
-    )?;
-    let mut sent = HashingWriter::new(BufWriter::with_capacity(LAYER_BUFFER_BYTES, &mut *wire));
-    let entries = layer::write(upper, &mut sent, bytes)?;
-    sent.flush()?;
-    if sent.length() != bytes || sent.digest() != digest {
-        return Err(Error::conflict(
-            "the sandbox's files changed while they were committed",
-        ));
-    }
-
-    drop(sent);
-    complete(
-        wire,
-        Receipt {
-            request_id,
-            identity: digest,
-            entries,
-            bytes,
-        },
-    )
-}
-
-// Sends a directory the application wrote, measured first so the host can
-// still be told why it gets none. The application has ended, so nothing should
-// change the files between the two passes; if something did, the host refuses
-// what it got.
+// Sends a directory the application wrote. The application has ended, so
+// nothing should change the files between the two passes; if something did,
+// the host refuses what it got.
 fn send_tree(wire: &mut Wire, request_id: RequestId, path: &[u8]) -> Result<()> {
     respond(wire, &Response::Ready)?;
+    send_measured(wire, request_id, |out, limit| tree::write(path, out, limit))
+}
+
+// Writes a tar twice, to measure it and to send it, so that the host can still
+// be told why it gets none until the first byte leaves.
+fn send_measured(
+    wire: &mut Wire,
+    request_id: RequestId,
+    write: impl Fn(&mut dyn Write, u64) -> Result<usize>,
+) -> Result<()> {
     let mut measure = HashingWriter::new(io::sink());
-    if let Err(error) = tree::write(path, &mut measure, copy::MAX_LAYER_BYTES) {
-        let message = reason::of(&error);
-        write_frame(&mut *wire, &Measured::Rejected { message })?;
-        return Ok(());
+    if let Err(error) = write(&mut measure, copy::MAX_LAYER_BYTES) {
+        return refuse_measured(wire, &error);
     }
 
     let (bytes, digest) = (measure.length(), measure.digest());
@@ -588,12 +568,10 @@ fn send_tree(wire: &mut Wire, request_id: RequestId, path: &[u8]) -> Result<()> 
         },
     )?;
     let mut sent = HashingWriter::new(BufWriter::with_capacity(LAYER_BUFFER_BYTES, &mut *wire));
-    let entries = tree::write(path, &mut sent, bytes)?;
+    let entries = write(&mut sent, bytes)?;
     sent.flush()?;
     if sent.length() != bytes || sent.digest() != digest {
-        return Err(Error::conflict(
-            "the files of the new version changed while they were sent",
-        ));
+        return Err(Error::conflict("the files changed while they were sent"));
     }
 
     drop(sent);
@@ -606,6 +584,11 @@ fn send_tree(wire: &mut Wire, request_id: RequestId, path: &[u8]) -> Result<()> 
             bytes,
         },
     )
+}
+
+fn refuse_measured(wire: &mut Wire, error: &Error) -> Result<()> {
+    let message = reason::of(error);
+    Ok(write_frame(wire, &Measured::Rejected { message })?)
 }
 
 fn admit_upload(
@@ -745,9 +728,7 @@ impl Service {
         let server = Server::start(
             transport.listen(ports::COPY)?,
             "file-copy",
-            move |handshake, stop| {
-                transfer(handshake, attempt, &context, &disk, Arc::clone(&live), stop)
-            },
+            move |handshake, stop| transfer(handshake, attempt, &context, &disk, &live, stop),
         )?;
         Ok(Self { gate, server })
     }
