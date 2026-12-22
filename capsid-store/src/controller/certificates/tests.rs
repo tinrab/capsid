@@ -22,7 +22,7 @@ const NOW: UnixMillis = UnixMillis::from_ms(1_000);
 
 const DIRECTORY: &str = "https://acme.example/directory";
 
-const TTL: Duration = Duration::from_hours(90 * 24);
+const CERTIFICATE_TTL: Duration = Duration::from_hours(90 * 24);
 
 fn spec() -> Result<Valid<AcmeSpec>> {
     Ok(Valid::create(AcmeSpec {
@@ -103,7 +103,7 @@ fn order(host: &str) -> Due {
 }
 
 fn issue(store: &mut ControllerStore, keyring: &Keyring, host: &str, now: UnixMillis) -> Result {
-    let (chain, key) = chain(&[host], now, TTL)?;
+    let (chain, key) = chain(&[host], now, CERTIFICATE_TTL)?;
     store.record_certificate(
         keyring,
         DIRECTORY,
@@ -246,7 +246,7 @@ fn test_an_issued_certificate_reaches_edges_and_renews_by_lifetime() -> Result {
     let certificate = store.find_certificate("shop.example.com")?;
     assert_eq!(certificate.state, CertificateState::Ready);
     let renew_at = certificate.renew_at.ok_or("no renewal time")?;
-    assert_eq!(renew_at, NOW + TTL / 3 * 2);
+    assert_eq!(renew_at, NOW + CERTIFICATE_TTL / 3 * 2);
 
     let digest = store
         .edge_table(NOW)?

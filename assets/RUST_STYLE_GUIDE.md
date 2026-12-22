@@ -107,6 +107,7 @@ Where older code differs, change it to match when you touch it.
   `capsid_core::files::atomic_write` for a durable replacement, `capsid_core::Scratch` for a temporary path removed however the work ends (`persist` keeps it), `capsid_host::clone_private` to clone into a private file, `capsid_host::named_entries` to scan a directory of ID-named entries, and `capsid_host::older_than` with `STAGING_GRACE` to sweep leftovers.
   A child process is launched through `capsid_task::spawn_helper` after `write_launch_intent()`, bound to its owner with `capsid_host::bind_to_owner` and the start token, recorded with `capsid_attempt::process::run_recorded`, waited for with `capsid_host::wait_bounded`, and stopped with `terminate_and_confirm`.
   Whether a recorded process still runs is `ProcessState::is_live()`, or `Snapshot::live(&boot)` for a supervisor; `/proc` is read only through `capsid_core::procfs`.
+  Ask whether a file is there with `try_exists()?`, since `exists()` answers false when the path can't be read.
   A transfer between hosts implements `capsid_transfer::Manifest` and uses the generic `fetch`, `upload`, and `receive`.
 - **Serde.** Enums use `snake_case`.
   Records, requests, replies, and wire messages use `deny_unknown_fields`; only a document that another party writes, such as a registry's or an OIDC provider's, leaves it out, with a comment that says whose it is.
@@ -239,7 +240,7 @@ Keep substantive behavior out of CLI argument handling. Put shared host and gues
 
 Run `just format` and let Rustfmt determine line breaks, trailing commas, and indentation. Use the project's formatter configuration. Do not manually align unrelated statements or maintain a competing layout.
 
-Use a single blank line between logical steps. Keep related statements together. Do not use decorative comment banners or large blocks of empty lines to organize a file; use modules and ordinary headings in documentation.
+Use a single blank line between logical steps. Keep related statements together. Do not use decorative comment banners or large blocks of empty lines to organize a file; use modules and ordinary headings in documentation. Separate the fields of a struct with blank lines; `cargo xtask no-slop --fix` writes them.
 
 Use `#[rustfmt::skip]` only when the layout itself communicates something important, such as a deliberately aligned data table. Explain that reason. Personal preference is not sufficient.
 

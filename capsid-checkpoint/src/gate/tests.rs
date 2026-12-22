@@ -14,6 +14,7 @@ enum Vm {
 #[derive(Default)]
 struct Fake {
     vm: Mutex<Vm>,
+
     stuck: bool,
 }
 
@@ -43,11 +44,13 @@ impl Lease for Arc<Mutex<Duration>> {
     }
 }
 
-const RENEWED: Duration = Duration::from_secs(20);
+const RENEWED_TTL: Duration = Duration::from_secs(20);
 
 struct Fixture {
     vmm: Arc<Fake>,
+
     left: Arc<Mutex<Duration>>,
+
     gate: Arc<Gate>,
 }
 
@@ -57,7 +60,7 @@ impl Fixture {
             stuck,
             ..Fake::default()
         });
-        let left = Arc::new(Mutex::new(RENEWED));
+        let left = Arc::new(Mutex::new(RENEWED_TTL));
         Self {
             gate: Arc::new(Gate::of(
                 Box::new(Arc::clone(&vmm)),
@@ -82,10 +85,10 @@ impl Fixture {
 #[test]
 fn test_the_vm_runs_only_while_its_lease_does() -> Result {
     let fixture = Fixture::new(false);
-    assert_eq!(fixture.lease(RENEWED)?, Vm::Running);
+    assert_eq!(fixture.lease(RENEWED_TTL)?, Vm::Running);
     assert_eq!(fixture.lease(Duration::ZERO)?, Vm::Paused);
     assert!(fixture.gate.lapsed());
-    assert_eq!(fixture.lease(RENEWED)?, Vm::Running);
+    assert_eq!(fixture.lease(RENEWED_TTL)?, Vm::Running);
     assert!(!fixture.gate.lapsed());
     Ok(())
 }
@@ -97,7 +100,7 @@ fn test_the_end_of_a_capture_does_not_undo_a_lease_that_ran_out() -> Result {
     assert_eq!(fixture.lease(Duration::ZERO)?, Vm::Paused);
     fixture.gate.release()?;
     assert_eq!(fixture.vm(), Vm::Paused);
-    assert_eq!(fixture.lease(RENEWED)?, Vm::Running);
+    assert_eq!(fixture.lease(RENEWED_TTL)?, Vm::Running);
 
     // The thread has not looked yet.
     fixture.gate.hold()?;
@@ -113,7 +116,7 @@ fn test_a_renewed_lease_does_not_resume_the_vm_under_a_capture() -> Result {
     let fixture = Fixture::new(false);
     assert_eq!(fixture.lease(Duration::ZERO)?, Vm::Paused);
     fixture.gate.hold()?;
-    assert_eq!(fixture.lease(RENEWED)?, Vm::Paused);
+    assert_eq!(fixture.lease(RENEWED_TTL)?, Vm::Paused);
     fixture.gate.release()?;
     assert_eq!(fixture.vm(), Vm::Running);
     Ok(())
@@ -125,7 +128,7 @@ fn test_a_restore_without_a_lease_waits_for_one() -> Result {
     *lock(&fixture.left) = Duration::ZERO;
     fixture.gate.start()?;
     assert!(fixture.gate.lapsed());
-    assert_eq!(fixture.lease(RENEWED)?, Vm::Running);
+    assert_eq!(fixture.lease(RENEWED_TTL)?, Vm::Running);
     Ok(())
 }
 
@@ -139,7 +142,7 @@ fn test_a_fault_keeps_the_vm_paused_through_a_capture_and_a_lease() -> Result {
     fixture.gate.release()?;
     assert_eq!(fixture.vm(), Vm::Paused);
     assert_eq!(fixture.lease(Duration::ZERO)?, Vm::Paused);
-    assert_eq!(fixture.lease(RENEWED)?, Vm::Paused);
+    assert_eq!(fixture.lease(RENEWED_TTL)?, Vm::Paused);
     fixture.gate.unfault()?;
     assert_eq!(fixture.vm(), Vm::Running);
     Ok(())
