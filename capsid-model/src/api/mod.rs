@@ -12,7 +12,7 @@ use crate::{
     bundle, execution, function, job::group, pool, time::UnixMillis, workload,
 };
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 pub const VERSION_HEADER: &str = "x-capsid-api";
 

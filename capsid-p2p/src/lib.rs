@@ -32,7 +32,7 @@ pub use stream::Stream;
 
 pub const VERSION: u32 = 2;
 
-pub const IDENTITY_VERSION: u32 = 1;
+pub const IDENTITY_VERSION: u32 = 2;
 
 pub(crate) const LOCAL_API_VERSION: u32 = 4;
 

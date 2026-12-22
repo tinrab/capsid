@@ -1,6 +1,6 @@
 // Written by `cargo xtask api-schema` from the model; don't edit by hand.
 
-export const API_VERSION = 1;
+export const API_VERSION = 2;
 export const GUEST_PROTOCOL_VERSION = 12;
 export const EXEC_PROTOCOL = "capsid-exec-v1";
 export const VERSION_HEADER = "x-capsid-api";
