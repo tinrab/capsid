@@ -15,7 +15,7 @@ use capsid_model::{
     BucketId, DURABLE_KEY, DesiredState, FunctionId, Instance, InstanceSpec, LedgerId, Name,
     NodeId, Valid, Validate as _,
     access::{Action, Object, Subject, Verb},
-    bucket::{Access, Bucket},
+    bucket::{Access, Bucket, HOLDERS},
     ca::{self, CertificateKind},
     durable::SandboxCall,
     event::{self, DEFAULT_LIMIT, MAX_LIMIT},
@@ -474,6 +474,7 @@ fn bucket_operation(
                     bucket.project,
                     digest.as_ref(),
                     Some(caller.instance.worker),
+                    HOLDERS,
                 )?,
             })
         }

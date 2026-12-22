@@ -659,7 +659,7 @@ impl Client {
         Ok(())
     }
 
-    // Writes an object of `bytes` whose pieces its first holder has; the
+    // Writes an object of `bytes` that a worker has every piece of; the
     // answer waits until a majority of its holders have them.
     pub async fn put_object<T: DeserializeOwned>(
         &self,

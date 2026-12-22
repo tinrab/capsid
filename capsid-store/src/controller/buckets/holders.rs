@@ -128,12 +128,14 @@ fn json(nodes: &[NodeId]) -> Result<String> {
 impl ControllerStore {
     // The workers a write sends a blob to, the first of which takes its
     // bytes: those that already hold the blob, then others by a hash of it,
-    // with the writer's own worker first for a new upload.
+    // with the writer's own worker first for a new upload. Those past the
+    // first `HOLDERS` are next in line, as `most` allows.
     pub fn blob_holders(
         &self,
         project: ProjectId,
         digest: Option<&ContentDigest>,
         writer: Option<NodeId>,
+        most: usize,
     ) -> Result<Vec<NodeId>> {
         let live = workers(&self.connection)?;
         if live.is_empty() {
@@ -155,7 +157,7 @@ impl ControllerStore {
             Uuid::new_v4().to_string()
         };
         for node in ranked(&seed, &live) {
-            if holders.len() >= HOLDERS {
+            if holders.len() >= most {
                 break;
             }
 

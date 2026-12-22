@@ -10,7 +10,7 @@ use capsid_core::len_u64;
 use capsid_error::{Error, Result};
 use capsid_model::{
     NodeId, ProjectId, UploadId,
-    bucket::{self, NO_HOLDERS},
+    bucket::{self, HOLDERS, NO_HOLDERS},
     cluster::majority,
 };
 use capsid_protocol::ContentDigest;
@@ -117,22 +117,75 @@ pub trait Holders: Send + Sync {
     fn step(&self, holder: NodeId, request: HolderRequest) -> Stepping<'_>;
 }
 
-// Waits until a majority of `chosen` holds a blob that the first of them
-// has, the others copying it from that one, and answers those that do.
+// The worker of `ranked` that has the most of a blob, and how much, which
+// keeps it from the sweep there. An earlier worker wins a tie, and one that
+// doesn't answer is passed over.
+pub async fn taker(
+    holders: &dyn Holders,
+    project: ProjectId,
+    ranked: &[NodeId],
+    digest: &ContentDigest,
+    bytes: u64,
+) -> Result<(NodeId, u64)> {
+    let mut best: Option<(NodeId, u64)> = None;
+    let mut failure = None;
+    for node in ranked {
+        let request = HolderRequest {
+            project,
+            most: bytes,
+            step: BlobStep::Receive {
+                digest: digest.clone(),
+                bytes,
+                offset: 0,
+                data: Vec::new(),
+            },
+        };
+        let held = match holders.step(*node, request).await {
+            Ok(BlobReply::Held(held)) => held,
+            Ok(_) => return Err(Error::unexpected_reply(HOLDER)),
+            Err(error) => {
+                failure = Some(error);
+                continue;
+            }
+        };
+        if best.is_none_or(|(_, most)| held > most) {
+            best = Some((*node, held));
+        }
+
+        if held >= bytes {
+            break;
+        }
+    }
+    best.ok_or_else(|| failure.unwrap_or_else(|| Error::busy(NO_HOLDERS)))
+}
+
+// Waits until a majority of the first `HOLDERS` of `ranked` holds a blob
+// that one of `ranked` has, the others copying it from that one, and answers
+// those that do. The ranking changes when a worker joins, so the worker that
+// took the bytes need not be among the holders any more.
 pub async fn spread(
     holders: &dyn Holders,
     project: ProjectId,
-    chosen: &[NodeId],
+    ranked: &[NodeId],
     digest: &ContentDigest,
     bytes: u64,
 ) -> Result<Vec<NodeId>> {
-    let Some((first, others)) = chosen.split_first() else {
-        return Err(Error::busy(NO_HOLDERS));
-    };
+    let (source, held) = taker(holders, project, ranked, digest, bytes).await?;
+    if held < bytes {
+        return Err(Error::busy(
+            "no worker has all the bytes of the object; send it again",
+        ));
+    }
+
+    let chosen = &ranked[..ranked.len().min(HOLDERS)];
     let deadline = Instant::now() + bucket::majority_wait(bytes);
-    let mut holding = vec![*first];
+    let mut holding: Vec<NodeId> = chosen
+        .iter()
+        .copied()
+        .filter(|node| *node == source)
+        .collect();
     loop {
-        for node in others {
+        for node in chosen {
             if holding.contains(node) {
                 continue;
             }
@@ -143,7 +196,7 @@ pub async fn spread(
                 step: BlobStep::Hold {
                     digest: digest.clone(),
                     bytes,
-                    from: *first,
+                    from: source,
                 },
             };
             if matches!(
@@ -227,4 +280,62 @@ pub fn body(
         }
     });
     Body::from_stream(pieces)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{array, collections::BTreeMap, sync::Mutex};
+
+    use capsid_core::{sync::lock, testing::Result};
+
+    use super::*;
+
+    // The workers that answer, and how much each has of one blob.
+    struct Workers(Mutex<BTreeMap<NodeId, u64>>);
+
+    impl Holders for Workers {
+        fn step(&self, holder: NodeId, request: HolderRequest) -> Stepping<'_> {
+            let mut holding = lock(&self.0);
+            let reply = match (holding.get(&holder).copied(), request.step) {
+                (None, _) => Err(Error::busy("no route to the worker")),
+                (Some(held), BlobStep::Receive { .. }) => Ok(BlobReply::Held(held)),
+                (Some(_), BlobStep::Hold { from, bytes, .. }) => {
+                    let copied = holding.get(&from) == Some(&bytes);
+                    if copied {
+                        holding.insert(holder, bytes);
+                    }
+                    Ok(BlobReply::Holding(copied))
+                }
+                (Some(_), _) => Ok(BlobReply::Done),
+            };
+            Box::pin(async move { reply })
+        }
+    }
+
+    #[tokio::test]
+    async fn test_a_blob_spreads_from_the_worker_that_took_its_bytes() -> Result {
+        let ranked: [NodeId; 5] = array::from_fn(|_| NodeId::new());
+        let [unreachable, second, third, taker, partial] = ranked;
+        let digest = ContentDigest::of(b"one");
+        let workers = Workers(Mutex::new(BTreeMap::from([
+            (second, 0),
+            (third, 0),
+            (taker, 3),
+            (partial, 1),
+        ])));
+        let holding = spread(&workers, ProjectId::DEFAULT, &ranked, &digest, 3).await?;
+        assert_eq!(holding, [second, third]);
+
+        let workers = Workers(Mutex::new(BTreeMap::from([(second, 0), (partial, 1)])));
+        let missing = spread(&workers, ProjectId::DEFAULT, &ranked, &digest, 3).await;
+        assert!(missing.is_err());
+
+        // The next piece goes on where the last ones went.
+        let found = super::taker(&workers, ProjectId::DEFAULT, &ranked, &digest, 3).await?;
+        assert_eq!(found, (partial, 1));
+        let reached = [unreachable, second];
+        let found = super::taker(&workers, ProjectId::DEFAULT, &reached, &digest, 3).await?;
+        assert_eq!(found, (second, 0));
+        Ok(())
+    }
 }

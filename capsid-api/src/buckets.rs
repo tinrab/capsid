@@ -19,7 +19,7 @@ use capsid_model::{
     api::route,
     bucket::{
         Bucket, Conditions, CopyRequest, CreateRequest, Inspection, KeyQuery, ListQuery, Listing,
-        METADATA_HEADER_PREFIX, NO_HOLDERS, Object, PIECE_BYTES, Piece, PutRequest, Range, Read,
+        METADATA_HEADER_PREFIX, Object, PIECE_BYTES, Piece, PutRequest, Range, Read,
     },
 };
 
@@ -53,7 +53,7 @@ async fn remove(state: ApiState, Path(target): Path<String>) -> Result<Json<Buck
     state.reply(control::Remove { target }).await
 }
 
-// Adds a piece of a blob to the first worker that is to hold it and answers
+// Adds a piece of a blob to the worker that has the most of it and answers
 // how much of it is there; an empty piece only asks.
 async fn receive(
     state: ApiState,
@@ -61,21 +61,25 @@ async fn receive(
     Query(piece): Query<Piece>,
     body: Body,
 ) -> Result<Json<u64>> {
-    let control::Admitted { project, holders } = state
+    let control::Admitted { project, ranked } = state
         .call(control::Admit {
             target,
             digest: piece.digest.clone(),
             bytes: piece.bytes,
         })
         .await?;
-    let first = holders
-        .first()
-        .copied()
-        .ok_or_else(|| Error::busy(NO_HOLDERS))?;
     capsid_host::with_deadline(PIECE_TIMEOUT, "bucket upload", async move {
         let data = read_body(body, bytes_usize(PIECE_BYTES), "a piece of an object").await?;
         let _permit = state.session(&state.uploads, "bucket upload")?;
         let holders = state.cluster.blob_holders();
+        let (taker, _) = blobs::taker(
+            holders.as_ref(),
+            project,
+            &ranked,
+            &piece.digest,
+            piece.bytes,
+        )
+        .await?;
         let mut held = piece.offset;
         // A holder takes at most a chunk at a time.
         let mut pieces: Vec<&[u8]> = data.chunks(CHUNK_BYTES).collect();
@@ -94,7 +98,7 @@ async fn receive(
                     data: data.to_vec(),
                 },
             };
-            let BlobReply::Held(now) = holders.step(first, request).await? else {
+            let BlobReply::Held(now) = holders.step(taker, request).await? else {
                 return Err(Error::unexpected_reply(blobs::HOLDER));
             };
             held = now;
@@ -105,7 +109,7 @@ async fn receive(
 }
 
 // Writes an object once a majority of the workers that are to hold its blob
-// hold it, the first of which took its pieces.
+// hold it, one of which took its pieces.
 async fn put_object(
     state: ApiState,
     Path(target): Path<String>,
@@ -114,7 +118,7 @@ async fn put_object(
     let write = &request.write;
     // The blob spreads to its holders before the object is written.
     write.validate()?;
-    let control::Admitted { project, holders } = state
+    let control::Admitted { project, ranked } = state
         .call(control::Admit {
             target: target.clone(),
             digest: write.digest.clone(),
@@ -124,7 +128,7 @@ async fn put_object(
     let holders = blobs::spread(
         state.cluster.blob_holders().as_ref(),
         project,
-        &holders,
+        &ranked,
         &write.digest,
         write.bytes,
     )

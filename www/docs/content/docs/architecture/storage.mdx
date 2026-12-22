@@ -110,7 +110,7 @@ A sandbox's own worker comes first for its puts, so its bytes don't cross the ne
 Before `capsid cluster init`, the host is the one holder, and its controller sweeps the blobs it holds.
 The controllers reach holders over the cluster's private connections, through the worker that runs beside them, and send each step of a write or a read as one message.
 
-The CLI hashes a file first and sends it in 8 MiB pieces under its digest, which the API passes to the first holder, so a broken put goes on where it stopped and bytes a holder has aren't sent again.
+The CLI hashes a file first and sends it in 8 MiB pieces under its digest, which the API passes to the holder that has the most of the file, so a broken put goes on where it stopped and bytes a holder has aren't sent again.
 A sandbox's body goes to the first holder in 1 MiB pieces under a new upload ID, which names it by its digest at the end; an S3 multipart upload is one such upload for each part, all on the holders picked when it was created, which the first holder joins into one blob when it completes.
 
 Before the row is written, the writer asks the other holders to hold the blob.

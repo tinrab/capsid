@@ -497,7 +497,7 @@ def sandboxes(report, session, root, args):
     session.command("bucket", "rm", "held", "--yes")
     report.check(
         "a bucket that a retained sandbox binds is not removed",
-        "binds" in bound or "bound" in bound,
+        "still used by instances holder" in bound,
     )
 
 

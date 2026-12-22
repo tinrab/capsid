@@ -3,8 +3,8 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     NodeId, ProjectId, RequestId, Valid,
     bucket::{
-        Bucket, Conditions, CopyRequest, CreateRequest, Inspection, ListQuery, Listing, Object,
-        PutRequest,
+        Bucket, Conditions, CopyRequest, CreateRequest, HOLDERS, Inspection, ListQuery, Listing,
+        Object, PutRequest,
     },
     kind::Owned,
 };
@@ -70,6 +70,11 @@ impl Request for Remove {
     }
 }
 
+// The workers that a write asks for its bytes. A worker that joins between
+// the upload and the write takes the place of another, which may be the one
+// that has them, so those next in line are asked too.
+const RANKED: usize = 2 * HOLDERS;
+
 // Whether the project may write an object of these bytes, before they are
 // sent, and the workers to send them to.
 pub(crate) struct Admit {
@@ -84,7 +89,8 @@ pub(crate) struct Admit {
 pub(crate) struct Admitted {
     pub project: ProjectId,
 
-    pub holders: Vec<NodeId>,
+    // The workers that are to hold it, then those next in line.
+    pub ranked: Vec<NodeId>,
 }
 
 impl Request for Admit {
@@ -96,12 +102,13 @@ impl Request for Admit {
             Some(&self.digest),
             Some(self.bytes),
         )?;
-        let holders = context
-            .store
-            .blob_holders(bucket.project, Some(&self.digest), None)?;
+        let ranked =
+            context
+                .store
+                .blob_holders(bucket.project, Some(&self.digest), None, RANKED)?;
         Ok(Admitted {
             project: bucket.project,
-            holders,
+            ranked,
         })
     }
 }

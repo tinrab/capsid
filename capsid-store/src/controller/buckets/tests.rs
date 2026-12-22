@@ -103,7 +103,11 @@ fn worker(node: NodeId, silent_ms: u64) -> WorkerContact {
 #[test]
 fn test_blobs_go_to_three_workers_and_a_lost_holder_is_replaced() -> Result {
     let (mut store, bucket) = store_with_bucket("reports")?;
-    assert!(store.blob_holders(bucket.project, None, None).is_err());
+    assert!(
+        store
+            .blob_holders(bucket.project, None, None, HOLDERS)
+            .is_err()
+    );
     let mut nodes: Vec<NodeId> = (0..4).map(|_| NodeId::new()).collect();
     nodes.sort();
     let contacts: Vec<WorkerContact> = nodes.iter().map(|node| worker(*node, 0)).collect();
@@ -111,13 +115,13 @@ fn test_blobs_go_to_three_workers_and_a_lost_holder_is_replaced() -> Result {
 
     // A new upload starts on the writer's own worker.
     let writer = nodes[2];
-    let chosen = store.blob_holders(bucket.project, None, Some(writer))?;
+    let chosen = store.blob_holders(bucket.project, None, Some(writer), HOLDERS)?;
     assert_eq!(chosen.len(), HOLDERS);
     assert_eq!(chosen[0], writer);
     let digest = ContentDigest::of(b"one");
-    let known = store.blob_holders(bucket.project, Some(&digest), None)?;
+    let known = store.blob_holders(bucket.project, Some(&digest), None, HOLDERS)?;
     assert_eq!(
-        store.blob_holders(bucket.project, Some(&digest), None)?,
+        store.blob_holders(bucket.project, Some(&digest), None, HOLDERS)?,
         known
     );
 
@@ -131,7 +135,7 @@ fn test_blobs_go_to_three_workers_and_a_lost_holder_is_replaced() -> Result {
     )?;
     // A blob that an earlier write left takes those holders first.
     assert_eq!(
-        store.blob_holders(bucket.project, Some(&digest), None)?[..2],
+        store.blob_holders(bucket.project, Some(&digest), None, HOLDERS)?[..2],
         [lost.min(kept), lost.max(kept)]
     );
 
