@@ -361,7 +361,7 @@ impl ControllerStore {
             Receipt::Remove {
                 target: old,
                 ledger,
-            } if old == target.to_string() => Some(ledger),
+            } if target.matches(&ledger, &old) => Some(ledger),
             _ => None,
         })?;
         if let Some(ledger) = replayed {

@@ -29,7 +29,7 @@ use crate::{
 };
 
 const UPDATE_JOB_RUN: &str =
-    "UPDATE job_runs SET state = json_extract(?1, '$.state.kind'), record = ?1 WHERE id = ?2";
+    "UPDATE job_runs SET state = json_extract(?2, '$.state.kind'), record = ?2 WHERE id = ?1";
 
 const JOB_RUN_BY_ID: &str = "SELECT record FROM job_runs WHERE id = ?1";
 
@@ -52,7 +52,7 @@ pub(crate) fn update_run(connection: &Connection, run: &Run, now: UnixMillis) ->
     records::update(
         connection,
         UPDATE_JOB_RUN,
-        params![records::encode(run)?, run.id],
+        params![run.id, records::encode(run)?],
         Resource::JobRun,
         run.id,
     )?;

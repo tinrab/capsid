@@ -1,5 +1,5 @@
 use capsid_core::units::{KIB, mib};
-use capsid_database::{Result, StoreError, records};
+use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
     DesiredState, Instance, InstanceId, Valid, WorkspaceId,
     project::Limit,
@@ -180,10 +180,12 @@ fn allocate_uid(connection: &Connection, volume: &Volume, storage: &Instance) ->
         ));
     }
 
-    records::execute(
+    records::update(
         connection,
         UPDATE_UIDS,
         params![volume.id, storage.id, uid + 1],
+        Resource::Volume,
+        volume.id,
     )?;
     Ok(uid)
 }
