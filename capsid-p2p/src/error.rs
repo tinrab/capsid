@@ -6,7 +6,11 @@ use libp2p::{
     identity::{DecodingError, SigningError},
     noise,
 };
-use tokio::task::JoinError;
+use tokio::{
+    sync::{AcquireError, TryAcquireError, oneshot::error::RecvError},
+    task::JoinError,
+    time::error::Elapsed,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -121,6 +125,31 @@ impl Error {
 impl Categorized for Error {
     fn category(&self) -> Category {
         Self::category(self)
+    }
+}
+
+impl From<Elapsed> for Error {
+    fn from(_: Elapsed) -> Self {
+        Self::Timeout
+    }
+}
+
+// Nothing closes a pool of permits while its runtime runs.
+impl From<TryAcquireError> for Error {
+    fn from(_: TryAcquireError) -> Self {
+        Self::Overloaded
+    }
+}
+
+impl From<AcquireError> for Error {
+    fn from(_: AcquireError) -> Self {
+        Self::Closed
+    }
+}
+
+impl From<RecvError> for Error {
+    fn from(_: RecvError) -> Self {
+        Self::Closed
     }
 }
 

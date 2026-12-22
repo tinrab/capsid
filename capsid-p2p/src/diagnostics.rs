@@ -5,45 +5,25 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use capsid_core::Category;
+use capsid_core::{Category, named_enum};
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[repr(usize)]
-pub enum FailureKind {
-    Authorization,
-
-    Capacity,
-
-    Timeout,
-
-    Connection,
-
-    Protocol,
-
-    Uncertain,
-
-    Validation,
-
-    Relay,
-
-    Task,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    pub enum FailureKind {
+        Authorization = "authorization",
+        Capacity = "capacity",
+        Timeout = "timeout",
+        Connection = "connection",
+        Protocol = "protocol",
+        Uncertain = "uncertain",
+        Validation = "validation",
+        Relay = "relay",
+        Task = "task",
+    }
 }
-
-const KINDS: [FailureKind; 9] = [
-    FailureKind::Authorization,
-    FailureKind::Capacity,
-    FailureKind::Timeout,
-    FailureKind::Connection,
-    FailureKind::Protocol,
-    FailureKind::Uncertain,
-    FailureKind::Validation,
-    FailureKind::Relay,
-    FailureKind::Task,
-];
 
 impl FailureKind {
     pub(crate) fn from_error(error: &Error) -> Self {
@@ -91,7 +71,7 @@ impl FailureKind {
     }
 }
 
-pub(crate) struct Counters([AtomicU64; KINDS.len()]);
+pub(crate) struct Counters([AtomicU64; FailureKind::ALL.len()]);
 
 impl Default for Counters {
     fn default() -> Self {
@@ -111,8 +91,9 @@ impl Counters {
     }
 
     pub(crate) fn snapshot(&self) -> BTreeMap<FailureKind, u64> {
-        KINDS
-            .into_iter()
+        FailureKind::ALL
+            .iter()
+            .copied()
             .filter_map(|kind| {
                 let count = self.0[kind as usize].load(Ordering::Relaxed);
                 (count > 0).then_some((kind, count))

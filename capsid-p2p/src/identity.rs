@@ -1,22 +1,28 @@
 use std::{
-    fs::{self, DirBuilder, File, OpenOptions},
-    io::{self, Read, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    fs::File,
+    io::Write,
     path::{Path, PathBuf},
 };
 
+use capsid_core::{
+    files,
+    lock_file::{FileLock, try_lock_file},
+};
 use libp2p::{
     PeerId,
     identity::{Keypair, PublicKey},
 };
-use rustix::{
-    fs::{FlockOperation, Mode, OFlags, flock, open},
-    process,
-};
+use rustix::fs::{CWD, Mode, OFlags, openat};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{Error, IDENTITY_VERSION, Result};
+
+const FILE_NAME: &str = "identity.json";
+
+const LOCK_NAME: &str = "peer.lock";
+
+const MAX_FILE_BYTES: u64 = 8192;
 
 pub struct Identity {
     pub(crate) key: Keypair,
@@ -24,33 +30,18 @@ pub struct Identity {
 
 pub struct IdentityStore {
     directory: PathBuf,
-    lock: File,
+
+    _lock: FileLock,
 }
 
 impl IdentityStore {
     pub fn open(directory: &Path) -> Result<Self> {
-        check_directory(directory)?;
-        let descriptor = open(
-            directory.join("peer.lock"),
-            OFlags::CREATE | OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::from_raw_mode(0o600),
-        )?;
-        let lock = File::from(descriptor);
-        let metadata = lock.metadata()?;
-        if !metadata.is_file()
-            || metadata.uid() != process::geteuid().as_raw()
-            || metadata.mode() & 0o7777 != 0o600
-            || metadata.nlink() != 1
-        {
-            return Err(Error::denied(
-                "peer identity lock must be an owned private regular file",
-            ));
-        }
-
-        flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
+        open_directory(directory)?;
+        let lock = try_lock_file(&directory.join(LOCK_NAME))?
+            .ok_or_else(|| Error::busy("another process uses this peer identity"))?;
         Ok(Self {
             directory: directory.to_owned(),
-            lock,
+            _lock: lock,
         })
     }
 
@@ -67,40 +58,21 @@ impl IdentityStore {
         }
 
         let encoded = replacement.encode()?;
-        let temporary = self
-            .directory
-            .join(format!(".identity-{}.tmp", uuid::Uuid::new_v4()));
-        let result = (|| -> io::Result<()> {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&temporary)?;
-            file.write_all(&encoded)?;
-            file.sync_all()?;
-            fs::rename(&temporary, self.directory.join("identity.json"))?;
-            File::open(&self.directory)?.sync_all()
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(temporary);
-        }
-        Ok(result?)
-    }
-}
-
-impl Drop for IdentityStore {
-    fn drop(&mut self) {
-        // Release the lock even if a fork temporarily retains the description.
-        // Closing the descriptor releases it too, so a failed unlock changes nothing.
-        let _ = flock(&self.lock, FlockOperation::Unlock);
+        Ok(files::atomic_write(
+            &self.directory.join(FILE_NAME),
+            |file| file.write_all(&encoded),
+        )?)
     }
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
-    version: u32,
+    schema_version: u32,
+
     peer: PeerId,
+
+    #[serde(with = "capsid_core::encoding")]
     secret: Vec<u8>,
 }
 
@@ -118,29 +90,25 @@ impl Identity {
     }
 
     pub fn persist_new(&self, directory: &Path) -> Result<()> {
-        match DirBuilder::new().mode(0o700).create(directory) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error.into()),
-        }
-
-        check_directory(directory)?;
+        files::private_directory(directory)?;
+        let directory = open_directory(directory)?;
         let encoded = self.encode()?;
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(directory.join("identity.json"))?;
+        // An identity that exists stays: only `IdentityStore` replaces one.
+        let mut file = File::from(openat(
+            &directory,
+            FILE_NAME,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::RUSR | Mode::WUSR,
+        )?);
         file.write_all(&encoded)?;
         file.sync_all()?;
-        File::open(directory)?.sync_all()?;
-        Ok(())
+        Ok(directory.sync_all()?)
     }
 
     // Wipes the secret from the record and returns an encoding that wipes itself.
     fn encode(&self) -> Result<Zeroizing<Vec<u8>>> {
         let mut record = Record {
-            version: IDENTITY_VERSION,
+            schema_version: IDENTITY_VERSION,
             peer: self.peer_id(),
             secret: self.key.to_protobuf_encoding()?,
         };
@@ -150,33 +118,14 @@ impl Identity {
     }
 
     pub fn load(directory: &Path) -> Result<Self> {
-        check_directory(directory)?;
-        let fd = open(
-            directory.join("identity.json"),
-            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-            Mode::empty(),
-        )?;
-        let file = File::from(fd);
-        let metadata = file.metadata()?;
-        if !metadata.is_file()
-            || metadata.permissions().mode() & 0o7777 != 0o600
-            || metadata.uid() != process::geteuid().as_raw()
-            || metadata.nlink() != 1
-            || metadata.len() > 8192
-        {
-            return Err(Error::denied(
-                "peer identity must be an owned regular file with one link, mode 0600, and at most 8192 bytes",
-            ));
-        }
-
-        let mut encoded = Zeroizing::new(Vec::new());
-        file.take(8193).read_to_end(&mut encoded)?;
+        let encoded =
+            files::read_private_at(open_directory(directory)?, FILE_NAME, MAX_FILE_BYTES)?;
         let record: Record = serde_json::from_slice(&encoded)
-            .map_err(|_| Error::corrupt("invalid peer identity"))?;
+            .map_err(|error| Error::corrupt("invalid peer identity").with_source(error))?;
         let secret = Zeroizing::new(record.secret);
         let key = Keypair::from_protobuf_encoding(&secret)
-            .map_err(|_| Error::corrupt("invalid peer key"))?;
-        if record.version != IDENTITY_VERSION || key.public().to_peer_id() != record.peer {
+            .map_err(|error| Error::corrupt("invalid peer key").with_source(error))?;
+        if record.schema_version != IDENTITY_VERSION || key.public().to_peer_id() != record.peer {
             return Err(Error::corrupt("unsupported or inconsistent peer identity"));
         }
         Ok(Self { key })
@@ -200,7 +149,7 @@ impl Identity {
         }
 
         let key = PublicKey::try_decode_protobuf(public_key)
-            .map_err(|_| Error::invalid("invalid public peer key"))?;
+            .map_err(|error| Error::invalid("invalid public peer key").with_source(error))?;
         if key.to_peer_id() != peer || !key.verify(bytes, signature) {
             return Err(Error::unauthenticated(
                 "peer binding possession proof failed",
@@ -210,21 +159,16 @@ impl Identity {
     }
 }
 
-fn check_directory(directory: &Path) -> Result<()> {
-    let metadata = fs::symlink_metadata(directory)?;
-    if !metadata.is_dir()
-        || metadata.permissions().mode() & 0o077 != 0
-        || metadata.uid() != process::geteuid().as_raw()
-    {
-        return Err(Error::denied(
-            "peer identity directory must be private and owned by this user",
-        ));
-    }
-    Ok(())
+fn open_directory(path: &Path) -> Result<File> {
+    let directory = files::directory_at(CWD, path)?;
+    files::require_private(&directory)?;
+    Ok(File::from(directory))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::{fs, io, os::unix::fs::PermissionsExt};
+
     use capsid_core::testing::Result;
 
     use super::*;

@@ -4,6 +4,7 @@ use std::{
     task::{Context, Poll, ready},
 };
 
+use capsid_core::units::{KIB, bytes_usize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf, split};
 
 use crate::{
@@ -11,7 +12,8 @@ use crate::{
     conversion::{to_u32, to_usize},
 };
 
-const CHUNK: usize = 16 * 1024;
+const CHUNK: usize = bytes_usize(16 * KIB);
+
 const DATA: u8 = 1;
 const FIN: u8 = 2;
 const COMPLETE: u8 = 3;
@@ -19,14 +21,18 @@ const FAILED: u8 = 4;
 
 struct Packet {
     kind: u8,
+
     bytes: Vec<u8>,
 }
 
 #[derive(Default)]
 struct Reader {
     header: [u8; 5],
+
     header_read: usize,
+
     bytes: Vec<u8>,
+
     read: usize,
 }
 
@@ -54,7 +60,7 @@ impl Reader {
                     ]),
                     "local stream frame length",
                 )
-                .map_err(invalid_data)?;
+                .map_err(Error::into_io)?;
                 let valid = match self.header[0] {
                     DATA => (1..=CHUNK).contains(&length),
                     FIN | COMPLETE => length == 0,
@@ -62,10 +68,9 @@ impl Reader {
                     _ => false,
                 };
                 if !valid {
-                    return Poll::Ready(Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        Error::invalid("invalid local stream frame"),
-                    )));
+                    return Poll::Ready(
+                        Err(Error::invalid("invalid local stream frame").into_io()),
+                    );
                 }
 
                 self.bytes = vec![0; length];
@@ -94,14 +99,23 @@ impl Reader {
 
 pub struct Tunnel<T> {
     io: T,
+
     reader: Reader,
+
     read_bytes: Vec<u8>,
+
     read_offset: usize,
+
     read_closed: bool,
+
     terminal: bool,
+
     write_bytes: Vec<u8>,
+
     written: usize,
+
     fin_queued: bool,
+
     write_closed: bool,
 }
 
@@ -123,10 +137,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Tunnel<T> {
 
     pub async fn finish(&mut self) -> io::Result<()> {
         if !self.read_closed || !self.write_closed {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                Error::invalid("local stream directions are still open"),
-            ));
+            return Err(Error::invalid("local stream directions are still open").into_io());
         }
 
         if self.terminal {
@@ -139,11 +150,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Tunnel<T> {
                 self.terminal = true;
                 Ok(())
             }
-            FAILED => Err(failed()),
-            _ => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                Error::invalid("missing local stream completion"),
-            )),
+            FAILED => Err(Error::StreamFailed.into_io()),
+            _ => Err(Error::invalid("missing local stream completion").into_io()),
         }
     }
 
@@ -161,7 +169,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Tunnel<T> {
         while self.written < self.write_bytes.len() {
             let count =
                 ready!(Pin::new(&mut self.io).poll_write(cx, &self.write_bytes[self.written..]))
-                    .map_err(|_| failed())?;
+                    .map_err(broken)?;
             if count == 0 {
                 return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
             }
@@ -197,12 +205,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncRead for Tunnel<T> {
                     this.read_closed = true;
                     return Poll::Ready(Ok(()));
                 }
-                FAILED => return Poll::Ready(Err(failed())),
+                FAILED => return Poll::Ready(Err(Error::StreamFailed.into_io())),
                 _ => {
-                    return Poll::Ready(Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        Error::invalid("unexpected local stream completion"),
-                    )));
+                    return Poll::Ready(Err(
+                        Error::invalid("unexpected local stream completion").into_io()
+                    ));
                 }
             }
         }
@@ -224,10 +231,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncWrite for Tunnel<T> {
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
         if this.fin_queued {
-            return Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::ConnectionAborted,
-                Error::StreamClosed,
-            )));
+            return Poll::Ready(Err(Error::StreamClosed.into_io()));
         }
 
         ready!(this.poll_pending(cx))?;
@@ -243,7 +247,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncWrite for Tunnel<T> {
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         ready!(this.poll_pending(cx))?;
-        Pin::new(&mut this.io).poll_flush(cx).map_err(|_| failed())
+        Pin::new(&mut this.io).poll_flush(cx).map_err(broken)
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -259,23 +263,21 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncWrite for Tunnel<T> {
         }
 
         ready!(this.poll_pending(cx))?;
-        ready!(Pin::new(&mut this.io).poll_flush(cx)).map_err(|_| failed())?;
-        ready!(Pin::new(&mut this.io).poll_shutdown(cx)).map_err(|_| failed())?;
+        ready!(Pin::new(&mut this.io).poll_flush(cx)).map_err(broken)?;
+        ready!(Pin::new(&mut this.io).poll_shutdown(cx)).map_err(broken)?;
         this.write_closed = true;
         Poll::Ready(Ok(()))
     }
 }
 
-fn invalid_data(error: Error) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, error)
-}
-
 fn frame_length(bytes: &[u8]) -> io::Result<u32> {
-    to_u32(bytes.len(), "local stream frame length").map_err(invalid_data)
+    to_u32(bytes.len(), "local stream frame length").map_err(Error::into_io)
 }
 
-fn failed() -> io::Error {
-    io::Error::new(io::ErrorKind::ConnectionAborted, Error::StreamFailed)
+// Not the kind of the cause: a broken pipe to the runtime is not one that the
+// caller's own output closed.
+fn broken(error: io::Error) -> io::Error {
+    Error::StreamFailed.with_source(error).into_io()
 }
 
 async fn send(writer: &mut (impl AsyncWrite + Unpin), kind: u8, bytes: &[u8]) -> io::Result<()> {
@@ -301,10 +303,7 @@ where
                     DATA => remote_write.write_all(&packet.bytes).await?,
                     FIN => return remote_write.shutdown().await,
                     _ => {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            Error::invalid("unexpected local upload frame"),
-                        ));
+                        return Err(Error::invalid("unexpected local upload frame").into_io());
                     }
                 }
 

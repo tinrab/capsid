@@ -33,18 +33,23 @@ const SUBSTREAM_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) struct Negotiated {
     pub stream: Stream,
+
     pub cancellation: CancellationToken,
 }
 
 pub(crate) struct Incoming {
     pub peer: PeerId,
+
     pub protocol: StreamProtocol,
+
     pub stream: Stream,
+
     pub cancellation: CancellationToken,
 }
 
 pub(crate) struct Open {
     protocol: StreamProtocol,
+
     reply: oneshot::Sender<Result<Negotiated>>,
 }
 
@@ -69,6 +74,7 @@ impl fmt::Debug for Incoming {
 
 pub(crate) struct Accepted {
     protocol: StreamProtocol,
+
     stream: Stream,
 }
 
@@ -83,10 +89,15 @@ impl fmt::Debug for Accepted {
 
 pub(crate) struct Behaviour {
     protocols: Vec<StreamProtocol>,
+
     maximum: usize,
+
     cancelled: CancellationToken,
+
     leases: BTreeMap<ConnectionId, (PeerId, CancellationToken)>,
+
     opens: VecDeque<ToSwarm<Incoming, Open>>,
+
     incoming: VecDeque<Incoming>,
 }
 
@@ -229,9 +240,13 @@ impl NetworkBehaviour for Behaviour {
 
 pub(crate) struct Handler {
     protocols: Vec<StreamProtocol>,
+
     maximum: usize,
+
     cancellation: CancellationToken,
+
     opens: VecDeque<Open>,
+
     incoming: VecDeque<Accepted>,
 }
 
