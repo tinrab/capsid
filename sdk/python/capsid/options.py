@@ -4,7 +4,12 @@ and the sandbox share, and the names that the cluster has for them."""
 import json
 import re
 import sys
-from typing import Any, NamedTuple
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any, NamedTuple, TypedDict
+
+if TYPE_CHECKING:
+    from capsid.dataset import Dataset
+    from capsid.image import Image
 
 # The sandbox imports this module too, whenever the caller's module creates
 # its `App`, and each standard module costs several times more there than on
@@ -41,51 +46,99 @@ LEASE_SECONDS = 120
 RENEW_SECONDS = 20
 
 MAX_NAME = 63
-# Matches `capsid_model::durable::MAX_CLASS_NAME_LEN`.
-MAX_CLASS_NAME = 50
+
+
+class SandboxOptions(TypedDict, total=False):
+    """What `function`, `cls`, `durable`, and `endpoint` all take for their sandboxes."""
+
+    image: "str | Image | None"
+    cpus: int
+    memory_mib: int
+    writable_mib: int
+    runtime: str | None
+    egress: str
+    env: Mapping[str, str] | None
+
+
+class ServiceOptions(SandboxOptions, total=False):
+    """What `function`, `cls`, and `endpoint` take beside, which durable classes lack."""
+
+    gpu: str | None
+    shm_mib: int | None
+    datasets: "Mapping[str, str | Dataset] | None"
+    secrets: Mapping[str, str] | None
+    tags: Mapping[str, str] | None
+    priority: int | None
+
+
+class CallOptions(ServiceOptions, total=False):
+    """What `function` and `cls` take beside, for how calls run."""
+
+    timeout: float
+    retries: int
+    calls_per_sandbox: int
+    target_calls: int | None
+    setup_timeout: float
+    idle: float
+    max_age: float | None
+    stop_grace: float | None
+    batch: int | None
+    batch_wait: float
+    warm: int
+    max_sandboxes: int
+    shared: bool
+    snapshot: bool
 
 
 class Options(NamedTuple):
     """What a sandbox has."""
 
-    image: Any
-    cpus: int
-    memory_mib: int
-    writable_mib: int
-    egress: str
-    environment: dict[str, str]
-    secrets: dict[str, str]
+    image: "Image"
     runtime: str
-    gpu: str | None
-    shm_mib: int | None
-    datasets: dict[str, Any]
-    tags: dict[str, str]
-    priority: int | None
+    cpus: int = 1
+    memory_mib: int = 512
+    writable_mib: int = 2048
+    egress: str = "none"
+    env: Mapping[str, str] | None = None
+    gpu: str | None = None
+    shm_mib: int | None = None
+    datasets: "Mapping[str, str | Dataset] | None" = None
+    secrets: Mapping[str, str] | None = None
+    tags: Mapping[str, str] | None = None
+    priority: int | None = None
 
     @property
-    def source(self):
+    def source(self) -> "tuple[Image, str]":
         return self.image, self.runtime
 
 
 class Running(NamedTuple):
     """How the calls of a function run."""
 
-    timeout: float
-    retries: int
-    reuse: bool
-    calls_per_sandbox: int
-    target_calls: int | None
-    warm: int
-    max_sandboxes: int
-    setup_timeout: float
-    idle: float
-    max_age: float | None
-    stop_grace: float | None
-    shared: bool
-    max_parameter_sets: int = 8
+    timeout: float = 300
+    retries: int = 0
+    reuse: bool = False
+    calls_per_sandbox: int = 1
+    target_calls: int | None = None
+    setup_timeout: float = 300
+    idle: float = 60
+    max_age: float | None = None
+    stop_grace: float | None = None
     # The size of a batch, and how many seconds its first call waits.
-    batch: tuple[int, float] | None = None
+    batch: int | None = None
+    batch_wait: float = 0.1
+    warm: int = 0
+    max_sandboxes: int = 32
+    shared: bool = False
     snapshot: bool = False
+    max_parameter_sets: int = 8
+
+
+def _known(declares: str, given: Mapping[str, Any], options: Any) -> None:
+    """Refuse options that aren't in the `TypedDict`, as a signature would."""
+    for name in given:
+        if name not in options.__optional_keys__:
+            raise TypeError(f"{declares}() takes no option {name!r}")
 
 
 def _gpu(text):
@@ -138,7 +191,7 @@ class Serving(NamedTuple):
     min: int
     max: int
     concurrency: int
-    setup_timeout: float
+    ready_timeout: float
 
 
 class Keeping(NamedTuple):

@@ -12,13 +12,14 @@ import posixpath
 import signal
 import sys
 import time
-import urllib.parse
 import uuid
 from collections.abc import Iterable, Mapping
 from typing import Any, Self
 
+from capsid.constants import MAX_FILE_PIECE_BYTES
 from capsid.dataset import Dataset
-from capsid.errors import CapsidError, NotFound, TimedOut
+from capsid.errors import CapsidError, Internal, NotFound, TimedOut
+from capsid.guest import _segment
 from capsid.host import Cli, cli_failure
 
 # The main process waits until it is stopped, with any image's /bin/sh.
@@ -44,10 +45,6 @@ POLL_SECONDS = 0.2
 TERMINATE_GRACE = 10
 
 
-# The most bytes one read or write moves; larger ones take several.
-MAX_DATA_BYTES = 1 << 20
-
-
 class Files:
     """The files of a running sandbox, one operation at a time.
 
@@ -61,11 +58,9 @@ class Files:
         self.sandbox = sandbox
 
     def _call(self, operation: dict[str, Any]) -> Any:
-        name = urllib.parse.quote(self.sandbox.name, safe="")
+        path = f"/instances/{_segment(self.sandbox.name)}/fs"
         client = self.sandbox.cli.client()
-        return client.call(
-            "POST", f"/instances/{name}/fs", body={"operation": operation}
-        )
+        return client.call("POST", path, body={"operation": operation})
 
     def stat(self, path: str, follow: bool = False) -> dict[str, Any]:
         """The entry at `path`: `name`, `kind`, `size`, `mode`, `uid`, `gid`,
@@ -94,13 +89,13 @@ class Files:
         path = self.sandbox._path(path)
         data = b""
         while length is None or len(data) < length:
-            wanted = MAX_DATA_BYTES if length is None else length - len(data)
+            wanted = MAX_FILE_PIECE_BYTES if length is None else length - len(data)
             reply = self._call(
                 {
                     "op": "read",
                     "path": path,
                     "offset": offset + len(data),
-                    "length": min(wanted, MAX_DATA_BYTES),
+                    "length": min(wanted, MAX_FILE_PIECE_BYTES),
                 }
             )
             part = base64.b64decode(reply["data"])
@@ -122,7 +117,7 @@ class Files:
                 pass
         start = 0
         while True:
-            part = data[start : start + MAX_DATA_BYTES]
+            part = data[start : start + MAX_FILE_PIECE_BYTES]
             self._call(
                 {
                     "op": "write",
@@ -168,11 +163,11 @@ class Files:
         )
 
 
-class SandboxError(Exception):
-    """A sandbox that could not start, or an operation the daemon refused."""
+class SandboxError(Internal):
+    """A sandbox that did not start, or that no longer runs."""
 
 
-class ExecError(Exception):
+class ExecError(Internal):
     """A command that exited with a failure status when `check=True`."""
 
     def __init__(self, process: "Process") -> None:
@@ -535,16 +530,19 @@ class Sandbox:
         names: Iterable[str] | None = None,
         node: str | None = None,
         spread: bool = False,
+        network: str | None = None,
     ) -> list["Sandbox"]:
         """Start `n` new sandboxes from this one's current state, and keep this one running.
 
         Each fork has the processes, memory, and files this sandbox had, and
-        its own name and identity; connections do not carry over. Placement
-        follows `Checkpoint.fork`.
+        its own name and identity; connections do not carry over. Placement and
+        `network` follow `Checkpoint.fork`.
         """
         checkpoint = self.checkpoint()
         try:
-            forks = checkpoint.fork(n, names=names, node=node, spread=spread)
+            forks = checkpoint.fork(
+                n, names=names, node=node, spread=spread, network=network
+            )
         finally:
             checkpoint.remove()
         return forks

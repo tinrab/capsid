@@ -17,14 +17,16 @@ has to take the same path each time.
 import base64
 import contextvars
 import json
+import math
 import pickle
-import urllib.parse
 from collections.abc import Callable
 from typing import Any
 
-# Matches `capsid_model::function::MAX_STEP_BYTES` and `MAX_SLEEP_MS`.
-MAX_STEP_BYTES = 1 << 20
-MAX_SLEEP_SECONDS = 30 * 24 * 3600
+from capsid import remote
+from capsid.constants import MAX_SLEEP_MS, MAX_STEP_BYTES
+from capsid.guest import _milliseconds, _segment
+
+MAX_SLEEP_SECONDS = MAX_SLEEP_MS / 1000
 
 
 class _Attempt:
@@ -62,12 +64,11 @@ def _ask(method: str, path: str, body: Any = None) -> Any:
 
 def _path(kind: str, name: str) -> str:
     call = _current().call
-    return f"/calls/{call}/{kind}/{urllib.parse.quote(str(name), safe='')}"
+    return f"/calls/{call}/{kind}/{_segment(str(name))}"
 
 
 def _plain(value: Any) -> bool:
-    import math
-
+    """Whether `value` comes back from JSON as it is."""
     kind = type(value)
     if kind is list:
         return all(map(_plain, value))
@@ -93,8 +94,6 @@ def _encode(value: Any) -> dict[str, str]:
 
 
 def _decode(payload: dict[str, Any]) -> Any:
-    from capsid import remote
-
     return remote._value(payload)
 
 
@@ -130,7 +129,7 @@ def sleep(seconds: float, name: str | None = None) -> None:
         name = f"sleep-{attempt.sleeps}"
     if not 0 <= seconds <= MAX_SLEEP_SECONDS:
         raise ValueError("a sleep takes 0 seconds to 30 days")
-    slept = _ask("POST", _path("sleeps", name), {"ms": round(seconds * 1000)})
+    slept = _ask("POST", _path("sleeps", name), {"ms": _milliseconds(seconds)})
     if not slept["done"]:
         raise _Suspended
 
@@ -144,7 +143,7 @@ def receive(name: str, timeout: float | None = None) -> Any:
     seconds = MAX_SLEEP_SECONDS if timeout is None else timeout
     if not 0 <= seconds <= MAX_SLEEP_SECONDS:
         raise ValueError("a wait for a message takes 0 seconds to 30 days")
-    body = {"timeout_ms": round(seconds * 1000)}
+    body = {"timeout_ms": _milliseconds(seconds)}
     receipt = _ask("POST", _path("messages", name), body)
     if receipt["kind"] == "message":
         return _decode(receipt["value"])

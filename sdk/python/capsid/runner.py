@@ -12,11 +12,11 @@ that don't end in time go back to the queue, for another sandbox.
 """
 
 import base64
+import contextlib
 import contextvars
 import importlib
 import io
 import json
-import math
 import os
 import pickle
 import random
@@ -29,8 +29,11 @@ from pathlib import Path
 
 from capsid import cls as classes
 from capsid import guest, remote, steps
-from capsid.errors import CapsidError
+from capsid.constants import MAX_PAYLOAD_BYTES
+from capsid.errors import CapsidError, Conflict, NotFound
+from capsid.guest import _milliseconds
 from capsid.loop import Loop
+from capsid.steps import _plain
 
 # The script that defined a function is loaded under this name, so its
 # `if __name__ == "__main__":` block, which usually starts the calls, stays off.
@@ -123,18 +126,6 @@ def _bytes(work):
     return remote._data(work["input"], fetch)
 
 
-def _plain(value):
-    """Whether `value` comes back from JSON as it is."""
-    kind = type(value)
-    if kind is list:
-        return all(map(_plain, value))
-    if kind is dict:
-        return all(type(key) is str and _plain(item) for key, item in value.items())
-    if kind is float:
-        return math.isfinite(value)
-    return value is None or kind in (bool, int, str)
-
-
 def _returned(format, value):
     if format == "json":
         return _payload(format, json.dumps(value).encode())
@@ -161,7 +152,7 @@ def _described(error, with_exception):
             exception = base64.b64encode(pickle.dumps(error)).decode()
         except Exception:
             exception = ""
-        if 0 < len(exception) < remote.MAX_PAYLOAD_BYTES // 2:
+        if 0 < len(exception) < MAX_PAYLOAD_BYTES // 2:
             described["exception"] = exception
     return _payload("json", json.dumps(described).encode())
 
@@ -221,7 +212,7 @@ class _Stream:
             left = self.deadline - time.monotonic()
             if left <= 0:
                 raise _Ended
-            body["wait_ms"] = min(WAIT_MS, round(left * 1000))
+            body["wait_ms"] = min(WAIT_MS, _milliseconds(left))
             if _request(self.path, body, left)["done"]:
                 break
         self.offset += len(data)
@@ -441,10 +432,8 @@ class Runner:
             )
         except _Stopped:
             return "stop"
-        except CapsidError as error:
+        except Conflict:
             # The sandbox was told to stop, and the signal is on its way.
-            if error.category != "conflict":
-                raise
             return "stop"
         finally:
             self.waiting = False
@@ -564,12 +553,9 @@ class Runner:
         body = {"verdict": verdict}
         if payload is not None:
             body["payload"] = payload
-        try:
+        # The call may be cancelled, or in another sandbox meanwhile.
+        with contextlib.suppress(Conflict, NotFound):
             _request(f"/calls/{call}", body, seconds, self._report_until)
-        except CapsidError as error:
-            # The call was cancelled, or went to another sandbox meanwhile.
-            if error.category not in ("conflict", "not_found"):
-                raise
 
     def _report_until(self):
         if self.hand_back_at is None:

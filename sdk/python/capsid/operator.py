@@ -27,19 +27,19 @@ import concurrent.futures
 import sys
 import threading
 import time
-import urllib.parse
 from collections.abc import Callable
 from typing import Any
 
+from capsid.constants import MAX_WORK_WAIT_MS
 from capsid.errors import CapsidError, NotFound
-from capsid.guest import Client, _client, _milliseconds
+from capsid.guest import Client, _client, _milliseconds, _segment
 
 # How long a failed `reconcile` waits first, and at most.
 RETRY = 1.0
 MOST_RETRY = 300.0
 
-# The longest one ask for work waits, as the gateway allows.
-MAX_WAIT = 10.0
+# The longest one ask for work waits.
+MAX_WAIT = MAX_WORK_WAIT_MS / 1000
 
 # How long a replica that doesn't hold the kind waits before it asks again.
 STANDBY_WAIT = 5.0
@@ -87,7 +87,7 @@ def _run(
 
 
 def _write(client: Client, kind: str, found: dict[str, Any], ctx: Context) -> None:
-    path = f"/kinds/{urllib.parse.quote(kind)}/objects/{found['id']}"
+    path = f"/kinds/{_segment(kind)}/objects/{found['id']}"
     if ctx._set_status and ctx._status != found.get("status"):
         body = {"status": ctx._status, "if_revision": found["revision"]}
         client.call("POST", path + "/status", body=body)
@@ -109,7 +109,7 @@ def operator(
     """Reconcile the objects of `kind` up to `workers` at once, until `stop` is set."""
     client = _client(client)
     stop = stop or threading.Event()
-    path = f"/kinds/{urllib.parse.quote(kind)}/work"
+    path = f"/kinds/{_segment(kind)}/work"
     after: int | None = None
     more = False
     resync_at: float | None = None

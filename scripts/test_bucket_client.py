@@ -18,7 +18,7 @@ sys.path.insert(0, str(REPO / "sdk/python"))
 
 import capsid.bucket  # noqa: E402
 
-METADATA = capsid.bucket.METADATA_PREFIX
+METADATA = capsid.constants.BUCKET_METADATA_PREFIX
 
 
 class FakeBuckets:
@@ -54,7 +54,7 @@ class FakeBuckets:
                 if not self.writes[name]:
                     return self.error(403, "permission_denied", "read binding")
                 current = objects.get(key)
-                request = headers.get(capsid.bucket.REQUEST_HEADER)
+                request = headers.get(capsid.constants.REQUEST_HEADER)
                 if current is not None and current["request"] == request:
                     return 200, self.public(current)
                 expected = headers.get("if-match")

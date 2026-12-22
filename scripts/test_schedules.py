@@ -4,7 +4,7 @@
 The suite writes a small project that imports the SDK from `sdk/python`,
 deploys it with `app.deploy()` against a disposable daemon, and watches the
 controller call the functions: one that is due every few seconds runs again and
-again, a slow one with `concurrency = "skip"` drops the slots that come while it
+again, a slow one whose `overlap` is `skip` drops the slots that come while it
 runs, an endless one with `replace` is stopped at each slot, and a redeploy
 keeps the schedule and runs the new code.
 """
@@ -51,7 +51,7 @@ def slow():
     memory_mib=256,
     writable_mib=256,
     schedule="*/6 * * * * *",
-    concurrency="replace",
+    overlap="replace",
 )
 def endless():
     time.sleep(600)

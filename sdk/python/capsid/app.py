@@ -22,37 +22,42 @@ calls come, and each call gets a fresh one unless the function has `reuse=True`.
 import contextlib
 import os
 import threading
+import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from typing import TYPE_CHECKING, Any
+from typing import Any, Unpack
 
-from capsid.call import in_sandbox, request
+from capsid.call import request
 from capsid.cls import Class
-from capsid.dataset import Dataset, mounts
+from capsid.constants import MAX_DURABLE_CLASS_NAME
+from capsid.dataset import mounts
 from capsid.durable import DurableClass
 from capsid.endpoint import Endpoint
+from capsid.errors import CapsidError, Conflict, NotFound
 from capsid.function import Function
+from capsid.guest import _milliseconds, _segment, in_sandbox
+from capsid.host import Cli
 from capsid.image import Image, build
 from capsid.options import (
     CODE,
     DEFAULT_IMAGE,
     LEASE_SECONDS,
-    MAX_CLASS_NAME,
     PYTHON,
     REMOVE_SECONDS,
     RENEW_SECONDS,
     RUNNER,
     STOP_GRACE,
+    CallOptions,
     Keeping,
     Options,
     Running,
+    SandboxOptions,
+    ServiceOptions,
     Serving,
     _deployed_name,
     _gpu,
+    _known,
 )
-
-if TYPE_CHECKING:
-    from capsid.host import Cli
 
 
 class App:
@@ -66,7 +71,7 @@ class App:
         labels: Mapping[str, str] | None = None,
         calls: Iterable[Function] = (),
         durables: Iterable[str] = (),
-        cli: "Cli | None" = None,
+        cli: Cli | None = None,
     ) -> None:
         """Its sandboxes run only on workers that carry `labels`.
 
@@ -91,52 +96,26 @@ class App:
         self._images: dict[tuple[Image, str], str] = {}
 
     @property
-    def cli(self) -> "Cli":
+    def cli(self) -> Cli:
         if self._cli is None:
-            from capsid.host import Cli
-
             self._cli = Cli.default()
         return self._cli
 
     def function(
         self,
         *,
-        image: "str | Image | None" = None,
-        cpus: int = 1,
-        memory_mib: int = 512,
-        writable_mib: int = 2048,
-        gpu: str | None = None,
-        shm_mib: int | None = None,
-        datasets: "Mapping[str, str | Dataset] | None" = None,
-        runtime: str | None = None,
-        egress: str = "none",
-        env: Mapping[str, str] | None = None,
-        secrets: Mapping[str, str] | None = None,
-        tags: Mapping[str, str] | None = None,
-        priority: int | None = None,
-        timeout: float = 300,
-        retries: int = 0,
         reuse: bool = False,
-        calls_per_sandbox: int = 1,
-        setup_timeout: float = 300,
-        idle: float = 60,
-        max_age: float | None = None,
-        stop_grace: float | None = None,
-        target_calls: int | None = None,
-        batch: int | None = None,
-        batch_wait: float = 0.1,
-        warm: int = 0,
-        max_sandboxes: int = 32,
         keep: float | None = None,
-        shared: bool = False,
-        snapshot: bool = False,
         schedule: str | None = None,
         timezone: str | None = None,
-        concurrency: str = "skip",
+        overlap: str = "skip",
+        **options: Unpack[CallOptions],
     ) -> Callable[[Callable[..., Any]], Function]:
         """Declare a remote function.
 
-        `image` replaces the app's image. `secrets` maps environment names to
+        Its sandboxes have 1 of `cpus`, 512 for `memory_mib`, 2048 for
+        `writable_mib`, and no `egress`, unless you say otherwise. `image`
+        replaces the app's image. `secrets` maps environment names to
         secrets of the project, by name (`NAME`, or `NAME@REVISION` to keep one
         revision). `datasets` maps directories of the sandbox to datasets.
 
@@ -144,21 +123,22 @@ class App:
         `"a100-40gb,a100-80gb"`, `"h100-80gb:2"`, or `"any"`. The sandbox then
         runs under gVisor, unless `runtime` says otherwise.
 
-        An attempt at a call takes at most `timeout` seconds, and a call that
-        failed runs again up to `retries` times. A lost worker costs no retry.
-        Importing the code has `setup_timeout` seconds of its own.
+        An attempt at a call takes at most `timeout` seconds (300), and a call
+        that failed runs again up to `retries` times (0). A lost worker costs no
+        retry. Importing the code has `setup_timeout` seconds of its own (300).
 
-        At most `max_sandboxes` run at the same time, and `warm` of them wait
-        for calls that have yet to come. With `reuse`, a sandbox takes another
-        call after its first, and `calls_per_sandbox` at the same time: an
-        `async` function in one event loop, and others each in their own thread.
-        Another sandbox starts once each has `target_calls`. One beyond the warm
-        ones goes after `idle` seconds without a call, and one older than
-        `max_age` seconds is replaced.
+        At most `max_sandboxes` run at the same time (32), and `warm` of them
+        wait for calls that have yet to come (0). With `reuse`, a sandbox takes
+        another call after its first, and `calls_per_sandbox` at the same time
+        (1): an `async` function in one event loop, and others each in their own
+        thread. Another sandbox starts once each has `target_calls`. One beyond
+        the warm ones goes after `idle` seconds without a call (60), and one
+        older than `max_age` seconds is replaced. One that has to stop gets
+        `stop_grace` seconds to finish (10).
 
         With `batch`, the function gets a list of up to that many arguments, one
-        from each call, at most `batch_wait` seconds after the first came. It
-        returns a list with a value for each, or an exception for those that
+        from each call, at most `batch_wait` seconds after the first came (0.1).
+        It returns a list with a value for each, or an exception for those that
         failed. Callers send and receive single values.
 
         `keep` is how many seconds the result of `spawn` stays: a day, or up to 7.
@@ -170,53 +150,24 @@ class App:
 
         `schedule` is a cron pattern, with an optional leading seconds field;
         once `app.deploy()` deployed the function, the cluster calls it with no
-        arguments at each slot in `timezone` (UTC by default). `concurrency`
-        says what a slot does while the last scheduled call is still going:
-        `skip` it, `queue` one call after it, or `replace` it.
+        arguments at each slot in `timezone` (UTC by default). `overlap` says
+        what a slot does while the last scheduled call is still going: `skip`
+        it, `queue` one call after it, or `replace` it.
         """
-        if concurrency not in ("skip", "queue", "replace"):
-            raise ValueError("concurrency takes 'skip', 'queue', or 'replace'")
-        if schedule is None and (timezone or concurrency != "skip"):
-            raise ValueError("timezone and concurrency apply only with a schedule")
-        options = self._options(
-            image,
-            cpus,
-            memory_mib,
-            writable_mib,
-            gpu,
-            shm_mib,
-            datasets,
-            runtime,
-            egress,
-            env,
-            secrets,
-            tags,
-            priority,
-        )
-        running = Running(
-            timeout,
-            retries,
-            reuse or batch is not None,
-            calls_per_sandbox if batch is None else max(batch, calls_per_sandbox),
-            target_calls,
-            warm,
-            max_sandboxes,
-            setup_timeout,
-            idle,
-            max_age,
-            stop_grace,
-            shared,
-            batch=None if batch is None else (batch, batch_wait),
-            snapshot=snapshot,
-        )
+        if overlap not in ("skip", "queue", "replace"):
+            raise ValueError("overlap takes 'skip', 'queue', or 'replace'")
+        if schedule is None and (timezone or overlap != "skip"):
+            raise ValueError("timezone and overlap apply only with a schedule")
+        _known("function", options, CallOptions)
+        sandbox, running = self._called(options, reuse=reuse)
         scheduled = None
         if schedule is not None:
-            scheduled = {"cron": schedule, "concurrency": concurrency}
+            scheduled = {"cron": schedule, "concurrency": overlap}
             if timezone:
                 scheduled["timezone"] = timezone
 
         def declare(function):
-            declared = Function(self, function, options, running, scheduled, keep)
+            declared = Function(self, function, sandbox, running, scheduled, keep)
             self.functions[function.__qualname__] = declared
             return declared
 
@@ -225,35 +176,9 @@ class App:
     def cls(
         self,
         *,
-        image: "str | Image | None" = None,
-        cpus: int = 1,
-        memory_mib: int = 512,
-        writable_mib: int = 2048,
-        gpu: str | None = None,
-        shm_mib: int | None = None,
-        datasets: "Mapping[str, str | Dataset] | None" = None,
-        runtime: str | None = None,
-        egress: str = "none",
-        env: Mapping[str, str] | None = None,
-        secrets: Mapping[str, str] | None = None,
-        tags: Mapping[str, str] | None = None,
-        priority: int | None = None,
-        timeout: float = 300,
-        retries: int = 0,
-        calls_per_sandbox: int = 1,
-        setup_timeout: float = 300,
-        idle: float = 60,
-        max_age: float | None = None,
-        stop_grace: float | None = None,
-        target_calls: int | None = None,
-        batch: int | None = None,
-        batch_wait: float = 0.1,
-        warm: int = 0,
-        max_sandboxes: int = 32,
-        keep: float | None = None,
-        shared: bool = False,
         max_parameter_sets: int = 8,
-        snapshot: bool = False,
+        keep: float | None = None,
+        **options: Unpack[CallOptions],
     ) -> Callable[[type], Class]:
         """Declare a class whose objects live in sandboxes, such as to hold a model.
 
@@ -264,41 +189,13 @@ class App:
         the same time. With `snapshot`, a worker saves the first sandbox after its
         `@capsid.enter` functions. The other options are those of `function`.
         """
-        options = self._options(
-            image,
-            cpus,
-            memory_mib,
-            writable_mib,
-            gpu,
-            shm_mib,
-            datasets,
-            runtime,
-            egress,
-            env,
-            secrets,
-            tags,
-            priority,
-        )
-        running = Running(
-            timeout,
-            retries,
-            True,
-            calls_per_sandbox if batch is None else max(batch, calls_per_sandbox),
-            target_calls,
-            warm,
-            max_sandboxes,
-            setup_timeout,
-            idle,
-            max_age,
-            stop_grace,
-            shared,
-            max_parameter_sets=max_parameter_sets,
-            batch=None if batch is None else (batch, batch_wait),
-            snapshot=snapshot,
+        _known("cls", options, CallOptions)
+        sandbox, running = self._called(
+            options, reuse=True, max_parameter_sets=max_parameter_sets
         )
 
         def declare(cls):
-            declared = Class(self, cls, options, running, keep)
+            declared = Class(self, cls, sandbox, running, keep)
             self.functions[cls.__qualname__] = declared
             return declared
 
@@ -312,13 +209,7 @@ class App:
         name: str | None = None,
         shards: int | None = None,
         ready_timeout: float = 60,
-        image: "str | Image | None" = None,
-        cpus: int = 1,
-        memory_mib: int = 512,
-        writable_mib: int = 1024,
-        runtime: str | None = None,
-        egress: str = "none",
-        env: Mapping[str, str] | None = None,
+        **options: Unpack[SandboxOptions],
     ) -> Callable[[type], DurableClass]:
         """Declare a durable class: one object per key, each in a sandbox of its own.
 
@@ -329,27 +220,16 @@ class App:
         `storage_mib` that outlives the sandbox and survives the loss of its
         worker. `capsid.alarm.set(time)` has Capsid call the class's `alarm`
         method then. `name` replaces the class's name in the cluster,
-        `app-class` by default. The other options are those of `function`.
+        `app-class` by default. A call waits up to `ready_timeout` seconds for
+        a sandbox to start. The other options are those of `function` from
+        `image` to `env`, with 1024 for `writable_mib`.
         """
-        options = self._options(
-            image,
-            cpus,
-            memory_mib,
-            writable_mib,
-            None,
-            None,
-            None,
-            runtime,
-            egress,
-            env,
-            None,
-            None,
-            None,
-        )
+        _known("durable", options, SandboxOptions)
+        sandbox = self._sandbox({"writable_mib": 1024, **options})
         keeping = Keeping(storage_mib, idle, ready_timeout, shards, name)
 
         def declare(cls):
-            declared = DurableClass(self, cls, options, keeping)
+            declared = DurableClass(self, cls, sandbox, keeping)
             self.durables[cls.__qualname__] = declared
             return declared
 
@@ -365,29 +245,18 @@ class App:
         min: int = 1,
         max: int | None = None,
         concurrency: int = 64,
-        setup_timeout: float = 60,
-        image: "str | Image | None" = None,
-        cpus: int = 1,
-        memory_mib: int = 512,
-        writable_mib: int = 1024,
-        gpu: str | None = None,
-        shm_mib: int | None = None,
-        datasets: "Mapping[str, str | Dataset] | None" = None,
-        runtime: str | None = None,
-        egress: str = "none",
-        env: Mapping[str, str] | None = None,
-        secrets: Mapping[str, str] | None = None,
-        tags: Mapping[str, str] | None = None,
-        priority: int | None = None,
+        ready_timeout: float = 60,
+        **options: Unpack[ServiceOptions],
     ) -> Callable[[Callable[..., Any]], Endpoint]:
         """Declare a web endpoint: a function that serves HTTP on `port` and does not return.
 
         It runs as a service of `min` to `max` sandboxes, each with at most
         `concurrency` requests at once, and each ready once `path` answers,
-        within `setup_timeout` seconds. With `min=0`, the first request starts
+        within `ready_timeout` seconds. With `min=0`, the first request starts
         one. Clients reach it through a route, so an edge has to run. `host`
         defaults to a name in the project's domain. Callers need an API key
-        unless the endpoint is `public`.
+        unless the endpoint is `public`. The other options are those of
+        `function` for its sandboxes, with 1024 for `writable_mib`.
 
         `app.run()` removes it on exit, and `app.deploy()` keeps it. The
         endpoint calls the app's functions as any other program does.
@@ -396,26 +265,13 @@ class App:
         if not 0 <= min <= most or most < 1:
             raise ValueError("an endpoint has 0 <= min <= max and 1 <= max")
         serving = Serving(
-            port, path, host, public, min, most, concurrency, setup_timeout
+            port, path, host, public, min, most, concurrency, ready_timeout
         )
-        options = self._options(
-            image,
-            cpus,
-            memory_mib,
-            writable_mib,
-            gpu,
-            shm_mib,
-            datasets,
-            runtime,
-            egress,
-            env,
-            secrets,
-            tags,
-            priority,
-        )
+        _known("endpoint", options, ServiceOptions)
+        sandbox = self._sandbox({"writable_mib": 1024, **options})
 
         def declare(function):
-            endpoint = Endpoint(self, function, options, serving)
+            endpoint = Endpoint(self, function, sandbox, serving)
             self.endpoints[function.__qualname__] = endpoint
             return endpoint
 
@@ -438,11 +294,8 @@ class App:
         return {name: endpoint.url for name, endpoint in self.endpoints.items()}
 
     @classmethod
-    def lookup(cls, name: str, *, cli: "Cli | None" = None) -> dict[str, str]:
+    def lookup(cls, name: str, *, cli: Cli | None = None) -> dict[str, str]:
         """The URLs of a deployed app's web endpoints, by function name."""
-        from capsid.errors import NotFound
-        from capsid.host import Cli
-
         cli = cli or Cli.default()
         prefix = _deployed_name(name, "") + "-"
         urls = {}
@@ -502,8 +355,6 @@ class App:
             self._images = {}
 
     def _renew(self, ended):
-        from capsid.errors import CapsidError
-
         while not ended.wait(RENEW_SECONDS):
             for function in self.functions.values():
                 # One that is yet to be deployed has nothing to renew, and the
@@ -514,8 +365,6 @@ class App:
                     )
 
     def _remove(self):
-        from capsid.errors import CapsidError
-
         for function in self.functions.values():
             with contextlib.suppress(CapsidError, OSError):
                 path = f"/functions/{self._name(function)}/remove"
@@ -526,15 +375,10 @@ class App:
 
     def _remove_durable(self, durable):
         """Remove a temporary class's keys, then the class once their sandboxes are gone."""
-        import time
-        import urllib.parse
-
-        from capsid.errors import Conflict
-
         client = self.cli.client()
         name = self._name(durable)
         for found in request(client, "GET", f"/durable-classes/{name}/durables"):
-            key = urllib.parse.quote(found["key"], safe="")
+            key = _segment(found["key"])
             request(client, "POST", f"/durable-classes/{name}/durables/{key}/remove")
         deadline = time.monotonic() + REMOVE_SECONDS
         while True:
@@ -546,6 +390,12 @@ class App:
                     raise
             time.sleep(1)
 
+    @property
+    def _in_sandbox(self) -> bool:
+        """Whether this is a sandbox, which imports the app's module without
+        running the app, and has no use for its `Cli`."""
+        return in_sandbox() or os.environ.get("CAPSID_APP") == self.name
+
     def _name(self, function):
         return self._stem(function, self._run)
 
@@ -553,12 +403,11 @@ class App:
         if not isinstance(item, DurableClass):
             return _deployed_name(self.name, item.__name__, run)
         if item.keeping.name is not None:
-            return _deployed_name(None, item.keeping.name, run, MAX_CLASS_NAME)
-        return _deployed_name(self.name, item.__name__, run, MAX_CLASS_NAME)
+            return _deployed_name(None, item.keeping.name, run, MAX_DURABLE_CLASS_NAME)
+        return _deployed_name(self.name, item.__name__, run, MAX_DURABLE_CLASS_NAME)
 
     def _deployed(self, function):
-        if in_sandbox():
-            # The sandbox imports the app's module without running the app.
+        if self._in_sandbox:
             run = None
             if os.environ.get("CAPSID_APP") == self.name:
                 run = os.environ.get("CAPSID_RUN")
@@ -570,38 +419,37 @@ class App:
             )
         return self._name(function)
 
-    def _options(
-        self,
-        image,
-        cpus,
-        memory_mib,
-        writable_mib,
-        gpu,
-        shm_mib,
-        datasets,
-        runtime,
-        egress,
-        env,
-        secrets,
-        tags,
-        priority,
-    ):
-        image = image or self.image
+    def _sandbox(self, given: Mapping[str, Any]) -> Options:
+        """What a sandbox has, from the options that a decorator got."""
+        image = given.get("image") or self.image
+        runtime = given.get("runtime")
+        copied = {
+            name: dict(value) if isinstance(value, Mapping) else value
+            for name, value in given.items()
+        }
         return Options(
-            image=Image(image) if isinstance(image, str) else image,
-            cpus=cpus,
-            memory_mib=memory_mib,
-            writable_mib=writable_mib,
-            egress=egress,
-            environment=dict(env or {}),
-            secrets=dict(secrets or {}),
-            runtime=runtime or ("gvisor" if gpu else "firecracker"),
-            gpu=gpu,
-            shm_mib=shm_mib,
-            datasets=dict(datasets or {}),
-            tags=dict(tags or {}),
-            priority=priority,
+            **{
+                **copied,
+                "image": Image(image) if isinstance(image, str) else image,
+                "runtime": runtime or ("gvisor" if given.get("gpu") else "firecracker"),
+            }
         )
+
+    def _called(
+        self, given: Mapping[str, Any], **fixed: Any
+    ) -> tuple[Options, Running]:
+        """What a sandbox has, and how calls run in it."""
+        calls = {
+            name: value for name, value in given.items() if name in Running._fields
+        }
+        rest = {name: value for name, value in given.items() if name not in calls}
+        running = Running(**calls, **fixed)
+        if running.batch is not None:
+            running = running._replace(
+                reuse=True,
+                calls_per_sandbox=max(running.batch, running.calls_per_sandbox),
+            )
+        return self._sandbox(rest), running
 
     def _prepare(self):
         """Push the code, and make every image ready to start from."""
@@ -640,7 +488,7 @@ class App:
         options = declared.options
         _, reference = bundle.reference(declared.function)
         environment = {
-            **options.environment,
+            **(options.env or {}),
             **environment,
             "CAPSID_APP": self.name,
             "CAPSID_FUNCTION": reference,
@@ -690,8 +538,6 @@ class App:
 
     def _deploy_durable(self, durable):
         """Create the class, or update it to run this code."""
-        from capsid.errors import NotFound
-
         spec = durable._spec(self._launch(durable, {"CAPSID_DURABLE": "1"}))
         client = self.cli.client()
         body = {"request_id": str(uuid.uuid4()), "spec": spec}
@@ -710,20 +556,18 @@ class App:
             "CAPSID_STOP_GRACE": str(grace),
         }
         if running.batch is not None:
-            size, seconds = running.batch
-            environment["CAPSID_BATCH"] = f"{size}:{seconds}"
-        if any(
-            str(item).endswith(":new") for item in function.options.datasets.values()
-        ):
+            environment["CAPSID_BATCH"] = f"{running.batch}:{running.batch_wait}"
+        datasets = function.options.datasets or {}
+        if any(str(item).endswith(":new") for item in datasets.values()):
             environment["CAPSID_PUBLISHES"] = "1"
         if running.snapshot:
             environment["CAPSID_SNAPSHOT"] = "1"
         spec = self._launch(function, environment) | {
             "name": self._name(function),
-            "stop_grace_ms": round(grace * 1000),
-            "timeout_ms": round(running.timeout * 1000),
-            "setup_timeout_ms": round(running.setup_timeout * 1000),
-            "idle_ms": round(running.idle * 1000),
+            "stop_grace_ms": _milliseconds(grace),
+            "timeout_ms": _milliseconds(running.timeout),
+            "setup_timeout_ms": _milliseconds(running.setup_timeout),
+            "idle_ms": _milliseconds(running.idle),
             "retries": running.retries,
             "reuse": running.reuse,
             "calls_per_sandbox": running.calls_per_sandbox,
@@ -734,12 +578,12 @@ class App:
             "snapshot": running.snapshot,
         }
         if running.max_age is not None:
-            spec["max_age_ms"] = round(running.max_age * 1000)
+            spec["max_age_ms"] = _milliseconds(running.max_age)
         if running.target_calls is not None:
             spec["target_calls"] = running.target_calls
         body = {"spec": spec}
         if self._run is not None:
-            body["lease_ms"] = LEASE_SECONDS * 1000
+            body["lease_ms"] = _milliseconds(LEASE_SECONDS)
         elif function.schedule:
             spec["schedule"] = function.schedule
         request(self.cli.client(), "POST", "/functions", body)

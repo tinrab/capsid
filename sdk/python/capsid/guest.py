@@ -34,9 +34,9 @@ import uuid
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
+from capsid.constants import GUEST_SOCKET, REQUEST_HEADER
 from capsid.errors import Internal, NotFound, from_body
 
-SOCKET = "/run/capsid/capsid.sock"
 LOOPBACK = ("127.0.0.1", 7377)
 VERSION = "/v1"
 # The project API, which the guest API forwards as the sandbox's workload.
@@ -47,9 +47,27 @@ def _bytes(value: bytes | str) -> bytes:
     return value.encode() if isinstance(value, str) else bytes(value)
 
 
-def _milliseconds(seconds):
-    """The API takes waits in milliseconds; the SDK takes seconds."""
+def _milliseconds(seconds: float) -> int:
+    """The API takes times in milliseconds; the SDK takes seconds."""
     return round(seconds * 1000)
+
+
+def _segment(name: str) -> str:
+    """A name as one segment of a path, whatever characters it has."""
+    return urllib.parse.quote(name, safe="")
+
+
+def _request_id(given: str | uuid.UUID | None) -> dict[str, str]:
+    """The header that lets a request be sent again without a second effect."""
+    return {REQUEST_HEADER: str(given or uuid.uuid4())}
+
+
+def in_sandbox() -> bool:
+    """Whether this process uses the guest API of the sandbox it runs in, as it
+    does unless `CAPSID_CREDENTIALS` names a cluster."""
+    if "CAPSID_CREDENTIALS" in os.environ:
+        return False
+    return "CAPSID_SOCKET" in os.environ or os.path.exists(GUEST_SOCKET)
 
 
 @contextlib.contextmanager
@@ -99,7 +117,7 @@ class Client:
         timeout: float = 45,
         prefix: str = VERSION,
     ) -> None:
-        self.socket_path = socket_path or os.environ.get("CAPSID_SOCKET", SOCKET)
+        self.socket_path = socket_path or os.environ.get("CAPSID_SOCKET", GUEST_SOCKET)
         self.timeout = timeout
         self.prefix = prefix
         # A sandbox without the socket has the API on its loopback address.
@@ -164,10 +182,9 @@ class Client:
         path: str,
         query: Mapping[str, Any] | None = None,
         headers: Mapping[str, str] | None = None,
-        failure=None,
     ) -> http.client.HTTPResponse:
         """Send one request and return its response to read the body from,
-        or raise what `failure` makes of a rejection. Close it when done."""
+        or raise the `CapsidError` of its failure. Close it when done."""
         target = self.prefix + path
         if query:
             target += "?" + urllib.parse.urlencode(query)
@@ -177,17 +194,18 @@ class Client:
                 connection.request(method, target, headers=dict(headers or {}))
                 response = connection.getresponse()
             if not 200 <= response.status < 300:
-                raise (failure or from_body)(response.read(), response.status)
+                raise from_body(response.read(), response.status)
         except BaseException:
             connection.close()
             raise
         return response
 
 
-_default = None
+_default: Client | None = None
 
 
-def _client(client):
+def _client(client: Client | None) -> Client:
+    """`client`, or the one that everything without its own shares."""
     global _default
     if client is not None:
         return client
@@ -350,7 +368,7 @@ def _service(name, after, wait, client):
     query: dict[str, Any] = {"wait_ms": _milliseconds(wait)}
     if after is not None:
         query["after"] = after
-    path = f"/services/{urllib.parse.quote(name)}"
+    path = f"/services/{_segment(name)}"
     return Service(_client(client).call("GET", path, query), client)
 
 
@@ -365,14 +383,14 @@ def spawn(
     argv: Sequence[str] | None = None,
     kind: str = "job",
     replicas: int = 1,
-    environment: Mapping[str, str] | None = None,
+    env: Mapping[str, str] | None = None,
     resources: Mapping[str, Any] | None = None,
     egress: str = "none",
     ledgers: Mapping[str, str] | None = None,
     restart: str | None = None,
     children: Mapping[str, Any] | None = None,
     bundles: Iterable[Mapping[str, str]] | None = None,
-    working_directory: str | None = None,
+    workdir: str | None = None,
     job: Mapping[str, Any] | None = None,
     request_id: str | None = None,
     client: Client | None = None,
@@ -396,7 +414,7 @@ def spawn(
         "kind": kind,
         "image": image,
         "egress": egress,
-        "environment": environment or {},
+        "environment": dict(env or {}),
         "ledgers": [
             {"name": ledger, "access": access}
             for ledger, access in (ledgers or {}).items()
@@ -414,11 +432,11 @@ def spawn(
         definition["children"] = children
     if bundles:
         definition["bundles"] = list(bundles)
-    if working_directory is not None:
-        definition["working_directory"] = working_directory
+    if workdir is not None:
+        definition["working_directory"] = workdir
     if job is not None:
         definition["job"] = job
-    headers = {"x-capsid-request-id": str(request_id or uuid.uuid4())}
+    headers = _request_id(request_id)
     client.call("POST", "/children", body=definition, headers=headers)
     return Child(name, client)
 
@@ -435,12 +453,13 @@ class Child:
         self.name = name
         self.client = _client(client)
 
+    def _path(self, route: str = "") -> str:
+        return f"/children/{_segment(self.name)}{route}"
+
     def inspect(self, wait: float = 0) -> dict[str, Any]:
         """The child's inspection; for a job, wait up to `wait` seconds for its result."""
         query = {"wait_ms": _milliseconds(wait)} if wait else None
-        return self.client.call(
-            "GET", f"/children/{urllib.parse.quote(self.name)}", query
-        )
+        return self.client.call("GET", self._path(), query)
 
     def logs(
         self,
@@ -462,9 +481,7 @@ class Child:
             query["wait_ms"] = _milliseconds(wait)
         if serial:
             query["serial"] = "true"
-        return self.client.call(
-            "GET", f"/children/{urllib.parse.quote(self.name)}/logs", query
-        )
+        return self.client.call("GET", self._path("/logs"), query)
 
     def follow(self, replica: int = 0, offset: int = 0) -> Iterator[str]:
         """Yield a running replica's output as it arrives, forever."""
@@ -487,13 +504,12 @@ class Child:
         `attempt`, and once exited its `outcome`, `stdout`, and `stderr`.
         Retrying with the same `request_id` never runs the command twice.
         """
-        headers = {"x-capsid-request-id": str(request_id or uuid.uuid4())}
         return self.client.call(
             "POST",
-            f"/children/{urllib.parse.quote(self.name)}/exec",
+            self._path("/exec"),
             {"wait_ms": _milliseconds(wait)},
             {"argv": list(argv), "replica": replica},
-            headers,
+            _request_id(request_id),
         )
 
     def command(
@@ -502,7 +518,7 @@ class Child:
         """Status of a command `exec` started, waiting up to `wait` seconds."""
         return self.client.call(
             "GET",
-            f"/children/{urllib.parse.quote(self.name)}/exec/{request}",
+            self._path(f"/exec/{_segment(request)}"),
             {"replica": replica, "attempt": attempt, "wait_ms": _milliseconds(wait)},
         )
 
@@ -523,9 +539,7 @@ class Child:
             query: dict[str, Any] = {"replica": replica, "offset": len(data)}
             if attempt is not None:
                 query["attempt"] = attempt
-            chunk = self.client.call(
-                "GET", f"/children/{urllib.parse.quote(self.name)}/result", query
-            )
+            chunk = self.client.call("GET", self._path("/result"), query)
             if chunk["kind"] != "result":
                 raise NotFound("the child has posted no result")
             part = base64.b64decode(chunk["bytes"])
@@ -537,7 +551,5 @@ class Child:
 
     def remove(self, request_id: str | None = None) -> Any:
         """Remove the child and its instances."""
-        headers = {"x-capsid-request-id": str(request_id or uuid.uuid4())}
-        return self.client.call(
-            "DELETE", f"/children/{urllib.parse.quote(self.name)}", headers=headers
-        )
+        headers = _request_id(request_id)
+        return self.client.call("DELETE", self._path(), headers=headers)

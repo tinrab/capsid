@@ -946,6 +946,13 @@ class Agent:
         return {"columns": columns, "rows": rows}
 
 
+def end_api(cli):
+    if cli._api is not None:
+        cli._api.stdin.close()
+        cli._api.stdout.close()
+        cli._api.wait()
+
+
 class Sdk(unittest.TestCase):
     def setUp(self):
         self.directory = Path(tempfile.mkdtemp(prefix="capsid-sdk-"))
@@ -969,10 +976,7 @@ class Sdk(unittest.TestCase):
         capsid.Cli._default = self.cli
 
     def tearDown(self):
-        if self.cli._api is not None:
-            self.cli._api.stdin.close()
-            self.cli._api.stdout.close()
-            self.cli._api.wait()
+        end_api(self.cli)
         self.daemon.close()
         sys.path.remove(str(self.project))
         for module in ("tasks", "packages", "classes", "steps", "rooms"):
@@ -1017,8 +1021,14 @@ class Sdk(unittest.TestCase):
         try:
             os.environ["CAPSID_SOCKET"] = str(self.directory / "guest.sock")
             capsid.objects("postgres", cli=capsid.Cli()).get("main")
-            named = capsid.Cli(context="elsewhere")
-            self.assertFalse(named._in_sandbox(os.environ["CAPSID_SOCKET"]))
+            # Credentials lead elsewhere, from an argument or the environment.
+            named = capsid.Cli(credentials="credentials.json")
+            self.addCleanup(end_api, named)
+            self.assertEqual(capsid.objects("cache", cli=named).list(), [])
+            with mock.patch.dict(os.environ, CAPSID_CREDENTIALS="credentials.json"):
+                self.assertEqual(capsid.objects("cache").list(), [])
+                client = capsid.call._client(None)
+                self.assertIs(client, self.cli.client())
         finally:
             guest.shutdown()
             guest.server_close()
@@ -1355,6 +1365,10 @@ class Sdk(unittest.TestCase):
         self.assertEqual(spec["environment"]["CAPSID_CALLS"], "4")
         with self.assertRaises(ValueError):
             app.function(timezone="UTC")
+        with self.assertRaisesRegex(TypeError, "no option 'cpu'"):
+            app.function(cpu=2)
+        with self.assertRaisesRegex(TypeError, "no option 'gpu'"):
+            app.durable(gpu="any")
 
     def test_an_endpoint_is_a_service_that_may_call_the_functions(self):
         module = self.module("tasks", TASKS)

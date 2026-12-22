@@ -4,16 +4,16 @@ import sys
 import warnings
 from pathlib import Path
 
-# Matches `capsid_model::bundle`; the daemon enforces the same limits.
-MAX_BYTES = 64 * 1024 * 1024
-MAX_ENTRIES = 4096
-# Larger files are usually data or build output, which belong in a volume.
+from capsid.constants import MAX_BUNDLE_BYTES, MAX_BUNDLE_ENTRIES
+from capsid.errors import InvalidInput
+
+# Larger files are usually data or build output, which belong in a dataset.
 MAX_FILE_BYTES = 4 * 1024 * 1024
 SKIPPED = {"__pycache__", "node_modules", "venv", "build", "dist"}
 SDK = ".capsid-sdk"
 
 
-class BundleError(Exception):
+class BundleError(InvalidInput):
     """Source that cannot become a bundle."""
 
 
@@ -51,7 +51,7 @@ def stage(root, target):
         if source.is_file() and source.stat().st_size > MAX_FILE_BYTES:
             warnings.warn(
                 f"skipping {relative}: files above {MAX_FILE_BYTES >> 20} MiB stay out of "
-                "code bundles; put data in a volume",
+                "code bundles; put data in a dataset",
                 stacklevel=3,
             )
             continue
@@ -77,9 +77,9 @@ class Counter:
 
 def copy(source, destination, counted):
     counted.entries += 1
-    if counted.entries > MAX_ENTRIES:
+    if counted.entries > MAX_BUNDLE_ENTRIES:
         raise BundleError(
-            f"code holds more than {MAX_ENTRIES} files and directories; "
+            f"code holds more than {MAX_BUNDLE_ENTRIES} files and directories; "
             "move the functions into a smaller directory"
         )
     if source.is_dir():
@@ -87,9 +87,9 @@ def copy(source, destination, counted):
         destination.chmod(0o755)
         return
     counted.bytes += source.stat().st_size
-    if counted.bytes > MAX_BYTES:
+    if counted.bytes > MAX_BUNDLE_BYTES:
         raise BundleError(
-            f"code is larger than {MAX_BYTES >> 20} MiB; put data in a volume"
+            f"code is larger than {MAX_BUNDLE_BYTES >> 20} MiB; put data in a dataset"
         )
     import shutil
 

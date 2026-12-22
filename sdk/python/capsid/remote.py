@@ -4,9 +4,7 @@ import base64
 import io
 import pickle
 
-# Matches `capsid_model::function::MAX_PAYLOAD_BYTES`.
-MAX_PAYLOAD_BYTES = 1 << 20
-MAX_PARTS = 100
+from capsid.constants import MAX_PAYLOAD_BYTES, MAX_PAYLOAD_PARTS
 
 
 class RemoteError(Exception):
@@ -30,9 +28,9 @@ def _payload(format, data, keep):
     """A value as a call carries it; `keep` sends a part of a large one ahead."""
     if len(data) <= MAX_PAYLOAD_BYTES:
         return {"format": format, "data": base64.b64encode(data).decode()}
-    if len(data) > MAX_PARTS * MAX_PAYLOAD_BYTES:
+    if len(data) > MAX_PAYLOAD_PARTS * MAX_PAYLOAD_BYTES:
         raise ValueError(
-            f"a call takes and returns at most {MAX_PARTS} MiB, and this is "
+            f"a call takes and returns at most {MAX_PAYLOAD_PARTS} MiB, and this is "
             f"{len(data)} bytes; put larger data in a dataset or object storage"
         )
     parts = [

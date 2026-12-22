@@ -12,19 +12,14 @@ workers that keep its bytes hold them.
         print(item.key, item.size)
 """
 
-import json
 import shutil
-import urllib.parse
 import uuid
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import IO, Any
 
-from capsid.errors import from_body
-from capsid.guest import Client, _client
-
-REQUEST_HEADER = "x-capsid-request-id"
-METADATA_PREFIX = "x-capsid-meta-"
+from capsid.constants import BUCKET_METADATA_PREFIX
+from capsid.guest import Client, _client, _request_id, _segment
 
 
 @dataclass(frozen=True)
@@ -59,26 +54,17 @@ class Listing:
 class Bucket:
     """A bucket that the sandbox's launch binds."""
 
-    def __init__(
-        self,
-        name: str,
-        client: Client | None = None,
-        socket_path: str | None = None,
-        timeout: float = 45,
-    ) -> None:
+    def __init__(self, name: str, client: Client | None = None) -> None:
         self.name = name
-        self.client = client or Client(socket_path, timeout)
+        self.client = _client(client)
 
     def _path(self, operation: str) -> str:
-        return f"/buckets/{urllib.parse.quote(self.name)}/{operation}"
+        return f"/buckets/{_segment(self.name)}/{operation}"
 
     def _call(self, method, operation, query=None, body=None, headers=None, raw=None):
-        status, _, data = self.client.request(
+        return self.client.call(
             method, self._path(operation), query, body, headers, raw
         )
-        if not 200 <= status < 300:
-            raise from_body(data, status)
-        return json.loads(data or b"null")
 
     def put(
         self,
@@ -95,11 +81,11 @@ class Bucket:
         object with that ETag; with `if_absent`, only write a key that has none.
         A retry under the same `request_id` of a put whose answer was lost
         succeeds, even when its condition no longer holds."""
-        headers = {REQUEST_HEADER: str(request_id or uuid.uuid4())}
+        headers = _request_id(request_id)
         if content_type:
             headers["content-type"] = content_type
         for name, value in (metadata or {}).items():
-            headers[METADATA_PREFIX + name] = value
+            headers[BUCKET_METADATA_PREFIX + name] = value
         if if_match:
             headers["if-match"] = if_match
         if if_absent:
@@ -133,9 +119,7 @@ class Bucket:
             headers["range"] = f"bytes={start}-{'' if end is None else end}"
         if if_match:
             headers["if-match"] = if_match
-        return self.client.stream(
-            "GET", self._path("objects"), {"key": key}, headers, from_body
-        )
+        return self.client.stream("GET", self._path("objects"), {"key": key}, headers)
 
     def download(self, key: str, destination: str) -> None:
         with self.open(key) as body, open(destination, "wb") as file:

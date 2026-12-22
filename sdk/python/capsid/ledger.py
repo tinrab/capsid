@@ -16,23 +16,26 @@ import json
 import signal
 import threading
 import time
-import urllib.parse
-import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
+from capsid.constants import (
+    LEDGER_ENTRIES_TYPE,
+    MAX_LEDGER_WAIT_MS,
+    SNAPSHOT_DIGEST_HEADER,
+    SNAPSHOT_INDEX_HEADER,
+    SNAPSHOT_OBJECTS_TYPE,
+)
 from capsid.errors import CapsidError, TimedOut, from_body
-from capsid.guest import Client, _bytes, _milliseconds
-
-ENTRIES = "application/x-capsid-entries"
-REQUEST_HEADER = "x-capsid-request-id"
-SNAPSHOT_INDEX_HEADER = "x-capsid-snapshot-index"
-SNAPSHOT_DIGEST_HEADER = "x-capsid-snapshot-digest"
-
-# A snapshot that is a JSON list of bucket objects, which the ledger keeps
-# from being overwritten or deleted while it keeps the snapshot.
-SNAPSHOT_OBJECTS = "application/x-capsid-snapshot-objects"
+from capsid.guest import (
+    Client,
+    _bytes,
+    _client,
+    _milliseconds,
+    _request_id,
+    _segment,
+)
 
 # How long a write is sent again under its request ID after a 503, a 504, or
 # a dropped connection; the ledger recognizes a retry for 60 s.
@@ -40,7 +43,7 @@ RETRY_FOR = 30.0
 RETRY_INTERVAL = 0.5
 
 # The longest a read waits for entries.
-MAX_WAIT = 30.0
+MAX_WAIT = MAX_LEDGER_WAIT_MS / 1000
 
 
 class UnknownOutcome(TimedOut):
@@ -53,6 +56,19 @@ class Appended:
     end: int
     tail: int
     epoch: int
+
+
+@dataclass(frozen=True)
+class Claimed:
+    """What a claim or a release answers: its epoch, and the index of its entry."""
+
+    epoch: int
+    index: int
+
+
+@dataclass(frozen=True)
+class Trimmed:
+    first: int
 
 
 @dataclass(frozen=True)
@@ -150,19 +166,13 @@ class Ledger:
     After `claim`, the ledger keeps the epoch and sends it with every write.
     """
 
-    def __init__(
-        self,
-        name: str,
-        client: Client | None = None,
-        socket_path: str | None = None,
-        timeout: float = 45,
-    ) -> None:
+    def __init__(self, name: str, client: Client | None = None) -> None:
         self.name = name
-        self.client = client or Client(socket_path, timeout)
+        self.client = _client(client)
         self.epoch: int | None = None
 
     def _path(self, path: str) -> str:
-        return f"/ledgers/{urllib.parse.quote(self.name)}{path}"
+        return f"/ledgers/{_segment(self.name)}{path}"
 
     def _write(
         self,
@@ -175,10 +185,7 @@ class Ledger:
     ) -> Any:
         """Send a write, and again under the same request ID while the ledger
         is busy or the connection drops, for up to `RETRY_FOR` seconds."""
-        headers = {
-            REQUEST_HEADER: str(request_id or uuid.uuid4()),
-            "content-type": content_type,
-        }
+        headers = _request_id(request_id) | {"content-type": content_type}
         deadline = time.monotonic() + RETRY_FOR
         while True:
             try:
@@ -214,7 +221,9 @@ class Ledger:
             raise ValueError("an append holds at least one entry")
         query = _query(expect_next=expect_next, epoch=self.epoch)
         body = encode_frames([_bytes(entry) for entry in entries])
-        reply = self._write("POST", "/entries", query, body, ENTRIES, request_id)
+        reply = self._write(
+            "POST", "/entries", query, body, LEDGER_ENTRIES_TYPE, request_id
+        )
         return Appended(**reply)
 
     def read(self, start: int = 1, limit: int | None = None, wait: float = 0) -> Page:
@@ -271,31 +280,35 @@ class Ledger:
 
     def claim(
         self, expect_next: int | None = None, request_id: str | None = None
-    ) -> int:
-        """Become the ledger's only writer and return the new epoch.
+    ) -> Claimed:
+        """Become the ledger's only writer, under a new epoch.
 
         With `expect_next`, the claim succeeds only at that index, so of
         several candidates that read the same tail one wins.
         """
         query = _query(expect_next=expect_next)
-        reply = self._write("POST", "/claim", query, b"", ENTRIES, request_id)
+        reply = self._write(
+            "POST", "/claim", query, b"", LEDGER_ENTRIES_TYPE, request_id
+        )
         self.epoch = reply["epoch"]
-        return self.epoch
+        return Claimed(**reply)
 
-    def release(self, request_id: str | None = None) -> int:
+    def release(self, request_id: str | None = None) -> Claimed:
         """Give up the claim; until the next claim the ledger takes no writes."""
         if self.epoch is None:
             raise ValueError("the ledger is not claimed by this sandbox")
         query = {"epoch": self.epoch}
-        reply = self._write("POST", "/release", query, b"", ENTRIES, request_id)
+        reply = self._write(
+            "POST", "/release", query, b"", LEDGER_ENTRIES_TYPE, request_id
+        )
         self.epoch = None
-        return reply["epoch"]
+        return Claimed(**reply)
 
     def holding(
         self, expect_next: int | None = None
     ) -> contextlib.AbstractContextManager[int]:
-        """Hold a claim for a `with` block; the claim is released on exit and
-        when the process gets SIGTERM."""
+        """Hold a claim for a `with` block, which gets its epoch; the claim is
+        released on exit and when the process gets SIGTERM."""
         return _Holding(self, expect_next)
 
     def put_snapshot(
@@ -327,15 +340,13 @@ class Ledger:
         query = _query(epoch=self.epoch)
         path = f"/snapshots/{index}"
         data = json.dumps(objects).encode()
-        reply = self._write("PUT", path, query, data, SNAPSHOT_OBJECTS, request_id)
+        reply = self._write("PUT", path, query, data, SNAPSHOT_OBJECTS_TYPE, request_id)
         return _snapshot(reply)
 
     def snapshots(self) -> list[SnapshotRef]:
         """The snapshots the ledger keeps, oldest first."""
-        status, _, data = self.client.request("GET", self._path("/snapshots"))
-        if not 200 <= status < 300:
-            raise from_body(data, status)
-        return [_snapshot(value) for value in json.loads(data)]
+        found = self.client.call("GET", self._path("/snapshots"))
+        return [_snapshot(value) for value in found]
 
     def snapshot(self, index: int | str = "latest") -> Snapshot:
         """The bytes of the snapshot at `index`, or the latest."""
@@ -348,16 +359,18 @@ class Ledger:
             index=int(headers[SNAPSHOT_INDEX_HEADER]),
             digest=headers[SNAPSHOT_DIGEST_HEADER],
             data=data,
-            objects=headers.get("content-type", "").startswith(SNAPSHOT_OBJECTS),
+            objects=headers.get("content-type", "").startswith(SNAPSHOT_OBJECTS_TYPE),
         )
 
-    def trim(self, through: int, request_id: str | None = None) -> int:
+    def trim(self, through: int, request_id: str | None = None) -> Trimmed:
         """Drop the entries through `through`, at most the latest snapshot's
         index, and return the first index kept, which is after the oldest
         snapshot the ledger keeps."""
         query = _query(through=through, epoch=self.epoch)
-        reply = self._write("POST", "/trim", query, b"", ENTRIES, request_id)
-        return reply["first"]
+        reply = self._write(
+            "POST", "/trim", query, b"", LEDGER_ENTRIES_TYPE, request_id
+        )
+        return Trimmed(**reply)
 
 
 class _Holding:
@@ -367,7 +380,7 @@ class _Holding:
         self.previous: Any = None
 
     def __enter__(self) -> int:
-        epoch = self.ledger.claim(self.expect_next)
+        epoch = self.ledger.claim(self.expect_next).epoch
         if threading.current_thread() is threading.main_thread():
             self.previous = signal.signal(signal.SIGTERM, self._terminated)
         return epoch

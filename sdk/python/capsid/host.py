@@ -12,12 +12,10 @@ network API with a token.
 import json
 import os
 import threading
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import Any, ClassVar
 
 from capsid.errors import CapsidError, Internal, TimedOut, from_body
-
-if TYPE_CHECKING:
-    from capsid.guest import Client
+from capsid.guest import API, Client, in_sandbox
 
 # `subprocess` and `shutil` are imported where they are used: sandboxes import
 # this module through `capsid.app` and never run the CLI.
@@ -69,7 +67,7 @@ class Cli:
             Cli._default = cls()
         return Cli._default
 
-    def client(self) -> "Client":
+    def client(self) -> Client:
         """An HTTP client for the daemon's API, through one `capsid api` process.
 
         The process ends with this one, which holds its standard input open.
@@ -77,12 +75,9 @@ class Cli:
         """
         import subprocess
 
-        from capsid.guest import API, SOCKET, Client
-
+        named = (self.socket, self.context, self.credentials) != (None, None, None)
         with self._lock:
-            if self._client is None and self._in_sandbox(
-                os.environ.get("CAPSID_SOCKET", SOCKET)
-            ):
+            if self._client is None and not named and in_sandbox():
                 self._client = Client(prefix=API)
             if self._client is None or (
                 self._api is not None and self._api.poll() is not None
@@ -103,12 +98,6 @@ class Cli:
                 self._api = api
                 self._client = Client(path)
             return self._client
-
-    def _in_sandbox(self, socket: str) -> bool:
-        named = (self.socket, self.context, self.credentials)
-        if any(value is not None for value in named):
-            return False
-        return "CAPSID_CREDENTIALS" not in os.environ and os.path.exists(socket)
 
     def _argv(self, argv):
         command = [self.binary, "--json"]

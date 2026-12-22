@@ -5,22 +5,18 @@ sandbox through its local Capsid socket.
 """
 
 import base64
-import os
 import time
 import uuid
 from collections.abc import Iterator
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import Any, NamedTuple
 
 from capsid import guest
+from capsid.constants import MAX_BATCH, MAX_BATCH_BYTES
 from capsid.errors import CapsidError
+from capsid.guest import in_sandbox
+from capsid.host import Cli
 from capsid.remote import _input, _outcome, _unpickle
 
-if TYPE_CHECKING:
-    from capsid.host import Cli
-
-# These match `capsid_model::function`.
-MAX_BATCH = 256
-MAX_BATCH_BYTES = 5 << 18
 WAIT_SECONDS = 20
 
 # How long a request is sent again while the controllers pick a leader.
@@ -87,18 +83,11 @@ class Notices:
         return None
 
 
-def in_sandbox() -> bool:
-    return "CAPSID_SOCKET" in os.environ or os.path.exists(guest.SOCKET)
-
-
-def _client(cli: "Cli | None") -> guest.Client:
+def _client(cli: Cli | None) -> guest.Client:
+    """The guest API in a sandbox that names no `Cli`, and the daemon's elsewhere."""
     if cli is None and in_sandbox():
         return guest._client(None)
-    if cli is None:
-        from capsid.host import Cli
-
-        cli = Cli.default()
-    return cli.client()
+    return (cli or Cli.default()).client()
 
 
 def request(client: guest.Client, method: str, path: str, body: Any = None) -> Any:
@@ -124,7 +113,7 @@ class Call:
     """
 
     def __init__(
-        self, id: str, *, function: str | None = None, cli: "Cli | None" = None
+        self, id: str, *, function: str | None = None, cli: Cli | None = None
     ) -> None:
         self.id = str(id)
         self._function = function
@@ -184,8 +173,6 @@ class Call:
         """What the call wrote so far; only on the host."""
         if self._cli is None and in_sandbox():
             raise RuntimeError("a sandbox can't read the output of a call")
-        from capsid.host import Cli
-
         cli = self._cli or Cli.default()
         return cli.output("function", "logs", self.id).decode(errors="replace")
 

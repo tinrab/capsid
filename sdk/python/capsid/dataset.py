@@ -1,10 +1,10 @@
 """Datasets: files with numbered versions that many sandboxes read."""
 
 import os
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-if TYPE_CHECKING:
-    from capsid.host import Cli
+from capsid.errors import NotFound
+from capsid.host import Cli
 
 
 class Dataset:
@@ -15,7 +15,7 @@ class Dataset:
     """
 
     def __init__(
-        self, name: str, version: int | None = None, *, cli: "Cli | None" = None
+        self, name: str, version: int | None = None, *, cli: Cli | None = None
     ) -> None:
         self.name = name
         self.version = version
@@ -41,8 +41,6 @@ class Dataset:
 
     def create(self) -> "Dataset":
         """Make the dataset, unless it is there."""
-        from capsid.errors import NotFound
-
         try:
             self.inspect()
         except NotFound:
@@ -53,9 +51,7 @@ class Dataset:
         return self._host.json("dataset", "inspect", self.name)
 
     @property
-    def _host(self) -> "Cli":
-        from capsid.host import Cli
-
+    def _host(self) -> Cli:
         return self._cli or Cli.default()
 
 

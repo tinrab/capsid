@@ -24,16 +24,15 @@ import uuid
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from capsid.guest import Client
-from capsid.ledger import (
-    ENTRIES,
+from capsid.constants import (
+    LEDGER_ENTRIES_TYPE,
     REQUEST_HEADER,
     SNAPSHOT_DIGEST_HEADER,
     SNAPSHOT_INDEX_HEADER,
-    SNAPSHOT_OBJECTS,
-    decode_frames,
-    encode_frames,
+    SNAPSHOT_OBJECTS_TYPE,
 )
+from capsid.guest import Client
+from capsid.ledger import decode_frames, encode_frames
 
 # The writer of the claims and releases that take a claim away.
 OPERATOR = {"kind": "operator"}
@@ -249,7 +248,7 @@ class FakeLedgers:
             return self.error(404, "not_found", "unknown ledger route")
 
     def _append(self, ledger, sandbox, request, query, headers, body):
-        if headers.get("content-type", "").startswith(ENTRIES):
+        if headers.get("content-type", "").startswith(LEDGER_ENTRIES_TYPE):
             batch = decode_frames(body)
         else:
             batch = [body]
@@ -331,7 +330,7 @@ class FakeLedgers:
                 "digest": "sha256:" + hashlib.sha256(body).hexdigest(),
                 "epoch": ledger["epoch"],
             }
-            objects = headers.get("content-type", "").startswith(SNAPSHOT_OBJECTS)
+            objects = headers.get("content-type", "").startswith(SNAPSHOT_OBJECTS_TYPE)
             if objects:
                 ref["objects"] = True
             # Like a ledger with `keep_snapshots = 2`.
@@ -346,7 +345,7 @@ class FakeLedgers:
         for snapshot in reversed(ledger["snapshots"]):
             if which in ("latest", str(snapshot["ref"]["index"])):
                 content_type = (
-                    SNAPSHOT_OBJECTS
+                    SNAPSHOT_OBJECTS_TYPE
                     if snapshot["objects"]
                     else "application/octet-stream"
                 )
@@ -413,7 +412,7 @@ class FakeLedgers:
         if snapshot is not None:
             header["snapshot"] = snapshot
         frames = [json.dumps(header).encode()] + [entry["data"] for entry in entries]
-        return 200, Raw(encode_frames(frames), ENTRIES)
+        return 200, Raw(encode_frames(frames), LEDGER_ENTRIES_TYPE)
 
     def lifecycle(self, sandbox: str, query: Mapping[str, str]) -> tuple[int, Any]:
         after = int(query.get("after", 0))

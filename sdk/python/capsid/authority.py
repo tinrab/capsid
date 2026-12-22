@@ -10,10 +10,9 @@ the leader unless the request carries a CSR, whose key stays here.
     open("cert.pem", "w").write(issued.certificate)
 """
 
-import urllib.parse
 from dataclasses import dataclass
 
-from capsid.guest import Client
+from capsid.guest import Client, _client, _segment
 
 
 @dataclass(frozen=True)
@@ -27,18 +26,12 @@ class Issued:
 class CertificateAuthority:
     """A certificate authority that the sandbox's launch binds."""
 
-    def __init__(
-        self,
-        name: str,
-        client: Client | None = None,
-        socket_path: str | None = None,
-        timeout: float = 45,
-    ) -> None:
+    def __init__(self, name: str, client: Client | None = None) -> None:
         self.name = name
-        self.client = client or Client(socket_path, timeout)
+        self.client = _client(client)
 
     def _path(self, route: str) -> str:
-        return f"/ca/{urllib.parse.quote(self.name)}/{route}"
+        return f"/ca/{_segment(self.name)}/{route}"
 
     def issue(
         self,

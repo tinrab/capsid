@@ -84,7 +84,7 @@ Keep the `if __name__ == "__main__"` line, because the sandbox imports your file
 | `keep`              | a day                                                  | Seconds that the result of `spawn` stays, up to 7 days                                                                |
 | `schedule`          | none                                                   | A cron expression, for `app.deploy()`                                                                                 |
 | `timezone`          | UTC                                                    | For the schedule                                                                                                      |
-| `concurrency`       | `"skip"`                                               | If the last scheduled call is still going: `"skip"`, `"queue"`, or `"replace"`                                        |
+| `overlap`           | `"skip"`                                               | If the last scheduled call is still going: `"skip"`, `"queue"`, or `"replace"`                                        |
 
 [Function](/docs/reference/function) explains when sandboxes start, and what counts as a retry.
 
@@ -343,7 +343,7 @@ An edge has to run, such as with `capsid daemon --edge 127.0.0.1:8080`.
 | `min`           | 1                    | Sandboxes that always run. With 0, the first request starts one                |
 | `max`           | `min`                | The most sandboxes                                                             |
 | `concurrency`   | 64                   | Requests that one sandbox gets at once. More sandboxes start when all are full |
-| `setup_timeout` | 60                   | Seconds until `path` has to answer, up to 600                                  |
+| `ready_timeout` | 60                   | Seconds until `path` has to answer, up to 600                                  |
 
 It also takes the arguments of `@app.function` from `image` to `priority`, with 1,024 for `writable_mib`.
 After `app.run()` or `app.deploy()`, the address is in `f.url`.
@@ -401,7 +401,7 @@ finally:
 | `download(remote, local)`                  | Copies one out, to a path that doesn't exist yet              |
 | `commit(name)`                             | Saves the files as an image                                   |
 | `checkpoint(name=None, keep_running=True)` | Saves memory, programs, and files, and returns a `Checkpoint` |
-| `fork(n=1)`                                | Starts `n` copies from the current state                      |
+| `fork(n=1, network=None)`                  | Starts `n` copies from the current state                      |
 | `move(node=None)`                          | Moves it to another worker, with its memory and volumes       |
 | `inspect()`                                | Its record, as a dictionary                                   |
 | `stop()`                                   | Stops it, and keeps its files                                 |
@@ -432,7 +432,7 @@ A failure raises its category's exception, such as `capsid.NotFound`.
 A `Process` has `stdout` and `stderr` as bytes, `text` for standard output as a string, and `returncode`.
 `wait()` waits for a spawned command, and `kill()` sends it SIGTERM.
 
-A `Checkpoint` has `fork(n=1)`, `restore()` to take the original back to that point, `export()` to keep a copy on the controllers, and `remove()`.
+A `Checkpoint` has `fork(n=1, network=None)`, `restore()` to take the original back to that point, `export()` to keep a copy on the controllers, and `remove()`.
 Forks start beside the checkpoint, where they share its memory; `fork` and `Sandbox.fork` take `spread=True` to place them on any worker that can restore it, or `node` to name one.
 A checkpoint's `fork` takes `network` to put the forks of a sandbox on a private network in its place on another network; without it they only call its services.
 
@@ -519,18 +519,18 @@ A `Child` has `inspect()`, `wait()`, `logs()`, `follow()`, `exec(argv)`, `result
 A `Ledger` reads and writes a [ledger](/docs/reference/guest-api#ledgers) the sandbox binds.
 Entries are bytes; a `str` is sent as UTF-8.
 
-| Method                                         | Does                                                                                             |
-| ---------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `append(*entries, expect_next=, request_id=)`  | Appends the entries as one batch and returns `Appended` with `start`, `end`, `tail`, and `epoch` |
-| `read(start=1, limit=None, wait=0)`            | Returns a `Page` with `entries`, `next`, `tail`, and `snapshot` when `start` was trimmed         |
-| `follow(start=1)`                              | Yields a `SnapshotRef` if `start` was trimmed, then each `Entry` as it's appended                |
-| `tail(linearizable=False)`                     | Returns a `Tail` with `first`, `next`, `epoch`, `holder`, and `snapshot`                         |
-| `claim(expect_next=None)`, `release()`         | Takes or gives up the ledger; the `Ledger` keeps the epoch and sends it with later writes        |
-| `with ledger.holding(expect_next=None):`       | Claims for the block and releases at its end, or when the sandbox gets SIGTERM                   |
-| `put_snapshot(index, data)`, `snapshot(index)` | Stores or fetches the application's state at an index; `snapshot()` fetches the latest           |
-| `put_snapshot_objects(index, objects)`         | Stores a list of bucket objects, each a `bucket`, `key`, and `etag`, as the snapshot at an index |
-| `snapshots()`                                  | Returns the `SnapshotRef`s the ledger keeps, oldest first                                        |
-| `trim(through)`                                | Deletes entries up to the oldest snapshot the ledger keeps                                       |
+| Method                                         | Does                                                                                                                           |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `append(*entries, expect_next=, request_id=)`  | Appends the entries as one batch and returns `Appended` with `start`, `end`, `tail`, and `epoch`                               |
+| `read(start=1, limit=None, wait=0)`            | Returns a `Page` with `entries`, `next`, `tail`, and `snapshot` when `start` was trimmed                                       |
+| `follow(start=1)`                              | Yields a `SnapshotRef` if `start` was trimmed, then each `Entry` as it's appended                                              |
+| `tail(linearizable=False)`                     | Returns a `Tail` with `first`, `next`, `epoch`, `holder`, and `snapshot`                                                       |
+| `claim(expect_next=None)`, `release()`         | Takes or gives up the ledger, and returns a `Claimed` with `epoch` and `index`; the `Ledger` sends the epoch with later writes |
+| `with ledger.holding(expect_next=None):`       | Claims for the block, which gets the epoch, and releases at its end, or when the sandbox gets SIGTERM                          |
+| `put_snapshot(index, data)`, `snapshot(index)` | Stores or fetches the application's state at an index; `snapshot()` fetches the latest                                         |
+| `put_snapshot_objects(index, objects)`         | Stores a list of bucket objects, each a `bucket`, `key`, and `etag`, as the snapshot at an index                               |
+| `snapshots()`                                  | Returns the `SnapshotRef`s the ledger keeps, oldest first                                                                      |
+| `trim(through)`                                | Deletes entries up to the oldest snapshot the ledger keeps, and returns a `Trimmed` with `first`, the first index left         |
 
 An `Entry` has the header fields of the guest API, `data` as bytes, `text()`, and `json()`.
 
@@ -634,19 +634,21 @@ A `CertificateAuthority` issues from a [certificate authority](/docs/reference/c
 
 `Cli(binary, socket, context, credentials, project)` says which `capsid` program and which daemon to use.
 All arguments are optional, and you can pass it as `cli=` to `App` and `Sandbox`.
-Inside a sandbox, a `Cli` that names no socket, context, or credentials, with no `CAPSID_CREDENTIALS` set, sends its API calls to the guest API.
+Inside a sandbox, a `Cli` that names no socket, context, or credentials sends its API calls to the guest API, and so do function calls and durables.
+With `CAPSID_CREDENTIALS` set, all of them go to the cluster it names.
 `Cli().events(kinds, after, name)` returns the project's events kept now, oldest first.
 
 | Exception      | Raised when                                                                     |
 | -------------- | ------------------------------------------------------------------------------- |
 | `CapsidError`  | Capsid refused or failed a request, through the API, the guest API, or `capsid` |
-| `SandboxError` | A sandbox couldn't start                                                        |
+| `SandboxError` | A sandbox didn't start, or no longer runs                                       |
 | `ExecError`    | A command failed and you used `check=True`                                      |
 | `RemoteError`  | A remote call failed, and its exception can't be raised here. `kind` says why   |
 | `BundleError`  | Your code can't be uploaded                                                     |
 
 A `CapsidError` is an instance of its category's class, such as `capsid.NotFound` or `capsid.Conflict`, which [Failures and exit codes](/docs/reference/failures) lists.
 It has `category`, `reason`, `status`, the HTTP status or `None` for a failure of the `capsid` command, and `details`, the failure's other fields, such as a refused ledger write's `next` and `epoch`.
+`SandboxError` and `ExecError` are `Internal`, and `BundleError` is an `InvalidInput`.
 `UnknownOutcome`, a ledger write whose retries ran out, is a `TimedOut`.
 
 The `kind` of a `RemoteError` is the name of the exception's type, or one of these:
