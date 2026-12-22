@@ -35,13 +35,20 @@ class UnconfirmedTermination(RuntimeError):
     """Owned disk files must remain until the corresponding VM is stopped."""
 
 
+def tools(*names):
+    """What a suite that runs `names` is missing: the first that isn't on PATH."""
+    for name in names:
+        if shutil.which(name) is None:
+            return f"missing {name}; enter nix develop"
+    return None
+
+
 def prerequisites():
     required = ["firecracker", "mkfs.ext4", "systemd-run", "systemctl"]
     if jailed():
         required.append("jailer")
-    for name in required:
-        if shutil.which(name) is None:
-            return f"missing {name}; enter nix develop"
+    if reason := tools(*required):
+        return reason
     for name in ["CAPSID_GUEST_KERNEL", "CAPSID_GUEST_BUSYBOX"]:
         if not os.environ.get(name) or not Path(os.environ[name]).is_file():
             return f"missing pinned {name}; enter nix develop"
@@ -68,7 +75,7 @@ def prerequisites():
 
 def runsc():
     """What a suite that runs only gVisor sandboxes is missing."""
-    return None if shutil.which("runsc") else "this host has no runsc"
+    return tools("runsc")
 
 
 def docker(socket):

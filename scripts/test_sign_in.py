@@ -18,15 +18,15 @@ grants and sessions.
 
 import json
 import os
-import shutil
 import subprocess
 import time
 
 from acceptance_arguments import suite_parser
 from acceptance_http import listening, unused_port
-from acceptance_suite import Blocked, suite
+from acceptance_suite import suite
 from cli_session import EXIT_CODES, CliSession, seal_key
 from cluster_fixture import free_endpoint
+from host_prerequisites import prerequisites, tools
 from oidc_fixture import OidcProvider
 
 CLIENT_ID = "capsid-suite"
@@ -115,20 +115,18 @@ def ssh(person, gateway, login, command, config):
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
-    with suite(args) as report:
-        if shutil.which("ssh") is None or shutil.which("ssh-keygen") is None:
-            raise Blocked("OpenSSH's ssh and ssh-keygen are not on PATH")
-        if shutil.which("openssl") is None:
-            raise Blocked("openssl is not on PATH")
 
+    def missing():
+        return tools("ssh", "ssh-keygen", "openssl") or prerequisites()
+
+    with suite(args, requires=missing) as report:
         root = report.root
         state = report.state()
         fixture = root / "provider"
         fixture.mkdir()
         provider = OidcProvider(fixture, CLIENT_ID, CLIENT_SECRET)
         report.defer(provider.close)
-        seal = root / "seal.key"
-        seal_key(args.capsid, seal)
+        seal = seal_key(args.capsid, root / "seal.key")
         api = free_endpoint()
         ssh_port = unused_port()
         session = CliSession(
@@ -148,9 +146,7 @@ def main():
         session.wait(lambda: listening(api), 30)
         session.command("project", "create", "shop")
         shop = ("--project", "shop")
-        session.command(
-            *shop, "image", "import", args.layout, "--name", "base", timeout=300
-        )
+        session.import_image(args.layout, "base", *shop)
         session.command(
             *shop, "run", "-d", "--name", "box", "--memory-mib", "128",
             "--writable-mib", "64", "--entrypoint", "/bin/sh", "base",

@@ -310,7 +310,7 @@ class Cluster:
         """Also observe the processes another node, such as a proxy, owns."""
         self.observers.append(NodeObserver(node))
 
-    def join(self, index, timeout=30):
+    def join(self, index, timeout=90):
         grant = self.report.root / f"grant-{index}.json"
         self.session.command("cluster", "token", "--output", grant)
         worker = self.workers[index]

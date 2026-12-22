@@ -15,19 +15,14 @@ import time
 from acceptance_arguments import LAYOUT, suite_parser
 from acceptance_http import follow, unused_port
 from acceptance_suite import suite
+from certificate_fixture import self_signed
 from cli_session import CliSession, seal_key
 from cluster_fixture import Cluster, free_endpoint
-from service_programs import SERVER
+from service_programs import UPGRADING
 
 # What the docs promise for a removed key.
 REVOCATION_SECONDS = 5
 
-# Answers one upgrade on each connection, and then says what it hears.
-UPGRADE = r"""#!/bin/sh
-while read -r line && [ "$line" != "$(printf '\r')" ]; do :; done
-printf 'HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: echo\r\n\r\n'
-exec /bin/busybox cat
-"""
 # Says which cookies a request brought.
 COOKIES = """#!/bin/sh
 echo Content-Type: text/plain
@@ -36,23 +31,8 @@ echo "$HTTP_COOKIE"
 """
 PROGRAM = (
     f"mkdir -p /tmp/www/cgi-bin; printf %s {shlex.quote(COOKIES)} > /tmp/www/cgi-bin/cookies; "
-    "/bin/busybox chmod +x /tmp/www/cgi-bin/cookies; "
-    f"printf %s {shlex.quote(UPGRADE)} > /tmp/upgrade; "
-    "/bin/busybox chmod +x /tmp/upgrade; "
-    "/bin/busybox nc -lk -p 8081 -e /tmp/upgrade & " + SERVER
+    "/bin/busybox chmod +x /tmp/www/cgi-bin/cookies; " + UPGRADING
 )
-
-
-def certificate(directory, name):
-    """A self-signed certificate for `name` and one level of names below it."""
-    subprocess.run(
-        ["openssl", "req", "-x509", "-newkey", "ec", "-nodes", "-days", "2"]
-        + ["-pkeyopt", "ec_paramgen_curve:prime256v1", "-subj", f"/CN={name}"]
-        + ["-addext", f"subjectAltName=DNS:{name},DNS:*.{name}"]
-        + ["-keyout", str(directory / "site.key"), "-out", str(directory / "site.crt")],
-        check=True,
-        capture_output=True,
-    )
 
 
 def main():
@@ -63,10 +43,14 @@ def main():
         state = report.state()
         certificates = root / "certificates"
         certificates.mkdir(mode=0o700)
-        certificate(certificates, "acme.apps.example")
+        # One level of names below a project's.
+        site = self_signed(
+            certificates,
+            "site",
+            *("DNS:acme.apps.example", "DNS:*.acme.apps.example"),
+        )
         plain, secure = unused_port(), unused_port()
-        seal = root / "seal.key"
-        seal_key(args.capsid, seal)
+        seal = seal_key(args.capsid, root / "seal.key")
         session = CliSession(
             args.capsid,
             state,
@@ -89,7 +73,7 @@ def main():
             method="GET",
         ):
             if port == secure:
-                context = ssl.create_default_context(cafile=certificates / "site.crt")
+                context = ssl.create_default_context(cafile=site)
                 client = http.client.HTTPSConnection(
                     "127.0.0.1", port, timeout=timeout, context=context
                 )
@@ -168,15 +152,7 @@ port = 8080
         session.command("profile", "set", "customer", "--hosts", "apps.example")
         for project in ("acme", "globex"):
             session.command("project", "create", project, "--profile", "customer")
-            session.command(
-                "--project",
-                project,
-                "image",
-                "import",
-                LAYOUT,
-                "--name",
-                "base",
-            )
+            session.import_image(LAYOUT, "base", "--project", project)
             deploy(project, "web", 1)
             put = json.loads(
                 route(project, "web", "--service", "web", "--port", "8080").stdout
@@ -307,9 +283,7 @@ port = 8080
         )
 
         # A second edge, on a worker that has to be let in.
-        node = cluster.join(0, timeout=90)
-        cluster.start(
-            0,
+        [node] = cluster.up(
             labels=["place=far"],
             arguments=["--edge", f"127.0.0.1:{secure}"]
             + ["--edge-certificates", certificates],
@@ -386,7 +360,7 @@ port = 8080
 
         spoken = subprocess.run(
             ["curl", "--silent", "--show-error", "--http2", "--max-time", "30"]
-            + ["--cacert", str(certificates / "site.crt")]
+            + ["--cacert", str(site)]
             + ["--resolve", f"{acme}:{secure}:127.0.0.1"]
             + ["--header", f"Authorization: Bearer {ours}"]
             + ["--write-out", "%{http_version}", f"https://{acme}:{secure}/data"],

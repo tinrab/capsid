@@ -1,4 +1,6 @@
-"""Shell programs for the BusyBox HTTP service the service suites run in their guests."""
+"""Programs that the suites run in their guests, most of them for BusyBox."""
+
+import shlex
 
 PROGRAM = """mkdir -p /tmp/www/cgi-bin
 echo served > /tmp/www/data
@@ -11,3 +13,38 @@ exec /bin/busybox httpd -f -p 8080 -h /tmp/www
 SERVER = 'echo "release=$VALUE"; echo once >> /tmp/starts; ' + PROGRAM.replace(
     "echo served > /tmp/www/data", 'printf "%s\\n" "$VALUE" > /tmp/www/data'
 )
+
+# Answers one upgrade on each connection, and then says what it hears.
+ECHO = r"""#!/bin/sh
+while read -r line && [ "$line" != "$(printf '\r')" ]; do :; done
+printf 'HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: echo\r\n\r\n'
+exec /bin/busybox cat
+"""
+# `SERVER`, with `ECHO` at port 8081.
+UPGRADING = (
+    f"printf %s {shlex.quote(ECHO)} > /tmp/upgrade; "
+    "/bin/busybox chmod +x /tmp/upgrade; "
+    "/bin/busybox nc -lk -p 8081 -e /tmp/upgrade & " + SERVER
+)
+
+# Counts the starts of one writable disk, for a job that retries.
+COUNTER = 'n=0; if [ -e /tmp/count ]; then n=$(cat /tmp/count); fi; n=$((n+1)); echo "$n" > /tmp/count; echo "attempt-$n"; '
+LOOP = "while :; do sleep 1; done"
+
+# A Python program that writes the lifecycle events of its sandbox to a file.
+WATCH = """
+import json, time, urllib.request
+after = 0
+while True:
+    url = f"http://127.0.0.1:7377/v1/self/events?after={after}&wait_ms=30000"
+    try:
+        with urllib.request.urlopen(url, timeout=40) as response:
+            page = json.load(response)
+    except OSError:
+        time.sleep(0.2)
+        continue
+    with open("/root/events", "a") as out:
+        for event in page["events"]:
+            out.write(json.dumps(event) + "\\n")
+    after = page["next"]
+"""

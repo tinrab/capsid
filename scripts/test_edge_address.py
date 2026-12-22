@@ -25,7 +25,7 @@ from acceptance_process import stop
 from acceptance_suite import suite
 from cli_session import CliSession, seal_key
 from cluster_fixture import Cluster
-from service_programs import SERVER
+from service_programs import ECHO, SERVER
 
 PORT = 80
 HOST = "web.localhost"
@@ -37,12 +37,6 @@ PASSWORD = "s3cret#;{}"
 HOLD_SECONDS = 9
 SILENCE_SECONDS = 5
 
-# Answers an upgrade, and then says what it hears.
-ECHO = r"""#!/bin/sh
-while read -r line && [ "$line" != "$(printf '\r')" ]; do :; done
-printf 'HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: echo\r\n\r\n'
-exec /bin/busybox cat
-"""
 # Sends a line every tenth of a second for forty seconds.
 DOWNLOAD = """#!/bin/sh
 echo Content-Type: text/plain

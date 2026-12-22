@@ -15,25 +15,15 @@ is recorded as activity, and a revoked grant stops the next channel.
 
 import filecmp
 import os
-import shutil
-import socket
 import subprocess
 import urllib.request
 
 from acceptance_arguments import suite_parser
-from acceptance_http import unused_port
-from acceptance_suite import Blocked, suite
+from acceptance_http import listening, unused_port
+from acceptance_suite import suite
+from certificate_fixture import ssh_key, ssh_keygen
 from cli_session import EXIT_CODES, CliSession, seal_key
-
-
-def keygen(*argv):
-    return subprocess.run(
-        ["ssh-keygen", *map(str, argv)],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=True,
-    )
+from host_prerequisites import prerequisites, tools
 
 
 class Client:
@@ -93,33 +83,26 @@ class Client:
         )
 
 
-def listening(port):
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=1):
-            return True
-    except OSError:
-        return False
-
-
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
-    with suite(args) as report:
-        if shutil.which("ssh") is None or shutil.which("ssh-keygen") is None:
-            raise Blocked("OpenSSH's ssh and ssh-keygen are not on PATH")
 
+    def missing():
+        return tools("ssh", "sftp", "scp", "ssh-keygen") or prerequisites()
+
+    with suite(args, requires=missing) as report:
         root = report.root
         state = report.state()
         port = unused_port()
+        gateway = f"127.0.0.1:{port}"
         # The leader makes the gateway's host key once the keyring is open.
-        seal = root / "seal.key"
-        seal_key(args.capsid, seal)
+        seal = seal_key(args.capsid, root / "seal.key")
         session = CliSession(
             args.capsid,
             state,
             report.directory,
             args.assets,
-            daemon_args=("--seal-file", seal, "--ssh-listen", f"127.0.0.1:{port}"),
+            daemon_args=("--seal-file", seal, "--ssh-listen", gateway),
         )
         report.defer(session.stop_daemon)
         session.start()
@@ -138,7 +121,7 @@ def main():
             lambda: session.json("inspect", "box")["observed"]["kind"] == "running",
             120,
         )
-        session.wait(lambda: listening(port), 60)
+        session.wait(lambda: listening(gateway), 60)
 
         session.command(
             "ca", "create", "ops", "--kind", "ssh",
@@ -147,17 +130,12 @@ def main():
         keys = root / "keys"
         keys.mkdir(mode=0o700)
         user = keys / "alice"
-        keygen("-q", "-t", "ed25519", "-N", "", "-C", "alice@laptop", "-f", user)
+        public = ssh_key(user, "alice@laptop")
         (keys / "alice-cert.pub").write_text(
             session.command(
-                "ca",
-                "sign",
-                "ops",
-                "--public-key",
-                f"{user}.pub",
-                "--principal",
-                "alice",
-            )  # fmt: skip
+                *("ca", "sign", "ops", "--public-key", public),
+                *("--principal", "alice"),
+            )
         )
         known_hosts = keys / "known_hosts"
         known_hosts.write_text(
@@ -200,18 +178,19 @@ def main():
         report.check("a shell and a command run on a terminal")
 
         plain = keys / "plain"
-        keygen("-q", "-t", "ed25519", "-N", "", "-f", plain)
+        ssh_key(plain)
         refused = ssh.run("box", "true", key=plain)
         assert refused.returncode == 255, refused
         assert "Permission denied" in refused.stderr, refused.stderr
         other = keys / "other-ca"
-        keygen("-q", "-t", "ed25519", "-N", "", "-f", other)
+        ssh_key(other)
         stranger = keys / "stranger"
-        keygen("-q", "-t", "ed25519", "-N", "", "-f", stranger)
-        keygen("-q", "-s", other, "-I", "stranger", "-n", "alice", f"{stranger}.pub")
+        ssh_keygen(
+            "-q", "-s", other, "-I", "stranger", "-n", "alice", ssh_key(stranger)
+        )
         refused = ssh.run("box", "true", key=stranger)
         assert refused.returncode == 255, refused
-        report.check("a plain key and another authoritys certificate are refused")
+        report.check("a plain key and another authority's certificate are refused")
 
         files = root / "files"
         files.mkdir()
@@ -268,7 +247,7 @@ def main():
         local = unused_port()
         tunnel = ssh.forward("box", local, 8080)
         try:
-            session.wait(lambda: listening(local), 30)
+            session.wait(lambda: listening(f"127.0.0.1:{local}"), 30)
             with urllib.request.urlopen(f"http://127.0.0.1:{local}/", timeout=30) as r:
                 assert r.read() == b"forwarded\n"
         finally:
@@ -302,13 +281,8 @@ def main():
         report.check("each sign in is recorded as activity with the principal and peer")
 
         session.command(
-            "access",
-            "revoke",
-            "member",
-            "--on",
-            "instance/box",
-            "--from",
-            "ssh/ops/alice",
+            *("access", "revoke", "member"),
+            *("--on", "instance/box", "--from", "ssh/ops/alice"),
         )
         revoked = ssh.run("box", "true")
         assert revoked.returncode == EXIT_CODES["permission_denied"], revoked

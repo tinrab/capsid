@@ -21,17 +21,17 @@ place of its save while it sleeps.
 """
 
 import json
-import socket
 import subprocess
 import time
 import urllib.request
 
 from acceptance_arguments import suite_parser
-from acceptance_http import fetch
+from acceptance_http import fetch, unused_port
 from acceptance_process import resources, terminal
 from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import Cluster
+from service_programs import WATCH
 
 IMAGE = "docker.io/library/python:3.13-slim"
 
@@ -57,23 +57,6 @@ for number in itertools.count(1):
 
 ALIVE = "kill -0 $(cat /root/pid) && cat /root/note"
 
-# A program in the guest that writes the sandbox's lifecycle events to a file.
-WATCH = """
-import json, time, urllib.request
-after = 0
-while True:
-    url = f"http://127.0.0.1:7377/v1/self/events?after={after}&wait_ms=30000"
-    try:
-        with urllib.request.urlopen(url, timeout=40) as response:
-            page = json.load(response)
-    except OSError:
-        time.sleep(0.2)
-        continue
-    with open("/root/events", "a") as out:
-        for event in page["events"]:
-            out.write(json.dumps(event) + "\\n")
-    after = page["next"]
-"""
 
 # Holds 512 MiB until it is killed.
 ALLOCATE = """
@@ -97,12 +80,6 @@ HOLD = (
 SLEEP_WAIT = 180
 
 WAKE_WAIT = 180
-
-
-def free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
 
 
 class Sleeper:
@@ -201,13 +178,13 @@ class Sleeper:
 def cluster(session, report, image):
     """Wake sandboxes on a worker other than the one they slept on."""
     workers = Cluster(report, session, 2, cpus=1)
-    session.initialize_cluster(f"127.0.0.1:{free_port()}")
+    session.initialize_cluster(f"127.0.0.1:{unused_port()}")
     nodes = [workers.join(index) for index in range(2)]
     workers.start(0)
     session.command(
         "volume", "create", "work", "--node", nodes[0], "--size", "64MiB", timeout=120
     )
-    port = free_port()
+    port = unused_port()
     plain = Sleeper(session, "plain", image, "-p", f"127.0.0.1:{port}:{GUEST_PORT}")
     plain.sleep()
     stateful = Sleeper(
@@ -578,7 +555,7 @@ def main():
         )
 
         put_to_sleep()
-        local = free_port()
+        local = unused_port()
         forward = subprocess.Popen(
             [
                 str(session.capsid),

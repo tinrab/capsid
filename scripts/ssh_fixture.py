@@ -4,13 +4,13 @@ import os
 import pwd
 import shutil
 import signal
-import socket
 import subprocess
 from pathlib import Path
 
 import scratch
-from acceptance_http import unused_port
-from acceptance_process import descendants, kill, wait_until
+from acceptance_http import listening, unused_port
+from acceptance_process import descendants, kill, stop, wait_until
+from certificate_fixture import ssh_key
 
 
 class SshFixture:
@@ -20,8 +20,8 @@ class SshFixture:
         self.server = None
         self.key = self.root / "identity"
         self.host_key = self.root / "host"
-        self.generate(self.key)
-        self.generate(self.host_key)
+        ssh_key(self.key)
+        ssh_key(self.host_key)
         self.authorized = self.root / "authorized_keys"
         self.authorized.write_bytes(self.key.with_suffix(".pub").read_bytes())
         self.authorized.chmod(0o600)
@@ -45,12 +45,6 @@ class SshFixture:
             "  IdentitiesOnly yes\n  StrictHostKeyChecking yes\n  BatchMode yes\n  LogLevel ERROR\n"
         )
 
-    @staticmethod
-    def generate(path):
-        subprocess.run(
-            ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(path)], check=True
-        )
-
     def trust_host(self):
         self.known_hosts.write_text(
             f"[127.0.0.1]:{self.port} " + self.host_key.with_suffix(".pub").read_text()
@@ -69,23 +63,17 @@ class SshFixture:
             if self.server.poll() is not None:
                 raise RuntimeError((self.root / "sshd.log").read_text())
 
-        def listening():
-            with socket.create_connection(("127.0.0.1", self.port), timeout=0.2):
-                return True
-
         wait_until(
-            listening,
+            lambda: listening(f"127.0.0.1:{self.port}"),
             10,
             description="disposable sshd listener",
-            ignored=(OSError,),
             alive=alive,
         )
 
     def stop(self):
         if self.server and self.server.poll() is None:
             self.disconnect()
-            self.server.terminate()
-            self.server.wait(timeout=10)
+            stop(self.server, 10)
 
     def disconnect(self):
         """Drop only this disposable server's established sessions, retaining its listener."""
@@ -98,7 +86,7 @@ class SshFixture:
         self.stop()
         self.host_key.unlink()
         self.host_key.with_suffix(".pub").unlink()
-        self.generate(self.host_key)
+        ssh_key(self.host_key)
         self.start()
 
 

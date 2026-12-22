@@ -20,7 +20,6 @@ wakes for five connections to the port at once, and for a private call.
 import concurrent.futures
 import http.client
 import json
-import shlex
 import socket
 import time
 from pathlib import Path
@@ -29,20 +28,7 @@ from acceptance_arguments import LAYOUT, suite_parser
 from acceptance_http import unused_port
 from acceptance_suite import suite
 from cli_session import CliSession
-from service_programs import SERVER
-
-# Answers one upgrade on each connection, and then says what it hears.
-UPGRADE = r"""#!/bin/sh
-while read -r line && [ "$line" != "$(printf '\r')" ]; do :; done
-printf 'HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: echo\r\n\r\n'
-exec /bin/busybox cat
-"""
-
-PROGRAM = (
-    f"printf %s {shlex.quote(UPGRADE)} > /tmp/upgrade; "
-    "/bin/busybox chmod +x /tmp/upgrade; "
-    "/bin/busybox nc -lk -p 8081 -e /tmp/upgrade & " + SERVER
-)
+from service_programs import SERVER, UPGRADING
 
 SERVICE = """
 name = "web"
@@ -146,7 +132,7 @@ def main():
         manifest = root / "web.toml"
         manifest.write_text(
             SERVICE.format(
-                program=json.dumps(PROGRAM),
+                program=json.dumps(UPGRADING),
                 sleep_after_ms=SLEEP_AFTER * 1000,
                 published=published,
                 network=network["id"],

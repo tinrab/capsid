@@ -29,13 +29,12 @@ from cli_session import FAILURE, CliSession, seal_key
 from cluster_fixture import enroll, free_endpoint
 from committed_image import commit
 from registry_fixture import RegistryFixture
+from service_programs import COUNTER, LOOP
 
-COUNTER = 'n=0; if [ -e /tmp/count ]; then n=$(cat /tmp/count); fi; n=$((n+1)); echo "$n" > /tmp/count; echo "attempt-$n"; '
 HOST_TAINT = "host=controller"
 CLOCK_OFFSETS_MS = (0, 3000, -3000)
 MIN_HEALTHY_MS = 30000
 TICK = "n=0; while :; do n=$((n+1)); echo $n > /tmp/ticks; sleep 1; done"
-LOOP = "while :; do sleep 1; done"
 # Two candidates are left when a leader dies, so this many elections without the
 # host winning one is a 1 in 1024 chance.
 MAX_ELECTIONS = 10

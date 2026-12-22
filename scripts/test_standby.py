@@ -23,6 +23,7 @@ from acceptance_process import terminal
 from acceptance_suite import suite
 from cli_session import EXIT_CODES, CliSession, UnixHTTP, vm_directory
 from cluster_fixture import Cluster
+from service_programs import WATCH
 
 IMAGE = "docker.io/library/python:3.13-slim"
 
@@ -46,22 +47,6 @@ for number in itertools.count(1):
     time.sleep(0.05)
 """
 
-WATCH = """
-import json, time, urllib.request
-after = 0
-while True:
-    url = f"http://127.0.0.1:7377/v1/self/events?after={after}&wait_ms=30000"
-    try:
-        with urllib.request.urlopen(url, timeout=40) as response:
-            page = json.load(response)
-    except OSError:
-        time.sleep(0.2)
-        continue
-    with open("/root/events", "a") as out:
-        for event in page["events"]:
-            out.write(json.dumps(event) + "\\n")
-    after = page["next"]
-"""
 
 SERVICE = """
 name = "web"

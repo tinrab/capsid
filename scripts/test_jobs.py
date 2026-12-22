@@ -9,9 +9,7 @@ from acceptance_process import kill, process, remember
 from acceptance_suite import suite
 from cli_session import FAILURE, CliSession
 from registry_fixture import RegistryFixture
-
-COUNTER = 'n=0; if [ -e /tmp/count ]; then n=$(cat /tmp/count); fi; n=$((n+1)); echo "$n" > /tmp/count; echo "attempt-$n"; '
-LOOP = "while :; do sleep 1; done"
+from service_programs import COUNTER, LOOP
 
 
 def main():

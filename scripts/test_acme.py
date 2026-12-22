@@ -12,72 +12,23 @@ serves what it kept.
 
 import json
 import os
-import shutil
 import socket
 import ssl
 import subprocess
 import urllib.request
 
 from acceptance_arguments import LAYOUT, suite_parser
-from acceptance_http import unused_port
+from acceptance_http import listening, unused_port
+from acceptance_process import stop
 from acceptance_suite import suite
+from certificate_fixture import self_signed, signed
 from cli_session import CliSession, seal_key
 from cluster_fixture import Cluster
-from host_prerequisites import prerequisites
+from host_prerequisites import prerequisites, tools
 from service_programs import SERVER
 
 # Pebble's certificates last this long, so a renewal happens during the run.
 LIFETIME_SECONDS = 120
-
-
-def openssl(*arguments):
-    subprocess.run(["openssl", *map(str, arguments)], check=True, capture_output=True)
-
-
-def self_signed(directory, name, sans):
-    """A self-signed certificate `name.crt` with key `name.key` for `sans`."""
-    openssl(
-        *("req", "-x509", "-newkey", "ec", "-nodes", "-days", "2"),
-        *("-pkeyopt", "ec_paramgen_curve:prime256v1", "-subj", f"/CN={name}"),
-        *("-addext", f"subjectAltName={sans}"),
-        *("-addext", "keyUsage=critical,digitalSignature,keyCertSign"),
-        *("-keyout", directory / f"{name}.key", "-out", directory / f"{name}.crt"),
-    )
-
-
-def signed(directory, name, sans):
-    """A CA `ca.crt` and a certificate `name.crt` it signed for `sans`, with
-    their keys; rustls doesn't take a CA's certificate as a server's."""
-    curve = ("-newkey", "ec", "-nodes", "-pkeyopt", "ec_paramgen_curve:prime256v1")
-    openssl(
-        *("req", "-x509", *curve, "-days", "2", "-subj", "/CN=Test CA"),
-        *("-addext", "basicConstraints=critical,CA:TRUE"),
-        *("-addext", "keyUsage=critical,keyCertSign,cRLSign"),
-        *("-keyout", directory / "ca.key", "-out", directory / "ca.crt"),
-    )
-    openssl(
-        *("req", *curve, "-subj", f"/CN={name}"),
-        *("-keyout", directory / f"{name}.key", "-out", directory / f"{name}.csr"),
-    )
-    extensions = directory / f"{name}.ext"
-    extensions.write_text(
-        f"subjectAltName={sans}\nbasicConstraints=CA:FALSE\n"
-        "keyUsage=digitalSignature\nextendedKeyUsage=serverAuth\n"
-    )
-    openssl(
-        *("x509", "-req", "-in", directory / f"{name}.csr", "-days", "2"),
-        *("-CA", directory / "ca.crt", "-CAkey", directory / "ca.key"),
-        "-CAcreateserial",
-        *("-extfile", extensions, "-out", directory / f"{name}.crt"),
-    )
-
-
-def listening(port):
-    try:
-        socket.create_connection(("127.0.0.1", port), timeout=2).close()
-        return True
-    except OSError:
-        return False
 
 
 def served(port, host, cafile):
@@ -97,10 +48,7 @@ def main():
     args = parser.parse_args()
 
     def missing():
-        for tool in ("pebble", "pebble-challtestsrv", "openssl"):
-            if shutil.which(tool) is None:
-                return f"{tool} is not on PATH; it comes with the dev shell"
-        return prerequisites()
+        return tools("pebble", "pebble-challtestsrv", "openssl") or prerequisites()
 
     with suite(args, requires=missing) as report:
         root, output = report.root, report.directory
@@ -114,8 +62,8 @@ def main():
         dns, dns_management = unused_port(), unused_port()
 
         # Pebble's own HTTPS certificate, whose CA `--roots` trusts.
-        signed(files, "pebble", "IP:127.0.0.1,DNS:localhost")
-        self_signed(own, "own", "DNS:own.acme.apps.example")
+        authority = signed(files, "pebble", "IP:127.0.0.1", "DNS:localhost")
+        own_certificate = self_signed(own, "own", "DNS:own.acme.apps.example")
         (files / "pebble.json").write_text(
             json.dumps(
                 {
@@ -141,20 +89,14 @@ def main():
             child = subprocess.Popen(
                 argv, stdout=log, stderr=subprocess.STDOUT, env=environment
             )
-            report.defer(lambda: (child.terminate(), child.wait(timeout=10)))
-            return child
+            report.defer(stop, child)
 
         # Every name resolves to 127.0.0.1 unless the suite says otherwise.
         background(
             "challtestsrv",
             [
-                *(
-                    "pebble-challtestsrv",
-                    "-defaultIPv4",
-                    "127.0.0.1",
-                    "-defaultIPv6",
-                    "",
-                ),
+                "pebble-challtestsrv",
+                *("-defaultIPv4", "127.0.0.1", "-defaultIPv6", ""),
                 *("-dns01", f"127.0.0.1:{dns}"),
                 *("-management", f"127.0.0.1:{dns_management}"),
                 *("-http01", "", "-https01", "", "-tlsalpn01", "", "-doh", ""),
@@ -162,16 +104,11 @@ def main():
         )
         background(
             "pebble",
-            [
-                "pebble",
-                "-config",
-                files / "pebble.json",
-                "-dnsserver",
-                f"127.0.0.1:{dns}",
-            ],
+            ["pebble", "-config", files / "pebble.json"]
+            + ["-dnsserver", f"127.0.0.1:{dns}"],
         )
 
-        key = root / "seal.key"
+        key = seal_key(args.capsid, root / "seal.key")
         session = CliSession(
             args.capsid,
             state,
@@ -184,10 +121,9 @@ def main():
             ],
         )
         cluster = Cluster(report, session, 1, cpus=None)
-        seal_key(session.capsid, key)
         session.start()
-        session.wait(lambda: listening(acme), timeout=30)
-        pebble = ssl.create_default_context(cafile=str(files / "ca.crt"))
+        session.wait(lambda: listening(f"127.0.0.1:{acme}"), timeout=30)
+        pebble = ssl.create_default_context(cafile=authority)
 
         def pebble_get(path):
             url = f"https://127.0.0.1:{management}{path}"
@@ -201,14 +137,11 @@ def main():
             *("certificate", "acme", "set"),
             *("--directory", f"https://127.0.0.1:{acme}/dir"),
             *("--contact", "ops@example.com", "--agree-terms"),
-            *("--roots", files / "ca.crt"),
+            *("--roots", authority),
         )
         session.command("profile", "set", "customer", "--hosts", "apps.example")
         session.command("project", "create", "acme", "--profile", "customer")
-        session.command(
-            *("--project", "acme", "image", "import"),
-            *(LAYOUT, "--name", "base"),
-        )
+        session.import_image(LAYOUT, "base", "--project", "acme")
         manifest = root / "web.toml"
         manifest.write_text(
             f"""name = "web"
@@ -249,10 +182,7 @@ port = 8080
         urllib.request.urlopen(request, timeout=10).close()
 
         def certificate(host):
-            found = session.execute(
-                "--json", "certificate", "inspect", host, expected=None
-            )
-            return json.loads(found.stdout) if found.returncode == 0 else None
+            return session.json("certificate", "inspect", host, expected=None)
 
         def state_of(host):
             found = certificate(host)
@@ -302,7 +232,7 @@ port = 8080
         report.check(
             "the edge's own certificate wins, and nothing is ordered for it",
             certificate(ours) is None
-            and served(edge, ours, own / "own.crt") is not None,
+            and served(edge, ours, own_certificate) is not None,
         )
 
         session.wait(
@@ -317,10 +247,8 @@ port = 8080
         )
 
         # A second edge, on a worker.
-        session.initialize_cluster()
-        node = cluster.join(0, timeout=90)
         worker_edge = ["--edge", f"127.0.0.1:{second}", "--edge-acme"]
-        cluster.start(0, arguments=worker_edge)
+        [node] = cluster.up(arguments=worker_edge)
         session.command("node", "allow-edge", node)
         session.wait(
             lambda: served(second, web, issuer) == served(edge, web, issuer), timeout=60
