@@ -5,7 +5,7 @@ use capsid_cluster_protocol::{
     Enrollment, Grant,
     sessions::{Connect, Heartbeat},
 };
-use capsid_cluster_registry::Registry;
+use capsid_cluster_registry::{Moment, Registry};
 use capsid_core::testing::Result;
 use capsid_error::Error;
 use capsid_host::{StateRoot, testing::free_address};
@@ -161,7 +161,7 @@ impl Cluster {
     ) -> Result<ConnectedWorker, Error> {
         let member = self.worker()?;
         let mut registry = self.registry()?;
-        let current = UnixMillis::now();
+        let now = Moment::now()?;
         let session = registry
             .connect(
                 &member.peer,
@@ -175,7 +175,7 @@ impl Cluster {
                     last_controller_epoch: 0,
                 },
                 epoch,
-                current,
+                now,
             )?
             .session;
         report.id = member.node;
@@ -185,14 +185,7 @@ impl Cluster {
             sequence: NonZeroU64::MIN,
             report,
         };
-        registry.heartbeat(
-            &member.peer,
-            &heartbeat,
-            epoch,
-            current,
-            capsid_host::boot_time()?.ms,
-            Vec::new(),
-        )?;
+        registry.heartbeat(&member.peer, &heartbeat, epoch, now, Vec::new())?;
         Ok(ConnectedWorker {
             member,
             epoch,

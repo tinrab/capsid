@@ -13,7 +13,7 @@ use capsid_placement::{
 };
 use capsid_store::ControllerStore;
 
-use crate::{Registry, accepted_epoch};
+use crate::{Moment, Registry, accepted_epoch};
 
 // The one gate for work that targets a worker: the node is an enrolled,
 // unrevoked worker whose last report advertises every required capability.
@@ -25,7 +25,7 @@ pub fn require_worker(
     required: &[Capability],
 ) -> Result<Report> {
     let node = Registry::load(root, store)?
-        .node(node, capsid_host::boot_time()?.ms)?
+        .node(node, Moment::now()?)?
         .filter(|node| node.role == Role::Worker && node.availability != Availability::Revoked)
         .ok_or_else(|| Error::denied("target is not an enrolled active worker"))?;
     let report = node
@@ -47,7 +47,7 @@ pub fn require_online_worker(
     required: &[Capability],
 ) -> Result<Report> {
     let node = Registry::load(root, store)?
-        .node(node, capsid_host::boot_time()?.ms)?
+        .node(node, Moment::now()?)?
         .ok_or_else(|| Error::denied("target is not an enrolled active worker"))?;
     if !node.serves(required) {
         return Err(Error::busy(
@@ -66,7 +66,7 @@ pub fn worker_inventory(
         return Ok(None);
     };
     let epoch = accepted_epoch(&registry.connection)?;
-    let nodes = registry.nodes(epoch, capsid_host::boot_time()?.ms)?;
+    let nodes = registry.list_nodes_in(epoch, Moment::now()?)?;
     Ok(Some((epoch.get(), nodes)))
 }
 
@@ -82,7 +82,7 @@ pub fn edge_tls(root: &StateRoot, store: &ControllerStore) -> Result<Vec<EdgeTls
     allowed.extend(registry.controller_nodes()?);
     let epoch = accepted_epoch(&registry.connection)?;
     Ok(registry
-        .nodes(epoch, capsid_host::boot_time()?.ms)?
+        .list_nodes_in(epoch, Moment::now()?)?
         .into_iter()
         .filter(|node| {
             allowed.contains(&node.id)

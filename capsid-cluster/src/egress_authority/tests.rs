@@ -7,7 +7,7 @@ use capsid_host::StateRoot;
 use capsid_identity::PeerDigest;
 use capsid_model::{
     AgentId, AgentTag, EgressPolicy, Instance, InstanceSpec, NodeId, ObservedState, OperationKind,
-    RequestId, Valid, cluster::WorkerSession, execution::Command, time::UnixMillis, versions,
+    RequestId, Valid, cluster::WorkerSession, execution::Command, versions,
 };
 use capsid_placement::node::Capability;
 use capsid_store::testing::{new_instance, reporting, spec, valid_name};
@@ -395,7 +395,7 @@ fn test_replaced_worker_session_cannot_issue_a_grant() -> Result {
             last_controller_epoch: fixture.epoch.get(),
         },
         fixture.epoch,
-        UnixMillis::now(),
+        Moment::now()?,
     )?;
     drop(registry);
     let stale = fixture
@@ -450,7 +450,7 @@ fn test_controller_restart_keeps_preparation_pending_until_a_fresh_session_heart
                 last_controller_epoch: previous.get(),
             },
             epoch,
-            UnixMillis::now(),
+            Moment::now()?,
         )?
         .session;
     drop(registry);
@@ -469,8 +469,7 @@ fn test_controller_restart_keeps_preparation_pending_until_a_fresh_session_heart
             report,
         },
         epoch,
-        UnixMillis::now(),
-        capsid_host::boot_time()?.ms,
+        Moment::now()?,
         Vec::new(),
     )?;
     drop(registry);

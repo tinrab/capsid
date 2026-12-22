@@ -24,7 +24,7 @@ const PROXY_ROUTE_EXISTS_BY_NODE: &str =
     "SELECT EXISTS(SELECT 1 FROM proxy_routes WHERE node = ?1)";
 
 const PUT_PROXY_RELAY: &str =
-    "INSERT INTO proxy_relays VALUES (?1, ?2) ON CONFLICT(node) DO UPDATE SET
+    "INSERT INTO proxy_relays (node, record) VALUES (?1, ?2) ON CONFLICT(node) DO UPDATE SET
             record = excluded.record";
 
 const COUNT_PROXY_RELAYS: &str = "SELECT COUNT(*) FROM proxy_relays";
@@ -50,6 +50,7 @@ struct Record {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Inspection {
     pub node: NodeId,
 
@@ -109,8 +110,7 @@ impl Registry {
             ));
         }
 
-        let service: bool = records::exists(&tx, PROXY_ROUTE_EXISTS_BY_NODE, [member.node])?;
-        if service {
+        if records::exists(&tx, PROXY_ROUTE_EXISTS_BY_NODE, [member.node])? {
             return Err(Error::conflict(
                 "service proxy identity cannot become an attachment relay; enroll a separate identity",
             ));
@@ -133,11 +133,11 @@ impl Registry {
         records::execute(
             &tx,
             PUT_PROXY_RELAY,
-            params![member.node, serde_json::to_string(&record)?],
+            params![member.node, records::encode(&record)?],
         )?;
         let controllers = controllers(&tx)?;
         tx.commit()?;
-        let workers = self.direct_workers(epoch, now.boot_ms)?;
+        let workers = self.direct_workers(epoch, now)?;
         Ok(RelayAssignment {
             version: versions::CLUSTER_PROTOCOL,
             node: member.node,
@@ -173,17 +173,7 @@ impl Registry {
         }
 
         let epoch = accepted_epoch(&self.connection)?;
-        let worker_endpoint = self
-            .nodes(epoch, now.boot_ms)?
-            .into_iter()
-            .find_map(|node| {
-                if node.id != worker || !node.serves(&[Capability::DirectAttachments]) {
-                    return None;
-                }
-
-                let ingress = node.report?.ingress?;
-                available(&ingress).then_some(ingress)
-            });
+        let worker_endpoint = self.direct_workers(epoch, now)?.remove(&worker);
         if worker_endpoint.is_none() {
             return Err(Error::busy(
                 "proxy attachment requires an online worker with current attachment and ingress capabilities",
@@ -210,13 +200,9 @@ impl Registry {
         ))
     }
 
-    fn direct_workers(
-        &self,
-        epoch: NonZeroU64,
-        current_ms: u64,
-    ) -> Result<BTreeMap<NodeId, Ingress>> {
+    fn direct_workers(&self, epoch: NonZeroU64, now: Moment) -> Result<BTreeMap<NodeId, Ingress>> {
         Ok(self
-            .nodes(epoch, current_ms)?
+            .list_nodes_in(epoch, now)?
             .into_iter()
             .filter_map(|node| {
                 if !node.serves(&[Capability::DirectAttachments]) {

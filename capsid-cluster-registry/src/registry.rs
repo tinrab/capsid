@@ -22,9 +22,9 @@ const CONTROLLER_EPOCH: &str = "SELECT generation FROM controller_epoch WHERE id
 
 const IDENTITY_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM identity WHERE id = 1)";
 
-const INSERT_IDENTITY: &str = "INSERT INTO identity VALUES (1, ?1, ?2)";
+const INSERT_IDENTITY: &str = "INSERT INTO identity (id, cluster, ca) VALUES (1, ?1, ?2)";
 
-const INSERT_EPOCH: &str = "INSERT OR IGNORE INTO controller_epoch VALUES (1, 0)";
+const INSERT_EPOCH: &str = "INSERT OR IGNORE INTO controller_epoch (id, generation) VALUES (1, 0)";
 
 const INSERT_FIRST_CONTROLLER_NODE: &str = "INSERT INTO nodes (id, role) VALUES (?1, 'controller')";
 
@@ -84,9 +84,9 @@ pub fn controllers(connection: &Connection) -> Result<Vec<Endpoint>> {
     addresses
         .iter()
         .map(|address| {
-            let address: SocketAddr = address
-                .parse()
-                .map_err(|_| Error::internal("registry holds an invalid controller address"))?;
+            let address: SocketAddr = address.parse().map_err(|error| {
+                Error::corrupt("registry holds an invalid controller address").with_source(error)
+            })?;
             Ok(Endpoint::try_from(address)?)
         })
         .collect()
@@ -174,8 +174,7 @@ impl Registry {
             ));
         }
 
-        tx.commit()?;
-        Ok(())
+        Ok(tx.commit()?)
     }
 
     pub fn initialized(root: &StateRoot) -> Result<bool> {
@@ -192,7 +191,7 @@ impl Registry {
 
     pub fn open(authority: &Authority, identity: impl Into<Arc<Identity>>) -> Result<Self> {
         Self::open_existing(authority, identity)?.ok_or_else(|| {
-            Error::internal("cluster registry is missing; restore accepted enrollment history")
+            Error::corrupt("cluster registry is missing; restore accepted enrollment history")
         })
     }
 
@@ -213,7 +212,7 @@ impl Registry {
         if cluster != identity.info.id
             || ca != ContentDigest::of(identity.info.ca_certificate.as_bytes())
         {
-            return Err(Error::internal(
+            return Err(Error::corrupt(
                 "cluster registry and signing identity do not match",
             ));
         }

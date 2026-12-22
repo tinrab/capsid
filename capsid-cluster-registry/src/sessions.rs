@@ -28,7 +28,7 @@ use crate::{
 const WORKER_SESSION_BY_NODE: &str = "SELECT record FROM worker_sessions WHERE node = ?1";
 
 const PUT_WORKER_SESSION: &str =
-    "INSERT INTO worker_sessions VALUES (?1, ?2) ON CONFLICT(node) DO UPDATE
+    "INSERT INTO worker_sessions (node, record) VALUES (?1, ?2) ON CONFLICT(node) DO UPDATE
         SET record = excluded.record";
 
 const UPDATE_CONTROLLER_EPOCH: &str = "UPDATE controller_epoch SET generation = ?1 WHERE id = 1";
@@ -37,6 +37,7 @@ const LIST_MEMBERS: &str =
     "SELECT id, role, revoked FROM nodes WHERE role <> 'controller' ORDER BY id";
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Receipt {
     pub(crate) sequence: NonZeroU64,
 
@@ -48,7 +49,7 @@ pub(crate) struct Receipt {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Phase {
     Connected {
         last: Option<Receipt>,
@@ -60,6 +61,7 @@ pub(crate) enum Phase {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Stored {
     pub(crate) agent: AgentTag,
     pub(crate) boot_id: BootId,
@@ -75,21 +77,21 @@ pub(crate) struct Stored {
 fn execution_pending(error: Error) -> Error {
     if error.category() == Category::Conflict {
         Error::busy("worker execution session requires reconnection or a fresh heartbeat")
+            .with_source(error)
     } else {
         error
     }
 }
 
 fn load(connection: &Connection, node: NodeId) -> Result<Option<Stored>> {
-    let record: Option<String> = records::value(connection, WORKER_SESSION_BY_NODE, [node])?;
-    Ok(record.map(|v| serde_json::from_str(&v)).transpose()?)
+    Ok(records::get(connection, WORKER_SESSION_BY_NODE, [node])?)
 }
 
 pub(crate) fn save(connection: &Connection, node: NodeId, stored: &Stored) -> Result<()> {
     records::execute(
         connection,
         PUT_WORKER_SESSION,
-        params![node, serde_json::to_string(stored)?],
+        params![node, records::encode(stored)?],
     )?;
     Ok(())
 }
@@ -132,10 +134,10 @@ impl Registry {
         peer: &PeerDigest,
         session: WorkerSession,
         epoch: NonZeroU64,
-        current: UnixMillis,
+        now: UnixMillis,
     ) -> Result<(MemberInfo, Stored)> {
         check_epoch(tx, epoch)?;
-        let member = authorize(tx, peer, current, Role::Worker)?;
+        let member = authorize(tx, peer, now, Role::Worker)?;
         if session.node != member.node {
             return Err(Error::denied("worker session belongs to another node"));
         }
@@ -217,7 +219,7 @@ impl Registry {
         peer: &PeerDigest,
         request: &Connect,
         epoch: NonZeroU64,
-        current: UnixMillis,
+        now: Moment,
     ) -> Result<Connected> {
         protocol(request.protocol)?;
         if !generation_fits(request.agent) {
@@ -235,7 +237,7 @@ impl Registry {
 
         let tx = self.connection.write()?;
         check_epoch(&tx, epoch)?;
-        let member = authorize(&tx, peer, current, Role::Worker)?;
+        let member = authorize(&tx, peer, now.wall, Role::Worker)?;
         let connected = Connected {
             protocol: versions::CLUSTER_PROTOCOL,
             session: Self::worker_session(&self.identity, member.node, request.agent, epoch),
@@ -288,14 +290,13 @@ impl Registry {
         peer: &PeerDigest,
         request: &Heartbeat,
         epoch: NonZeroU64,
-        current: UnixMillis,
-        seen_ms: u64,
+        now: Moment,
         leases: Vec<AttemptId>,
     ) -> Result<Ack> {
         protocol(request.protocol)?;
         let tx = self.connection.write()?;
         let (member, mut stored) =
-            Self::authorize_session(&self.identity, &tx, peer, request.session, epoch, current)?;
+            Self::authorize_session(&self.identity, &tx, peer, request.session, epoch, now.wall)?;
         Self::check_report(
             &self.identity,
             &tx,
@@ -303,7 +304,7 @@ impl Registry {
             &member,
             &stored,
             &request.report,
-            current,
+            now.wall,
         )?;
         let Phase::Connected { last } = &stored.phase else {
             return Err(Error::conflict("worker incarnation was closed"));
@@ -327,7 +328,7 @@ impl Registry {
             last: Some(Receipt {
                 sequence: request.sequence,
                 sha,
-                seen_ms,
+                seen_ms: now.boot_ms,
                 report: request.report.clone(),
             }),
         };
@@ -348,14 +349,14 @@ impl Registry {
         member: &MemberInfo,
         stored: &Stored,
         report: &Report,
-        current: UnixMillis,
+        now: UnixMillis,
     ) -> Result<()> {
         if let Some(Ingress::Libp2p {
             peer: transport_peer,
             ..
         }) = report.ingress
         {
-            let binding = authorize_peer(tx, identity.info.id, transport_peer, peer, current)?;
+            let binding = authorize_peer(tx, identity.info.id, transport_peer, peer, now)?;
             if binding.node != member.node || binding.role != Role::Worker {
                 return Err(Error::invalid(
                     "reported peer destination belongs to another worker",
@@ -376,12 +377,12 @@ impl Registry {
         peer: &PeerDigest,
         request: &Disconnect,
         epoch: NonZeroU64,
-        current: UnixMillis,
+        now: Moment,
     ) -> Result<Ack> {
         protocol(request.protocol)?;
         let tx = self.connection.write()?;
         let (member, mut stored) =
-            Self::authorize_session(&self.identity, &tx, peer, request.session, epoch, current)?;
+            Self::authorize_session(&self.identity, &tx, peer, request.session, epoch, now.wall)?;
         let closed = Ack::closed(request.session, request.sequence);
         let last = match stored.phase {
             Phase::Disconnected { sequence, .. } if sequence == request.sequence => {
@@ -407,25 +408,27 @@ impl Registry {
         Ok(closed)
     }
 
-    pub fn nodes(&self, epoch: NonZeroU64, current_ms: u64) -> Result<Vec<Node>> {
+    pub fn list_nodes(&self, now: Moment) -> Result<Vec<Node>> {
+        self.members(accepted_epoch(&self.connection)?, now)
+    }
+
+    // The same for a leader that `epoch` names, which fails once another took
+    // over.
+    pub fn list_nodes_in(&self, epoch: NonZeroU64, now: Moment) -> Result<Vec<Node>> {
         check_epoch(&self.connection, epoch)?;
-        self.nodes_at(epoch, current_ms)
+        self.members(epoch, now)
     }
 
-    pub fn listing(&self, current_ms: u64) -> Result<Vec<Node>> {
-        self.nodes_at(accepted_epoch(&self.connection)?, current_ms)
-    }
-
-    pub fn node(&self, id: NodeId, current_ms: u64) -> Result<Option<Node>> {
+    pub fn node(&self, id: NodeId, now: Moment) -> Result<Option<Node>> {
         // Before the first leadership no worker has a session to observe.
         let epoch = NonZeroU64::new(controller_epoch(&self.connection)?).unwrap_or(NonZeroU64::MIN);
         Ok(self
-            .nodes_at(epoch, current_ms)?
+            .members(epoch, now)?
             .into_iter()
             .find(|node| node.id == id))
     }
 
-    fn nodes_at(&self, epoch: NonZeroU64, current_ms: u64) -> Result<Vec<Node>> {
+    fn members(&self, epoch: NonZeroU64, now: Moment) -> Result<Vec<Node>> {
         let members = records::rows(&self.connection, LIST_MEMBERS, [], |r| {
             Ok((
                 r.get::<_, NodeId>(0)?,
@@ -450,7 +453,7 @@ impl Registry {
                 report: None,
             };
             if let Some(stored) = load(&self.connection, id)? {
-                observe(&mut node, stored, epoch, current_ms);
+                observe(&mut node, stored, epoch, now);
             }
 
             if revoked {
@@ -463,7 +466,7 @@ impl Registry {
     }
 }
 
-fn observe(node: &mut Node, stored: Stored, epoch: NonZeroU64, current_ms: u64) {
+fn observe(node: &mut Node, stored: Stored, epoch: NonZeroU64, now: Moment) {
     node.agent = Some(stored.agent);
     node.controller_epoch = Some(stored.controller_epoch);
     node.availability = Availability::Offline;
@@ -477,7 +480,7 @@ fn observe(node: &mut Node, stored: Stored, epoch: NonZeroU64, current_ms: u64) 
         return;
     };
     let age = if stored.controller_epoch == epoch {
-        current_ms.checked_sub(last.seen_ms)
+        now.boot_ms.checked_sub(last.seen_ms)
     } else {
         None
     };

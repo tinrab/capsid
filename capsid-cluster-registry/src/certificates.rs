@@ -8,7 +8,9 @@ use rusqlite::{Connection, ToSql, params, types::ToSqlOutput};
 
 use crate::{Registry, ensure_capacity};
 
-const INSERT_CERTIFICATE: &str = "INSERT INTO certificates VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+const INSERT_CERTIFICATE: &str =
+    "INSERT INTO certificates (hash, node, role, receipt, csr_hash, expires, record)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
 
 const LIVE_CERTIFICATE_BY_HASH: &str =
     "SELECT c.record FROM certificates c JOIN nodes n ON n.id = c.node AND n.role = c.role WHERE
@@ -83,19 +85,18 @@ struct AcceptedRenewal {
 pub fn authorize(
     connection: &Connection,
     peer: &PeerDigest,
-    current: UnixMillis,
+    now: UnixMillis,
     role: Role,
 ) -> Result<MemberInfo> {
-    let record: Option<String> = records::value(
+    let certificate: Option<Certificate> = records::get(
         connection,
         LIVE_CERTIFICATE_BY_HASH,
-        params![peer, current, role],
+        params![peer, now, role],
     )?;
-    let Some(record) = record else {
-        return Err(denial(connection, peer, role)?);
-    };
-    let certificate: Certificate = serde_json::from_str(&record)?;
-    Ok(certificate.member)
+    match certificate {
+        Some(certificate) => Ok(certificate.member),
+        None => Err(denial(connection, peer, role)?),
+    }
 }
 
 // A worker the operator forgot keeps its old state; it learns that it must be
@@ -107,32 +108,24 @@ fn denial(connection: &Connection, peer: &PeerDigest, role: Role) -> Result<Erro
             "this worker was forgotten as lost; wipe its state directory and enroll it again with a new token",
         )
     } else {
-        Error::denied(format!(
-            "{} identity is unknown, expired, or revoked",
-            role.as_str()
-        ))
+        Error::denied(format!("{role} identity is unknown, expired, or revoked"))
     })
 }
 
 impl Registry {
-    pub fn authorize(
-        &self,
-        peer: &PeerDigest,
-        current: UnixMillis,
-        role: Role,
-    ) -> Result<MemberInfo> {
-        authorize(&self.connection, peer, current, role)
+    pub fn authorize(&self, peer: &PeerDigest, now: UnixMillis, role: Role) -> Result<MemberInfo> {
+        authorize(&self.connection, peer, now, role)
     }
 
     pub fn renew(
         &mut self,
         peer: &PeerDigest,
         request: &Renewal,
-        current: UnixMillis,
+        now: UnixMillis,
         role: Role,
     ) -> Result<Certificate> {
         let tx = self.connection.write()?;
-        let member = authorize(&tx, peer, current, role)?;
+        let member = authorize(&tx, peer, now, role)?;
         let receipt = Receipt::Renew(request.request_id);
         let csr_hash = ContentDigest::of(&request.csr);
         let accepted: Option<AcceptedRenewal> =
@@ -149,10 +142,10 @@ impl Registry {
                     "renewal request identity conflicts with its accepted receipt",
                 ));
             }
-            return Ok(serde_json::from_str(&accepted.record)?);
+            return Ok(records::decode(&accepted.record)?);
         }
 
-        records::execute(&tx, DELETE_EXPIRED_CERTIFICATES, [current])?;
+        records::execute(&tx, DELETE_EXPIRED_CERTIFICATES, [now])?;
         ensure_capacity(
             &tx,
             COUNT_CERTIFICATES_BY_NODE,
@@ -160,20 +153,15 @@ impl Registry {
             MAX_CERTIFICATES_PER_NODE,
             "node certificate renewal capacity is full until old certificates expire",
         )?;
-        let certificate = capsid_identity::sign(
-            &self.identity,
-            member.node,
-            member.role,
-            &request.csr,
-            current,
-        )?;
+        let certificate =
+            capsid_identity::sign(&self.identity, member.node, member.role, &request.csr, now)?;
         insert_certificate(
             &tx,
             &certificate,
             member.node,
             &receipt,
             &csr_hash,
-            &serde_json::to_string(&certificate)?,
+            &records::encode(&certificate)?,
         )?;
         tx.commit()?;
         Ok(certificate)

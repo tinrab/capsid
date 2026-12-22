@@ -371,7 +371,7 @@ impl Service {
         if self.listener.lock().await.is_none() {
             return Err(Error::busy("cluster listener is not active"));
         }
-        self.registry(|registry| registry.listing(capsid_host::boot_time()?.ms))
+        self.registry(|registry| registry.list_nodes(Moment::now()?))
             .await
     }
 }

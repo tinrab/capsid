@@ -562,7 +562,7 @@ fn peer_binding(
 
 fn connect(registry: &mut Registry, body: &[u8], member: &Member) -> Result<Vec<u8>> {
     let request: Connect = parse(body, "invalid worker connection request")?;
-    json(&registry.connect(&member.peer, &request, member.epoch, member.now)?)
+    json(&registry.connect(&member.peer, &request, member.epoch, Moment::now()?)?)
 }
 
 fn heartbeat(
@@ -573,19 +573,12 @@ fn heartbeat(
 ) -> Result<Vec<u8>> {
     let request: Heartbeat = parse(body, "invalid worker observation")?;
     let leases = capsid_store::leased(authority, request.session.node)?;
-    json(&registry.heartbeat(
-        &member.peer,
-        &request,
-        member.epoch,
-        member.now,
-        capsid_host::boot_time()?.ms,
-        leases,
-    )?)
+    json(&registry.heartbeat(&member.peer, &request, member.epoch, Moment::now()?, leases)?)
 }
 
 fn disconnect(registry: &mut Registry, body: &[u8], member: &Member) -> Result<Vec<u8>> {
     let request: Disconnect = parse(body, "invalid worker disconnect")?;
-    json(&registry.disconnect(&member.peer, &request, member.epoch, member.now)?)
+    json(&registry.disconnect(&member.peer, &request, member.epoch, Moment::now()?)?)
 }
 
 fn traffic_allows(protocol: Option<&str>, traffic: Traffic) -> bool {

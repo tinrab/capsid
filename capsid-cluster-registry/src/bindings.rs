@@ -57,21 +57,19 @@ pub fn authorize_peer(
     cluster: ClusterId,
     peer: PeerId,
     certificate: &PeerDigest,
-    current: UnixMillis,
+    now: UnixMillis,
 ) -> Result<Binding> {
-    let record: Option<String> = records::value(
+    let binding: Binding = records::get(
         connection,
         CERTIFIED_BINDING_BY_PEER,
-        params![peer.to_string(), certificate, current],
-    )?;
-    let binding: Binding = serde_json::from_str(
-        &record.ok_or_else(|| Error::denied("peer has no current enrollment binding"))?,
-    )?;
+        params![peer.to_string(), certificate, now],
+    )?
+    .ok_or_else(|| Error::denied("peer has no current enrollment binding"))?;
     if binding.version != versions::STATE_RECORD
         || binding.cluster != cluster
         || binding.peer != peer
         || binding.certificate_sha256 != *certificate
-        || binding.expires_at <= current
+        || binding.expires_at <= now
         || binding.revoked
     {
         return Err(Error::denied(
@@ -86,24 +84,22 @@ impl Registry {
         &self,
         peer: PeerId,
         certificate: &PeerDigest,
-        current: UnixMillis,
+        now: UnixMillis,
     ) -> Result<Binding> {
         authorize_peer(
             &self.connection,
             self.identity.info.id,
             peer,
             certificate,
-            current,
+            now,
         )
     }
 
-    pub fn binding_for_peer(&self, peer: PeerId, current: UnixMillis) -> Result<Binding> {
-        let record: Option<String> =
-            records::value(&self.connection, PEER_BINDING_BY_PEER, [peer.to_string()])?;
-        let binding: Binding = serde_json::from_str(
-            &record.ok_or_else(|| Error::denied("peer has no enrolled authority"))?,
-        )?;
-        self.authorize_peer(peer, &binding.certificate_sha256, current)
+    pub fn binding_for_peer(&self, peer: PeerId, now: UnixMillis) -> Result<Binding> {
+        let binding: Binding =
+            records::get(&self.connection, PEER_BINDING_BY_PEER, [peer.to_string()])?
+                .ok_or_else(|| Error::denied("peer has no enrolled authority"))?;
+        self.authorize_peer(peer, &binding.certificate_sha256, now)
     }
 
     pub fn bind_peer(
@@ -111,34 +107,34 @@ impl Registry {
         certificate: &PeerDigest,
         role: Role,
         request: &BindRequest,
-        current: UnixMillis,
+        now: UnixMillis,
     ) -> Result<Binding> {
-        let member = authorize(&self.connection, certificate, current, node_role(role)?)?;
+        let member = authorize(&self.connection, certificate, now, node_role(role)?)?;
         request.verify(&member)?;
-        self.write_peer_binding(request, &member, current, None)
+        self.write_peer_binding(request, &member, now, None)
     }
 
     pub fn replace_peer(
         &mut self,
         expected: PeerId,
         request: &BindRequest,
-        current: UnixMillis,
+        now: UnixMillis,
     ) -> Result<Binding> {
         let member = authorize(
             &self.connection,
             &request.certificate_sha256,
-            current,
+            now,
             node_role(request.role)?,
         )?;
         request.verify(&member)?;
-        self.write_peer_binding(request, &member, current, Some(expected))
+        self.write_peer_binding(request, &member, now, Some(expected))
     }
 
     fn write_peer_binding(
         &mut self,
         request: &BindRequest,
         member: &MemberInfo,
-        current: UnixMillis,
+        now: UnixMillis,
         replace: Option<PeerId>,
     ) -> Result<Binding> {
         if self.identity.info.libp2p == Some(request.peer) {
@@ -155,7 +151,7 @@ impl Registry {
         let actual = authorize(
             &tx,
             &member.certificate_sha256,
-            current,
+            now,
             node_role(member.role)?,
         )?;
         if actual.node != member.node || actual.cluster != member.cluster {
@@ -168,7 +164,7 @@ impl Registry {
             return Ok(binding);
         }
 
-        reserve_receipt(&tx, member.node, current)?;
+        reserve_receipt(&tx, member.node, now)?;
         let previous = previous_binding(&tx, member.node)?;
         match replace {
             Some(expected) => retire(&tx, previous.as_ref(), expected, request, member.node)?,
@@ -195,7 +191,7 @@ impl Registry {
             generation: next_generation(previous.as_ref(), member, request.peer)?,
             revoked: false,
         };
-        let record = serde_json::to_string(&binding)?;
+        let record = records::encode(&binding)?;
         records::execute(
             &tx,
             PUT_PEER_BINDING,
@@ -226,7 +222,7 @@ impl Registry {
         )?;
         let mut bindings = Vec::new();
         for (record, revoked) in rows {
-            let mut binding: Binding = serde_json::from_str(&record)?;
+            let mut binding: Binding = records::decode(&record)?;
             binding.revoked |= revoked;
             bindings.push(binding);
         }
@@ -257,11 +253,11 @@ fn retained_receipt(
             "peer binding request identity conflicts with retained receipt",
         ));
     }
-    Ok(Some(serde_json::from_str(&record)?))
+    Ok(Some(records::decode(&record)?))
 }
 
-fn reserve_receipt(tx: &Connection, node: NodeId, current: UnixMillis) -> Result<()> {
-    records::execute(tx, DELETE_EXPIRED_RECEIPTS, [current])?;
+fn reserve_receipt(tx: &Connection, node: NodeId, now: UnixMillis) -> Result<()> {
+    records::execute(tx, DELETE_EXPIRED_RECEIPTS, [now])?;
     ensure_capacity(
         tx,
         COUNT_PEER_BINDING_RECEIPTS_BY_NODE,
@@ -272,9 +268,9 @@ fn reserve_receipt(tx: &Connection, node: NodeId, current: UnixMillis) -> Result
 }
 
 fn previous_binding(tx: &Connection, node: NodeId) -> Result<Option<Binding>> {
-    let previous: Option<String> = records::value(tx, PEER_BINDING_BY_NODE, [node])?;
-    if let Some(record) = previous {
-        return Ok(Some(serde_json::from_str(&record)?));
+    let previous = records::get(tx, PEER_BINDING_BY_NODE, [node])?;
+    if previous.is_some() {
+        return Ok(previous);
     }
 
     ensure_capacity(

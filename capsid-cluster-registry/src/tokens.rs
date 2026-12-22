@@ -54,7 +54,7 @@ const MAX_TOKEN_TTL_SECONDS: u32 = 3600;
 struct TokenRecord {
     role: Role,
 
-    expires: UnixMillis,
+    expires_at: UnixMillis,
 
     accepted: Option<Accepted>,
 }
@@ -79,7 +79,7 @@ fn token_record(tx: &Connection, hash: &ContentDigest) -> Result<Option<TokenRec
         };
         Ok(TokenRecord {
             role: r.get(0)?,
-            expires: r.get(1)?,
+            expires_at: r.get(1)?,
             accepted,
         })
     })?)
@@ -92,7 +92,7 @@ impl Registry {
         node: NodeId,
         address: SocketAddr,
         api: Option<SocketAddr>,
-        current: UnixMillis,
+        now: UnixMillis,
     ) -> Result<u64> {
         let hash = ContentDigest::of(token.as_bytes());
         let tx = self.connection.write()?;
@@ -112,9 +112,9 @@ impl Registry {
         match token_record(&tx, &hash)? {
             Some(TokenRecord {
                 role: Role::Controller,
-                expires,
+                expires_at,
                 accepted: None,
-            }) if expires > current => {}
+            }) if expires_at > now => {}
             _ => {
                 return Err(Error::denied(
                     "controller credential is invalid, expired, or used",
@@ -140,7 +140,7 @@ impl Registry {
         Ok(member)
     }
 
-    pub fn token(&mut self, role: Role, ttl: u32, current: UnixMillis) -> Result<Grant> {
+    pub fn token(&mut self, role: Role, ttl: u32, now: UnixMillis) -> Result<Grant> {
         if !(1..=MAX_TOKEN_TTL_SECONDS).contains(&ttl) {
             return Err(Error::invalid(format!(
                 "enrollment TTL must be 1..={MAX_TOKEN_TTL_SECONDS} seconds"
@@ -151,9 +151,9 @@ impl Registry {
         cluster.controllers = self.controller_endpoints()?;
         cluster.primary()?;
         let token = random_hex(TOKEN_LENGTH / 2)?;
-        let expires_at = current + Duration::from_secs(u64::from(ttl));
+        let expires_at = now + Duration::from_secs(u64::from(ttl));
         let tx = self.connection.write()?;
-        records::execute(&tx, DELETE_EXPIRED_TOKENS, [current - CERT_TTL])?;
+        records::execute(&tx, DELETE_EXPIRED_TOKENS, [now - CERT_TTL])?;
         ensure_capacity(
             &tx,
             COUNT_TOKENS,
@@ -175,7 +175,7 @@ impl Registry {
         })
     }
 
-    pub fn enroll(&mut self, request: &Enrollment, current: UnixMillis) -> Result<Certificate> {
+    pub fn enroll(&mut self, request: &Enrollment, now: UnixMillis) -> Result<Certificate> {
         if request.cluster != self.identity.info.id || request.token.len() != TOKEN_LENGTH {
             return Err(Error::denied("enrollment cluster or credential is invalid"));
         }
@@ -193,12 +193,12 @@ impl Registry {
             return replay_enrollment(&tx, request, &csr, accepted);
         }
 
-        if current >= token.expires {
+        if now >= token.expires_at {
             return Err(Error::denied("enrollment credential has expired"));
         }
 
-        let certificate = Self::issue_enrollment(&self.identity, &tx, request, current)?;
-        let record = serde_json::to_string(&certificate)?;
+        let certificate = Self::issue_enrollment(&self.identity, &tx, request, now)?;
+        let record = records::encode(&certificate)?;
         insert_certificate(
             &tx,
             &certificate,
@@ -216,7 +216,7 @@ impl Registry {
         identity: &Identity,
         tx: &Connection,
         request: &Enrollment,
-        current: UnixMillis,
+        now: UnixMillis,
     ) -> Result<Certificate> {
         let exists: bool = records::exists(tx, NODE_EXISTS, [request.node])?;
         if exists || request.node == identity.node {
@@ -233,7 +233,7 @@ impl Registry {
             "cluster node identity capacity is full",
         )?;
         let certificate =
-            capsid_identity::sign(identity, request.node, request.role, &request.csr, current)?;
+            capsid_identity::sign(identity, request.node, request.role, &request.csr, now)?;
         records::execute(tx, INSERT_NODE, params![request.node, request.role])?;
         Ok(certificate)
     }
@@ -259,5 +259,5 @@ fn replay_enrollment(
     let certificate = accepted
         .certificate
         .ok_or_else(|| Error::internal("accepted enrollment receipt is incomplete"))?;
-    Ok(serde_json::from_str(&certificate)?)
+    Ok(records::decode(&certificate)?)
 }

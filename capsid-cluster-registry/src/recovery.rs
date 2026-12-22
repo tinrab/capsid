@@ -1,4 +1,5 @@
 use capsid_cluster_protocol::{RecoveryCertificate, RecoveryRequest};
+use capsid_core::{len_u64, units::KIB};
 use capsid_database::records;
 use capsid_error::{Error, Result};
 use capsid_identity::Certificate;
@@ -24,9 +25,9 @@ const LIVE_CERTIFICATE_EXISTS: &str =
 const COUNT_CREDENTIAL_RECOVERIES: &str = "SELECT COUNT(*) FROM credential_recoveries";
 
 const INSERT_CREDENTIAL_RECOVERY: &str =
-    "INSERT INTO credential_recoveries VALUES (?1, ?2, ?3, ?4)";
+    "INSERT INTO credential_recoveries (request, node, csr_hash, record) VALUES (?1, ?2, ?3, ?4)";
 
-const MAX_CSR_BYTES: usize = 16 * 1024;
+const MAX_CSR_BYTES: u64 = 16 * KIB;
 
 const MAX_RECOVERIES: u64 = 4096;
 
@@ -34,9 +35,9 @@ impl Registry {
     pub fn recover_credentials(
         &mut self,
         request: &RecoveryRequest,
-        current: UnixMillis,
+        now: UnixMillis,
     ) -> Result<RecoveryCertificate> {
-        if request.cluster != self.identity.info.id || request.csr.len() > MAX_CSR_BYTES {
+        if request.cluster != self.identity.info.id || len_u64(request.csr.len()) > MAX_CSR_BYTES {
             return Err(Error::invalid("invalid credential recovery request"));
         }
 
@@ -55,11 +56,11 @@ impl Registry {
                 ));
             }
 
-            let certificate: Certificate = serde_json::from_str(&record)?;
+            let certificate: Certificate = records::decode(&record)?;
             let active: bool = records::exists(
                 &tx,
                 LIVE_CERTIFICATE_EXISTS,
-                params![certificate.member.certificate_sha256, current],
+                params![certificate.member.certificate_sha256, now],
             )?;
             if !active {
                 return Err(Error::conflict(
@@ -80,8 +81,8 @@ impl Registry {
             "credential recovery history capacity is full",
         )?;
         let certificate =
-            capsid_identity::sign(&self.identity, request.node, role, &request.csr, current)?;
-        let record = serde_json::to_string(&certificate)?;
+            capsid_identity::sign(&self.identity, request.node, role, &request.csr, now)?;
+        let record = records::encode(&certificate)?;
         records::execute(
             &tx,
             INSERT_CREDENTIAL_RECOVERY,

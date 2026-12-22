@@ -207,8 +207,7 @@ fn test_relay_selection_never_falls_back_after_configuration_and_requires_live_c
         &f.worker_peer,
         &f.report,
         f.epoch,
-        UnixMillis::now(),
-        capsid_host::boot_time()?.ms,
+        Moment::now()?,
         Vec::new(),
     )?;
     assert!(registry.select_relay(f.worker, Moment::now()?).is_err());
@@ -308,8 +307,7 @@ fn test_clients_require_acknowledgement_of_the_current_controller_and_exact_work
         &f.worker_peer,
         &f.report,
         f.epoch,
-        UnixMillis::now(),
-        capsid_host::boot_time()?.ms,
+        Moment::now()?,
         Vec::new(),
     )?;
     assert!(registry.select_relay(f.worker, Moment::now()?).is_err());

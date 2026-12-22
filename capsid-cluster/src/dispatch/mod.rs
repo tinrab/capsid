@@ -751,7 +751,7 @@ fn poll(worker: Worker<'_>, request: &WorkerPoll, keyring: &Keyring) -> Result<H
     } = worker;
     let node = request.session.node;
     let cluster = registry.identity.info.id;
-    let nodes = registry.nodes(epoch, now.boot_ms)?;
+    let nodes = registry.list_nodes_in(epoch, now)?;
     let controllers = registry.controller_nodes()?;
     registry.with_execution(peer, request.session, epoch, now, |report| {
         let mut polled = Polled {
