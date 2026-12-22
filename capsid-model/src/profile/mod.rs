@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use capsid_core::{
-    len_u64, named_enum, range,
+    is_default, len_u64, named_enum, range,
     units::{KIB, MIB},
 };
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,7 @@ use crate::{
     job, ledger,
     placement::{Priority, Tolerations},
     project::{
-        Budget, EgressMode, Limit, MAX_NETWORK_MIB, Policy, PortRange, Quota, Shortfall,
+        Budget, EgressMode, Limit, MAX_NETWORK_MIB, Policy, PortRange, Quota, Shortfall, present,
         validate_destinations,
     },
     runtime, script,

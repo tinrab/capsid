@@ -144,7 +144,7 @@ mod tests {
 
     #[test]
     fn test_only_a_standby_that_is_always_there_takes_an_interval() {
-        assert!(Standby::Asleep.validate(None).is_ok());
+        assert!(Standby::Asleep.check(None).is_ok());
         assert!(Standby::Asleep.check(Some(MINUTE_MS)).is_err());
         assert!(Standby::Always.check(Some(MINUTE_MS)).is_ok());
         assert!(Standby::Always.check(Some(MINUTE_MS - 1)).is_err());

@@ -884,7 +884,8 @@ pub struct CreateTokenRequest {
 
 impl Validate for CreateTokenRequest {
     fn validate(&self) -> Result<()> {
-        range::check("ttl_ms", self.ttl_ms, 1..=MAX_TOKEN_TTL_MS)
+        range::check("ttl_ms", self.ttl_ms, 1..=MAX_TOKEN_TTL_MS)?;
+        Ok(())
     }
 }
 

@@ -159,7 +159,10 @@ fn test_imports_and_secrets_parse_and_neither_may_collide() -> Result {
     );
     let file = parse(&text)?;
     assert_eq!(file.dev.import, vec!["team/cache".parse()?]);
-    assert_eq!(file.environment.secrets["API_KEY"].secret, "api-key");
+    assert_eq!(
+        file.environment.secrets["API_KEY"].secret.as_str(),
+        "api-key"
+    );
 
     for (from, to) in [
         (

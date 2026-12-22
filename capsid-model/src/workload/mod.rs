@@ -408,7 +408,7 @@ impl Template {
                     .map(|mount| mount.target.as_str()),
             )
             .collect();
-        for (owner, claim) in self.claims(MAX_REPLICAS - 1)? {
+        for (owner, claim) in self.claims(MAX_REPLICAS - 1) {
             claim.validate()?;
             claim
                 .volume(owner.volume_name()?, self.launch.runtime)

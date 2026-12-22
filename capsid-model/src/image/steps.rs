@@ -211,7 +211,7 @@ mod tests {
         assert_eq!(steps.steps[0].vcpus, DEFAULT_VCPUS);
         assert_eq!(steps.steps[0].timeout_seconds, DEFAULT_TIMEOUT_SECONDS);
         assert_eq!(steps.steps[1].egress, EgressPolicy::None);
-        assert_eq!(steps.steps[1].secrets["TOKEN"].secret, "pypi");
+        assert_eq!(steps.steps[1].secrets["TOKEN"].secret.as_str(), "pypi");
 
         for inputs in [r#"["../secret"]"#, r#"["/etc/passwd"]"#, r#"[""]"#] {
             let text = format!("[[steps]]\nrun = \"true\"\ninputs = {inputs}\n");

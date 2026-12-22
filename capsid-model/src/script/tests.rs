@@ -53,7 +53,7 @@ fn test_a_spec_checks_its_bindings_limits_and_crons() -> Result {
 }
 
 #[test]
-fn test_script_host_settings_are_bounded() {
+fn test_script_host_settings_are_bounded() -> Result {
     let valid = |settings: HostSettings| settings.validate().is_ok();
     assert!(valid(HostSettings::default()));
     assert!(!valid(HostSettings {
@@ -79,12 +79,12 @@ fn test_script_host_settings_are_bounded() {
     }));
     // A fixed count has no autoscaler, and a range has one on edge requests
     // and CPU.
-    assert!(HostSettings::default().workload().autoscale.is_none());
+    assert!(HostSettings::default().workload()?.autoscale.is_none());
     let scaled = HostSettings {
         max_replicas: 4,
         ..HostSettings::default()
     }
-    .workload();
+    .workload()?;
     let policy = scaled.autoscale.as_ref();
     assert_eq!(
         policy.map(|policy| (policy.min_replicas, policy.max_replicas)),
@@ -92,6 +92,7 @@ fn test_script_host_settings_are_bounded() {
     );
     assert!(policy.is_some_and(|policy| policy.cpu_percent.is_some()));
     assert!(scaled.validate().is_ok());
+    Ok(())
 }
 
 #[test]
