@@ -32,8 +32,8 @@ class FakeBuckets:
         self.requests = []
 
     @staticmethod
-    def error(status, category, message):
-        return status, {"failure": category, "reason": message}
+    def error(status, category, message, **details):
+        return status, {"failure": category, "reason": message, **details}
 
     @staticmethod
     def etag(record):
@@ -95,8 +95,10 @@ class FakeBuckets:
                 expected = query.get("if_match")
                 if expected and (record is None or self.etag(record) != expected):
                     return self.error(412, "precondition_failed", "If-Match")
-                objects.pop(key, None)
-                return 200, record and self.public(record)
+                if record is None:
+                    return self.error(404, "not_found", "no such object", key=key)
+                del objects[key]
+                return 200, self.public(record)
             if operation == "head":
                 record = objects.get(key)
                 if record is None:
@@ -210,9 +212,11 @@ class BucketClientTest(unittest.TestCase):
         with self.assertRaises(capsid.PreconditionFailed):
             reports.put("lock", b"three", if_match=first.etag)
         with self.assertRaises(capsid.PreconditionFailed):
-            reports.delete("lock", if_match=first.etag)
-        self.assertEqual(reports.delete("lock", if_match=second.etag).etag, second.etag)
-        self.assertIsNone(reports.delete("lock"))
+            reports.remove("lock", if_match=first.etag)
+        self.assertEqual(reports.remove("lock", if_match=second.etag).etag, second.etag)
+        self.assertIsNone(reports.remove("lock"))
+        with self.assertRaises(capsid.PermissionDenied):
+            self.bucket("gone").remove("lock")
 
     def test_a_put_retried_under_its_request_id_succeeds(self):
         reports = self.bucket("reports")

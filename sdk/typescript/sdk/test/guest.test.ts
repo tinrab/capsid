@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { Busy, Conflict, InvalidInput } from '../src/errors.ts';
+import { Busy, Conflict, InvalidInput, NotFound } from '../src/errors.ts';
 import { decodeFrames, encodeFrames } from '../src/frame.ts';
 import { LEDGER_ENTRIES_TYPE, SNAPSHOT_OBJECTS_TYPE } from '../src/generated/constants.ts';
 import { Guest } from '../src/guest/index.ts';
@@ -117,6 +117,12 @@ test('test_a_bucket_puts_with_its_conditions_and_lists_a_page_at_a_time', async 
         response.writeHead(200);
         return response.end(objects.get(key));
       }
+      if (route === 'DELETE /v1/buckets/reports/objects') {
+        const removed = record(key);
+        return objects.delete(key)
+          ? json(response, 200, removed)
+          : json(response, 404, { failure: 'not_found', reason: `object ${key} not found`, key });
+      }
       if (route === 'GET /v1/buckets/reports/list') {
         const after = url.searchParams.get('after');
         const keys = [...objects.keys()]
@@ -144,6 +150,9 @@ test('test_a_bucket_puts_with_its_conditions_and_lists_a_page_at_a_time', async 
         keys.push(object.key);
       }
       assert.deepEqual(keys, ['a', 'bb']);
+      assert.equal((await reports.remove('a'))?.key, 'a');
+      assert.equal(await reports.remove('a'), null);
+      await assert.rejects(new Guest(transport).bucket('gone').remove('a'), NotFound);
     },
   );
 });

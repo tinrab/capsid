@@ -9,7 +9,7 @@ use axum::{
 };
 use capsid_cluster_protocol::CHUNK_BYTES;
 use capsid_core::{
-    len_u64,
+    Category, len_u64,
     units::{KIB, bytes_usize},
 };
 use capsid_error::{Error, Result};
@@ -23,6 +23,7 @@ use capsid_model::{
 };
 use capsid_protocol::{ContentDigest, guest::REQUEST_HEADER};
 use futures_util::StreamExt;
+use serde::Serialize;
 
 use crate::{
     Admitted, BucketOperation, GuestOperation, GuestReply,
@@ -419,12 +420,23 @@ pub(crate) async fn put_object(
     Ok(Json(object))
 }
 
+// The failure of a removal that found no object, which names the key, so that a
+// client can tell it from a bucket that isn't there.
+#[derive(Serialize)]
+struct Absent {
+    failure: Category,
+
+    reason: String,
+
+    key: String,
+}
+
 pub(crate) async fn delete_object(
     State(context): State<Arc<Context>>,
     Path(bucket): Path<String>,
     query: Parameters<KeyQuery>,
     headers: HeaderMap,
-) -> Reply<Option<Object>> {
+) -> Result<Response> {
     let query = parameters(query)?;
     let mut conditions = conditions(&headers)?;
     if let Some(expected) = &query.if_match {
@@ -432,10 +444,21 @@ pub(crate) async fn delete_object(
     }
 
     let operation = BucketOperation::Delete {
-        key: query.key,
+        key: query.key.clone(),
         conditions,
     };
-    Ok(Json(operate(&context, &name(&bucket)?, operation).await?))
+    let removed: Option<Object> = operate(&context, &name(&bucket)?, operation).await?;
+    Ok(removed.map_or_else(
+        || {
+            let absent = Absent {
+                failure: Category::NotFound,
+                reason: format!("object {} not found", query.key),
+                key: query.key,
+            };
+            (StatusCode::NOT_FOUND, Json(absent)).into_response()
+        },
+        |object| Json(object).into_response(),
+    ))
 }
 
 pub(crate) async fn head_object(

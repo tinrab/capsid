@@ -5,6 +5,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { BUCKET_METADATA_PREFIX } from '../generated/constants.ts';
+import { NotFound } from '../errors.ts';
 import { segment } from '../route.ts';
 import type { Transport } from '../transport.ts';
 import { type Retried, requestHeaders } from './request.ts';
@@ -141,12 +142,18 @@ export class Bucket {
 
   // Removes the object, and returns what was removed, if anything was.
   async remove(key: string, options: { ifMatch?: string } = {}): Promise<BucketObject | null> {
-    const removed = await this.transport.call<ObjectRecord | null>(
-      'DELETE',
-      this.route('/objects'),
-      { query: { key, if_match: options.ifMatch } },
-    );
-    return removed === null ? null : objectOf(removed);
+    try {
+      const removed = await this.transport.call<ObjectRecord>('DELETE', this.route('/objects'), {
+        query: { key, if_match: options.ifMatch },
+      });
+      return objectOf(removed);
+    } catch (error) {
+      // The failure names the key when the object, not the bucket, is missing.
+      if (error instanceof NotFound && error.details.key !== undefined) {
+        return null;
+      }
+      throw error;
+    }
   }
 
   // One page of the objects under `prefix`, in key order; `next` is the

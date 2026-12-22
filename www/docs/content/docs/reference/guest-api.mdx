@@ -186,7 +186,7 @@ A key travels as the `key` query parameter, because it may contain `/`, `?`, and
 | `GET /v1/buckets`                       | Lists the sandbox's buckets                                                                                |
 | `PUT /v1/buckets/NAME/objects?key=K`    | Writes the body as the object and returns it, once two of the three workers that keep it hold its bytes    |
 | `GET /v1/buckets/NAME/objects?key=K`    | Returns the object's bytes. Takes `range`, `if-match`, and `if-none-match`                                 |
-| `DELETE /v1/buckets/NAME/objects?key=K` | Deletes the object and returns it, or `null`. Takes `if_match` in the query or `if-match`                  |
+| `DELETE /v1/buckets/NAME/objects?key=K` | Deletes the object and returns it; a missing one is a 404 that names the `key`. Takes `if_match` in the query or `if-match` |
 | `GET /v1/buckets/NAME/head?key=K`       | Returns the object without its bytes                                                                       |
 | `POST /v1/buckets/NAME/copy`            | Writes `source_key` of `source_bucket` under `key`; no bytes move                                          |
 | `GET /v1/buckets/NAME/list`             | Returns `objects`, `prefixes`, and `next`. Takes `prefix`, `delimiter`, `after`, and `limit` (up to 1,000) |

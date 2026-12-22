@@ -247,7 +247,7 @@
     const remove = async (keys) => {
       for (const key of Array.isArray(keys) ? keys : [keys]) {
         const response = await send('DELETE', keyPath('objects', key));
-        if (!response.ok) throw await failed(response);
+        if (!response.ok && response.status !== 404) throw await failed(response);
       }
     };
 

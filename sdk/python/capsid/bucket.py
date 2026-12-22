@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from typing import IO, Any
 
 from capsid.constants import BUCKET_METADATA_PREFIX
+from capsid.errors import NotFound
 from capsid.guest import Client, _client, _request_id, _segment
 
 
@@ -147,13 +148,18 @@ class Bucket:
         request = {"request_id": str(uuid.uuid4()), "copy": copy}
         return Object._from(self._call("POST", "copy", body=request))
 
-    def delete(self, key: str, *, if_match: str | None = None) -> Object | None:
-        """Delete the object, and return what was deleted, if anything was."""
+    def remove(self, key: str, *, if_match: str | None = None) -> Object | None:
+        """Remove the object, and return what was removed, if anything was."""
         query = {"key": key}
         if if_match:
             query["if_match"] = if_match
-        deleted = self._call("DELETE", "objects", query)
-        return None if deleted is None else Object._from(deleted)
+        try:
+            return Object._from(self._call("DELETE", "objects", query))
+        except NotFound as error:
+            # The failure names the key when the object, not the bucket, is missing.
+            if "key" in error.details:
+                return None
+            raise
 
     def page(
         self,
