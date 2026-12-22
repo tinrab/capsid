@@ -980,8 +980,7 @@ impl ControllerStore {
             ));
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     pub fn list_relationships_on(

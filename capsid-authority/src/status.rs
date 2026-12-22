@@ -1,20 +1,16 @@
-use std::fmt;
-
+use capsid_core::named_enum;
 use capsid_raft::{MemberId, ServerState};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ControllerRole {
-    Leader,
-
-    Candidate,
-
-    Follower,
-
-    Learner,
-
-    Shutdown,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum ControllerRole {
+        Leader = "leader",
+        Candidate = "candidate",
+        Follower = "follower",
+        Learner = "learner",
+        Shutdown = "shutdown",
+    }
 }
 
 impl From<ServerState> for ControllerRole {
@@ -26,18 +22,6 @@ impl From<ServerState> for ControllerRole {
             ServerState::Learner => Self::Learner,
             ServerState::Shutdown => Self::Shutdown,
         }
-    }
-}
-
-impl fmt::Display for ControllerRole {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::Leader => "leader",
-            Self::Candidate => "candidate",
-            Self::Follower => "follower",
-            Self::Learner => "learner",
-            Self::Shutdown => "shutdown",
-        })
     }
 }
 

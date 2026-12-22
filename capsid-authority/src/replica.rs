@@ -103,12 +103,7 @@ impl Authority {
 impl Replica {
     #[cfg(test)]
     pub(crate) fn purged_index(&self) -> Option<u64> {
-        self.group
-            .raft
-            .metrics()
-            .borrow()
-            .purged
-            .map(|log_id| log_id.index)
+        self.group.metrics().purged.map(|log_id| log_id.index)
     }
 
     pub(crate) fn leader(&self) -> bool {
@@ -127,22 +122,12 @@ impl Replica {
     }
 
     fn leader_member(&self) -> Option<MemberId> {
-        let leader = self.group.raft.metrics().borrow().current_leader?;
+        let leader = self.group.metrics().current_leader?;
         (leader != self.member).then_some(leader)
     }
 
     fn leader_address(&self) -> Option<String> {
-        let metrics = self.group.raft.metrics().borrow().clone();
-        let leader = metrics.current_leader?;
-        (leader != self.member)
-            .then(|| {
-                metrics
-                    .membership_config
-                    .membership()
-                    .get_node(&leader)
-                    .map(|node| node.addr.clone())
-            })
-            .flatten()
+        self.group.address(self.leader_member()?)
     }
 }
 

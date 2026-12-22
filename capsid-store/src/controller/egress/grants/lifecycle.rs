@@ -275,8 +275,7 @@ impl ControllerStore {
             revoke_terminated(&tx, id, owner, now)?;
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 }
 

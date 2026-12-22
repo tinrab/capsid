@@ -42,22 +42,6 @@ pub(crate) fn label(path: &Path) -> Result<AuthorityEpoch> {
         .parse()
 }
 
-pub fn check_bound_epoch(controller: &Path, expected: &AuthorityEpoch) -> Result<()> {
-    let path = log_path(controller);
-    if !regular(&path)? {
-        return Err(StoreError::authority(
-            "bound controller log is missing; restore its accepted history before starting this node",
-        ));
-    }
-
-    if label(&path)? != *expected {
-        return Err(StoreError::authority(
-            "bound controller history differs from worker journal",
-        ));
-    }
-    Ok(())
-}
-
 pub fn check_recovery_projection(source: &Sqlite, controller: &Path) -> Result<()> {
     let path = log_path(controller);
     if !regular(&path)? {

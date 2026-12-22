@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     mem,
     path::{Path, PathBuf},
     pin::Pin,
@@ -14,7 +14,9 @@ use std::{
 
 use capsid_database::{Result, StoreError};
 use capsid_host::FileLock;
-use capsid_raft::{BasicNode, Command, MemberId, Outcome, Raft, ServerState, Timing, Transport};
+use capsid_raft::{
+    BasicNode, Command, MemberId, Metrics, Outcome, Raft, ServerState, Timing, Transport,
+};
 use tokio::{
     runtime,
     sync::watch,
@@ -58,6 +60,16 @@ pub(crate) enum Mode {
     Existing,
 
     Joining,
+}
+
+fn voters(metrics: &Metrics) -> BTreeSet<MemberId> {
+    metrics.membership_config.membership().voter_ids().collect()
+}
+
+// The term in which the member leads, as far as it knows.
+fn leading_term(metrics: &Metrics, member: MemberId) -> Option<u64> {
+    (metrics.current_leader == Some(member) && metrics.state == ServerState::Leader)
+        .then_some(metrics.current_term)
 }
 
 type ReadIndex = Pin<Box<dyn Future<Output = capsid_raft::Result<()>> + Send>>;
@@ -127,30 +139,14 @@ impl Group {
             if mode == Mode::Existing {
                 raft.wait(Some(STARTUP))
                     .metrics(
-                        |metrics| {
-                            metrics
-                                .membership_config
-                                .membership()
-                                .voter_ids()
-                                .next()
-                                .is_some()
-                        },
+                        |metrics| !voters(metrics).is_empty(),
                         "controller membership",
                     )
                     .await
                     .map_err(capsid_raft::Error::Wait)?;
             }
 
-            let sole = || {
-                let voters: Vec<_> = raft
-                    .metrics()
-                    .borrow()
-                    .membership_config
-                    .membership()
-                    .voter_ids()
-                    .collect();
-                voters == [member]
-            };
+            let sole = || voters(&raft.metrics().borrow()) == BTreeSet::from([member]);
             match mode {
                 Mode::Fresh => {
                     capsid_raft::initialize(
@@ -199,6 +195,25 @@ impl Group {
             stopping: watch::Sender::new(None),
             _lock: lock,
         })
+    }
+
+    pub(crate) fn metrics(&self) -> Metrics {
+        self.raft.metrics().borrow().clone()
+    }
+
+    pub(crate) fn voters(&self) -> BTreeSet<MemberId> {
+        voters(&self.raft.metrics().borrow())
+    }
+
+    // The address the other members reach the member at.
+    pub(crate) fn address(&self, member: MemberId) -> Option<String> {
+        self.raft
+            .metrics()
+            .borrow()
+            .membership_config
+            .membership()
+            .get_node(&member)
+            .map(|node| node.addr.clone())
     }
 
     pub(crate) fn leading(&self) -> watch::Receiver<bool> {
@@ -265,10 +280,7 @@ impl Group {
     }
 
     pub(crate) fn claimed_term(&self, member: MemberId) -> Option<u64> {
-        let metrics = self.raft.metrics();
-        let metrics = metrics.borrow();
-        (metrics.current_leader == Some(member) && metrics.state == ServerState::Leader)
-            .then_some(metrics.current_term)
+        leading_term(&self.raft.metrics().borrow(), member)
     }
 
     pub(crate) fn confirm(&self, term: u64) -> bool {
@@ -341,11 +353,7 @@ async fn follow(
 ) {
     let mut metrics = raft.metrics();
     loop {
-        let claimed = {
-            let metrics = metrics.borrow_and_update();
-            (metrics.current_leader == Some(member) && metrics.state == ServerState::Leader)
-                .then_some(metrics.current_term)
-        };
+        let claimed = leading_term(&metrics.borrow_and_update(), member);
         let value = match claimed {
             Some(term) if confirmed.load(Ordering::Acquire) == term => true,
             Some(term) => {

@@ -37,6 +37,8 @@ pub type MemberId = u64;
 
 pub type Raft = openraft::Raft<TypeConfig>;
 
+pub type Metrics = openraft::RaftMetrics<MemberId, BasicNode>;
+
 // A member that installs a snapshot writes every database to disk first. One
 // that runs out of time starts over, and never catches up.
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(30);

@@ -305,8 +305,7 @@ impl ControllerStore {
     pub fn cancel_queue_retirement(&mut self, workload: WorkloadId, reason: &str) -> Result<()> {
         let tx = self.connection.write()?;
         supersede(&tx, workload, reason)?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     pub fn find_autoscale_queue(&self, workload: WorkloadId) -> Result<State> {
@@ -451,8 +450,7 @@ impl ControllerStore {
             },
         });
         put(&tx, current.id, &state)?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     pub fn reconcile_queue_retirement(
