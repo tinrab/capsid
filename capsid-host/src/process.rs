@@ -15,6 +15,7 @@ use rustix::{
     thread::{self, LinkNameSpaceType},
     time::{self, ClockId},
 };
+use serde::{Deserialize, Serialize};
 
 use crate::{
     boot_time::BootTime,
@@ -38,6 +39,30 @@ const OWN_NAMESPACES: &str = "/proc/self/ns";
 
 pub fn boot_id() -> io::Result<BootId> {
     Ok(BootId::new(procfs::boot_id()?.to_string()))
+}
+
+// A process and the boot it started on. After a reboot another process may have
+// the same identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessOnBoot {
+    #[serde(flatten)]
+    pub process: ProcessIdentity,
+
+    pub boot: BootId,
+}
+
+impl ProcessOnBoot {
+    pub fn current() -> Result<Self> {
+        Ok(Self {
+            process: process_identity(process::getpid().as_raw_pid().unsigned_abs())?,
+            boot: boot_id()?,
+        })
+    }
+
+    // Whether the process still runs, on a host whose current boot is `boot`.
+    pub fn is_live(&self, boot: &BootId) -> Result<bool> {
+        Ok(self.boot == *boot && process_is_live(&self.process)?)
+    }
 }
 
 pub fn process_identity(pid: u32) -> Result<ProcessIdentity> {
@@ -231,6 +256,16 @@ mod tests {
     use rustix::{io::Errno, process};
 
     use super::*;
+
+    #[test]
+    fn test_a_process_is_live_only_on_its_own_boot() -> Result {
+        let current = ProcessOnBoot::current()?;
+        assert!(current.is_live(&boot_id()?)?);
+        assert!(!current.is_live(&"another-boot".into())?);
+        let stored = serde_json::to_vec(&current)?;
+        assert_eq!(serde_json::from_slice::<ProcessOnBoot>(&stored)?, current);
+        Ok(())
+    }
 
     #[test]
     fn test_termination_inspection_failure_does_not_certify_a_live_process_dead() -> Result {

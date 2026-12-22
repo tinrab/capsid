@@ -2,17 +2,14 @@ use std::{
     fmt::Display,
     fs::{self, File},
     path::PathBuf,
-    process, str, thread,
+    str, thread,
     time::Duration,
 };
 
 use capsid_core::Category;
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
-use capsid_model::{
-    AttemptId, ProcessIdentity, RequestId, TransferId, WorkloadId,
-    time::{BootId, UnixMillis},
-};
+use capsid_host::{ProcessOnBoot, StateRoot};
+use capsid_model::{AttemptId, RequestId, TransferId, WorkloadId, time::UnixMillis};
 use serde::Serialize;
 use tokio::task;
 
@@ -43,9 +40,7 @@ struct Reached {
     #[serde(flatten)]
     record: Record,
 
-    process: ProcessIdentity,
-
-    host_boot_id: BootId,
+    process: ProcessOnBoot,
 }
 
 pub trait Subject: Display {
@@ -102,8 +97,7 @@ impl Fault {
     fn reach(&self, record: Record) -> Result<()> {
         let reached = Reached {
             record,
-            process: capsid_host::process_identity(process::id())?,
-            host_boot_id: capsid_host::boot_id()?,
+            process: ProcessOnBoot::current()?,
         };
         Ok(capsid_host::atomic_json(&self.reached(), &reached)?)
     }

@@ -235,13 +235,9 @@ pub(crate) fn listening(address: &str) -> Result<bool> {
 // Loads the lease for a helper process and checks that the supervisor that
 // spawned it still owns it, from inside the supervisor's namespace.
 pub fn owned_lease(root: &StateRoot, attempt: AttemptId) -> Result<LeaseRecord> {
-    let lease = LeaseRecord::read(&root.attempt(attempt))?
-        .ok_or_else(|| Error::not_found("network lease is missing"))?;
-    if lease.attempt != attempt
-        || lease.host_boot_id != capsid_host::boot_id()?
-        || !capsid_host::bind_to_owner(&lease.supervisor)?
-        || namespace(THREAD_NAMESPACE)?
-            != namespace(&format!("/proc/{}/ns/net", lease.supervisor.pid))?
+    let lease = LeaseRecord::of_helper(root, attempt)?;
+    if namespace(THREAD_NAMESPACE)?
+        != namespace(&format!("/proc/{}/ns/net", lease.supervisor.process.pid))?
     {
         return Err(Error::denied("network helper supervisor ownership changed"));
     }

@@ -1,6 +1,7 @@
 use capsid_core::testing::Result;
 
 use super::*;
+use crate::{Resources, RunSpec};
 
 #[test]
 fn test_rejects_ambiguous_names_ports_and_duplicates() -> Result {
@@ -196,5 +197,29 @@ fn test_callers_name_a_workload_or_an_instance_of_a_providing_attachment() -> Re
     assert!(attachment.admits(&web, Some("web")));
     attachment.callers.clear();
     assert!(attachment.admits(&web, None));
+    Ok(())
+}
+
+#[test]
+fn test_published_and_provided_ports_share_one_limit() -> Result {
+    let mut run: RunSpec = serde_json::from_value(serde_json::json!({
+        "name": "ports",
+        "image": "hello",
+        "resources": Resources::default(),
+        "private_network": { "network": NetworkId::new(), "provide": ["db:5432"] },
+    }))?;
+    run.launch.published_ports = (1..=16)
+        .map(|n| format!("{}:{}", 10000 + n, 20000 + n).parse())
+        .collect::<Result<_, _>>()?;
+    assert!(run.validate().is_err());
+
+    run.launch.published_ports[0].guest_port = 5432.try_into()?;
+    run.validate()?;
+    let ports = tcp_ports(
+        &run.launch.published_ports,
+        &run.launch.exposed_ports,
+        run.launch.private_network.as_ref(),
+    )?;
+    assert_eq!(ports.len(), 16);
     Ok(())
 }

@@ -160,8 +160,8 @@ pub fn run_guard(root: &StateRoot, id: PreparationId) -> Result<()> {
     if config.storage_version != versions::PREPARATION_STORAGE
         || config.id != id
         || config.host_boot_id != capsid_host::boot_id()?
-        || directory.status().exists()
-        || directory.guard().exists()
+        || directory.status().try_exists()?
+        || directory.guard().try_exists()?
     {
         return Err(Error::internal(
             "preparation guard identity is stale or already claimed",
@@ -305,6 +305,7 @@ pub(crate) fn observe(
     boot: &BootId,
 ) -> Result<Option<Observation>> {
     let receipts = Receipts {
+        root,
         directory: root.preparation(id),
         id,
         attempt,
@@ -333,7 +334,8 @@ pub(crate) fn observe(
     let record = receipts.final_record(&record)?;
     let snapshot = receipts.snapshot()?;
     if let Some(snapshot) = &snapshot
-        && (record.worker.as_ref() != Some(&snapshot.supervisor) || snapshot.host_boot_id != *boot)
+        && (record.worker.as_ref() != Some(&snapshot.supervisor.process)
+            || snapshot.supervisor.boot != *boot)
     {
         return Err(Error::internal(
             "preparation guard and worker identities disagree",
@@ -354,13 +356,14 @@ pub(crate) fn observe(
     }))
 }
 
-struct Receipts {
+struct Receipts<'a> {
+    root: &'a StateRoot,
     directory: PreparationDir,
     id: PreparationId,
     attempt: AttemptId,
 }
 
-impl Receipts {
+impl Receipts<'_> {
     fn record_if_present(&self) -> Result<Option<Record>> {
         let Some(record) = capsid_host::read_record_optional::<Record>(&self.directory.guard())?
         else {
@@ -397,15 +400,7 @@ impl Receipts {
     }
 
     fn snapshot(&self) -> Result<Option<Snapshot>> {
-        match capsid_host::read_json_optional::<Snapshot>(&self.directory.status())? {
-            Some(snapshot) if snapshot.id == self.id && snapshot.attempt == self.attempt => {
-                Ok(Some(snapshot))
-            }
-            Some(_) => Err(Error::internal(
-                "preparation worker snapshot identity mismatch",
-            )),
-            None => Ok(None),
-        }
+        Snapshot::load(self.root, self.id, self.attempt)
     }
 
     fn terminate_worker(&self, worker: &ProcessIdentity) -> Result<()> {
@@ -417,7 +412,7 @@ impl Receipts {
         let Some(latest) = self.snapshot()? else {
             return Ok(());
         };
-        if latest.supervisor != *worker {
+        if latest.supervisor.process != *worker {
             return Err(Error::internal("preparation worker changed"));
         }
 
@@ -449,6 +444,7 @@ pub fn recovery_blockers(root: &StateRoot) -> Result<Vec<(PreparationId, Blocker
         capsid_host::require_regular_file(&path)?;
         let record: Record = capsid_host::read_record(&path)?;
         let receipts = Receipts {
+            root,
             directory: root.preparation(id),
             id,
             attempt: record.attempt,

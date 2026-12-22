@@ -1,16 +1,12 @@
-use std::{
-    path::PathBuf,
-    process::{self, Child, Command},
-};
+use std::path::PathBuf;
 
-use capsid_attempt::{ProcessState, spawn_recorded};
 use capsid_core::files;
 use capsid_error::{Error, Result};
 use capsid_host::{FileLock, StateRoot};
 use capsid_model::{AttemptId, volume::Ownership};
 
 use crate::record::{
-    Disk, GroupPhase, Holder, Owner, Record, State, lock_path, read_group, read_record, record_path,
+    Disk, GroupPhase, Holder, Record, State, lock_path, read_group, read_record, record_path,
 };
 
 pub struct DiskLease {
@@ -27,33 +23,16 @@ impl DiskLease {
         };
         let boot = capsid_host::boot_id()?;
         let available = record.state.available(root, &boot, disk)?;
-        let (owner, phase) = match record.state {
-            State::Available => return Ok(Ownership::Available),
+        let owner = match record.state {
             State::Removed => return Ok(Ownership::Removed),
-            State::Reserved { owner } => (owner, GroupPhase::Reserved),
-            State::Starting { owner } => (owner, GroupPhase::Starting),
-            State::Running { owner, process } => (owner, GroupPhase::Running { process }),
-            State::Grouped { owner } => {
-                if owner.host_boot_id != boot {
-                    return Ok(Ownership::Available);
-                }
-
-                let group = read_group(root, &owner)?;
-                group.check(&owner, disk)?;
-                (group.owner, group.phase)
-            }
+            State::Grouped { owner } if !available => owner,
+            State::Available | State::Grouped { .. } => return Ok(Ownership::Available),
         };
-        if owner.host_boot_id != boot {
-            return Ok(Ownership::Available);
-        }
-
+        let group = read_group(root, &owner)?;
+        group.check(&owner, disk)?;
         let attempt = owner.attempt;
-        if available {
-            return Ok(Ownership::Available);
-        }
-
-        let supervisor_live = owner.live(&boot)?;
-        Ok(match phase {
+        let supervisor_live = owner.supervisor.is_live(&boot)?;
+        Ok(match group.phase {
             GroupPhase::Reserved | GroupPhase::Formatting { .. } if supervisor_live => {
                 Ownership::Reserved { attempt }
             }
@@ -77,15 +56,10 @@ impl DiskLease {
         };
         match &record.state {
             State::Available | State::Removed => Ok(true),
-            State::Reserved { owner }
-            | State::Starting { owner }
-            | State::Running { owner, .. }
-            | State::Grouped { owner }
-                if owner.attempt == attempt =>
-            {
+            State::Grouped { owner } if owner.attempt == attempt => {
                 record.state.available(root, &capsid_host::boot_id()?, disk)
             }
-            _ => Ok(false),
+            State::Grouped { .. } => Ok(false),
         }
     }
 
@@ -124,29 +98,6 @@ impl DiskLease {
         })
     }
 
-    pub fn acquire(root: &StateRoot, disk: Disk, attempt: AttemptId) -> Result<Self> {
-        let mut lease = Self::locked(root, disk)?;
-        if matches!(lease.record.state, State::Removed) {
-            return Err(Error::not_found(
-                "disk was removed and cannot be attached again",
-            ));
-        }
-
-        let boot = capsid_host::boot_id()?;
-        if !lease.record.state.available(root, &boot, disk)? {
-            return Err(busy(disk));
-        }
-
-        lease.save(State::Reserved {
-            owner: Owner {
-                attempt,
-                host_boot_id: boot,
-                supervisor: capsid_host::process_identity(process::id())?,
-            },
-        })?;
-        Ok(lease)
-    }
-
     pub(crate) fn save(&mut self, state: State) -> Result<()> {
         // Retain the stricter in-memory state if syncing its replacement fails.
         // Callers must stop on an error rather than starting external work.
@@ -154,39 +105,6 @@ impl DiskLease {
         capsid_host::atomic_json(&self.path, &record)?;
         self.record = record;
         Ok(())
-    }
-
-    pub fn spawn(&mut self, command: &mut Command) -> Result<Child> {
-        let State::Reserved { owner } = &self.record.state else {
-            return Err(Error::internal("disk lease is not reserved for launch"));
-        };
-        let owner = owner.clone();
-        spawn_recorded(command, |launch| {
-            self.save(match launch {
-                ProcessState::Starting => State::Starting {
-                    owner: owner.clone(),
-                },
-                ProcessState::NotStarted => State::Reserved {
-                    owner: owner.clone(),
-                },
-                ProcessState::Running { process } => State::Running {
-                    owner: owner.clone(),
-                    process,
-                },
-                ProcessState::Exited { .. } => State::Available,
-            })
-        })
-    }
-
-    pub fn release(&mut self) -> Result<()> {
-        match &self.record.state {
-            State::Available | State::Reserved { .. } => {}
-            State::Running { owner, process }
-                if owner.host_boot_id != capsid_host::boot_id()?
-                    || !capsid_host::process_is_live(process)? => {}
-            _ => return Err(busy(self.record.disk)),
-        }
-        self.save(State::Available)
     }
 
     // Lets a disk that was removed be made again, once nothing that used the old

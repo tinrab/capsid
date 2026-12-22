@@ -28,9 +28,9 @@ fn test_network_memory_is_reserved_until_termination_proof_and_stays_released() 
     assert_eq!(reserved_memory_mib(&private)? - public, 64);
 
     let mut process = TestProcess(Command::new("sleep").arg("30").spawn()?);
-    snapshot.supervisor = capsid_host::process_identity(process.0.id())?;
+    snapshot.supervisor.process = capsid_host::process_identity(process.0.id())?;
     snapshot.runtime = ProcessState::Running {
-        process: snapshot.supervisor.clone(),
+        process: snapshot.supervisor.process.clone(),
     };
     snapshot.observed = ObservedState::Stopped {
         outcome: Some(capsid_protocol::ExitOutcome::Code(0)),
@@ -98,7 +98,7 @@ fn test_unknown_outcome_releases_resources_only_after_actual_termination_proof()
         let directory = worker.root.attempt(instance.attempt);
         if let Some(vmm) = vmm {
             if matches!(vmm, ProcessState::Running { .. }) {
-                snapshot.supervisor = capsid_host::process_identity(process::id())?;
+                snapshot.supervisor.process = capsid_host::process_identity(process::id())?;
             }
             snapshot.runtime = vmm;
             capsid_host::atomic_json(&directory.status(), &snapshot)?;
@@ -110,7 +110,7 @@ fn test_unknown_outcome_releases_resources_only_after_actual_termination_proof()
                 instance: instance.id,
                 attempt: instance.attempt,
                 host_boot_id: worker.boot.clone(),
-                supervisor: Some(snapshot.supervisor.clone()),
+                supervisor: Some(snapshot.supervisor.process.clone()),
                 observed: snapshot.observed.clone(),
                 cleanup: CleanupState::Pending,
             })?;
@@ -280,7 +280,7 @@ fn test_lost_supervisor_does_not_erase_a_confirmed_exit_from_the_worker_journal(
     let (_files, mut worker, _controller, instance, mut snapshot) =
         uncreated_attempt(Default::default())?;
     snapshot.runtime = ProcessState::Running {
-        process: snapshot.supervisor.clone(),
+        process: snapshot.supervisor.process.clone(),
     };
     snapshot.observed = ObservedState::Stopped {
         outcome: Some(capsid_protocol::ExitOutcome::Code(7)),

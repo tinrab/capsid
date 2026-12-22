@@ -56,7 +56,7 @@ pub(crate) fn command(state: &StateRoot, attempt: AttemptId) -> Command {
 }
 
 pub fn run_unpack(state: &StateRoot, attempt: AttemptId) -> Result<()> {
-    let config = read_config(state, attempt)?;
+    let config = SupervisorConfig::load(state, attempt)?;
     let image = image::container_image(state, &config.spec.image)?;
     let staging = state.instance(config.instance).host_root_staging();
     Ok(host::unpack(
@@ -80,7 +80,7 @@ pub fn run_launch(state: &StateRoot, attempt: AttemptId) -> Result<()> {
 }
 
 pub fn run_init(state: &StateRoot, attempt: AttemptId) -> Result<()> {
-    let config = read_config(state, attempt)?;
+    let config = SupervisorConfig::load(state, attempt)?;
     let sandbox = Sandbox::of(
         state,
         config.instance,
@@ -88,16 +88,6 @@ pub fn run_init(state: &StateRoot, attempt: AttemptId) -> Result<()> {
         settings(&config)?,
     );
     match host::init(&sandbox)? {}
-}
-
-pub(crate) fn read_config(state: &StateRoot, attempt: AttemptId) -> Result<SupervisorConfig> {
-    let config: SupervisorConfig = capsid_host::read_json(&state.attempt(attempt).supervisor())?;
-    if config.attempt != attempt {
-        return Err(Error::internal(
-            "supervisor config has the wrong attempt identity",
-        ));
-    }
-    Ok(config)
 }
 
 fn settings(config: &SupervisorConfig) -> Result<&Host> {

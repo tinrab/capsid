@@ -52,7 +52,7 @@ pub fn capture(root: &StateRoot, volume: &Volume, backup: BackupId) -> Result<()
         ));
     };
 
-    let config: SupervisorConfig = capsid_host::read_json(&root.attempt(attempt).supervisor())?;
+    let config = SupervisorConfig::load(root, attempt)?;
     if matches!(config.runtime, RuntimeConfig::Docker(_)) {
         return Err(Error::unsupported(
             "a volume that a docker container mounts cannot be backed up",

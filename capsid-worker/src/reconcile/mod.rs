@@ -171,7 +171,7 @@ impl Worker {
 
     pub(crate) fn reconcile_one(&mut self, instance: &Instance, all: &[Instance]) -> Result<()> {
         let directory = self.root.attempt(instance.attempt);
-        let snapshot = self.recovered_snapshot(instance, &directory)?;
+        let snapshot = self.recovered_snapshot(instance)?;
         let mut journal = self.journal.get(instance.attempt)?;
         if journal
             .as_ref()
@@ -192,7 +192,7 @@ impl Worker {
         }
 
         if let Some(snapshot) = &snapshot
-            && snapshot.host_boot_id == self.boot
+            && snapshot.supervisor.boot == self.boot
         {
             self.adopt(instance, &directory, snapshot, journal.as_ref())?;
         }
@@ -223,7 +223,7 @@ impl Worker {
         // The supervisor tells the guest of a stop that waits for its answer.
         if let Some(handover) = &instance.handover
             && snapshot.is_some()
-            && !directory.handover().exists()
+            && !directory.handover().try_exists()?
         {
             capsid_host::atomic_json(&directory.handover(), handover)?;
         }
@@ -235,47 +235,20 @@ impl Worker {
         self.start(instance, all, &directory, snapshot.as_ref())
     }
 
-    fn recovered_snapshot(
-        &self,
-        instance: &Instance,
-        directory: &AttemptDir,
-    ) -> Result<Option<Snapshot>> {
-        let snapshot = match capsid_host::read_json_optional::<Snapshot>(&directory.status())? {
-            Some(value)
-                if value.attempt == instance.attempt
-                    && value.schema_version == versions::STATE_RECORD =>
-            {
-                Some(value)
-            }
-            Some(_) => {
-                return Err(Error::internal(
-                    "supervisor snapshot identity does not match",
-                ));
-            }
-            None => None,
+    fn recovered_snapshot(&self, instance: &Instance) -> Result<Option<Snapshot>> {
+        let Some(observed) = Snapshot::load(&self.root, instance.attempt)? else {
+            return Ok(None);
         };
-        Ok(
-            if let Some(observed) = &snapshot
-                && observed.host_boot_id == self.boot
-                && !capsid_host::process_is_live(&observed.supervisor)?
-            {
-                let final_snapshot: Snapshot = capsid_host::read_json(&directory.status())?;
-                if final_snapshot.attempt != observed.attempt
-                    || final_snapshot.supervisor != observed.supervisor
-                    || final_snapshot.host_boot_id != observed.host_boot_id
-                    || final_snapshot.schema_version != versions::STATE_RECORD
-                {
-                    return Err(Error::internal(
-                        "supervisor snapshot changed owners during recovery",
-                    ));
-                }
+        if observed.supervisor.boot != self.boot || observed.supervisor.is_live(&self.boot)? {
+            return Ok(Some(observed));
+        }
 
-                disk::recover_formatter(&self.root, instance.id, &final_snapshot)?;
-                Some(final_snapshot)
-            } else {
-                snapshot
-            },
-        )
+        // A dead supervisor writes nothing more, so this one is its last.
+        let last = Snapshot::load(&self.root, instance.attempt)?
+            .filter(|last| last.supervisor == observed.supervisor)
+            .ok_or_else(|| Error::corrupt("supervisor snapshot changed owners during recovery"))?;
+        disk::recover_formatter(&self.root, instance.id, &last)?;
+        Ok(Some(last))
     }
 
     // Returns whether the instance needs no further reconciliation this pass.
@@ -320,17 +293,17 @@ impl Worker {
         // unknown result for a run that finished.
         let reread;
         let snapshot = if !matches!(snapshot.runtime, ProcessState::Exited { .. })
-            && !capsid_host::process_is_live(&snapshot.supervisor)?
+            && !snapshot.supervisor.is_live(&self.boot)?
         {
-            reread = self.recovered_snapshot(instance, directory)?;
+            reread = self.recovered_snapshot(instance)?;
             reread
                 .as_ref()
-                .filter(|current| current.host_boot_id == self.boot)
+                .filter(|current| current.supervisor.boot == self.boot)
                 .unwrap_or(snapshot)
         } else {
             snapshot
         };
-        if !capsid_host::process_is_live(&snapshot.supervisor)?
+        if !snapshot.supervisor.is_live(&self.boot)?
             && matches!(snapshot.runtime, ProcessState::Running { .. })
         {
             // A dead supervisor cannot enforce guest/network lifetime.
@@ -348,7 +321,7 @@ impl Worker {
                 snapshot.observed,
                 ObservedState::Stopped { .. } | ObservedState::Failed { .. }
             )
-            && (!capsid_host::process_is_live(&snapshot.supervisor)? || !owned_service)
+            && (!snapshot.supervisor.is_live(&self.boot)? || !owned_service)
         {
             ObservedState::Unknown {
                 reason: "supervisor or service ownership could not be established before confirming VMM termination"
@@ -362,7 +335,7 @@ impl Worker {
             instance: instance.id,
             attempt: instance.attempt,
             host_boot_id: self.boot.clone(),
-            supervisor: Some(snapshot.supervisor.clone()),
+            supervisor: Some(snapshot.supervisor.process.clone()),
             observed: observed.clone(),
             cleanup: journal.map_or(CleanupState::Pending, |record| record.cleanup),
         })?;
@@ -425,7 +398,7 @@ impl Worker {
         snapshot: Option<&Snapshot>,
         terminated: bool,
     ) -> Result<()> {
-        if !terminated && directory.supervisor().exists() {
+        if !terminated && directory.supervisor().try_exists()? {
             self.stop(instance, directory)?;
         }
 
@@ -433,7 +406,7 @@ impl Worker {
             return self.stop(instance, directory);
         }
 
-        if !terminated && snapshot.is_none() && directory.launch_intent().exists() {
+        if !terminated && snapshot.is_none() && directory.launch_intent().try_exists()? {
             self.retry_bootstrap(instance)?;
             return Ok(());
         }
@@ -511,7 +484,7 @@ impl Worker {
             // A lookup hands a key out once, so one that waits for admission
             // keeps the key it was handed.
             let sealed = Sealed::Checkpoint(source.checkpoint);
-            if !directory.launch_intent().exists()
+            if !directory.launch_intent().try_exists()?
                 && !keys::is_handed_over(&self.root, instance.attempt, sealed)?
             {
                 let request = KeyRequest {
@@ -530,7 +503,7 @@ impl Worker {
             }
         }
 
-        if directory.launch_intent().exists() {
+        if directory.launch_intent().try_exists()? {
             if snapshot.is_none() {
                 self.retry_bootstrap(instance)?;
             }
@@ -633,7 +606,7 @@ impl Worker {
         directory: &AttemptDir,
         error: &Error,
     ) -> Result<()> {
-        if error.is_busy() && !directory.launch_intent().exists() {
+        if error.is_busy() && !directory.launch_intent().try_exists()? {
             let pending = ObservedState::Pending {
                 stage: StartupStage::Preparation,
                 reason: Some(
@@ -650,7 +623,7 @@ impl Worker {
         }
 
         // No launch is replayed after an uncertain external process-creation response.
-        let observed = if directory.launch_intent().exists() {
+        let observed = if directory.launch_intent().try_exists()? {
             ObservedState::Unknown {
                 reason: reason::truncate(&format!("launch did not complete: {}", error.report())),
             }
@@ -667,11 +640,7 @@ impl Worker {
     }
 
     pub fn live(&self, snapshot: Option<&Snapshot>) -> Result<bool> {
-        let Some(snapshot) = snapshot else {
-            return Ok(false);
-        };
-        Ok(snapshot.host_boot_id == self.boot
-            && (snapshot.live(&self.boot)? || snapshot.runtime.is_live()?))
+        snapshot.map_or(Ok(false), |snapshot| snapshot.live(&self.boot))
     }
 
     pub(crate) fn service_owns(&self, instance: &Instance, snapshot: &Snapshot) -> Result<bool> {
@@ -686,7 +655,7 @@ impl Worker {
             return Ok(false);
         };
         let cgroup = units.control_group(instance.attempt);
-        if unit.main_pid != Some(snapshot.supervisor.pid)
+        if unit.main_pid != Some(snapshot.supervisor.process.pid)
             || unit.control_group.as_ref() != Some(&cgroup)
             || !unit.is_running()
         {

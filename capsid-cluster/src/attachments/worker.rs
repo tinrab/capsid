@@ -19,7 +19,7 @@ use capsid_durable_storage::{Shards, Turn};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::Streams;
 use capsid_host::{
-    AttemptDir, StateRoot,
+    StateRoot,
     net::{self, write_frame},
 };
 use capsid_ledger_storage::Ledgers;
@@ -210,8 +210,8 @@ pub enum Prepared {
     },
 }
 
-fn ended(directory: &AttemptDir) -> Result<bool> {
-    let snapshot: Option<Snapshot> = capsid_host::read_json_optional(&directory.status())?;
+fn ended(root: &StateRoot, attempt: AttemptId) -> Result<bool> {
+    let snapshot = Snapshot::load(root, attempt)?;
     Ok(snapshot.is_some_and(|snapshot| {
         matches!(
             snapshot.observed,
@@ -293,7 +293,7 @@ pub fn prepare(root: &StateRoot, session: WorkerSession, ticket: &Ticket) -> Res
         let deadline = Instant::now() + Duration::from_millis(wait_ms).min(MAX_LOG_WAIT);
         loop {
             // Read before the log, so an attempt that ends has all its output.
-            let ended = ended(&directory)?;
+            let ended = ended(root, target.attempt)?;
             // An attempt that has not started its application has no output yet.
             let log = capsid_host::read_json_optional::<RetainedLog>(
                 &directory.join(stream.file_name()),
@@ -334,15 +334,13 @@ pub fn prepare(root: &StateRoot, session: WorkerSession, ticket: &Ticket) -> Res
         ));
     }
 
-    let snapshot: Snapshot = capsid_host::read_json(&directory.status())?;
-    if snapshot.attempt != target.attempt
-        || snapshot.host_boot_id != capsid_host::boot_id()?
-        || !capsid_host::process_is_live(&snapshot.supervisor)?
-    {
-        return Err(Error::busy("attachment VM supervisor is not live"));
+    let not_live = || Error::busy("attachment VM supervisor is not live");
+    let snapshot = Snapshot::load(root, target.attempt)?.ok_or_else(not_live)?;
+    if !snapshot.supervisor.is_live(&capsid_host::boot_id()?)? {
+        return Err(not_live());
     }
 
-    let config: SupervisorConfig = capsid_host::read_json(&directory.supervisor())?;
+    let config = SupervisorConfig::load(root, target.attempt)?;
     let running = Running {
         root,
         ticket,

@@ -5,7 +5,7 @@ use std::{
 
 use capsid_attempt::{DiskClaimState, ProcessState, Snapshot};
 use capsid_core::{Category, files, testing::Result};
-use capsid_host::StateRoot;
+use capsid_host::{ProcessOnBoot, StateRoot};
 use capsid_model::{
     AttemptId, InstanceId, ObservedState, ProcessIdentity, StartupStage, VolumeId, versions,
     volume::Ownership,
@@ -13,16 +13,18 @@ use capsid_model::{
 
 use crate::{
     DiskClaims, DiskLease, collect_attempt, preparation_terminated,
-    record::{Disk, GroupPhase, GroupRecord, Owner, Record, State, group_path, record_path},
+    record::{Disk, GroupPhase, GroupRecord, Owner, State, group_path},
 };
 
 fn departed_owner() -> io::Result<Owner> {
     Ok(Owner {
         attempt: AttemptId::new(),
-        host_boot_id: capsid_host::boot_id()?,
-        supervisor: ProcessIdentity {
-            pid: process::id(),
-            start_ticks: 0,
+        supervisor: ProcessOnBoot {
+            process: ProcessIdentity {
+                pid: process::id(),
+                start_ticks: 0,
+            },
+            boot: capsid_host::boot_id()?,
         },
     })
 }
@@ -60,30 +62,6 @@ fn test_stale_reserved_group_cannot_hide_a_formatter_published_before_parent_dea
 }
 
 #[test]
-fn test_stale_single_disk_reservation_cannot_hide_its_live_child() -> Result {
-    let root = tempfile::tempdir()?;
-    let state = StateRoot::new(root.path());
-    let disk = Disk::Volume(VolumeId::new());
-    let owner = departed_owner()?;
-    let stale = State::Reserved {
-        owner: owner.clone(),
-    };
-    files::private_directory(&state.disk_leases())?;
-    capsid_host::atomic_json(
-        &record_path(&state, disk),
-        &Record::new(
-            disk,
-            State::Running {
-                owner,
-                process: capsid_host::process_identity(process::id())?,
-            },
-        ),
-    )?;
-    assert!(!stale.available(&state, &capsid_host::boot_id()?, disk)?);
-    Ok(())
-}
-
-#[test]
 fn test_missing_claimed_receipt_is_not_equivalent_to_never_authorizing_preparation() -> Result {
     let root = tempfile::tempdir()?;
     let state = StateRoot::new(root.path());
@@ -92,7 +70,6 @@ fn test_missing_claimed_receipt_is_not_equivalent_to_never_authorizing_preparati
     let mut snapshot = Snapshot {
         schema_version: versions::STATE_RECORD,
         attempt: owner.attempt,
-        host_boot_id: owner.host_boot_id,
         supervisor: owner.supervisor,
         runtime: ProcessState::NotStarted,
         disk_claims: DiskClaimState::Claimed,
@@ -119,7 +96,7 @@ fn test_historical_receipts_are_retired_without_erasing_a_new_live_owner() -> Re
     assert!(collect_attempt(&state, attempt).is_err());
     let old_path = old.path.clone();
     let old_owner = old.record.owner.clone();
-    old.record.owner.supervisor.start_ticks = 0;
+    old.record.owner.supervisor.process.start_ticks = 0;
     let dead_owner = old.record.owner.clone();
     let dead_path = group_path(&state, &dead_owner);
     capsid_host::atomic_json(&dead_path, &old.record)?;
@@ -150,7 +127,7 @@ fn test_historical_receipt_collection_clears_old_disk_references_before_unlinkin
     let mut old = DiskClaims::acquire(&state, vec![disk], attempt)?;
     old.release()?;
     let old_path = old.path.clone();
-    old.record.owner.supervisor.start_ticks = 0;
+    old.record.owner.supervisor.process.start_ticks = 0;
     let path = group_path(&state, &old.record.owner);
     capsid_host::atomic_json(&path, &old.record)?;
     old.leases[0].save(State::Grouped {
@@ -161,7 +138,7 @@ fn test_historical_receipt_collection_clears_old_disk_references_before_unlinkin
     collect_attempt(&state, attempt)?;
     collect_attempt(&state, attempt)?;
     assert!(!path.exists());
-    let mut next = DiskLease::acquire(&state, disk, AttemptId::new())?;
+    let mut next = DiskClaims::acquire(&state, vec![disk], AttemptId::new())?;
     next.release()?;
     Ok(())
 }
@@ -173,6 +150,13 @@ impl Drop for ChildGuard {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+fn running(child: &ChildGuard) -> Result<ProcessOnBoot> {
+    Ok(ProcessOnBoot {
+        process: capsid_host::process_identity(child.0.id())?,
+        boot: capsid_host::boot_id()?,
+    })
 }
 
 fn sleeping() -> Command {
@@ -205,7 +189,7 @@ fn test_one_process_receipt_fences_every_disk_after_group_handles_are_lost() -> 
             DiskLease::ownership(&state, *disk)?,
             Ownership::Running { attempt }
         );
-        assert!(DiskLease::acquire(&state, *disk, AttemptId::new()).is_err());
+        assert!(DiskClaims::acquire(&state, vec![*disk], AttemptId::new()).is_err());
         assert!(DiskLease::begin_removal(&state, *disk).is_err());
         assert!(!DiskLease::owner_terminated(&state, *disk, attempt)?);
     }
@@ -227,9 +211,9 @@ fn test_a_failed_partial_group_claim_leaves_no_reservation_and_duplicate_disks_a
     let state = StateRoot::new(root.path());
     let private = Disk::Instance(InstanceId::new());
     let volume = Disk::Volume(VolumeId::new());
-    let mut held = DiskLease::acquire(&state, volume, AttemptId::new())?;
+    let mut held = DiskClaims::acquire(&state, vec![volume], AttemptId::new())?;
     assert!(DiskClaims::acquire(&state, vec![private, volume], AttemptId::new()).is_err());
-    let mut other = DiskLease::acquire(&state, private, AttemptId::new())?;
+    let mut other = DiskClaims::acquire(&state, vec![private], AttemptId::new())?;
     other.release()?;
     drop(other);
     held.release()?;
@@ -253,9 +237,9 @@ fn test_missing_or_inconsistent_shared_receipts_never_authorize_attachment() -> 
     let mut record: GroupRecord = capsid_host::read_json(&path)?;
     record.disks.clear();
     capsid_host::atomic_json(&path, &record)?;
-    assert!(DiskLease::acquire(&state, disk, AttemptId::new()).is_err());
+    assert!(DiskClaims::acquire(&state, vec![disk], AttemptId::new()).is_err());
     fs::remove_file(path)?;
-    assert!(DiskLease::acquire(&state, disk, AttemptId::new()).is_err());
+    assert!(DiskClaims::acquire(&state, vec![disk], AttemptId::new()).is_err());
     Ok(())
 }
 
@@ -268,8 +252,7 @@ fn test_replacement_parent_does_not_overwrite_old_receipts_before_rebinding_disk
     let mut parent = ChildGuard(sleeping().spawn()?);
     let owner = Owner {
         attempt,
-        host_boot_id: capsid_host::boot_id()?,
-        supervisor: capsid_host::process_identity(parent.0.id())?,
+        supervisor: running(&parent)?,
     };
     let old_path = group_path(&state, &owner);
     files::private_directory(
@@ -295,8 +278,7 @@ fn test_replacement_parent_does_not_overwrite_old_receipts_before_rebinding_disk
         schema_version: versions::STATE_RECORD,
         owner: Owner {
             attempt,
-            host_boot_id: capsid_host::boot_id()?,
-            supervisor: capsid_host::process_identity(process::id())?,
+            supervisor: ProcessOnBoot::current()?,
         },
         disks: vec![disk],
         phase: GroupPhase::Reserved,
@@ -336,27 +318,9 @@ fn test_failed_group_spawn_can_release_but_unknown_spawn_fences_every_member() -
     assert!(group.release().is_err());
     drop(group);
     for disk in disks {
-        assert!(DiskLease::acquire(&state, disk, AttemptId::new()).is_err());
+        assert!(DiskClaims::acquire(&state, vec![disk], AttemptId::new()).is_err());
         assert!(DiskLease::begin_removal(&state, disk).is_err());
     }
-    Ok(())
-}
-
-#[test]
-fn test_live_child_blocks_new_writers_and_removal_after_the_lease_handle_is_lost() -> Result {
-    let root = tempfile::tempdir()?;
-    let state = StateRoot::new(root.path());
-    let disk = Disk::Instance(InstanceId::new());
-    let mut lease = DiskLease::acquire(&state, disk, AttemptId::new())?;
-    let mut child = ChildGuard(lease.spawn(&mut sleeping())?);
-    assert!(lease.release().is_err());
-    drop(lease);
-    assert!(DiskLease::acquire(&state, disk, AttemptId::new()).is_err());
-    assert!(DiskLease::begin_removal(&state, disk).is_err());
-    child.0.kill()?;
-    child.0.wait()?;
-    let mut next = DiskLease::acquire(&state, disk, AttemptId::new())?;
-    next.release()?;
     Ok(())
 }
 
@@ -365,45 +329,41 @@ fn test_removal_is_repeatable_and_prevents_launches_until_a_renewal() -> Result 
     let root = tempfile::tempdir()?;
     let state = StateRoot::new(root.path());
     let disk = Disk::Instance(InstanceId::new());
-    let mut first = DiskLease::acquire(&state, disk, AttemptId::new())?;
-    assert!(DiskLease::acquire(&state, disk, AttemptId::new()).is_err());
+    let mut first = DiskClaims::acquire(&state, vec![disk], AttemptId::new())?;
+    assert!(DiskClaims::acquire(&state, vec![disk], AttemptId::new()).is_err());
     assert!(DiskLease::begin_removal(&state, disk).is_err());
     first.release()?;
     drop(first);
     drop(DiskLease::begin_removal(&state, disk)?);
-    let error = DiskLease::acquire(&state, disk, AttemptId::new())
+    let error = DiskClaims::acquire(&state, vec![disk], AttemptId::new())
         .err()
         .ok_or_else(|| io::Error::other("removed disk was acquired"))?;
     assert_eq!(error.category(), Category::NotFound);
     drop(DiskLease::begin_removal(&state, disk)?);
     DiskLease::renew(&state, disk)?;
-    DiskLease::acquire(&state, disk, AttemptId::new())?;
+    DiskClaims::acquire(&state, vec![disk], AttemptId::new())?;
     Ok(())
 }
 
 #[test]
 fn test_uncertain_spawn_keeps_ownership_until_a_different_host_boot() -> Result {
     let root = tempfile::tempdir()?;
-    let state_root = StateRoot::new(root.path());
+    let state = StateRoot::new(root.path());
     let disk = Disk::Instance(InstanceId::new());
-    let mut lease = DiskLease::acquire(&state_root, disk, AttemptId::new())?;
-    let State::Reserved { mut owner } = lease.record.state.clone() else {
-        return Err("missing reservation".into());
-    };
-    lease.save(State::Starting {
-        owner: owner.clone(),
-    })?;
-    assert!(lease.release().is_err());
-    drop(lease);
-    assert!(DiskLease::acquire(&state_root, disk, AttemptId::new()).is_err());
-    assert!(DiskLease::begin_removal(&state_root, disk).is_err());
+    let mut claims = DiskClaims::acquire(&state, vec![disk], AttemptId::new())?;
+    claims.save(GroupPhase::Starting)?;
+    assert!(claims.release().is_err());
+    let mut owner = claims.record.owner.clone();
+    drop(claims);
+    assert!(DiskClaims::acquire(&state, vec![disk], AttemptId::new()).is_err());
+    assert!(DiskLease::begin_removal(&state, disk).is_err());
     // Only a changed kernel boot identity proves that an unobserved child
     // cannot still execute. A dead supervisor alone provides no such proof.
-    owner.host_boot_id = "previous-kernel-boot".into();
-    let mut record = DiskLease::locked(&state_root, disk)?;
-    record.save(State::Starting { owner })?;
-    drop(record);
-    let mut next = DiskLease::acquire(&state_root, disk, AttemptId::new())?;
+    owner.supervisor.boot = "previous-kernel-boot".into();
+    let mut lease = DiskLease::locked(&state, disk)?;
+    lease.save(State::Grouped { owner })?;
+    drop(lease);
+    let mut next = DiskClaims::acquire(&state, vec![disk], AttemptId::new())?;
     next.release()?;
     Ok(())
 }
@@ -411,51 +371,34 @@ fn test_uncertain_spawn_keeps_ownership_until_a_different_host_boot() -> Result 
 #[test]
 fn test_dead_reservation_owner_can_be_reclaimed_without_spawning_a_vm() -> Result {
     let root = tempfile::tempdir()?;
-    let state_root = StateRoot::new(root.path());
+    let state = StateRoot::new(root.path());
     let disk = Disk::Instance(InstanceId::new());
-    let mut owner_process = ChildGuard(sleeping().spawn()?);
-    let mut lease = DiskLease::acquire(&state_root, disk, AttemptId::new())?;
-    let State::Reserved { mut owner } = lease.record.state.clone() else {
-        return Err("missing reservation".into());
+    let attempt = AttemptId::new();
+    let mut parent = ChildGuard(sleeping().spawn()?);
+    let mut claims = DiskClaims::acquire(&state, vec![disk], attempt)?;
+    let owner = Owner {
+        attempt,
+        supervisor: running(&parent)?,
     };
-    owner.supervisor = capsid_host::process_identity(owner_process.0.id())?;
-    let attempt = owner.attempt;
-    lease.save(State::Starting {
-        owner: owner.clone(),
-    })?;
+    claims.path = group_path(&state, &owner);
+    claims.record.owner = owner.clone();
+    claims.save(GroupPhase::Starting)?;
+    claims.leases[0].save(State::Grouped { owner })?;
     assert_eq!(
-        DiskLease::ownership(&state_root, disk)?,
+        DiskLease::ownership(&state, disk)?,
         Ownership::Starting { attempt }
     );
-    owner_process.0.kill()?;
-    owner_process.0.wait()?;
+    parent.0.kill()?;
+    parent.0.wait()?;
     assert_eq!(
-        DiskLease::ownership(&state_root, disk)?,
+        DiskLease::ownership(&state, disk)?,
         Ownership::Uncertain { attempt }
     );
     // The uncertain observation itself cannot release the claim.
-    assert!(DiskLease::begin_removal(&state_root, disk).is_err());
-    lease.save(State::Reserved { owner })?;
-    drop(lease);
-    let mut next = DiskLease::acquire(&state_root, disk, AttemptId::new())?;
-    next.release()?;
-    Ok(())
-}
-
-#[test]
-fn test_failed_spawn_releases_without_claiming_an_unknown_vm() -> Result {
-    let root = tempfile::tempdir()?;
-    let state = StateRoot::new(root.path());
-    let disk = Disk::Instance(InstanceId::new());
-    let mut lease = DiskLease::acquire(&state, disk, AttemptId::new())?;
-    assert!(
-        lease
-            .spawn(&mut Command::new(root.path().join("no-vmm")))
-            .is_err()
-    );
-    lease.release()?;
-    drop(lease);
-    let mut next = DiskLease::acquire(&state, disk, AttemptId::new())?;
+    claims.leases.clear();
+    assert!(DiskLease::begin_removal(&state, disk).is_err());
+    claims.save(GroupPhase::Reserved)?;
+    let mut next = DiskClaims::acquire(&state, vec![disk], AttemptId::new())?;
     next.release()?;
     Ok(())
 }

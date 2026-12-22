@@ -12,7 +12,7 @@ use capsid_attempt::SupervisorConfig;
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{FileLock, StateRoot};
+use capsid_host::{Entries, FileLock, StateRoot};
 use capsid_image_catalog::PruneJournal;
 use capsid_model::{
     AttemptId, PreparationId, RequestId,
@@ -357,17 +357,8 @@ fn protect_supervisor_images(root: &StateRoot, roots: &mut Roots) -> Result<()> 
         return Ok(());
     }
 
-    for entry in entries(&root.attempts())? {
-        let Some(attempt) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse::<AttemptId>().ok())
-        else {
-            continue;
-        };
-        if let Some(config) = capsid_host::read_json_optional::<SupervisorConfig>(
-            &root.attempt(attempt).supervisor(),
-        )? {
+    for (attempt, _) in capsid_host::named_entries::<AttemptId>(&root.attempts(), Entries::Skip)? {
+        if let Some(config) = SupervisorConfig::load(root, attempt).ignore_not_found()? {
             roots.images.insert(config.spec.image);
         }
     }

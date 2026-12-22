@@ -93,7 +93,7 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
         },
     )?;
     run(&state, attempt)?;
-    let snapshot: Snapshot = capsid_host::read_json(&directory.status())?;
+    let snapshot = Snapshot::load(&state, attempt)?.ok_or("no snapshot")?;
     assert!(matches!(
         snapshot.runtime,
         ProcessState::Exited { code: None }

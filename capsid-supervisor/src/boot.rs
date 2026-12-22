@@ -19,7 +19,7 @@ use capsid_egress::gateway::{self, Proxied};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::{
-    AttemptDir, FileLock, InstanceDir, StateRoot, output, secret::LaunchEnvironment,
+    AttemptDir, FileLock, InstanceDir, ProcessOnBoot, StateRoot, output, secret::LaunchEnvironment,
 };
 use capsid_model::{
     AttemptId, DiskStagingId, EgressPolicy, ObservedState, RuntimeMode, Standby, StartupStage,
@@ -63,9 +63,9 @@ impl From<Error> for Ending {
 pub fn run(state: &StateRoot, attempt: AttemptId) -> Result<()> {
     let directory = state.attempt(attempt);
     let lock = lock(&directory)?;
-    let config: SupervisorConfig = capsid_host::read_json(&directory.supervisor())?;
-    validate(&config, attempt)?;
-    if directory.status().exists() {
+    let config = SupervisorConfig::load(state, attempt)?;
+    validate(&config)?;
+    if directory.status().try_exists()? {
         return Err(Error::internal(
             "a boot attempt cannot be launched a second time",
         ));
@@ -94,17 +94,11 @@ fn lock(directory: &AttemptDir) -> Result<FileLock> {
         .ok_or_else(|| Error::busy("another supervisor owns this attempt"))
 }
 
-fn validate(config: &SupervisorConfig, attempt: AttemptId) -> Result<()> {
-    if config.attempt != attempt {
-        return Err(Error::internal(
-            "supervisor config has the wrong attempt identity",
-        ));
-    }
-
+fn validate(config: &SupervisorConfig) -> Result<()> {
     let restricted = config.spec.egress.policy().is_some();
     let context_matches = config.restricted_context.as_ref().is_some_and(|context| {
         context.handle.scope.instance == config.instance
-            && context.handle.scope.attempt == attempt
+            && context.handle.scope.attempt == config.attempt
             && context.api_socket.is_absolute()
     });
     if (restricted && !context_matches) || (!restricted && config.restricted_context.is_some()) {
@@ -226,8 +220,7 @@ impl Status {
             snapshot: Snapshot {
                 schema_version: versions::STATE_RECORD,
                 attempt,
-                host_boot_id: capsid_host::boot_id()?,
-                supervisor: capsid_host::process_identity(process::id())?,
+                supervisor: ProcessOnBoot::current()?,
                 runtime: ProcessState::NotStarted,
                 disk_claims: DiskClaimState::Unclaimed,
                 observed: ObservedState::Pending {

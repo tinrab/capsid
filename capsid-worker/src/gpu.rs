@@ -262,10 +262,12 @@ impl Probe {
             ));
         }
 
-        if let Some(missing) = CONTROL_NODES.iter().find(|node| !Path::new(node).exists()) {
-            return Err(Error::unsupported(format!(
-                "{missing} is missing; run nvidia-modprobe -u -c 0"
-            )));
+        for node in CONTROL_NODES {
+            if !Path::new(node).try_exists()? {
+                return Err(Error::unsupported(format!(
+                    "{node} is missing; run nvidia-modprobe -u -c 0"
+                )));
+            }
         }
         Ok(gpu::gvisor_abi(runsc, &version, accepted)?)
     }

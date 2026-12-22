@@ -7,12 +7,14 @@ pub mod private_network;
 mod process;
 
 use capsid_egress::gateway;
-use capsid_error::Result;
+use capsid_error::{Error, Result};
+use capsid_host::{ProcessOnBoot, StateRoot};
 use capsid_model::{
-    AttemptId, InstanceId, InstanceSpec, ObservedState, ProcessIdentity, ProjectId, PublishedPort,
-    RuntimeMode, WorkloadId,
+    AttemptId, InstanceId, InstanceSpec, ObservedState, ProjectId, PublishedPort, RuntimeMode,
+    WorkloadId,
     checkpoint::RestoreSource,
     time::{BootId, UnixMillis},
+    versions,
 };
 use capsid_protocol::workspace::RequiredMount;
 use capsid_runtime::{
@@ -20,7 +22,7 @@ use capsid_runtime::{
 };
 use serde::{Deserialize, Serialize};
 
-pub use channel::{local_channel, supervisor_config};
+pub use channel::local_channel;
 
 use crate::network::NetworkOptions;
 pub use crate::process::{ProcessState, run_recorded, spawn_recorded};
@@ -34,6 +36,7 @@ pub enum DiskClaimState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SupervisorConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restricted_context: Option<gateway::Context>,
@@ -83,6 +86,18 @@ pub struct SupervisorConfig {
 }
 
 impl SupervisorConfig {
+    // The configuration an attempt was launched with. Not found means that none
+    // was written on this host, or that its files are gone.
+    pub fn load(root: &StateRoot, attempt: AttemptId) -> Result<Self> {
+        let config: Self = capsid_host::read_json(&root.attempt(attempt).supervisor())?;
+        if config.attempt != attempt {
+            return Err(Error::corrupt(
+                "the supervisor configuration names another attempt",
+            ));
+        }
+        Ok(config)
+    }
+
     pub fn launch(&self) -> LaunchSpec<'_> {
         LaunchSpec {
             instance: self.instance,
@@ -114,14 +129,13 @@ impl SupervisorConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Snapshot {
     pub schema_version: u32,
 
     pub attempt: AttemptId,
 
-    pub host_boot_id: BootId,
-
-    pub supervisor: ProcessIdentity,
+    pub supervisor: ProcessOnBoot,
 
     pub runtime: ProcessState,
 
@@ -130,18 +144,37 @@ pub struct Snapshot {
     pub observed: ObservedState,
 }
 
+capsid_host::versioned!(Snapshot => versions::STATE_RECORD);
+
 impl Snapshot {
+    // What the attempt's supervisor wrote last, or nothing before its first
+    // report.
+    pub fn load(root: &StateRoot, attempt: AttemptId) -> Result<Option<Self>> {
+        let path = root.attempt(attempt).status();
+        let Some(snapshot) = capsid_host::read_record_optional::<Self>(&path)? else {
+            return Ok(None);
+        };
+        if snapshot.attempt != attempt {
+            return Err(Error::corrupt(
+                "the supervisor snapshot names another attempt",
+            ));
+        }
+        Ok(Some(snapshot))
+    }
+
     pub fn creation_uncertain(&self) -> bool {
         matches!(self.runtime, ProcessState::Starting)
     }
 
-    // Whether the supervisor that wrote this snapshot still runs on this boot.
+    // Whether the supervisor or the runtime it started still runs.
     pub fn live(&self, boot: &BootId) -> Result<bool> {
-        Ok(self.host_boot_id == *boot && capsid_host::process_is_live(&self.supervisor)?)
+        Ok(self.supervisor.is_live(boot)?
+            || (self.supervisor.boot == *boot && self.runtime.is_live()?))
     }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StopIntent {
     pub requested_at: UnixMillis,
 

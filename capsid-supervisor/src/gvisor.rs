@@ -22,7 +22,7 @@ use capsid_runtime::{
 };
 use capsid_task::{AttemptTask, Invocation};
 
-use crate::{host::read_config, outputs, unpacking::unpack_image};
+use crate::{outputs, unpacking::unpack_image};
 
 const NAMESPACE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -111,7 +111,7 @@ fn namespace(path: &Path) -> io::Result<u64> {
 }
 
 pub fn run_unpack(state: &StateRoot, attempt: AttemptId) -> Result<()> {
-    let config = read_config(state, attempt)?;
+    let config = SupervisorConfig::load(state, attempt)?;
     let image = image::container_image(state, &config.spec.image)?;
     let owners = match config.mode {
         RuntimeMode::Jailed => Owners::Kept,
@@ -126,7 +126,7 @@ pub fn run_unpack(state: &StateRoot, attempt: AttemptId) -> Result<()> {
 }
 
 pub fn run_launch(state: &StateRoot, attempt: AttemptId) -> Result<()> {
-    let config = read_config(state, attempt)?;
+    let config = SupervisorConfig::load(state, attempt)?;
     let sandbox = Sandbox::of(state, &config.launch(), settings(&config)?);
     let init = Invocation::of_attempt(state, AttemptTask::GvisorInit, attempt).reexec();
     let saver = || Invocation::of_attempt(state, AttemptTask::GvisorSave, attempt).reexec();
@@ -165,12 +165,12 @@ fn keep_datasets(state: &StateRoot, config: &SupervisorConfig, sandbox: &Sandbox
 }
 
 pub fn run_init(state: &StateRoot, attempt: AttemptId) -> Result<()> {
-    let config = read_config(state, attempt)?;
+    let config = SupervisorConfig::load(state, attempt)?;
     match gvisor::init(&Sandbox::of(state, &config.launch(), settings(&config)?))? {}
 }
 
 pub fn run_save(state: &StateRoot, attempt: AttemptId) -> Result<()> {
-    let config = read_config(state, attempt)?;
+    let config = SupervisorConfig::load(state, attempt)?;
     match gvisor::save(&Sandbox::of(state, &config.launch(), settings(&config)?))? {}
 }
 

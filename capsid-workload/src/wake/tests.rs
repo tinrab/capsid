@@ -1,10 +1,10 @@
-use std::{collections::BTreeMap, process, time::Instant};
+use std::{collections::BTreeMap, time::Instant};
 
 use capsid_authority::Order;
 use capsid_cluster_registry::testing::online_worker;
 use capsid_controller::{Core, testing};
 use capsid_core::{files, testing::Result, units::MINUTE_MS};
-use capsid_host::StateRoot;
+use capsid_host::{ProcessOnBoot, StateRoot};
 use capsid_model::{
     DesiredState, NodeId, RequestId,
     load::{Calls, Load, Reporter},
@@ -136,8 +136,7 @@ fn test_a_connection_at_the_publisher_wakes_its_service() -> Result {
         }),
         schema_version: versions::STATE_RECORD,
         workload: workload.id,
-        host_boot_id: capsid_host::boot_id()?,
-        process: capsid_host::process_identity(process::id())?,
+        process: ProcessOnBoot::current()?,
         generation: 1,
         bound: true,
         targets: Vec::new(),

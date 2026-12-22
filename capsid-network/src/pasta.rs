@@ -20,13 +20,8 @@ pub fn run_uplink(root: &StateRoot, attempt: AttemptId) -> Result<Infallible> {
         return Err(Error::internal("network uplink received no start token"));
     }
 
-    let lease = LeaseRecord::read(&root.attempt(attempt))?
-        .ok_or_else(|| Error::not_found("network lease is missing"))?;
-    if lease.attempt != attempt || !capsid_host::bind_to_owner(&lease.supervisor)? {
-        return Err(Error::conflict("network uplink lost its supervisor"));
-    }
-
-    let namespaces = format!("/proc/{}/ns", lease.supervisor.pid);
+    let lease = LeaseRecord::of_helper(root, attempt)?;
+    let namespaces = format!("/proc/{}/ns", lease.supervisor.process.pid);
     let error = Command::new(PASTA).args(arguments(&namespaces)).exec();
     Err(error.into())
 }

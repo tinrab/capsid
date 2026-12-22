@@ -584,9 +584,10 @@ fn guest(root: &StateRoot, node: NodeId, call: &Call) -> Result<StdUnixStream> {
     };
     backend.open(root, |running| {
         if running.config.spec != running.instance.spec
-            || running.status.attempt != call.attempt
-            || running.status.host_boot_id != capsid_host::boot_id()?
-            || !capsid_host::process_is_live(&running.status.supervisor)?
+            || !running
+                .status
+                .supervisor
+                .is_live(&capsid_host::boot_id()?)?
             || !running
                 .config
                 .spec

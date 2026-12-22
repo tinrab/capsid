@@ -9,7 +9,7 @@ use capsid_model::{
 use capsid_runtime::Purpose;
 use serde::{Deserialize, Serialize};
 
-use crate::{ProcessState, Snapshot, SupervisorConfig};
+use crate::{Snapshot, SupervisorConfig};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -31,24 +31,17 @@ pub fn verify_source(
     instance: &Instance,
     request: &ConnectRequest,
 ) -> Result<()> {
-    let directory = root.attempt(request.attempt);
-    let config: SupervisorConfig = capsid_host::read_json(&directory.supervisor())?;
-    let status: Snapshot = capsid_host::read_json(&directory.status())?;
-    let runtime_live = match &status.runtime {
-        ProcessState::Running { process } => capsid_host::process_is_live(process)?,
-        _ => false,
-    };
+    let denied = || Error::denied("private source requires the current live application attempt");
+    let config = SupervisorConfig::load(root, request.attempt)?;
+    let status = Snapshot::load(root, request.attempt)?.ok_or_else(denied)?;
     if instance.id != request.instance
         || instance.attempt != request.attempt
         || instance.desired != DesiredState::Running
         || config.instance != instance.id
-        || config.attempt != instance.attempt
         || config.spec != instance.spec
         || !matches!(config.purpose, Purpose::Application)
-        || status.attempt != request.attempt
-        || status.host_boot_id != capsid_host::boot_id()?
-        || !capsid_host::process_is_live(&status.supervisor)?
-        || !runtime_live
+        || !status.supervisor.is_live(&capsid_host::boot_id()?)?
+        || !status.runtime.is_live()?
         || !matches!(
             status.observed,
             ObservedState::Running { .. }
@@ -58,41 +51,7 @@ pub fn verify_source(
                 }
         )
     {
-        return Err(Error::denied(
-            "private source requires the current live application attempt",
-        ));
+        return Err(denied());
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use capsid_model::{NetworkId, Resources, RunSpec, Validate, private_network::tcp_ports};
-    use serde_json::json;
-
-    use capsid_core::testing::Result;
-
-    #[test]
-    fn test_combined_port_limit_is_checked_before_image_acquisition() -> Result {
-        let mut run: RunSpec = serde_json::from_value(json!({
-            "name":"ports", "image":"hello", "resources":Resources::default(),
-            "private_network":{"network":NetworkId::new(), "provide":["db:5432"]}
-        }))?;
-        run.launch.published_ports = (1..=16)
-            .map(|n| format!("{}:{}", 10000 + n, 20000 + n).parse())
-            .collect::<Result<_, _>>()?;
-        assert!(run.validate().is_err());
-        run.launch.published_ports[0].guest_port = 5432.try_into()?;
-        run.validate()?;
-        assert_eq!(
-            tcp_ports(
-                &run.launch.published_ports,
-                &run.launch.exposed_ports,
-                run.launch.private_network.as_ref()
-            )?
-            .len(),
-            16
-        );
-        Ok(())
-    }
 }

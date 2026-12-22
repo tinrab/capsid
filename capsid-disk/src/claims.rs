@@ -1,7 +1,7 @@
 use std::{
     fs,
     path::PathBuf,
-    process::{self, Child, Command, Stdio},
+    process::{Child, Command, Stdio},
     time::Duration,
 };
 
@@ -9,7 +9,7 @@ use capsid_attempt::{ProcessState, run_recorded, spawn_recorded};
 use capsid_core::{IgnoreNotFound, files};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::StateRoot;
+use capsid_host::{ProcessOnBoot, StateRoot};
 use capsid_model::{AttemptId, versions, volume::Ownership};
 
 use crate::{
@@ -97,8 +97,7 @@ impl DiskClaims {
 
         let owner = Owner {
             attempt,
-            host_boot_id: boot,
-            supervisor: capsid_host::process_identity(process::id())?,
+            supervisor: ProcessOnBoot::current()?,
         };
         let path = group_path(root, &owner);
         files::private_directory(&root.disk_lease_owners())?;
@@ -217,8 +216,8 @@ pub fn collect_attempt(root: &StateRoot, attempt: AttemptId) -> Result<()> {
             ));
         }
 
-        if group.owner.live(&boot)?
-            || (group.owner.host_boot_id == boot && !group.available(root)?)
+        if group.owner.supervisor.is_live(&boot)?
+            || (group.owner.supervisor.boot == boot && !group.available(root)?)
         {
             return Err(Error::busy("historical disk owner is not terminated"));
         }
@@ -276,7 +275,7 @@ pub fn recovery_inventory(root: &StateRoot) -> Result<RecoveryInventory> {
             return Err(Error::corrupt("disk group is stored under another name"));
         }
 
-        if group.owner.host_boot_id == boot && !group.available(root)? {
+        if group.owner.supervisor.boot == boot && !group.available(root)? {
             groups.push(group.owner.attempt);
         }
     }

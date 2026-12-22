@@ -5,7 +5,7 @@ use std::{
     io::{self, Write},
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
-    process, thread,
+    thread,
     time::{Duration, SystemTime},
 };
 
@@ -14,9 +14,9 @@ use capsid_core::{
     units::{GIB, MINUTE_MS},
 };
 use capsid_error::{Error, Result};
-use capsid_host::{FileLock, IMAGE_MANIFEST, StateRoot};
+use capsid_host::{FileLock, IMAGE_MANIFEST, ProcessOnBoot, StateRoot};
 use capsid_model::{
-    AttemptId, PreparationId, ProcessIdentity, TransferId,
+    AttemptId, PreparationId, TransferId,
     image::ObjectSpec,
     time::{BootId, UnixMillis},
     versions,
@@ -125,8 +125,7 @@ impl WriterKind {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum LeaseState {
     Writing {
-        owner: ProcessIdentity,
-        host_boot_id: BootId,
+        owner: ProcessOnBoot,
         deadline: UnixMillis,
         writer: WriterKind,
     },
@@ -149,12 +148,10 @@ impl CacheLease {
         Ok(match &self.state {
             LeaseState::Writing {
                 owner,
-                host_boot_id,
                 deadline,
                 writer,
             } => {
-                host_boot_id == boot
-                    && capsid_host::process_is_live(owner)?
+                owner.is_live(boot)?
                     && (matches!(writer, WriterKind::Preparation) || now < *deadline)
             }
             LeaseState::Ready { expires_at } => now < *expires_at,
@@ -437,8 +434,7 @@ impl CacheLock {
             objects,
             manifest,
             state: LeaseState::Writing {
-                owner: capsid_host::process_identity(process::id())?,
-                host_boot_id: capsid_host::boot_id()?,
+                owner: ProcessOnBoot::current()?,
                 deadline: UnixMillis::now().after(UPLOAD_DEADLINE_MS),
                 writer: kind,
             },

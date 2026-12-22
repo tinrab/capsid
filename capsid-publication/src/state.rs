@@ -57,8 +57,7 @@ pub(crate) fn read_snapshot(root: &StateRoot, id: WorkloadId) -> Result<Option<S
 }
 
 pub(crate) fn alive(snapshot: &Snapshot) -> Result<bool> {
-    Ok(snapshot.host_boot_id == capsid_host::boot_id()?
-        && capsid_host::process_is_live(&snapshot.process)?)
+    Ok(snapshot.process.is_live(&capsid_host::boot_id()?)?)
 }
 
 pub fn create_root(root: &StateRoot) -> Result<()> {
@@ -106,7 +105,7 @@ impl<'a> PublisherState<'a> {
                 generation: Some(snapshot.generation),
                 targets: snapshot.targets,
                 bound: snapshot.bound,
-                process: Some(snapshot.process),
+                process: Some(snapshot.process.process),
                 waiting: snapshot.waiting,
                 connections: snapshot.connections,
                 error: snapshot.error,

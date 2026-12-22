@@ -175,7 +175,7 @@ def lab(args):
                     assert (
                         len(node_link) == 1
                         and node_link[0].get("ifalias")
-                        == f"capsid:{lease['host_boot_id']}:{instance['attempt']}"
+                        == f"capsid:{lease['supervisor']['boot']}:{instance['attempt']}"
                     ), node_link
                 case["node_interface_at_boundary"] = node_link
             assert reached["attempt"] == instance["attempt"]

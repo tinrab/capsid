@@ -26,7 +26,7 @@ use capsid_protocol::copy;
 use capsid_runtime::{Channel, Drivers, Purpose, gvisor::Writable};
 use serde::{Deserialize, Serialize};
 
-use crate::{Worker, admission::reserved_memory_mib};
+use crate::{Worker, admission::reserved_memory_mib, retention::remove_attempt_files};
 
 const LAUNCH_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -360,7 +360,7 @@ impl Controller {
             });
         }
 
-        let snapshot = self.snapshot(id)?;
+        let snapshot = Snapshot::load(&self.root, id)?;
         if job.phase == Phase::Open
             && snapshot
                 .is_some_and(|snapshot| matches!(snapshot.observed, ObservedState::Running { .. }))
@@ -371,18 +371,6 @@ impl Controller {
             });
         }
         Ok(State::Pending)
-    }
-
-    fn snapshot(&self, id: AttemptId) -> Result<Option<Snapshot>> {
-        match capsid_host::read_json_optional::<Snapshot>(&self.root.attempt(id).status())? {
-            Some(snapshot)
-                if snapshot.attempt == id && snapshot.schema_version == versions::STATE_RECORD =>
-            {
-                Ok(Some(snapshot))
-            }
-            Some(_) => Err(Error::internal("invalid file-management snapshot")),
-            None => Ok(None),
-        }
     }
 
     pub fn poll(&mut self, worker: &mut Worker) -> Result<()> {
@@ -469,7 +457,7 @@ impl Controller {
 
         // A missing snapshot is bootstrap, not proof of no launch. A
         // duplicate supervisor must acquire the same claim and observe stop.
-        match self.snapshot(id)? {
+        match Snapshot::load(&self.root, id)? {
             Some(snapshot) => {
                 self.observe(job, &snapshot)?;
                 Ok(ControlFlow::Continue(()))
@@ -491,8 +479,8 @@ impl Controller {
         }
 
         let boot = capsid_host::boot_id()?;
-        let old_boot = snapshot.host_boot_id != boot;
-        if snapshot.live(&boot)? {
+        let old_boot = snapshot.supervisor.boot != boot;
+        if snapshot.supervisor.is_live(&boot)? {
             return Ok(());
         }
 
@@ -579,15 +567,7 @@ impl Controller {
         }
 
         let id = job.config.attempt;
-        let directory = self.root.attempt(id);
-        if directory.try_exists()? {
-            fs::remove_dir_all(&directory)?;
-        }
-
-        let jail = self.root.jail(id);
-        if jail.try_exists()? {
-            fs::remove_dir_all(jail)?;
-        }
+        remove_attempt_files(&self.root, id)?;
 
         if job.phase < Phase::Collected {
             job.phase = Phase::Collected;

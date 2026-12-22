@@ -345,8 +345,7 @@ fn test_collection_requires_journal_proof_and_process_death_and_keeps_the_curren
     let mut snapshot = Snapshot {
         schema_version: versions::STATE_RECORD,
         attempt: f.first.id,
-        host_boot_id: f.worker.boot.clone(),
-        supervisor: capsid_host::process_identity(process::id())?,
+        supervisor: ProcessOnBoot::current()?,
         runtime: ProcessState::NotStarted,
         disk_claims: capsid_attempt::DiskClaimState::Unclaimed,
         observed: ObservedState::Stopped { outcome: None },
@@ -356,7 +355,7 @@ fn test_collection_requires_journal_proof_and_process_death_and_keeps_the_curren
     assert!(directory.join("sentinel").exists());
 
     let mut child = TestProcess(process::Command::new("sleep").arg("30").spawn()?);
-    snapshot.supervisor.start_ticks = 0;
+    snapshot.supervisor.process.start_ticks = 0;
     snapshot.runtime = ProcessState::Running {
         process: capsid_host::process_identity(child.0.id())?,
     };

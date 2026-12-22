@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use capsid_error::{Error, Result};
-use capsid_host::AttemptDir;
+use capsid_host::StateRoot;
 use capsid_model::AttemptId;
 
 use crate::{
@@ -15,19 +15,16 @@ use crate::{
 const TERMINATION_TIMEOUT: Duration = Duration::from_secs(2);
 
 // Collects the network of an attempt whose supervisor has died.
-pub fn cleanup(directory: &AttemptDir, attempt: AttemptId) -> Result<()> {
-    let Some(lease) = LeaseRecord::read(directory)? else {
+pub fn cleanup(root: &StateRoot, attempt: AttemptId) -> Result<()> {
+    let Some(lease) = LeaseRecord::load(root, attempt)? else {
         return Ok(());
     };
-    if !lease.valid(attempt) {
-        return Err(Error::conflict("invalid network lease ownership"));
-    }
-
-    if lease.host_boot_id != capsid_host::boot_id()? {
+    let boot = capsid_host::boot_id()?;
+    if lease.supervisor.boot != boot {
         return Ok(());
     }
 
-    if capsid_host::process_is_live(&lease.supervisor)? {
+    if lease.supervisor.is_live(&boot)? {
         return Err(Error::busy("network supervisor remains live"));
     }
 

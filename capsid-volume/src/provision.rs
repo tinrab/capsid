@@ -3,7 +3,7 @@ use std::{
     io::{self, Read},
     os::unix::fs::MetadataExt,
     path::Path,
-    process::{self, Stdio},
+    process::Stdio,
     thread::Builder,
     time::Duration,
 };
@@ -12,10 +12,9 @@ use capsid_core::{IgnoreNotFound, thread::JoinExt as _, units::mib};
 use capsid_disk::{self as disk, Disk, DiskClaims, Ext4};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{StateRoot, VolumeDir};
+use capsid_host::{ProcessOnBoot, StateRoot, VolumeDir};
 use capsid_model::{
-    AttemptId, ProcessIdentity, Runtime, RuntimeMode, Validate, VolumeId,
-    time::BootId,
+    AttemptId, Runtime, RuntimeMode, Validate, VolumeId,
     volume::{Filesystem, PROVISIONER_MEMORY_MIB, Spec, Volume},
 };
 use capsid_protocol::{reason, volume::Format};
@@ -50,8 +49,7 @@ pub(crate) struct Config {
 pub(crate) struct WorkerStatus {
     pub(crate) id: VolumeId,
     pub(crate) attempt: AttemptId,
-    pub(crate) host_boot_id: BootId,
-    pub(crate) process: ProcessIdentity,
+    pub(crate) process: ProcessOnBoot,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -72,8 +70,7 @@ pub(crate) fn dead(root: &StateRoot, volume: &Volume) -> Result<bool> {
     if status.id != volume.id || status.attempt != volume.attempt {
         return Err(Error::corrupt("volume worker status names another volume"));
     }
-    Ok(status.host_boot_id != capsid_host::boot_id()?
-        || !capsid_host::process_is_live(&status.process)?)
+    Ok(!status.process.is_live(&capsid_host::boot_id()?)?)
 }
 
 pub(crate) fn verify_publication(
@@ -166,8 +163,7 @@ pub fn run_provisioner(root: &StateRoot, id: VolumeId) -> Result<()> {
         &WorkerStatus {
             id,
             attempt: config.attempt,
-            host_boot_id: capsid_host::boot_id()?,
-            process: capsid_host::process_identity(process::id())?,
+            process: ProcessOnBoot::current()?,
         },
     )?;
     let result = prepare(root, &config, &mut claims);

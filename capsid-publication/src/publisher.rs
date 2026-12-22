@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeMap,
-    fs, process, thread,
+    fs, thread,
     time::{Duration, Instant},
 };
 
@@ -8,7 +8,7 @@ use capsid_attempt::local_channel;
 use capsid_core::files;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{PublisherDir, StateRoot};
+use capsid_host::{ProcessOnBoot, PublisherDir, StateRoot};
 use capsid_model::{
     Instance, PublishedPort, WorkloadId,
     publication::{PublicationTarget, Route},
@@ -57,8 +57,7 @@ pub fn serve_publisher(
         metrics: None,
         schema_version: versions::STATE_RECORD,
         workload: id,
-        host_boot_id: capsid_host::boot_id()?,
-        process: capsid_host::process_identity(process::id())?,
+        process: ProcessOnBoot::current()?,
         generation: 0,
         bound: false,
         targets: Vec::new(),

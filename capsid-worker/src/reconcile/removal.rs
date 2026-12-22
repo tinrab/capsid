@@ -12,7 +12,7 @@ use capsid_model::{
 };
 use capsid_runtime::host;
 
-use crate::Worker;
+use crate::{Worker, retention::remove_attempt_files};
 
 impl Worker {
     pub(crate) fn remove(
@@ -30,7 +30,7 @@ impl Worker {
             instance: instance.id,
             attempt: instance.attempt,
             host_boot_id: self.boot.clone(),
-            supervisor: snapshot.map(|s| s.supervisor.clone()),
+            supervisor: snapshot.map(|s| s.supervisor.process.clone()),
             observed: instance.observed.clone(),
             cleanup: CleanupState::Pending,
         });
@@ -57,18 +57,11 @@ impl Worker {
         host::remove_root(&private.host_root())?;
         host::remove_root(&private.host_root_staging())?;
         host::remove_root(&private.writable())?;
-        if private.exists() {
-            fs::remove_dir_all(private)?;
-        }
+        fs::remove_dir_all(private).ignore_not_found()?;
 
         fs::remove_file(self.root.stored_instance(instance.id)).ignore_not_found()?;
-        for parent in [
-            self.root.attempts(),
-            self.root.instances(),
-            self.root.stored_instances(),
-            self.root.firecracker_jails(),
-        ] {
-            if parent.exists() {
+        for parent in [self.root.instances(), self.root.stored_instances()] {
+            if parent.try_exists()? {
                 capsid_host::sync_directory(parent)?;
             }
         }
@@ -94,26 +87,12 @@ impl Worker {
         }
 
         disk::collect_attempt(&self.root, attempt)?;
-        let owned = self.root.attempt(attempt);
-        if owned.try_exists()? {
-            fs::remove_dir_all(owned)?;
-        }
-
-        let jail = self.root.jail(attempt);
-        if jail.try_exists()? {
-            fs::remove_dir_all(jail)?;
-        }
-
-        if attempt != instance.attempt {
-            for parent in [self.root.attempts(), self.root.firecracker_jails()] {
-                if parent.exists() {
-                    capsid_host::sync_directory(parent)?;
-                }
-            }
-            if let Some(mut previous) = self.journal.get(attempt)? {
-                previous.cleanup = CleanupState::ResourcesRemoved;
-                self.journal.put(&previous)?;
-            }
+        remove_attempt_files(&self.root, attempt)?;
+        if attempt != instance.attempt
+            && let Some(mut previous) = self.journal.get(attempt)?
+        {
+            previous.cleanup = CleanupState::ResourcesRemoved;
+            self.journal.put(&previous)?;
         }
         Ok(())
     }

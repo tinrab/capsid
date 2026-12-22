@@ -23,29 +23,22 @@ pub fn execution_endpoint(
     root: &StateRoot,
     instance: &Instance,
 ) -> Result<(Channel, ProcessIdentity)> {
-    let directory = root.attempt(instance.attempt);
-    let config: SupervisorConfig = capsid_host::read_json(&directory.supervisor())?;
-    let snapshot: Snapshot = capsid_host::read_json(&directory.status())?;
-    let live = match &snapshot.runtime {
-        ProcessState::Running { process } => capsid_host::process_is_live(process)?,
-        _ => false,
+    let unavailable = || {
+        Error::busy("workspace storage execution does not have a matching live supervisor and VM")
     };
+    let config = SupervisorConfig::load(root, instance.attempt)?;
+    let snapshot = Snapshot::load(root, instance.attempt)?.ok_or_else(unavailable)?;
     if config.instance != instance.id
-        || config.attempt != instance.attempt
         || config.spec != instance.spec
         || config.startup_workspaces != instance.startup_workspaces
-        || snapshot.attempt != instance.attempt
-        || snapshot.host_boot_id != capsid_host::boot_id()?
-        || !capsid_host::process_is_live(&snapshot.supervisor)?
-        || !live
+        || !snapshot.supervisor.is_live(&capsid_host::boot_id()?)?
+        || !snapshot.runtime.is_live()?
     {
-        return Err(Error::busy(
-            "workspace storage execution does not have a matching live supervisor and VM",
-        ));
+        return Err(unavailable());
     }
 
     let ProcessState::Running { process } = snapshot.runtime else {
-        return Err(Error::internal("workspace endpoint VM is not running"));
+        return Err(unavailable());
     };
     Ok((Channel::of(root, &config.launch()), process))
 }

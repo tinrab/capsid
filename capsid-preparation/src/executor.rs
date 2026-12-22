@@ -3,7 +3,7 @@ use std::{
     io,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{self, Child, Command, ExitStatus, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     time::{Duration, Instant},
 };
 
@@ -17,7 +17,7 @@ use capsid_core::{
 use capsid_disk::{self as disk, Ext4};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{PreparationDir, StateRoot, output};
+use capsid_host::{PreparationDir, ProcessOnBoot, StateRoot, output};
 use capsid_image::{ImageLimits, VerifiedImage};
 use capsid_model::{
     AttemptId, PreparationId, ProcessIdentity, Runtime, RuntimeMode, TransferId,
@@ -94,18 +94,40 @@ pub(crate) struct Config {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Snapshot {
+    pub schema_version: u32,
     pub id: PreparationId,
     pub attempt: AttemptId,
-    pub host_boot_id: BootId,
-    pub supervisor: ProcessIdentity,
+    pub supervisor: ProcessOnBoot,
     pub runtime: ProcessState,
     pub formatter: ProcessState,
     pub state: ExecutionState,
     pub resolution: Option<ResolvedSource>,
 }
 
+capsid_host::versioned!(Snapshot => versions::PREPARATION_STORAGE);
+
 impl Snapshot {
+    // What the executor of a preparation wrote last, or nothing before its
+    // first report.
+    pub(crate) fn load(
+        root: &StateRoot,
+        id: PreparationId,
+        attempt: AttemptId,
+    ) -> Result<Option<Self>> {
+        let path = root.preparation(id).status();
+        let Some(snapshot) = capsid_host::read_record_optional::<Self>(&path)? else {
+            return Ok(None);
+        };
+        if snapshot.id != id || snapshot.attempt != attempt {
+            return Err(Error::corrupt(
+                "the preparation snapshot names another preparation",
+            ));
+        }
+        Ok(Some(snapshot))
+    }
+
     fn save(&self, directory: &PreparationDir) -> Result<()> {
         Ok(capsid_host::atomic_json(&directory.status(), self)?)
     }
@@ -166,7 +188,7 @@ pub fn run_executor(root: &StateRoot, id: PreparationId, owner: ProcessIdentity)
         || config.id != id
         || config.attempt != authorized_attempt
         || config.host_boot_id != capsid_host::boot_id()?
-        || directory.status().exists()
+        || directory.status().try_exists()?
     {
         return Err(Error::internal(
             "preparation identity is stale or already claimed",
@@ -174,10 +196,10 @@ pub fn run_executor(root: &StateRoot, id: PreparationId, owner: ProcessIdentity)
     }
 
     let mut snapshot = Snapshot {
+        schema_version: versions::PREPARATION_STORAGE,
         id,
         attempt: config.attempt,
-        host_boot_id: config.host_boot_id.clone(),
-        supervisor: capsid_host::process_identity(process::id())?,
+        supervisor: ProcessOnBoot::current()?,
         runtime: ProcessState::NotStarted,
         formatter: ProcessState::NotStarted,
         state: ExecutionState::Preparing {

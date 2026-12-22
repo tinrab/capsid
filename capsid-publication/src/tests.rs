@@ -1,7 +1,7 @@
-use std::{collections::BTreeMap, fs::OpenOptions, process};
+use std::{collections::BTreeMap, fs::OpenOptions};
 
 use capsid_core::{files, testing::Result};
-use capsid_host::StateRoot;
+use capsid_host::{ProcessOnBoot, StateRoot};
 use capsid_model::{
     AttemptId, InstanceId, RevisionId, WorkloadId,
     publication::{PublicationTarget, Route, SAMPLE_MAX_AGE_MS},
@@ -49,8 +49,7 @@ fn test_a_sample_comes_from_a_publisher_that_serves_and_counted_lately() -> Resu
         }),
         schema_version: versions::STATE_RECORD,
         workload: id,
-        host_boot_id: capsid_host::boot_id()?,
-        process: capsid_host::process_identity(process::id())?,
+        process: ProcessOnBoot::current()?,
         generation: route.generation,
         bound: true,
         targets: route.targets,

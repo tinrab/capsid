@@ -1,10 +1,10 @@
 mod zero;
 
-use std::{collections::BTreeMap, process};
+use std::collections::BTreeMap;
 
 use capsid_authority::Authority;
 use capsid_core::{files, testing::Result};
-use capsid_host::StateRoot;
+use capsid_host::{ProcessOnBoot, StateRoot};
 use capsid_model::{
     Instance, InstanceSpec, Name, NamedCreation, ObservedState, RequestId, Valid,
     autoscale::Direction,
@@ -66,8 +66,7 @@ fn publish(state: &StateRoot, id: WorkloadId, policy: u64, waiting: u32, millis:
         }),
         schema_version: versions::STATE_RECORD,
         workload: id,
-        host_boot_id: capsid_host::boot_id()?,
-        process: capsid_host::process_identity(process::id())?,
+        process: ProcessOnBoot::current()?,
         generation: 1,
         bound: true,
         targets: Vec::new(),

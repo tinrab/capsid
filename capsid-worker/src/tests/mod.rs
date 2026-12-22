@@ -12,7 +12,7 @@ use std::{
 use capsid_artifact::image;
 use capsid_attempt::{ProcessState, Snapshot};
 use capsid_core::{Category, files, procfs::meminfo, testing::Result};
-use capsid_host::StateRoot;
+use capsid_host::{ProcessOnBoot, StateRoot};
 use capsid_model::{
     DesiredState, EgressPolicy, Instance, InstanceId, InstanceSpec, JobGroupId, NetworkId,
     ObservedState, OperationKind, PendingReason, ProcessIdentity, RequestId, Resources,
@@ -160,10 +160,12 @@ fn uncreated_attempt(
     let snapshot = Snapshot {
         schema_version: versions::STATE_RECORD,
         attempt: instance.attempt,
-        host_boot_id: worker.boot.clone(),
-        supervisor: ProcessIdentity {
-            pid: process::id(),
-            start_ticks: 0,
+        supervisor: ProcessOnBoot {
+            process: ProcessIdentity {
+                pid: process::id(),
+                start_ticks: 0,
+            },
+            boot: worker.boot.clone(),
         },
         runtime: ProcessState::NotStarted,
         disk_claims: capsid_attempt::DiskClaimState::Unclaimed,

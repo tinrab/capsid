@@ -910,7 +910,6 @@ dependencies = [
  "capsid-runtime",
  "ipnet",
  "serde",
- "serde_json",
 ]
 
 [[package]]

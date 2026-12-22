@@ -1,10 +1,11 @@
 use std::{collections::BTreeMap, path::Path};
 
 use capsid_error::{Error, Result};
+use capsid_host::ProcessOnBoot;
 use capsid_model::{
-    AttemptId, ProcessIdentity, WorkloadId,
+    AttemptId, WorkloadId,
     publication::{PublicationTarget, Route},
-    time::{BootId, UnixMillis},
+    time::UnixMillis,
     versions,
 };
 use serde::{Deserialize, Serialize};
@@ -23,8 +24,7 @@ pub struct Snapshot {
     pub metrics: Option<ConnectionMetrics>,
     pub schema_version: u32,
     pub workload: WorkloadId,
-    pub host_boot_id: BootId,
-    pub process: ProcessIdentity,
+    pub process: ProcessOnBoot,
     pub generation: u64,
     pub bound: bool,
     pub targets: Vec<PublicationTarget>,

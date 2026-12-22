@@ -51,8 +51,8 @@ struct Owned {
 
 impl Owned {
     fn record(&mut self, worker: &StateRoot, id: AttemptId) -> Result<Snapshot> {
-        let snapshot: Snapshot = capsid_host::read_json(&worker.attempt(id).status())?;
-        self.processes.push(snapshot.supervisor.clone());
+        let snapshot = Snapshot::load(worker, id)?.ok_or("no snapshot")?;
+        self.processes.push(snapshot.supervisor.process.clone());
         if let ProcessState::Running { process } = &snapshot.runtime {
             self.processes.push(process.clone());
         }
@@ -73,7 +73,7 @@ impl Drop for Owned {
                 if let Ok(snapshot) =
                     capsid_host::read_json::<Snapshot>(&entry.path().join("status.json"))
                 {
-                    self.processes.push(snapshot.supervisor);
+                    self.processes.push(snapshot.supervisor.process);
                     if let ProcessState::Running { process } = snapshot.runtime {
                         self.processes.push(process);
                     }
@@ -386,8 +386,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     let mut runtime = start_runtime(&worker_root, &drivers)?;
     wait(|| running(&journal, parent.id))?;
     owned.record(&worker_root, parent.attempt)?;
-    let app_config: SupervisorConfig =
-        capsid_host::read_json(&worker_root.attempt(parent.attempt).supervisor())?;
+    let app_config = SupervisorConfig::load(&worker_root, parent.attempt)?;
     let app_socket = Channel::of(&worker_root, &app_config.launch());
     // A spawned shell is running before it necessarily writes its first file.
     let first = exec_until_exited(
@@ -514,8 +513,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     let restarted = source.find_instance("managed")?;
     wait(|| running(&journal, parent.id))?;
     owned.record(&worker_root, restarted.attempt)?;
-    let config: SupervisorConfig =
-        capsid_host::read_json(&worker_root.attempt(restarted.attempt).supervisor())?;
+    let config = SupervisorConfig::load(&worker_root, restarted.attempt)?;
     let socket = Channel::of(&worker_root, &config.launch());
     let result = exec_until_exited(
         &socket,

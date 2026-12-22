@@ -1,7 +1,7 @@
-use std::{collections::BTreeMap, fs::OpenOptions, io, process};
+use std::{collections::BTreeMap, fs::OpenOptions, io};
 
 use capsid_core::{files, testing::Result};
-use capsid_host::StateRoot;
+use capsid_host::{ProcessOnBoot, StateRoot};
 use capsid_model::{AttemptId, RevisionId, publication::Route, versions};
 use capsid_publication::{Snapshot, load_route};
 use capsid_store::testing;
@@ -44,8 +44,7 @@ fn test_acknowledgement_requires_current_generation_complete_membership_and_no_e
         metrics: None,
         schema_version: versions::STATE_RECORD,
         workload: id,
-        host_boot_id: capsid_host::boot_id()?,
-        process: capsid_host::process_identity(process::id())?,
+        process: ProcessOnBoot::current()?,
         generation: route.generation,
         bound: true,
         targets: route.targets.clone(),
@@ -99,8 +98,7 @@ fn test_withdrawal_can_acknowledge_an_unbound_recovering_publisher() -> Result {
         metrics: None,
         schema_version: versions::STATE_RECORD,
         workload: id,
-        host_boot_id: capsid_host::boot_id()?,
-        process: capsid_host::process_identity(process::id())?,
+        process: ProcessOnBoot::current()?,
         generation: route.generation,
         bound: false,
         targets: Vec::new(),

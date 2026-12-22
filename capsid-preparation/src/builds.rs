@@ -94,10 +94,8 @@ impl Controller {
             {
                 observe_guard(&mut job, observation);
                 self.save(&job)?;
-            } else if let Some(snapshot) =
-                capsid_host::read_json_optional::<Snapshot>(&directory.status())?
-            {
-                let settled = self.observe_unguarded(&mut job, &directory, snapshot)?;
+            } else if let Some(snapshot) = Snapshot::load(&self.root, job.id, job.attempt)? {
+                let settled = self.observe_unguarded(&mut job, snapshot)?;
                 self.save(&job)?;
                 if !settled {
                     continue;
@@ -106,8 +104,8 @@ impl Controller {
 
             if job.cleanup == CleanupState::TerminationConfirmed {
                 self.remove_resources(&mut job, &directory)?;
-            } else if !directory.status().exists()
-                && !directory.guard().exists()
+            } else if !directory.status().try_exists()?
+                && !directory.guard().try_exists()?
                 && matches!(job.state, State::Preparing { .. })
             {
                 self.launch(&job)?;
@@ -120,29 +118,13 @@ impl Controller {
 
     // Reads a preparation whose guard record is gone. Returns false while
     // formatter termination is unconfirmed, which leaves its resources alone.
-    fn observe_unguarded(
-        &self,
-        job: &mut Preparation,
-        directory: &PreparationDir,
-        mut snapshot: Snapshot,
-    ) -> Result<bool> {
-        if snapshot.id != job.id || snapshot.attempt != job.attempt {
-            return Err(Error::internal("builder snapshot identity does not match"));
-        }
-
-        let current = snapshot.host_boot_id == self.boot;
-        let supervisor_live = current && capsid_host::process_is_live(&snapshot.supervisor)?;
-        if current && !supervisor_live {
-            let final_snapshot: Snapshot = capsid_host::read_json(&directory.status())?;
-            if final_snapshot.id != job.id
-                || final_snapshot.attempt != job.attempt
-                || final_snapshot.supervisor != snapshot.supervisor
-                || final_snapshot.host_boot_id != snapshot.host_boot_id
-            {
-                return Err(Error::internal("builder snapshot changed owners"));
-            }
-
-            snapshot = final_snapshot;
+    fn observe_unguarded(&self, job: &mut Preparation, mut snapshot: Snapshot) -> Result<bool> {
+        let supervisor_live = snapshot.supervisor.is_live(&self.boot)?;
+        if snapshot.supervisor.boot == self.boot && !supervisor_live {
+            // A dead writer publishes nothing more, so this one is its last.
+            snapshot = Snapshot::load(&self.root, job.id, job.attempt)?
+                .filter(|last| last.supervisor == snapshot.supervisor)
+                .ok_or_else(|| Error::corrupt("the preparation snapshot changed owners"))?;
             job.resolution.clone_from(&snapshot.resolution);
             if let Some(reason) = formatter_unconfirmed(&snapshot.formatter)? {
                 job.state = State::Unknown {
@@ -299,13 +281,9 @@ pub(crate) fn snapshot_images(
 ) -> Result<Vec<ContentDigest>> {
     let mut images = Vec::new();
     for (id, attempt) in jobs {
-        let path = root.preparation(*id).status();
-        let Some(snapshot) = capsid_host::read_json_optional::<Snapshot>(&path)? else {
+        let Some(snapshot) = Snapshot::load(root, *id, *attempt)? else {
             continue;
         };
-        if snapshot.id != *id || snapshot.attempt != *attempt {
-            return Err(Error::internal("builder snapshot identity does not match"));
-        }
         if let ExecutionState::Ready { image, .. } = snapshot.state {
             images.push(image.id);
         }

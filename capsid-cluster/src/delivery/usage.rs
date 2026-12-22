@@ -5,7 +5,6 @@ use std::{
 
 use capsid_attempt::{ProcessState, Snapshot};
 use capsid_core::{
-    IgnoreNotFound as _,
     procfs::{self, Memory, Processes},
     units::{MIB, SECOND_MS},
 };
@@ -42,9 +41,7 @@ impl UsageSampler {
                 continue;
             }
 
-            let status: Option<Snapshot> =
-                capsid_host::read_json(&root.attempt(instance.attempt).status())
-                    .ignore_not_found()?;
+            let status = Snapshot::load(root, instance.attempt)?;
             if let Some(ProcessState::Running { process }) = status.map(|status| status.runtime) {
                 running.push((instance.attempt, instance.spec.runtime, process));
             }

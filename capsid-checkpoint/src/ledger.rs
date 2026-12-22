@@ -120,9 +120,7 @@ impl Ledger {
         for (id, _) in
             capsid_host::named_entries::<AttemptId>(&root.attempts(), capsid_host::Entries::Skip)?
         {
-            let Some(config): Option<SupervisorConfig> =
-                capsid_host::read_json_optional(&root.attempt(id).supervisor())?
-            else {
+            let Some(config) = SupervisorConfig::load(root, id).ignore_not_found()? else {
                 continue;
             };
             // A start from a boot snapshot links its memory, which has a budget

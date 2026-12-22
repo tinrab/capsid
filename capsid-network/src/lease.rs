@@ -4,7 +4,6 @@ use std::{
     io,
     net::Ipv4Addr,
     os::unix::{fs::MetadataExt, net::UnixListener},
-    process,
     time::Duration,
 };
 
@@ -12,9 +11,9 @@ use capsid_attempt::{network::NetworkOptions, private_network};
 use capsid_core::IgnoreNotFound;
 use capsid_egress::gateway;
 use capsid_error::{Error, Result};
-use capsid_host::{AttemptDir, StateRoot};
+use capsid_host::{AttemptDir, ProcessOnBoot, StateRoot};
 use capsid_identity::private_read;
-use capsid_model::{AttemptId, ProcessIdentity, RuntimeMode, time::BootId, versions};
+use capsid_model::{AttemptId, ProcessIdentity, RuntimeMode, versions};
 use capsid_protocol::{boot::Network, network};
 use nix::sched::{CloneFlags, setns, unshare};
 use rustix::process::{getegid, geteuid};
@@ -123,9 +122,8 @@ impl NetworkPlan {
 pub struct LeaseRecord {
     pub(crate) schema_version: u32,
     pub(crate) attempt: AttemptId,
-    pub(crate) host_boot_id: BootId,
     pub(crate) parent_namespace: u64,
-    pub(crate) supervisor: ProcessIdentity,
+    pub(crate) supervisor: ProcessOnBoot,
     // The /30 of the veth to the node; a confined lease has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) slot: Option<u16>,
@@ -147,8 +145,34 @@ pub struct LeaseRecord {
 }
 
 impl LeaseRecord {
-    pub(crate) fn read(directory: &AttemptDir) -> Result<Option<Self>> {
-        Ok(private_read(&directory.network()).ignore_not_found()?)
+    // The lease of an attempt, if it has a network of its own.
+    pub(crate) fn load(root: &StateRoot, attempt: AttemptId) -> Result<Option<Self>> {
+        let path = root.attempt(attempt).network();
+        let Some(lease) = private_read::<Self>(&path).ignore_not_found()? else {
+            return Ok(None);
+        };
+        if lease.schema_version != versions::STATE_RECORD
+            || lease.attempt != attempt
+            || lease.slot.is_some_and(|slot| slot >= SLOTS)
+        {
+            return Err(Error::corrupt(
+                "the network lease has another version, attempt, or address slot",
+            ));
+        }
+        Ok(Some(lease))
+    }
+
+    // The lease that a helper process works for. The helper ends with the
+    // supervisor that spawned it, which must still own the lease.
+    pub(crate) fn of_helper(root: &StateRoot, attempt: AttemptId) -> Result<Self> {
+        let lease = Self::load(root, attempt)?
+            .ok_or_else(|| Error::not_found("network lease is missing"))?;
+        if lease.supervisor.boot != capsid_host::boot_id()?
+            || !capsid_host::bind_to_owner(&lease.supervisor.process)?
+        {
+            return Err(Error::denied("network helper supervisor ownership changed"));
+        }
+        Ok(lease)
     }
 
     pub(crate) fn write(&self, directory: &AttemptDir) -> Result<()> {
@@ -168,7 +192,7 @@ impl LeaseRecord {
     }
 
     pub(crate) fn owner(&self) -> String {
-        format!("capsid:{}:{}", self.host_boot_id, self.attempt)
+        format!("capsid:{}:{}", self.supervisor.boot, self.attempt)
     }
 
     // Whether the lease has a veth and a table in the node's namespace.
@@ -191,12 +215,6 @@ impl LeaseRecord {
 
     pub fn proxied(&self) -> bool {
         self.uplink.authority().is_some()
-    }
-
-    pub(crate) fn valid(&self, attempt: AttemptId) -> bool {
-        self.attempt == attempt
-            && self.schema_version == versions::STATE_RECORD
-            && self.slot.is_none_or(|slot| slot < SLOTS)
     }
 
     fn set_daemon(&mut self, kind: Kind, identity: ProcessIdentity) {
@@ -266,9 +284,8 @@ impl NetworkLease {
         let record = LeaseRecord {
             schema_version: versions::STATE_RECORD,
             attempt,
-            host_boot_id: capsid_host::boot_id()?,
             parent_namespace: parent.metadata()?.ino(),
-            supervisor: capsid_host::process_identity(process::id())?,
+            supervisor: ProcessOnBoot::current()?,
             slot: slot.as_ref().map(|slot| slot.number),
             options: plan.options,
             mib_per_second: plan.mib_per_second,

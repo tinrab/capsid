@@ -7,7 +7,7 @@ use std::{
 
 use capsid_core::{Category, files, testing::Result, units::mib};
 use capsid_disk::{Disk, DiskClaims};
-use capsid_host::StateRoot;
+use capsid_host::{ProcessOnBoot, StateRoot};
 use capsid_model::{
     AttemptId, NodeId, ProcessIdentity, ProjectId, RequestId, RuntimeMode, VolumeId,
     checkpoint::Modified,
@@ -71,12 +71,14 @@ fn test_failed_and_deleting_jobs_reserve_resources_until_the_formatter_terminate
         &WorkerStatus {
             id: volume.id,
             attempt: volume.attempt,
-            host_boot_id: capsid_host::boot_id()?,
             // A mismatched start time represents a terminated worker even
             // while its separately tracked formatter still runs.
-            process: ProcessIdentity {
-                pid: process::id(),
-                start_ticks: 0,
+            process: ProcessOnBoot {
+                process: ProcessIdentity {
+                    pid: process::id(),
+                    start_ticks: 0,
+                },
+                boot: capsid_host::boot_id()?,
             },
         },
     )?;

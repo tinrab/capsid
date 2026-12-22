@@ -39,22 +39,19 @@ impl Backend {
             return Err(Error::denied("forwarded attempt is no longer active"));
         }
 
-        let directory = root.attempt(self.attempt);
+        let not_ready = || Error::denied("forwarding requires the current ready application VM");
         let running = Running {
             instance,
-            config: capsid_host::read_json(&directory.supervisor())?,
-            status: capsid_host::read_json(&directory.status())?,
+            config: SupervisorConfig::load(root, self.attempt)?,
+            status: Snapshot::load(root, self.attempt)?.ok_or_else(not_ready)?,
         };
         if running.config.instance != self.instance
-            || running.config.attempt != self.attempt
             || !running
                 .status
                 .observed
                 .serves_traffic(running.instance.spec.process.readiness.is_some())
         {
-            return Err(Error::denied(
-                "forwarding requires the current ready application VM",
-            ));
+            return Err(not_ready());
         }
 
         admits(&running)?;

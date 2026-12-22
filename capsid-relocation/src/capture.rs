@@ -8,7 +8,7 @@ use capsid_checkpoint::{CaptureDone, CaptureFailure, CaptureIntent, opened, veri
 use capsid_controller::Context;
 use capsid_core::{ErrorReport, IgnoreNotFound};
 use capsid_error::{Error, Result};
-use capsid_host::{AttemptDir, StateRoot};
+use capsid_host::StateRoot;
 use capsid_model::{
     ObservedState,
     checkpoint::{Checkpoint, Manifest, State},
@@ -123,14 +123,10 @@ fn being_written(root: &StateRoot, record: &Checkpoint) -> Result<bool> {
         return Ok(false);
     }
 
-    let snapshot = capsid_host::read_json_optional::<Snapshot>(&attempt.status())?;
-    Ok(match snapshot {
-        Some(snapshot) => {
-            snapshot.host_boot_id == capsid_host::boot_id()?
-                && capsid_host::process_is_live(&snapshot.supervisor)?
-        }
-        None => false,
-    })
+    match Snapshot::load(root, record.source_attempt)? {
+        Some(snapshot) => Ok(snapshot.supervisor.is_live(&capsid_host::boot_id()?)?),
+        None => Ok(false),
+    }
 }
 
 fn delete(root: &StateRoot, record: &mut Checkpoint) -> Result<()> {
@@ -177,22 +173,16 @@ fn capture(root: &StateRoot, keys: &dyn Keys, record: &mut Checkpoint) -> Result
         conclude(
             root,
             record,
-            &attempt,
             "the capture left no verified complete checkpoint",
             true,
         );
         return Ok(());
     }
 
-    let snapshot: Snapshot = capsid_host::read_json(&attempt.status())?;
-    if snapshot.attempt != record.source_attempt {
-        return Err(Error::corrupt(
-            "checkpoint source observation changed attempt identity",
-        ));
-    }
-
-    let old_boot = snapshot.host_boot_id != capsid_host::boot_id()?;
-    let terminated = old_boot
+    let snapshot = Snapshot::load(root, record.source_attempt)?
+        .ok_or_else(|| Error::not_found("the checkpoint's source has no supervisor snapshot"))?;
+    let boot = capsid_host::boot_id()?;
+    let terminated = snapshot.supervisor.boot != boot
         || match &snapshot.runtime {
             ProcessState::Exited { .. } | ProcessState::NotStarted => true,
             ProcessState::Running { process } => !capsid_host::process_is_live(process)?,
@@ -202,14 +192,13 @@ fn capture(root: &StateRoot, keys: &dyn Keys, record: &mut Checkpoint) -> Result
         conclude(
             root,
             record,
-            &attempt,
             "source terminated without a verified complete checkpoint",
             false,
         );
-    } else if !capsid_host::process_is_live(&snapshot.supervisor)? {
+    } else if !snapshot.supervisor.is_live(&boot)? {
         record.last_error = Some("source supervisor is unavailable; waiting for owned VMM termination before checkpoint recovery".into());
-        let config: SupervisorConfig = capsid_host::read_json(&attempt.supervisor())?;
-        if config.instance != record.instance || config.attempt != record.source_attempt {
+        let config = SupervisorConfig::load(root, record.source_attempt)?;
+        if config.instance != record.instance {
             return Err(Error::corrupt(
                 "checkpoint recovery changed the source VMM owner",
             ));
@@ -254,14 +243,8 @@ fn capture(root: &StateRoot, keys: &dyn Keys, record: &mut Checkpoint) -> Result
 }
 
 // Takes over what an ended capture left, or keeps why it can't be used.
-fn conclude(
-    root: &StateRoot,
-    record: &mut Checkpoint,
-    attempt: &AttemptDir,
-    refusal: &str,
-    source_running: bool,
-) {
-    match verified_manifest(root, record, attempt) {
+fn conclude(root: &StateRoot, record: &mut Checkpoint, refusal: &str, source_running: bool) {
+    match verified_manifest(root, record) {
         Ok(manifest) => {
             record.manifest = Some(manifest);
             record.state = State::Captured;
@@ -279,11 +262,7 @@ fn conclude(
     }
 }
 
-fn verified_manifest(
-    root: &StateRoot,
-    record: &Checkpoint,
-    attempt: &AttemptDir,
-) -> Result<Manifest> {
+fn verified_manifest(root: &StateRoot, record: &Checkpoint) -> Result<Manifest> {
     let manifest: Manifest = capsid_host::read_json(&root.checkpoint(record.id).join(MANIFEST))?;
     if manifest.id != record.id
         || manifest.instance != record.instance
@@ -294,7 +273,7 @@ fn verified_manifest(
         ));
     }
 
-    let config: SupervisorConfig = capsid_host::read_json(&attempt.supervisor())?;
+    let config = SupervisorConfig::load(root, record.source_attempt)?;
     if manifest.spec != config.spec {
         return Err(Error::corrupt(
             "checkpoint manifest changed instance configuration",
