@@ -1,4 +1,5 @@
 use std::{
+    ffi::CString,
     fs,
     io::{self, Read, Write},
     net::{Shutdown, TcpListener, TcpStream},
@@ -13,7 +14,7 @@ use std::{
 use capsid_core::{ErrorReport, diagnostic, thread::JoinExt as _};
 use capsid_guest::{Acceptor, Error, Result, transport::Transport};
 use capsid_protocol::{
-    boot::Platform,
+    boot::{Platform, RUN_OPTIONS},
     guest::{LOOPBACK, MAX_CONNECTIONS, SOCKET},
     ports,
 };
@@ -46,13 +47,13 @@ pub(crate) fn start(transport: &Transport, wakefulness: &Arc<Wakefulness>) -> Re
     // Keep the socket off persistent application storage. A container runtime
     // mounts this tmpfs itself.
     if platform::current() == Platform::Vm {
+        let options = CString::new(RUN_OPTIONS).map_err(io::Error::from)?;
         mount(
             "tmpfs",
             directory,
             "tmpfs",
             MountFlags::NODEV | MountFlags::NOSUID | MountFlags::NOEXEC,
-            // Sockets, identity files, and up to 16 secret files of 64 KiB.
-            c"mode=0755,size=2m",
+            options.as_c_str(),
         )?;
     }
 
