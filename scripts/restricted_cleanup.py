@@ -1,10 +1,9 @@
 """Stop or remove a sandbox while its worker can't be reached."""
 
 import subprocess
-import time
 import uuid
 
-from acceptance_process import journal, process, stop
+from acceptance_process import holds, journal, process, stop
 from proxy_fixture import command
 from restricted_workloads import SERVICE
 
@@ -43,8 +42,7 @@ def run(lab, *, action):
             state = lab.inspect(workload)["workload"]["state"]
             assert state["kind"] == "deleting", state
         session.wait(upstream.stall_closed, timeout=8)
-        time.sleep(3)
-        assert all(map(process, owned))
+        holds(lambda: all(map(process, owned)), 3, description="the owned processes")
         assert client.poll() != 0, "the command ended before the sandbox did"
         assert journal(lab.execution, instance["attempt"])["cleanup"] == "pending"
         blocked = session.json("egress", "grant", grant)

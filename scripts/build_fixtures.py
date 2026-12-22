@@ -125,6 +125,7 @@ def fixtures():
                 "script": script("build_oci_fixture.py"),
                 "mode": mode,
                 "guest": tree_digest(REPO / "guest"),
+                "busybox": tools["CAPSID_GUEST_BUSYBOX"],
             },
             build,
         )
@@ -159,6 +160,7 @@ def fixtures():
             FIXTURES / name,
             lambda: {
                 "script": script("build_workspace_fixture.py"),
+                "hello": digest(REPO / "guest/hello"),
                 "builder": digest(builder),
                 "programs": programs("capsid-workspace", "examples/workspace-probe"),
                 "flags": list(map(str, flags)),
@@ -244,7 +246,11 @@ def fixtures():
         Fixture(
             "hello",
             FIXTURES / "hello",
-            lambda: {"script": script("build_fixture.py"), "builder": digest(builder)},
+            lambda: {
+                "script": script("build_fixture.py"),
+                "hello": digest(REPO / "guest/hello"),
+                "builder": digest(builder),
+            },
             lambda staging: run(
                 [*PYTHON, "scripts/build_fixture.py", "--output", staging]
             ),
