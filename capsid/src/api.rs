@@ -2,9 +2,9 @@ use std::{io::Write as _, process::ExitCode, sync::Arc, time::Duration};
 
 use capsid_client::{Client, forward::Forwarder};
 use capsid_core::units::{MIB, bytes_usize};
-use capsid_error::{Error, Result};
+use capsid_error::Result;
 use capsid_host::net::{self, hop::Switch};
-use http_body_util::{BodyExt as _, Either, Full, LengthLimitError, Limited};
+use http_body_util::{Either, Full};
 use hyper::{
     Request, Response,
     body::{Bytes, Incoming},
@@ -92,20 +92,7 @@ async fn answer(
 
 async fn pass(request: Request<Incoming>, forwarder: &Forwarder) -> Result<Response<Incoming>> {
     let (parts, body) = request.into_parts();
-    let bytes = Limited::new(body, MAX_REQUEST_BYTES)
-        .collect()
-        .await
-        .map_err(|error| {
-            let refusal = if error.is::<LengthLimitError>() {
-                Error::quota_exceeded(format!(
-                    "a request body holds at most {MAX_REQUEST_BYTES} bytes"
-                ))
-            } else {
-                Error::invalid("the request body broke off")
-            };
-            refusal.with_source(error)
-        })?
-        .to_bytes();
+    let bytes = net::read_body(body, MAX_REQUEST_BYTES, "a request body").await?;
     Ok(forwarder.forward(Request::from_parts(parts, bytes)).await?)
 }
 

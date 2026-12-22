@@ -79,7 +79,7 @@ fn test_replica_counts_are_outside_template_equality_and_flat_parsing_remains_st
 #[test]
 fn test_manifests_ask_for_identity_tokens_and_certificates() -> Result {
     let spec: Spec = toml::from_str(
-        "name='web'\nkind='service'\nimage='hello'\n[identity]\ncertificate=true\n[[identity.tokens]]\nname='aws'\naudience='sts.amazonaws.com'\nlifetime_seconds=600",
+        "name='web'\nkind='service'\nimage='hello'\n[identity]\ncertificate=true\n[[identity.tokens]]\nname='aws'\naudience='sts.amazonaws.com'\nlifetime_ms=600000",
     )?;
     let identity = &spec.template.launch.identity;
     assert!(identity.certificate);
