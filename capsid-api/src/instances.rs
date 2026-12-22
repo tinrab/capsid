@@ -19,6 +19,7 @@ use capsid_core::{
     units::{MIB, bytes_usize},
 };
 use capsid_error::{Error, Result};
+use capsid_host::net::read_body;
 use capsid_model::{
     Attempt, AttemptId, Instance, Operation, OperationId, OperationKind, RequestId,
     access::ObjectKind,
@@ -45,7 +46,6 @@ use crate::{
     access::{Routes, collection, record},
     admission,
     attachments::{self, Client},
-    body::read_body,
     control::instances::{self as control, StartReply},
     octet_stream,
     pages::{Listed, PageQuery},
@@ -280,11 +280,7 @@ async fn copy_files(
     let bytes = capsid_host::with_deadline(
         COPY_REQUEST_TIMEOUT,
         "copy request body",
-        read_body(
-            request.into_body(),
-            len_u64(MAX_FRAME_BYTES),
-            "a copy request",
-        ),
+        read_body(request.into_body(), MAX_FRAME_BYTES, "a copy request"),
     )
     .await??;
     let request: CopyRequest = serde_json::from_slice(&bytes)

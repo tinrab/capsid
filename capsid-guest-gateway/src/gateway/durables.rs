@@ -8,6 +8,7 @@ use axum::{
 };
 use capsid_core::units::bytes_usize;
 use capsid_error::{Error, Result};
+use capsid_host::net::read_body;
 use capsid_model::{
     DURABLE_KEY, DurableClassId, Name,
     durable::{FAILURE_HEADER, ObjectCall, SHARD_TIMEOUT},
@@ -18,7 +19,6 @@ use crate::{
     GuestOperation, Reach,
     durables::{self, MAX_REQUEST_BYTES, Sender},
     gateway::{Context, ask},
-    read_body,
 };
 
 const MAX_BODY_BYTES: usize = bytes_usize(MAX_REQUEST_BYTES);

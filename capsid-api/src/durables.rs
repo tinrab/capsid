@@ -9,8 +9,10 @@ use axum::{
     routing::{any, get, post},
 };
 use capsid_attachment::{self as attachment, Operation};
+use capsid_core::units::bytes_usize;
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::durables::{self, MAX_REQUEST_BYTES, Sender};
+use capsid_host::net::read_body;
 use capsid_model::{
     access::ObjectKind,
     api::route,
@@ -27,9 +29,7 @@ use tokio::time::{Instant, sleep};
 use crate::{
     ApiState,
     access::{Routes, collection, record},
-    body::read_body,
     control::durables as control,
-    conversion::to_usize,
 };
 
 // How often an activation checks whether its sandbox became ready, and a
@@ -170,7 +170,12 @@ async fn fetch(
     }
 
     let (mut parts, body) = request.into_parts();
-    let body = read_body(body, MAX_REQUEST_BYTES, "a request to a durable").await?;
+    let body = read_body(
+        body,
+        bytes_usize(MAX_REQUEST_BYTES),
+        "a request to a durable",
+    )
+    .await?;
     parts.uri = query
         .path
         .parse()
@@ -333,10 +338,12 @@ async fn script_call(
         .into_parts();
     let response = script_fetch(state, class, key, parts, Bytes::new(), Some(marker)).await?;
     let status = response.status();
-    let limit = to_usize(MAX_REQUEST_BYTES, "durable request limit")?;
-    let body = body::to_bytes(Body::new(response.into_body()), limit)
-        .await
-        .map_err(|error| Error::busy("the durable's host broke off").with_source(error))?;
+    let body = body::to_bytes(
+        Body::new(response.into_body()),
+        bytes_usize(MAX_REQUEST_BYTES),
+    )
+    .await
+    .map_err(|error| Error::busy("the durable's host broke off").with_source(error))?;
     if status != StatusCode::OK {
         return Err(Error::response(status, &body));
     }

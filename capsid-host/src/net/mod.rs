@@ -11,12 +11,14 @@ mod relay;
 mod socket;
 
 pub use accept::{Accept, Acceptor, ErrorLog, admit, serve_connections, serve_with_permits};
+pub use body::read_body;
 pub use bridge::{DRAIN_TIMEOUT, serve_bridged, splice};
 pub use frame::{read_frame, read_message, write_frame, write_message};
 pub use framed::{Framed, relay_framed, relay_framed_within};
 pub use guarded::Guarded;
 pub use http::{
-    Upgrade, handshake, header, switching_protocols, switching_to, upgrade, upgrade_request,
+    Upgrade, handshake, header, request_id, switching_protocols, switching_to, upgrade,
+    upgrade_request,
 };
 pub use http_rules::{Policy, serve_rules_framed};
 pub use relay::{

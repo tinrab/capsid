@@ -14,7 +14,7 @@ use capsid_core::{
 };
 use capsid_durable_storage::Caller;
 use capsid_error::{Error, Result};
-use capsid_host::net::Framed;
+use capsid_host::net::{Framed, read_body};
 use capsid_model::{
     DurableClassId,
     durable::{ObjectCall, StoredState},
@@ -32,7 +32,6 @@ use tokio::{fs::File, io, net::UnixStream, task, time};
 use tokio_util::io::ReaderStream;
 
 use crate::{
-    body::read_body,
     durables,
     gateway::{
         Context, MAX_DEFINITION_BYTES,

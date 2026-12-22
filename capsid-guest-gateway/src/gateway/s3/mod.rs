@@ -17,6 +17,7 @@ use capsid_core::{
     units::{MIB, bytes_usize},
 };
 use capsid_error::{Error, Result};
+use capsid_host::net::read_body;
 use capsid_model::{
     AttemptId, Name, UploadId,
     bucket::{
@@ -34,7 +35,6 @@ use crate::{
         Context, UNKNOWN_ENDPOINT,
         buckets::{self, Description, Uploaded},
     },
-    read_body,
 };
 
 const NAMESPACE: &str = "http://s3.amazonaws.com/doc/2006-03-01/";

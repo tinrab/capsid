@@ -13,18 +13,16 @@ use axum::{
     routing::MethodRouter,
 };
 use capsid_cluster::project_api::ApiCaller;
-use capsid_core::units::MIB;
+use capsid_core::units::{MIB, bytes_usize};
 use capsid_error::{Error, Result};
-use capsid_host::net;
+use capsid_host::net::{self, read_body};
 use capsid_model::{
     access::{Action, Bearer, ObjectKind, Verb},
     api::PROJECT_HEADER,
 };
 
 use crate::{
-    ApiState, PeerSocket,
-    body::read_body,
-    oauth,
+    ApiState, PeerSocket, oauth,
     tokens::{Authorize, Authorized, Caller},
 };
 
@@ -510,7 +508,7 @@ pub(crate) async fn authenticate(
 }
 
 // The largest list a caller with access to some records of a kind reads.
-const MAX_FILTERED_BYTES: u64 = 64 * MIB;
+const MAX_FILTERED_BYTES: usize = bytes_usize(64 * MIB);
 
 // Keeps the items of a listed kind that the caller holds the action on, by
 // their ID, which a secret has inside its reference. A reply that is not a list is refused.

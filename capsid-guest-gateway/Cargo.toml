@@ -34,7 +34,6 @@ capsid-runtime.workspace = true
 capsid-store.workspace = true
 capsid-workload.workspace = true
 capsid-workspace-host.workspace = true
-http-body-util.workspace = true
 hyper = { workspace = true, features = ["server", "http1"] }
 hyper-util = { workspace = true, features = ["service", "tokio"] }
 serde.workspace = true

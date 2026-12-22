@@ -13,6 +13,7 @@ use capsid_core::{
     units::{KIB, bytes_usize},
 };
 use capsid_error::{Error, Result};
+use capsid_host::net::read_body;
 use capsid_model::{
     Name, ca,
     event::{Page as EventPage, Query as EventQuery},
@@ -49,7 +50,6 @@ use crate::{
         request::{Parameters, Reply, deadline, json_body, long_poll, parameters},
         s3, scripts, storage,
     },
-    read_body,
 };
 
 // The largest message or ciphertext with its signature and context, in

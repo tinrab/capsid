@@ -547,7 +547,7 @@ def main():
         beta.command("ledger", "create", "first")
         stderr = beta.refused("ledger", "create", "second", contains="ledgers")
         assert "project beta uses 1 of 1 ledgers" in stderr, stderr
-        assert "capsid profile set beta-plan --ledgers" in stderr, stderr
+        assert "capsid profile put beta-plan --ledgers" in stderr, stderr
         alpha.command("ledger", "create", "second")
         assert ledger_limit("beta") == {
             "limit": "ledgers",

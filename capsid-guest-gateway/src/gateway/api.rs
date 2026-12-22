@@ -13,6 +13,7 @@ use capsid_host::{
     net::{
         self, body,
         hop::{self, Switch},
+        read_body,
     },
     with_deadline,
 };
@@ -23,7 +24,6 @@ use capsid_protocol::guest::PATH_PREFIX;
 use crate::{
     api::{ApiReply, ApiRequest, ApiStream, MAX_API_REQUEST_BYTES},
     gateway::Context,
-    read_body,
 };
 
 // How long the leader has to answer a sandbox's request to the API, after

@@ -9,9 +9,10 @@ use axum::{
     routing::{get, post, put},
 };
 use capsid_cluster_protocol::CHUNK_BYTES;
+use capsid_core::units::bytes_usize;
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::blobs::{self, BlobReply, BlobStep, HolderRequest};
-use capsid_host::net;
+use capsid_host::net::{self, read_body};
 use capsid_model::{
     Validate as _,
     access::ObjectKind,
@@ -25,7 +26,6 @@ use capsid_model::{
 use crate::{
     ApiState,
     access::{Routes, collection, record},
-    body::read_body,
     control::buckets as control,
     kinds,
 };
@@ -73,7 +73,7 @@ async fn receive(
         .copied()
         .ok_or_else(|| Error::busy(NO_HOLDERS))?;
     capsid_host::with_deadline(PIECE_TIMEOUT, "bucket upload", async move {
-        let data = read_body(body, PIECE_BYTES, "a piece of an object").await?;
+        let data = read_body(body, bytes_usize(PIECE_BYTES), "a piece of an object").await?;
         let _permit = state.session(&state.uploads, "bucket upload")?;
         let holders = state.cluster.blob_holders();
         let mut held = piece.offset;

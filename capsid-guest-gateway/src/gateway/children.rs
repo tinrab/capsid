@@ -9,7 +9,7 @@ use axum::{
 use capsid_authority::READ_WAIT_TIMEOUT;
 use capsid_core::millis;
 use capsid_error::{Error, Result};
-use capsid_host::net;
+use capsid_host::net::{self, request_id};
 use capsid_model::{
     AttemptId, RequestId,
     guest_api::{Child, ChildCommand, ChildLogs, CommandStatus},
@@ -25,7 +25,7 @@ use crate::{
     ChildOperation, GuestOperation, GuestReply,
     gateway::{
         ATTACH_INTERVAL, Context, MAX_COMMAND_BYTES, MAX_DEFINITION_BYTES, ask,
-        request::{Parameters, Reply, deadline, json_body, long_poll, parameters, request_id},
+        request::{Parameters, Reply, deadline, json_body, long_poll, parameters},
     },
 };
 

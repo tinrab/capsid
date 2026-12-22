@@ -17,14 +17,13 @@ use capsid_guest_gateway::ledgers::{
     AppendQuery, Calling, ClaimQuery, EpochQuery, Ledger as Calls, LedgerCalls, ReadQuery,
     TailQuery, TrimQuery, snapshot_index, snapshot_objects,
 };
-use capsid_host::net;
+use capsid_host::net::request_id;
 use capsid_model::{
-    IdempotentRequest, LedgerId, RequestId,
+    IdempotentRequest, LedgerId,
     access::ObjectKind,
     api::route,
     ledger::{Answer, Call, CreateRequest, ForkRequest, Ledger, Writer},
 };
-use capsid_protocol::guest::REQUEST_HEADER;
 
 use crate::{
     ApiState,
@@ -89,10 +88,6 @@ async fn ledger(state: &ApiState, target: String) -> Result<Calls> {
         ledger: found.id,
         writer: Writer::Operator,
     })
-}
-
-fn request_id(headers: &HeaderMap) -> Result<RequestId> {
-    Ok(net::header(headers, REQUEST_HEADER, "request ID")?.unwrap_or_else(RequestId::new))
 }
 
 async fn create(state: ApiState, Json(request): Json<CreateRequest>) -> Result<Json<Ledger>> {

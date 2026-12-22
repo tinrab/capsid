@@ -7,8 +7,10 @@ use axum::{
     handler::Handler as _,
     routing::{get, post},
 };
+use capsid_core::units::bytes_usize;
 use capsid_dataset as dataset;
 use capsid_error::{Error, Result};
+use capsid_host::net::read_body;
 use capsid_model::{
     Validate,
     access::ObjectKind,
@@ -24,9 +26,7 @@ use tokio::task;
 use crate::{
     ApiState,
     access::{Routes, collection, record},
-    body::read_body,
     control::datasets as control,
-    conversion::to_usize,
 };
 
 const PIECE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -95,7 +95,7 @@ async fn receive(
         })
         .await?;
     capsid_host::with_deadline(PIECE_TIMEOUT, "dataset upload", async move {
-        let piece = read_body(body, CHUNK_BYTES, "a piece of a file").await?;
+        let piece = read_body(body, bytes_usize(CHUNK_BYTES), "a piece of a file").await?;
         let permit = state.session(&state.uploads, "dataset upload")?;
         let root = Arc::clone(&state.root);
         let held = task::spawn_blocking(move || {
@@ -139,9 +139,14 @@ async fn read(
 ) -> Result<Vec<u8>> {
     let key = version(&state, target, piece.manifest).await?;
     let root = Arc::clone(&state.root);
-    let limit = to_usize(CHUNK_BYTES, "dataset piece limit")?;
     task::spawn_blocking(move || {
-        dataset::read(&root, &key, piece.file.as_ref(), piece.offset, limit)
+        dataset::read(
+            &root,
+            &key,
+            piece.file.as_ref(),
+            piece.offset,
+            bytes_usize(CHUNK_BYTES),
+        )
     })
     .await?
 }

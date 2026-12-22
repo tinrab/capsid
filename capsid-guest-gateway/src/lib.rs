@@ -1,7 +1,6 @@
 pub mod api;
 mod authority;
 pub mod blobs;
-mod body;
 pub mod calls;
 pub mod children;
 pub mod durables;
@@ -12,7 +11,6 @@ mod reply;
 mod streams;
 
 pub use authority::{answer, execute};
-pub use body::read_body;
 pub use operation::{
     BucketOperation, CaOperation, ChildOperation, DECISION_TIMEOUT, FunctionOperation, GuestCall,
     GuestOperation, KindOperation, ScriptOperation,

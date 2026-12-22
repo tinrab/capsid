@@ -7,7 +7,9 @@ use axum::{
     routing::{get, post, put},
 };
 use capsid_bundle as bundle;
+use capsid_core::units::bytes_usize;
 use capsid_error::Result;
+use capsid_host::net::read_body;
 use capsid_image::artifact::{ArtifactKind, EMPTY_CONFIG};
 use capsid_model::{
     access::ObjectKind,
@@ -22,7 +24,6 @@ use tokio::{fs, task};
 use crate::{
     ApiState,
     access::{Routes, collection},
-    body::read_body,
     control::bundles as control,
     registry::{open_push, pull_layer},
 };
@@ -35,7 +36,7 @@ async fn import(
     body: Body,
 ) -> Result<Json<Bundle>> {
     capsid_host::with_deadline(UPLOAD_TIMEOUT, "bundle import", async move {
-        let bytes = read_body(body, bundle::MAX_ARCHIVE_BYTES, "a bundle").await?;
+        let bytes = read_body(body, bytes_usize(bundle::MAX_ARCHIVE_BYTES), "a bundle").await?;
         let root = Arc::clone(&state.root);
         let bundle =
             task::spawn_blocking(move || bundle::store(&root, &id, &mut Cursor::new(bytes)))

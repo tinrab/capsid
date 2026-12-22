@@ -8,6 +8,7 @@ use axum::{
     response::Response,
 };
 use capsid_error::{Error, Result};
+use capsid_host::net::request_id;
 use capsid_model::{
     guest_api::BoundLedger,
     ledger::{Access, Binding, Writer},
@@ -17,7 +18,7 @@ use crate::{
     GuestOperation,
     gateway::{
         Context, ask,
-        request::{Parameters, parameters, request_id},
+        request::{Parameters, parameters},
     },
     ledgers::{
         AppendQuery, ClaimQuery, EpochQuery, Ledger, ReadQuery, TailQuery, TrimQuery,

@@ -1,5 +1,7 @@
 use std::str::FromStr;
 
+use capsid_model::RequestId;
+use capsid_protocol::guest::REQUEST_HEADER;
 use hyper::{
     Request, Response, StatusCode,
     body::{Body, Incoming},
@@ -37,6 +39,11 @@ pub fn header<T: FromStr>(
         .and_then(|value| value.parse().ok())
         .map(Some)
         .ok_or_else(invalid)
+}
+
+// The ID that a request carries in its header, or a new one.
+pub fn request_id(headers: &HeaderMap) -> Result<RequestId> {
+    Ok(header(headers, REQUEST_HEADER, "request ID")?.unwrap_or_else(RequestId::new))
 }
 
 // An HTTP/1 client on `stream`. A task of its own drives the connection, also

@@ -57,7 +57,6 @@ capsid-worker.workspace = true
 capsid-workload.workspace = true
 capsid-workspace-host.workspace = true
 futures-util.workspace = true
-http-body-util.workspace = true
 hyper = { workspace = true, features = ["client", "server", "http1"] }
 hyper-util = { workspace = true, features = ["service", "tokio"] }
 percent-encoding.workspace = true

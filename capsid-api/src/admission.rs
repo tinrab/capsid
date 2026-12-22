@@ -1,10 +1,10 @@
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
-use axum::body::Body;
 use capsid_attachment::{self as attachment, Broker};
 use capsid_attempt::network;
+use capsid_core::units::bytes_usize;
 use capsid_error::{Error, Result};
-use capsid_host::net::{self, body};
+use capsid_host::net::{self, body, read_body};
 use capsid_model::{
     HookId, RequestId,
     admission::{
@@ -30,7 +30,6 @@ use tokio_rustls::TlsConnector;
 
 use crate::{
     ApiState,
-    body::read_body,
     control::hooks::{Planned, Prepare, Prepared, Record},
 };
 
@@ -352,10 +351,11 @@ where
         )));
     }
 
-    read_body(
-        Body::new(response.into_body()),
-        MAX_ANSWER_BYTES,
+    let answer = read_body(
+        response.into_body(),
+        bytes_usize(MAX_ANSWER_BYTES),
         "a hook's answer",
     )
-    .await
+    .await?;
+    Ok(answer)
 }

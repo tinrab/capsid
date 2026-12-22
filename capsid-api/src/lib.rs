@@ -3,7 +3,6 @@ mod activity;
 mod admission;
 mod attachments;
 mod authorities;
-mod body;
 mod buckets;
 mod bundles;
 mod cache;

@@ -4,18 +4,15 @@ use axum::{
     Json,
     body::Body,
     extract::{Query, rejection::QueryRejection},
-    http::HeaderMap,
 };
 use capsid_authority::READ_WAIT_TIMEOUT;
 use capsid_core::millis;
 use capsid_error::{Error, Result};
-use capsid_host::net;
-use capsid_model::RequestId;
-use capsid_protocol::guest::REQUEST_HEADER;
+use capsid_host::net::read_body;
 use serde::de::DeserializeOwned;
 use tokio::time::{self, Instant};
 
-use crate::{DECISION_TIMEOUT, read_body};
+use crate::DECISION_TIMEOUT;
 
 pub(crate) type Parameters<T> = Result<Query<T>, QueryRejection>;
 
@@ -54,10 +51,6 @@ pub(crate) fn parameters<T>(query: Parameters<T>) -> Result<T> {
 
 pub(crate) fn deadline(wait_ms: u64) -> Instant {
     Instant::now() + Duration::from_millis(wait_ms).min(READ_WAIT_TIMEOUT)
-}
-
-pub(crate) fn request_id(headers: &HeaderMap) -> Result<RequestId> {
-    Ok(net::header(headers, REQUEST_HEADER, "request ID")?.unwrap_or_else(RequestId::new))
 }
 
 pub(crate) async fn json_body<T: DeserializeOwned>(
