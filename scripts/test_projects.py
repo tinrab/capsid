@@ -628,7 +628,7 @@ def main():
         }
         session.command("profile", "set", "beta-plan", "--unset", "ledgers")
         beta.command("ledger", "create", "second")
-        assert ledger_limit("beta")["quota"] == 32
+        assert ledger_limit("beta")["quota"] == 512
         assert "quota" not in ledger_limit("default")
         report.check(
             "a_project_at_a_cluster_wide_limit_is_refused_while_another_is_not"

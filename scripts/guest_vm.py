@@ -96,7 +96,14 @@ class Guest:
             ],
             "vsock": {"guest_cid": 3, "uds_path": path("vsock.sock")},
         }
-        config["drives"].extend(extra_drives)
+        for drive in extra_drives:
+            source = Path(drive["path_on_host"])
+            if self.jailed:
+                # The same file, so that what one guest writes outlives it.
+                os.link(source, self.root / source.name)
+                os.chown(source, 65534, 65534)
+                drive = {**drive, "path_on_host": path(source.name)}
+            config["drives"].append(drive)
         (self.root / "config.json").write_text(json.dumps(config))
         self.before = {
             name: digest(self.root / name)

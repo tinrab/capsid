@@ -124,6 +124,74 @@ def receive(stream):
     return json.loads(exact(stream, length))
 
 
+class GuestStream:
+    """The host's end of a stream that a guest opened, as `capsid-protocol`'s
+    `stream` frames it. Its connection is never cut here, so none resumes."""
+
+    DATA, END, TAKEN, STOP, PING, GONE = range(6)
+    WINDOW = 256 * 1024
+    MAX_DATA = 16 * 1024
+
+    @classmethod
+    def accept(cls, wire):
+        opened = receive(wire)
+        assert opened["version"] == VERSION, opened
+        if opened["resumes"]:
+            wire.sendall(struct.pack(">BQ", cls.GONE, 0))
+            return None
+        return cls(wire)
+
+    def __init__(self, wire):
+        self.wire = wire
+        self.buffer = bytearray()
+        self.ended = False
+        self.taken = self.sent = self.acknowledged = 0
+        # Each side says first what it has, and sends data after that.
+        self.put(self.TAKEN, 0)
+        self.frame()
+
+    def fileno(self):
+        return self.wire.fileno()
+
+    def put(self, kind, value, data=b""):
+        self.wire.sendall(struct.pack(">BQ", kind, value) + data)
+
+    def frame(self):
+        kind, value = struct.unpack(">BQ", exact(self.wire, 9))
+        if kind == self.DATA:
+            self.buffer += exact(self.wire, value)
+            self.taken += value
+            self.put(self.TAKEN, self.taken)
+        elif kind == self.END:
+            self.ended = True
+            self.taken += 1
+            self.put(self.TAKEN, self.taken)
+        elif kind == self.TAKEN:
+            self.acknowledged = value
+
+    def recv(self, count):
+        while not self.buffer and not self.ended:
+            self.frame()
+        data = bytes(self.buffer[:count])
+        del self.buffer[:count]
+        return data
+
+    def sendall(self, data):
+        for start in range(0, len(data), self.MAX_DATA):
+            piece = data[start : start + self.MAX_DATA]
+            while self.sent + len(piece) - self.acknowledged > self.WINDOW:
+                self.frame()
+            self.put(self.DATA, len(piece), piece)
+            self.sent += len(piece)
+
+    def end(self):
+        """Say that nothing follows, and wait until the guest has taken all."""
+        self.put(self.END, 0)
+        self.sent += 1
+        while self.acknowledged < self.sent:
+            self.frame()
+
+
 def rpc(storage, action, *, lose_response=False, error=False):
     with connect(storage, CONTROL_PORT) as stream:
         send(
@@ -245,7 +313,6 @@ def start_service(storage, number):
                 "/bin/capsid-workspace",
                 "serve",
                 "/storage",
-                "/dev/vdd",
                 "/bin/sftp-server",
             ],
         },

@@ -29,7 +29,7 @@ from acceptance_http import unused_port
 from acceptance_network import stop
 from acceptance_process import terminal, wait_until
 from acceptance_suite import REPO, suite
-from cli_session import CliSession
+from cli_session import CliSession, vm_directory
 from cluster_fixture import start_cluster
 from host_prerequisites import jailed
 
@@ -53,16 +53,13 @@ SERVER_PROBE = (
 )
 
 
-def vm_directory(root: Path, sandbox: capsid.Sandbox) -> Path:
-    """The directory of a sandbox's VM: its jail's root, or the attempt's `vm`."""
-    attempt = sandbox.inspect()["attempt"]
-    jail = root / "jails" / "firecracker" / attempt / "root"
-    return jail if jail.exists() else root / "attempts" / attempt / "vm"
-
-
 def restore_inode(root: Path, sandbox: capsid.Sandbox) -> int:
     """The inode of the memory file a sandbox's VM maps."""
-    return (vm_directory(root, sandbox) / "restore-memory").stat().st_ino
+    return (
+        (vm_directory(root, sandbox.inspect()["attempt"]) / "restore-memory")
+        .stat()
+        .st_ino
+    )
 
 
 def userfaultfd() -> bool:
@@ -425,7 +422,10 @@ def cluster(
     if userfaultfd():
         report.check(
             "a fork on the other worker starts on a page server, with no plain memory file",
-            not (vm_directory(root / "worker1", away) / "restore-memory").exists(),
+            not (
+                vm_directory(root / "worker1", away.inspect()["attempt"])
+                / "restore-memory"
+            ).exists(),
         )
     machines = {machine(fork) for fork in [*forks, away]}
     report.check(
@@ -804,7 +804,7 @@ def main():
         box.stop()
         shutil.rmtree(copy)
         saved.restore()
-        memory = vm_directory(root, box) / "restore-memory"
+        memory = vm_directory(root, box.inspect()["attempt"]) / "restore-memory"
         restored = box.fs.read("/root/marker").decode() == marker and ticking(box)
         if userfaultfd():
             report.check(

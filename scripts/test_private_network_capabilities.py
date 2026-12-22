@@ -10,13 +10,16 @@ from acceptance_suite import suite
 from cli_session import CliSession
 
 
-def path_without(tool):
-    """The search path without the directories that have `tool`."""
-    return os.pathsep.join(
-        directory
-        for directory in os.environ["PATH"].split(os.pathsep)
-        if not (Path(directory) / tool).exists()
-    )
+def path_without(tool, links):
+    """A search path with every program but `tool`, as links in `links`: the
+    directory that has the tool may be the one that has all of them."""
+    links.mkdir()
+    for directory in os.environ["PATH"].split(os.pathsep):
+        for program in Path(directory).glob("*"):
+            link = links / program.name
+            if program.name != tool and not link.is_symlink():
+                link.symlink_to(program)
+    return str(links)
 
 
 def main():
@@ -29,7 +32,7 @@ def main():
             root,
             report.directory,
             args.assets.resolve(),
-            environment={"PATH": path_without("dnsmasq")},
+            environment={"PATH": path_without("dnsmasq", root / "programs")},
         )
         report.defer(session.stop_daemon)
         session.start()

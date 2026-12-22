@@ -22,7 +22,7 @@ import time
 from acceptance_arguments import suite_parser
 from acceptance_process import terminal
 from acceptance_suite import suite
-from cli_session import CliSession, UnixHTTP
+from cli_session import CliSession, UnixHTTP, vm_directory
 from cluster_fixture import Cluster, free_endpoint
 
 IMAGE = "docker.io/library/python:3.13-slim"
@@ -185,13 +185,8 @@ class Counter(Saved):
 
 
 def vm_state(worker, attempt):
-    """What the attempt's VMM says about its VM, or None if it is gone.
-
-    The VMM's socket is in its jail's root, or in the attempt's `vm`.
-    """
-    jail = worker.root / "jails" / "firecracker" / attempt / "root"
-    directory = jail if jail.exists() else worker.root / "attempts" / attempt / "vm"
-    connection = UnixHTTP(directory / "api.sock", timeout=5)
+    """What the attempt's VMM says about its VM, or None if it is gone."""
+    connection = UnixHTTP(vm_directory(worker.root, attempt) / "api.sock", timeout=5)
     try:
         connection.request("GET", "/")
         return json.loads(connection.getresponse().read())["state"]
