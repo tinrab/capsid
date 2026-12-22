@@ -21,7 +21,9 @@ use capsid_core::{IgnoreNotFound, Scratch, files, units::mib};
 use capsid_error::{Error, Result};
 use capsid_host::{Entries, FileLock, STAGING_GRACE, StateRoot, secret::SealingKey};
 use capsid_model::{
-    AttemptId, InstanceSpec, Name, ProjectId, RuntimeMode, checkpoint::Compatibility, time::BootId,
+    AttemptId, InstanceSpec, Name, ProjectId, RuntimeMode,
+    checkpoint::{Compatibility, RestoreSource},
+    time::BootId,
     versions,
 };
 use capsid_protocol::{CheckpointId, ContentDigest, HexDigest, boot::Network};
@@ -365,24 +367,7 @@ pub(crate) fn claim(
                 (opened, Some(lock))
             }
         };
-        for (name, target) in [
-            (SNAPSHOT_MEMORY, RESTORE_MEMORY),
-            (SNAPSHOT_MACHINE, RESTORE_MACHINE),
-        ] {
-            fs::remove_file(vm.join(target)).ignore_not_found()?;
-            fs::hard_link(plain.join(name), vm.join(target))?;
-        }
-
-        let staging = Scratch::new(disk.with_extension("snapshot.tmp"));
-        fs::remove_file(staging.path()).ignore_not_found()?;
-        let output = capsid_host::clone_private(&plain.join(PRIVATE_DISK), staging.path(), None)?;
-        if config.mode == RuntimeMode::Jailed {
-            capsid_host::fchown_nobody(&output)?;
-        }
-
-        output.sync_all()?;
-        capsid_host::rename_durable(staging.path(), disk)?;
-        Ok(())
+        opened::link(&plain, vm, disk, config.mode)
     })();
     if let Err(error) = result {
         if host.is_none() {
@@ -429,26 +414,15 @@ fn open_once(
     }
 
     let staging = source.join(format!(".{OPENED}"));
-    remove_root(&staging)?;
-    files::private_directory(&staging)?;
-    for name in [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE, PRIVATE_DISK] {
-        let file = keys::open(
-            key,
-            keys::binding(manifest.checkpoint, name)?,
-            &source.join(name),
-            &staging.join(name),
-        )?;
-        if name == PRIVATE_DISK {
-            continue;
-        }
-
-        if mode == RuntimeMode::Jailed {
-            capsid_host::fchown_nobody(&file)?;
-        }
-
-        file.set_permissions(fs::Permissions::from_mode(0o400))?;
-    }
-
+    capsid_host::remove_tree(&staging)?;
+    opened::open(
+        source,
+        &staging,
+        manifest.checkpoint,
+        &[SNAPSHOT_MEMORY, SNAPSHOT_MACHINE, PRIVATE_DISK],
+        key,
+        mode,
+    )?;
     capsid_host::rename_durable(&staging, &opened)?;
     Ok((opened, lock))
 }
@@ -492,27 +466,23 @@ pub(crate) fn resume(
     restore: &Restore,
     gate: &Gate,
 ) -> Result<()> {
+    let source = RestoreSource {
+        fork: restore.after_setup,
+        checkpoint: restore.checkpoint,
+        source_attempt: restore.source_attempt,
+        fills: Vec::new(),
+    };
     if matches!(config.runtime, RuntimeConfig::Gvisor(_)) {
         return restore::rebind(
             config,
             &Channel::of(state, &config.launch()),
-            restore.checkpoint,
-            restore.source_attempt,
-            restore.after_setup,
+            &source,
             Instant::now() + restore::LOAD_TIMEOUT,
             gate,
         );
     }
 
-    restore::resume(
-        config,
-        vm,
-        restore.checkpoint,
-        restore.source_attempt,
-        restore.after_setup,
-        false,
-        gate,
-    )
+    restore::resume(config, vm, &source, false, gate)
 }
 
 // Captures a booted guest that waits for its launch. The guest stops its tasks,
@@ -550,8 +520,8 @@ pub(crate) fn capture(
             .saturating_add(mib(u64::from(resources.writable_mib)));
         make_room(state, most, capsid_host::available_disk_bytes(&snapshots)?)?;
         if matches!(config.runtime, RuntimeConfig::Gvisor(_)) {
-            let mut manifest = gvisor::freeze(state, config, process, disk, staging.path(), gate)?;
-            manifest.key = plan.key.clone();
+            let manifest =
+                gvisor::freeze(state, config, plan, process, disk, staging.path(), gate)?;
             capsid_host::atomic_json(&staging.path().join(MANIFEST), &manifest)?;
             return Ok(true);
         }
@@ -577,23 +547,15 @@ pub(crate) fn capture(
         }
 
         let directory = staging.path();
-        let mut manifest = freeze(
-            config,
-            vm,
-            disk,
-            directory,
-            compatibility,
-            key.as_ref(),
-            gate,
-        )?;
-        manifest.key = plan.key.clone();
-        manifest.after_setup = plan.after_setup;
+        let checkpoint = freeze(config, vm, disk, directory, key.as_ref(), gate)?;
         for name in [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE] {
+            // The VMM wrote them, so they may be anything.
+            open_file(&stage.join(name))?;
             match &key {
                 Some(key) => {
                     keys::seal(
                         key,
-                        keys::binding(manifest.checkpoint, name)?,
+                        keys::binding(checkpoint, name)?,
                         &stage.join(name),
                         &directory.join(name),
                     )?;
@@ -604,12 +566,6 @@ pub(crate) fn capture(
         }
 
         fs::remove_dir(&stage)?;
-        if let Some(key) = &key {
-            manifest.host_key = Some(ContentDigest::of(key.expose()));
-            manifest.memory_bytes = fs::metadata(directory.join(SNAPSHOT_MEMORY))?.len();
-            manifest.machine_bytes = fs::metadata(directory.join(SNAPSHOT_MACHINE))?.len();
-        }
-
         for name in [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE, PRIVATE_DISK] {
             fs::set_permissions(directory.join(name), fs::Permissions::from_mode(0o400))?;
             // A VMM reads a plain snapshot's files where they are.
@@ -618,6 +574,21 @@ pub(crate) fn capture(
             }
         }
 
+        let bytes = |name: &str| Ok::<_, Error>(fs::metadata(directory.join(name))?.len());
+        let manifest = Manifest {
+            schema_version: versions::STATE_RECORD,
+            key: plan.key.clone(),
+            checkpoint,
+            source_attempt: config.attempt,
+            after_setup: plan.after_setup,
+            host_boot_id: capsid_host::boot_id()?,
+            compatibility: Some(compatibility),
+            sockets: Vec::new(),
+            host_key: key.as_ref().map(|key| ContentDigest::of(key.expose())),
+            memory_bytes: bytes(SNAPSHOT_MEMORY)?,
+            machine_bytes: bytes(SNAPSHOT_MACHINE)?,
+            disk_bytes: bytes(PRIVATE_DISK)?,
+        };
         capsid_host::atomic_json(&directory.join(MANIFEST), &manifest)?;
         Ok(true)
     })();
@@ -655,19 +626,19 @@ impl From<io::Error> for Failure {
     }
 }
 
+// Leaves the memory and machine state in the VM's stage, and the disk in
+// `staging`.
 fn freeze(
     config: &SupervisorConfig,
     vm: &Path,
     disk: &Path,
     staging: &Path,
-    compatibility: Compatibility,
     key: Option<&SealingKey>,
     gate: &Gate,
-) -> result::Result<Manifest, Failure> {
+) -> result::Result<CheckpointId, Failure> {
     let checkpoint = CheckpointId::new();
-    let stage = vm.join(STAGE);
     let mut prepared = false;
-    let snapshot = (|| {
+    let frozen = (|| {
         let status = checkpoint::prepare(config, vm, checkpoint, true, gate)?;
         prepared = true;
         checkpoint::confirm_quiesced(config, &status, checkpoint)?;
@@ -681,20 +652,7 @@ fn freeze(
                 capsid_host::clone_private(disk, &target, None)?;
             }
         }
-        Ok(Manifest {
-            schema_version: versions::STATE_RECORD,
-            key: ContentDigest::of(b""),
-            checkpoint,
-            source_attempt: config.attempt,
-            after_setup: false,
-            host_boot_id: capsid_host::boot_id()?,
-            compatibility: Some(compatibility),
-            sockets: Vec::new(),
-            memory_bytes: open_file(&stage.join(SNAPSHOT_MEMORY))?.metadata()?.len(),
-            machine_bytes: open_file(&stage.join(SNAPSHOT_MACHINE))?.metadata()?.len(),
-            disk_bytes: fs::metadata(&target)?.len(),
-            host_key: None,
-        })
+        Ok(checkpoint)
     })();
     // A failed Prepare may still have left a barrier that refuses the launch.
     let release = match checkpoint::release(config, vm, checkpoint, false, gate) {
@@ -705,7 +663,7 @@ fn freeze(
     if let Err(error) = release {
         return Err(Failure::Fatal(error));
     }
-    snapshot.map_err(Failure::Skipped)
+    frozen.map_err(Failure::Skipped)
 }
 
 // Removes the least recently restored snapshots until one more of this size fits.

@@ -166,6 +166,12 @@ struct Completed {
     publication: Option<Writer>,
 }
 
+struct Build<'a> {
+    root: &'a StateRoot,
+    directory: &'a PreparationDir,
+    config: &'a Config,
+}
+
 // The source the builder resolved and the conversion claimed for it.
 struct Negotiated {
     key: ConversionKey,
@@ -210,10 +216,15 @@ pub fn run_executor(root: &StateRoot, id: PreparationId, owner: ProcessIdentity)
     };
     snapshot.save(&directory)?;
     fault::point(root, "builder_preparation", config.attempt)?;
+    let build = Build {
+        root,
+        directory: &directory,
+        config: &config,
+    };
     let result = match config.request.runtime {
-        Runtime::Firecracker => execute(root, &directory, &config, &mut snapshot),
+        Runtime::Firecracker => execute(&build, &mut snapshot),
         Runtime::Gvisor | Runtime::Docker | Runtime::Host => {
-            prepare_container(root, &directory, &config, &mut snapshot)
+            prepare_container(&build, &mut snapshot)
         }
     };
     if matches!(snapshot.runtime, ProcessState::NotStarted) && snapshot.formatter.settled() {
@@ -255,16 +266,11 @@ pub fn run_executor(root: &StateRoot, id: PreparationId, owner: ProcessIdentity)
     Ok(())
 }
 
-fn execute(
-    root: &StateRoot,
-    directory: &PreparationDir,
-    config: &Config,
-    snapshot: &mut Snapshot,
-) -> Result<Completed> {
-    let vm = runtime_dir(root, config);
-    stage_vm(root, directory, config, snapshot, &vm)?;
-    let (status, selection) = run_builder(root, directory, config, snapshot, &vm)?;
-    let result = builder_report(directory, config, status)?;
+fn execute(build: &Build<'_>, snapshot: &mut Snapshot) -> Result<Completed> {
+    let vm = runtime_dir(build.root, build.config);
+    stage_vm(build, snapshot, &vm)?;
+    let (status, selection) = run_builder(build, snapshot, &vm)?;
+    let result = builder_report(build.directory, build.config, status)?;
     let selected = selection
         .ok_or_else(|| Error::internal("builder committed without a source resolution"))?;
     if selected.resolution.manifest != result.resolution.manifest
@@ -275,8 +281,8 @@ fn execute(
         ));
     }
 
-    snapshot.enter(directory, Stage::Publishing)?;
-    fault::point(root, "builder_publication", config.attempt)?;
+    snapshot.enter(build.directory, Stage::Publishing)?;
+    fault::point(build.root, "builder_publication", build.config.attempt)?;
     match (result.outcome, selected.cached) {
         (Outcome::Reused, Some(image)) => Ok(Completed {
             image,
@@ -285,8 +291,7 @@ fn execute(
             publication: None,
         }),
         (Outcome::Materialized { output_bytes, .. }, None) => publish_output(
-            root,
-            config,
+            build,
             &vm,
             output_bytes,
             result.resolution,
@@ -299,13 +304,12 @@ fn execute(
     }
 }
 
-fn stage_vm(
-    root: &StateRoot,
-    directory: &PreparationDir,
-    config: &Config,
-    snapshot: &mut Snapshot,
-    vm: &Path,
-) -> Result<()> {
+fn stage_vm(build: &Build<'_>, snapshot: &mut Snapshot, vm: &Path) -> Result<()> {
+    let Build {
+        root,
+        directory,
+        config,
+    } = *build;
     files::private_directory(vm)?;
     Channel::in_directory(vm).check()?;
     for (asset, name) in [
@@ -335,9 +339,7 @@ fn stage_vm(
     let disks = Disks::for_archive(source.metadata()?.len());
     let input_disk = vm.join(INPUT_DISK);
     format_disk(
-        root,
-        directory,
-        config,
+        build,
         snapshot,
         &input_disk,
         disks.input_mib,
@@ -348,9 +350,7 @@ fn stage_vm(
     )?;
     let work_disk = vm.join(WORK_DISK);
     format_disk(
-        root,
-        directory,
-        config,
+        build,
         snapshot,
         &work_disk,
         disks.work_mib,
@@ -423,12 +423,15 @@ fn builder_command(root: &StateRoot, config: &Config, vm: &Path) -> Result<Comma
 // Runs the builder VM to exit and returns its status with the source
 // resolution it negotiated.
 fn run_builder(
-    root: &StateRoot,
-    directory: &PreparationDir,
-    config: &Config,
+    build: &Build<'_>,
     snapshot: &mut Snapshot,
     vm: &Path,
 ) -> Result<(ExitStatus, Option<Negotiated>)> {
+    let Build {
+        root,
+        directory,
+        config,
+    } = *build;
     let mut child = match builder_command(root, config, vm)?.spawn() {
         Ok(child) => child,
         Err(error) => {
@@ -454,7 +457,7 @@ fn run_builder(
             .take()
             .ok_or_else(|| Error::internal("missing builder stderr"))?;
         capture = Some(output::capture(stdout, stderr, directory.serial()));
-        selection = negotiate(root, directory, config, snapshot, &mut child, deadline)?;
+        selection = negotiate(build, snapshot, &mut child, deadline)?;
         wait(&mut child, deadline, "image preparation")
     })();
     let status = capsid_host::reap(&mut child)?;
@@ -528,14 +531,14 @@ fn builder_report(
 }
 
 fn publish_output(
-    root: &StateRoot,
-    config: &Config,
+    build: &Build<'_>,
     vm: &Path,
     output_bytes: u64,
     resolution: Resolution,
     key: ConversionKey,
     conversion: Conversion,
 ) -> Result<Completed> {
+    let Build { root, config, .. } = *build;
     let application = OpenOptions::new()
         .write(true)
         .open(vm.join(APPLICATION_DISK))?;
@@ -565,19 +568,11 @@ fn publish_output(
         resolution.defaults.environment.clone(),
         process,
     )?;
-    let id = ContentDigest::of(&manifest);
-    let (objects, metadata) = image::manifest_requirements(&id, &manifest)?;
-    let publication = ArtifactCache::open(root).reserve(
-        TransferId::new(),
-        objects.clone(),
-        Some(metadata),
-        WriterKind::Preparation,
+    let (id, publication) = publish_image(
+        root,
+        &manifest,
+        &[&kernel.path, &runtime.path, &application.path],
     )?;
-    for (object, source) in objects.iter().zip([kernel, runtime, &application]) {
-        publication.publish(object, &source.path)?;
-    }
-
-    image::import_manifest(root, &id, &manifest, &publication)?;
     let image = PreparedRecord {
         id,
         manifest: resolution.manifest,
@@ -596,12 +591,35 @@ fn publish_output(
     })
 }
 
-fn prepare_container(
+// Puts a prepared image in the cache: its manifest and the objects that the
+// manifest names, in its order, from `sources`.
+fn publish_image(
     root: &StateRoot,
-    directory: &PreparationDir,
-    config: &Config,
-    snapshot: &mut Snapshot,
-) -> Result<Completed> {
+    manifest: &[u8],
+    sources: &[&Path],
+) -> Result<(ContentDigest, Writer)> {
+    let id = ContentDigest::of(manifest);
+    let (objects, metadata) = image::manifest_requirements(&id, manifest)?;
+    let publication = ArtifactCache::open(root).reserve(
+        TransferId::new(),
+        objects.clone(),
+        Some(metadata),
+        WriterKind::Preparation,
+    )?;
+    for (object, source) in objects.iter().zip(sources) {
+        publication.publish(object, source)?;
+    }
+
+    image::import_manifest(root, &id, manifest, &publication)?;
+    Ok((id, publication))
+}
+
+fn prepare_container(build: &Build<'_>, snapshot: &mut Snapshot) -> Result<Completed> {
+    let Build {
+        root,
+        directory,
+        config,
+    } = *build;
     let limits = ImageLimits::DIRECTORY;
     let archive = root.artifact(&config.request.archive);
     let size_bytes = check_source(&archive, config.request.runtime)?;
@@ -616,19 +634,7 @@ fn prepare_container(
         &resolved.manifest,
         &Artifact::cached(config.request.archive.clone(), size_bytes),
     )?;
-    let id = ContentDigest::of(&manifest);
-    let (objects, metadata) = image::manifest_requirements(&id, &manifest)?;
-    let publication = ArtifactCache::open(root).reserve(
-        TransferId::new(),
-        objects.clone(),
-        Some(metadata),
-        WriterKind::Preparation,
-    )?;
-    for object in &objects {
-        publication.publish(object, &archive)?;
-    }
-
-    image::import_manifest(root, &id, &manifest, &publication)?;
+    let (id, publication) = publish_image(root, &manifest, &[&archive])?;
     Ok(Completed {
         image: PreparedRecord {
             id,
@@ -647,13 +653,16 @@ fn prepare_container(
 }
 
 fn negotiate(
-    root: &StateRoot,
-    directory: &PreparationDir,
-    config: &Config,
+    build: &Build<'_>,
     snapshot: &mut Snapshot,
     child: &mut Child,
     deadline: Instant,
 ) -> Result<Option<Negotiated>> {
+    let Build {
+        root,
+        directory,
+        config,
+    } = *build;
     let channel = Channel::in_directory(&runtime_dir(root, config));
     let Some(mut stream) = connect_builder(&channel, child, deadline)? else {
         return Ok(None);
@@ -841,21 +850,24 @@ impl Disks {
 }
 
 fn format_disk(
-    root: &StateRoot,
-    directory: &PreparationDir,
-    config: &Config,
+    build: &Build<'_>,
     snapshot: &mut Snapshot,
     path: &Path,
     size_mib: u64,
     format: Ext4<'_>,
 ) -> Result<()> {
+    let Build {
+        root,
+        directory,
+        config,
+    } = *build;
     disk::allocate(path, mib(size_mib))?;
     let mut command = format.mkfs(path);
     command.stdin(Stdio::null());
     snapshot.state = ExecutionState::Preparing {
         stage: Stage::Formatting,
     };
-    let status = run_recorded(
+    run_recorded(
         &mut command,
         "builder scratch filesystem formatting",
         FORMAT_TIMEOUT,
@@ -875,11 +887,6 @@ fn format_disk(
         },
         |_| Ok(()),
     )?;
-    if !status.success() {
-        return Err(Error::internal(
-            "builder scratch filesystem formatting failed",
-        ));
-    }
     Ok(File::open(path)?.sync_all()?)
 }
 

@@ -401,6 +401,29 @@ pub fn guest(
     }
 }
 
+// Asks the guest until it answers with what `accepted` waits for; `refusal`
+// then carries what went wrong last.
+pub fn await_guest(
+    timeout: Duration,
+    interval: Duration,
+    mut ask: impl FnMut() -> Result<Status>,
+    accepted: impl Fn(&Status) -> bool,
+    refusal: Error,
+) -> Result<()> {
+    let mut last = None;
+    let answered = capsid_core::poll_until(timeout, interval, || {
+        let answer = ask();
+        let reached = answer.as_ref().is_ok_and(&accepted);
+        last = answer.err();
+        Ok::<_, Error>(reached.then_some(()))
+    })?;
+    match (answered, last) {
+        (Some(()), _) => Ok(()),
+        (None, Some(error)) => Err(refusal.with_source(error)),
+        (None, None) => Err(refusal),
+    }
+}
+
 fn ask(config: &SupervisorConfig, channel: &Channel, action: Action) -> Result<Status> {
     match channel.request_timeout(
         config.attempt,

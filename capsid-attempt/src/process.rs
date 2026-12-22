@@ -1,9 +1,10 @@
 use std::{
-    process::{Child, Command, ExitStatus},
+    process::{Child, Command},
     time::Duration,
 };
 
 use capsid_error::{Error, Result};
+use capsid_host::output::Diagnostic;
 use capsid_model::ProcessIdentity;
 use serde::{Deserialize, Serialize};
 
@@ -72,7 +73,8 @@ pub fn spawn_recorded(
     Ok(child)
 }
 
-// Runs a recorded child to its exit within `timeout` and records the exit.
+// Runs a recorded child to its exit within `timeout`, records the exit, and
+// fails with the end of its standard error if it did.
 // `watch` runs while the child does, first once it is recorded; an error from
 // it, like the timeout, kills the child.
 pub fn run_recorded(
@@ -81,7 +83,8 @@ pub fn run_recorded(
     timeout: Duration,
     mut save: impl FnMut(ProcessState) -> Result<()>,
     mut watch: impl FnMut(&mut Child) -> Result<()>,
-) -> Result<ExitStatus> {
+) -> Result<()> {
+    let diagnostic = Diagnostic::of(command)?;
     let mut child = spawn_recorded(command, &mut save)?;
     let waited = capsid_core::poll_until(timeout, POLL_INTERVAL, || {
         if child.try_wait()?.is_some() {
@@ -97,5 +100,11 @@ pub fn run_recorded(
         code: status.code(),
     })?;
     waited?;
-    Ok(status)
+    if !status.success() {
+        return Err(Error::internal(format!(
+            "{what} failed: {status}: {}",
+            diagnostic.tail()?
+        )));
+    }
+    Ok(())
 }

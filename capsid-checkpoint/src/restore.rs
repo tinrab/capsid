@@ -21,10 +21,7 @@ use capsid_model::{
     RuntimeMode,
     checkpoint::{Manifest, RestoreSource},
 };
-use capsid_protocol::{
-    AttemptId, CheckpointId,
-    checkpoint::{Action, Phase},
-};
+use capsid_protocol::checkpoint::{Action, Phase};
 use capsid_runtime::{
     Channel,
     firecracker::{
@@ -166,7 +163,7 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
         || !userfault::available(config.mode == RuntimeMode::Jailed)
     {
         let copy = opened::ensure(root, &manifest, &key, &lock)?;
-        opened::link(&copy, vm, &vm.join(RESTORE_PRIVATE), config.mode, &lock)?;
+        opened::link(&copy, vm, &vm.join(RESTORE_PRIVATE), config.mode)?;
         restore_volumes(root, config, &manifest, |index| {
             Ok(copy.join(volume_disk(index)))
         })?;
@@ -289,15 +286,7 @@ pub fn load(
         Memory::Linked => None,
         Memory::Served(pieces) => Some(PageServer::start(pieces, vm, config.mode)?),
     };
-    resume(
-        config,
-        vm,
-        restore.checkpoint,
-        restore.source_attempt,
-        restore.fork,
-        server.is_some(),
-        gate,
-    )?;
+    resume(config, vm, restore, server.is_some(), gate)?;
     Ok(server)
 }
 
@@ -307,9 +296,7 @@ pub fn load(
 pub fn resume(
     config: &SupervisorConfig,
     vm: &Path,
-    checkpoint: CheckpointId,
-    source_attempt: AttemptId,
-    fork: bool,
+    restore: &RestoreSource,
     served: bool,
     gate: &Gate,
 ) -> Result<()> {
@@ -332,54 +319,38 @@ pub fn resume(
     // All application tasks were stopped by guest PID 1 before capture. Resume
     // the VCPUs to rebind that agent before releasing any application task.
     gate.start()?;
-    rebind(
-        config,
-        &Channel::in_directory(vm),
-        checkpoint,
-        source_attempt,
-        fork,
-        deadline,
-        gate,
-    )
+    rebind(config, &Channel::in_directory(vm), restore, deadline, gate)
 }
 
 // Binds a restored guest to this attempt, and releases its tasks.
 pub fn rebind(
     config: &SupervisorConfig,
     channel: &Channel,
-    checkpoint: CheckpointId,
-    source_attempt: AttemptId,
-    fork: bool,
+    restore: &RestoreSource,
     deadline: Instant,
     gate: &Gate,
 ) -> Result<()> {
-    capsid_core::poll_until(
+    let checkpoint = restore.checkpoint;
+    capture::await_guest(
         deadline.saturating_duration_since(Instant::now()),
         BIND_POLL_INTERVAL,
         || {
-            Ok::<_, Error>(
-                capture::guest(
-                    config,
-                    channel,
-                    Action::Bind {
-                        checkpoint,
-                        attempt: config.attempt,
-                        realtime_ns: realtime_ns()?,
-                        fork,
-                        entropy: random_bytes(BIND_ENTROPY_BYTES)?,
-                    },
-                    gate,
-                )
-                .ok()
-                .filter(|status| {
-                    status.phase == Phase::Bound
-                        && status.checkpoint == checkpoint
-                        && status.source_attempt == source_attempt
-                }),
-            )
+            let bind = Action::Bind {
+                checkpoint,
+                attempt: config.attempt,
+                realtime_ns: realtime_ns()?,
+                fork: restore.fork,
+                entropy: random_bytes(BIND_ENTROPY_BYTES)?,
+            };
+            capture::guest(config, channel, bind, gate)
         },
-    )?
-    .ok_or_else(|| Error::invalid("restored guest did not bind to the accepted new attempt"))?;
+        |status| {
+            status.phase == Phase::Bound
+                && status.checkpoint == checkpoint
+                && status.source_attempt == restore.source_attempt
+        },
+        Error::invalid("restored guest did not bind to the accepted new attempt"),
+    )?;
 
     let status = capture::guest(config, channel, Action::Resume { checkpoint }, gate)?;
     if status.phase != Phase::Running {

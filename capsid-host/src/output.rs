@@ -1,17 +1,49 @@
 use std::{
-    io::{self, Read},
+    fs::File,
+    io::{self, Read, Seek as _, SeekFrom},
     path::PathBuf,
+    process::Command,
     sync::mpsc::{self, RecvTimeoutError, SyncSender},
     thread,
     time::Duration,
 };
 
-use capsid_core::{ErrorReport as _, diagnostic::Repeated, thread::JoinExt as _, throttle::Every};
+use capsid_core::{
+    ErrorReport as _, diagnostic::Repeated, thread::JoinExt as _, throttle::Every, units::KIB,
+};
 use capsid_model::logs::RetainedLog;
+use rustix::fs::{MemfdFlags, memfd_create};
 
 use crate::{atomic_json, error::Result};
 
 const LOG_FLUSH_INTERVAL: Duration = Duration::from_millis(200);
+
+const DIAGNOSTIC_BYTES: u64 = 4 * KIB;
+
+// What a child writes to standard error, held in memory, so that nobody has to
+// read it while the child runs.
+pub struct Diagnostic(File);
+
+impl Diagnostic {
+    pub fn of(command: &mut Command) -> io::Result<Self> {
+        let file = File::from(memfd_create("diagnostic", MemfdFlags::CLOEXEC)?);
+        command.stderr(file.try_clone()?);
+        Ok(Self(file))
+    }
+
+    // The end of it, as one line.
+    pub fn tail(mut self) -> io::Result<String> {
+        let written = self.0.metadata()?.len();
+        self.0
+            .seek(SeekFrom::Start(written.saturating_sub(DIAGNOSTIC_BYTES)))?;
+        let mut tail = Vec::new();
+        self.0.read_to_end(&mut tail)?;
+        Ok(String::from_utf8_lossy(&tail)
+            .trim()
+            .escape_debug()
+            .to_string())
+    }
+}
 
 // Copies a child's stdout and stderr into a retained log file, flushing at most
 // every LOG_FLUSH_INTERVAL. A write that fails, for example on a full disk, is
@@ -106,6 +138,17 @@ mod tests {
             bytes[0] = b'0' + self.lines;
             Ok(1)
         }
+    }
+
+    #[test]
+    fn test_a_diagnostic_is_the_end_of_standard_error() -> Result {
+        let mut command = Command::new("sh");
+        command.args(["-c", "printf '%5000s' x >&2; echo 'no room' >&2"]);
+        let diagnostic = Diagnostic::of(&mut command)?;
+        assert!(command.status()?.success());
+        let tail = diagnostic.tail()?;
+        assert!(tail.ends_with("xno room"), "{tail}");
+        Ok(())
     }
 
     #[test]

@@ -29,22 +29,11 @@ pub struct DiskClaims {
 
 impl DiskClaims {
     pub fn format(&mut self, root: &StateRoot, command: &mut Command) -> Result<()> {
-        if !matches!(self.record.phase, GroupPhase::Reserved) {
-            return Err(Error::internal("disk group is not reserved for formatting"));
-        }
-
         let stop = root.attempt(self.record.owner.attempt).stop();
-        let status = run_recorded(
+        self.run_formatter(
             command.stdin(Stdio::piped()),
             "private disk formatting",
             FORMAT_TIMEOUT,
-            |state| {
-                self.save(match state {
-                    ProcessState::Starting => GroupPhase::FormattingStarting,
-                    ProcessState::Running { process } => GroupPhase::Formatting { process },
-                    ProcessState::NotStarted | ProcessState::Exited { .. } => GroupPhase::Reserved,
-                })
-            },
             |child| {
                 // The formatter waits for this token, sent only once its
                 // identity is recorded.
@@ -59,13 +48,35 @@ impl DiskClaims {
                 }
                 Ok(())
             },
-        )?;
-        if !status.success() {
-            return Err(Error::internal(format!(
-                "private disk formatter exited with {status}"
-            )));
+        )
+    }
+
+    // Runs a formatter of the claimed disks to its end, recorded so that a
+    // successor doesn't take them while it writes.
+    pub fn run_formatter(
+        &mut self,
+        command: &mut Command,
+        what: &str,
+        timeout: Duration,
+        watch: impl FnMut(&mut Child) -> Result<()>,
+    ) -> Result<()> {
+        if !matches!(self.record.phase, GroupPhase::Reserved) {
+            return Err(Error::internal("disk group is not reserved for formatting"));
         }
-        Ok(())
+
+        run_recorded(
+            command,
+            what,
+            timeout,
+            |state| {
+                self.save(match state {
+                    ProcessState::Starting => GroupPhase::FormattingStarting,
+                    ProcessState::Running { process } => GroupPhase::Formatting { process },
+                    ProcessState::NotStarted | ProcessState::Exited { .. } => GroupPhase::Reserved,
+                })
+            },
+            watch,
+        )
     }
 
     pub fn acquire(root: &StateRoot, mut disks: Vec<Disk>, attempt: AttemptId) -> Result<Self> {

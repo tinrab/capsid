@@ -1,18 +1,12 @@
 use std::{
     fs::{self, File},
-    io::{self, Read},
     os::unix::fs::MetadataExt,
     path::Path,
     process::Stdio,
-    thread::Builder,
     time::Duration,
 };
 
-use capsid_core::{
-    IgnoreNotFound,
-    thread::JoinExt as _,
-    units::{KIB, bytes_usize, mib},
-};
+use capsid_core::{IgnoreNotFound, units::mib};
 use capsid_disk::{self as disk, Disk, DiskClaims, Ext4};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
@@ -36,10 +30,6 @@ use crate::check_backend;
 const MAX_OPEN_FILES: u64 = 128;
 
 const FORMAT_TIMEOUT: Duration = Duration::from_mins(3);
-
-const MAX_DIAGNOSTIC_BYTES: usize = 4096;
-
-const DIAGNOSTIC_STACK_BYTES: usize = bytes_usize(256 * KIB);
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -275,44 +265,11 @@ fn run_formatter(config: &Config, claims: &mut DiskClaims, stage: &Path) -> Resu
         source: None,
     }
     .mkfs(stage);
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    let mut formatter = claims.spawn(&mut command)?;
-    let mut stderr = formatter
-        .stderr
-        .take()
-        .ok_or_else(|| Error::internal("formatter diagnostic pipe missing"))?;
-    let reader = Builder::new()
-        .name("volume-diagnostic".into())
-        .stack_size(DIAGNOSTIC_STACK_BYTES)
-        .spawn(move || read_tail(&mut stderr))?;
-    let Some(status) = capsid_host::wait_bounded(&mut formatter, FORMAT_TIMEOUT)? else {
-        return Err(capsid_host::timed_out("volume formatting").into());
-    };
-    let diagnostic = reader.join_named("formatter diagnostic worker")??;
-    if !status.success() {
-        return Err(Error::internal(format!(
-            "volume formatting failed: {}",
-            String::from_utf8_lossy(&diagnostic).escape_debug()
-        )));
-    }
-    Ok(())
-}
-
-fn read_tail(reader: &mut impl Read) -> io::Result<Vec<u8>> {
-    let mut tail = Vec::new();
-    let mut buffer = [0; 1024];
-    loop {
-        let count = reader.read(&mut buffer)?;
-        if count == 0 {
-            return Ok(tail);
-        }
-
-        tail.extend_from_slice(&buffer[..count]);
-        if tail.len() > MAX_DIAGNOSTIC_BYTES {
-            tail.drain(..tail.len() - MAX_DIAGNOSTIC_BYTES);
-        }
-    }
+    command.stdin(Stdio::null()).stdout(Stdio::null());
+    claims.run_formatter(
+        &mut command,
+        "volume formatting",
+        FORMAT_TIMEOUT,
+        |_| Ok(()),
+    )
 }
