@@ -322,8 +322,8 @@ impl Service {
         p2p::runtime_belongs_to(&inspection.status, peer, info.id).then_some(inspection)
     }
 
-    pub async fn token(&self, role: Role, ttl: u32) -> Result<Grant> {
-        self.registry(move |registry| registry.token(role, ttl, UnixMillis::now()))
+    pub async fn token(&self, role: Role, ttl_ms: u64) -> Result<Grant> {
+        self.registry(move |registry| registry.token(role, ttl_ms, UnixMillis::now()))
             .await
     }
 
@@ -438,7 +438,7 @@ mod tests {
         let connection = rusqlite::Connection::open(&path)?;
         connection.execute_batch("BEGIN IMMEDIATE")?;
         let issuing = Arc::clone(&service);
-        let issuer = tokio::spawn(async move { issuing.token(Role::Worker, 900).await });
+        let issuer = tokio::spawn(async move { issuing.token(Role::Worker, 900_000).await });
         // SQLite shares file descriptors within a process, so the writer cannot
         // be observed directly; it is blocked behind the held write lock.
         time::sleep(Duration::from_millis(500)).await;

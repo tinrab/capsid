@@ -34,7 +34,7 @@ fn names(names: &[&str]) -> IssueRequest {
     IssueRequest {
         names: names.iter().map(|name| (*name).to_owned()).collect(),
         csr: None,
-        lifetime_seconds: None,
+        lifetime_ms: None,
     }
 }
 
@@ -65,7 +65,7 @@ fn test_an_authority_issues_for_its_domains_only() -> Result {
         Some(Category::PermissionDenied)
     );
     let long = IssueRequest {
-        lifetime_seconds: Some(365 * 24 * 3600),
+        lifetime_ms: Some(365 * DAY_MS),
         ..names(&["api.internal.acme.example"])
     };
     assert!(
@@ -176,7 +176,7 @@ fn test_an_ssh_authority_signs_allowed_principals_and_host_names() -> Result {
     let request = |principals: &[&str]| SignRequest {
         public_key: public_key.clone(),
         principals: principals.iter().map(|name| (*name).to_owned()).collect(),
-        lifetime_seconds: None,
+        lifetime_ms: None,
     };
     let signed = store.sign_ca_ssh_certificate(
         &keyring,

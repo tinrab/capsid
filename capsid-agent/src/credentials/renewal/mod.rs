@@ -177,7 +177,7 @@ fn write(
         Credential::Token(file) => {
             let request = TokenRequest {
                 audience: file.audience.clone(),
-                lifetime_seconds: file.lifetime_seconds,
+                lifetime_ms: file.lifetime_ms,
             };
             let token: Token = call(transport, TOKEN_PATH, &request)?;
             let name = format!("{}.{TOKEN_EXTENSION}", file.name);
@@ -204,7 +204,7 @@ fn write(
             let request = IssueRequest {
                 names: file.names.clone(),
                 csr: None,
-                lifetime_seconds: file.lifetime_seconds,
+                lifetime_ms: file.lifetime_ms,
             };
             let issued: Issued = call(transport, &issue_path(&file.ca), &request)?;
             let files = Files {

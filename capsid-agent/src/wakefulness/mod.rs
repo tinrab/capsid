@@ -8,7 +8,7 @@ use std::{
 use capsid_core::{
     Category,
     sync::lock,
-    units::{KIB, bytes_usize},
+    units::{HOUR_MS, KIB, SECOND_MS, bytes_usize},
 };
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
@@ -27,7 +27,7 @@ const MAX_EVENTS: usize = 64;
 
 const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
 
-const MAX_HOLD_SECONDS: u64 = 3600;
+const MAX_HOLD_MS: u64 = HOUR_MS;
 
 // How long a capture waits for the programs reading events to hear that the
 // sandbox is about to be captured, before it stops them.
@@ -38,7 +38,7 @@ const MAX_BODY_BYTES: usize = bytes_usize(KIB);
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Hold {
-    seconds: u64,
+    hold_ms: u64,
 }
 
 // What the sandbox tells its own programs about its lifecycle, and the hold
@@ -139,15 +139,16 @@ impl Wakefulness {
         }
     }
 
-    // A hold of zero seconds lets the sandbox go.
-    fn hold(&self, seconds: u64, now: Instant) -> Result<()> {
-        if seconds > MAX_HOLD_SECONDS {
+    // A hold of zero lets the sandbox go.
+    fn hold(&self, hold_ms: u64, now: Instant) -> Result<()> {
+        if hold_ms > MAX_HOLD_MS {
             return Err(Error::invalid(format!(
-                "a hold lasts at most {MAX_HOLD_SECONDS} seconds"
+                "a hold lasts at most {} seconds",
+                MAX_HOLD_MS / SECOND_MS
             )));
         }
 
-        lock(&self.state).held_until = (seconds > 0).then(|| now + Duration::from_secs(seconds));
+        lock(&self.state).held_until = (hold_ms > 0).then(|| now + Duration::from_millis(hold_ms));
         Ok(())
     }
 
@@ -198,8 +199,8 @@ fn handle(wakefulness: &Wakefulness, head: &Head, body: &[u8]) -> Result<Answer>
         }
         (SELF_HOLD_PATH, "POST") => {
             let hold: Hold = serde_json::from_slice(body)?;
-            wakefulness.hold(hold.seconds, Instant::now())?;
-            Ok(Answer::json(serde_json::json!({ "seconds": hold.seconds })))
+            wakefulness.hold(hold.hold_ms, Instant::now())?;
+            Ok(Answer::json(serde_json::json!({ "hold_ms": hold.hold_ms })))
         }
         _ => Err(Error::failure(
             Category::Unsupported,

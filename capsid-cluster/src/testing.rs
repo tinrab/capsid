@@ -60,7 +60,7 @@ pub(crate) fn enroll(
     role: Role,
     current: UnixMillis,
 ) -> Result<Certificate, Error> {
-    let grant = registry.token(role, 900, current)?;
+    let grant = registry.token(role, 900_000, current)?;
     registry.enroll(&enrollment(&grant, NodeId::new(), role)?, current)
 }
 
@@ -138,7 +138,7 @@ impl Cluster {
         let mut registry = self.registry()?;
         let node = NodeId::new();
         let current = UnixMillis::now();
-        let grant = registry.token(role, 900, current)?;
+        let grant = registry.token(role, 900_000, current)?;
         let certificate = registry.enroll(&enrollment(&grant, node, role)?, current)?;
         Ok(Member {
             node,

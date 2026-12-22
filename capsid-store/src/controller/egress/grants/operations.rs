@@ -41,10 +41,10 @@ impl ControllerStore {
 
         let policy = policy(&tx, &grant)?;
         let route_limits = target_limits(&tx, &policy, &target)?;
-        let idle_seconds = route_limits
+        let idle_ms = route_limits
             .as_ref()
-            .map_or(policy.limits.idle_seconds, |limits| {
-                policy.limits.idle_seconds.min(limits.idle_seconds)
+            .map_or(policy.limits.idle_ms, |limits| {
+                policy.limits.idle_ms.min(limits.idle_ms)
             });
         admit(&mut grant.usage, &policy.limits)?;
         if let Some(limits) = route_limits {
@@ -60,7 +60,7 @@ impl ControllerStore {
             grant: grant.id,
             target,
             expires_at: grant.expires_at,
-            idle_seconds,
+            idle_ms,
             bytes: 0,
             state: OperationState::Admitted,
         };
@@ -190,7 +190,7 @@ impl ControllerStore {
             grant: grant.id,
             target,
             expires_at: grant.expires_at,
-            idle_seconds: policy.limits.idle_seconds,
+            idle_ms: policy.limits.idle_ms,
             bytes: 0,
             state: OperationState::Closed {
                 outcome: Outcome::Cancelled,

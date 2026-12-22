@@ -222,7 +222,7 @@ async fn initialize(state: ApiState, Json(request): Json<InitRequest>) -> Result
 async fn token(state: ApiState, Json(request): Json<TokenRequest>) -> Result<Json<Grant>> {
     state
         .cluster
-        .token(request.role, request.ttl_seconds)
+        .token(request.role, request.ttl_ms)
         .await
         .map(Json)
 }

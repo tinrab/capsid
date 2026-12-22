@@ -87,7 +87,7 @@ A step's image is named `step-` and the SHA-256 of the previous step's key, the 
 | `memory_mib`      | `2048`   |                  |                                                                                                                            |
 | `writable_mib`    | `16384`  |                  |                                                                                                                            |
 | `gpu`             | none     | as `--gpu` takes | A GPU for the step                                                                                                         |
-| `timeout_seconds` | `1800`   |                  | The script fails after this long                                                                                           |
+| `timeout_ms`      | `1800000` |                  | The script fails after this long                                                                                           |
 
 The inputs are copied to `/tmp/capsid-step`, where the script starts, and removed before the commit.
 A file has at most 64 steps, and a step reads at most 4,096 files.

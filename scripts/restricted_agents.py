@@ -20,8 +20,8 @@ LIMITS = {
     "concurrent": 4,
     "requests": 64,
     "bytes": 1048576,
-    "lifetime_seconds": 600,
-    "idle_seconds": 30,
+    "lifetime_ms": 600_000,
+    "idle_ms": 30_000,
 }
 
 

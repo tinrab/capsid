@@ -370,11 +370,11 @@ impl ControllerStore {
         let authority = self.authority_epoch();
         let tx = self.connection.snapshot()?;
         let settings = settings(&tx, authority)?;
-        let lifetime = settings.lifetime_seconds(request.lifetime_seconds)?;
+        let lifetime = settings.lifetime_ms(request.lifetime_ms)?;
         let attempt = attempt_claims(&tx, instance)?;
         let signer = signer(&tx, root, authority, KeyKind::Token)?;
         let issued_at = now.as_secs();
-        let expires_at = issued_at + u64::from(lifetime);
+        let expires_at = now.after(lifetime).as_secs();
         let claims = Claims {
             iss: settings.token_issuer(),
             sub: attempt.spiffe_id(&settings.trust_domain),
@@ -413,7 +413,7 @@ impl ControllerStore {
         let authority = self.authority_epoch();
         let tx = self.connection.snapshot()?;
         let settings = settings(&tx, authority)?;
-        let lifetime = settings.lifetime_seconds(request.lifetime_seconds)?;
+        let lifetime = settings.lifetime_ms(request.lifetime_ms)?;
         let spiffe_id = attempt_claims(&tx, instance)?.spiffe_id(&settings.trust_domain);
         let signer = signer(&tx, root, authority, KeyKind::Certificate)?;
         let issued = workload::issue_certificate(
@@ -421,7 +421,7 @@ impl ControllerStore {
             signer.private.expose(),
             &spiffe_id,
             now,
-            Duration::from_secs(u64::from(lifetime)),
+            Duration::from_millis(lifetime),
         )?;
         Ok(Certificate {
             spiffe_id,

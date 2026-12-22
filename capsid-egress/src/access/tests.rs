@@ -10,8 +10,8 @@ pub(crate) fn limits() -> Limits {
         concurrent: 4,
         requests: 100,
         bytes: 1_048_576,
-        lifetime_seconds: 300,
-        idle_seconds: 30,
+        lifetime_ms: 300_000,
+        idle_ms: 30_000,
     }
 }
 
@@ -112,11 +112,11 @@ fn test_limits_reject_unbounded_and_inconsistent_allowances() {
             ..valid.clone()
         },
         Limits {
-            lifetime_seconds: 0,
+            lifetime_ms: 0,
             ..valid.clone()
         },
         Limits {
-            idle_seconds: 301,
+            idle_ms: 301_000,
             ..valid
         },
     ] {

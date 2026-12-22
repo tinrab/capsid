@@ -94,7 +94,7 @@ async fn test_lost_admission_reply_is_fenced_even_when_the_adapter_reports_unava
                         bytes: 0,
                         state: OperationState::Admitted,
                         expires_at: UnixMillis::from_ms(31_000),
-                        idle_seconds: 5,
+                        idle_ms: 5_000,
                     });
                     // Admission committed but its response was lost on the way
                     // through the enrolled worker's local authority adapter.

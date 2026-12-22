@@ -19,7 +19,6 @@ use clap::Subcommand;
 
 use crate::{
     cli::{ConfirmArgs, RequestArgs, TargetArgs, parse},
-    conversion::to_u32,
     output::{Output, Table, seconds},
 };
 
@@ -148,11 +147,6 @@ pub(crate) enum Command {
     Bundle(TargetArgs),
 }
 
-fn lifetime_seconds(lifetime: Duration) -> Result<u32> {
-    let seconds = parse::seconds(lifetime, "--lifetime", 1..=u64::from(u32::MAX))?;
-    to_u32(seconds, "--lifetime")
-}
-
 fn write_files(directory: &Path, issued: &Issued) -> Result<()> {
     fs::create_dir_all(directory)?;
     if let Some(key) = &issued.key {
@@ -254,7 +248,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let request = IssueRequest {
                 names,
                 csr: csr.map(fs::read_to_string).transpose()?,
-                lifetime_seconds: lifetime.map(lifetime_seconds).transpose()?,
+                lifetime_ms: lifetime.map(millis),
             };
             let issued: Issued = client
                 .post(&route::authority_issue(&target), &request)
@@ -279,7 +273,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let request = SignRequest {
                 public_key: fs::read_to_string(public_key)?,
                 principals,
-                lifetime_seconds: lifetime.map(lifetime_seconds).transpose()?,
+                lifetime_ms: lifetime.map(millis),
             };
             let signed: Signed = client
                 .post(&route::authority_sign(&target), &request)

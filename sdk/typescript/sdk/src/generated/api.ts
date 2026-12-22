@@ -250,7 +250,7 @@ export type Certificate = {
 
 export type CertificateFile = {
   ca: string;
-  lifetime_seconds?: number | null;
+  lifetime_ms?: number | null;
   name: string;
   names: string[];
 };
@@ -2596,7 +2596,7 @@ export type Token = {
 
 export type TokenFile = {
   audience: string;
-  lifetime_seconds?: number | null;
+  lifetime_ms?: number | null;
   name: string;
 };
 

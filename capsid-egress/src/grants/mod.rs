@@ -196,7 +196,7 @@ pub struct Reservation {
 
     pub expires_at: UnixMillis,
 
-    pub idle_seconds: u32,
+    pub idle_ms: u64,
 
     pub bytes: u64,
 

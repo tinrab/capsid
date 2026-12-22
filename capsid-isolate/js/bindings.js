@@ -417,11 +417,11 @@
     const what = `certificate authority ${binding}`;
     const path = (route) => `/ca/${encodeURIComponent(name)}/${route}`;
     return Object.freeze({
-      issue: async ({ names, csr, lifetimeSeconds } = {}) => {
+      issue: async ({ names, csr, lifetimeMs } = {}) => {
         const issued = await guestJson(
           'POST',
           path('issue'),
-          { names, csr, lifetime_seconds: lifetimeSeconds },
+          { names, csr, lifetime_ms: lifetimeMs },
           what,
         );
         return {

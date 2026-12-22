@@ -26,7 +26,6 @@ import base64
 import contextlib
 import http.client
 import json
-import math
 import os
 import socket
 import urllib.parse
@@ -229,7 +228,7 @@ def token(
     """
     body: dict[str, Any] = {"audience": audience}
     if lifetime is not None:
-        body["lifetime_seconds"] = round(lifetime)
+        body["lifetime_ms"] = _milliseconds(lifetime)
     return _client(client).call("POST", "/identity", body=body)["token"]
 
 
@@ -321,7 +320,7 @@ def hold(seconds: float, client: Client | None = None) -> None:
     A hold is a lease: call again before it runs out to hold longer, so a
     program that crashes can't keep the sandbox awake.
     """
-    _client(client).call("POST", "/self/hold", body={"seconds": math.ceil(seconds)})
+    _client(client).call("POST", "/self/hold", body={"hold_ms": _milliseconds(seconds)})
 
 
 def handed_over(client: Client | None = None) -> dict[str, Any]:

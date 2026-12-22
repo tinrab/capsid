@@ -643,7 +643,7 @@ impl<A: Authority> Owner<A> {
         let deadline = accepted.deadline(reservation.expires_at)?;
         self.bound.send_replace(Some(Bound {
             deadline,
-            idle: Duration::from_secs(u64::from(reservation.idle_seconds)),
+            idle: Duration::from_millis(reservation.idle_ms),
         }));
         Ok(deadline)
     }

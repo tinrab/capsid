@@ -25,7 +25,7 @@ fn test_only_the_current_running_attempt_gets_credentials() -> Result {
         script: None,
         operation: GuestOperation::Token(TokenRequest {
             audience: "sts.example".to_owned(),
-            lifetime_seconds: Some(60),
+            lifetime_ms: Some(60_000),
         }),
     };
 

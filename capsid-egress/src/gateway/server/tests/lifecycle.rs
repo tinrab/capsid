@@ -58,7 +58,7 @@ impl Revoked {
                                 outcome: Outcome::Cancelled,
                             },
                             expires_at: UnixMillis::from_ms(31_000),
-                            idle_seconds: 5,
+                            idle_ms: 5_000,
                         }),
                     },
                 })

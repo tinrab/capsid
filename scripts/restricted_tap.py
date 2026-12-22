@@ -131,7 +131,7 @@ def run(report, upstream):
                 "dns_upstream": UPSTREAM_DNS,
                 "protected": [],
                 "authority_socket": api_socket,
-                "limits": {**LIMITS, "idle_seconds": 3},
+                "limits": {**LIMITS, "idle_ms": 3_000},
             },
         ),
     )

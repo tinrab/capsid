@@ -2,8 +2,6 @@ mod inspection;
 mod lifecycle;
 mod operations;
 
-use std::time::Duration;
-
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_egress::{
     access::{Definition, Limits, Policy},
@@ -199,14 +197,14 @@ fn current(
 }
 
 fn deadline(connection: &Connection, now: UnixMillis, policy: &Policy) -> Result<UnixMillis> {
-    let mut lifetime = policy.limits.lifetime_seconds;
+    let mut lifetime = policy.limits.lifetime_ms;
     for reference in policy.brokers.values() {
         let Definition::Broker(route) = resolve_any(connection, *reference)?.definition else {
             return Err(StoreError::corrupt("invalid broker revision"));
         };
-        lifetime = lifetime.min(route.limits.lifetime_seconds);
+        lifetime = lifetime.min(route.limits.lifetime_ms);
     }
-    Ok(now + Duration::from_secs(lifetime.into()))
+    Ok(now.after(lifetime))
 }
 
 fn broker<'a>(target: &'a Target, policy: &Policy) -> Result<Option<&'a str>> {

@@ -12,7 +12,7 @@ the leader unless the request carries a CSR, whose key stays here.
 
 from dataclasses import dataclass
 
-from capsid.guest import Client, _client, _segment
+from capsid.guest import Client, _client, _milliseconds, _segment
 
 
 @dataclass(frozen=True)
@@ -49,7 +49,7 @@ class CertificateAuthority:
         if csr is not None:
             body["csr"] = csr
         if lifetime is not None:
-            body["lifetime_seconds"] = round(lifetime)
+            body["lifetime_ms"] = _milliseconds(lifetime)
         reply = self.client.call("POST", self._path("issue"), body=body)
         return Issued(
             certificate=reply["certificate"],
@@ -65,7 +65,7 @@ class CertificateAuthority:
         valid for `names`, as a line for `<key>-cert.pub`."""
         body: dict = {"public_key": public_key, "principals": list(names)}
         if lifetime is not None:
-            body["lifetime_seconds"] = round(lifetime)
+            body["lifetime_ms"] = _milliseconds(lifetime)
         return self.client.call("POST", self._path("sign-host"), body=body)[
             "certificate"
         ]

@@ -41,8 +41,8 @@ def main():
                         "concurrent": 2,
                         "requests": 64,
                         "bytes": 262144,
-                        "lifetime_seconds": 60,
-                        "idle_seconds": 3,
+                        "lifetime_ms": 60_000,
+                        "idle_ms": 3_000,
                     },
                 }
             )

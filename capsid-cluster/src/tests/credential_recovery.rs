@@ -63,7 +63,7 @@ async fn fixture_transport(
     let key = SigningRequest::generate()?;
     let past = UnixMillis::now() - age;
     let mut registry = Registry::open(service.authority(), identity.clone())?;
-    let token = registry.token(role, 900, past)?;
+    let token = registry.token(role, 900_000, past)?;
     let certificate = registry.enroll(
         &Enrollment {
             cluster: info.id,

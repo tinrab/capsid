@@ -82,14 +82,14 @@ fn test_a_reader_waits_for_the_next_event() -> Result {
 }
 
 #[test]
-fn test_a_hold_lasts_its_seconds_up_to_an_hour_and_zero_lets_go() -> Result {
+fn test_a_hold_lasts_its_time_up_to_an_hour_and_zero_lets_go() -> Result {
     let wakefulness = Wakefulness::default();
     let now = Instant::now();
     assert!(!wakefulness.held(now));
-    wakefulness.hold(60, now)?;
+    wakefulness.hold(60_000, now)?;
     assert!(wakefulness.held(now + Duration::from_secs(59)));
     assert!(!wakefulness.held(now + Duration::from_secs(60)));
-    assert!(wakefulness.hold(MAX_HOLD_SECONDS + 1, now).is_err());
+    assert!(wakefulness.hold(MAX_HOLD_MS + 1, now).is_err());
     assert!(wakefulness.held(now), "a refused hold leaves the last one");
     wakefulness.hold(0, now)?;
     assert!(!wakefulness.held(now));

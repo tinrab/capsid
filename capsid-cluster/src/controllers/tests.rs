@@ -95,7 +95,7 @@ async fn first() -> Result<Controller> {
 }
 
 async fn join(leader: &Controller) -> Result<Controller> {
-    let grant = leader.service()?.token(Role::Controller, 600).await?;
+    let grant = leader.service()?.token(Role::Controller, 600_000).await?;
     let root = tempfile::tempdir()?;
     let node = NodeId::new();
     join_cluster(&StateRoot::new(root.path()), &grant, node, address()?, None).await?;

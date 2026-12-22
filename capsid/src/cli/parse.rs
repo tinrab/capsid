@@ -70,8 +70,7 @@ pub(crate) fn since(span: Duration) -> u64 {
     UnixMillis::now().as_ms().saturating_sub(millis(span))
 }
 
-// Whole seconds of a duration flag whose wire field counts seconds, within
-// `range`.
+// Whole seconds of a duration flag, within `range`.
 pub(crate) fn seconds(duration: Duration, flag: &str, range: RangeInclusive<u64>) -> Result<u64> {
     let seconds = duration.as_secs();
     if duration.subsec_nanos() != 0 || !range.contains(&seconds) {

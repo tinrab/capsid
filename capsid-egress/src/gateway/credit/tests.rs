@@ -80,7 +80,7 @@ fn fixture(limit: u64) -> Result<Arc<Fixture>> {
             bytes: 0,
             state: OperationState::Dispatched,
             expires_at: UnixMillis::from_ms(31_000),
-            idle_seconds: 5,
+            idle_ms: 5_000,
         },
         limit,
         charged: Mutex::new(0),

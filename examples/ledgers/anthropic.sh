@@ -15,7 +15,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 secret=$("$capsid" secret put anthropic-key --json | python3 -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["reference"]))')
-limits='{"concurrent": 8, "requests": 1000, "bytes": 268435456, "lifetime_seconds": 3600, "idle_seconds": 120}'
+limits='{"concurrent": 8, "requests": 1000, "bytes": 268435456, "lifetime_ms": 3600000, "idle_ms": 120000}'
 
 cat >"$work/route.json" <<JSON
 {

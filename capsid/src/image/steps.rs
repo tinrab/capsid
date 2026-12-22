@@ -343,7 +343,7 @@ async fn run_step(
         }];
     }
 
-    let timeout = Duration::from_secs(step.timeout_seconds);
+    let timeout = Duration::from_millis(step.timeout_ms);
     launch.egress = step.egress;
     launch.secrets = secrets::Delivery {
         environment: step.secrets.clone(),

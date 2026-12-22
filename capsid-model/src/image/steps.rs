@@ -2,7 +2,7 @@ use std::path::Path;
 
 use capsid_core::{
     len_u64,
-    units::{KIB, MIB_PER_GIB},
+    units::{KIB, MIB_PER_GIB, MINUTE_MS},
 };
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
@@ -30,7 +30,7 @@ const DEFAULT_MEMORY_MIB: u32 = 2048;
 
 const DEFAULT_WRITABLE_MIB: u32 = 16 * MIB_PER_GIB;
 
-const DEFAULT_TIMEOUT_SECONDS: u64 = 30 * 60;
+const DEFAULT_TIMEOUT_MS: u64 = 30 * MINUTE_MS;
 
 // Scripts that run one after another on a base image, each saved as an image.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,8 +74,8 @@ pub struct Step {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu: Option<String>,
 
-    #[serde(default = "default_timeout_seconds")]
-    pub timeout_seconds: u64,
+    #[serde(default = "default_timeout_ms")]
+    pub timeout_ms: u64,
 }
 
 impl Validate for Steps {
@@ -111,13 +111,10 @@ impl Validate for Step {
         }
 
         validate_secret_bindings(&self.secrets, &Default::default())?;
-        if self.vcpus == 0
-            || self.memory_mib == 0
-            || self.writable_mib == 0
-            || self.timeout_seconds == 0
+        if self.vcpus == 0 || self.memory_mib == 0 || self.writable_mib == 0 || self.timeout_ms == 0
         {
             return Err(Error::invalid(
-                "`vcpus`, `memory_mib`, `writable_mib`, and `timeout_seconds` are positive",
+                "`vcpus`, `memory_mib`, `writable_mib`, and `timeout_ms` are positive",
             ));
         }
 
@@ -180,8 +177,8 @@ fn default_writable_mib() -> u32 {
     DEFAULT_WRITABLE_MIB
 }
 
-fn default_timeout_seconds() -> u64 {
-    DEFAULT_TIMEOUT_SECONDS
+fn default_timeout_ms() -> u64 {
+    DEFAULT_TIMEOUT_MS
 }
 
 #[cfg(test)]
@@ -213,7 +210,7 @@ mod tests {
         assert_eq!(steps.steps.len(), 2);
         assert_eq!(steps.steps[0].egress, EgressPolicy::Public);
         assert_eq!(steps.steps[0].vcpus, DEFAULT_VCPUS);
-        assert_eq!(steps.steps[0].timeout_seconds, DEFAULT_TIMEOUT_SECONDS);
+        assert_eq!(steps.steps[0].timeout_ms, DEFAULT_TIMEOUT_MS);
         assert_eq!(steps.steps[1].egress, EgressPolicy::None);
         assert_eq!(steps.steps[1].secrets["TOKEN"].secret.as_str(), "pypi");
 
@@ -225,7 +222,7 @@ mod tests {
         assert!(parse("[[steps]]\nrun = \" \"\n").is_err());
         assert!(parse("[[steps]]\nrun = \"true\"\ngpu = \"any:x\"\n").is_err());
         assert!(parse("[[steps]]\nrun = \"true\"\nshell = \"bash\"\n").is_err());
-        assert!(parse("[[steps]]\nrun = \"true\"\ntimeout_seconds = 0\n").is_err());
+        assert!(parse("[[steps]]\nrun = \"true\"\ntimeout_ms = 0\n").is_err());
         Ok(())
     }
 

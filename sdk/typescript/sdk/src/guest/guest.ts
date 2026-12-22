@@ -62,9 +62,8 @@ export class Guest {
 
   // A signed JWT naming this attempt, for `audience`; `lifetime` is in seconds.
   async token(audience: string, options: { lifetime?: number } = {}): Promise<string> {
-    const lifetime = options.lifetime === undefined ? undefined : Math.round(options.lifetime);
     const issued = await this.transport.call<{ token: string }>('POST', '/identity', {
-      body: { audience, lifetime_seconds: lifetime },
+      body: { audience, lifetime_ms: milliseconds(options.lifetime) },
     });
     return issued.token;
   }
@@ -132,7 +131,7 @@ export class Guest {
   // Keeps this sandbox awake for `seconds`, at most an hour; `hold(0)` lets it
   // go.
   async hold(seconds: number): Promise<void> {
-    await this.transport.call('POST', '/self/hold', { body: { seconds: Math.ceil(seconds) } });
+    await this.transport.call('POST', '/self/hold', { body: { hold_ms: milliseconds(seconds) } });
   }
 
   // Answers a `stopping` event: the sandbox has handed its work over, so the

@@ -47,7 +47,7 @@ async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, StateRoot
     let key = SigningRequest::generate()?;
     let past = UnixMillis::now() - age;
     let mut registry = Registry::open(service.authority(), identity.clone())?;
-    let grant = registry.token(Role::Worker, 900, past)?;
+    let grant = registry.token(Role::Worker, 900_000, past)?;
     let certificate = registry.enroll(
         &Enrollment {
             cluster: info.id,
@@ -103,7 +103,7 @@ async fn test_heartbeats_teach_a_worker_controllers_that_joined_after_its_enroll
     let joined: SocketAddr = "127.0.0.1:9".parse()?;
     {
         let mut registry = Registry::open(service.authority(), identity.clone())?;
-        let grant = registry.token(Role::Controller, 900, UnixMillis::now())?;
+        let grant = registry.token(Role::Controller, 900_000, UnixMillis::now())?;
         registry.join_controller(&grant.token, NodeId::new(), joined, None, UnixMillis::now())?;
     }
     let enrolled = load_membership(&worker, Role::Worker)?.cluster.controllers;

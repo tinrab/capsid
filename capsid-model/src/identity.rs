@@ -1,4 +1,7 @@
-use capsid_core::{is_default, named_enum};
+use capsid_core::{
+    is_default, named_enum,
+    units::{HOUR_MS, MINUTE_MS, SECOND_MS},
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -12,11 +15,11 @@ use crate::{
 
 pub const ALGORITHM: &str = "ES256";
 
-const DEFAULT_LIFETIME_SECONDS: u32 = 15 * 60;
+const DEFAULT_LIFETIME_MS: u64 = 15 * MINUTE_MS;
 
-pub const MAX_LIFETIME_SECONDS: u32 = 60 * 60;
+pub const MAX_LIFETIME_MS: u64 = HOUR_MS;
 
-const MIN_LIFETIME_SECONDS: u32 = 10;
+const MIN_LIFETIME_MS: u64 = 10 * SECOND_MS;
 
 const MAX_TRUST_DOMAIN_BYTES: usize = 255;
 
@@ -58,9 +61,9 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issuer: Option<String>,
 
-    pub default_lifetime_seconds: u32,
+    pub default_lifetime_ms: u64,
 
-    pub max_lifetime_seconds: u32,
+    pub max_lifetime_ms: u64,
 }
 
 impl Settings {
@@ -68,8 +71,8 @@ impl Settings {
         Self {
             trust_domain,
             issuer: None,
-            default_lifetime_seconds: DEFAULT_LIFETIME_SECONDS,
-            max_lifetime_seconds: MAX_LIFETIME_SECONDS,
+            default_lifetime_ms: DEFAULT_LIFETIME_MS,
+            max_lifetime_ms: MAX_LIFETIME_MS,
         }
     }
 
@@ -81,12 +84,13 @@ impl Settings {
             .unwrap_or_else(|| format!("spiffe://{}", self.trust_domain))
     }
 
-    pub fn lifetime_seconds(&self, requested: Option<u32>) -> Result<u32> {
-        let lifetime = requested.unwrap_or(self.default_lifetime_seconds);
-        if lifetime < MIN_LIFETIME_SECONDS || lifetime > self.max_lifetime_seconds {
+    pub fn lifetime_ms(&self, requested: Option<u64>) -> Result<u64> {
+        let lifetime = requested.unwrap_or(self.default_lifetime_ms);
+        if lifetime < MIN_LIFETIME_MS || lifetime > self.max_lifetime_ms {
             return Err(Error::invalid(format!(
-                "an identity lifetime is {MIN_LIFETIME_SECONDS} to {} seconds",
-                self.max_lifetime_seconds
+                "an identity lifetime is {} to {} seconds",
+                MIN_LIFETIME_MS / SECOND_MS,
+                self.max_lifetime_ms / SECOND_MS
             )));
         }
         Ok(lifetime)
@@ -100,16 +104,16 @@ impl Validate for Settings {
             validate_issuer(issuer)?;
         }
 
-        if self.max_lifetime_seconds < MIN_LIFETIME_SECONDS
-            || self.max_lifetime_seconds > MAX_LIFETIME_SECONDS
-        {
+        if self.max_lifetime_ms < MIN_LIFETIME_MS || self.max_lifetime_ms > MAX_LIFETIME_MS {
             return Err(Error::invalid(format!(
-                "the longest identity lifetime is {MIN_LIFETIME_SECONDS} to {MAX_LIFETIME_SECONDS} seconds"
+                "the longest identity lifetime is {} to {} seconds",
+                MIN_LIFETIME_MS / SECOND_MS,
+                MAX_LIFETIME_MS / SECOND_MS
             )));
         }
 
-        if self.default_lifetime_seconds < MIN_LIFETIME_SECONDS
-            || self.default_lifetime_seconds > self.max_lifetime_seconds
+        if self.default_lifetime_ms < MIN_LIFETIME_MS
+            || self.default_lifetime_ms > self.max_lifetime_ms
         {
             return Err(Error::invalid(
                 "the default identity lifetime must not exceed the longest",
@@ -156,10 +160,10 @@ pub struct SettingsUpdate {
     pub issuer: Option<String>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_lifetime_seconds: Option<u32>,
+    pub default_lifetime_ms: Option<u64>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_lifetime_seconds: Option<u32>,
+    pub max_lifetime_ms: Option<u64>,
 }
 
 impl SettingsUpdate {
@@ -172,12 +176,12 @@ impl SettingsUpdate {
             settings.issuer = (!issuer.is_empty()).then(|| issuer.clone());
         }
 
-        if let Some(lifetime) = self.max_lifetime_seconds {
-            settings.max_lifetime_seconds = lifetime;
+        if let Some(lifetime) = self.max_lifetime_ms {
+            settings.max_lifetime_ms = lifetime;
         }
 
-        if let Some(lifetime) = self.default_lifetime_seconds {
-            settings.default_lifetime_seconds = lifetime;
+        if let Some(lifetime) = self.default_lifetime_ms {
+            settings.default_lifetime_ms = lifetime;
         }
 
         settings.validate()

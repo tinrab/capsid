@@ -1,7 +1,7 @@
 use std::{process::ExitCode, time::Duration};
 
 use capsid_client::Client;
-use capsid_core::units::KIB;
+use capsid_core::{millis, units::KIB};
 use capsid_error::Result;
 use capsid_identity::workload::{Expected, verify_token};
 use capsid_model::{
@@ -14,7 +14,6 @@ use zeroize::Zeroizing;
 
 use crate::{
     cli::parse,
-    conversion::to_u32,
     output::{self, Output},
     piped,
 };
@@ -69,28 +68,16 @@ pub(crate) struct Set {
     #[arg(
         long,
         value_parser = parse::duration,
-        help = "The lifetime of a token or certificate that asks for none, in whole seconds, such as 15m"
+        help = "The lifetime of a token or certificate that asks for none, such as 15m"
     )]
     default_lifetime: Option<Duration>,
 
     #[arg(
         long,
         value_parser = parse::duration,
-        help = "The longest lifetime a token or certificate may ask for, in whole seconds, such as 24h"
+        help = "The longest lifetime a token or certificate may ask for, at most 1h"
     )]
     max_lifetime: Option<Duration>,
-}
-
-// A lifetime flag as the whole seconds the settings record.
-fn lifetime_seconds(lifetime: Option<Duration>, flag: &str) -> Result<Option<u32>> {
-    lifetime
-        .map(|lifetime| {
-            to_u32(
-                parse::seconds(lifetime, flag, 1..=u64::from(u32::MAX))?,
-                flag,
-            )
-        })
-        .transpose()
 }
 
 pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
@@ -103,11 +90,8 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let update = SettingsUpdate {
                 trust_domain: set.trust_domain,
                 issuer: set.issuer,
-                default_lifetime_seconds: lifetime_seconds(
-                    set.default_lifetime,
-                    "--default-lifetime",
-                )?,
-                max_lifetime_seconds: lifetime_seconds(set.max_lifetime, "--max-lifetime")?,
+                default_lifetime_ms: set.default_lifetime.map(millis),
+                max_lifetime_ms: set.max_lifetime.map(millis),
             };
             let settings: Settings = client.post(route::IDENTITY_SETTINGS, &update).await?;
             output.describe(&settings)?;

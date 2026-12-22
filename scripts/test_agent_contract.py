@@ -262,7 +262,7 @@ def mcp_session(mcp, report):
         "sandbox_exec",
         sandbox="agent",
         command=["/bin/busybox", "sleep", "60"],
-        timeout_seconds=1,
+        timeout_ms=1_000,
     )
     assert slow["timed_out"], slow
     report.check("MCP exec keeps the tail of its output and stops at its timeout")

@@ -73,7 +73,7 @@ async fn test_capsid_mcp_lists_its_tools_and_answers_failures_as_their_body() ->
     let call = CallToolRequestParams::new("sandbox_exec").with_arguments(arguments(json!({
         "sandbox": "box",
         "command": ["true"],
-        "timeout_seconds": 0,
+        "timeout_ms": 0,
     })));
     let result = client.call_tool(call).await?;
     assert_eq!(result.is_error, Some(true));

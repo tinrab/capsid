@@ -116,7 +116,7 @@ pub struct CertificateFile {
     pub names: Vec<String>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lifetime_seconds: Option<u32>,
+    pub lifetime_ms: Option<u64>,
 }
 
 impl CertificateFile {
@@ -142,7 +142,7 @@ impl FromStr for CertificateFile {
                 name: name.to_owned(),
                 ca: ca.to_owned(),
                 names: names.split(',').map(str::to_owned).collect(),
-                lifetime_seconds: None,
+                lifetime_ms: None,
             })
         });
         let file =
@@ -162,7 +162,7 @@ pub struct TokenFile {
     pub audience: String,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lifetime_seconds: Option<u32>,
+    pub lifetime_ms: Option<u64>,
 }
 
 impl TokenFile {
@@ -182,7 +182,7 @@ impl FromStr for TokenFile {
         let file = Self {
             name: name.to_owned(),
             audience: audience.to_owned(),
-            lifetime_seconds: None,
+            lifetime_ms: None,
         };
         file.validate()?;
         Ok(file)
@@ -208,7 +208,7 @@ pub struct TokenRequest {
     pub audience: String,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lifetime_seconds: Option<u32>,
+    pub lifetime_ms: Option<u64>,
 }
 
 impl TokenRequest {
@@ -222,7 +222,7 @@ impl TokenRequest {
 #[serde(deny_unknown_fields)]
 pub struct CertificateRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lifetime_seconds: Option<u32>,
+    pub lifetime_ms: Option<u64>,
 }
 
 // A bearer credential, so its `Debug` leaves the token out.
@@ -284,7 +284,7 @@ pub struct IssueRequest {
     pub csr: Option<String>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lifetime_seconds: Option<u32>,
+    pub lifetime_ms: Option<u64>,
 }
 
 // A certificate of a project's authority, with the roots that verify it;

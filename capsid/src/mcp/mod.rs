@@ -6,7 +6,7 @@ use std::{process::ExitCode, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use capsid_client::Client;
-use capsid_core::{ErrorReport as _, len_u64, uuid::Uuid};
+use capsid_core::{ErrorReport as _, len_u64, millis, uuid::Uuid};
 use capsid_error::{Error, Result};
 use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, Name, RequestId, Selector,
@@ -473,12 +473,12 @@ impl Call {
 
     async fn exec(&self, input: input::Exec) -> Result<exec::Finished> {
         let timeout = input
-            .timeout_seconds
-            .map_or(exec::DEFAULT_TIMEOUT, Duration::from_secs);
+            .timeout_ms
+            .map_or(exec::DEFAULT_TIMEOUT, Duration::from_millis);
         if timeout.is_zero() || timeout > exec::MAX_TIMEOUT {
             return Err(Error::invalid(format!(
-                "timeout_seconds is from 1 to {}",
-                exec::MAX_TIMEOUT.as_secs()
+                "timeout_ms is from 1 to {}",
+                millis(exec::MAX_TIMEOUT)
             )));
         }
 

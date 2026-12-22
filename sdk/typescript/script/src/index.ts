@@ -220,7 +220,7 @@ export interface Ledger {
 
 // A certificate authority that `[ca]` binds.
 export interface CertificateAuthority {
-  issue(options: { names?: string[]; csr?: string; lifetimeSeconds?: number }): Promise<{
+  issue(options: { names?: string[]; csr?: string; lifetimeMs?: number }): Promise<{
     certificate: string;
     key: string | null;
     bundle: string;

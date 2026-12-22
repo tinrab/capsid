@@ -3,6 +3,7 @@ use std::{net::SocketAddr, time::Duration};
 use capsid_authority::ControllerStatus;
 use capsid_client::Client;
 use capsid_cluster_protocol::{Grant, InitRequest, TokenRequest, sessions::Node};
+use capsid_core::units::MINUTE_MS;
 use capsid_error::{Error, Result};
 use capsid_identity::{ControlTransport, Info};
 use capsid_model::{
@@ -26,7 +27,7 @@ use crate::{cluster_up::host::Remote, wait};
 const LEADER_TIMEOUT: Duration = Duration::from_secs(120);
 
 // The host joins with the grant as soon as it gets it.
-const GRANT_TTL_SECONDS: u32 = 900;
+const GRANT_TTL_MS: u64 = 15 * MINUTE_MS;
 
 const API_ROUTE: &str = "api";
 
@@ -142,7 +143,7 @@ pub(crate) async fn initialize(client: &Client, endpoint: SocketAddr) -> Result<
 pub(crate) async fn grant(leader: &Client, role: Role) -> Result<Grant> {
     let request = TokenRequest {
         role,
-        ttl_seconds: GRANT_TTL_SECONDS,
+        ttl_ms: GRANT_TTL_MS,
     };
     Ok(leader.post(route::CLUSTER_TOKENS, &request).await?)
 }

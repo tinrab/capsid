@@ -39,7 +39,7 @@ fn fixture() -> Result<(tempfile::TempDir, Connection, Certificate, String)> {
     Registry::initialize(&controller, &identity)?;
     let mut registry = Registry::open(&controller, identity.clone())?;
     let current = UnixMillis::now();
-    let grant = registry.token(Role::Worker, 900, current)?;
+    let grant = registry.token(Role::Worker, 900_000, current)?;
     let key = SigningRequest::generate()?;
     let mut request = enrollment(&grant, NodeId::new(), Role::Worker)?;
     request.csr = key.csr;

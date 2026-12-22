@@ -10,7 +10,7 @@ fn routes() -> Result<BTreeMap<String, BrokerRoute>> {
         "upstream":{"host":"api.example.com","port":443}, "methods":["POST"],"paths":["/v1/messages"],
         "secret":{"id":SecretId::new(),"revision":1},"credential_header":"authorization", "credential_prefix":"Bearer ",
         "request_headers":["anthropic-version"], "response_headers":["request-id"],
-        "limits":{"concurrent":2,"requests":10,"bytes":32768,"lifetime_seconds":60,"idle_seconds":10}
+        "limits":{"concurrent":2,"requests":10,"bytes":32768,"lifetime_ms":60000,"idle_ms":10000}
     }))?;
     route.validate()?;
     Ok(BTreeMap::from([("api".into(), route)]))

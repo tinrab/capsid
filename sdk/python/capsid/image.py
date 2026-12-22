@@ -126,7 +126,7 @@ def _table(step: Step) -> str:
         "memory_mib": step.memory_mib,
         "writable_mib": step.writable_mib,
         "egress": step.egress,
-        "timeout_seconds": max(1, int(step.timeout)),
+        "timeout_ms": max(1, round(step.timeout * 1000)),
     }
     if step.gpu is not None:
         table["gpu"] = step.gpu

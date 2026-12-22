@@ -36,7 +36,6 @@ use crate::{
     address,
     cli::{ConfirmArgs, RequestArgs, Scope, parse},
     cluster_up,
-    conversion::to_u32,
     output::{JsonFile, Output, Table, joined, or_dash},
     peer, session,
     sign_in::known_host,
@@ -422,10 +421,10 @@ async fn init(client: &Client, args: InitArgs, output: Output) -> Result<ExitCod
 }
 
 async fn token(client: &Client, args: TokenArgs, output: Output) -> Result<ExitCode> {
-    let seconds = parse::seconds(args.ttl, "--ttl", 1..=MAX_TOKEN_TTL_SECONDS)?;
+    parse::seconds(args.ttl, "--ttl", 1..=MAX_TOKEN_TTL_SECONDS)?;
     let request = TokenRequest {
         role: args.role,
-        ttl_seconds: to_u32(seconds, "--ttl")?,
+        ttl_ms: millis(args.ttl),
     };
     let file = JsonFile::create(&args.file)?;
     let grant: Grant = client.post(route::CLUSTER_TOKENS, &request).await?;

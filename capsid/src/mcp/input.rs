@@ -75,9 +75,9 @@ pub(crate) struct Exec {
     pub(crate) env: Vec<String>,
 
     #[schemars(
-        description = "Seconds before the command gets SIGTERM; 60 by default, at most 600"
+        description = "Milliseconds before the command gets SIGTERM; 60000 by default, at most 600000"
     )]
-    pub(crate) timeout_seconds: Option<u64>,
+    pub(crate) timeout_ms: Option<u64>,
 }
 
 #[derive(Deserialize, JsonSchema)]

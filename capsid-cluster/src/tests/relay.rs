@@ -331,7 +331,7 @@ async fn test_relay_heartbeats_do_not_require_an_execution_actor_or_wait_for_ima
         .await?;
     let identity: Identity = capsid_identity::private_read(&state.cluster().identity())?;
     let mut registry = Registry::open(service.authority(), identity.clone())?;
-    let token = registry.token(Role::Proxy, 900, UnixMillis::now())?;
+    let token = registry.token(Role::Proxy, 900_000, UnixMillis::now())?;
     let node = NodeId::new();
     let key = SigningRequest::generate()?;
     let cert = registry.enroll(

@@ -123,7 +123,7 @@ The client reads each tool's description and input schema from the server, so th
 
 ## What the agent gets back
 
-`sandbox_exec` waits up to 60 seconds by default, and up to 600 with `timeout_seconds`.
+`sandbox_exec` waits up to 60 seconds by default, and up to 600 with `timeout_ms`.
 A command still running then gets SIGTERM, and the result says `timed_out`.
 It returns the last 64 KiB of stdout and of stderr, with the number of bytes cut before them, since errors and results are usually at the end.
 

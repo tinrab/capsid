@@ -220,7 +220,7 @@ fn test_grant_inspection_shows_what_a_stopped_instance_left_uncertain() -> Resul
     let definition: Definition = serde_json::from_value(json!({
         "kind":"policy", "spec":{
             "permissions":[{"destination":{"host":"example.com","port":443},"operation":"connect"}],
-            "limits":{"concurrent":2,"requests":10,"bytes":1024,"lifetime_seconds":60,"idle_seconds":10}
+            "limits":{"concurrent":2,"requests":10,"bytes":1024,"lifetime_ms":60000,"idle_ms":10000}
         }
     }))?;
     let policy = core.store.put_egress(

@@ -1,7 +1,10 @@
-use std::{net::SocketAddr, time::Duration};
+use std::net::SocketAddr;
 
 use capsid_cluster_protocol::{Enrollment, Grant, TOKEN_LENGTH};
-use capsid_core::range;
+use capsid_core::{
+    range,
+    units::{HOUR_MS, SECOND_MS},
+};
 use capsid_database::records;
 use capsid_error::{Error, Result};
 use capsid_host::secret::random_hex;
@@ -50,7 +53,7 @@ const MAX_TOKENS: u64 = 4096;
 
 const MAX_NODES: u64 = 1024;
 
-const MAX_TOKEN_TTL_SECONDS: u32 = 3600;
+const MAX_TOKEN_TTL_MS: u64 = HOUR_MS;
 
 struct TokenRecord {
     role: Role,
@@ -141,13 +144,13 @@ impl Registry {
         Ok(member)
     }
 
-    pub fn token(&mut self, role: Role, ttl: u32, now: UnixMillis) -> Result<Grant> {
-        range::check("enrollment TTL in seconds", ttl, 1..=MAX_TOKEN_TTL_SECONDS)?;
+    pub fn token(&mut self, role: Role, ttl_ms: u64, now: UnixMillis) -> Result<Grant> {
+        range::check("ttl_ms", ttl_ms, SECOND_MS..=MAX_TOKEN_TTL_MS)?;
         let mut cluster = self.identity.info.clone();
         cluster.controllers = self.controller_endpoints()?;
         cluster.primary()?;
         let token = random_hex(TOKEN_LENGTH / 2)?;
-        let expires_at = now + Duration::from_secs(u64::from(ttl));
+        let expires_at = now.after(ttl_ms);
         let tx = self.connection.write()?;
         records::execute(&tx, DELETE_EXPIRED_TOKENS, [now - CERT_TTL])?;
         ensure_capacity(

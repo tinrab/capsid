@@ -4,7 +4,7 @@ use std::{
     num::NonZeroU16,
 };
 
-use capsid_core::{Failure, named_enum, range, string_newtype};
+use capsid_core::{Failure, named_enum, range, string_newtype, units::HOUR_MS};
 use capsid_host::net::hop;
 use capsid_model::{NAME, PolicyReference, RequestId, SecretReference, Validate};
 use hyper::{Uri, header::HeaderValue};
@@ -22,7 +22,7 @@ const MAX_REQUESTS: u64 = 1_000_000;
 
 const MAX_BYTES: u64 = 1 << 40;
 
-const MAX_LIFETIME_SECONDS: u32 = 3600;
+const MAX_LIFETIME_MS: u64 = HOUR_MS;
 
 const MAX_BROKERS: usize = 8;
 
@@ -221,9 +221,9 @@ pub struct Limits {
 
     pub bytes: u64,
 
-    pub lifetime_seconds: u32,
+    pub lifetime_ms: u64,
 
-    pub idle_seconds: u32,
+    pub idle_ms: u64,
 }
 
 impl Limits {
@@ -231,16 +231,8 @@ impl Limits {
         range::check("concurrent", self.concurrent, 1..=MAX_CONCURRENT)?;
         range::check("requests", self.requests, 1..=MAX_REQUESTS)?;
         range::check("bytes", self.bytes, 1..=MAX_BYTES)?;
-        range::check(
-            "lifetime_seconds",
-            self.lifetime_seconds,
-            1..=MAX_LIFETIME_SECONDS,
-        )?;
-        Ok(range::check(
-            "idle_seconds",
-            self.idle_seconds,
-            1..=self.lifetime_seconds,
-        )?)
+        range::check("lifetime_ms", self.lifetime_ms, 1..=MAX_LIFETIME_MS)?;
+        Ok(range::check("idle_ms", self.idle_ms, 1..=self.lifetime_ms)?)
     }
 }
 

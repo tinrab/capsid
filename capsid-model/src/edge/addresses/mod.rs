@@ -160,7 +160,8 @@ pub struct Bgp {
     #[cfg_attr(feature = "schema", schemars(with = "Option<String>"))]
     pub announce: Option<IpNet>,
 
-    // How long a router keeps the route of an edge it no longer hears.
+    // How long a router keeps the route of an edge it no longer hears: the
+    // Hold Time of RFC 4271, which BGP counts in seconds.
     #[serde(default = "default_hold_seconds")]
     pub hold_seconds: u16,
 

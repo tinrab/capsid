@@ -38,7 +38,7 @@ fn world() -> Result<World> {
                 name: "web".to_owned(),
                 ca: "files".to_owned(),
                 names: vec!["web.files.acme.example".to_owned()],
-                lifetime_seconds: None,
+                lifetime_ms: None,
             }],
             ..Delivery::default()
         };

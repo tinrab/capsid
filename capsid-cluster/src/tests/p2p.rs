@@ -218,7 +218,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
                 .is_err()
         );
         assert_eq!(fs::read(retained)?, bytes);
-        let grant = service.token(Role::Worker, 900).await?;
+        let grant = service.token(Role::Worker, 900_000).await?;
         let grant_file = temporary.path().join("grant.json");
         capsid_host::atomic_json(&grant_file, &grant)?;
         let enrolled =
@@ -540,7 +540,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         let info = service
             .initialize(NodeId::new(), endpoint, ControlTransport::Libp2p)
             .await?;
-        let grant = service.token(role, 900).await?;
+        let grant = service.token(role, 900_000).await?;
         let file = temporary.path().join("grant.json");
         capsid_host::atomic_json(&file, &grant)?;
         let enrolled = capsid_membership::join(&node, private_read(&file)?, None, role).await?;
@@ -713,7 +713,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
         .initialize(NodeId::new(), endpoint, ControlTransport::Libp2p)
         .await?;
     for root in [&source, &destination] {
-        let grant = service.token(Role::Worker, 900).await?;
+        let grant = service.token(Role::Worker, 900_000).await?;
         let file = temporary.path().join("grant.json");
         capsid_host::atomic_json(&file, &grant)?;
         capsid_membership::join(root, private_read(&file)?, None, Role::Worker).await?;
@@ -828,7 +828,7 @@ async fn test_tcp_probe_rejects_retired_peer_binding_without_revoking_its_tls_ce
     service
         .initialize(NodeId::new(), endpoint, ControlTransport::Tcp)
         .await?;
-    let grant = service.token(Role::Worker, 900).await?;
+    let grant = service.token(Role::Worker, 900_000).await?;
     let file = temporary.path().join("grant.json");
     capsid_host::atomic_json(&file, &grant)?;
     let enrolled = capsid_membership::join(&node, private_read(&file)?, None, Role::Worker).await?;

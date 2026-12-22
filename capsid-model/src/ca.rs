@@ -352,11 +352,9 @@ impl Authority {
             .retain(|root| Some(root.number) == newest || root.trusted(now));
     }
 
-    // The lifetime of a certificate that asks for `requested_seconds`.
-    pub fn lifetime(&self, requested_seconds: Option<u32>) -> Result<u64> {
-        let lifetime = requested_seconds.map_or(self.default_lifetime_ms, |seconds| {
-            u64::from(seconds) * SECOND_MS
-        });
+    // The lifetime of a certificate that asks for `requested`.
+    pub fn lifetime_ms(&self, requested: Option<u64>) -> Result<u64> {
+        let lifetime = requested.unwrap_or(self.default_lifetime_ms);
         if !(MIN_LIFETIME_MS..=self.max_lifetime_ms).contains(&lifetime) {
             return Err(Error::invalid(format!(
                 "a certificate of {} lives from {} to {} seconds",
@@ -437,7 +435,7 @@ pub struct SignRequest {
     pub principals: Vec<String>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lifetime_seconds: Option<u32>,
+    pub lifetime_ms: Option<u64>,
 }
 
 // An SSH certificate as a line for `<key>-cert.pub`.

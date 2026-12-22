@@ -329,7 +329,7 @@ impl ControllerStore {
             None => request.names.clone(),
         };
         authority.check_names(&names)?;
-        let ttl = Duration::from_millis(authority.lifetime(request.lifetime_seconds)?);
+        let ttl = Duration::from_millis(authority.lifetime_ms(request.lifetime_ms)?);
         let sealing = keyring.root()?;
         let epoch = self.authority_epoch();
         let key = open_key(&tx, &sealing, epoch, &authority)?;
@@ -376,7 +376,7 @@ impl ControllerStore {
             CertificateKind::Host => authority.check_names(&request.principals)?,
         }
 
-        let ttl = Duration::from_millis(authority.lifetime(request.lifetime_seconds)?);
+        let ttl = Duration::from_millis(authority.lifetime_ms(request.lifetime_ms)?);
         let sealing = keyring.root()?;
         let epoch = self.authority_epoch();
         let key = open_key(&tx, &sealing, epoch, &authority)?;

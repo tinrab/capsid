@@ -1090,8 +1090,8 @@
         "ca": {
           "type": "string"
         },
-        "lifetime_seconds": {
-          "format": "uint32",
+        "lifetime_ms": {
+          "format": "uint64",
           "minimum": 0,
           "type": [
             "integer",
@@ -12701,8 +12701,8 @@
         "audience": {
           "type": "string"
         },
-        "lifetime_seconds": {
-          "format": "uint32",
+        "lifetime_ms": {
+          "format": "uint64",
           "minimum": 0,
           "type": [
             "integer",

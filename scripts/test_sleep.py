@@ -70,7 +70,7 @@ GIVEN_BACK_MIB = 384
 HOLD = (
     "import json, sys, urllib.request; urllib.request.urlopen(urllib.request.Request("
     "'http://127.0.0.1:7377/v1/self/hold', method='POST', "
-    "data=json.dumps({'seconds': int(sys.argv[1])}).encode(), "
+    "data=json.dumps({'hold_ms': int(sys.argv[1]) * 1000}).encode(), "
     "headers={'content-type': 'application/json'})).read()"
 )
 
