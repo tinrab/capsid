@@ -1,4 +1,4 @@
-use std::io;
+use std::{collections::HashSet, io};
 
 use capsid_core::{Category, testing};
 use serde_json::{Value, json};

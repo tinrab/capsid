@@ -6,6 +6,8 @@ use capsid_protocol::{
     stream::{Frame, HEADER_BYTES, MAX_DATA_BYTES, WINDOW_BYTES},
 };
 
+use crate::conversion::to_usize;
+
 // What this side sends: the bytes that the other side hasn't taken yet, kept for
 // a connection that is cut.
 #[derive(Default)]
