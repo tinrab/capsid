@@ -98,7 +98,7 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
         let current = store.find_job_run("batch", retry.job.ok_or("missing retry")?)?;
         let mut run = current.clone();
         run.attempts = prior_attempts;
-        store.observe_job(&current, &run)?;
+        store.observe_job(&current, &run, UnixMillis::now())?;
         let member = store
             .list_group_memberships()?
             .pop()
@@ -150,9 +150,20 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
             peer.id,
             peer.attempt,
             ObservedState::Stopped { outcome: None },
+            UnixMillis::now(),
         )?;
-        store.request_operation(peer.id, RequestId::new(), OperationKind::Remove)?;
-        store.observe_instance(peer.id, peer.attempt, ObservedState::Removed)?;
+        store.request_operation(
+            peer.id,
+            RequestId::new(),
+            OperationKind::Remove,
+            UnixMillis::now(),
+        )?;
+        store.observe_instance(
+            peer.id,
+            peer.attempt,
+            ObservedState::Removed,
+            UnixMillis::now(),
+        )?;
         assert!(store.start_job(&run, instance.id, plan, now, &candidates)?);
         assert_eq!(
             store.find_job_run("batch", run.id)?.attempts,
@@ -197,6 +208,7 @@ fn setup_spec(
                 name: valid_name("group"),
                 concurrency: 1.try_into()?,
             })?,
+            UnixMillis::now(),
         )?;
         let workload =
             store.submit_group_job("group", request, Valid::create(spec)?, UnixMillis::now())?;
@@ -256,8 +268,9 @@ fn setup_spec(
         ObservedState::Stopped {
             outcome: Some(capsid_protocol::ExitOutcome::Code(0)),
         },
+        UnixMillis::now(),
     )?;
-    store.observe_job(&run, &finished)?;
+    store.observe_job(&run, &finished, UnixMillis::now())?;
     Ok((request, workload, instance))
 }
 
@@ -268,23 +281,34 @@ fn test_grouped_lifecycle_replays_are_bounded_without_suppressing_a_new_retry_ca
     let (_, _, instance) = setup_job(&mut store, true)?;
     assert!(
         store
-            .request_operation(instance.id, RequestId::new(), OperationKind::Stop)
+            .request_operation(
+                instance.id,
+                RequestId::new(),
+                OperationKind::Stop,
+                UnixMillis::now()
+            )
             .is_err()
     );
     let now = UnixMillis::now();
     let pending = store.retry_job("batch", &retry(RequestId::new()), now)?;
     let pending_run = store.find_job_run("batch", pending.job.ok_or("missing pending run")?)?;
     let first = RequestId::new();
-    let stopped = store.request_operation(instance.id, first, OperationKind::Stop)?;
+    let stopped =
+        store.request_operation(instance.id, first, OperationKind::Stop, UnixMillis::now())?;
     assert_eq!(
         store
-            .request_operation(instance.id, first, OperationKind::Stop)?
+            .request_operation(instance.id, first, OperationKind::Stop, UnixMillis::now())?
             .id,
         stopped.id
     );
     assert!(
         store
-            .request_operation(instance.id, RequestId::new(), OperationKind::Stop)
+            .request_operation(
+                instance.id,
+                RequestId::new(),
+                OperationKind::Stop,
+                UnixMillis::now()
+            )
             .is_err()
     );
     let mut finished = pending_run.clone();
@@ -293,15 +317,21 @@ fn test_grouped_lifecycle_replays_are_bounded_without_suppressing_a_new_retry_ca
             attempt: Some(instance.attempt),
         },
     };
-    assert!(store.observe_job(&pending_run, &finished)?);
+    assert!(store.observe_job(&pending_run, &finished, UnixMillis::now())?);
     let retried = store.retry_job("batch", &retry(RequestId::new()), now)?;
     let run = store.find_job_run("batch", retried.job.ok_or("missing run")?)?;
     let later = RequestId::new();
-    let cancelled = store.request_operation(instance.id, later, OperationKind::Stop)?;
+    let cancelled =
+        store.request_operation(instance.id, later, OperationKind::Stop, UnixMillis::now())?;
     assert_ne!(cancelled.id, stopped.id);
     assert!(
         store
-            .request_operation(instance.id, RequestId::new(), OperationKind::Stop)
+            .request_operation(
+                instance.id,
+                RequestId::new(),
+                OperationKind::Stop,
+                UnixMillis::now()
+            )
             .is_err()
     );
     let State::Retrying { plan, .. } = &run.state else {
@@ -309,16 +339,31 @@ fn test_grouped_lifecycle_replays_are_bounded_without_suppressing_a_new_retry_ca
     };
     assert!(!store.start_job(&run, instance.id, plan, now, &[candidate(node())])?);
     let remove = RequestId::new();
-    let removed = store.request_operation(instance.id, remove, OperationKind::Remove)?;
+    let removed = store.request_operation(
+        instance.id,
+        remove,
+        OperationKind::Remove,
+        UnixMillis::now(),
+    )?;
     assert_eq!(
         store
-            .request_operation(instance.id, remove, OperationKind::Remove)?
+            .request_operation(
+                instance.id,
+                remove,
+                OperationKind::Remove,
+                UnixMillis::now()
+            )?
             .id,
         removed.id
     );
     assert!(
         store
-            .request_operation(instance.id, RequestId::new(), OperationKind::Remove)
+            .request_operation(
+                instance.id,
+                RequestId::new(),
+                OperationKind::Remove,
+                UnixMillis::now()
+            )
             .is_err()
     );
     assert_eq!(store.find_instance(instance.id)?.attempt, instance.attempt);
@@ -410,7 +455,7 @@ fn test_grouped_retry_limit_rolls_back_new_run_and_preserves_original_receipts()
                 outcome: capsid_protocol::ExitOutcome::Code(0),
             },
         };
-        assert!(store.observe_job(&run, &finished)?);
+        assert!(store.observe_job(&run, &finished, UnixMillis::now())?);
     }
     let rejected = RequestId::new();
     assert!(matches!(
@@ -449,7 +494,12 @@ fn test_retry_is_atomic_and_original_deploy_receipt_keeps_its_run() -> Result {
     let (deploy, workload, instance) = setup(&mut store)?;
     assert!(
         store
-            .request_operation(instance.id, RequestId::new(), OperationKind::Start)
+            .request_operation(
+                instance.id,
+                RequestId::new(),
+                OperationKind::Start,
+                UnixMillis::now()
+            )
             .is_err()
     );
     let request = RequestId::new();
@@ -482,14 +532,24 @@ fn test_retry_is_atomic_and_original_deploy_receipt_keeps_its_run() -> Result {
 fn test_an_old_manual_stop_allows_explicit_retry_but_a_later_stop_cancels_it() -> Result {
     let mut store = testing::store()?;
     let (_, _, instance) = setup(&mut store)?;
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     let now = UnixMillis::from_ms(1000);
     let workload = store.retry_job("batch", &retry(RequestId::new()), now)?;
     let run = store.find_job_run("batch", workload.job.ok_or("missing job")?)?;
     let State::Retrying { plan, .. } = &run.state else {
         return Err("missing retry".into());
     };
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     assert!(!store.start_job(&run, instance.id, plan, now, &[candidate(node())])?);
     assert_eq!(store.find_instance(instance.id)?.attempt, instance.attempt);
     Ok(())
@@ -507,8 +567,13 @@ fn test_uncertainty_requires_acknowledgement_even_after_explicit_stop() -> Resul
         reason: "lost VM".into(),
         started: now,
     };
-    store.observe_job(&run, &unknown)?;
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.observe_job(&run, &unknown, UnixMillis::now())?;
+    store.request_operation(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     assert!(
         store
             .retry_job("batch", &retry(RequestId::new()), now)
@@ -560,7 +625,7 @@ fn test_removing_a_job_preserves_an_observed_result_but_cancels_a_pending_retry(
         }
     ));
     let tx = store.connection.write()?;
-    removed(&tx, &retried)?;
+    removed(&tx, &retried, UnixMillis::now())?;
     tx.commit()?;
     assert!(
         matches!(store.find_job_run("batch", retried.job.ok_or("missing retry")?)?.state, State::Finished { result: Outcome::Cancelled { attempt: Some(attempt) } } if attempt == instance.attempt)
@@ -588,13 +653,14 @@ fn test_deletion_cannot_erase_a_newly_observed_unknown_outcome() -> Result {
         ObservedState::Unknown {
             reason: "VM result lost".into(),
         },
+        UnixMillis::now(),
     )?;
     let deleted = UnixMillis::from_ms(7_000);
     let tx = store.connection.write()?;
     deleting(&tx, &workload, deleted)?;
     tx.commit()?;
     let tx = store.connection.write()?;
-    removed(&tx, &workload)?;
+    removed(&tx, &workload, UnixMillis::now())?;
     tx.commit()?;
     assert!(matches!(
         store.find_job_run("batch", id)?.state,
@@ -674,7 +740,7 @@ fn test_a_queued_slot_starts_when_the_running_job_finishes() -> Result {
     finished.state = State::Finished {
         result: Outcome::Cancelled { attempt: None },
     };
-    store.observe_job(&run, &finished)?;
+    store.observe_job(&run, &finished, UnixMillis::now())?;
     store.schedule_job(workload.id, minute(2))?;
     let state = store
         .find_workload(workload.id)?
@@ -701,6 +767,7 @@ fn test_a_startup_rejection_keeps_its_category_after_the_operation_and_a_reopen(
             reason: "sanitized rejection".into(),
             category: Some(category),
         },
+        UnixMillis::now(),
     )?;
     drop(store);
     let store = ControllerStore::open(&Authority::isolated(&path)?)?;

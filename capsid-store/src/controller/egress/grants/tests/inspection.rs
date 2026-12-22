@@ -89,7 +89,12 @@ fn test_inspection_preserves_pins_balances_and_cleanup_ownership_after_revocatio
         Authorization::ClockInvalid
     );
     assert_eq!(store.find_egress_grant(grant.id)?, before);
-    store.request_operation(grant.scope.instance, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        grant.scope.instance,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     assert_eq!(
         store
             .inspect_egress_grant(grant.id, UnixMillis::from_ms(1100))?

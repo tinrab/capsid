@@ -108,6 +108,7 @@ pub fn observe_running(store: &mut ControllerStore, instance: &Instance) -> Resu
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     Ok(store.find_instance(instance.id)?)
 }
@@ -122,6 +123,7 @@ pub fn captured(store: &mut ControllerStore, id: CheckpointId) -> Result<Checkpo
         record.instance,
         record.source_attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     record.state = CheckpointState::Ready;
     store.observe_checkpoint(&record, NOW)?;

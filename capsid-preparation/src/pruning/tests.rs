@@ -13,6 +13,7 @@ use capsid_host::StateRoot;
 use capsid_model::{
     InstanceSpec, ObservedState, Runtime, RuntimeMode, Standby, TransferId,
     image::{ConversionKey, ObjectSpec},
+    time::UnixMillis,
 };
 use capsid_protocol::image::ImageDefaults;
 use capsid_runtime::{
@@ -102,6 +103,7 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
         created.instance.id,
         created.instance.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     let mut images = catalog(&state_root)?;
     let mut pruner = Pruner::open(&state_root)?;

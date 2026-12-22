@@ -6,6 +6,7 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     Instance, ObservedState, WorkloadId,
     job::group::State,
+    time::UnixMillis,
     workload::{Lifecycle, Workload},
 };
 use capsid_store::{Membership, Observation};
@@ -117,10 +118,13 @@ mod tests {
             name: valid_name("empty"),
             concurrency: NonZeroU16::MIN,
         };
-        let group = core
-            .store
-            .create_job_group(RequestId::new(), Valid::create(spec)?)?;
-        core.store.remove_job_group(group.id, RequestId::new())?;
+        let group = core.store.create_job_group(
+            RequestId::new(),
+            Valid::create(spec)?,
+            UnixMillis::now(),
+        )?;
+        core.store
+            .remove_job_group(group.id, RequestId::new(), UnixMillis::now())?;
         poll(&mut core.context()?, &Changed::All)?;
         assert_eq!(core.store.find_job_group(group.id)?.state, State::Removed);
         Ok(())

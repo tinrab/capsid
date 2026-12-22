@@ -130,10 +130,11 @@ const CONTENTS: &[Content] = &[
         held: held!("run_intents", "name", "name IS NOT NULL"),
         record: None,
         purge: |store, purge| {
+            let now = purge.now;
             purge.each(
                 store,
                 ids!("run_intents", "request", "name IS NOT NULL"),
-                |store, run: RequestId, _| store.cancel_run(run),
+                |store, run: RequestId, _| store.cancel_run(run, now),
             )
         },
     },
@@ -249,6 +250,7 @@ const CONTENTS: &[Content] = &[
             "name IS NOT NULL"
         )),
         purge: |store, purge| {
+            let now = purge.now;
             purge.each(
                 store,
                 ids!(
@@ -256,7 +258,7 @@ const CONTENTS: &[Content] = &[
                     "id",
                     "name IS NOT NULL AND json_extract(record, '$.state') <> 'removing'"
                 ),
-                |store, id: JobGroupId, request| store.remove_job_group(id, request),
+                |store, id: JobGroupId, request| store.remove_job_group(id, request, now),
             )
         },
     },
@@ -462,7 +464,7 @@ const CONTENTS: &[Content] = &[
                         StoreError::corrupt("a stored egress policy does not parse")
                             .with_source(error)
                     })?;
-                    store.remove_egress(request, reference, now)
+                    store.remove_egress(request, reference)
                 },
             )
         },
@@ -701,7 +703,7 @@ pub(crate) fn purge(
 }
 
 // An instance stops before it is removed.
-fn purge_instances(store: &mut ControllerStore, purge: &mut Purge) -> Result<()> {
+fn purge_instances(store: &mut ControllerStore, purge: &mut Purge, now: UnixMillis) -> Result<()> {
     let instances: Vec<Instance> = records::list(&store.connection, INSTANCES, [purge.project])?;
     for instance in instances {
         if instance.desired == DesiredState::Absent {
@@ -715,7 +717,7 @@ fn purge_instances(store: &mut ControllerStore, purge: &mut Purge) -> Result<()>
             (OperationKind::Stop, "stop")
         };
         let request = purge.request(&instance.id.to_string(), label);
-        let removed = store.service_request(instance.id, request, action);
+        let removed = store.service_request(instance.id, request, action, now);
         purge.note(Some(instance.spec.name.as_str()), removed);
     }
     Ok(())

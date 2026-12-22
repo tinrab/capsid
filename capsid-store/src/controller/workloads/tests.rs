@@ -174,6 +174,7 @@ fn bind(store: &mut ControllerStore, revision: &Revision) -> Result<Instance> {
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     Ok(store.find_instance(created.id)?)
 }
@@ -227,7 +228,12 @@ fn test_manual_stop_and_rollout_stop_remain_distinct_without_automatic_restart()
         },
         UnixMillis::now(),
     )?;
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     assert!(store.manually_stopped(&store.find_instance(instance.id)?)?);
     let mut changed = spec()?;
     changed.template.launch.argv = vec!["new".into()];
@@ -236,7 +242,12 @@ fn test_manual_stop_and_rollout_stop_remain_distinct_without_automatic_restart()
         Err(ref error) if error.category() == Category::Conflict
     ));
     assert_eq!(store.list_workload_revisions("web")?.len(), 1);
-    store.service_request(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.service_request(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     assert!(!store.manually_stopped(&store.find_instance(instance.id)?)?);
     Ok(())
 }
@@ -420,7 +431,7 @@ fn test_rollback_reuses_definition_but_allocates_a_new_launch_and_replay_cannot_
     assert_eq!(store.list_workload_revisions("web")?.len(), 2);
     assert!(store.list_workload_images()?.contains(&old.spec.image));
     assert!(matches!(
-        store.request_operation(old.id, RequestId::new(), OperationKind::Start),
+        store.request_operation(old.id, RequestId::new(), OperationKind::Start, UnixMillis::now()),
         Err(ref error) if error.category() == Category::Conflict
     ));
     Ok(())
@@ -1016,6 +1027,7 @@ fn test_commits_name_the_workloads_they_concern() -> Result {
         instance.id,
         instance.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     assert!(commits.take_room());
 

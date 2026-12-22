@@ -136,7 +136,7 @@ impl Fixture {
             )?
             .instance;
         self.store
-            .observe_instance(instance.id, instance.attempt, running())?;
+            .observe_instance(instance.id, instance.attempt, running(), UnixMillis::now())?;
         self.store.observe_pool_member(member, MemberState::Ready)?;
         let ready = members::member(&self.store.connection, member.run_request)?;
         Ok((ready, self.store.find_instance(instance.id)?))
@@ -321,7 +321,12 @@ fn test_pool_uncommitted_members_and_lifecycle_mutations_are_fenced() -> Result 
     assert!(
         fixture
             .store
-            .request_operation(instance.id, RequestId::new(), OperationKind::Stop)
+            .request_operation(
+                instance.id,
+                RequestId::new(),
+                OperationKind::Stop,
+                UnixMillis::now()
+            )
             .is_err()
     );
     fixture

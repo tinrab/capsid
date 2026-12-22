@@ -65,6 +65,7 @@ fn bind(store: &mut ControllerStore, workload: &Workload, index: usize) -> Resul
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     store.observe_replica(
         workload.id,

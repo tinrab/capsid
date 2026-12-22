@@ -180,27 +180,42 @@ fn depart(connection: &Connection, instance: &Instance, released: bool) -> Resul
 // Gives an ended instance to another worker under its own ID, where it starts
 // with nothing but what was copied there. The worker it leaves keeps its files
 // until `release`.
-pub(crate) fn hand_over(connection: &Connection, id: InstanceId, node: NodeId) -> Result<Instance> {
+pub(crate) fn hand_over(
+    connection: &Connection,
+    id: InstanceId,
+    node: NodeId,
+    now: UnixMillis,
+) -> Result<Instance> {
     let instance = instances::find(connection, id)?;
     if !terminated(connection, &instance)? {
         return Err(StoreError::busy(
             "the instance's last attempt has not ended on its worker",
         ));
     }
-    leave(connection, instance, node)
+    leave(connection, instance, node, now)
 }
 
 // The same for an instance whose worker is gone, where its last attempt may run
 // no longer than its lease, which is over.
-pub(crate) fn take_over(connection: &Connection, id: InstanceId, node: NodeId) -> Result<Instance> {
+pub(crate) fn take_over(
+    connection: &Connection,
+    id: InstanceId,
+    node: NodeId,
+    now: UnixMillis,
+) -> Result<Instance> {
     let instance = instances::find(connection, id)?;
     if !lapsed(connection, &instance)? {
         return Err(StoreError::busy("the instance may run on its worker"));
     }
-    leave(connection, instance, node)
+    leave(connection, instance, node, now)
 }
 
-fn leave(connection: &Connection, mut instance: Instance, node: NodeId) -> Result<Instance> {
+fn leave(
+    connection: &Connection,
+    mut instance: Instance,
+    node: NodeId,
+    now: UnixMillis,
+) -> Result<Instance> {
     let id = instance.id;
     if clearing(connection, id)?.contains(&node) {
         return Err(StoreError::busy(
@@ -218,13 +233,17 @@ fn leave(connection: &Connection, mut instance: Instance, node: NodeId) -> Resul
     instance.worker = node;
     instance.previous_attempt = None;
     instance.arrived = true;
-    update_instance(connection, &instance)?;
+    update_instance(connection, &instance, now)?;
     Ok(instance)
 }
 
 // Undoes `hand_over` for an instance that did not land: the worker it left
 // takes it back as it was, and the other one removes what it made.
-pub(crate) fn hand_back(connection: &Connection, id: InstanceId) -> Result<Instance> {
+pub(crate) fn hand_back(
+    connection: &Connection,
+    id: InstanceId,
+    now: UnixMillis,
+) -> Result<Instance> {
     let mut instance = instances::find(connection, id)?;
     let origin = origin(connection, id)?
         .ok_or_else(|| StoreError::conflict("the worker that the instance left is gone"))?;
@@ -261,7 +280,7 @@ pub(crate) fn hand_back(connection: &Connection, id: InstanceId) -> Result<Insta
     instance.spec = origin.spec;
     instance.desired = DesiredState::Stopped;
     instance.observed = origin.observed;
-    update_instance(connection, &instance)?;
+    update_instance(connection, &instance, now)?;
     Ok(instance)
 }
 

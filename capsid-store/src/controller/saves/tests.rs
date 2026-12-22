@@ -1,7 +1,7 @@
 use std::slice;
 
 use capsid_core::testing::Result;
-use capsid_model::{InstanceSpec, OperationKind, RequestId, failure::GRACE_MS};
+use capsid_model::{InstanceSpec, OperationKind, RequestId, failure::GRACE_MS, time::UnixMillis};
 
 use super::*;
 use crate::{
@@ -100,7 +100,12 @@ fn test_a_save_is_due_after_the_interval_and_gives_way_to_a_stop() -> Result {
     store.take_save(instance.id, second, later)?;
     assert!(store.take_save(instance.id, second, later).is_err());
     assert_eq!(store.saves_due(later)?, []);
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     assert_eq!(store.find_instance(instance.id)?.saves, Saves::default());
     assert_eq!(
         store.find_checkpoint(save.checkpoint)?.state,

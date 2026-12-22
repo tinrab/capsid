@@ -162,10 +162,12 @@ fn test_a_sandbox_that_ended_without_its_doing_goes_on_from_its_save_once() -> R
 fn test_a_stopped_sandbox_has_no_save() -> Result {
     let mut world = World::create()?;
     let sandbox = world.with_save()?;
-    world
-        .core
-        .store
-        .request_operation(sandbox.id, RequestId::new(), OperationKind::Stop)?;
+    world.core.store.request_operation(
+        sandbox.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     world.settle()?;
     assert_eq!(world.find(sandbox.id)?.saves, Default::default());
     assert_eq!(world.checkpoints()?, []);

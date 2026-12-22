@@ -13,6 +13,7 @@ use capsid_model::{
     api::{CreateRequest, Creation, RunRequest},
     run::RunResponse,
     time,
+    time::UnixMillis,
 };
 use capsid_store::testing::{image_id, new_instance, spec, valid_name};
 use serde_json::json;
@@ -31,13 +32,19 @@ fn remove(core: &mut Core, created: &Creation) -> Result<(), Error> {
         created.instance.id,
         created.instance.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
-    core.store
-        .request_operation(created.instance.id, RequestId::new(), OperationKind::Remove)?;
+    core.store.request_operation(
+        created.instance.id,
+        RequestId::new(),
+        OperationKind::Remove,
+        UnixMillis::now(),
+    )?;
     core.store.observe_instance(
         created.instance.id,
         created.instance.attempt,
         ObservedState::Removed,
+        UnixMillis::now(),
     )?;
     Ok(())
 }
@@ -261,8 +268,12 @@ fn test_grant_inspection_shows_what_a_stopped_instance_left_uncertain() -> Resul
     )?;
     core.store.reserve_egress_bytes(id, &handle, 7, now)?;
     core.store.dispatch_egress_operation(id, &handle, now)?;
-    core.store
-        .request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
+    core.store.request_operation(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
 
     core.store
         .close_egress_operation(id, &handle, Outcome::Uncertain)?;

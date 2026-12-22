@@ -95,7 +95,7 @@ fn test_pending_run_pins_identity_and_cancelled_replay_cannot_retarget_name_reus
         f.store.remove_workspace("shared", RequestId::new()),
         Err(ref error) if error.is_busy()
     ));
-    f.store.cancel_run(id)?;
+    f.store.cancel_run(id, UnixMillis::now())?;
     assert_eq!(f.store.inspect_workspace("shared")?.runs, []);
     let remove = RequestId::new();
     f.store.remove_workspace("shared", remove)?;
@@ -125,6 +125,7 @@ fn test_queued_group_job_pins_workspace_until_declaration_removal() -> Result {
             name: valid_name("queue"),
             concurrency: NonZeroU16::MIN,
         })?,
+        UnixMillis::now(),
     )?;
     let definition: workload::Spec = serde_json::from_value(serde_json::json!({
         "name":"waiting-job", "kind":"job", "image":"fixture:latest", "egress":"none",

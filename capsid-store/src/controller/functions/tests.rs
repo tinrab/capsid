@@ -122,7 +122,7 @@ impl Fixture {
             sidecars: Vec::new(),
         };
         self.store
-            .observe_instance(instance.id, instance.attempt, running)?;
+            .observe_instance(instance.id, instance.attempt, running, UnixMillis::now())?;
         Ok(self.store.find_instance(instance.id)?)
     }
 
@@ -331,14 +331,18 @@ fn test_a_crash_is_told_from_a_requested_stop() -> Result {
     let mut fixture = Fixture::create(|spec| spec.warm = 2)?;
     let added = fixture.size()?;
     let (crashed, stopped) = (fixture.start(&added[0])?, fixture.start(&added[1])?);
-    fixture
-        .store
-        .request_operation(stopped.id, RequestId::new(), OperationKind::Stop)?;
+    fixture.store.request_operation(
+        stopped.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     for instance in [&crashed, &stopped] {
         fixture.store.observe_instance(
             instance.id,
             instance.attempt,
             ObservedState::Stopped { outcome: None },
+            UnixMillis::now(),
         )?;
         let desired = fixture.store.find_instance(instance.id)?.desired;
         assert_eq!(desired, DesiredState::Stopped);

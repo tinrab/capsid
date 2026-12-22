@@ -83,6 +83,7 @@ fn serve(store: &mut ControllerStore, instance: &Instance) -> Result {
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     Ok(())
 }
@@ -254,7 +255,11 @@ fn test_shards_spread_over_serving_hosts_and_move_when_an_attempt_ends() -> Resu
 
     // The first host's attempt ends; its shards go to the second host, which
     // then holds them all, at a new generation.
-    store.end_attempt(&first, ObservedState::Stopped { outcome: None })?;
+    store.end_attempt(
+        &first,
+        ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
+    )?;
     store.assign_durable_shards(UnixMillis::from_ms(30), &online(&[node()]))?;
     let moved = store.list_durable_shards("rooms")?;
     assert_eq!(owned_by(&moved, &second), usize::from(SHARDS));
@@ -282,7 +287,11 @@ fn test_shards_spread_over_serving_hosts_and_move_when_an_attempt_ends() -> Resu
     // With no host serving, shards lose their owner and keep their
     // generation until the next owner takes them.
     for instance in [third, store.find_instance(second.id)?] {
-        store.end_attempt(&instance, ObservedState::Stopped { outcome: None })?;
+        store.end_attempt(
+            &instance,
+            ObservedState::Stopped { outcome: None },
+            UnixMillis::now(),
+        )?;
     }
     store.assign_durable_shards(UnixMillis::from_ms(50), &online(&[node()]))?;
     let orphaned = store.list_durable_shards("rooms")?;
@@ -725,7 +734,11 @@ fn test_an_owner_change_is_an_event_with_its_reason() -> Result {
     let first = host(&mut store)?;
     let second = host(&mut store)?;
     store.assign_durable_shards(UnixMillis::from_ms(10), &online(&[node()]))?;
-    store.end_attempt(&first, ObservedState::Stopped { outcome: None })?;
+    store.end_attempt(
+        &first,
+        ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
+    )?;
     store.assign_durable_shards(UnixMillis::from_ms(20), &online(&[node()]))?;
     let page = store.list_events(&EventFilter {
         scope: Scope::All,

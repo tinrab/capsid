@@ -32,10 +32,10 @@ struct Step<'a> {
 }
 
 impl Step<'_> {
-    fn write(&self, store: &mut ControllerStore, state: State) -> Result<()> {
+    fn write(&self, store: &mut ControllerStore, state: State, now: UnixMillis) -> Result<()> {
         let mut next = self.run.clone();
         next.state = state;
-        store.observe_job(self.run, &next)?;
+        store.observe_job(self.run, &next, now)?;
         Ok(())
     }
 
@@ -47,6 +47,7 @@ impl Step<'_> {
                 stop: RequestId::internal(),
                 timed_out: false,
             },
+            context.wall,
         )
     }
 
@@ -92,7 +93,7 @@ impl Step<'_> {
             reason: WORKER_UNAVAILABLE.into(),
             started,
         };
-        context.store.observe_job(self.run, &next)?;
+        context.store.observe_job(self.run, &next, context.wall)?;
         Ok(())
     }
 
@@ -102,7 +103,7 @@ impl Step<'_> {
             || context.store.manually_stopped(instance)?
             || instance.desired == DesiredState::Absent
         {
-            return self.write(context.store, State::Finished { result });
+            return self.write(context.store, State::Finished { result }, context.wall);
         }
 
         let mut next = run.clone();
@@ -118,7 +119,7 @@ impl Step<'_> {
             }),
             blocked: None,
         };
-        context.store.observe_job(run, &next)?;
+        context.store.observe_job(run, &next, context.wall)?;
         Ok(())
     }
 
@@ -129,6 +130,7 @@ impl Step<'_> {
                 plan: Box::new(plan.clone()),
                 blocked: Some(blocked),
             },
+            context.wall,
         )
     }
 }
@@ -182,7 +184,7 @@ fn poll_workload(context: &mut Context<'_>, workload: &Workload) -> Result<()> {
             };
             let mut next = run.clone();
             next.state = State::Finished { result };
-            context.store.observe_job(&run, &next)?;
+            context.store.observe_job(&run, &next, context.wall)?;
         }
         return Ok(());
     };
@@ -203,7 +205,7 @@ fn poll_workload(context: &mut Context<'_>, workload: &Workload) -> Result<()> {
             }
 
             let attempt = step.instance.attempt;
-            step.write(context.store, State::Preparing { attempt })
+            step.write(context.store, State::Preparing { attempt }, context.wall)
         }
         State::Preparing { attempt } => prepare(context, &step, *attempt),
         State::Watching { attempt, started } => watch(context, &step, *attempt, *started),
@@ -265,7 +267,7 @@ fn prepare(context: &mut Context<'_>, step: &Step<'_>, attempt: AttemptId) -> Re
     } else {
         State::Watching { attempt, started }
     };
-    context.store.observe_job(run, &next)?;
+    context.store.observe_job(run, &next, context.wall)?;
     Ok(())
 }
 
@@ -308,6 +310,7 @@ fn observe_execution(
                 reason: reason.clone(),
                 started,
             },
+            context.wall,
         )?;
         return Ok(true);
     }
@@ -343,6 +346,7 @@ fn watch(
                 reason: reason.into(),
                 started,
             },
+            context.wall,
         );
     }
 
@@ -358,6 +362,7 @@ fn watch(
                 stop: RequestId::internal(),
                 timed_out: true,
             },
+            context.wall,
         );
     }
     Ok(())
@@ -379,7 +384,11 @@ fn observe_unknown(
     }
 
     if matches!(step.instance.observed, ObservedState::Running { .. }) {
-        step.write(context.store, State::Watching { attempt, started })?;
+        step.write(
+            context.store,
+            State::Watching { attempt, started },
+            context.wall,
+        )?;
     }
     Ok(())
 }
@@ -395,13 +404,17 @@ fn stop_run(
     owned(attempt, instance, "job stop no longer owns its attempt")?;
     let manual = context.store.manually_stopped(instance)?;
     if instance.desired == DesiredState::Running {
-        context.store.stop_job(run, instance.id, stop)?;
+        context
+            .store
+            .stop_job(run, instance.id, stop, context.wall)?;
         return Ok(());
     }
 
     if !context.store.completion_ready(instance)? {
         if instance.desired != DesiredState::Absent {
-            context.store.stop_job(run, instance.id, stop)?;
+            context
+                .store
+                .stop_job(run, instance.id, stop, context.wall)?;
         }
 
         if manual && timed_out {
@@ -410,7 +423,7 @@ fn stop_run(
                 stop,
                 timed_out: false,
             };
-            step.write(context.store, state)?;
+            step.write(context.store, state, context.wall)?;
         }
         return Ok(());
     }
@@ -449,7 +462,7 @@ fn retry(
             stop: plan.stop,
             timed_out: false,
         };
-        return step.write(context.store, state);
+        return step.write(context.store, state, context.wall);
     }
 
     if !plan.not_before.reached_by(context.wall)
@@ -459,7 +472,9 @@ fn retry(
     }
 
     if !instance.observed.ended() {
-        context.store.stop_job(run, instance.id, plan.stop)?;
+        context
+            .store
+            .stop_job(run, instance.id, plan.stop, context.wall)?;
         return step.block(
             context.store,
             plan,

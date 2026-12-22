@@ -3,7 +3,7 @@ mod replicas;
 use std::{collections::BTreeMap, time::Instant};
 
 use capsid_core::{testing::Result, units::MINUTE_MS};
-use capsid_model::InstanceSpec;
+use capsid_model::{InstanceSpec, time::UnixMillis};
 
 use super::*;
 use crate::{
@@ -87,7 +87,12 @@ fn test_a_sleeping_sandbox_can_be_stopped_and_removed() -> Result {
     store.discard_sleep(instance.id, NOW)?;
     assert!(!store.find_instance(instance.id)?.asleep());
     assert_eq!(store.find_checkpoint(checkpoint)?.state, State::Deleting);
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Remove)?;
+    store.request_operation(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Remove,
+        UnixMillis::now(),
+    )?;
     Ok(())
 }
 

@@ -268,7 +268,7 @@ fn dispatch(
             GuestReply::Kms(kms(store, keyring, caller, name, operation)?)
         }
         GuestOperation::AnswerStop => {
-            GuestReply::Handover(store.answer_handover(instance.id, instance.attempt)?)
+            GuestReply::Handover(store.answer_handover(instance.id, instance.attempt, now)?)
         }
         GuestOperation::ScriptLedger { name } => GuestReply::Ledger(caller.script_ledger(name)?),
         GuestOperation::KeepSnapshotObjects {

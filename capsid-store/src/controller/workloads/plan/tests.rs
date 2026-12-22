@@ -5,6 +5,7 @@ use capsid_model::{
     NodeId,
     cluster::Labels,
     placement::{Rejection, Resource},
+    time::UnixMillis,
     workload::Expectation,
 };
 use capsid_placement::node::{Capability, Scheduling};

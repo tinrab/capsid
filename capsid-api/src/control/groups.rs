@@ -24,7 +24,7 @@ impl Request for Create {
         let spec = Valid::create(self.request.spec)?;
         let group = context
             .store
-            .create_job_group(self.request.request_id, spec)?;
+            .create_job_group(self.request.request_id, spec, context.wall)?;
         Ok(context.store.inspect_job_group(group.id)?)
     }
 }
@@ -130,9 +130,10 @@ impl Request for Remove {
     }
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
-        let group = context
-            .store
-            .remove_job_group(&self.target, self.request.request_id)?;
+        let group =
+            context
+                .store
+                .remove_job_group(&self.target, self.request.request_id, context.wall)?;
         Ok(context.store.inspect_job_group(group.id)?)
     }
 }

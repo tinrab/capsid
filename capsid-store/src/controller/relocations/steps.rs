@@ -75,6 +75,7 @@ pub(crate) fn change_over(
     record: &Relocation,
     instance: &mut Instance,
     back: bool,
+    now: UnixMillis,
 ) -> Result<()> {
     let mut copied = copied_volumes(record)?;
     let mut all: Vec<_> = record
@@ -90,14 +91,14 @@ pub(crate) fn change_over(
 
     spares::swap(tx, instance, &copied)?;
     if let Some(workload) = record.workload {
-        moves::remap_mounts(tx, workload, &all)?;
+        moves::remap_mounts(tx, workload, &all, now)?;
     }
     Ok(())
 }
 
 // The sandbox belongs to the target for good, and the worker it left removes
 // what it has.
-fn land(tx: &Connection, record: &mut Relocation) -> Result<()> {
+fn land(tx: &Connection, record: &mut Relocation, now: UnixMillis) -> Result<()> {
     let left = record
         .checkpoint
         .map(|id| checkpoints::land(tx, id))
@@ -107,7 +108,7 @@ fn land(tx: &Connection, record: &mut Relocation) -> Result<()> {
     if record.saved_at.is_none() {
         let mut instance = instances::find(tx, record.instance)?;
         saves::discard(tx, &mut instance)?;
-        update_instance(tx, &instance)?;
+        update_instance(tx, &instance, now)?;
     }
 
     for (from, _) in copied_volumes(record)? {
@@ -180,7 +181,7 @@ fn start(
     placement::admit_restart(tx, instance, candidates, now)?;
     placement::admit_node(tx, instance.worker)?;
     let request = wake_request(&checkpoint);
-    checkpoints::restore_in(tx, home, checkpoint, request, Origin::Rollout)?;
+    checkpoints::restore_in(tx, home, checkpoint, request, Origin::Rollout, now)?;
     Ok(())
 }
 
@@ -201,7 +202,7 @@ fn resume(
         .filter(|checkpoint| matches!(checkpoint.state, checkpoint::State::Ready));
     match resumable {
         Some(checkpoint) => {
-            checkpoints::restore_in(tx, home, checkpoint, request, Origin::Rollout)?;
+            checkpoints::restore_in(tx, home, checkpoint, request, Origin::Rollout, now)?;
         }
         None => {
             request_in_transaction(
@@ -211,6 +212,7 @@ fn resume(
                 request,
                 OperationKind::Start,
                 Origin::Rollout,
+                now,
             )?;
         }
     }
@@ -362,7 +364,7 @@ impl ControllerStore {
     }
 
     // Stops a sandbox that can't take its memory along.
-    pub fn stop_for_relocation(&mut self, record: &Relocation) -> Result<()> {
+    pub fn stop_for_relocation(&mut self, record: &Relocation, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         request_in_transaction(
             &tx,
@@ -371,6 +373,7 @@ impl ControllerStore {
             RequestId::derived(record.request_id, "stop"),
             OperationKind::Stop,
             Origin::Rollout,
+            now,
         )?;
         tx.commit()
     }
@@ -384,7 +387,7 @@ impl ControllerStore {
         let node = target(expected)?;
         // It may be of no more use since the last sweep.
         self.advance_standby(&instances::find(&self.connection, expected.instance)?, now)?;
-        if let Some(record) = self.claim_standby(expected, node)? {
+        if let Some(record) = self.claim_standby(expected, node, now)? {
             return Ok(record);
         }
 
@@ -429,7 +432,12 @@ impl ControllerStore {
 
     // Goes on with the copies of the sandbox's standby if that is on the target
     // worker, and gives them up if it isn't. Answers the record if there was one.
-    fn claim_standby(&mut self, expected: &Relocation, node: NodeId) -> Result<Option<Relocation>> {
+    fn claim_standby(
+        &mut self,
+        expected: &Relocation,
+        node: NodeId,
+        now: UnixMillis,
+    ) -> Result<Option<Relocation>> {
         let tx = self.connection.write()?;
         let mut instance = instances::find(&tx, expected.instance)?;
         let Some(sleep) = &mut instance.sleep else {
@@ -446,7 +454,7 @@ impl ControllerStore {
             standby::discard(&tx, &mut instance)?;
         }
 
-        update_instance(&tx, &instance)?;
+        update_instance(&tx, &instance, now)?;
         update_relocation(&tx, &record)?;
         tx.commit()?;
         Ok(Some(record))
@@ -535,14 +543,14 @@ impl ControllerStore {
             moves::check_bound(&workload, record.instance)?;
         }
 
-        let mut instance = departures::hand_over(&tx, record.instance, node)?;
-        change_over(&tx, &record, &mut instance, false)?;
+        let mut instance = departures::hand_over(&tx, record.instance, node, now)?;
+        change_over(&tx, &record, &mut instance, false, now)?;
         // A sandbox pinned to its old worker is pinned to the one it moves to.
         if instance.spec.placement.node.is_some() {
             instance.spec.placement.node = Some(node);
         }
 
-        update_instance(&tx, &instance)?;
+        update_instance(&tx, &instance, now)?;
         if record.wake {
             start(&tx, self.home, &record, &instance, candidates, now).map_err(|error| {
                 if error.category() == Category::Busy {
@@ -553,7 +561,7 @@ impl ControllerStore {
             })?;
             record.state = State::Landing;
         } else {
-            land(&tx, &mut record)?;
+            land(&tx, &mut record, now)?;
         }
 
         update_relocation(&tx, &record)?;
@@ -570,7 +578,11 @@ impl ControllerStore {
 
     // Ends the move of a sandbox that runs on the target, once that has all of
     // its memory. Answers whether it has.
-    pub fn land_relocation(&mut self, expected: &Relocation) -> Result<Option<Relocation>> {
+    pub fn land_relocation(
+        &mut self,
+        expected: &Relocation,
+        now: UnixMillis,
+    ) -> Result<Option<Relocation>> {
         if let Some(id) = expected.checkpoint {
             let checkpoint = self.find_checkpoint(id)?;
             if checkpoint.state.busy() || !checkpoint.copy.is_some_and(|copy| copy.whole) {
@@ -580,7 +592,7 @@ impl ControllerStore {
 
         let tx = self.connection.write()?;
         let mut record = unchanged(&tx, expected)?;
-        land(&tx, &mut record)?;
+        land(&tx, &mut record, now)?;
         update_relocation(&tx, &record)?;
         tx.commit()?;
         Ok(Some(record))
@@ -614,7 +626,7 @@ impl ControllerStore {
                 checkpoints::interrupt_restore(&tx, id)?;
             }
 
-            write_off(&tx, &mut instance)?;
+            write_off(&tx, &mut instance, now)?;
         }
 
         // The capture or the restore that failed settles first.
@@ -632,6 +644,7 @@ impl ControllerStore {
                 RequestId::derived(record.request_id, "return-stop"),
                 OperationKind::Stop,
                 Origin::Rollout,
+                now,
             )?;
             tx.commit()?;
             return Ok(None);
@@ -646,8 +659,8 @@ impl ControllerStore {
 
         if instance.worker != record.from {
             if departures::origin(&tx, instance.id)?.is_some() {
-                change_over(&tx, &record, &mut instance, true)?;
-                instance = departures::hand_back(&tx, instance.id)?;
+                change_over(&tx, &record, &mut instance, true, now)?;
+                instance = departures::hand_back(&tx, instance.id, now)?;
             } else if let Some(id) = whole_copy(&tx, &record)? {
                 // The worker it left is gone, and with it the way back.
                 checkpoints::land(&tx, id)?;

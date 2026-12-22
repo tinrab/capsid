@@ -99,7 +99,7 @@ fn test_full_pending_queue_rejects_without_binding_id_and_cancellation_releases_
         Err(ref error) if error.is_busy()
     ));
     assert!(store.get_run_intent(overflow)?.is_none());
-    store.cancel_run(first)?;
+    store.cancel_run(first, UnixMillis::now())?;
     store.begin_run(overflow, input("overflow"), source(), UnixMillis::now())?;
     assert_eq!(len_u64(store.list_pending_runs()?.len()), MAX_PENDING_RUNS);
     Ok(())
@@ -144,7 +144,12 @@ fn test_pending_run_reserves_name_and_request_then_commits_creation_atomically()
         store.create_instance(new_instance(RequestId::new(), spec(&input("existing"))))?;
     assert!(
         store
-            .request_operation(existing.instance.id, request, OperationKind::Stop)
+            .request_operation(
+                existing.instance.id,
+                request,
+                OperationKind::Stop,
+                UnixMillis::now()
+            )
             .is_err()
     );
     drop(store);
@@ -185,9 +190,9 @@ fn test_cancellation_is_terminal_and_releases_only_the_waiting_name() -> Result 
     let request = RequestId::new();
     let run = input("cancelled");
     store.begin_run(request, run.clone(), source(), UnixMillis::now())?;
-    let cancelled = store.cancel_run(request)?;
+    let cancelled = store.cancel_run(request, UnixMillis::now())?;
     assert_eq!(cancelled.state, run::State::Cancelled);
-    assert_eq!(store.cancel_run(request)?, cancelled);
+    assert_eq!(store.cancel_run(request, UnixMillis::now())?, cancelled);
     assert!(
         store
             .create_instance(new_instance(request, spec(&run)).run(named(&run)?))
@@ -203,7 +208,8 @@ fn test_cancellation_is_terminal_and_releases_only_the_waiting_name() -> Result 
             run::State::Pending {
                 stage: RunStage::Preparing,
                 blocked: None,
-            }
+            },
+            UnixMillis::now()
         )?,
         cancelled
     );
@@ -224,6 +230,7 @@ fn test_failed_run_retries_keep_failure_while_a_new_request_can_reuse_name() -> 
         run::State::Failed {
             reason: "source unavailable".to_owned(),
         },
+        UnixMillis::now(),
     )?;
     assert_eq!(
         store.begin_run(request, run.clone(), source(), UnixMillis::now())?,
@@ -234,11 +241,11 @@ fn test_failed_run_retries_keep_failure_while_a_new_request_can_reuse_name() -> 
             .create_instance(new_instance(request, spec(&run)).run(named(&run)?))
             .is_err()
     );
-    assert!(store.cancel_run(request).is_err());
+    assert!(store.cancel_run(request, UnixMillis::now()).is_err());
     let next = RequestId::new();
     store.begin_run(next, run.clone(), source(), UnixMillis::now())?;
     let created = store.create_instance(new_instance(next, spec(&run)).run(named(&run)?))?;
-    assert!(store.cancel_run(next).is_err());
+    assert!(store.cancel_run(next, UnixMillis::now()).is_err());
     assert_eq!(
         store
             .replay_create_run(next, &run)?

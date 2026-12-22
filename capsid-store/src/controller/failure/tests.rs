@@ -93,6 +93,7 @@ fn bind(store: &mut ControllerStore, workload: &Workload, node: NodeId) -> Resul
                 readiness: None,
                 sidecars: Vec::new(),
             },
+            UnixMillis::now(),
         )?;
         instances.push(created);
     }
@@ -241,7 +242,12 @@ fn test_volumes_jobs_and_manual_stops_never_turn_into_fresh_stateless_execution(
             store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
         let instances = bind(&mut store, &workload, id)?;
         if name == "stopped" {
-            store.request_operation(instances[0].id, RequestId::new(), OperationKind::Stop)?;
+            store.request_operation(
+                instances[0].id,
+                RequestId::new(),
+                OperationKind::Stop,
+                UnixMillis::now(),
+            )?;
         }
         owners.push((workload, instances));
     }
@@ -407,6 +413,7 @@ fn running_on(store: &mut ControllerStore, node: NodeId, name: &str) -> Result<I
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     Ok(store.find_instance(instance.id)?)
 }
@@ -449,8 +456,13 @@ fn test_a_forgotten_worker_fails_its_executions_loses_its_volumes_and_takes_no_w
     assert!(store.restart_ready(&failed)?);
     assert!(store.completion_ready(&failed)?);
     // Removal finishes without the worker's cleanup proof.
-    store.request_operation(running.id, RequestId::new(), OperationKind::Remove)?;
-    store.settle_lost_workers()?;
+    store.request_operation(
+        running.id,
+        RequestId::new(),
+        OperationKind::Remove,
+        UnixMillis::now(),
+    )?;
+    store.settle_lost_workers(UnixMillis::now())?;
     assert_eq!(
         store.find_instance(running.id)?.observed,
         ObservedState::Removed
@@ -473,7 +485,7 @@ fn test_a_forgotten_worker_fails_its_executions_loses_its_volumes_and_takes_no_w
 
     // Removing a lost volume finishes without its worker.
     store.remove_volume("data", RequestId::new(), UnixMillis::now())?;
-    store.settle_lost_workers()?;
+    store.settle_lost_workers(UnixMillis::now())?;
     assert_eq!(store.find_volume(volume.id)?.state, volume::State::Removed);
     Ok(())
 }
@@ -605,7 +617,7 @@ fn recovered(store: &mut ControllerStore, replica: &Instance, node: NodeId) -> R
         });
     }
 
-    store.advance_volume_moves()?;
+    store.advance_volume_moves(UnixMillis::now())?;
     assert!(store.advance_relocation(&record, &next)?);
     let next = store.copy_for_relocation(&next, UnixMillis::now())?;
     assert!(store.relocation_copied(&next)?);
@@ -672,7 +684,7 @@ fn test_a_service_keeps_its_replica_when_that_moves_with_its_volume() -> Result 
     Workers::run_copies(&mut store, to)?;
     let next = store.hand_over_relocation(&next, &[candidate(to)], UnixMillis::now())?;
     workers.run(&mut store, to)?;
-    assert!(store.land_relocation(&next)?.is_some());
+    assert!(store.land_relocation(&next, UnixMillis::now())?.is_some());
 
     let current = store.find_workload(workload.id)?;
     assert_eq!(current.replicas.len(), 1);

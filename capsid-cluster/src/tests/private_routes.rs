@@ -73,6 +73,7 @@ fn test_route_tables_keep_backends_on_reachable_workers_and_reach_every_worker()
                 application_ready: true,
                 sidecars: Vec::new(),
             },
+            UnixMillis::now(),
         )?;
     }
     let private = [Capability::Execution, Capability::PrivateNetworks];

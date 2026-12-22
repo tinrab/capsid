@@ -53,7 +53,12 @@ pub(crate) fn insert_launch(
 
 // Puts a replica whose rollout aborts back on the instance it had, and
 // cancels the candidate.
-fn restore_previous(tx: &Connection, replica: &mut Replica, rollout: &Rollout) -> Result<()> {
+fn restore_previous(
+    tx: &Connection,
+    replica: &mut Replica,
+    rollout: &Rollout,
+    now: UnixMillis,
+) -> Result<()> {
     if replica.run_request == rollout.selection.run_request {
         replica.generation = rollout.previous_generation;
         replica.revision = rollout.previous.revision;
@@ -67,20 +72,31 @@ fn restore_previous(tx: &Connection, replica: &mut Replica, rollout: &Rollout) -
         && matches!(intent.state, RunState::Pending { .. })
     {
         intent.state = RunState::Cancelled;
-        update_intent(tx, &intent)?;
+        update_intent(tx, &intent, now)?;
     }
 
     if let Some(created) = created(tx, rollout.selection.run_request)?
         && created.desired != DesiredState::Absent
     {
-        cleanup_request(tx, created.id, rollout.cancel_stop, OperationKind::Stop)?;
+        cleanup_request(
+            tx,
+            created.id,
+            rollout.cancel_stop,
+            OperationKind::Stop,
+            now,
+        )?;
     }
     Ok(())
 }
 
 // Aborts a replica's rollout that has not yet stopped the instance it
 // replaces; one already retiring finishes.
-pub(crate) fn abort_rollout(tx: &Connection, replica: &mut Replica, reason: &str) -> Result<()> {
+pub(crate) fn abort_rollout(
+    tx: &Connection,
+    replica: &mut Replica,
+    reason: &str,
+    now: UnixMillis,
+) -> Result<()> {
     let Some(rollout) = replica.rollout.clone() else {
         return Ok(());
     };
@@ -95,7 +111,7 @@ pub(crate) fn abort_rollout(tx: &Connection, replica: &mut Replica, reason: &str
         return Ok(());
     }
 
-    restore_previous(tx, replica, &rollout)?;
+    restore_previous(tx, replica, &rollout, now)?;
     replica.rollout = Some(Rollout {
         phase: UpdatePhase::Aborting {
             reason: reason.to_owned(),
@@ -299,6 +315,7 @@ pub(crate) fn retire_selected(
     tx: &Connection,
     workload: &mut Workload,
     target: &PublicationTarget,
+    now: UnixMillis,
 ) -> Result<()> {
     let replica = workload
         .replicas
@@ -317,7 +334,7 @@ pub(crate) fn retire_selected(
             "selected idle attempt is no longer current",
         ));
     }
-    scaling::retire(tx, replica, workload.update.drain_timeout_ms)
+    scaling::retire(tx, replica, workload.update.drain_timeout_ms, now)
 }
 
 pub(crate) fn scale_in_transaction(
@@ -340,8 +357,8 @@ pub(crate) fn scale_in_transaction(
     }
 
     workload.desired_replicas = replicas;
-    scaling::retire_excess(tx, workload, busy)?;
-    reconcile_slots(tx, workload)?;
+    scaling::retire_excess(tx, workload, busy, wall)?;
+    reconcile_slots(tx, workload, wall)?;
     start_rollout(tx, workload, wall)?;
     update_workload(tx, workload, wall)?;
     Ok(())
@@ -355,8 +372,8 @@ impl ControllerStore {
             return Ok(());
         }
 
-        scaling::retire_unavailable(&tx, &mut workload)?;
-        reconcile_slots(&tx, &mut workload)?;
+        scaling::retire_unavailable(&tx, &mut workload, wall)?;
+        reconcile_slots(&tx, &mut workload, wall)?;
         start_rollout(&tx, &mut workload, wall)?;
         progress::revert(&tx, &mut workload, wall)?;
         start_node_migration(&tx, &mut workload, wall)?;
@@ -456,7 +473,7 @@ impl ControllerStore {
         }
 
         if let UpdatePhase::Aborting { .. } = &phase {
-            restore_previous(&tx, replica, expected)?;
+            restore_previous(&tx, replica, expected, wall)?;
         }
 
         if let Some(instance) = promote {

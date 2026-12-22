@@ -43,6 +43,7 @@ fn ready(
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     Ok(store.find_instance(created.id)?)
 }

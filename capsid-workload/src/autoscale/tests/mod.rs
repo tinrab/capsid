@@ -41,7 +41,7 @@ fn bind(store: &mut ControllerStore, workload: &Workload, replica: &Replica) -> 
         readiness: None,
         sidecars: Vec::new(),
     };
-    store.observe_instance(instance.id, instance.attempt, running)?;
+    store.observe_instance(instance.id, instance.attempt, running, UnixMillis::now())?;
     let bound = State::Bound {
         instance: instance.id,
     };

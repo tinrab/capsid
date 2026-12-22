@@ -7,7 +7,7 @@ use capsid_host::StateRoot;
 use capsid_identity::PeerDigest;
 use capsid_model::{
     AgentId, AgentTag, EgressPolicy, Instance, InstanceSpec, NodeId, ObservedState, OperationKind,
-    RequestId, Valid, cluster::WorkerSession, execution::Command, versions,
+    RequestId, Valid, cluster::WorkerSession, execution::Command, time::UnixMillis, versions,
 };
 use capsid_placement::node::Capability;
 use capsid_store::testing::{new_instance, reporting, spec, valid_name};
@@ -174,10 +174,14 @@ fn test_original_owner_cleanup_survives_replacement_on_another_node_without_rest
         original.id,
         original.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
-    fixture
-        .store
-        .request_operation(original.id, RequestId::new(), OperationKind::Remove)?;
+    fixture.store.request_operation(
+        original.id,
+        RequestId::new(),
+        OperationKind::Remove,
+        UnixMillis::now(),
+    )?;
     fixture.another_worker()?;
     let mut spec = original.spec.clone();
     spec.name = valid_name("replacement");

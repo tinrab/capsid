@@ -53,14 +53,14 @@ pub(crate) fn lapsed(connection: &Connection, instance: &Instance) -> Result<boo
 }
 
 // Takes an attempt that is over, though no worker says so, for one that failed.
-pub(crate) fn write_off(tx: &Connection, instance: &mut Instance) -> Result<()> {
+pub(crate) fn write_off(tx: &Connection, instance: &mut Instance, now: UnixMillis) -> Result<()> {
     instance.desired = DesiredState::Stopped;
     instance.observed = ObservedState::Failed {
         stage: StartupStage::Application,
         category: None,
         reason: UNREACHABLE.to_owned(),
     };
-    update_instance(tx, instance)
+    update_instance(tx, instance, now)
 }
 
 // Ends what the sandbox was about to do on its old worker: a move that has not
@@ -172,7 +172,7 @@ impl ControllerStore {
         if !instance.saves.resuming {
             saves::give_way(&tx, &mut instance)?;
             instance.saves.resuming = true;
-            update_instance(&tx, &instance)?;
+            update_instance(&tx, &instance, now)?;
             request_in_transaction(
                 &tx,
                 self.home,
@@ -180,6 +180,7 @@ impl ControllerStore {
                 RequestId::internal(),
                 OperationKind::Stop,
                 Origin::Rollout,
+                now,
             )?;
             return tx.commit();
         }
@@ -194,7 +195,7 @@ impl ControllerStore {
         instance.saves.restored = Some(save.checkpoint);
         instance.saves.due = None;
         instance.saves.error = None;
-        update_instance(&tx, &instance)?;
+        update_instance(&tx, &instance, now)?;
         let record = checkpoints::find(&tx, save.checkpoint)?;
         checkpoints::restore_in(
             &tx,
@@ -202,6 +203,7 @@ impl ControllerStore {
             record,
             RequestId::internal(),
             Origin::Rollout,
+            now,
         )?;
         tx.commit()
     }
@@ -229,7 +231,7 @@ impl ControllerStore {
         }
 
         cancel_pending(&tx, &mut instance)?;
-        write_off(&tx, &mut instance)?;
+        write_off(&tx, &mut instance, now)?;
         let volumes = spares_of(&tx, &instance, &checkpoint, save)?;
         let mut record = relocations::insert_relocation(
             &tx,
@@ -244,14 +246,14 @@ impl ControllerStore {
         record.saved_at = Some(save.taken_at);
         record.state = State::Landing;
 
-        let mut instance = departures::take_over(&tx, id, save.node)?;
-        steps::change_over(&tx, &record, &mut instance, false)?;
+        let mut instance = departures::take_over(&tx, id, save.node, now)?;
+        steps::change_over(&tx, &record, &mut instance, false, now)?;
         instance.saves.resuming = false;
         instance.saves.restored = Some(save.checkpoint);
         instance.saves.due = Some(now);
         instance.saves.error = None;
-        update_instance(&tx, &instance)?;
-        checkpoints::restore_filling(&tx, self.home, checkpoint, record.request_id)?;
+        update_instance(&tx, &instance, now)?;
+        checkpoints::restore_filling(&tx, self.home, checkpoint, record.request_id, now)?;
         relocations::update_relocation(&tx, &record)?;
         tx.commit()
     }

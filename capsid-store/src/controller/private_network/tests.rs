@@ -62,6 +62,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Re
                 readiness: None,
                 sidecars: Vec::new(),
             },
+            UnixMillis::now(),
         )?;
         Ok(store.find_instance(instance.id)?)
     };
@@ -164,6 +165,7 @@ fn test_worker_routes_name_each_end_and_apply_destination_rules() -> Result {
                 application_ready: true,
                 sidecars: Vec::new(),
             },
+            UnixMillis::now(),
         )?;
         backends.push(backend);
     }
@@ -221,7 +223,12 @@ fn test_worker_routes_name_each_end_and_apply_destination_rules() -> Result {
         admitted.iter().map(|e| e.instance).collect::<Vec<_>>()
     );
 
-    store.request_operation(source.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        source.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     assert_eq!(store.private_routes(source_node)?.calls, []);
     assert!(
         store
@@ -270,6 +277,7 @@ fn test_inspection_names_a_caller_every_backend_refuses() -> Result {
                 application_ready: true,
                 sidecars: Vec::new(),
             },
+            UnixMillis::now(),
         )?;
     }
     let request = ConnectRequest {
@@ -371,6 +379,7 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target() 
             stage: StartupStage::Application,
             reason: None,
         },
+        UnixMillis::now(),
     )?;
     let mut connect = ConnectRequest {
         instance: caller.id,
@@ -387,6 +396,7 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target() 
             application_ready: false,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     assert_eq!(backends(&store, &connect)?, []);
     store.observe_instance(
@@ -397,6 +407,7 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target() 
             application_ready: true,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     assert_eq!(backends(&store, &connect)?, [backend.id]);
     connect.port = 5433.try_into()?;
@@ -419,13 +430,19 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target() 
             application_ready: true,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     connect.instance = outsider.id;
     connect.attempt = outsider.attempt;
     assert_eq!(backends(&store, &connect)?, []);
     connect.instance = caller.id;
     connect.attempt = caller.attempt;
-    store.request_operation(backend.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        backend.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     assert_eq!(backends(&store, &connect)?, []);
     let without_probe = store
         .create_instance(new_instance(
@@ -441,6 +458,7 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target() 
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     assert_eq!(backends(&store, &connect)?, [without_probe.id]);
     let inspection = store.inspect_private_network("app")?;
@@ -676,6 +694,7 @@ fn test_an_ordinal_name_reaches_only_the_replica_with_that_ordinal() -> Result {
                 readiness: None,
                 sidecars: Vec::new(),
             },
+            UnixMillis::now(),
         )?;
         store.observe_replica(
             workload.id,
@@ -750,7 +769,12 @@ fn test_a_caller_sees_how_many_backends_are_ready_and_nothing_it_may_not_call() 
         application_ready: true,
         sidecars: Vec::new(),
     };
-    store.observe_instance(backends[0].id, backends[0].attempt, running.clone())?;
+    store.observe_instance(
+        backends[0].id,
+        backends[0].attempt,
+        running.clone(),
+        UnixMillis::now(),
+    )?;
 
     let one = store.private_service_view(caller.id, "db")?;
     assert_eq!(one.ready, 1);
@@ -759,7 +783,12 @@ fn test_a_caller_sees_how_many_backends_are_ready_and_nothing_it_may_not_call() 
     assert_eq!(one.ordinals.len(), 2);
     assert!(one.ordinals.iter().all(|ordinal| !ordinal.ready));
 
-    store.observe_instance(backends[1].id, backends[1].attempt, running)?;
+    store.observe_instance(
+        backends[1].id,
+        backends[1].attempt,
+        running,
+        UnixMillis::now(),
+    )?;
     let two = store.private_service_view(caller.id, "db")?;
     assert_eq!(two.ready, 2);
     assert_ne!(two.version, one.version);
@@ -915,6 +944,7 @@ fn test_a_network_below_reaches_a_shared_service_at_its_own_address() -> Result 
             application_ready: true,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
 
     store.set_scope(Scope::Project(app));
@@ -971,6 +1001,7 @@ fn test_a_network_below_reaches_a_shared_service_at_its_own_address() -> Result 
             application_ready: true,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     let providing = attached(
         network.id,
@@ -1136,7 +1167,12 @@ fn test_a_holder_name_reaches_only_the_backend_holding_the_ledgers_claim() -> Re
                 attached(network.id, name, serde_json::json!({"provide":["db:5432"]}))?,
             ))?
             .instance;
-        store.observe_instance(backend.id, backend.attempt, running.clone())?;
+        store.observe_instance(
+            backend.id,
+            backend.attempt,
+            running.clone(),
+            UnixMillis::now(),
+        )?;
         providers.push(backend);
     }
     let request = ConnectRequest {

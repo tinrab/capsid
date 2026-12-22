@@ -37,7 +37,12 @@ const LIST_MOUNTING: &str = "
 
 // Points the instances that mount a restored volume's old allocation at the
 // new one.
-fn remap_mounts(connection: &Connection, old: VolumeId, new: VolumeId) -> Result<()> {
+fn remap_mounts(
+    connection: &Connection,
+    old: VolumeId,
+    new: VolumeId,
+    now: UnixMillis,
+) -> Result<()> {
     for mut instance in records::list::<Instance>(connection, LIST_MOUNTING, [old])? {
         for mount in &mut instance.spec.mounts {
             if mount.volume == old {
@@ -45,7 +50,7 @@ fn remap_mounts(connection: &Connection, old: VolumeId, new: VolumeId) -> Result
             }
         }
 
-        update_instance(connection, &instance)?;
+        update_instance(connection, &instance, now)?;
     }
     Ok(())
 }
@@ -177,7 +182,7 @@ impl ControllerStore {
     // Advances every move by what the workers reported: a ready import
     // deletes the old allocation, and a failed one is deleted and gives the
     // old one its name back. Returns the old allocations of finished moves.
-    pub fn advance_volume_moves(&mut self) -> Result<Vec<Volume>> {
+    pub fn advance_volume_moves(&mut self, now: UnixMillis) -> Result<Vec<Volume>> {
         // Every controller tick calls this; a write transaction replicates
         // through the group, so it opens one only while a volume moves.
         if records::list::<Volume>(&self.connection, LIST_MOVING, [])?.is_empty() {
@@ -209,7 +214,7 @@ impl ControllerStore {
             match (&new.state, &old.state) {
                 (State::Ready, State::Ready | State::Removed | State::Lost) => {
                     if restore {
-                        remap_mounts(&tx, old.id, new.id)?;
+                        remap_mounts(&tx, old.id, new.id, now)?;
                     }
 
                     reassign_backups(&tx, old.id, new.id)?;

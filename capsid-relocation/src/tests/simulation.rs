@@ -179,7 +179,7 @@ fn call(world: &mut World, id: InstanceId) -> Result {
     if let Some(next) = next {
         // Refused while it still cleans up, or moves.
         let store = &mut world.core.store;
-        let _ = store.request_operation(id, RequestId::new(), next);
+        let _ = store.request_operation(id, RequestId::new(), next, UnixMillis::now());
     }
     Ok(())
 }

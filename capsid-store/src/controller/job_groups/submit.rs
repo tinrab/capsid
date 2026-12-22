@@ -83,7 +83,12 @@ impl ControllerStore {
         submitted(&self.connection, self.scope, &target, id, spec)
     }
 
-    pub fn create_job_group(&mut self, id: RequestId, spec: Valid<group::Spec>) -> Result<Group> {
+    pub fn create_job_group(
+        &mut self,
+        id: RequestId,
+        spec: Valid<group::Spec>,
+        now: UnixMillis,
+    ) -> Result<Group> {
         let project = self.project();
         let spec = spec.into_inner();
         let tx = self.connection.write()?;
@@ -120,7 +125,7 @@ impl ControllerStore {
             INSERT_JOB_GROUP,
             params![group.id, group.spec.name, records::encode(&group)?],
         )?;
-        events::record(&tx, None, &group, UnixMillis::now())?;
+        events::record(&tx, None, &group, now)?;
         insert_receipt(
             &tx,
             self.scope,
@@ -129,6 +134,7 @@ impl ControllerStore {
                 spec,
                 group: group.id,
             },
+            now,
         )?;
         tx.commit()?;
         Ok(group)
@@ -225,6 +231,7 @@ impl ControllerStore {
                 spec: Box::new(spec.into_inner()),
                 workload: workload.id,
             },
+            wall,
         )?;
         tx.commit()?;
         Ok(workload)

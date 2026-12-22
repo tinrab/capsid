@@ -495,6 +495,7 @@ fn test_a_script_route_reaches_the_control_port_of_the_projects_script_host() ->
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     let host = store.find_workload(HOST_WORKLOAD)?;
     store.observe_replica(

@@ -544,7 +544,7 @@ impl ControllerStore {
         let (mut stopped, mut changed, mut skipped) = (Vec::new(), Vec::new(), Vec::new());
         for instance in running {
             let name = instance.spec.name.to_string();
-            match self.request_operation(instance.id, RequestId::new(), OperationKind::Stop) {
+            match self.request_operation(instance.id, RequestId::new(), OperationKind::Stop, now) {
                 Ok(_) => {
                     stopped.push(instance.id);
                     changed.push(name);

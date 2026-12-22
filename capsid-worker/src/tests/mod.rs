@@ -58,7 +58,8 @@ impl Controller {
 
     fn request(&mut self, worker: &mut Worker, id: InstanceId, kind: OperationKind) -> Result {
         self.deliver(worker)?;
-        self.store.request_operation(id, RequestId::new(), kind)?;
+        self.store
+            .request_operation(id, RequestId::new(), kind, UnixMillis::now())?;
         self.deliver(worker)
     }
 

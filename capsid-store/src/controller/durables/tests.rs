@@ -124,6 +124,7 @@ impl Fixture {
                 readiness: None,
                 sidecars: Vec::new(),
             },
+            UnixMillis::now(),
         )?;
         Ok(())
     }
@@ -178,9 +179,11 @@ fn test_a_sandbox_starts_on_activation_and_stops_when_idle() -> Result {
     assert_eq!(stopping.durable.state, State::Stopping);
     let stopped_instance = fixture.store.find_instance(instance.id)?;
     assert_eq!(stopped_instance.desired, DesiredState::Stopped);
-    fixture
-        .store
-        .end_attempt(&stopped_instance, ObservedState::Stopped { outcome: None })?;
+    fixture.store.end_attempt(
+        &stopped_instance,
+        ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
+    )?;
     assert_eq!(
         fixture.advance(IDLE_MS + 2010)?.durable.state,
         State::Stopped
@@ -199,9 +202,12 @@ fn test_a_sandbox_starts_on_activation_and_stops_when_idle() -> Result {
 
     // An operator's stop leaves it stopped until the next request.
     let operator = fixture.store.find_instance(instance.id)?;
-    fixture
-        .store
-        .request_operation(operator.id, RequestId::new(), OperationKind::Stop)?;
+    fixture.store.request_operation(
+        operator.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     assert_eq!(fixture.advance(20_020)?.durable.state, State::Stopped);
     Ok(())
 }
@@ -360,9 +366,11 @@ fn test_an_idle_checkpoint_resumes_the_sandbox_once_and_is_then_discarded() -> R
     fixture
         .store
         .observe_checkpoint(&record, UnixMillis::from_ms(1))?;
-    fixture
-        .store
-        .end_attempt(&instance, ObservedState::Stopped { outcome: None })?;
+    fixture.store.end_attempt(
+        &instance,
+        ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
+    )?;
     record.state = checkpoint::State::Ready;
     fixture
         .store
@@ -454,7 +462,12 @@ fn moved(
         .hand_over_relocation(&next, &[candidate(to)], UnixMillis::now())?;
     if wake {
         workers.run(&mut fixture.store, to)?;
-        assert!(fixture.store.land_relocation(&next)?.is_some());
+        assert!(
+            fixture
+                .store
+                .land_relocation(&next, UnixMillis::now())?
+                .is_some()
+        );
     }
     Ok(to)
 }
@@ -602,15 +615,19 @@ fn test_a_sandbox_with_storage_starts_elsewhere_when_its_worker_is_gone() -> Res
         old.id,
         old.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     fixture.advance(50)?;
     assert_eq!(
         fixture.store.find_instance(old.id)?.desired,
         DesiredState::Absent
     );
-    fixture
-        .store
-        .observe_instance(old.id, old.attempt, ObservedState::Removed)?;
+    fixture.store.observe_instance(
+        old.id,
+        old.attempt,
+        ObservedState::Removed,
+        UnixMillis::now(),
+    )?;
     assert_eq!(
         fixture.advance(60)?.durable.abandoned,
         [] as [InstanceId; 0]
@@ -715,9 +732,11 @@ fn test_reports_keep_a_sandbox_up_and_its_alarm_wakes_it() -> Result {
     // It stops when idle, and starts again when its alarm is due.
     fixture.advance(4000 + IDLE_MS + 10)?;
     let stopping = fixture.store.find_instance(instance.id)?;
-    fixture
-        .store
-        .end_attempt(&stopping, ObservedState::Stopped { outcome: None })?;
+    fixture.store.end_attempt(
+        &stopping,
+        ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
+    )?;
     assert_eq!(fixture.advance(20_000)?.durable.state, State::Stopped);
     let woken = fixture.advance(30_000)?;
     assert_eq!(woken.durable.state, State::Starting);
@@ -745,9 +764,12 @@ fn test_a_key_made_again_starts_past_the_generations_of_the_removed_one() -> Res
                 DesiredState::Absent => ObservedState::Removed,
                 _ => ObservedState::Stopped { outcome: None },
             };
-            fixture
-                .store
-                .observe_instance(instance.id, instance.attempt, state)?;
+            fixture.store.observe_instance(
+                instance.id,
+                instance.attempt,
+                state,
+                UnixMillis::now(),
+            )?;
         }
     }
     assert_eq!(fixture.store.list_durables("chat")?, []);

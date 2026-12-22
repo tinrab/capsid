@@ -7,6 +7,7 @@ use capsid_model::{
     load::Wakes,
     private_network::{Endpoint, NetworkSpec},
     project::Limit,
+    time::UnixMillis,
     workload::{Spec, Workload},
 };
 
@@ -182,14 +183,20 @@ fn test_a_wake_over_the_quota_keeps_the_checkpoint() -> Result {
         Err(error) if error.category() == Category::QuotaExceeded
     ));
     assert_eq!(store.find_checkpoint(checkpoint)?.state, State::Ready);
-    store.explain_sleep(first.id, Some("no quota".into()))?;
+    store.explain_sleep(first.id, Some("no quota".into()), UnixMillis::now())?;
     assert!(store.find_instance(first.id)?.asleep());
 
-    store.request_operation(second.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        second.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     store.observe_instance(
         second.id,
         second.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     store.wake_instance(first.id, NOW)?;
     let waking = store.find_instance(first.id)?;
@@ -212,6 +219,7 @@ fn test_a_restore_that_fails_boots_the_sandbox_afresh() -> Result {
         waking.id,
         waking.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     store.advance_sleep(NOW, Instant::now())?;
     let current = store.find_instance(instance.id)?;

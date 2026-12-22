@@ -22,6 +22,7 @@ impl ControllerStore {
         attempt: AttemptId,
         expected: &Control,
         control: Control,
+        now: UnixMillis,
     ) -> Result<bool> {
         let tx = self.connection.write()?;
         let mut instance = instances::find(&tx, id)?;
@@ -34,14 +35,14 @@ impl ControllerStore {
 
         if instance.restart != control {
             instance.restart = control;
-            update_instance(&tx, &instance)?;
+            update_instance(&tx, &instance, now)?;
         }
 
         tx.commit()?;
         Ok(true)
     }
 
-    pub fn quiesce_restart(&mut self, id: InstanceId, plan: &Plan) -> Result<()> {
+    pub fn quiesce_restart(&mut self, id: InstanceId, plan: &Plan, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         let instance = instances::find(&tx, id)?;
         if instance.attempt == plan.attempt
@@ -57,6 +58,7 @@ impl ControllerStore {
                 Origin::Policy {
                     previous: &plan.previous,
                 },
+                now,
             )?;
         }
 
@@ -120,17 +122,25 @@ pub(crate) fn start_again(
     let Choice { node: target, gpu } = placement::admit_restart(tx, instance, candidates, now)?;
     placement::admit_node(tx, target)?;
     if target != instance.worker {
-        departures::hand_over(tx, instance.id, target)?;
+        departures::hand_over(tx, instance.id, target, now)?;
     }
 
-    request_in_transaction(tx, None, instance.id, request, OperationKind::Start, origin)?;
+    request_in_transaction(
+        tx,
+        None,
+        instance.id,
+        request,
+        OperationKind::Start,
+        origin,
+        now,
+    )?;
     // It may get another kind of GPU than the last time, or another speed.
     let network_mib = policy::network_mib(tx, instance.project)?;
     if gpu != instance.gpu_kind || network_mib != instance.network_mib {
         let mut started = instances::find(tx, instance.id)?;
         started.gpu_kind = gpu;
         started.network_mib = network_mib;
-        update_instance(tx, &started)?;
+        update_instance(tx, &started, now)?;
     }
     Ok(())
 }

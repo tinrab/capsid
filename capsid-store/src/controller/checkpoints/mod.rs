@@ -741,7 +741,7 @@ pub(crate) fn insert(
     if purpose != Purpose::Save {
         let mut saved = instances::find(connection, instance.id)?;
         saves::give_way(connection, &mut saved)?;
-        update_instance(connection, &saved)?;
+        update_instance(connection, &saved, now)?;
     }
 
     // A capture that keeps the sandbox running has no stop to wait for; the
@@ -759,6 +759,7 @@ pub(crate) fn insert(
             } else {
                 Origin::Operator
             },
+            now,
         )?;
     }
 
@@ -1194,7 +1195,7 @@ impl ControllerStore {
         }
 
         let before = find_mutable(&tx, self.scope, &target)?;
-        let record = restore_in(&tx, self.home, before.clone(), request, origin)?;
+        let record = restore_in(&tx, self.home, before.clone(), request, origin, now)?;
         record_event(&tx, Some(&before), &record, now)?;
         receipts::insert(
             &tx,
@@ -1304,8 +1305,9 @@ pub(crate) fn restore_filling(
     home: Option<ProjectId>,
     record: Checkpoint,
     request: RequestId,
+    now: UnixMillis,
 ) -> Result<()> {
-    let record = restore_in(connection, home, record, request, Origin::Rollout)?;
+    let record = restore_in(connection, home, record, request, Origin::Rollout, now)?;
     update_checkpoint(
         connection,
         &Checkpoint {
@@ -1322,6 +1324,7 @@ pub(crate) fn restore_in(
     mut record: Checkpoint,
     request: RequestId,
     origin: Origin<'_>,
+    now: UnixMillis,
 ) -> Result<Checkpoint> {
     if records::exists(connection, OPERATION_EXISTS, [request])? {
         return Err(StoreError::conflict(
@@ -1361,7 +1364,7 @@ pub(crate) fn restore_in(
         .is_some_and(|sleep| sleep.checkpoint == record.id && sleep.standby.is_some())
     {
         standby::discard(connection, &mut resting)?;
-        update_instance(connection, &resting)?;
+        update_instance(connection, &resting, now)?;
         record.copy = None;
     }
 
@@ -1372,6 +1375,7 @@ pub(crate) fn restore_in(
         request,
         OperationKind::Start,
         origin,
+        now,
     )?;
     let instance = instances::find(connection, record.instance)?;
     if operation.instance != instance.id {
@@ -1422,7 +1426,7 @@ fn observe(connection: &Connection, record: &Checkpoint, now: UnixMillis) -> Res
         if instance.attempt == record.source_attempt && instance.desired == DesiredState::Stopped {
             instance.desired = DesiredState::Running;
             instance.restart.phase = Phase::initial(instance.spec.restart);
-            update_instance(connection, &instance)?;
+            update_instance(connection, &instance, now)?;
         }
     }
 
@@ -1437,7 +1441,7 @@ fn observe(connection: &Connection, record: &Checkpoint, now: UnixMillis) -> Res
         if instance.attempt == attempt {
             instance.desired = DesiredState::Stopped;
             instance.restart.phase = Phase::Suspended;
-            update_instance(connection, &instance)?;
+            update_instance(connection, &instance, now)?;
             fail_operation(
                 connection,
                 request_id,

@@ -84,7 +84,7 @@ impl ControllerStore {
         }
 
         let tx = self.connection.write()?;
-        jobs::removed(&tx, &workload)?;
+        jobs::removed(&tx, &workload, wall)?;
         workload.state = Lifecycle::Removed;
         update_workload(&tx, &workload, wall)?;
         tx.commit()
@@ -98,7 +98,7 @@ pub(crate) fn begin_removal(
     volumes: bool,
     wall: UnixMillis,
 ) -> Result<()> {
-    job_groups::admit_member_removal(tx, workload.id)?;
+    job_groups::admit_member_removal(tx, workload.id, wall)?;
     if workload.state == Lifecycle::Active {
         access::remove_subject(tx, &Subject::Workload { id: workload.id })?;
         jobs::deleting(tx, workload, wall)?;
@@ -131,13 +131,13 @@ pub(crate) fn begin_removal(
             if let Some(instance) = created(tx, request)?
                 && instance.desired != DesiredState::Absent
             {
-                cleanup_request(tx, instance.id, stop, OperationKind::Stop)?;
+                cleanup_request(tx, instance.id, stop, OperationKind::Stop, wall)?;
             }
             if let Some(mut intent) = get_intent(tx, request)?
                 && matches!(intent.state, run::State::Pending { .. })
             {
                 intent.state = run::State::Cancelled;
-                update_intent(tx, &intent)?;
+                update_intent(tx, &intent, wall)?;
             }
         }
     }

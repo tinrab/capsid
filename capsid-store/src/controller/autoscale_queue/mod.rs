@@ -522,6 +522,7 @@ pub(crate) fn commit_retirement(
     workload: &mut Workload,
     control: &Control,
     decision: &Decision,
+    now: UnixMillis,
 ) -> Result<()> {
     let mut state = state(connection, workload.id)?;
     let operation = state
@@ -538,7 +539,7 @@ pub(crate) fn commit_retirement(
         ));
     }
 
-    workloads::retire_selected(connection, workload, &operation.target)?;
+    workloads::retire_selected(connection, workload, &operation.target, now)?;
     operation.phase = Phase::Retiring {
         decision: decision.request_id,
     };

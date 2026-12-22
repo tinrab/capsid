@@ -423,6 +423,7 @@ fn test_authoritative_attempt_checks_reject_foreign_nodes_unknown_attempts_and_s
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     let target = Target {
         project: ProjectId::DEFAULT,
@@ -457,7 +458,12 @@ fn test_authoritative_attempt_checks_reject_foreign_nodes_unknown_attempts_and_s
         )
         .is_err()
     );
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     assert!(check(&store, &target, Access::Application, UnixMillis::now()).is_err());
     check(&store, &target, Access::Logs, UnixMillis::now())?;
     Ok(())
@@ -483,6 +489,7 @@ fn test_attempt_checks_reject_an_attempt_of_another_instance() -> Result {
                 readiness: None,
                 sidecars: Vec::new(),
             },
+            UnixMillis::now(),
         )?;
         running.push(instance);
     }
@@ -514,6 +521,7 @@ fn test_workspace_startup_admits_workspace_control_without_application_access() 
             stage: StartupStage::Boot,
             reason: None,
         },
+        UnixMillis::now(),
     )?;
     let target = Target {
         project: ProjectId::DEFAULT,
@@ -529,6 +537,7 @@ fn test_workspace_startup_admits_workspace_control_without_application_access() 
             stage: StartupStage::Workspaces,
             reason: None,
         },
+        UnixMillis::now(),
     )?;
     check(&store, &target, Access::WorkspaceClient, UnixMillis::now())?;
     assert!(check(&store, &target, Access::Application, UnixMillis::now()).is_err());

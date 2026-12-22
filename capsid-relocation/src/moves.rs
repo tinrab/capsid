@@ -250,7 +250,7 @@ fn leave_cold(
             .store
             .place_relocation(instance, record.node, true, &candidates, context.wall)?;
     if !lost {
-        context.store.stop_for_relocation(record)?;
+        context.store.stop_for_relocation(record, context.wall)?;
     }
 
     set_out(record, instance, node);
@@ -388,7 +388,7 @@ fn landing(context: &mut Context<'_>, record: &mut Relocation, instance: &Instan
         _ => return Ok(()),
     }
 
-    if let Some(landed) = context.store.land_relocation(record)? {
+    if let Some(landed) = context.store.land_relocation(record, context.wall)? {
         *record = landed;
     }
     Ok(())

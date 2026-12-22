@@ -372,7 +372,12 @@ impl ControllerStore {
         records::list(&self.connection, LIST_RUN_INTENTS, [self.scope.glob()])
     }
 
-    pub fn advance_run(&mut self, request: RequestId, state: run::State) -> Result<RunIntent> {
+    pub fn advance_run(
+        &mut self,
+        request: RequestId,
+        state: run::State,
+        now: UnixMillis,
+    ) -> Result<RunIntent> {
         let tx = self.connection.write()?;
         let mut intent = get_intent(&tx, request)?.ok_or_else(|| missing(request))?;
         if !matches!(intent.state, run::State::Pending { .. }) {
@@ -381,19 +386,19 @@ impl ControllerStore {
 
         if intent.state != state {
             intent.state = state;
-            update_intent(&tx, &intent)?;
+            update_intent(&tx, &intent, now)?;
         }
 
         tx.commit()?;
         Ok(intent)
     }
 
-    pub fn cancel_run(&mut self, request: RequestId) -> Result<RunIntent> {
+    pub fn cancel_run(&mut self, request: RequestId, now: UnixMillis) -> Result<RunIntent> {
         let intent = self
             .get_run_intent(request)?
             .ok_or_else(|| missing(request))?;
         match intent.state {
-            run::State::Pending { .. } => self.advance_run(request, run::State::Cancelled),
+            run::State::Pending { .. } => self.advance_run(request, run::State::Cancelled, now),
             run::State::Cancelled => Ok(intent),
             run::State::Created { instance } => Err(StoreError::conflict(format!(
                 "run request already created instance {instance}; use stop on that instance"
@@ -593,7 +598,7 @@ impl Creator {
             .is_some_and(|workload| workload.script_host.is_some());
         let id = InstanceId::new();
         if let Some(source) = replaces {
-            take_name(tx, source, id, &spec)?;
+            take_name(tx, source, id, &spec, now)?;
         }
 
         // A fork's volumes are made from the checkpoint on the worker it lands
@@ -633,7 +638,7 @@ impl Creator {
         }
 
         let intent = admit_creation(tx, project, request, &spec, worker, fork)?;
-        let lifetime_ends = instances::lifetime_ends(&spec);
+        let lifetime_ends = instances::lifetime_ends(&spec, now);
         let mut instance = Instance {
             created_by: self.actor.clone(),
             project,
@@ -667,7 +672,7 @@ impl Creator {
             handover: None,
             fault: None,
         };
-        let operation = record_creation(tx, request, &mut instance, fork, intent)?;
+        let operation = record_creation(tx, request, &mut instance, fork, intent, now)?;
         Ok(Outcome::Created(Creation {
             instance,
             operation,
@@ -734,6 +739,7 @@ fn take_name(
     source: InstanceId,
     id: InstanceId,
     spec: &InstanceSpec,
+    now: UnixMillis,
 ) -> Result<()> {
     let mut source = instances::find(tx, source)?;
     if source.spec.name != spec.name || source.replaced_by.is_some() {
@@ -743,7 +749,7 @@ fn take_name(
     }
 
     source.replaced_by = Some(id);
-    update_instance(tx, &source)
+    update_instance(tx, &source, now)
 }
 
 fn record_creation(
@@ -752,6 +758,7 @@ fn record_creation(
     instance: &mut Instance,
     fork: Option<CheckpointId>,
     intent: Option<RunIntent>,
+    now: UnixMillis,
 ) -> Result<Operation> {
     let operation = Operation {
         source: OperationSource::Operator,
@@ -762,10 +769,10 @@ fn record_creation(
         action: OperationKind::Create,
         state: OperationState::Pending,
     };
-    insert_instance(tx, request, instance)?;
+    insert_instance(tx, request, instance, now)?;
     insert_operation(tx, &operation)?;
     workspaces::declarations::create(tx, instance)?;
-    update_instance(tx, instance)?;
+    update_instance(tx, instance, now)?;
     if let Some(checkpoint) = fork {
         checkpoints::admit_fork(tx, checkpoint, instance)?;
     }
@@ -774,7 +781,7 @@ fn record_creation(
         intent.state = run::State::Created {
             instance: instance.id,
         };
-        update_intent(tx, &intent)?;
+        update_intent(tx, &intent, now)?;
     }
     Ok(operation)
 }

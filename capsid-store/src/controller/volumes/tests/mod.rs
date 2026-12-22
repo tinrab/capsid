@@ -226,15 +226,15 @@ fn test_a_moved_volume_hands_its_name_to_an_import_and_the_old_worker_exports_it
     assert!(f.source.volume_import(f.volume.id, NodeId::new()).is_err());
     assert_eq!(f.source.volume_import(f.volume.id, target)?.id, f.volume.id);
     f.source.finish_volume_export(f.volume.id)?;
-    assert_eq!(f.source.advance_volume_moves()?, []);
+    assert_eq!(f.source.advance_volume_moves(UnixMillis::now())?, []);
 
     f.source.observe_volume(new.id, State::Ready)?;
-    assert_eq!(f.source.advance_volume_moves()?, []);
+    assert_eq!(f.source.advance_volume_moves(UnixMillis::now())?, []);
     assert_eq!(f.source.find_volume(f.volume.id)?.state, State::Deleting);
     f.source.observe_volume(f.volume.id, State::Removed)?;
-    let finished = f.source.advance_volume_moves()?;
+    let finished = f.source.advance_volume_moves(UnixMillis::now())?;
     assert_eq!(finished.len(), 1);
-    assert_eq!(f.source.advance_volume_moves()?, []);
+    assert_eq!(f.source.advance_volume_moves(UnixMillis::now())?, []);
     assert_eq!(f.source.find_volume("data")?.id, new.id);
     Ok(())
 }
@@ -264,10 +264,10 @@ fn test_a_failed_import_gives_the_old_volume_its_name_back() -> Result {
             reason: "manifest mismatch".into(),
         },
     )?;
-    assert_eq!(f.source.advance_volume_moves()?, []);
+    assert_eq!(f.source.advance_volume_moves(UnixMillis::now())?, []);
     assert_eq!(f.source.find_volume(new.id)?.state, State::Deleting);
     f.source.observe_volume(new.id, State::Removed)?;
-    assert_eq!(f.source.advance_volume_moves()?.len(), 1);
+    assert_eq!(f.source.advance_volume_moves(UnixMillis::now())?.len(), 1);
     let back = f.source.find_volume("data")?;
     assert_eq!(back.id, f.volume.id);
     assert_eq!(back.state, State::Ready);
@@ -463,7 +463,7 @@ fn test_a_moving_volume_takes_its_schedule_along_and_waits_with_its_backups() ->
     let now = UnixMillis::from_ms(10 * MINUTE);
     assert_eq!(f.source.schedule_backups(now)?, []);
     f.source.observe_volume(new.id, State::Ready)?;
-    f.source.advance_volume_moves()?;
+    f.source.advance_volume_moves(UnixMillis::now())?;
     let started = f.source.schedule_backups(now)?;
     assert_eq!(started.len(), 1);
     assert_eq!(started[0].volume, new.id);
@@ -544,10 +544,10 @@ fn test_a_restore_fills_a_new_volume_that_takes_the_name() -> Result {
     );
     assert_eq!(f.source.find_volume("data")?.id, new.id);
     f.source.observe_volume(new.id, State::Ready)?;
-    assert_eq!(f.source.advance_volume_moves()?, []);
+    assert_eq!(f.source.advance_volume_moves(UnixMillis::now())?, []);
     assert_eq!(f.source.find_volume(f.volume.id)?.state, State::Deleting);
     f.source.observe_volume(f.volume.id, State::Removed)?;
-    assert_eq!(f.source.advance_volume_moves()?.len(), 1);
+    assert_eq!(f.source.advance_volume_moves(UnixMillis::now())?.len(), 1);
     assert_eq!(f.source.find_volume("data")?.id, new.id);
     // The backups follow the name to the new allocation.
     assert_eq!(f.source.find_backup("nightly")?.volume, new.id);

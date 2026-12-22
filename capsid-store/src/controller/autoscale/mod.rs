@@ -256,7 +256,7 @@ impl ControllerStore {
             measured,
         };
         if target < workload.desired_replicas && matches!(policy.source, Source::Queue { .. }) {
-            autoscale_queue::commit_retirement(&tx, &mut workload, &current, &decision)?;
+            autoscale_queue::commit_retirement(&tx, &mut workload, &current, &decision, now)?;
         }
 
         workloads::scale_in_transaction(&tx, &mut workload, target, busy, now)?;

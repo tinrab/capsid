@@ -9,6 +9,7 @@ use capsid_model::{
     OperationState, RequestId, RunSpec, Standby, StartupStage,
     logs::{LOG_CAPACITY, LogStream, RetainedLog},
     project::Limit,
+    time::UnixMillis,
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_worker_journal::WorkerJournal;

@@ -128,7 +128,9 @@ pub fn relay<C, F>(
 #[cfg(test)]
 mod tests {
     use capsid_core::testing::Result;
-    use capsid_model::{AttemptId, NodeId, ObservedState, RequestId, WorkspaceGrantId};
+    use capsid_model::{
+        AttemptId, NodeId, ObservedState, RequestId, WorkspaceGrantId, time::UnixMillis,
+    };
     use capsid_store::testing::workspace::Fixture;
 
     use super::{self as data, Phase, Source};
@@ -146,6 +148,7 @@ mod tests {
                     readiness: None,
                     sidecars: Vec::new(),
                 },
+                UnixMillis::now(),
             )?;
         }
         let source = Source {
@@ -191,6 +194,7 @@ mod tests {
                     readiness: None,
                     sidecars: Vec::new(),
                 },
+                UnixMillis::now(),
             )?;
         }
         let source = Source {
@@ -205,6 +209,7 @@ mod tests {
             ObservedState::Unknown {
                 reason: "control partition".into(),
             },
+            UnixMillis::now(),
         )?;
         assert!(data::authorize(&f.store, source, f.client.worker, Phase::Serving).is_ok());
         assert!(data::authorize(&f.store, source, f.client.worker, Phase::Opening).is_err());
@@ -212,6 +217,7 @@ mod tests {
             f.client.id,
             RequestId::new(),
             capsid_model::OperationKind::Stop,
+            UnixMillis::now(),
         )?;
         assert!(data::authorize(&f.store, source, f.client.worker, Phase::Serving).is_err());
         Ok(())

@@ -255,7 +255,7 @@ impl Workers {
             }
         }
 
-        store.advance_volume_moves()?;
+        store.advance_volume_moves(UnixMillis::now())?;
         Ok(())
     }
 

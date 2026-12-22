@@ -71,7 +71,12 @@ fn test_only_the_current_running_attempt_reads_its_bound_secrets() -> Result {
         ..call.clone()
     };
     assert!(execute(&state, &mut store, &unsealed, node(), &replaced, now).is_err());
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     assert!(execute(&state, &mut store, &unsealed, node(), &call, now).is_err());
     Ok(())
 }

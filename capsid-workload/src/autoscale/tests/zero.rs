@@ -197,6 +197,7 @@ fn bind(store: &mut ControllerStore) -> Result<(Instance, Activity)> {
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     store.observe_replica(
         workload.id,
@@ -307,14 +308,30 @@ fn test_final_retirement_cancels_for_demand_and_activation_waits_for_cleanup() -
             .phase,
         Phase::Retiring { .. }
     ));
-    store.service_request(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.service_request(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     store.observe_instance(
         instance.id,
         instance.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
-    store.service_request(instance.id, RequestId::new(), OperationKind::Remove)?;
-    store.observe_instance(instance.id, instance.attempt, ObservedState::Removed)?;
+    store.service_request(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Remove,
+        UnixMillis::now(),
+    )?;
+    store.observe_instance(
+        instance.id,
+        instance.attempt,
+        ObservedState::Removed,
+        UnixMillis::now(),
+    )?;
     assert_eq!(lifecycle(&store)?, ExecutionLifecycle::Retiring);
     let current = store.find_workload("workers")?;
     for replica in current.replicas {
@@ -407,14 +424,30 @@ fn test_empty_replica_set_cannot_hide_an_owned_historical_vmm() -> Result {
     );
     assert_eq!(store.find_workload("workers")?.desired_replicas, 0);
     assert_eq!(lifecycle(&store)?, ExecutionLifecycle::Retiring);
-    store.service_request(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.service_request(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     store.observe_instance(
         instance.id,
         instance.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
-    store.service_request(instance.id, RequestId::new(), OperationKind::Remove)?;
-    store.observe_instance(instance.id, instance.attempt, ObservedState::Removed)?;
+    store.service_request(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Remove,
+        UnixMillis::now(),
+    )?;
+    store.observe_instance(
+        instance.id,
+        instance.attempt,
+        ObservedState::Removed,
+        UnixMillis::now(),
+    )?;
     for (sequence, millis) in [(3, 1012), (4, 2013)] {
         submit(&mut store, &report(&authority, sequence, 1, &[]), millis)?;
         observe(&mut runtime, &state_root, &mut store, millis)?;

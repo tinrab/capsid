@@ -129,7 +129,7 @@ pub(crate) fn track(tx: &Connection, workload: &mut Workload, wall: UnixMillis) 
     }
 
     if let Some(reason) = survey.failure {
-        return fail(tx, workload, reason);
+        return fail(tx, workload, reason, wall);
     }
 
     if survey.complete {
@@ -156,7 +156,7 @@ pub(crate) fn track(tx: &Connection, workload: &mut Workload, wall: UnixMillis) 
             "no replica finished updating within {} ms; {} of {} are on the revision",
             settings.progress_deadline_ms, survey.updated, workload.desired_replicas
         );
-        return fail(tx, workload, reason);
+        return fail(tx, workload, reason, wall);
     }
 
     if settings.canary > 0
@@ -208,7 +208,7 @@ pub(crate) fn set_traffic(workload: &mut Workload, percent: u8) -> Result<()> {
 // Halts the update and aborts the rollouts it started. With `auto_revert`,
 // the workload goes back to its last healthy revision once those rollouts
 // settle, unless this update is itself a revert.
-fn fail(tx: &Connection, workload: &mut Workload, reason: String) -> Result<()> {
+fn fail(tx: &Connection, workload: &mut Workload, reason: String, now: UnixMillis) -> Result<()> {
     let healthy = workload.healthy;
     let auto_revert = workload.update.auto_revert;
     let Some(status) = workload.update_status.as_mut() else {
@@ -230,7 +230,7 @@ fn fail(tx: &Connection, workload: &mut Workload, reason: String) -> Result<()> 
             .as_ref()
             .is_some_and(|rollout| rollout.migration.is_none())
         {
-            abort_rollout(tx, replica, &aborted)?;
+            abort_rollout(tx, replica, &aborted, now)?;
         }
     }
     Ok(())
@@ -258,7 +258,7 @@ pub(crate) fn revert(tx: &Connection, workload: &mut Workload, wall: UnixMillis)
     }
 
     let before = workload.clone();
-    if let Err(error) = roll_back(tx, workload, revision) {
+    if let Err(error) = roll_back(tx, workload, revision, wall) {
         if error.is_infrastructure() {
             return Err(error);
         }

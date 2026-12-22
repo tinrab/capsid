@@ -264,7 +264,7 @@ mod tests {
     use capsid_controller::testing;
     use capsid_core::testing::Result;
     use capsid_host::StateRoot;
-    use capsid_model::{RequestId, Valid, pool::DeployRequest};
+    use capsid_model::{RequestId, Valid, pool::DeployRequest, time::UnixMillis};
     use capsid_store::testing::{image_id, spec};
 
     use super::*;
@@ -293,7 +293,8 @@ mod tests {
         }
 
         for member in core.store.list_pool_members(pool.id)? {
-            core.store.cancel_run(member.run_request)?;
+            core.store
+                .cancel_run(member.run_request, UnixMillis::now())?;
         }
 
         let mut context = core.context()?;

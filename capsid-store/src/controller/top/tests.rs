@@ -2,7 +2,8 @@ use std::{slice, time::Instant};
 
 use capsid_core::testing::Result;
 use capsid_model::{
-    NamedCreation, NodeId, RequestId, RunSpec, Valid, load::Usage, run::RunSource, workload::Spec,
+    NamedCreation, NodeId, RequestId, RunSpec, Valid, load::Usage, run::RunSource,
+    time::UnixMillis, workload::Spec,
 };
 use capsid_placement::Candidate;
 use capsid_protocol::ContentDigest;

@@ -154,7 +154,11 @@ pub(crate) fn validate_template_change(
     Ok(())
 }
 
-pub(crate) fn retire_unavailable(tx: &Connection, workload: &mut Workload) -> Result<()> {
+pub(crate) fn retire_unavailable(
+    tx: &Connection,
+    workload: &mut Workload,
+    now: UnixMillis,
+) -> Result<()> {
     // A system replica belongs to its worker; `reconcile_system` retires it
     // once the worker is lost, and nothing replaces it elsewhere.
     if workload.system {
@@ -219,7 +223,7 @@ pub(crate) fn retire_unavailable(tx: &Connection, workload: &mut Workload) -> Re
             continue;
         }
 
-        retire(tx, replica, workload.update.drain_timeout_ms)?;
+        retire(tx, replica, workload.update.drain_timeout_ms, now)?;
         replica.blocked = Some(Blocked::new(
             "worker unavailable: replacement proceeds while old execution awaits removal proof",
             None,
@@ -229,7 +233,12 @@ pub(crate) fn retire_unavailable(tx: &Connection, workload: &mut Workload) -> Re
     Ok(())
 }
 
-pub(crate) fn retire(tx: &Connection, replica: &mut Replica, drain_timeout_ms: u64) -> Result<()> {
+pub(crate) fn retire(
+    tx: &Connection,
+    replica: &mut Replica,
+    drain_timeout_ms: u64,
+    now: UnixMillis,
+) -> Result<()> {
     replica.state = State::Retiring {
         stop: RequestId::new(),
         remove: RequestId::new(),
@@ -240,21 +249,21 @@ pub(crate) fn retire(tx: &Connection, replica: &mut Replica, drain_timeout_ms: u
         if let Some(mut instance) = created(tx, request)? {
             if !instance.spec.restart.is_never() {
                 instance.restart.phase = Phase::Suspended;
-                update_instance(tx, &instance)?;
+                update_instance(tx, &instance, now)?;
             }
             // A sleeping one gives up its checkpoint first (`remove_launch`).
             if instance.desired != DesiredState::Absent
                 && instance.sleep.is_none()
                 && !matches!(instance.observed, ObservedState::Running { .. })
             {
-                cleanup_request(tx, instance.id, stop, OperationKind::Stop)?;
+                cleanup_request(tx, instance.id, stop, OperationKind::Stop, now)?;
             }
         }
         if let Some(mut intent) = get_intent(tx, request)?
             && matches!(intent.state, run::State::Pending { .. })
         {
             intent.state = run::State::Cancelled;
-            update_intent(tx, &intent)?;
+            update_intent(tx, &intent, now)?;
         }
     }
     Ok(())
@@ -276,6 +285,7 @@ pub(crate) fn retire_excess(
     tx: &Connection,
     workload: &mut Workload,
     busy: &BTreeMap<AttemptId, u32>,
+    now: UnixMillis,
 ) -> Result<()> {
     let stateful = revision(tx, workload.revision)?.spec.stateful();
     let holder = handover::holder(tx, workload)?;
@@ -340,6 +350,7 @@ pub(crate) fn retire_excess(
             tx,
             &mut workload.replicas[index],
             workload.update.drain_timeout_ms,
+            now,
         )?;
     }
     Ok(())
@@ -399,7 +410,11 @@ pub(crate) fn add_replica(
     Ok(())
 }
 
-pub(crate) fn reconcile_slots(tx: &Connection, workload: &mut Workload) -> Result<()> {
+pub(crate) fn reconcile_slots(
+    tx: &Connection,
+    workload: &mut Workload,
+    now: UnixMillis,
+) -> Result<()> {
     if workload.job.is_none() {
         workload
             .replicas
@@ -410,7 +425,7 @@ pub(crate) fn reconcile_slots(tx: &Connection, workload: &mut Workload) -> Resul
         if matches!(replica.state, State::Pending | State::Failed { .. })
             && replica.generation != workload.template_generation
         {
-            retire(tx, replica, workload.update.drain_timeout_ms)?;
+            retire(tx, replica, workload.update.drain_timeout_ms, now)?;
         }
     }
 
@@ -419,7 +434,7 @@ pub(crate) fn reconcile_slots(tx: &Connection, workload: &mut Workload) -> Resul
         return Ok(());
     }
 
-    retire_excess(tx, workload, &BTreeMap::new())?;
+    retire_excess(tx, workload, &BTreeMap::new(), now)?;
     let count = workload
         .replicas
         .iter()

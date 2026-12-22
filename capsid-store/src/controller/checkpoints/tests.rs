@@ -36,6 +36,7 @@ fn running(store: &mut ControllerStore, name: &str) -> capsid_database::Result<I
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     store.find_instance(instance.id)
 }
@@ -52,6 +53,7 @@ fn complete_capture(
         record.instance,
         record.source_attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     record.state = State::Ready;
     store.observe_checkpoint(&record, NOW)?;
@@ -74,7 +76,12 @@ fn test_checkpoint_receipts_survive_restart_and_deleted_name_reuse() -> Result {
     assert_eq!(store.create_checkpoint(&create, NOW)?.id, first.id);
     assert!(
         store
-            .request_operation(instance.id, RequestId::new(), OperationKind::Start)
+            .request_operation(
+                instance.id,
+                RequestId::new(),
+                OperationKind::Start,
+                UnixMillis::now()
+            )
             .is_err()
     );
     let first = complete_capture(&mut store, first)?;
@@ -82,7 +89,12 @@ fn test_checkpoint_receipts_survive_restart_and_deleted_name_reuse() -> Result {
     let mut removed = store.remove_checkpoint("parked", remove, NOW)?;
     removed.state = State::Deleted;
     store.observe_checkpoint(&removed, NOW)?;
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Start)?;
+    store.request_operation(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Start,
+        UnixMillis::now(),
+    )?;
     let current = store.find_instance("session")?;
     store.observe_instance(
         current.id,
@@ -92,6 +104,7 @@ fn test_checkpoint_receipts_survive_restart_and_deleted_name_reuse() -> Result {
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     let second = store.create_checkpoint(
         &CreateRequest {
@@ -294,6 +307,7 @@ fn test_a_fork_on_another_worker_reads_from_the_holder_and_an_export_is_the_oper
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     let created = store.create_checkpoint(
         &CreateRequest {
@@ -540,6 +554,7 @@ fn test_a_fork_gets_its_own_copy_of_each_volume_that_its_restore_fills() -> Resu
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     let mut record = store.create_checkpoint(
         &CreateRequest {
@@ -705,6 +720,7 @@ fn test_a_replica_is_captured_only_while_it_keeps_running_and_never_restored() -
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     let capture = |keep_running| CreateRequest {
         request_id: RequestId::new(),
@@ -786,6 +802,7 @@ fn test_a_seed_gives_a_new_replica_the_volumes_of_its_claims() -> Result {
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     let mut record = store.create_checkpoint(
         &CreateRequest {

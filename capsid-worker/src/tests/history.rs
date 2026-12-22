@@ -146,8 +146,12 @@ impl Fixture {
     fn fill(&mut self) -> Result {
         self.finish()?;
         for _ in 0..HISTORY_CAPACITY {
-            self.source
-                .request_operation(self.id, RequestId::new(), OperationKind::Start)?;
+            self.source.request_operation(
+                self.id,
+                RequestId::new(),
+                OperationKind::Start,
+                UnixMillis::now(),
+            )?;
             self.pump()?;
             self.finish()?;
         }
@@ -303,7 +307,7 @@ fn test_filesystem_error_holds_the_grant_and_other_history_and_retry_budget_stay
     assert_eq!(f.journal.list_execution_collections(None)?.len(), 1);
     assert!(matches!(
         f.source
-            .request_operation(f.id, RequestId::new(), OperationKind::Start),
+            .request_operation(f.id, RequestId::new(), OperationKind::Start, UnixMillis::now()),
         Err(ref error) if error.is_busy()
     ));
     fs::remove_file(obstruction)?;
@@ -318,8 +322,12 @@ fn test_repeated_retained_starts_keep_runtime_history_and_files_bounded() -> Res
     let mut f = Fixture::create()?;
     f.finish()?;
     for _ in 0..40 {
-        f.source
-            .request_operation(f.id, RequestId::new(), OperationKind::Start)?;
+        f.source.request_operation(
+            f.id,
+            RequestId::new(),
+            OperationKind::Start,
+            UnixMillis::now(),
+        )?;
         f.pump()?;
         f.finish()?;
         f.worker.collect_history()?;
@@ -391,13 +399,21 @@ fn test_collection_requires_journal_proof_and_process_death_and_keeps_the_curren
 fn test_removal_covers_the_files_of_every_attempt() -> Result {
     let mut f = Fixture::create()?;
     f.finish()?;
-    f.source
-        .request_operation(f.id, RequestId::new(), OperationKind::Start)?;
+    f.source.request_operation(
+        f.id,
+        RequestId::new(),
+        OperationKind::Start,
+        UnixMillis::now(),
+    )?;
     f.pump()?;
     f.finish()?;
     let last = f.journal.find_execution_instance(f.id)?.attempt;
-    f.source
-        .request_operation(f.id, RequestId::new(), OperationKind::Remove)?;
+    f.source.request_operation(
+        f.id,
+        RequestId::new(),
+        OperationKind::Remove,
+        UnixMillis::now(),
+    )?;
     f.pump()?;
     f.worker.reconcile()?;
     assert_eq!(observed(&f.worker, f.id)?, ObservedState::Removed);

@@ -31,7 +31,7 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
 // Starts the moves that drains and lost workers ask for, and looks after the
 // standbys.
 pub fn sweep(context: &mut Context<'_>) -> Result<()> {
-    context.store.settle_lost_workers()?;
+    context.store.settle_lost_workers(context.wall)?;
     volumes::poll(context)?;
     let mut wanted = context.store.drain_moves()?;
     // A sandbox with volumes on a lost worker comes back through a move that

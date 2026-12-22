@@ -39,6 +39,7 @@ fn running(store: &mut ControllerStore, name: &str) -> Result<Instance> {
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     Ok(store.find_instance(created.id)?)
 }

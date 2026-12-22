@@ -192,7 +192,7 @@ impl ControllerStore {
 
         if group.state == State::Active {
             group.state = State::Cancelling;
-            update_group(&tx, &group)?;
+            update_group(&tx, &group, wall)?;
         }
 
         for member in members(&tx, Some(group.id))? {
@@ -224,13 +224,14 @@ impl ControllerStore {
                     member.cancel,
                     OperationKind::Stop,
                     Origin::Job { previous: None },
+                    wall,
                 )?;
             } else {
                 if let Some(mut intent) = get_intent(&tx, replica.run_request)?
                     && matches!(intent.state, run::State::Pending { .. })
                 {
                     intent.state = run::State::Cancelled;
-                    update_intent(&tx, &intent)?;
+                    update_intent(&tx, &intent, wall)?;
                 }
 
                 for replica in &mut workload.replicas {
@@ -249,7 +250,7 @@ impl ControllerStore {
                 };
             }
 
-            jobs::update_run(&tx, &run)?;
+            jobs::update_run(&tx, &run, wall)?;
         }
 
         insert_receipt(
@@ -260,6 +261,7 @@ impl ControllerStore {
                 target: target.to_string(),
                 group: group.id,
             },
+            wall,
         )?;
         tx.commit()?;
         Ok(group)
@@ -269,6 +271,7 @@ impl ControllerStore {
         &mut self,
         target: impl Into<Target<JobGroupId>>,
         id: RequestId,
+        now: UnixMillis,
     ) -> Result<Group> {
         let target = target.into();
         let tx = self.connection.write()?;
@@ -312,7 +315,7 @@ impl ControllerStore {
 
         if group.state != State::Removed {
             group.state = State::Removing;
-            update_group(&tx, &group)?;
+            update_group(&tx, &group, now)?;
         }
 
         insert_receipt(
@@ -323,6 +326,7 @@ impl ControllerStore {
                 target: target.to_string(),
                 group: group.id,
             },
+            now,
         )?;
         tx.commit()?;
         Ok(group)

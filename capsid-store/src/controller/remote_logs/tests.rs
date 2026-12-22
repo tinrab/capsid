@@ -92,8 +92,18 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
             .bytes,
         b"old-output"
     );
-    store.request_operation(first.id, RequestId::new(), OperationKind::Stop)?;
-    store.request_operation(first.id, RequestId::new(), OperationKind::Start)?;
+    store.request_operation(
+        first.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
+    store.request_operation(
+        first.id,
+        RequestId::new(),
+        OperationKind::Start,
+        UnixMillis::now(),
+    )?;
     let next = store.find_instance("remote")?;
     assert_ne!(next.attempt, first.attempt);
     assert!(!store.completion_ready(&next)?);
@@ -121,9 +131,20 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
         ObservedState::Stopped {
             outcome: Some(capsid_protocol::ExitOutcome::Code(0)),
         },
+        UnixMillis::now(),
     )?;
-    store.request_operation(first.id, RequestId::new(), OperationKind::Remove)?;
-    store.observe_instance(first.id, next.attempt, ObservedState::Removed)?;
+    store.request_operation(
+        first.id,
+        RequestId::new(),
+        OperationKind::Remove,
+        UnixMillis::now(),
+    )?;
+    store.observe_instance(
+        first.id,
+        next.attempt,
+        ObservedState::Removed,
+        UnixMillis::now(),
+    )?;
     assert!(
         store
             .find_attempt(first.id.to_string(), first.attempt)

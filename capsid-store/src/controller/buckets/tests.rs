@@ -352,7 +352,7 @@ fn test_a_function_blocks_the_removal_of_a_bucket_it_binds() -> Result {
     assert!(error.to_string().contains("square"), "{error}");
 
     store.remove_function(function.id, NOW)?;
-    store.finish_function_removal(function.id)?;
+    store.finish_function_removal(function.id, NOW)?;
     store.remove_bucket(bucket.id)?;
     Ok(())
 }

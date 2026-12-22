@@ -155,7 +155,7 @@ impl ControllerStore {
             node,
             taken_at: now,
         });
-        update_instance(&tx, &instance)?;
+        update_instance(&tx, &instance, now)?;
         tx.commit()
     }
 
@@ -167,17 +167,17 @@ impl ControllerStore {
         let every = save_every_ms(&tx, &instance)?;
         give_way(&tx, &mut instance)?;
         instance.saves.failed(error, every, now);
-        update_instance(&tx, &instance)?;
+        update_instance(&tx, &instance, now)?;
         tx.commit()
     }
 
     // The same for a sandbox that can't go on from its save yet.
-    pub fn explain_resume(&mut self, id: InstanceId, error: String) -> Result<()> {
+    pub fn explain_resume(&mut self, id: InstanceId, error: String, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         let mut instance = instances::find(&tx, id)?;
         if instance.saves.error.as_ref() != Some(&error) {
             instance.saves.error = Some(error);
-            update_instance(&tx, &instance)?;
+            update_instance(&tx, &instance, now)?;
             tx.commit()?;
         }
         Ok(())
@@ -219,7 +219,7 @@ impl ControllerStore {
         }
 
         if instance != old {
-            update_instance(&tx, &instance)?;
+            update_instance(&tx, &instance, now)?;
             tx.commit()?;
         }
         Ok(())

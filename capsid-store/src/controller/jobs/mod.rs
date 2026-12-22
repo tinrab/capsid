@@ -43,7 +43,7 @@ pub(crate) fn find(connection: &Connection, id: JobRunId) -> Result<Run> {
     records::find(connection, RUN, [id], Resource::JobRun, id)
 }
 
-pub(crate) fn update_run(connection: &Connection, run: &Run) -> Result<()> {
+pub(crate) fn update_run(connection: &Connection, run: &Run, now: UnixMillis) -> Result<()> {
     let before: Option<Run> = records::get(connection, RUN, [run.id])?;
     if before.as_ref() == Some(run) {
         return Ok(());
@@ -56,19 +56,23 @@ pub(crate) fn update_run(connection: &Connection, run: &Run) -> Result<()> {
         Resource::JobRun,
         run.id,
     )?;
-    events::job_run(connection, before.as_ref(), run, UnixMillis::now())
+    events::job_run(connection, before.as_ref(), run, now)
 }
 
-fn insert(connection: &Connection, run: &Run) -> Result<()> {
+fn insert(connection: &Connection, run: &Run, now: UnixMillis) -> Result<()> {
     records::execute(
         connection,
         INSERT_JOB_RUN,
         params![run.id, run.workload, records::encode(run)?],
     )?;
-    events::job_run(connection, None, run, UnixMillis::now())
+    events::job_run(connection, None, run, now)
 }
 
-pub(crate) fn insert_initial(connection: &Connection, workload: &Workload) -> Result<()> {
+pub(crate) fn insert_initial(
+    connection: &Connection,
+    workload: &Workload,
+    now: UnixMillis,
+) -> Result<()> {
     if let Some(id) = workload.job {
         insert(
             connection,
@@ -81,12 +85,13 @@ pub(crate) fn insert_initial(connection: &Connection, workload: &Workload) -> Re
                 last_failure: None,
                 state: State::Pending,
             },
+            now,
         )?;
     }
     Ok(())
 }
 
-pub(crate) fn removed(connection: &Connection, workload: &Workload) -> Result<()> {
+pub(crate) fn removed(connection: &Connection, workload: &Workload, now: UnixMillis) -> Result<()> {
     if let Some(id) = workload.job {
         let mut run = find(connection, id)?;
         if !matches!(run.state, State::Finished { .. } | State::Unknown { .. }) {
@@ -100,7 +105,7 @@ pub(crate) fn removed(connection: &Connection, workload: &Workload) -> Result<()
             run.state = State::Finished {
                 result: Outcome::Cancelled { attempt },
             };
-            update_run(connection, &run)?;
+            update_run(connection, &run, now)?;
         }
     }
     Ok(())
@@ -111,12 +116,16 @@ pub(crate) fn deleting(
     workload: &Workload,
     now: UnixMillis,
 ) -> Result<()> {
-    settle_removal(connection, workload, Some(now))
+    settle_removal(connection, workload, Some(now), now)
 }
 
 // Removal admits only a stopped instance, so its run never becomes unknown
 // here and needs no boot time.
-pub(crate) fn instance_removing(connection: &Connection, instance: &Instance) -> Result<()> {
+pub(crate) fn instance_removing(
+    connection: &Connection,
+    instance: &Instance,
+    now: UnixMillis,
+) -> Result<()> {
     let Some(workload) = workloads::owner(connection, instance.id)? else {
         return Ok(());
     };
@@ -125,17 +134,18 @@ pub(crate) fn instance_removing(connection: &Connection, instance: &Instance) ->
         && workloads::created(connection, replica.run_request)?
             .is_some_and(|current| current.id == instance.id)
     {
-        settle_removal(connection, &workload, None)?;
+        settle_removal(connection, &workload, None, now)?;
     }
     Ok(())
 }
 
 // Ends the run of a job that is being removed. A run whose instance went
-// unknown before it was watched records `boot` as the time it started.
+// unknown before it was watched records `noticed` as the time it started.
 fn settle_removal(
     connection: &Connection,
     workload: &Workload,
-    now: Option<UnixMillis>,
+    noticed: Option<UnixMillis>,
+    now: UnixMillis,
 ) -> Result<()> {
     let Some(id) = workload.job else {
         return Ok(());
@@ -153,14 +163,14 @@ fn settle_removal(
         if let ObservedState::Unknown { reason } = &instance.observed
             && matches!(run.state, State::Preparing { .. } | State::Watching { .. })
         {
-            let started = match (&run.state, now) {
+            let started = match (&run.state, noticed) {
                 (State::Watching { started, .. }, _) => *started,
-                (_, Some(now)) => {
+                (_, Some(noticed)) => {
                     run.attempts = run
                         .attempts
                         .checked_add(1)
                         .ok_or_else(|| StoreError::conflict("job attempt counter exhausted"))?;
-                    now
+                    noticed
                 }
                 (_, None) => {
                     return Err(StoreError::conflict(
@@ -190,7 +200,7 @@ fn settle_removal(
             result: Outcome::Cancelled { attempt: None },
         };
     }
-    update_run(connection, &run)
+    update_run(connection, &run, now)
 }
 
 fn selected(tx: &Connection, expected: &Run) -> Result<Option<Workload>> {
@@ -292,7 +302,7 @@ fn start_next(
     now: UnixMillis,
 ) -> Result<JobRunId> {
     let next = retry_run(workload, current, instance, now);
-    insert(connection, &next)?;
+    insert(connection, &next, now)?;
     job_groups::retry_member(connection, workload.id, next.id)?;
     workload.job = Some(next.id);
     Ok(next.id)
@@ -364,7 +374,7 @@ impl ControllerStore {
         )
     }
 
-    pub fn observe_job(&mut self, expected: &Run, next: &Run) -> Result<bool> {
+    pub fn observe_job(&mut self, expected: &Run, next: &Run, now: UnixMillis) -> Result<bool> {
         if expected == next {
             return Ok(true);
         }
@@ -374,7 +384,7 @@ impl ControllerStore {
             return Ok(false);
         }
 
-        update_run(&tx, next)?;
+        update_run(&tx, next, now)?;
         tx.commit()?;
         Ok(true)
     }
@@ -520,18 +530,24 @@ impl ControllerStore {
         }
 
         replica.failure = Some(loss);
-        scaling::retire(&tx, replica, drain_timeout_ms)?;
+        scaling::retire(&tx, replica, drain_timeout_ms, now)?;
         workload
             .replicas
             .retain(|replica| replica.state != WorkloadState::Removed);
         scaling::add_replica(&tx, &mut workload, RequestId::new(), None)?;
         workloads::update_workload(&tx, &workload, now)?;
-        update_run(&tx, next)?;
+        update_run(&tx, next, now)?;
         tx.commit()?;
         Ok(true)
     }
 
-    pub fn stop_job(&mut self, run: &Run, instance: InstanceId, request: RequestId) -> Result<()> {
+    pub fn stop_job(
+        &mut self,
+        run: &Run,
+        instance: InstanceId,
+        request: RequestId,
+        now: UnixMillis,
+    ) -> Result<()> {
         let tx = self.connection.write()?;
         if selected(&tx, run)?.is_none() {
             return Ok(());
@@ -544,6 +560,7 @@ impl ControllerStore {
             request,
             OperationKind::Stop,
             Origin::Job { previous: None },
+            now,
         )?;
         tx.commit()?;
         Ok(())
@@ -592,7 +609,7 @@ impl ControllerStore {
         next.state = State::Preparing {
             attempt: current.attempt,
         };
-        update_run(&tx, &next)?;
+        update_run(&tx, &next, now)?;
         tx.commit()?;
         Ok(true)
     }

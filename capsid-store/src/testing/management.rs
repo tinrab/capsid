@@ -45,7 +45,12 @@ impl Fixture {
         let parent = source
             .create_instance(new_instance(RequestId::new(), spec).on(node))?
             .instance;
-        source.request_operation(parent.id, RequestId::new(), OperationKind::Stop)?;
+        source.request_operation(
+            parent.id,
+            RequestId::new(),
+            OperationKind::Stop,
+            UnixMillis::now(),
+        )?;
         let command = source
             .worker_command(node, None)?
             .ok_or("no stopped command")?;

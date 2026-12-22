@@ -298,7 +298,12 @@ fn stop_and_settle(
     instance: InstanceId,
     attempt: AttemptId,
 ) -> Result {
-    source.request_operation(instance, RequestId::new(), OperationKind::Stop)?;
+    source.request_operation(
+        instance,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     sync(source, journal, delivery)?;
     wait(|| {
         journal
@@ -493,7 +498,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         "success preceded controller acknowledgement"
     );
     assert!(matches!(
-        source.request_operation(parent.id, RequestId::new(), OperationKind::Start),
+        source.request_operation(parent.id, RequestId::new(), OperationKind::Start, UnixMillis::now()),
         Err(ref error) if error.is_busy()
     ));
     assert_eq!(source.find_instance("managed")?.attempt, stopped.attempt);
@@ -512,7 +517,12 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         "staged_upload_waits_for_actual_termination_and_exact_controller_ack_before_success",
     );
 
-    source.request_operation(parent.id, RequestId::new(), OperationKind::Start)?;
+    source.request_operation(
+        parent.id,
+        RequestId::new(),
+        OperationKind::Start,
+        UnixMillis::now(),
+    )?;
     sync(&mut source, &mut journal, &mut delivery)?;
     let restarted = source.find_instance("managed")?;
     wait(|| running(&journal, parent.id))?;

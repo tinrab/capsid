@@ -29,7 +29,7 @@ pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
         }
     }
 
-    for volume in context.store.advance_volume_moves()? {
+    for volume in context.store.advance_volume_moves(context.wall)? {
         volumes::discard(context.root, volume.id)?;
     }
 

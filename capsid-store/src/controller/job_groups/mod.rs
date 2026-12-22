@@ -195,6 +195,7 @@ fn insert_receipt(
     scope: Scope,
     id: RequestId,
     receipt: &Request,
+    now: UnixMillis,
 ) -> Result<()> {
     // Preserve room for each of the scope's groups' first cancellation and
     // removal. The caller changes group intent in this same transaction before
@@ -207,8 +208,9 @@ fn insert_receipt(
         scope,
         reserved,
         group::MAX_REQUESTS,
+        now,
     )?;
-    receipts::insert(connection, scope, RequestKind::JobGroup, id, receipt)
+    receipts::insert(connection, scope, RequestKind::JobGroup, id, receipt, now)
 }
 
 pub(crate) fn find(connection: &Connection, id: JobGroupId) -> Result<Group> {
@@ -217,7 +219,7 @@ pub(crate) fn find(connection: &Connection, id: JobGroupId) -> Result<Group> {
 
 const UPDATE_GROUP: &str = "UPDATE job_groups SET name = ?1, record = ?2 WHERE id = ?3";
 
-pub(crate) fn update_group(connection: &Connection, group: &Group) -> Result<()> {
+pub(crate) fn update_group(connection: &Connection, group: &Group, now: UnixMillis) -> Result<()> {
     let before: Option<Group> = named::get_id(connection, &group.id)?;
     if before.as_ref() == Some(group) {
         return Ok(());
@@ -234,7 +236,7 @@ pub(crate) fn update_group(connection: &Connection, group: &Group) -> Result<()>
         Resource::JobGroup,
         group.id,
     )?;
-    events::record(connection, before.as_ref(), group, UnixMillis::now())
+    events::record(connection, before.as_ref(), group, now)
 }
 
 fn member(row: &Row<'_>) -> rusqlite::Result<Membership> {
@@ -374,7 +376,11 @@ pub(crate) fn retry_member(
     Ok(())
 }
 
-pub(crate) fn admit_member_removal(connection: &Connection, workload: WorkloadId) -> Result<()> {
+pub(crate) fn admit_member_removal(
+    connection: &Connection,
+    workload: WorkloadId,
+    now: UnixMillis,
+) -> Result<()> {
     if membership(connection, workload)?.is_none() {
         return Ok(());
     }
@@ -382,7 +388,7 @@ pub(crate) fn admit_member_removal(connection: &Connection, workload: WorkloadId
     records::ensure_capacity(
         connection,
         MEMBER_RECEIPTS,
-        params![RequestKind::Workload, workload, receipts::horizon()],
+        params![RequestKind::Workload, workload, receipts::horizon(now)],
         group::MAX_MEMBER_REQUESTS,
         || {
             StoreError::quota_exceeded(

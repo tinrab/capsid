@@ -483,10 +483,10 @@ impl ControllerStore {
         if observation.command_sequence == assigned.command
             && observation.instance.attempt == current.attempt
         {
-            self.observe_current(observation, &current, proof)?;
+            self.observe_current(observation, &current, proof, now)?;
         }
 
-        self.prune_collected(&mut assigned, collected)?;
+        self.prune_collected(&mut assigned, collected, now)?;
         assigned.observation = Some(Observed {
             sequence: observation.sequence,
             digest,
@@ -537,10 +537,11 @@ impl ControllerStore {
         &mut self,
         assigned: &mut Assignment,
         collected: Vec<CollectedAttempt>,
+        now: UnixMillis,
     ) -> Result<()> {
         for collected in collected {
             if let Some(history) = &collected.history {
-                self.prune_attempt(history)?;
+                self.prune_attempt(history, now)?;
             }
             if let Some(grant) = &mut assigned.collection {
                 grant.attempts.retain(|id| *id != collected.attempt);
@@ -562,6 +563,7 @@ impl ControllerStore {
         observation: &Observation,
         current: &Instance,
         proof: bool,
+        now: UnixMillis,
     ) -> Result<()> {
         let id = current.id;
         let observed = &observation.instance.observed;
@@ -581,7 +583,12 @@ impl ControllerStore {
             ));
         }
 
-        self.observe_instance(id, current.attempt, observation.instance.observed.clone())?;
+        self.observe_instance(
+            id,
+            current.attempt,
+            observation.instance.observed.clone(),
+            now,
+        )?;
         if terminal {
             self.observe_workspace_termination(id, current.attempt)?;
         }
@@ -595,6 +602,7 @@ impl ControllerStore {
                 current.attempt,
                 &completion.application,
                 &completion.serial,
+                now,
             )?;
         }
         Ok(())
@@ -602,10 +610,15 @@ impl ControllerStore {
 
     // Plays the worker's report that the attempt ended and its resources went.
     #[cfg(any(test, feature = "testing"))]
-    pub fn end_attempt(&mut self, instance: &Instance, observed: ObservedState) -> Result<()> {
+    pub fn end_attempt(
+        &mut self,
+        instance: &Instance,
+        observed: ObservedState,
+        now: UnixMillis,
+    ) -> Result<()> {
         use capsid_model::time::BootId;
 
-        self.observe_instance(instance.id, instance.attempt, observed.clone())?;
+        self.observe_instance(instance.id, instance.attempt, observed.clone(), now)?;
         let sequence = NonZeroU64::MIN;
         let tx = self.connection.write()?;
         let entry = Assignment {
@@ -644,7 +657,11 @@ impl ControllerStore {
         terminated(&self.connection, instance)
     }
 
-    pub fn capture_service_completion(&mut self, instance: &Instance) -> Result<bool> {
+    pub fn capture_service_completion(
+        &mut self,
+        instance: &Instance,
+        now: UnixMillis,
+    ) -> Result<bool> {
         if !self.restart_ready(instance)? {
             return Ok(false);
         }
@@ -669,6 +686,7 @@ impl ControllerStore {
                 .get_remote_completion_log(instance.id, instance.attempt, LogStream::Serial)?
                 .unwrap_or(completion.serial),
             Capture::Service,
+            now,
         )?;
         Ok(true)
     }

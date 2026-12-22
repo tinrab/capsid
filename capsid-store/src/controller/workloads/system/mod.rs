@@ -39,7 +39,7 @@ impl ControllerStore {
             return Ok(());
         }
 
-        follow_workers(&tx, &mut workload, candidates)?;
+        follow_workers(&tx, &mut workload, candidates, wall)?;
         update_workload(&tx, &workload, wall)?;
         tx.commit()
     }
@@ -49,6 +49,7 @@ pub(crate) fn follow_workers(
     tx: &Connection,
     workload: &mut Workload,
     candidates: &[Candidate],
+    now: UnixMillis,
 ) -> Result<()> {
     let template = revision(tx, workload.revision)?.spec;
     let covered = covered(tx, workload, &template, candidates)?;
@@ -65,7 +66,7 @@ pub(crate) fn follow_workers(
             None => true,
         };
         if leaves {
-            retire(tx, replica, workload.update.drain_timeout_ms)?;
+            retire(tx, replica, workload.update.drain_timeout_ms, now)?;
         }
     }
 

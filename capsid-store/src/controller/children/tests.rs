@@ -200,7 +200,12 @@ fn test_children_outlive_a_running_parent_but_not_a_stopped_one() -> Result {
         workload: child, ..
     } = spawn(&mut store, &parent, RequestId::new(), child("a")?)?;
     assert_eq!(store.list_orphaned_children()?, []);
-    store.request_operation(parent.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        parent.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     assert_eq!(store.list_orphaned_children()?, [child.id]);
     store.remove_workload(
         child.id.to_string(),

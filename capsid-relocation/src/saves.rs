@@ -51,9 +51,11 @@ fn resume(context: &mut Context<'_>) -> Result<()> {
             .resume_saved(instance.id, &candidates, context.wall);
         match resumed {
             Err(error) if error.is_infrastructure() => return Err(error.into()),
-            Err(error) => context
-                .store
-                .explain_resume(instance.id, reason::of(&error))?,
+            Err(error) => {
+                context
+                    .store
+                    .explain_resume(instance.id, reason::of(&error), context.wall)?
+            }
             Ok(()) => {}
         }
     }

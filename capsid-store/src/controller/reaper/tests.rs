@@ -21,10 +21,21 @@ fn removed(store: &mut ControllerStore, name: &str) -> Result<(Instance, Request
         instance.id,
         instance.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     let request = RequestId::new();
-    store.request_operation(instance.id, request, OperationKind::Remove)?;
-    store.observe_instance(instance.id, instance.attempt, ObservedState::Removed)?;
+    store.request_operation(
+        instance.id,
+        request,
+        OperationKind::Remove,
+        UnixMillis::now(),
+    )?;
+    store.observe_instance(
+        instance.id,
+        instance.attempt,
+        ObservedState::Removed,
+        UnixMillis::now(),
+    )?;
     Ok((store.find_instance(instance.id)?, request))
 }
 
@@ -55,11 +66,17 @@ fn test_a_live_instance_keeps_its_latest_operation() -> Result {
     let instance = store
         .create_instance(new_instance(RequestId::new(), testing::spec("app")))?
         .instance;
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     store.observe_instance(
         instance.id,
         instance.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     let current = store.find_instance(instance.id)?.operation;
     store.reap_removed(at(0))?;

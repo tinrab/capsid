@@ -64,12 +64,23 @@ fn admit(context: &Context<'_>, instance: &Instance) -> Result<Vec<Candidate>> {
     Ok(candidates)
 }
 
-fn save(store: &mut ControllerStore, instance: &Instance, control: Control) -> Result<()> {
+fn save(
+    store: &mut ControllerStore,
+    instance: &Instance,
+    control: Control,
+    now: UnixMillis,
+) -> Result<()> {
     if control == instance.restart {
         return Ok(());
     }
 
-    store.observe_restart(instance.id, instance.attempt, &instance.restart, control)?;
+    store.observe_restart(
+        instance.id,
+        instance.attempt,
+        &instance.restart,
+        control,
+        now,
+    )?;
     Ok(())
 }
 
@@ -78,20 +89,21 @@ fn wait(
     instance: &Instance,
     plan: &Plan,
     waiting: Waiting,
+    now: UnixMillis,
 ) -> Result<()> {
     let mut control = instance.restart.clone();
     control.phase = Phase::Backoff {
         plan: Box::new(plan.clone()),
         waiting: Some(waiting),
     };
-    save(store, instance, control)
+    save(store, instance, control, now)
 }
 
 fn advance(context: &mut Context<'_>, instance: &Instance) -> Result<()> {
     match &instance.restart.phase {
         Phase::Watching { running_since } => {
             let control = watch(context.root, instance, *running_since, context.wall);
-            save(context.store, instance, control)
+            save(context.store, instance, control, context.wall)
         }
         Phase::Backoff { plan, .. } => back_off(context, instance, plan),
         Phase::Disabled | Phase::Suspended | Phase::Finished | Phase::Blocked { .. } => Ok(()),
@@ -155,7 +167,9 @@ fn back_off(context: &mut Context<'_>, instance: &Instance, plan: &Plan) -> Resu
         && instance.desired == DesiredState::Running
         && !context.store.restart_ready(instance)?
     {
-        context.store.quiesce_restart(instance.id, plan)?;
+        context
+            .store
+            .quiesce_restart(instance.id, plan, context.wall)?;
         return Ok(());
     }
 
@@ -164,14 +178,20 @@ fn back_off(context: &mut Context<'_>, instance: &Instance, plan: &Plan) -> Resu
     }
 
     if let Some(waiting) = waiting(context, instance)? {
-        return wait(context.store, instance, plan, waiting);
+        return wait(context.store, instance, plan, waiting, context.wall);
     }
 
     let candidates = match admit(context, instance) {
         Ok(candidates) => candidates,
         Err(error) => {
             let reason = reason::of(&error);
-            return wait(context.store, instance, plan, Waiting::Capacity { reason });
+            return wait(
+                context.store,
+                instance,
+                plan,
+                Waiting::Capacity { reason },
+                context.wall,
+            );
         }
     };
     if fault::blocked(context.root, "restart_ready", plan.start_request)? {
@@ -186,7 +206,13 @@ fn back_off(context: &mut Context<'_>, instance: &Instance, plan: &Plan) -> Resu
         // Placement on the instance's worker can be full, or the worker draining.
         Err(error) if error.is_temporary_refusal() || error.category() == Category::Conflict => {
             let reason = reason::of(&error);
-            wait(context.store, instance, plan, Waiting::Capacity { reason })
+            wait(
+                context.store,
+                instance,
+                plan,
+                Waiting::Capacity { reason },
+                context.wall,
+            )
         }
         Err(error) => Err(error.into()),
     }

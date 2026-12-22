@@ -302,7 +302,7 @@ fn test_pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_referenc
             .remove_volume("data", RequestId::new(), UnixMillis::now())
             .is_err()
     );
-    store.cancel_run(request)?;
+    store.cancel_run(request, UnixMillis::now())?;
     let mut selected = spec("retained");
     selected.mounts = intent.mounts.clone();
     let instance = store
@@ -312,6 +312,7 @@ fn test_pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_referenc
         instance.id,
         instance.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     assert!(
         store
@@ -331,8 +332,18 @@ fn test_pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_referenc
             .resolve_mounts(Runtime::Firecracker, &aliased)
             .is_err()
     );
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Remove)?;
-    store.observe_instance(instance.id, instance.attempt, ObservedState::Removed)?;
+    store.request_operation(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Remove,
+        UnixMillis::now(),
+    )?;
+    store.observe_instance(
+        instance.id,
+        instance.attempt,
+        ObservedState::Removed,
+        UnixMillis::now(),
+    )?;
     store.remove_volume("data", RequestId::new(), UnixMillis::now())?;
     store.observe_volume(volume.id, volume::State::Removed)?;
     let replacement = store.create_volume(

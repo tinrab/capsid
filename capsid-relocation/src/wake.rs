@@ -37,7 +37,7 @@ pub fn wake(context: &mut Context<'_>, id: InstanceId) -> Result<Wake> {
                     error.report()
                 ))),
             };
-            context.store.explain_sleep(id, blocked)?;
+            context.store.explain_sleep(id, blocked, context.wall)?;
             return Ok(Wake::Waking(None));
         }
     }
@@ -79,9 +79,11 @@ pub fn wake_or_explain(context: &mut Context<'_>, instance: &Instance) -> Result
     context.store.set_scope(scope);
     match woken {
         Err(error) if error.is_infrastructure() => return Err(error),
-        Err(error) => context
-            .store
-            .explain_sleep(instance.id, Some(reason::of(&error)))?,
+        Err(error) => {
+            context
+                .store
+                .explain_sleep(instance.id, Some(reason::of(&error)), context.wall)?
+        }
         Ok(_) => {}
     }
     Ok(())

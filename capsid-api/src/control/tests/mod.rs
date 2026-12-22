@@ -402,6 +402,7 @@ impl World {
                 readiness: None,
                 sidecars: Vec::new(),
             },
+            UnixMillis::now(),
         )?;
         let fault = core.store.create_fault(
             RequestId::new(),
@@ -507,9 +508,11 @@ impl World {
             name: valid_name("batch"),
             concurrency: 2.try_into()?,
         };
-        let group = core
-            .store
-            .create_job_group(group_request, Valid::create(group_spec.clone())?)?;
+        let group = core.store.create_job_group(
+            group_request,
+            Valid::create(group_spec.clone())?,
+            UnixMillis::now(),
+        )?;
         let checkpoint = core.store.create_checkpoint(
             &checkpoint::CreateRequest {
                 request_id: RequestId::new(),

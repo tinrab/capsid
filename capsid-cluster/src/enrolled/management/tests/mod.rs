@@ -39,11 +39,17 @@ fn stopped(root: &StateRoot, drivers: Drivers) -> Result<(Worker, WorkerJournal,
     let parent = source
         .create_instance(new_instance(RequestId::new(), spec).on(node))?
         .instance;
-    source.request_operation(parent.id, RequestId::new(), OperationKind::Stop)?;
+    source.request_operation(
+        parent.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     source.observe_instance(
         parent.id,
         parent.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     let command = source.worker_command(node, None)?.ok_or("no command")?;
     let delivery = Delivery { session, command };

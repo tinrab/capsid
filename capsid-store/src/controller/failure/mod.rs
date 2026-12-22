@@ -188,14 +188,14 @@ impl ControllerStore {
         }
 
         tx.commit()?;
-        self.settle_lost_workers()?;
+        self.settle_lost_workers(now)?;
         Ok(record)
     }
 
     // Records what a lost worker can no longer report: its executions
     // failed, the sandboxes that slept there too, its removals finished, and
     // its volumes' deletions done.
-    pub fn settle_lost_workers(&mut self) -> Result<()> {
+    pub fn settle_lost_workers(&mut self, now: UnixMillis) -> Result<()> {
         let lost = self.list_lost_workers()?;
         for worker in lost {
             let instances: Vec<Instance> =
@@ -211,7 +211,7 @@ impl ControllerStore {
                     && instance.desired != DesiredState::Absent
                     && relocations::under_way(&self.connection, instance.id)?.is_none()
                 {
-                    instance = self.lose_sleep(instance.id)?;
+                    instance = self.lose_sleep(instance.id, now)?;
                 }
 
                 let observed = if instance.desired == DesiredState::Absent {
@@ -231,7 +231,7 @@ impl ControllerStore {
                     }
                 };
                 if instance.observed != observed {
-                    self.observe_instance(instance.id, instance.attempt, observed)?;
+                    self.observe_instance(instance.id, instance.attempt, observed, now)?;
                 }
             }
 

@@ -59,7 +59,7 @@ fn bound(store: &mut ControllerStore, name: &str) -> Result<Instance> {
 }
 
 fn run(store: &mut ControllerStore, instance: &Instance, observed: ObservedState) -> Result {
-    store.observe_instance(instance.id, instance.attempt, observed)?;
+    store.observe_instance(instance.id, instance.attempt, observed, UnixMillis::now())?;
     Ok(())
 }
 

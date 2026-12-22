@@ -796,7 +796,7 @@ impl ControllerStore {
             return Ok(Some("its instance is moving to another worker".to_owned()));
         }
 
-        self.sweep_abandoned(durable)?;
+        self.sweep_abandoned(durable, now)?;
         let instance = current_instance(&self.connection, durable)?;
         match (&instance, durable.instance) {
             (Some(current), previous) if previous != Some(current.id) => {
@@ -843,10 +843,10 @@ impl ControllerStore {
                     && now >= durable.active_until.after(class.spec.ready_timeout_ms) =>
             {
                 durable.state = State::Stopping;
-                self.stop(durable, current)?;
+                self.stop(durable, current, now)?;
                 Ok(None)
             }
-            State::Starting => self.start(durable, instance.as_ref(), ready_until),
+            State::Starting => self.start(durable, instance.as_ref(), ready_until, now),
             State::Running => {
                 match &instance {
                     None => durable.state = State::Stopped,
@@ -872,7 +872,7 @@ impl ControllerStore {
                 match &instance {
                     None => durable.state = State::Stopped,
                     Some(current) => {
-                        self.stop(durable, current)?;
+                        self.stop(durable, current, now)?;
                         if matches!(
                             current.observed,
                             ObservedState::Stopped { .. } | ObservedState::Failed { .. }
@@ -889,7 +889,7 @@ impl ControllerStore {
                     && current.desired == DesiredState::Running
                 {
                     durable.state = State::Stopping;
-                    self.stop(durable, current)?;
+                    self.stop(durable, current, now)?;
                 }
                 Ok(None)
             }
@@ -978,6 +978,7 @@ impl ControllerStore {
         durable: &mut Durable,
         instance: Option<&Instance>,
         ready_until: UnixMillis,
+        now: UnixMillis,
     ) -> Result<Option<String>> {
         let Some(current) = instance else {
             return Ok(
@@ -1012,7 +1013,7 @@ impl ControllerStore {
             }
 
             let request = cycle_step(durable, "start");
-            self.service_request(current.id, request, OperationKind::Start)?;
+            self.service_request(current.id, request, OperationKind::Start, now)?;
         }
 
         if current.serves_traffic() {
@@ -1046,7 +1047,7 @@ impl ControllerStore {
                 Err(error) => durable.checkpoint_error = Some(error.to_string()),
             }
         }
-        self.stop(durable, instance)
+        self.stop(durable, instance, now)
     }
 
     // Follows the idle checkpoint: forgets one that failed or is gone, and
@@ -1098,10 +1099,10 @@ impl ControllerStore {
         Ok(())
     }
 
-    fn stop(&mut self, durable: &Durable, instance: &Instance) -> Result<()> {
+    fn stop(&mut self, durable: &Durable, instance: &Instance, now: UnixMillis) -> Result<()> {
         if instance.desired == DesiredState::Running {
             let request = cycle_step(durable, "stop");
-            self.service_request(instance.id, request, OperationKind::Stop)?;
+            self.service_request(instance.id, request, OperationKind::Stop, now)?;
         }
         Ok(())
     }
@@ -1156,14 +1157,14 @@ impl ControllerStore {
         if outdated(durable, class) {
             if current.desired != DesiredState::Absent {
                 let request = generation_step(durable, "replace");
-                self.service_request(current.id, request, OperationKind::Remove)?;
+                self.service_request(current.id, request, OperationKind::Remove, now)?;
             }
             return Ok(Some("replacing its instance".to_owned()));
         }
 
         durable.cycle += 1;
         durable.state = State::Starting;
-        self.start(durable, Some(current), ready_until)
+        self.start(durable, Some(current), ready_until, now)
     }
 
     // Removes the instance, then the volume, then the sandbox.
@@ -1192,7 +1193,7 @@ impl ControllerStore {
                     (OperationKind::Stop, "remove-stop")
                 };
                 let request = generation_step(durable, label);
-                self.service_request(current.id, request, action)?;
+                self.service_request(current.id, request, action, now)?;
             }
             return Ok(Some("removing its instance".to_owned()));
         }
@@ -1200,7 +1201,7 @@ impl ControllerStore {
         if let Some(intent) = self.get_run_intent(run_request(durable))?
             && matches!(intent.state, RunState::Pending { .. })
         {
-            self.cancel_run(intent.request_id)?;
+            self.cancel_run(intent.request_id, now)?;
             return Ok(Some("cancelling its run".to_owned()));
         }
 
@@ -1283,6 +1284,7 @@ impl ControllerStore {
                 instance.id,
                 generation_step(durable, "abandon"),
                 OperationKind::Stop,
+                pass.now,
             )?;
         }
 
@@ -1319,7 +1321,7 @@ impl ControllerStore {
 
     // Removes the instances the sandbox left on a gone worker once they
     // stopped, and forgets those that are gone.
-    fn sweep_abandoned(&mut self, durable: &mut Durable) -> Result<()> {
+    fn sweep_abandoned(&mut self, durable: &mut Durable, now: UnixMillis) -> Result<()> {
         let mut kept = Vec::new();
         for id in mem::take(&mut durable.abandoned) {
             let Some(instance) = named::get_id::<Instance>(&self.connection, &id)? else {
@@ -1338,6 +1340,7 @@ impl ControllerStore {
                     id,
                     step(durable, &format!("abandoned/{id}")),
                     OperationKind::Remove,
+                    now,
                 )?;
             }
 

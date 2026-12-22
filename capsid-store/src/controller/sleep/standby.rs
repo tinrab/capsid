@@ -51,7 +51,7 @@ impl ControllerStore {
     }
 
     // Has `node` copy what a sandbox sleeps in.
-    pub fn prepare_standby(&mut self, id: InstanceId, node: NodeId) -> Result<()> {
+    pub fn prepare_standby(&mut self, id: InstanceId, node: NodeId, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         let mut instance = instances::find(&tx, id)?;
         let mut copies = Vec::with_capacity(instance.spec.mounts.len());
@@ -103,12 +103,17 @@ impl ControllerStore {
             volumes: moves,
             whole_since: None,
         });
-        update_instance(&tx, &instance)?;
+        update_instance(&tx, &instance, now)?;
         tx.commit()
     }
 
     // Keeps why a sandbox has no standby where `inspect` shows it.
-    pub fn explain_standby(&mut self, id: InstanceId, reason: String) -> Result<()> {
+    pub fn explain_standby(
+        &mut self,
+        id: InstanceId,
+        reason: String,
+        now: UnixMillis,
+    ) -> Result<()> {
         let tx = self.connection.write()?;
         let mut instance = instances::find(&tx, id)?;
         let Some(sleep) = &mut instance.sleep else {
@@ -116,7 +121,7 @@ impl ControllerStore {
         };
         if sleep.standby.is_none() && sleep.standby_error.as_ref() != Some(&reason) {
             sleep.standby_error = Some(reason);
-            update_instance(&tx, &instance)?;
+            update_instance(&tx, &instance, now)?;
             tx.commit()?;
         }
         Ok(())
@@ -140,7 +145,7 @@ impl ControllerStore {
         };
         match self.standby_state(instance, sleep.checkpoint, standby) {
             Ok(whole) if whole == standby.whole_since.is_some() => Ok(()),
-            Ok(whole) => self.mark_standby(instance.id, whole.then_some(now)),
+            Ok(whole) => self.mark_standby(instance.id, whole.then_some(now), now),
             Err(error) if error.is_infrastructure() => Err(error),
             Err(error) => {
                 let tx = self.connection.write()?;
@@ -150,7 +155,7 @@ impl ControllerStore {
                     sleep.standby_error = Some(error.to_string());
                 }
 
-                update_instance(&tx, &instance)?;
+                update_instance(&tx, &instance, now)?;
                 tx.commit()
             }
         }
@@ -187,7 +192,12 @@ impl ControllerStore {
             && self.checkpoint_copied(checkpoint, node)?.unwrap_or(false))
     }
 
-    fn mark_standby(&mut self, id: InstanceId, whole_since: Option<UnixMillis>) -> Result<()> {
+    fn mark_standby(
+        &mut self,
+        id: InstanceId,
+        whole_since: Option<UnixMillis>,
+        now: UnixMillis,
+    ) -> Result<()> {
         let tx = self.connection.write()?;
         let mut instance = instances::find(&tx, id)?;
         if let Some(standby) = instance
@@ -196,7 +206,7 @@ impl ControllerStore {
             .and_then(|sleep| sleep.standby.as_mut())
         {
             standby.whole_since = whole_since;
-            update_instance(&tx, &instance)?;
+            update_instance(&tx, &instance, now)?;
             tx.commit()?;
         }
         Ok(())

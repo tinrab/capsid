@@ -27,15 +27,24 @@ fn test_restart_freezes_attached_workspaces_before_dispatch() -> Result {
         .store
         .attach_workspace("shared", f.input(Access::ReadOnly)?)?;
     assert_eq!(f.client.startup_workspaces, []);
-    f.store
-        .request_operation(f.client.id, RequestId::new(), OperationKind::Stop)?;
+    f.store.request_operation(
+        f.client.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     f.store.observe_instance(
         f.client.id,
         f.client.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
-    f.store
-        .request_operation(f.client.id, RequestId::new(), OperationKind::Start)?;
+    f.store.request_operation(
+        f.client.id,
+        RequestId::new(),
+        OperationKind::Start,
+        UnixMillis::now(),
+    )?;
     let current = f.store.find_instance(f.client.id)?;
     assert_ne!(current.attempt, f.client.attempt);
     assert_eq!(
@@ -328,10 +337,11 @@ fn test_storage_removal_protects_workspaces_and_client_removal_preserves_files()
         f.storage.id,
         f.storage.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     assert!(matches!(
         f.store
-            .request_operation(f.storage.id, RequestId::new(), OperationKind::Remove),
+            .request_operation(f.storage.id, RequestId::new(), OperationKind::Remove, UnixMillis::now()),
         Err(ref error) if error.is_busy()
     ));
     assert!(
@@ -347,9 +357,14 @@ fn test_storage_removal_protects_workspaces_and_client_removal_preserves_files()
         f.client.id,
         f.client.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
-    f.store
-        .request_operation(f.client.id, RequestId::new(), OperationKind::Remove)?;
+    f.store.request_operation(
+        f.client.id,
+        RequestId::new(),
+        OperationKind::Remove,
+        UnixMillis::now(),
+    )?;
     let binding = f.store.find_workspace_attachment(binding.id)?;
     assert!(matches!(
         binding.intent,
@@ -452,6 +467,7 @@ fn test_checkpoint_rejects_detached_workspace_with_unreleased_mount() -> Result 
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     f.store.detach_workspace(
         value.id,

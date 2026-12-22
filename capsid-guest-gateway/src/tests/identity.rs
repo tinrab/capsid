@@ -59,7 +59,12 @@ fn test_only_the_current_running_attempt_gets_credentials() -> Result {
     let elsewhere = NodeId::new();
     assert!(execute(&state, &mut store, &unsealed, elsewhere, &call, NOW).is_err());
 
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     assert!(execute(&state, &mut store, &unsealed, node(), &call, NOW).is_err());
     Ok(())
 }

@@ -59,7 +59,7 @@ impl ControllerStore {
             wall,
         )?;
         if after.system {
-            system::follow_workers(&tx, &mut after, candidates)?;
+            system::follow_workers(&tx, &mut after, candidates, wall)?;
         }
 
         let current = revision(&tx, after.revision)?;

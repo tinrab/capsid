@@ -45,7 +45,7 @@ pub fn remove_launch(
     if let Some(intent) = context.store.get_run_intent(request)?
         && matches!(intent.state, RunState::Pending { .. })
     {
-        context.store.cancel_run(request)?;
+        context.store.cancel_run(request, context.wall)?;
     }
     Ok(true)
 }
@@ -65,10 +65,13 @@ fn forget_sleep(context: &mut Context<'_>, instance: &Instance) -> Result<bool> 
 }
 
 fn remove_stopped(context: &mut Context<'_>, instance: &Instance, remove: RequestId) -> Result<()> {
-    if context.store.capture_service_completion(instance)? {
+    if context
+        .store
+        .capture_service_completion(instance, context.wall)?
+    {
         context
             .store
-            .service_request(instance.id, remove, OperationKind::Remove)?;
+            .service_request(instance.id, remove, OperationKind::Remove, context.wall)?;
     }
     Ok(())
 }

@@ -218,9 +218,12 @@ fn test_a_running_sandbox_moves_with_its_memory_and_keeps_its_identity() -> Resu
         c.workers.told[&(c.from, source.id)].instance.desired,
         DesiredState::Stopped
     );
-    assert_eq!(c.store.land_relocation(&record)?, None);
+    assert_eq!(c.store.land_relocation(&record, UnixMillis::now())?, None);
     Workers::run_copies(&mut c.store, c.to)?;
-    let record = c.store.land_relocation(&record)?.ok_or("not landed")?;
+    let record = c
+        .store
+        .land_relocation(&record, UnixMillis::now())?
+        .ok_or("not landed")?;
     assert_eq!(record.state, State::Moved);
     assert_eq!(c.store.find_checkpoint(checkpoint)?.holder, c.to);
     let back = to(Some(c.from));
@@ -454,7 +457,7 @@ fn test_a_wake_during_a_move_waits_for_the_new_worker() -> Result {
     ] {
         assert!(
             c.store
-                .request_operation(source.id, RequestId::new(), action)
+                .request_operation(source.id, RequestId::new(), action, UnixMillis::now())
                 .is_err_and(|error| error.is_busy())
         );
     }
@@ -469,7 +472,11 @@ fn test_a_wake_during_a_move_waits_for_the_new_worker() -> Result {
     assert_eq!(record.state, State::Landing);
     c.workers.run(&mut c.store, c.to)?;
     assert!(c.store.find_instance(source.id)?.serves_traffic());
-    assert!(c.store.land_relocation(&record)?.is_some());
+    assert!(
+        c.store
+            .land_relocation(&record, UnixMillis::now())?
+            .is_some()
+    );
     Ok(())
 }
 
@@ -480,14 +487,18 @@ fn test_a_sandbox_that_cannot_keep_its_memory_starts_afresh_with_its_volume() ->
     let source = c.running("session", &[volume.id])?;
     let request = to(Some(c.to));
     let record = c.store.move_instance("session", &request, NOW)?;
-    c.store.stop_for_relocation(&record)?;
+    c.store.stop_for_relocation(&record, UnixMillis::now())?;
     c.workers.run(&mut c.store, c.from)?;
     let record = c.depart(&record, None, true)?;
     let record = c.copied(&record)?;
     let record = c.handed_over(&record)?;
     c.workers.run(&mut c.store, c.to)?;
     assert_eq!(c.workers.told[&(c.to, source.id)].restore, None);
-    assert!(c.store.land_relocation(&record)?.is_some());
+    assert!(
+        c.store
+            .land_relocation(&record, UnixMillis::now())?
+            .is_some()
+    );
     let moved = c.store.find_instance("session")?;
     assert_eq!(moved.id, source.id);
     assert_eq!(moved.spec.mounts[0].volume, c.store.find_volume("data")?.id);
@@ -734,7 +745,7 @@ fn test_a_sandbox_starts_from_a_backup_only_once_it_mounts_what_that_filled() ->
     // The worker has filled the volume, and no sweep has come by since.
     c.store.observe_volume(filled.id, volume::State::Ready)?;
     assert!(!c.store.relocation_copied(&record)?);
-    c.store.advance_volume_moves()?;
+    c.store.advance_volume_moves(UnixMillis::now())?;
     assert!(c.store.relocation_copied(&record)?);
     c.handed_over(&record)?;
     let landed = c.store.find_instance(source.id)?;

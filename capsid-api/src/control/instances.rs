@@ -121,7 +121,7 @@ impl Request for CancelRun {
     }
 
     fn run(self, context: Context<'_>) -> Result<RunIntent> {
-        runs::cancel(context.store, self.request_id)
+        runs::cancel(context.store, self.request_id, context.wall)
     }
 }
 
@@ -480,6 +480,7 @@ pub(crate) fn start(
             instance.id,
             request.request_id,
             OperationKind::Start,
+            context.wall,
         )?,
     })
 }
@@ -512,7 +513,7 @@ fn mutate(
     selection::check_expected(&instance, request.expected_attempt)?;
 
     store.discard_sleep(instance.id, context.wall)?;
-    Ok(store.request_operation(instance.id, request.request_id, action)?)
+    Ok(store.request_operation(instance.id, request.request_id, action, context.wall)?)
 }
 
 // A sandbox already asleep answers with the stop that put it to sleep.

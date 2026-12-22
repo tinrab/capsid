@@ -1,7 +1,7 @@
 use std::num::NonZeroU64;
 
 use capsid_host::StateRoot;
-use capsid_model::PolicyReference;
+use capsid_model::{PolicyReference, time::UnixMillis};
 use uuid::Uuid;
 
 use super::*;

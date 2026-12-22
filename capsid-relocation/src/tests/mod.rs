@@ -361,10 +361,12 @@ fn test_a_wake_elsewhere_brings_the_volume_and_does_not_turn_around() -> Result 
     poll(&mut world.context()?)?;
     assert!(world.find(sandbox.id)?.asleep());
 
-    world
-        .core
-        .store
-        .request_operation(occupant, RequestId::new(), OperationKind::Stop)?;
+    world.core.store.request_operation(
+        occupant,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     world.workers.run(&mut world.core.store, world.home)?;
     assert!(world.wake(sandbox.id)?.asleep());
     world.settle()?;
@@ -410,7 +412,12 @@ fn test_a_sandbox_that_no_worker_can_take_sleeps_on_and_says_why() -> Result {
 
     // It wakes at home once that has room.
     let store = &mut world.core.store;
-    store.request_operation(occupant, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        occupant,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     world.workers.run(store, world.home)?;
     let woken = world.wake(free)?;
     assert_eq!(

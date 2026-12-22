@@ -97,7 +97,7 @@ fn gate(
         deadline: now.after(handover_ms),
         answered: false,
     });
-    update_instance(tx, &instance)?;
+    update_instance(tx, &instance, now)?;
     Ok(false)
 }
 
@@ -116,7 +116,7 @@ impl ControllerStore {
             return Ok(None);
         }
 
-        let operation = cleanup_request(&tx, instance, request, OperationKind::Stop)?;
+        let operation = cleanup_request(&tx, instance, request, OperationKind::Stop, now)?;
         tx.commit()?;
         Ok(Some(operation))
     }
@@ -136,7 +136,12 @@ impl ControllerStore {
     }
 
     // The answer of `attempt` to the stop it was told of: the stop goes on.
-    pub fn answer_handover(&mut self, id: InstanceId, attempt: AttemptId) -> Result<Handover> {
+    pub fn answer_handover(
+        &mut self,
+        id: InstanceId,
+        attempt: AttemptId,
+        now: UnixMillis,
+    ) -> Result<Handover> {
         let tx = self.connection.write()?;
         let mut instance = instances::find(&tx, id)?;
         if instance.attempt != attempt {
@@ -150,7 +155,7 @@ impl ControllerStore {
         };
         handover.answered = true;
         let answered = *handover;
-        update_instance(&tx, &instance)?;
+        update_instance(&tx, &instance, now)?;
         tx.commit()?;
         Ok(answered)
     }

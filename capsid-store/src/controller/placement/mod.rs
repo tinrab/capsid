@@ -427,13 +427,14 @@ pub(crate) fn displace(
             tx,
             &mut workload.replicas[index],
             workload.update.drain_timeout_ms,
+            now,
         )?;
         scaling::add_replica(tx, &mut workload, RequestId::new(), None)?;
         workloads::update_workload(tx, &workload, now)?;
     } else {
         // A preempted instance stays stopped until someone starts it.
         instance.restart.phase = Phase::Suspended;
-        update_instance(tx, &instance)?;
+        update_instance(tx, &instance, now)?;
         request_in_transaction(
             tx,
             None,
@@ -441,6 +442,7 @@ pub(crate) fn displace(
             RequestId::new(),
             OperationKind::Stop,
             Origin::Rollout,
+            now,
         )?;
     }
 

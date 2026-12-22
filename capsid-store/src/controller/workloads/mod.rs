@@ -360,6 +360,7 @@ fn cleanup_request(
     instance: InstanceId,
     request: RequestId,
     action: OperationKind,
+    now: UnixMillis,
 ) -> Result<Operation> {
     let old = get_operation_for_request(tx, request)?;
     let operator = old.is_some_and(|operation| operation.source.is_operator());
@@ -374,6 +375,7 @@ fn cleanup_request(
         } else {
             Origin::Rollout
         },
+        now,
     )
 }
 
@@ -387,9 +389,10 @@ impl ControllerStore {
         instance: InstanceId,
         request: RequestId,
         action: OperationKind,
+        now: UnixMillis,
     ) -> Result<Operation> {
         let tx = self.connection.write()?;
-        let operation = cleanup_request(&tx, instance, request, action)?;
+        let operation = cleanup_request(&tx, instance, request, action, now)?;
         tx.commit()?;
         Ok(operation)
     }

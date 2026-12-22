@@ -155,7 +155,7 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
         Err(ref error) if error.is_busy()
     ));
     assert!(matches!(
-        store.request_operation(first.instance.id, RequestId::new(), OperationKind::Start),
+        store.request_operation(first.instance.id, RequestId::new(), OperationKind::Start, UnixMillis::now()),
         Err(ref error) if error.is_busy()
     ));
     let status = store.inspect_node_drain(node, UnixMillis::from_ms(200))?;
@@ -226,6 +226,7 @@ fn bound_workload(
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     Ok((store.find_workload("service")?, instance))
 }
@@ -269,8 +270,9 @@ fn test_job_deadline_is_observational_and_finished_data_requires_operator_cleanu
         ObservedState::Stopped {
             outcome: Some(capsid_protocol::ExitOutcome::Code(0)),
         },
+        UnixMillis::now(),
     )?;
-    assert!(store.observe_job(&run, &finished)?);
+    assert!(store.observe_job(&run, &finished, UnixMillis::now())?);
     assert_eq!(store.inspect_node_drain(node, now)?.phase, Phase::Blocked);
     assert!(
         store

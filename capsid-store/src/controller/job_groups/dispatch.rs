@@ -137,7 +137,12 @@ fn release(tx: &Connection, member: &mut Membership, run: &Run) -> Result<()> {
     Ok(())
 }
 
-fn dispatch(tx: &Connection, groups: &mut [Group], mut eligible: Vec<Eligible>) -> Result<()> {
+fn dispatch(
+    tx: &Connection,
+    groups: &mut [Group],
+    mut eligible: Vec<Eligible>,
+    now: UnixMillis,
+) -> Result<()> {
     eligible.sort_by_key(|candidate| candidate.member.queue_order);
     let mut last: u64 = groups
         .iter()
@@ -172,12 +177,12 @@ fn dispatch(tx: &Connection, groups: &mut [Group], mut eligible: Vec<Eligible>) 
         last = records::next_sequence(last, "group dispatch order")?;
         records::execute(tx, ADMIT, params![run, last, member.workload])?;
         groups[group].last_dispatch = last;
-        update_group(tx, &groups[group])?;
+        update_group(tx, &groups[group], now)?;
     }
     Ok(())
 }
 
-fn settle(tx: &Connection, group: &mut Group) -> Result<()> {
+fn settle(tx: &Connection, group: &mut Group, now: UnixMillis) -> Result<()> {
     let mut all_finished = true;
     let mut all_removed = true;
     for member in &members(tx, Some(group.id))? {
@@ -199,7 +204,7 @@ fn settle(tx: &Connection, group: &mut Group) -> Result<()> {
     };
     if let Some(next) = next {
         group.state = next;
-        update_group(tx, group)?;
+        update_group(tx, group, now)?;
     }
     Ok(())
 }
@@ -217,9 +222,9 @@ impl ControllerStore {
             eligible.extend(observe_member(&tx, observation, now)?);
         }
 
-        dispatch(&tx, &mut groups, eligible)?;
+        dispatch(&tx, &mut groups, eligible, now)?;
         for group in &mut groups {
-            settle(&tx, group)?;
+            settle(&tx, group, now)?;
         }
 
         tx.commit()?;

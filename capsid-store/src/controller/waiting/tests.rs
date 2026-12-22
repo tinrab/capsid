@@ -2,7 +2,7 @@ use capsid_core::testing::Result;
 use capsid_database::StoreError;
 use capsid_model::{
     InstanceSpec, NamedCreation, RunSpec, Valid, api::Creation, placement::Priority,
-    run::RunSource, workload::Spec,
+    run::RunSource, time::UnixMillis, workload::Spec,
 };
 use capsid_placement::Candidate;
 

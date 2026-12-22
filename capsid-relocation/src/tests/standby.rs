@@ -217,9 +217,19 @@ fn test_another_user_of_its_volume_ends_a_standby() -> Result {
     assert_eq!(world.standby(sandbox.id)?, None);
 
     let store = &mut world.core.store;
-    store.request_operation(other.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        other.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     world.workers.run(store, world.home)?;
-    store.request_operation(other.id, RequestId::new(), OperationKind::Remove)?;
+    store.request_operation(
+        other.id,
+        RequestId::new(),
+        OperationKind::Remove,
+        UnixMillis::now(),
+    )?;
     world.settle()?;
     assert_eq!(world.whole_standby(sandbox.id)?.node, world.away);
     Ok(())

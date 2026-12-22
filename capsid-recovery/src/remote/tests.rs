@@ -35,7 +35,12 @@ fn test_requested_stop_requires_accepted_remote_termination_and_retains_disk_dep
         first.blockers.as_slice(),
         [Blocker::RemoteExecution { .. }]
     ));
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     assert!(!crate::inspect(&state)?.quiescent);
     let command = store.worker_command(node, None)?.ok_or("no command")?;
     store.worker_command(node, Some(&command.receipt()?))?;

@@ -35,6 +35,7 @@ fn running(store: &mut ControllerStore, instance: InstanceId, attempt: AttemptId
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     Ok(())
 }
@@ -92,6 +93,7 @@ fn test_only_the_capturing_and_restoring_attempts_get_a_checkpoint_key() -> Resu
         source.id,
         source.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     record.state = State::Ready;
     store.observe_checkpoint(&record, UnixMillis::from_ms(1))?;

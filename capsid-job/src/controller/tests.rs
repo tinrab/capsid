@@ -130,9 +130,12 @@ impl Fixture {
 
     fn observe(&mut self, state: ObservedState) -> Result {
         let instance = self.core.store.find_instance(self.instance.id)?;
-        self.core
-            .store
-            .observe_instance(instance.id, instance.attempt, state)?;
+        self.core.store.observe_instance(
+            instance.id,
+            instance.attempt,
+            state,
+            UnixMillis::now(),
+        )?;
         Ok(())
     }
 }
@@ -150,6 +153,7 @@ fn test_terminal_startup_rejection_finishes_an_on_failure_job_without_allocating
             category: Some(Category::PermissionDenied),
             reason: "sanitized rejection".into(),
         },
+        UnixMillis::now(),
     )?;
     fixture.poll(2000)?;
     fixture.poll(3000)?;
@@ -200,6 +204,7 @@ fn test_blocked_worker_admission_keeps_job_preparing_and_cancelled_work_spends_n
         fixture.instance.id,
         RequestId::new(),
         OperationKind::Stop,
+        UnixMillis::now(),
     )?;
     fixture.observe(ObservedState::Stopped { outcome: None })?;
     fixture.poll(122_000)?;
@@ -265,6 +270,7 @@ fn test_manual_stop_during_preparation_does_not_spend_an_application_attempt() -
         fixture.instance.id,
         RequestId::new(),
         OperationKind::Stop,
+        UnixMillis::now(),
     )?;
     fixture.poll(61000)?;
     let run = fixture.run()?;
@@ -347,6 +353,7 @@ fn test_a_retrying_job_moves_off_a_lost_worker_and_keeps_the_old_execution_for_r
         fixture.instance.id,
         RequestId::new(),
         OperationKind::Remove,
+        UnixMillis::now(),
     )?;
     fixture.workload = workload;
     fixture.poll(32000)?;

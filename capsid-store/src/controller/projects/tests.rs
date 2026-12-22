@@ -379,11 +379,26 @@ fn test_instances_stop_at_the_quota_and_a_lowered_quota_stops_nothing() -> Resul
     store.set_scope(Scope::Project(team.id));
     let a = store.find_instance("a")?;
     assert_eq!(a.desired, DesiredState::Running);
-    store.observe_instance(a.id, a.attempt, ObservedState::Stopped { outcome: None })?;
+    store.observe_instance(
+        a.id,
+        a.attempt,
+        ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
+    )?;
     // The instance still holds its slot and disk, but no compute while stopped.
     assert_eq!(store.project_usage(team.id)?.vcpus, 1);
-    refused(store.request_operation(a.id, RequestId::new(), OperationKind::Start))?;
-    store.request_operation(a.id, RequestId::new(), OperationKind::Stop)?;
+    refused(store.request_operation(
+        a.id,
+        RequestId::new(),
+        OperationKind::Start,
+        UnixMillis::now(),
+    ))?;
+    store.request_operation(
+        a.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     Ok(())
 }
 
@@ -474,7 +489,7 @@ fn test_pending_runs_hold_their_place_until_cancelled() -> Result {
     let first = store.begin_run(RequestId::new(), run("a")?, source("a")?, UnixMillis::now())?;
     refused(store.begin_run(RequestId::new(), run("b")?, source("b")?, UnixMillis::now()))?;
     assert_eq!(store.project_usage(team.id)?.instances, 1);
-    store.cancel_run(first.request_id)?;
+    store.cancel_run(first.request_id, UnixMillis::now())?;
     assert_eq!(store.project_usage(team.id)?.instances, 0);
     store.begin_run(RequestId::new(), run("b")?, source("b")?, UnixMillis::now())?;
     Ok(())
@@ -784,6 +799,7 @@ fn test_an_unnamed_record_keeps_its_project_from_removal() -> Result {
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     let checkpoint = store.create_checkpoint(
         &checkpoint::CreateRequest {
@@ -823,6 +839,7 @@ fn test_a_purge_stops_and_removes_everything_then_the_project() -> Result {
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     let ledger = store.create_ledger(
         RequestId::new(),
@@ -877,12 +894,18 @@ fn test_a_purge_stops_and_removes_everything_then_the_project() -> Result {
         app.id,
         app.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     // A second pass by a new leader repeats the same requests.
     assert_eq!(purge_pass(&mut store, 20)?, []);
     assert_eq!(purge_pass(&mut store, 21)?, []);
     assert_eq!(store.find_instance(app.id)?.desired, DesiredState::Absent);
-    store.observe_instance(app.id, app.attempt, ObservedState::Removed)?;
+    store.observe_instance(
+        app.id,
+        app.attempt,
+        ObservedState::Removed,
+        UnixMillis::now(),
+    )?;
     let removed = purge_pass(&mut store, 30)?;
     assert_eq!(removed.len(), 1);
     assert_eq!(removed[0].id, team.id);
@@ -935,9 +958,15 @@ fn test_a_purge_records_what_holds_it_up() -> Result {
         reader.id,
         reader.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     purge_pass(&mut store, 20)?;
-    store.observe_instance(reader.id, reader.attempt, ObservedState::Removed)?;
+    store.observe_instance(
+        reader.id,
+        reader.attempt,
+        ObservedState::Removed,
+        UnixMillis::now(),
+    )?;
     // The ledger goes, and with it the last record, so the project goes too.
     assert_eq!(purge_pass(&mut store, 30)?.len(), 1);
     assert!(store.find_project(team.id).is_err());

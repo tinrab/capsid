@@ -9,7 +9,7 @@ use capsid_authority::{Authority, log_path};
 use capsid_core::testing::Result;
 use capsid_database::StoreError;
 use capsid_host::StateRoot;
-use capsid_model::{DesiredState, ObservedState, OperationKind, RequestId};
+use capsid_model::{DesiredState, ObservedState, OperationKind, RequestId, time::UnixMillis};
 use rusqlite::{Connection as Sqlite, backup::Backup};
 
 use crate::{
@@ -41,14 +41,25 @@ fn test_a_restored_old_database_replays_every_committed_change() -> Result {
     let created = store.create_instance(new_instance(create, spec("recovery")))?;
     save_database(&store.connection, &saved)?;
     let stop = RequestId::new();
-    let stopped = store.request_operation(created.instance.id, stop, OperationKind::Stop)?;
+    let stopped = store.request_operation(
+        created.instance.id,
+        stop,
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     store.observe_instance(
         created.instance.id,
         created.instance.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     let start = RequestId::new();
-    let started = store.request_operation(created.instance.id, start, OperationKind::Start)?;
+    let started = store.request_operation(
+        created.instance.id,
+        start,
+        OperationKind::Start,
+        UnixMillis::now(),
+    )?;
     drop(store);
     restore_database(&saved, &path)?;
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
@@ -65,11 +76,21 @@ fn test_a_restored_old_database_replays_every_committed_change() -> Result {
     );
     assert_eq!(
         store
-            .request_operation(created.instance.id, stop, OperationKind::Stop)?
+            .request_operation(
+                created.instance.id,
+                stop,
+                OperationKind::Stop,
+                UnixMillis::now()
+            )?
             .id,
         stopped.id
     );
-    let replayed = store.request_operation(created.instance.id, start, OperationKind::Start)?;
+    let replayed = store.request_operation(
+        created.instance.id,
+        start,
+        OperationKind::Start,
+        UnixMillis::now(),
+    )?;
     assert_eq!(replayed.id, started.id);
     assert_eq!(replayed.attempt, started.attempt);
     Ok(())

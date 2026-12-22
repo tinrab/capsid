@@ -35,7 +35,7 @@ fn test_management_grant_replay_blocks_lifecycle_until_termination_and_preserves
     for action in [OperationKind::Start, OperationKind::Remove] {
         assert!(matches!(
             f.source
-                .request_operation(original.id, RequestId::new(), action),
+                .request_operation(original.id, RequestId::new(), action, UnixMillis::now()),
             Err(ref error) if error.is_busy()
         ));
     }
@@ -61,7 +61,7 @@ fn test_management_grant_replay_blocks_lifecycle_until_termination_and_preserves
     assert!(!f.worker.management_confirmed(lease.intent.id)?);
     assert!(matches!(
         f.source
-            .request_operation(original.id, RequestId::new(), OperationKind::Start),
+            .request_operation(original.id, RequestId::new(), OperationKind::Start, UnixMillis::now()),
         Err(ref error) if error.is_busy()
     ));
     f.send_observation()?;
@@ -70,8 +70,12 @@ fn test_management_grant_replay_blocks_lifecycle_until_termination_and_preserves
     assert_eq!(unchanged.attempt, original.attempt);
     assert_eq!(unchanged.observed, original.observed);
     assert_eq!(unchanged.spec.argv, ["/bin/application"]);
-    f.source
-        .request_operation(original.id, RequestId::new(), OperationKind::Start)?;
+    f.source.request_operation(
+        original.id,
+        RequestId::new(),
+        OperationKind::Start,
+        UnixMillis::now(),
+    )?;
     f.deliver()?;
     assert_eq!(
         f.worker.find_execution_instance(original.id)?.desired,
@@ -299,6 +303,7 @@ fn test_released_helper_is_retired_and_cannot_reappear_as_helper_or_application(
         lease.intent.instance,
         RequestId::new(),
         OperationKind::Start,
+        UnixMillis::now(),
     )?;
     let mut next = f
         .source
@@ -331,8 +336,7 @@ fn test_expiration_closes_without_releasing_disk_and_missing_worker_projection_i
         f.source.request_operation(
             lease.intent.instance,
             RequestId::new(),
-            OperationKind::Remove
-        ),
+            OperationKind::Remove, UnixMillis::now()),
         Err(ref error) if error.is_busy()
     ));
     f.worker

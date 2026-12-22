@@ -133,7 +133,7 @@ impl ControllerStore {
             standby_error: None,
         });
         instance.sleep_error = None;
-        update_instance(&tx, &instance)?;
+        update_instance(&tx, &instance, now)?;
         tx.commit()?;
         Ok(instance)
     }
@@ -186,7 +186,7 @@ impl ControllerStore {
             return Ok(Wake::Waking(Some(operation)));
         }
 
-        self.explain_sleep(id, None)?;
+        self.explain_sleep(id, None, now)?;
         let operation = get_operation_for_request(&self.connection, request)?;
         Ok(Wake::Waking(operation))
     }
@@ -242,7 +242,7 @@ impl ControllerStore {
     ) -> Result<Operation> {
         self.forget_sleep(instance, record, Some(error), now)?;
         let boot = RequestId::derived(wake_request(record), "boot");
-        self.service_request(instance.id, boot, OperationKind::Start)
+        self.service_request(instance.id, boot, OperationKind::Start, now)
     }
 
     pub fn list_asleep(&self) -> Result<Vec<Instance>> {
@@ -276,12 +276,17 @@ impl ControllerStore {
     }
 
     // Keeps why a sandbox can't sleep or wake where `inspect` shows it.
-    pub fn explain_sleep(&mut self, id: InstanceId, error: Option<String>) -> Result<()> {
+    pub fn explain_sleep(
+        &mut self,
+        id: InstanceId,
+        error: Option<String>,
+        now: UnixMillis,
+    ) -> Result<()> {
         let tx = self.connection.write()?;
         let mut instance = instances::find(&tx, id)?;
         if instance.sleep_error != error {
             instance.sleep_error = error;
-            update_instance(&tx, &instance)?;
+            update_instance(&tx, &instance, now)?;
             tx.commit()?;
         }
         Ok(())
@@ -313,7 +318,7 @@ impl ControllerStore {
 
     // A lost worker took the checkpoint with it, so its sandbox failed there as
     // a running one did.
-    pub(crate) fn lose_sleep(&mut self, id: InstanceId) -> Result<Instance> {
+    pub(crate) fn lose_sleep(&mut self, id: InstanceId, now: UnixMillis) -> Result<Instance> {
         let tx = self.connection.write()?;
         checkpoints::forget_in_place(&tx, id)?;
         let mut instance = instances::find(&tx, id)?;
@@ -326,7 +331,7 @@ impl ControllerStore {
             category: None,
             reason: WORKER_LOST.into(),
         };
-        update_instance(&tx, &instance)?;
+        update_instance(&tx, &instance, now)?;
         tx.commit()?;
         Ok(instance)
     }
@@ -341,7 +346,7 @@ impl ControllerStore {
         if matches!(record.state, State::Ready) {
             self.remove_checkpoint(record.id, discard_request(record), now)?;
         }
-        self.end_sleep(instance.id, error)
+        self.end_sleep(instance.id, error, now)
     }
 
     // Follows each sleep to its end, and puts to sleep the sandboxes idle for
@@ -386,7 +391,7 @@ impl ControllerStore {
             loads.touch(instance.attempt, now);
             // One that only has to wait for something else isn't failing.
             if !error.is_busy() {
-                self.explain_sleep(instance.id, Some(error.to_string()))?;
+                self.explain_sleep(instance.id, Some(error.to_string()), now)?;
             }
         }
         Ok(())
@@ -399,7 +404,7 @@ impl ControllerStore {
         let record = match self.find_checkpoint(sleep.checkpoint) {
             Ok(record) => record,
             Err(error) if error.is_not_found() => {
-                return self.end_sleep(instance.id, None);
+                return self.end_sleep(instance.id, None, now);
             }
             Err(error) => return Err(error),
         };
@@ -411,13 +416,13 @@ impl ControllerStore {
         }
 
         match &record.state {
-            State::Deleted => self.end_sleep(instance.id, None),
+            State::Deleted => self.end_sleep(instance.id, None, now),
             State::Failed { busy: true, .. } => {
                 let commits = self.commits();
                 commits.loads().touch(instance.attempt, now);
-                self.end_sleep(instance.id, None)
+                self.end_sleep(instance.id, None, now)
             }
-            State::Failed { error, .. } => self.end_sleep(instance.id, Some(error.clone())),
+            State::Failed { error, .. } => self.end_sleep(instance.id, Some(error.clone()), now),
             State::Ready if instance.attempt != record.source_attempt => match &record.last_error {
                 Some(error) if instance.desired == DesiredState::Stopped => {
                     self.boot_instead(instance, &record, error.clone(), now)?;
@@ -432,13 +437,13 @@ impl ControllerStore {
         }
     }
 
-    fn end_sleep(&mut self, id: InstanceId, error: Option<String>) -> Result<()> {
+    fn end_sleep(&mut self, id: InstanceId, error: Option<String>, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         let mut instance = instances::find(&tx, id)?;
         standby::discard(&tx, &mut instance)?;
         instance.sleep = None;
         instance.sleep_error = error;
-        update_instance(&tx, &instance)?;
+        update_instance(&tx, &instance, now)?;
         tx.commit()
     }
 }

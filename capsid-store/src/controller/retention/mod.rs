@@ -2,6 +2,7 @@ use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     Attempt, AttemptId, Instance, InstanceId, Operation,
     execution::{COLLECTION_BATCH, HISTORY_CAPACITY},
+    time::UnixMillis,
 };
 use rusqlite::{Connection, params};
 
@@ -74,7 +75,7 @@ impl ControllerStore {
         Ok(history_count(&self.connection, id)? < HISTORY_CAPACITY)
     }
 
-    pub(crate) fn prune_attempt(&mut self, attempt: &Attempt) -> Result<()> {
+    pub(crate) fn prune_attempt(&mut self, attempt: &Attempt, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         let mut instance = instances::find(&tx, attempt.instance)?;
         if instance.attempt == attempt.id || instance.previous_attempt == Some(attempt.id) {
@@ -109,7 +110,7 @@ impl ControllerStore {
             }
 
             instance.pruned_attempts = instance.pruned_attempts.saturating_add(1);
-            update_instance(&tx, &instance)?;
+            update_instance(&tx, &instance, now)?;
         }
 
         tx.commit()

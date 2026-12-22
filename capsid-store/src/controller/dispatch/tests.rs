@@ -70,7 +70,12 @@ fn test_accepted_execution_requires_current_assignment_acknowledgement_and_runni
                 .is_err()
         );
     }
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     assert!(
         store
             .accepted_execution_instance(node, instance.id, instance.attempt, command.sequence)
@@ -192,7 +197,12 @@ fn test_command_retries_and_controller_recovery_preserve_the_original_pending_pa
     let first = store.worker_command(node, None)?.ok_or("no command")?;
     assert_eq!(first.instance.id, created.instance.id);
     let bytes = serde_json::to_vec(&first)?;
-    store.request_operation(created.instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        created.instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     assert_eq!(
         serde_json::to_vec(&store.worker_command(node, None)?.ok_or("lost pending")?)?,
         bytes
@@ -291,7 +301,12 @@ fn test_observations_require_command_acceptance_and_terminal_proof_and_reject_co
     let stop = store
         .worker_command(node, Some(&accepted))?
         .ok_or("no terminal intent")?;
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Start)?;
+    store.request_operation(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Start,
+        UnixMillis::now(),
+    )?;
     let start = store
         .worker_command(node, Some(&stop.receipt()?))?
         .ok_or("no restart")?;
@@ -393,11 +408,17 @@ fn test_controller_capacity_admission_prevents_an_unacceptable_command_from_bloc
             .id,
         instance.id
     );
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     store.observe_instance(
         instance.id,
         instance.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     // Stopped, it no longer counts, though the worker keeps it.
     store.create_instance(new_instance(request, small_spec("remote")).on(node))?;
@@ -426,6 +447,7 @@ fn test_worker_commands_carry_checkpoint_work_and_fork_restores_and_progress_ret
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     let record = store.create_checkpoint(
         &CreateRequest {
@@ -514,6 +536,7 @@ fn test_a_fork_on_another_worker_sends_no_export_and_an_operators_export_reaches
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     let record = store.create_checkpoint(
         &CreateRequest {

@@ -201,6 +201,7 @@ pub(crate) fn insert_instance(
     connection: &Connection,
     request: RequestId,
     instance: &Instance,
+    now: UnixMillis,
 ) -> Result<()> {
     records::execute(
         connection,
@@ -215,10 +216,14 @@ pub(crate) fn insert_instance(
             instance.project
         ],
     )?;
-    events::record(connection, None, instance, UnixMillis::now())
+    events::record(connection, None, instance, now)
 }
 
-pub(crate) fn update_instance(connection: &Connection, instance: &Instance) -> Result<()> {
+pub(crate) fn update_instance(
+    connection: &Connection,
+    instance: &Instance,
+    now: UnixMillis,
+) -> Result<()> {
     let before: Option<Instance> = named::get_id(connection, &instance.id)?;
     if before.as_ref() == Some(instance) {
         return Ok(());
@@ -237,7 +242,7 @@ pub(crate) fn update_instance(connection: &Connection, instance: &Instance) -> R
         Resource::Instance,
         instance.id,
     )?;
-    events::record(connection, before.as_ref(), instance, UnixMillis::now())
+    events::record(connection, before.as_ref(), instance, now)
 }
 
 pub(crate) fn insert_operation(connection: &Connection, operation: &Operation) -> Result<()> {
@@ -269,6 +274,7 @@ fn save_completion(
     instance: &mut Instance,
     application: &RetainedLog,
     serial: &RetainedLog,
+    now: UnixMillis,
 ) -> Result<()> {
     for log in [application, serial] {
         log.validate()?;
@@ -297,7 +303,7 @@ fn save_completion(
         ],
     )?;
     kept_logs::trim(connection, instance.project)?;
-    update_instance(connection, instance)
+    update_instance(connection, instance, now)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -393,7 +399,11 @@ pub(crate) fn find(connection: &Connection, id: InstanceId) -> Result<Instance> 
     named::find_id::<Instance>(connection, &id)
 }
 
-pub(crate) fn update_intent(connection: &Connection, intent: &RunIntent) -> Result<()> {
+pub(crate) fn update_intent(
+    connection: &Connection,
+    intent: &RunIntent,
+    now: UnixMillis,
+) -> Result<()> {
     let before = get_intent(connection, intent.request_id)?;
     if before.as_ref() == Some(intent) {
         return Ok(());
@@ -407,7 +417,7 @@ pub(crate) fn update_intent(connection: &Connection, intent: &RunIntent) -> Resu
         Resource::Run,
         intent.request_id,
     )?;
-    events::record(connection, before.as_ref(), intent, UnixMillis::now())
+    events::record(connection, before.as_ref(), intent, now)
 }
 
 pub(crate) fn live(connection: &Connection, scope: Scope) -> Result<Vec<Instance>> {
@@ -540,11 +550,12 @@ impl ControllerStore {
         id: InstanceId,
         request: RequestId,
         action: OperationKind,
+        now: UnixMillis,
     ) -> Result<Operation> {
         self.check_still(id)?;
         let tx = self.connection.write()?;
         let operation =
-            request_in_transaction(&tx, self.home, id, request, action, Origin::Operator)?;
+            request_in_transaction(&tx, self.home, id, request, action, Origin::Operator, now)?;
         tx.commit()?;
         Ok(operation)
     }
@@ -555,8 +566,9 @@ impl ControllerStore {
         attempt: AttemptId,
         application: &RetainedLog,
         serial: &RetainedLog,
+        now: UnixMillis,
     ) -> Result<bool> {
-        self.capture_completion(id, attempt, application, serial, Capture::AutoRemove)
+        self.capture_completion(id, attempt, application, serial, Capture::AutoRemove, now)
     }
 
     pub(crate) fn capture_completion(
@@ -566,6 +578,7 @@ impl ControllerStore {
         application: &RetainedLog,
         serial: &RetainedLog,
         capture: Capture,
+        now: UnixMillis,
     ) -> Result<bool> {
         let mut instance = find(&self.connection, id)?;
         if !capture.admits(&instance, attempt) {
@@ -573,7 +586,7 @@ impl ControllerStore {
         }
 
         let tx = self.connection.write()?;
-        save_completion(&tx, &mut instance, application, serial)?;
+        save_completion(&tx, &mut instance, application, serial, now)?;
         if capture == Capture::AutoRemove {
             request_in_transaction(
                 &tx,
@@ -582,6 +595,7 @@ impl ControllerStore {
                 RequestId::new(),
                 OperationKind::Remove,
                 Origin::Operator,
+                now,
             )?;
         }
 
@@ -617,6 +631,7 @@ impl ControllerStore {
         id: InstanceId,
         attempt: AttemptId,
         observed: ObservedState,
+        now: UnixMillis,
     ) -> Result<bool> {
         let mut instance = self.find_instance(id)?;
         if !instance.accepts_observation(attempt, &observed) {
@@ -649,7 +664,7 @@ impl ControllerStore {
             records::execute(&tx, DELETE_ATTEMPT_HISTORY_BY_INSTANCE, [id])?;
         }
 
-        update_instance(&tx, &instance)?;
+        update_instance(&tx, &instance, now)?;
         settle_operations(&tx, id, attempt, &observation)?;
         tx.commit()?;
         Ok(true)
@@ -727,6 +742,7 @@ pub(crate) fn request_in_transaction(
     request: RequestId,
     action: OperationKind,
     origin: Origin<'_>,
+    now: UnixMillis,
 ) -> Result<Operation> {
     check_request(tx, id, request, action, origin)?;
     if let Some(old) = replayed_operation(tx, id, request, action, origin)? {
@@ -746,7 +762,7 @@ pub(crate) fn request_in_transaction(
     admit_execution(tx, home, &instance, action, origin)?;
     let stopped = check_lifecycle(&instance, action)?;
     if action == OperationKind::Start {
-        begin_attempt(tx, &mut instance, origin, stopped)?;
+        begin_attempt(tx, &mut instance, origin, stopped, now)?;
     }
 
     let operation = Operation {
@@ -762,8 +778,8 @@ pub(crate) fn request_in_transaction(
             OperationState::Pending
         },
     };
-    apply_operation(tx, &mut instance, &operation, origin)?;
-    update_instance(tx, &instance)?;
+    apply_operation(tx, &mut instance, &operation, origin, now)?;
+    update_instance(tx, &instance, now)?;
     insert_operation(tx, &operation)?;
     Ok(operation)
 }
@@ -978,6 +994,7 @@ fn begin_attempt(
     instance: &mut Instance,
     origin: Origin<'_>,
     stopped: bool,
+    now: UnixMillis,
 ) -> Result<()> {
     let id = instance.id;
     if retention::history_count(tx, id)? >= HISTORY_CAPACITY {
@@ -1028,7 +1045,7 @@ fn begin_attempt(
     instance.handover = None;
     // A wake goes on with the lifetime of the run that fell asleep.
     if instance.sleep.is_none() {
-        instance.lifetime_ends = lifetime_ends(&instance.spec);
+        instance.lifetime_ends = lifetime_ends(&instance.spec, now);
     }
 
     instance.startup_workspaces = workspaces::startup_mounts(tx, id)?;
@@ -1058,6 +1075,7 @@ fn apply_operation(
     instance: &mut Instance,
     operation: &Operation,
     origin: Origin<'_>,
+    now: UnixMillis,
 ) -> Result<()> {
     let action = operation.action;
     instance.operation = operation.id;
@@ -1067,7 +1085,7 @@ fn apply_operation(
         OperationKind::Stop | OperationKind::Create => DesiredState::Stopped,
     };
     if action == OperationKind::Remove {
-        jobs::instance_removing(tx, instance)?;
+        jobs::instance_removing(tx, instance, now)?;
         instance.observed = ObservedState::Deleting;
     }
 
@@ -1127,9 +1145,8 @@ pub(crate) fn bind_copy_in(
 }
 
 // A run's lifetime counts from when its attempt is asked to start.
-pub(crate) fn lifetime_ends(spec: &InstanceSpec) -> Option<UnixMillis> {
-    spec.lifetime_ms
-        .map(|lifetime| UnixMillis::now().after(lifetime))
+pub(crate) fn lifetime_ends(spec: &InstanceSpec, now: UnixMillis) -> Option<UnixMillis> {
+    spec.lifetime_ms.map(|lifetime| now.after(lifetime))
 }
 
 #[cfg(test)]

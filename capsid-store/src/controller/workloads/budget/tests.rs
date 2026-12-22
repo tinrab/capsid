@@ -67,6 +67,7 @@ fn test_allowance_counts_only_ready_replicas_against_the_budget() -> Result {
         stopped.id,
         stopped.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     let allowance = store
         .workload_allowance(&workload)?

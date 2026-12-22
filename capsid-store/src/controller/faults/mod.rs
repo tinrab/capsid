@@ -308,7 +308,7 @@ fn start(
             ends_at,
             action,
         });
-        update_instance(connection, &instance)?;
+        update_instance(connection, &instance, now)?;
         Ok((
             Reach::Instance {
                 instance: instance.id,
@@ -375,7 +375,7 @@ fn start(
 
 // Undoes what `start` marked on an instance; the routes drop the rest once
 // the fault is no longer active.
-fn undo(connection: &Connection, fault: &Fault) -> Result<()> {
+fn undo(connection: &Connection, fault: &Fault, now: UnixMillis) -> Result<()> {
     let Reach::Instance { instance } = fault.reach else {
         return Ok(());
     };
@@ -388,7 +388,7 @@ fn undo(connection: &Connection, fault: &Fault) -> Result<()> {
         .is_some_and(|marked| marked.fault == fault.id)
     {
         instance.fault = None;
-        update_instance(connection, &instance)?;
+        update_instance(connection, &instance, now)?;
     }
     Ok(())
 }
@@ -401,7 +401,7 @@ fn end(
 ) -> Result<Fault> {
     let mut ended = fault.clone();
     ended.state = State::Ended { at: now, reason };
-    undo(connection, &ended)?;
+    undo(connection, &ended, now)?;
     save(connection, fault, &ended, now)?;
     Ok(ended)
 }

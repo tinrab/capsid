@@ -265,7 +265,7 @@ fn declare(
     progress::track(tx, &mut workload, wall)?;
     insert(tx, &workload, wall)?;
     insert_revision(tx, project, workload.revision, workload.id, &spec.template)?;
-    jobs::insert_initial(tx, &workload)?;
+    jobs::insert_initial(tx, &workload, wall)?;
     Ok(workload)
 }
 
@@ -311,7 +311,7 @@ pub(crate) fn deploy(
         workload.generation = increment(workload.generation)?;
     }
 
-    reconcile_slots(tx, &mut workload)?;
+    reconcile_slots(tx, &mut workload, wall)?;
     start_rollout(tx, &mut workload, wall)?;
     update_workload(tx, &workload, wall)?;
     receipts::insert(
@@ -413,6 +413,7 @@ pub(crate) fn roll_back(
     tx: &Connection,
     workload: &mut Workload,
     selected: RevisionId,
+    now: UnixMillis,
 ) -> Result<()> {
     let prior = revision(tx, selected)?;
     let template = rollback_template(tx, workload, &prior)?;
@@ -440,7 +441,7 @@ pub(crate) fn roll_back(
             replica.generation = workload.template_generation;
         }
     }
-    reconcile_slots(tx, workload)
+    reconcile_slots(tx, workload, now)
 }
 
 impl ControllerStore {
@@ -553,7 +554,7 @@ impl ControllerStore {
 
         let mut workload = named::find_named::<Workload>(&tx, self.scope, &target)?;
         refuse_managed(&workload)?;
-        roll_back(&tx, &mut workload, selected)?;
+        roll_back(&tx, &mut workload, selected, wall)?;
         autoscale::pause(&tx, workload.id, "manual rollback")?;
         start_rollout(&tx, &mut workload, wall)?;
         update_workload(&tx, &workload, wall)?;

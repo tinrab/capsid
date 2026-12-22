@@ -1,7 +1,9 @@
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
-use capsid_model::{InstanceSpec, ObservedState, OperationKind, RequestId, restart::Origin};
+use capsid_model::{
+    InstanceSpec, ObservedState, OperationKind, RequestId, restart::Origin, time::UnixMillis,
+};
 
 use crate::{
     controller::{instances::request_in_transaction, retention::*},
@@ -35,7 +37,7 @@ fn test_collection_bounds_history_and_internal_receipts_without_forgetting_opera
     let mut requests = Vec::new();
     for index in 0..HISTORY_CAPACITY {
         let instance = store.find_instance("history")?;
-        store.observe_instance(id, instance.attempt, stopped.clone())?;
+        store.observe_instance(id, instance.attempt, stopped.clone(), UnixMillis::now())?;
         let request = if index == 0 {
             RequestId::new()
         } else {
@@ -49,23 +51,24 @@ fn test_collection_bounds_history_and_internal_receipts_without_forgetting_opera
             request,
             OperationKind::Start,
             Origin::Policy { previous: &stopped },
+            UnixMillis::now(),
         )?;
         tx.commit()?;
         requests.push(operation);
     }
     assert!(!store.history_has_capacity(id)?);
     let current = store.find_instance("history")?;
-    store.observe_instance(id, current.attempt, stopped.clone())?;
+    store.observe_instance(id, current.attempt, stopped.clone(), UnixMillis::now())?;
     assert!(matches!(
-        store.request_operation(id, RequestId::new(), OperationKind::Start),
+        store.request_operation(id, RequestId::new(), OperationKind::Start, UnixMillis::now()),
         Err(ref error) if error.is_busy()
     ));
     let stop_request = RequestId::new();
-    let stop = store.request_operation(id, stop_request, OperationKind::Stop)?;
+    let stop = store.request_operation(id, stop_request, OperationKind::Stop, UnixMillis::now())?;
     let old = candidates(&store)?;
     assert_eq!(old.len(), 1);
     assert_eq!(old[0].id, creation.instance.attempt);
-    store.prune_attempt(&old[0])?;
+    store.prune_attempt(&old[0], UnixMillis::now())?;
     let expired = store
         .find_attempt("history", creation.instance.attempt)
         .err()
@@ -73,16 +76,26 @@ fn test_collection_bounds_history_and_internal_receipts_without_forgetting_opera
         .to_string();
     assert!(expired.contains("does not belong") && expired.contains("is not retained"));
     // Free another slot, then collect a policy-generated operation as well.
-    store.request_operation(id, RequestId::new(), OperationKind::Start)?;
+    store.request_operation(
+        id,
+        RequestId::new(),
+        OperationKind::Start,
+        UnixMillis::now(),
+    )?;
     let old = candidates(&store)?.remove(0);
     assert_eq!(old.id, requests[0].attempt.ok_or("missing attempt")?);
-    store.prune_attempt(&old)?;
+    store.prune_attempt(&old, UnixMillis::now())?;
     let current = store.find_instance("history")?;
-    store.observe_instance(id, current.attempt, stopped)?;
-    store.request_operation(id, RequestId::new(), OperationKind::Start)?;
+    store.observe_instance(id, current.attempt, stopped, UnixMillis::now())?;
+    store.request_operation(
+        id,
+        RequestId::new(),
+        OperationKind::Start,
+        UnixMillis::now(),
+    )?;
     let old = candidates(&store)?.remove(0);
     assert_eq!(old.id, requests[1].attempt.ok_or("missing attempt")?);
-    store.prune_attempt(&old)?;
+    store.prune_attempt(&old, UnixMillis::now())?;
     drop(store);
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(store.find_instance("history")?.pruned_attempts, 3);
@@ -90,17 +103,27 @@ fn test_collection_bounds_history_and_internal_receipts_without_forgetting_opera
     assert!(store.find_operation(requests[1].id).is_err());
     assert!(
         store
-            .request_operation(id, requests[0].request, OperationKind::Stop)
+            .request_operation(
+                id,
+                requests[0].request,
+                OperationKind::Stop,
+                UnixMillis::now()
+            )
             .is_err()
     );
     assert!(
         store
-            .request_operation(id, requests[1].request, OperationKind::Stop)
+            .request_operation(
+                id,
+                requests[1].request,
+                OperationKind::Stop,
+                UnixMillis::now()
+            )
             .is_err()
     );
     assert_eq!(
         store
-            .request_operation(id, stop_request, OperationKind::Stop)?
+            .request_operation(id, stop_request, OperationKind::Stop, UnixMillis::now())?
             .id,
         stop.id
     );
@@ -111,7 +134,10 @@ fn test_collection_bounds_history_and_internal_receipts_without_forgetting_opera
     assert!(store.find_operation(creation.operation.id).is_ok());
     assert!(
         store
-            .prune_attempt(&store.find_attempt("history", store.find_instance("history")?.attempt)?)
+            .prune_attempt(
+                &store.find_attempt("history", store.find_instance("history")?.attempt)?,
+                UnixMillis::now()
+            )
             .is_err()
     );
     Ok(())
