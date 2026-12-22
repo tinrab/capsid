@@ -40,7 +40,7 @@ capsid-runtime.workspace = true
 capsid-task.workspace = true
 capsid-volume.workspace = true
 capsid-worker-journal.workspace = true
-rustix = { workspace = true, features = ["fs", "process"] }
+rustix = { workspace = true, features = ["process"] }
 serde.workspace = true
 tokio = { workspace = true, features = ["sync", "time"] }
 tokio-util = { workspace = true, features = ["io", "io-util"] }

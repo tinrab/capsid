@@ -1,22 +1,20 @@
 use std::{
     fs::File,
     mem,
-    num::NonZeroU64,
-    os::unix::fs::MetadataExt,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
 };
 
-use capsid_core::{Category, procfs, sync};
+use capsid_core::{procfs, sync};
+use capsid_disk as disk;
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
+use capsid_host::{DiskSpace, StateRoot};
 use capsid_membership::p2p;
 use capsid_model::PendingReason;
 use capsid_p2p::MemoryReservation;
 use capsid_placement::reservation::Reservations;
-use rustix::fs::{self, FallocateFlags, statvfs};
 
 // Who a reservation belongs to: the worker, for its instances, volumes, and
 // file management, or the controller beside it, for image builds, registry
@@ -114,8 +112,7 @@ impl HostBudget {
             return Err(Error::from(PendingReason::MemoryCapacity));
         }
 
-        let disk = statvfs(&*self.root)?;
-        let available = disk.f_bavail.saturating_mul(disk.f_frsize);
+        let available = capsid_host::available_disk_bytes(&self.root)?;
         if !total.fits_disk(available, needed.disk_bytes) {
             return Err(Error::from(PendingReason::DiskCapacity));
         }
@@ -157,21 +154,16 @@ impl HostBudget {
                     "shared resource reservations are unavailable; retry after node state can be inspected",
                 )
             })?;
-        let disk = statvfs(&*self.root)?;
-        let block = NonZeroU64::new(disk.f_frsize)
-            .ok_or_else(|| Error::internal("filesystem reported a zero allocation block size"))?
-            .get();
+        let disk = DiskSpace::of(&self.root)?;
         let reserved = bytes
-            .div_ceil(block)
-            .checked_mul(block)
-            .ok_or_else(|| Error::internal("artifact reservation overflow"))?;
-        if !held.fits_disk(disk.f_bavail.saturating_mul(block), reserved) {
-            return Err(Error::failure(
-                Category::StorageFull,
+            .checked_next_multiple_of(disk.block_bytes)
+            .ok_or_else(|| Error::invalid("the artifact is too large"))?;
+        if !held.fits_disk(disk.available_bytes, reserved) {
+            return Err(Error::storage_full(
                 "insufficient unreserved disk capacity for artifact staging and cleanup headroom",
             ));
         }
-        self.uploads.claim(bytes, reserved)
+        Ok(self.uploads.claim(bytes, reserved))
     }
 }
 
@@ -188,27 +180,13 @@ impl UploadBudget {
         }
     }
 
-    fn claim(&self, bytes: u64, reserved: u64) -> Result<UploadAllocation> {
-        let mut current = self.pending.load(Ordering::Acquire);
-        loop {
-            let updated = current
-                .checked_add(reserved)
-                .ok_or_else(|| Error::internal("upload reservation overflow"))?;
-            match self.pending.compare_exchange_weak(
-                current,
-                updated,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => break,
-                Err(actual) => current = actual,
-            }
-        }
-        Ok(UploadAllocation {
+    fn claim(&self, bytes: u64, reserved: u64) -> UploadAllocation {
+        self.pending.fetch_add(reserved, Ordering::AcqRel);
+        UploadAllocation {
             pending: Arc::clone(&self.pending),
             bytes,
             reserved,
-        })
+        }
     }
 }
 
@@ -220,17 +198,9 @@ pub struct UploadAllocation {
 
 impl UploadAllocation {
     pub fn preallocate(self, file: &File) -> Result<()> {
-        fs::fallocate(file, FallocateFlags::empty(), 0, self.bytes)?;
-        file.sync_all()?;
-        let metadata = file.metadata()?;
-        if metadata.len() != self.bytes || metadata.blocks().saturating_mul(512) < self.bytes {
-            return Err(Error::internal(
-                "artifact staging did not retain its full physical allocation",
-            ));
-        }
         // Dropping self releases only a future promise. The allocated blocks
         // already reduce free space before an admission reader can observe zero.
-        Ok(())
+        disk::reserve(file, self.bytes, "artifact staging")
     }
 }
 
@@ -251,21 +221,21 @@ mod tests {
     #[test]
     fn test_staging_promise_becomes_a_fully_allocated_file_before_it_is_released() -> Result {
         let budget = UploadBudget::default();
-        let claim = budget.claim(4097, 8192)?;
+        let claim = budget.claim(4097, 8192);
         assert_eq!(budget.reservations().disk_bytes, 8192);
         let file = tempfile::tempfile()?;
         claim.preallocate(&file)?;
         assert_eq!(budget.reservations().disk_bytes, 0);
         assert_eq!(file.metadata()?.len(), 4097);
-        assert!(file.metadata()?.blocks() * 512 >= 4097);
+        assert!(capsid_host::allocated(&file.metadata()?) >= 4097);
         Ok(())
     }
 
     #[test]
     fn test_failed_allocation_abandons_only_its_own_future_promise() -> Result {
         let budget = UploadBudget::default();
-        let retained = budget.claim(4096, 4096)?;
-        let failed = budget.claim(8192, 8192)?;
+        let retained = budget.claim(4096, 4096);
+        let failed = budget.claim(8192, 8192);
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("read-only");
         fs::write(&path, b"")?;

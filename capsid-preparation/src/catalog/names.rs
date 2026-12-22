@@ -14,7 +14,7 @@ use capsid_store::ControllerStore;
 
 use crate::catalog::Controller;
 
-const INTERVAL: Duration = Duration::from_millis(250);
+const SYNC_INTERVAL: Duration = Duration::from_millis(250);
 
 // Keeps the image names of the leader's catalog and of the cluster's store the
 // same. A controller works from its own catalog, and one that starts to lead
@@ -30,7 +30,7 @@ pub(crate) struct NameSync {
 impl Default for NameSync {
     fn default() -> Self {
         Self {
-            due: Every::new(INTERVAL),
+            due: Every::new(SYNC_INTERVAL),
             led_since: None,
             known: BTreeSet::new(),
         }
@@ -86,7 +86,7 @@ impl Controller {
         for (key, mut named) in shared {
             if self.names.known.remove(&key) {
                 removed.push(key);
-            } else if self.root.image(&named.image).manifest().exists() {
+            } else if self.root.image(&named.image).manifest().try_exists()? {
                 // What the builder left is on the controller that ran it.
                 named.preparation.cleanup = CleanupState::ResourcesRemoved;
                 self.catalog.adopt(&named)?;

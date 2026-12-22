@@ -1,13 +1,11 @@
-use std::fs;
-
-use capsid_core::{IgnoreNotFound, units::mib};
+use capsid_core::units::mib;
+use capsid_disk::allocated_bytes;
 use capsid_error::{Error, Result};
 use capsid_model::{
     Instance, InstanceId, InstanceSpec, ObservedState, PendingReason, Resources, StartupStage,
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_placement::reservation::{self, EGRESS_AUTHORITY_MEMORY_MIB, Reservations};
-use rustix::fs::MetadataExt;
 
 use crate::{Worker, admission::reserved_memory_mib, budget::Share, retention::admit_metadata};
 
@@ -55,7 +53,7 @@ impl Worker {
     pub fn holds_reservation(&self, instance: &Instance) -> Result<bool> {
         if let Some(record) = self.journal.get(instance.attempt)? {
             if record.instance != instance.id || record.attempt != instance.attempt {
-                return Err(Error::internal(
+                return Err(Error::corrupt(
                     "resource reservation changed instance owner",
                 ));
             }
@@ -108,31 +106,33 @@ impl Worker {
             .map_err(Error::from)
     }
 
+    // The instances whose resources are held, but for `exclude`.
+    fn reserving<'a>(
+        &self,
+        instances: &'a [Instance],
+        exclude: Option<InstanceId>,
+    ) -> Result<Vec<&'a Instance>> {
+        let mut reserving = Vec::new();
+        for instance in instances {
+            if Some(instance.id) != exclude
+                && instance.observed != ObservedState::Removed
+                && self.holds_reservation(instance)?
+            {
+                reserving.push(instance);
+            }
+        }
+        Ok(reserving)
+    }
+
     pub fn reservations(
         &self,
         instances: &[Instance],
         exclude: Option<InstanceId>,
     ) -> Result<Reservations> {
         let mut resources = Reservations::default();
-        for instance in instances {
-            if Some(instance.id) == exclude || matches!(instance.observed, ObservedState::Removed) {
-                continue;
-            }
-
-            if !self.holds_reservation(instance)? {
-                continue;
-            }
-
+        for instance in self.reserving(instances, exclude)? {
             let path = self.root.instance(instance.id).private_disk();
-            let allocated = match fs::symlink_metadata(path).ignore_not_found()? {
-                Some(metadata) if metadata.is_file() => metadata.blocks().saturating_mul(512),
-                Some(_) => {
-                    return Err(Error::internal(
-                        "instance writable backing is not a regular file",
-                    ));
-                }
-                None => 0,
-            };
+            let allocated = allocated_bytes(&[path])?;
             resources += Reservations {
                 memory_mib: reserved_memory_mib(&instance.spec)?,
                 disk_bytes: mib(u64::from(instance.spec.resources.writable_mib))
@@ -144,15 +144,7 @@ impl Worker {
 
     pub fn reserved_cpus(&self, all: &[Instance], exclude: Option<InstanceId>) -> Result<u64> {
         let mut cpus = 0u64;
-        for instance in all {
-            if Some(instance.id) == exclude || instance.observed == ObservedState::Removed {
-                continue;
-            }
-
-            if !self.holds_reservation(instance)? {
-                continue;
-            }
-
+        for instance in self.reserving(all, exclude)? {
             cpus = cpus.saturating_add(u64::from(instance.spec.resources.vcpus));
         }
         Ok(cpus)

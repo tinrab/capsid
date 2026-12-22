@@ -1,25 +1,21 @@
 use std::{
     collections::BTreeSet,
     fs,
-    os::unix::fs::MetadataExt,
     path::Path,
     time::{Duration, SystemTime},
 };
 
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::{Entries, StateRoot};
+use capsid_host::{DiskSpace, Entries, StateRoot};
 use capsid_model::{ProjectId, dataset::Manifest};
 use capsid_protocol::{ContentDigest, HexDigest};
-use rustix::fs::statvfs;
 use serde::{Deserialize, Serialize};
 
 use crate::{Key, disk::remove_disk, files};
 
 // A file that no version names yet may belong to an upload that goes on.
 const UPLOAD_GRACE: Duration = Duration::from_hours(24);
-
-const BLOCK_BYTES: u64 = 512;
 
 // Datasets take a quarter of the filesystem unless a limit was set.
 const DEFAULT_LIMIT_SHARE: u64 = 4;
@@ -148,7 +144,7 @@ pub(crate) fn size(directory: &Path) -> Result<u64> {
     for entry in entries {
         // One may be finished, and renamed, while this counts.
         if let Some(metadata) = entry?.metadata().ignore_not_found()? {
-            bytes += metadata.blocks() * BLOCK_BYTES;
+            bytes += capsid_host::allocated(&metadata);
         }
     }
     Ok(bytes)
@@ -172,8 +168,7 @@ pub fn limit(root: &StateRoot, bytes: Option<u64>) -> Result<u64> {
         return Ok(options.limit_bytes);
     }
 
-    let space = statvfs(&**root)?;
-    Ok(space.f_blocks.saturating_mul(space.f_frsize) / DEFAULT_LIMIT_SHARE)
+    Ok(DiskSpace::of(root)?.total_bytes / DEFAULT_LIMIT_SHARE)
 }
 
 // Makes room on a worker for `needed` more bytes. Versions that no sandbox here
@@ -198,7 +193,7 @@ pub fn make_room(root: &StateRoot, used: &BTreeSet<Key>, needed: u64) -> Result<
     let mut unused = unused.into_iter();
     while total()?.saturating_add(needed) > limit {
         let Some(oldest) = unused.next() else {
-            return Err(Error::quota_exceeded(format!(
+            return Err(Error::storage_full(format!(
                 "a dataset of {needed} bytes does not fit in the {limit} bytes that this worker keeps for datasets"
             )));
         };

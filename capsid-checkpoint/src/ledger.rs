@@ -6,7 +6,7 @@ use std::{
 };
 
 use capsid_attempt::SupervisorConfig;
-use capsid_core::{Category, IgnoreNotFound, files, units::MIB};
+use capsid_core::{IgnoreNotFound, files, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_host::{FileLock, MANIFEST, StateRoot, StorageLimits};
 use capsid_model::{AttemptId, ProjectId, checkpoint::Manifest, project::queue_share};
@@ -15,8 +15,6 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::opened;
-
-const BLOCK_BYTES: u64 = 512;
 
 // Space that a capture or a transfer is about to fill in its directories. The
 // lock on its file ends with the process, so a reader can tell a promise that
@@ -160,7 +158,7 @@ impl Ledger {
             return Usage::default();
         }
 
-        let stored = metadata.blocks().saturating_mul(BLOCK_BYTES);
+        let stored = capsid_host::allocated(metadata);
         Usage {
             stored,
             promised: metadata.len().saturating_sub(stored),
@@ -266,14 +264,11 @@ fn check(
     bytes: u64,
 ) -> Result<()> {
     let refuse = |free: u64, of: &str| {
-        Err(Error::failure(
-            Category::StorageFull,
-            format!(
-                "the checkpoint needs {} MiB, and {} MiB are free {of}",
-                bytes.div_ceil(MIB),
-                free / MIB
-            ),
-        ))
+        Err(Error::storage_full(format!(
+            "the checkpoint needs {} MiB, and {} MiB are free {of}",
+            bytes.div_ceil(MIB),
+            free / MIB
+        )))
     };
     let budget = budget(limits, all);
     if bytes > budget {
@@ -299,7 +294,7 @@ fn check(
 mod tests {
     use std::fs::File;
 
-    use capsid_core::{testing::Result, units::GIB};
+    use capsid_core::{Category, testing::Result, units::GIB};
     use capsid_host::StorageOptions;
 
     use super::*;

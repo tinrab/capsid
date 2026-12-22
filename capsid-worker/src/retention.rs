@@ -10,7 +10,6 @@ use capsid_model::{
     Attempt, AttemptId,
     worker::{CleanupState, WorkerRecord},
 };
-use rustix::fs::statvfs;
 
 use crate::Worker;
 
@@ -19,9 +18,8 @@ pub(crate) const METADATA_HEADROOM: u64 = 16 * MIB;
 // Checks that the file system of a database has room for another attempt's
 // records.
 pub fn admit_metadata(database: &Path) -> Result<()> {
-    let space = statvfs(database)?;
-    if space.f_bavail.saturating_mul(space.f_frsize) < METADATA_HEADROOM {
-        return Err(Error::busy(
+    if capsid_host::available_disk_bytes(database)? < METADATA_HEADROOM {
+        return Err(Error::storage_full(
             "insufficient metadata disk headroom; free storage before starting another attempt",
         ));
     }

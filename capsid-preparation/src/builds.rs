@@ -5,7 +5,10 @@ use std::{
 };
 
 use capsid_attempt::ProcessState;
-use capsid_core::procfs::{self, Meminfo};
+use capsid_core::{
+    IgnoreNotFound,
+    procfs::{self, Meminfo},
+};
 use capsid_error::{Error, Result};
 use capsid_host::{PreparationDir, StateRoot, systemd::UnitLimits};
 use capsid_model::{
@@ -149,7 +152,7 @@ impl Controller {
         } else if matches!(snapshot.runtime, ProcessState::Exited { .. }) {
             job.state = terminal_state(Some(&snapshot));
             job.cleanup = CleanupState::TerminationConfirmed;
-        } else if !current {
+        } else if snapshot.supervisor.boot != self.boot {
             job.state = interrupted("host reboot interrupted image preparation");
             job.cleanup = CleanupState::TerminationConfirmed;
         } else if let ProcessState::Running { process } = &snapshot.runtime {
@@ -175,7 +178,7 @@ impl Controller {
     fn remove_resources(&self, job: &mut Preparation, directory: &PreparationDir) -> Result<()> {
         let config: Config = capsid_host::read_json(&directory.config())?;
         if let Some(units) = &self.drivers.systemd
-            && units.cgroup_directory(config.attempt).exists()
+            && units.cgroup_directory(config.attempt).try_exists()?
         {
             return Ok(());
         }
@@ -186,9 +189,7 @@ impl Controller {
             executor::runtime_dir(&self.root, &config)
         };
         for path in [vm, directory.input()] {
-            if path.exists() {
-                fs::remove_dir_all(path)?;
-            }
+            fs::remove_dir_all(path).ignore_not_found()?;
         }
 
         capsid_host::sync_directory(directory)?;

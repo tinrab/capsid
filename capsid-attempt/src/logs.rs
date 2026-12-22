@@ -60,7 +60,7 @@ impl Exported {
     // Does nothing if it is known already, or the attempt's files are gone.
     pub fn store(self, root: &StateRoot, attempt: AttemptId) -> Result<()> {
         let directory = root.attempt(attempt);
-        if directory.exists() && Self::load(root, attempt)? != Some(self) {
+        if directory.try_exists()? && Self::load(root, attempt)? != Some(self) {
             capsid_host::atomic_json(&directory.log_export(), &self)?;
         }
         Ok(())

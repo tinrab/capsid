@@ -13,7 +13,7 @@ use capsid_attempt::{
     keys::{self, KeyRequest, Lookup, Sealed},
 };
 use capsid_checkpoint::transfer::{self as checkpoints, lazy};
-use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic};
+use capsid_core::{Category, ErrorReport, IgnoreNotFound, diagnostic};
 use capsid_dataset as dataset;
 use capsid_disk as disk;
 use capsid_egress::grants::Scope;
@@ -25,7 +25,6 @@ use capsid_model::{
     fault::InstanceFault,
     logs::{LogStream, RetainedLog},
     time::UnixMillis,
-    versions,
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_protocol::reason;
@@ -583,7 +582,8 @@ impl Worker {
     }
 
     fn admission_failed(&mut self, instance: &Instance, error: &Error) -> Result<()> {
-        if error.is_busy() {
+        // A full disk has room again once something else goes.
+        if error.is_busy() || error.category() == Category::StorageFull {
             let reason = error.pending().unwrap_or(PendingReason::ResourceCapacity);
             return self.wait(instance, reason);
         }

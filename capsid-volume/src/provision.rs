@@ -86,7 +86,7 @@ pub(crate) fn verify_publication(
         || !metadata.is_file()
         || metadata.len() != mib(size_mib)
         || publication.bytes != metadata.len()
-        || metadata.blocks().saturating_mul(512) < metadata.len()
+        || capsid_host::allocated(&metadata) < metadata.len()
         || publication.device != metadata.dev()
         || publication.inode != metadata.ino()
     {

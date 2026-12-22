@@ -22,7 +22,7 @@ use capsid_model::{
     },
     pool,
 };
-use capsid_protocol::{ContentDigest, read_bounded, reason};
+use capsid_protocol::{ContentDigest, HexDigest, read_bounded, reason};
 use capsid_runtime::docker;
 use capsid_store::ControllerStore;
 use serde::{Deserialize, Serialize};
@@ -34,6 +34,7 @@ use crate::{
 };
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Plan {
     images: Vec<ContentDigest>,
     artifacts: Vec<ContentDigest>,
@@ -42,6 +43,33 @@ struct Plan {
     catalog: Vec<PreparationId>,
     removed_images: usize,
     removed_artifacts: usize,
+}
+
+impl Plan {
+    // Takes the place of a plan that was cut short: collects only what that
+    // one named, and counts what it already removed.
+    fn resume(&mut self, previous: Self, root: &StateRoot) -> Result<()> {
+        self.removed_images = previous.removed_images;
+        for id in &previous.images {
+            if !root.image(id).try_exists()? {
+                self.removed_images += 1;
+            }
+        }
+
+        self.removed_artifacts = previous.removed_artifacts;
+        for id in &previous.artifacts {
+            if !root.artifact(id).try_exists()? {
+                self.removed_artifacts += 1;
+            }
+        }
+
+        self.images.retain(|id| previous.images.contains(id));
+        self.artifacts.retain(|id| previous.artifacts.contains(id));
+        self.conversions
+            .retain(|key| previous.conversions.contains(key));
+        self.used_before = previous.used_before;
+        Ok(())
+    }
 }
 
 struct Prepared {
@@ -94,15 +122,13 @@ impl Pruner {
         store: &ControllerStore,
         images: &Controller,
     ) -> Result<PruneOperation> {
-        match self.find(request.request_id) {
-            Ok(operation) if operation.request == request => return Ok(operation),
-            Ok(_) => {
+        if let Some(operation) = self.journal.get::<PruneOperation>(request.request_id)? {
+            if operation.request != request {
                 return Err(Error::conflict(
                     "prune request ID was already used with a different policy",
                 ));
             }
-            Err(error) if error.is_not_found() => {}
-            Err(error) => return Err(error),
+            return Ok(operation);
         }
 
         if self.work.is_some() {
@@ -217,31 +243,7 @@ impl Pruner {
 
             let mut prepared = prepare(&self.root, guard, protected, operation.request.request_id)?;
             if let Some(previous) = previous {
-                prepared.plan.removed_images = previous.removed_images
-                    + previous
-                        .images
-                        .iter()
-                        .filter(|id| !self.root.image(id).exists())
-                        .count();
-                prepared.plan.removed_artifacts = previous.removed_artifacts
-                    + previous
-                        .artifacts
-                        .iter()
-                        .filter(|id| !self.root.artifact(id).exists())
-                        .count();
-                prepared
-                    .plan
-                    .images
-                    .retain(|id| previous.images.contains(id));
-                prepared
-                    .plan
-                    .artifacts
-                    .retain(|id| previous.artifacts.contains(id));
-                prepared
-                    .plan
-                    .conversions
-                    .retain(|id| previous.conversions.contains(id));
-                prepared.plan.used_before = previous.used_before;
+                prepared.plan.resume(previous, &self.root)?;
             }
 
             prepared.plan.catalog = images.eviction_candidates(&prepared.plan.images)?;
@@ -293,21 +295,14 @@ fn roots(
     Ok(roots)
 }
 
-fn entries(path: &Path) -> Result<Vec<fs::DirEntry>> {
-    Ok(fs::read_dir(path)?.collect::<io::Result<_>>()?)
-}
-
 // Lists the entries of a cache directory that are named by a content digest.
 fn cached(path: &Path) -> Result<Vec<ContentDigest>> {
-    Ok(entries(path)?
-        .into_iter()
-        .filter_map(|entry| {
-            entry
-                .file_name()
-                .to_str()
-                .and_then(|name| ContentDigest::from_hex(name).ok())
-        })
-        .collect())
+    Ok(
+        capsid_host::named_entries::<HexDigest>(path, Entries::Skip)?
+            .into_iter()
+            .map(|(HexDigest(digest), _)| digest)
+            .collect(),
+    )
 }
 
 fn prepare(
@@ -375,26 +370,20 @@ fn claim_conversions(root: &StateRoot, roots: &mut Roots) -> Result<Claims> {
         locks: Vec::new(),
         owned: Vec::new(),
     };
-    for entry in entries(&root.conversions())? {
-        let Some(key) = entry
-            .file_name()
-            .to_str()
-            .filter(|name| ContentDigest::from_hex(name).is_ok())
-            .map(str::to_owned)
-        else {
-            continue;
-        };
-        let lock = capsid_host::try_lock_file(&entry.path().join(OWNER_LOCK))?;
+    for (HexDigest(key), directory) in
+        capsid_host::named_entries(&root.conversions(), Entries::Skip)?
+    {
+        let lock = capsid_host::try_lock_file(&directory.join(OWNER_LOCK))?;
         let claimed = lock.is_some();
         let record: Option<PreparedRecord> =
-            capsid_host::read_json_optional(&entry.path().join(READY_RECORD))?;
+            capsid_host::read_json_optional(&directory.join(READY_RECORD))?;
         if let Some(record) = &record {
             if record
                 .conversion
                 .as_ref()
-                .is_none_or(|value| value.hex() != key)
+                .is_none_or(|value| value.hex() != key.hex())
             {
-                return Err(Error::internal("cached conversion identity is corrupt"));
+                return Err(Error::corrupt("cached conversion identity is corrupt"));
             }
 
             if !claimed {

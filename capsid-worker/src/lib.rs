@@ -27,11 +27,14 @@ use capsid_attempt::{
     network::NetworkOptions,
 };
 use capsid_checkpoint::{self as checkpoint, keys::ensure_host_key, ledger};
-use capsid_core::{files, len_u64, procfs, units::GIB};
+use capsid_core::{
+    files, len_u64, procfs,
+    units::{GIB, MIB},
+};
 use capsid_egress_authority::Source;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{StateRoot, StorageOptions};
+use capsid_host::{DiskSpace, StateRoot, StorageOptions};
 use capsid_model::{
     AttemptId, InstanceId, InstanceSpec, Runtime, RuntimeMode, checkpoint::Compatibility,
     time::BootId,
@@ -43,7 +46,7 @@ use capsid_placement::{
 };
 use capsid_runtime::{Drivers, gpu::Options};
 use capsid_worker_journal::WorkerJournal;
-use rustix::{fs::statvfs, process};
+use rustix::process;
 
 use crate::{admission::Admission, gpu::Monitor, sleeping_ports::SleepingPorts};
 pub use crate::{
@@ -53,6 +56,21 @@ pub use crate::{
     launch::validate_image,
     retention::admit_metadata,
     sleeping_ports::Sleepers,
+};
+
+const TIB: u64 = 1024 * GIB;
+
+// What a worker that only pretends to run its sandboxes has room for.
+const SIMULATED_CAPACITY: Capacity = Capacity {
+    logical_cpus: 256,
+    vcpus: 1024,
+    memory_total_mib: TIB / MIB,
+    memory_available_mib: TIB / MIB,
+    storage_total_bytes: 16 * TIB,
+    storage_available_bytes: 16 * TIB,
+    checkpoint_total_bytes: 4 * TIB,
+    checkpoint_free_bytes: 4 * TIB,
+    gpus: Vec::new(),
 };
 
 // Where a node keeps its state and how it runs instances.
@@ -149,19 +167,6 @@ pub struct Worker {
     sleeping_ports: SleepingPorts,
 }
 
-// What a worker that only pretends to run its sandboxes has room for.
-const SIMULATED_CAPACITY: Capacity = Capacity {
-    logical_cpus: 256,
-    vcpus: 1024,
-    memory_total_mib: 1024 * 1024,
-    memory_available_mib: 1024 * 1024,
-    storage_total_bytes: 16 * 1024 * GIB,
-    storage_available_bytes: 16 * 1024 * GIB,
-    checkpoint_total_bytes: 4 * 1024 * GIB,
-    checkpoint_free_bytes: 4 * 1024 * GIB,
-    gpus: Vec::new(),
-};
-
 impl Worker {
     pub fn keys(&self) -> &dyn Keys {
         &*self.keys
@@ -257,15 +262,15 @@ impl Worker {
         }
 
         let memory = procfs::meminfo()?;
-        let filesystem = statvfs(&*self.root)?;
+        let disk = DiskSpace::of(&self.root)?;
         let checkpoints = ledger::room(&self.root)?;
         Ok(Capacity {
             logical_cpus: thread::available_parallelism()?.get(),
             vcpus: self.vcpus()?,
             memory_total_mib: memory.total_mib,
             memory_available_mib: memory.available_mib,
-            storage_total_bytes: filesystem.f_blocks.saturating_mul(filesystem.f_frsize),
-            storage_available_bytes: filesystem.f_bavail.saturating_mul(filesystem.f_frsize),
+            storage_total_bytes: disk.total_bytes,
+            storage_available_bytes: disk.available_bytes,
             checkpoint_total_bytes: checkpoints.total,
             checkpoint_free_bytes: checkpoints.free,
             gpus: self.gpus()?,

@@ -5,7 +5,7 @@ use std::{
     fs::{self, DirBuilder, File},
     io::{self, ErrorKind},
     num::NonZero,
-    os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt},
+    os::unix::fs::{DirBuilderExt as _, PermissionsExt},
     path::{Path, PathBuf},
     result,
     time::{Duration, Instant, SystemTime},
@@ -464,9 +464,6 @@ fn drop_unused_opened(snapshot: &Path) -> Result<()> {
     Ok(())
 }
 
-// The unit of `st_blocks`.
-const BLOCK_BYTES: u64 = 512;
-
 // Blocks taken by a snapshot's opened copy.
 fn opened_bytes(snapshot: &Path) -> Result<u64> {
     let mut bytes = 0_u64;
@@ -476,7 +473,7 @@ fn opened_bytes(snapshot: &Path) -> Result<u64> {
     for entry in entries {
         // The copy may be swept while this counts.
         if let Some(metadata) = entry?.metadata().ignore_not_found()? {
-            bytes = bytes.saturating_add(metadata.blocks().saturating_mul(BLOCK_BYTES));
+            bytes = bytes.saturating_add(capsid_host::allocated(&metadata));
         }
     }
     Ok(bytes)
@@ -729,7 +726,7 @@ fn make_room(state: &StateRoot, needed: u64, free: u64) -> Result<()> {
     let mut total: u64 = snapshots.iter().map(|stored| stored.bytes).sum();
     let budget = free.saturating_add(total) / DISK_SHARE;
     if needed > budget {
-        return Err(Error::quota_exceeded(
+        return Err(Error::storage_full(
             "the disk has no room for a snapshot of this guest",
         ));
     }
@@ -747,7 +744,7 @@ fn make_room(state: &StateRoot, needed: u64, free: u64) -> Result<()> {
     }
 
     if total.saturating_add(needed) > budget {
-        return Err(Error::quota_exceeded(
+        return Err(Error::storage_full(
             "the snapshots that could make room are in use",
         ));
     }

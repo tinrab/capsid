@@ -1,6 +1,5 @@
 use std::{
     collections::{HashSet, VecDeque},
-    ffi::OsStr,
     fs::{self, File, Metadata},
     io::{self, Write},
     os::unix::fs::{MetadataExt, PermissionsExt},
@@ -10,19 +9,18 @@ use std::{
 };
 
 use capsid_core::{
-    Category, IgnoreNotFound, files,
-    units::{GIB, MINUTE_MS},
+    IgnoreNotFound, files,
+    units::{GIB, KIB, MINUTE_MS},
 };
 use capsid_error::{Error, Result};
-use capsid_host::{FileLock, IMAGE_MANIFEST, ProcessOnBoot, StateRoot};
+use capsid_host::{DiskSpace, Entries, FileLock, IMAGE_MANIFEST, ProcessOnBoot, StateRoot};
 use capsid_model::{
     AttemptId, PreparationId, TransferId,
     image::ObjectSpec,
     time::{BootId, UnixMillis},
     versions,
 };
-use capsid_protocol::ContentDigest;
-use rustix::fs::statvfs;
+use capsid_protocol::{ContentDigest, HexDigest};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -31,20 +29,21 @@ use crate::image::{self, MAX_MANIFEST_BYTES};
 // The default limit is half of the filesystem, and at least this.
 const MIN_DEFAULT_LIMIT_BYTES: u64 = 8 * GIB;
 
+// 1 PiB.
 const MAX_LIMIT_BYTES: u64 = 1024 * 1024 * GIB;
 
 // An unpacked image of a VM or the archive of a container image.
 const MAX_OBJECT_BYTES: u64 = 64 * GIB;
 
 // How long an interrupted copy waits to be resumed.
-const PARTIAL_RETENTION: Duration = Duration::from_hours(24);
+const PARTIAL_GRACE: Duration = Duration::from_hours(24);
 
 // A writer that makes progress renews its lease this often.
 pub const RENEW_INTERVAL: Duration = Duration::from_secs(20);
 
-const TRANSFER_RETENTION_MS: u64 = MINUTE_MS;
+const TRANSFER_TTL_MS: u64 = MINUTE_MS;
 
-const UPLOAD_DEADLINE_MS: u64 = 120_000;
+const UPLOAD_TIMEOUT_MS: u64 = 2 * MINUTE_MS;
 
 const MAX_LEASES: usize = 4096;
 
@@ -55,7 +54,7 @@ const MAX_PREPARATION_OBJECTS: usize = 385;
 
 const MAX_TRANSFER_OBJECTS: usize = 4;
 
-const BLOCK_BYTES: u64 = 4096;
+const BLOCK_BYTES: u64 = 4 * KIB;
 
 const LEASE_RECORD: &str = "record.json";
 
@@ -98,6 +97,7 @@ pub struct Roots {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ManifestSpec {
     pub digest: ContentDigest,
 
@@ -122,7 +122,7 @@ impl WriterKind {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum LeaseState {
     Writing {
         owner: ProcessOnBoot,
@@ -136,6 +136,7 @@ enum LeaseState {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CacheLease {
     transfer: TransferId,
     objects: Vec<ObjectSpec>,
@@ -164,6 +165,7 @@ impl CacheLease {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Config {
     schema_version: u32,
     limit_bytes: u64,
@@ -172,6 +174,7 @@ struct Config {
 capsid_host::versioned!(Config => versions::ARTIFACT_CACHE);
 
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TransferReceipt {
     pub transfer: TransferId,
 
@@ -283,11 +286,13 @@ impl ArtifactCache {
             ..Roots::default()
         };
         guard.protect(&mut roots)?;
-        let needed: u64 = objects
-            .iter()
-            .filter(|object| !self.root.artifact(&object.digest).exists())
-            .map(|object| charged(object.bytes))
-            .sum();
+        let mut needed = 0;
+        for object in objects {
+            if !self.root.artifact(&object.digest).try_exists()? {
+                needed += charged(object.bytes);
+            }
+        }
+
         let full = |guard: &CacheLock| -> Result<bool> {
             let usage = guard.usage()?;
             Ok(usage
@@ -332,15 +337,8 @@ impl ArtifactCache {
 
     fn cached_images(&self) -> Result<Vec<CachedImage>> {
         let mut images = Vec::new();
-        for entry in fs::read_dir(self.root.images())? {
-            let path = entry?.path();
-            let Some(id) = path
-                .file_name()
-                .and_then(OsStr::to_str)
-                .and_then(|name| ContentDigest::from_hex(name).ok())
-            else {
-                continue;
-            };
+        for (HexDigest(id), path) in capsid_host::named_entries(&self.root.images(), Entries::Skip)?
+        {
             let manifest = image::read_manifest(&path.join(IMAGE_MANIFEST))?;
             images.push(CachedImage {
                 used: fs::metadata(path.join(IMAGE_MANIFEST))?.modified()?,
@@ -387,7 +385,7 @@ impl ArtifactCache {
         let path = self.root.artifact(&object.digest);
         match fs::symlink_metadata(&path).ignore_not_found()? {
             Some(metadata) if metadata.is_file() && metadata.len() == object.bytes => {}
-            Some(_) => return Err(Error::internal("cached artifact type or size mismatch")),
+            Some(_) => return Err(Error::corrupt("cached artifact type or size mismatch")),
             None => return Ok(None),
         }
 
@@ -395,7 +393,7 @@ impl ArtifactCache {
             guard.reserve_writer(transfer, vec![object.clone()], None, WriterKind::Transfer)?;
         drop(guard);
         if ContentDigest::read(File::open(path)?)? != object.digest {
-            return Err(Error::internal("cached artifact checksum mismatch"));
+            return Err(Error::corrupt("cached artifact checksum mismatch"));
         }
         Ok(Some(writer))
     }
@@ -411,10 +409,7 @@ impl CacheLock {
     ) -> Result<Writer> {
         self.reap()?;
         if self.leases()?.len() >= MAX_LEASES {
-            return Err(Error::failure(
-                Category::StorageFull,
-                "cache transfer receipt limit reached",
-            ));
+            return Err(Error::storage_full("cache transfer receipt limit reached"));
         }
 
         dedup_objects(&mut objects)?;
@@ -435,12 +430,12 @@ impl CacheLock {
             manifest,
             state: LeaseState::Writing {
                 owner: ProcessOnBoot::current()?,
-                deadline: UnixMillis::now().after(UPLOAD_DEADLINE_MS),
+                deadline: UnixMillis::now().after(UPLOAD_TIMEOUT_MS),
                 writer: kind,
             },
         };
         let usage = self.usage()?;
-        let added = self.remaining(&lease);
+        let added = self.remaining(&lease)?;
         if (added.bytes > 0
             && usage
                 .used_bytes
@@ -454,13 +449,10 @@ impl CacheLock {
                     .saturating_add(added.objects)
                     > MAX_OBJECTS)
         {
-            return Err(Error::failure(
-                Category::StorageFull,
-                format!(
-                    "cache quota exhausted: {} bytes stored, {} reserved, {} requested, limit {}",
-                    usage.used_bytes, usage.reserved_bytes, added.bytes, usage.limit_bytes
-                ),
-            ));
+            return Err(Error::storage_full(format!(
+                "cache quota exhausted: {} bytes stored, {} reserved, {} requested, limit {}",
+                usage.used_bytes, usage.reserved_bytes, added.bytes, usage.limit_bytes
+            )));
         }
 
         let leases = self.cache.root.cache().leases();
@@ -489,17 +481,9 @@ impl CacheLock {
 
     fn leases(&self) -> Result<Vec<(PathBuf, CacheLease)>> {
         let mut leases = Vec::new();
-        for entry in fs::read_dir(self.cache.root.cache().leases())? {
-            let entry = entry?;
-            if entry
-                .file_name()
-                .to_str()
-                .is_none_or(|name| Uuid::parse_str(name).is_err())
-            {
-                return Err(Error::internal("unexpected cache lease directory"));
-            }
-
-            let directory = entry.path();
+        for (_, directory) in
+            capsid_host::named_entries::<Uuid>(&self.cache.root.cache().leases(), Entries::Strict)?
+        {
             match capsid_host::read_json_optional(&directory.join(LEASE_RECORD))? {
                 Some(lease) => leases.push((directory, lease)),
                 // Reservation records are committed under this lock before a writer
@@ -521,7 +505,7 @@ impl CacheLock {
 
         for (_, path, metadata) in self.partials()? {
             let idle = metadata.modified()?.elapsed().unwrap_or_default();
-            if idle > PARTIAL_RETENTION && capsid_host::try_lock_file(&path)?.is_some() {
+            if idle > PARTIAL_GRACE && capsid_host::try_lock_file(&path)?.is_some() {
                 fs::remove_file(path).ignore_not_found()?;
             }
         }
@@ -530,42 +514,43 @@ impl CacheLock {
 
     fn partials(&self) -> Result<Vec<(ContentDigest, PathBuf, Metadata)>> {
         let mut partials = Vec::new();
-        for entry in fs::read_dir(self.cache.root.cache().partial())? {
-            let entry = entry?;
-            let digest = entry
-                .file_name()
-                .to_str()
-                .and_then(|name| ContentDigest::from_hex(name).ok())
-                .ok_or_else(|| Error::internal("unexpected file among partial cache objects"))?;
+        for (HexDigest(digest), path) in
+            capsid_host::named_entries(&self.cache.root.cache().partial(), Entries::Strict)?
+        {
             // A copy that ends now takes its file away.
-            if let Some(metadata) = entry.metadata().ignore_not_found()? {
-                partials.push((digest, entry.path(), metadata));
+            if let Some(metadata) = fs::symlink_metadata(&path).ignore_not_found()? {
+                partials.push((digest, path, metadata));
             }
         }
         Ok(partials)
     }
 
-    fn remaining(&self, lease: &CacheLease) -> Reservation {
+    fn remaining(&self, lease: &CacheLease) -> Result<Reservation> {
         if !matches!(lease.state, LeaseState::Writing { .. }) {
-            return Reservation::default();
+            return Ok(Reservation::default());
         }
 
         let mut bytes = 0u64;
         let mut objects = 0usize;
         for object in &lease.objects {
-            if !self.cache.root.artifact(&object.digest).exists() {
+            if !self.cache.root.artifact(&object.digest).try_exists()? {
                 bytes = bytes.saturating_add(charged(object.bytes));
                 objects += 1;
             }
         }
 
         if let Some(manifest) = &lease.manifest
-            && !self.cache.root.image(&manifest.digest).manifest().exists()
+            && !self
+                .cache
+                .root
+                .image(&manifest.digest)
+                .manifest()
+                .try_exists()?
         {
             bytes = bytes.saturating_add(charged(manifest.bytes));
             objects += 1;
         }
-        Reservation { bytes, objects }
+        Ok(Reservation { bytes, objects })
     }
 
     pub fn usage(&self) -> Result<Usage> {
@@ -574,28 +559,17 @@ impl CacheLock {
         let mut inodes = HashSet::new();
         let mut used = 0u64;
         for (parent, nested) in [(root.artifacts(), false), (root.images(), true)] {
-            for entry in fs::read_dir(parent)? {
-                let entry = entry?;
-                if entry
-                    .file_name()
-                    .to_str()
-                    .is_none_or(|name| ContentDigest::from_hex(name).is_err())
-                {
-                    continue;
-                }
-
+            for (_, path) in capsid_host::named_entries::<HexDigest>(&parent, Entries::Skip)? {
                 // An image is a directory of hard links to artifacts and its manifest.
                 let files = if nested {
-                    fs::read_dir(entry.path())?
-                        .map(|entry| entry.map(|entry| entry.path()))
-                        .collect::<io::Result<Vec<_>>>()?
+                    capsid_host::sorted_entries(&path)?
                 } else {
-                    vec![entry.path()]
+                    vec![path]
                 };
                 for path in files {
                     let metadata = fs::symlink_metadata(path)?;
                     if !metadata.is_file() {
-                        return Err(Error::internal("cache contains an unexpected file type"));
+                        return Err(Error::corrupt("cache contains an unexpected file type"));
                     }
                     if inodes.insert((metadata.dev(), metadata.ino())) {
                         used = used.saturating_add(charged(metadata.len()));
@@ -625,15 +599,13 @@ impl CacheLock {
             }
         }
 
-        let reserved = leases
-            .iter()
-            .fold(Reservation::default(), |total, (_, lease)| {
-                let item = self.remaining(lease);
-                Reservation {
-                    bytes: total.bytes.saturating_add(item.bytes),
-                    objects: total.objects.saturating_add(item.objects),
-                }
-            });
+        let mut reserved = Reservation::default();
+        for (_, lease) in &leases {
+            let item = self.remaining(lease)?;
+            reserved.bytes = reserved.bytes.saturating_add(item.bytes);
+            reserved.objects = reserved.objects.saturating_add(item.objects);
+        }
+
         Ok(Usage {
             limit_bytes: config.limit_bytes,
             used_bytes: used,
@@ -655,8 +627,7 @@ impl CacheLock {
 }
 
 fn default_limit(root: &StateRoot) -> Result<u64> {
-    let space = statvfs(&**root)?;
-    let half = space.f_blocks.saturating_mul(space.f_frsize) / 2;
+    let half = DiskSpace::of(root)?.total_bytes / 2;
     Ok(half.clamp(MIN_DEFAULT_LIMIT_BYTES, MAX_LIMIT_BYTES))
 }
 
@@ -732,7 +703,7 @@ impl Writer {
         let record = self.staging()?.join(LEASE_RECORD);
         let (_guard, mut lease) = self.live_lease()?;
         if let LeaseState::Writing { deadline, .. } = &mut lease.state {
-            *deadline = UnixMillis::now().after(UPLOAD_DEADLINE_MS);
+            *deadline = UnixMillis::now().after(UPLOAD_TIMEOUT_MS);
         }
         Ok(capsid_host::atomic_json(&record, &lease)?)
     }
@@ -771,11 +742,9 @@ impl Writer {
         }
 
         let target = self.cache.root.image(id);
-        if target.exists() {
+        if target.try_exists()? {
             if ContentDigest::of(&image::read_manifest(&target.manifest())?) != *id {
-                return Err(Error::internal(
-                    "cached prepared manifest checksum mismatch",
-                ));
+                return Err(Error::corrupt("cached prepared manifest checksum mismatch"));
             }
 
             fs::remove_dir_all(staging)?;
@@ -817,7 +786,7 @@ impl Writer {
                 if existing.metadata()?.len() != object.bytes
                     || ContentDigest::read(&mut existing)? != object.digest
                 {
-                    return Err(Error::internal("existing cache artifact is corrupt"));
+                    return Err(Error::corrupt("existing cache artifact is corrupt"));
                 }
             }
             Err(error) => return Err(error.into()),
@@ -831,7 +800,7 @@ impl Writer {
     pub fn finish(mut self) -> Result<TransferReceipt> {
         let record = self.staging()?.join(LEASE_RECORD);
         let (_guard, mut lease) = self.live_lease()?;
-        let expires_at = UnixMillis::now().after(TRANSFER_RETENTION_MS);
+        let expires_at = UnixMillis::now().after(TRANSFER_TTL_MS);
         lease.state = LeaseState::Ready { expires_at };
         capsid_host::atomic_json(&record, &lease)?;
         self.active.take();

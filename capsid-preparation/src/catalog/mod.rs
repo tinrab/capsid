@@ -80,13 +80,13 @@ impl Controller {
         })
     }
 
-    pub(crate) fn require_assets(&self) -> Result<()> {
-        if self.assets.is_none() {
-            return Err(Error::internal(
-                "image acquisition needs a guest asset bundle; configure the daemon with --guest-assets",
-            ));
-        }
-        Ok(())
+    // The guest assets, which `user` can't do without.
+    pub(crate) fn assets(&self, user: &str) -> Result<&Assets> {
+        self.assets.as_ref().ok_or_else(|| {
+            Error::unsupported(format!(
+                "{user} needs a guest asset bundle; configure the daemon with --guest-assets"
+            ))
+        })
     }
 
     pub fn import(&mut self, project: ProjectId, request: ImportRequest) -> Result<Preparation> {
@@ -105,12 +105,7 @@ impl Controller {
         runtime: Runtime,
         request_id: RequestId,
     ) -> Result<Preparation> {
-        let assets = self.assets.as_ref().ok_or_else(|| {
-            Error::internal(format!(
-                "{} needs a guest asset bundle; configure the daemon with --guest-assets",
-                image.user()
-            ))
-        })?;
+        let assets = self.assets(image.user())?;
         let archive = match image {
             AssetImage::ScriptHost => assets.script_host.clone(),
             AssetImage::Build => assets.build.clone(),
@@ -176,11 +171,7 @@ impl Controller {
             return Ok(existing);
         }
 
-        let assets = self.assets.clone().ok_or_else(|| {
-            Error::internal(
-                "image import needs a guest asset bundle; configure the daemon with --guest-assets",
-            )
-        })?;
+        let assets = self.assets("image import")?.clone();
         check_source(&self.root.artifact(&request.archive), request.runtime)?;
         // This transport key avoids repeated conversion of identical uploads.
         // The resulting OCI manifest digest remains the semantic image identity.

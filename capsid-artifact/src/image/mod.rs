@@ -6,7 +6,7 @@ use std::{
     path::Path,
 };
 
-use capsid_core::len_u64;
+use capsid_core::{len_u64, units::KIB};
 use capsid_error::{ImageError, Result};
 use capsid_host::{IMAGE_MANIFEST, StateRoot};
 use capsid_model::{ARCHITECTURE, Runtime, image::ObjectSpec, versions};
@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ManifestSpec, Writer};
 
-pub const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
+pub const MAX_MANIFEST_BYTES: u64 = 64 * KIB;
 
 fn io_error(path: &Path) -> impl FnOnce(io::Error) -> ImageError + '_ {
     move |source| ImageError::Io {
@@ -283,7 +283,7 @@ pub fn import_manifest(
 ) -> Result<()> {
     let manifest = transport_manifest(id, bytes)?;
     let destination = root.image(id);
-    if destination.exists() {
+    if destination.try_exists()? {
         let path = destination.manifest();
         if ContentDigest::of(&read_manifest_file(&path)?) != *id {
             return Err(ImageError::ManifestDigest.into());
@@ -298,9 +298,9 @@ pub fn import_manifest(
         fs::create_dir(&staging).map_err(io_error(&staging))?;
         for artifact in manifest.artifacts() {
             let target = staging.join(&artifact.path);
-            if !target.exists() {
+            if !target.try_exists().map_err(io_error(&target))? {
                 let source = root.artifact(&artifact.digest);
-                fs::hard_link(&source, target).map_err(io_error(&source))?;
+                fs::hard_link(&source, &target).map_err(io_error(&source))?;
             }
         }
 

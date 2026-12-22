@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File, OpenOptions},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -28,7 +28,7 @@ pub fn allocate(path: &Path, bytes: u64) -> Result<File> {
 pub fn reserve(file: &File, bytes: u64, what: &'static str) -> Result<()> {
     fallocate(file, FallocateFlags::empty(), 0, bytes)?;
     file.sync_all()?;
-    if file.metadata()?.blocks().saturating_mul(512) < bytes {
+    if capsid_host::allocated(&file.metadata()?) < bytes {
         return Err(Error::internal(format!(
             "{what} did not retain its full physical allocation"
         )));
@@ -44,9 +44,13 @@ pub fn allocated_bytes(paths: &[PathBuf]) -> Result<u64> {
     for path in paths {
         match fs::symlink_metadata(path).ignore_not_found()? {
             Some(metadata) if metadata.is_file() => {
-                allocated = allocated.saturating_add(metadata.blocks().saturating_mul(512));
+                allocated = allocated.saturating_add(capsid_host::allocated(&metadata));
             }
-            Some(_) => return Err(Error::internal("disk staging is not a regular file")),
+            Some(_) => {
+                return Err(Error::corrupt(
+                    "the backing of a disk is not a regular file",
+                ));
+            }
             None => {}
         }
     }

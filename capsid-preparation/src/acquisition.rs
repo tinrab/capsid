@@ -56,7 +56,7 @@ pub fn select(
                 ));
             }
 
-            images.require_assets()?;
+            images.assets("image acquisition")?;
             return Ok(Selection::Pending(RunSource::Registry {
                 reference: image.parse()?,
                 pull_request,

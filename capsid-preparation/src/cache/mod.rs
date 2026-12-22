@@ -44,14 +44,12 @@ impl Conversion {
         if record.conversion.as_ref() != Some(key)
             || &ConversionKey::create(&record.manifest, &record.assets)? != key
         {
-            return Err(Error::internal("cached conversion identity is corrupt"));
+            return Err(Error::corrupt("cached conversion identity is corrupt"));
         }
 
         let manifest = root.image(&record.id).manifest();
         if ContentDigest::of(&image::read_manifest(&manifest)?) != record.id {
-            return Err(Error::internal(
-                "cached prepared manifest checksum mismatch",
-            ));
+            return Err(Error::corrupt("cached prepared manifest checksum mismatch"));
         }
 
         PreparedImage::load(&manifest)?;

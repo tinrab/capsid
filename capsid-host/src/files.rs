@@ -191,7 +191,12 @@ pub fn cloned_bytes(source: &Path, directory: &Path) -> Result<u64> {
     if share_extents(&source, &probe)? {
         return Ok(0);
     }
-    Ok(source.metadata()?.blocks() * BLOCK_BYTES)
+    Ok(allocated(&source.metadata()?))
+}
+
+// The bytes a file takes on disk, without its holes.
+pub fn allocated(metadata: &Metadata) -> u64 {
+    metadata.blocks().saturating_mul(BLOCK_BYTES)
 }
 
 pub fn sync_directory(path: impl AsRef<Path>) -> io::Result<()> {

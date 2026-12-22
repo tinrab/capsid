@@ -138,7 +138,7 @@ impl Puller {
             return Ok(old);
         }
 
-        images.require_assets()?;
+        images.assets("image acquisition")?;
         admit(
             "registry pull queue",
             MAX_QUEUED,
