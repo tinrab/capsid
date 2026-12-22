@@ -21,8 +21,8 @@ use crate::{
 
 pub use self::claims::PoolAccess;
 pub(crate) use self::{
-    claims::{access, arm, delivered_secrets, observe_lease, owning_member},
-    members::{by_worker, launch_source, pool as member_pool, retire, waiting},
+    claims::{access, arm, delivered_secrets, get_owning_member, observe_lease},
+    members::{count_by_worker, get_member_pool, get_waiting_member, launch_source, retire},
 };
 
 const UPDATE_POOL: &str = "UPDATE sandbox_pools SET name = ?2, record = ?3 WHERE id = ?1";

@@ -276,7 +276,7 @@ impl ControllerStore {
             });
         }
 
-        if let Some(member) = pools::owning_member(&self.connection, instance.id)? {
+        if let Some(member) = pools::get_owning_member(&self.connection, instance.id)? {
             return Ok(match member.state {
                 MemberState::Assigned { .. } => Blocker::Lease {
                     instance: instance.id,

@@ -22,7 +22,7 @@ use crate::{
 };
 
 // Children draw from their parent's budget, which the parent was charged for.
-const INSTANCES: &str = concat!(
+const LIST_INSTANCES: &str = concat!(
     "
     SELECT record FROM instances
     WHERE ",
@@ -33,7 +33,7 @@ const INSTANCES: &str = concat!(
 );
 
 // Replicas the controller has yet to create are already promised.
-const WORKLOADS: &str = concat!(
+const LIST_WORKLOADS: &str = concat!(
     "
     SELECT record FROM workload_records
     WHERE ",
@@ -42,7 +42,7 @@ const WORKLOADS: &str = concat!(
         AND id NOT IN (SELECT workload FROM guest_children)"
 );
 
-const RUNS: &str = concat!(
+const LIST_RUNS: &str = concat!(
     "
     SELECT record FROM run_intents
     WHERE ",
@@ -51,16 +51,16 @@ const RUNS: &str = concat!(
         AND request NOT IN (SELECT request FROM workload_launches)"
 );
 
-const VOLUMES: &str = concat!("SELECT record FROM volumes WHERE ", in_projects!("?1"));
+const LIST_VOLUMES: &str = concat!("SELECT record FROM volumes WHERE ", in_projects!("?1"));
 
-const BACKUPS: &str = concat!(
+const LIST_BACKUPS: &str = concat!(
     "
     SELECT record FROM volume_backups
     WHERE ",
     in_projects!("?1")
 );
 
-const CHECKPOINTS: &str = concat!(
+const LIST_CHECKPOINTS: &str = concat!(
     "
     SELECT record FROM checkpoints
     WHERE ",
@@ -157,7 +157,7 @@ pub(crate) fn gpus_by_kind(
 ) -> Result<BTreeMap<Kind, u64>> {
     let mut kinds = BTreeMap::new();
     for instance in
-        records::list::<Instance>(connection, INSTANCES, [Scope::Subtree(project).glob()])?
+        records::list::<Instance>(connection, LIST_INSTANCES, [Scope::Subtree(project).glob()])?
     {
         if Some(instance.id) == without {
             continue;
@@ -194,17 +194,17 @@ pub(crate) fn usage_except(
 
     let glob = &scope.glob();
 
-    for instance in records::list::<Instance>(connection, INSTANCES, [glob])? {
+    for instance in records::list::<Instance>(connection, LIST_INSTANCES, [glob])? {
         instance_usage(&mut usage, &instance);
     }
 
-    for intent in records::list::<RunIntent>(connection, RUNS, [glob])? {
+    for intent in records::list::<RunIntent>(connection, LIST_RUNS, [glob])? {
         if matches!(intent.state, run::State::Pending { .. }) && Some(intent.request_id) != launch {
             usage.add(&quota::replicas(&intent.run.launch, 1));
         }
     }
 
-    for workload in records::list::<Workload>(connection, WORKLOADS, [glob])? {
+    for workload in records::list::<Workload>(connection, LIST_WORKLOADS, [glob])? {
         for replica in &workload.replicas {
             if replica.state == workload::State::Pending && Some(replica.run_request) != launch {
                 let revision = find_revision(connection, replica.revision)?;
@@ -219,17 +219,17 @@ pub(crate) fn usage_except(
     usage.ledger_mib = ledgers::stored_mib(connection, scope)?;
     usage.bucket_mib = buckets::stored_mib(connection, scope)?;
 
-    for volume in records::list::<Volume>(connection, VOLUMES, [glob])? {
+    for volume in records::list::<Volume>(connection, LIST_VOLUMES, [glob])? {
         if !matches!(volume.state, volume::State::Removed | volume::State::Lost) {
             usage.disk_mib += volume.spec.size_mib;
         }
     }
 
-    for backup in records::list::<Backup>(connection, BACKUPS, [glob])? {
+    for backup in records::list::<Backup>(connection, LIST_BACKUPS, [glob])? {
         usage.snapshot_mib += backup.spec.size_mib;
     }
 
-    for checkpoint in records::list::<Checkpoint>(connection, CHECKPOINTS, [glob])? {
+    for checkpoint in records::list::<Checkpoint>(connection, LIST_CHECKPOINTS, [glob])? {
         let places = checkpoint.places();
         match (&checkpoint.state, &checkpoint.manifest) {
             (checkpoint::State::Deleted | checkpoint::State::Failed { .. }, _) => {}

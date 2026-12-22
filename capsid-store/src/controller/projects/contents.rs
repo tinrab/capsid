@@ -581,7 +581,8 @@ const LEFTOVERS: [&str; 19] = [
     "DELETE FROM faults WHERE project = ?1",
 ];
 
-const INSTANCES: &str = "SELECT record FROM instances WHERE project = ?1 AND state <> 'removed'";
+const LIST_PROJECT_INSTANCES: &str =
+    "SELECT record FROM instances WHERE project = ?1 AND state <> 'removed'";
 
 fn grantable() -> impl Iterator<Item = &'static Record> {
     CONTENTS
@@ -604,13 +605,6 @@ pub(crate) fn prune_grants(connection: &Connection, batch: u32) -> Result<()> {
         )?;
     }
     Ok(())
-}
-
-pub(crate) fn describe(held: &[Dependents]) -> String {
-    held.iter()
-        .map(|entry| format!("{} {}", entry.kind, entry.names.join(", ")))
-        .collect::<Vec<_>>()
-        .join("; ")
 }
 
 // What keeps the project from being removed.
@@ -706,7 +700,8 @@ pub(crate) fn purge(
 
 // An instance stops before it is removed.
 fn purge_instances(store: &mut ControllerStore, purge: &mut Purge) -> Result<()> {
-    let instances: Vec<Instance> = records::list(&store.connection, INSTANCES, [purge.project])?;
+    let instances: Vec<Instance> =
+        records::list(&store.connection, LIST_PROJECT_INSTANCES, [purge.project])?;
     for instance in instances {
         if instance.desired == DesiredState::Absent {
             continue;

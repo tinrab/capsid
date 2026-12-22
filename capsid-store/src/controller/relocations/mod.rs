@@ -220,7 +220,7 @@ fn check_movable(connection: &Connection, instance: &Instance) -> Result<()> {
 // operator, and so does a sandbox pinned to the worker.
 fn untried(connection: &Connection, instance: &Instance, cause: RequestId) -> Result<bool> {
     if instance.spec.placement.node.is_some()
-        || pools::owning_member(connection, instance.id)?.is_some()
+        || pools::get_owning_member(connection, instance.id)?.is_some()
         || functions::owning_runner(connection, instance.id)?.is_some()
         || records::exists(
             connection,

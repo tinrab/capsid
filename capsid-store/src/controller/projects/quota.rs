@@ -28,12 +28,12 @@ use crate::{
 // The percentage at which a budget is used up.
 const FULL: u128 = 100;
 
-const CHILD: &str = "
+const IS_CHILD: &str = "
     SELECT EXISTS(SELECT 1 FROM workload_launches l
         JOIN guest_children g ON g.workload = l.workload
         WHERE l.request = ?1)";
 
-const CHILD_INSTANCE: &str = "
+const IS_CHILD_INSTANCE: &str = "
     SELECT EXISTS(SELECT 1 FROM instances i
         JOIN workload_launches l ON l.request = i.creation_request
         JOIN guest_children g ON g.workload = l.workload
@@ -137,11 +137,11 @@ pub(crate) fn counts_running(instance: &Instance) -> bool {
 // A guest's children draw from their parent's budget, which was charged when
 // the parent started.
 pub(crate) fn is_child(connection: &Connection, launch: RequestId) -> Result<bool> {
-    records::exists(connection, CHILD, [launch])
+    records::exists(connection, IS_CHILD, [launch])
 }
 
 pub(crate) fn is_child_instance(connection: &Connection, instance: InstanceId) -> Result<bool> {
-    records::exists(connection, CHILD_INSTANCE, [instance])
+    records::exists(connection, IS_CHILD_INSTANCE, [instance])
 }
 
 // A budget that is used up.

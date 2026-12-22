@@ -19,7 +19,7 @@ use crate::{
         ControllerStore, instances, placement,
         pools::{
             check_budget, find,
-            members::{Supply, member, members, obstacle, update_member},
+            members::{Supply, find_member, list_members, obstacle, update_member},
         },
         projects::{self, quota},
     },
@@ -75,7 +75,7 @@ const DELETE_ENDED_CLAIMS: &str = "
 const INSERT_CLAIM: &str =
     "INSERT INTO pool_claims (request, id, pool, record) VALUES (?1, ?2, ?3, ?4)";
 
-pub(crate) fn list(connection: &Connection, pool: PoolId) -> Result<Vec<Claim>> {
+pub(crate) fn list_claims(connection: &Connection, pool: PoolId) -> Result<Vec<Claim>> {
     records::list(connection, LIST_CLAIMS, [pool])
 }
 
@@ -109,7 +109,7 @@ fn update_claim(connection: &Connection, claim: &Claim) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn owning_member(
+pub(crate) fn get_owning_member(
     connection: &Connection,
     instance: InstanceId,
 ) -> Result<Option<Member>> {
@@ -128,7 +128,7 @@ pub(crate) fn access(
     instance: InstanceId,
     access: PoolAccess,
 ) -> Result<()> {
-    let Some(owned) = owning_member(connection, instance)? else {
+    let Some(owned) = get_owning_member(connection, instance)? else {
         return Ok(());
     };
     let PoolAccess::Lease(now) = access else {
@@ -171,7 +171,7 @@ pub(crate) fn arm(connection: &Connection, instance: InstanceId) -> Result<Optio
     let Some(Member {
         state: MemberState::Assigned { claim },
         ..
-    }) = owning_member(connection, instance)?
+    }) = get_owning_member(connection, instance)?
     else {
         return Ok(None);
     };
@@ -215,7 +215,7 @@ pub(crate) fn observe_lease(
     let Some(Member {
         state: MemberState::Assigned { claim },
         ..
-    }) = owning_member(tx, instance)?
+    }) = get_owning_member(tx, instance)?
     else {
         return Ok(());
     };
@@ -272,7 +272,7 @@ fn retire_claim(tx: &Connection, claim: &mut Claim, reason: End) -> Result<()> {
 }
 
 fn retire_assigned(tx: &Connection, claim: &Claim, selection: &Selection) -> Result<()> {
-    let mut owned = member(tx, selection.member)?;
+    let mut owned = find_member(tx, selection.member)?;
     if owned.state
         != (MemberState::Assigned {
             claim: claim.request.request_id,
@@ -310,7 +310,7 @@ fn assign(
         return Ok(false);
     }
 
-    let live = members(connection, record.id)?;
+    let live = list_members(connection, record.id)?;
     if Supply::of(connection, &live)?.total > usize::from(record.spec.max_total) {
         return Ok(false);
     }
@@ -381,7 +381,7 @@ impl ControllerStore {
     }
 
     pub fn list_pool_claims(&self, pool: PoolId) -> Result<Vec<Claim>> {
-        list(&self.connection, pool)
+        list_claims(&self.connection, pool)
     }
 
     pub fn claim_pool(
@@ -588,7 +588,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let mut value = find_claim(&tx, self.scope, request.into())?;
         if let ClaimState::Retiring { selection, reason } = value.state.clone() {
-            if member(&tx, selection.member)?.state != MemberState::Removed {
+            if find_member(&tx, selection.member)?.state != MemberState::Removed {
                 return Ok(());
             }
 
@@ -613,7 +613,7 @@ pub(crate) fn awaited(connection: &Connection, record: &Pool) -> Result<usize> {
         return Ok(0);
     }
 
-    Ok(list(connection, record.id)?
+    Ok(list_claims(connection, record.id)?
         .iter()
         .filter(|claim| claim.state == ClaimState::Waiting)
         .count())

@@ -138,12 +138,12 @@ impl Fixture {
         self.store
             .observe_instance(instance.id, instance.attempt, running(), UnixMillis::now())?;
         self.store.observe_pool_member(member, MemberState::Ready)?;
-        let ready = members::member(&self.store.connection, member.run_request)?;
+        let ready = members::find_member(&self.store.connection, member.run_request)?;
         Ok((ready, self.store.find_instance(instance.id)?))
     }
 
     fn state(&self, member: &Member) -> Result<MemberState> {
-        Ok(members::member(&self.store.connection, member.run_request)?.state)
+        Ok(members::find_member(&self.store.connection, member.run_request)?.state)
     }
 
     fn claim_for(&mut self, request: ClaimRequest) -> Result<Claim> {
@@ -595,7 +595,7 @@ fn test_members_spread_over_the_workers() -> Result {
                 .scheduled(&workers),
         )?;
     }
-    let members = by_worker(&fixture.store.connection, fixture.pool.id)?;
+    let members = count_by_worker(&fixture.store.connection, fixture.pool.id)?;
     assert_eq!(members.into_values().collect::<Vec<_>>(), [2, 2]);
     Ok(())
 }

@@ -232,9 +232,9 @@ pub(crate) fn select(
         avoid,
         demand,
     } = subject.prepare(connection, Demand::from(spec), &spec.mounts, candidates)?;
-    let pool = pools::member_pool(connection, request)?;
+    let pool = pools::get_member_pool(connection, request)?;
     if let Some(pool) = pool {
-        inputs.siblings = Some(pools::by_worker(connection, pool)?);
+        inputs.siblings = Some(pools::count_by_worker(connection, pool)?);
     }
 
     let purpose = waiting::purpose(connection, request, &spec.name, now)?;
@@ -303,7 +303,7 @@ fn ending(connection: &Connection, inputs: &Inputs<'_>) -> Result<BTreeSet<Insta
             || instance.spec.lifetime_ms.is_some()
             || workloads::get_owner(connection, id)?.is_some_and(|workload| workload.job.is_some())
             || functions::owning_runner(connection, id)?.is_some()
-            || pools::owning_member(connection, id)?.is_some()
+            || pools::get_owning_member(connection, id)?.is_some()
         {
             ending.insert(id);
         }
@@ -410,7 +410,7 @@ pub(crate) fn displace(
     now: UnixMillis,
 ) -> Result<()> {
     let mut instance = instances::find(tx, victim)?;
-    if let Some(member) = pools::waiting(tx, victim)? {
+    if let Some(member) = pools::get_waiting_member(tx, victim)? {
         // The pool removes it, and its next member finds this worker held.
         pools::retire(tx, &member)?;
     } else if let Some(runner) = functions::idle(tx, victim)? {
@@ -833,7 +833,7 @@ fn standing(
     }
 
     if instance.desired == DesiredState::Running {
-        if pools::waiting(connection, instance.id)?.is_some() {
+        if pools::get_waiting_member(connection, instance.id)?.is_some() {
             return Ok(Standing::Yielding);
         }
 

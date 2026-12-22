@@ -17,7 +17,7 @@ pub use budgets::Enforced;
 pub use quota::Spent;
 
 use crate::{
-    controller::{ControllerStore, access, edge, oidc, profiles, tokens},
+    controller::{ControllerStore, access, bindings, edge, oidc, profiles, tokens},
     receipts::{self, RequestKind},
     scope::{Scope, in_projects},
 };
@@ -592,7 +592,7 @@ impl ControllerStore {
             return Err(StoreError::conflict(format!(
                 "project {} still holds {}; remove them or purge the project",
                 project.name,
-                contents::describe(&remaining)
+                bindings::described(&remaining)
             )));
         }
 

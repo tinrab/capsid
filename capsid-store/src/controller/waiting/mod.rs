@@ -427,7 +427,7 @@ pub(crate) fn purpose(
         }));
     }
 
-    if let Some(pool) = pools::member_pool(connection, request)? {
+    if let Some(pool) = pools::get_member_pool(connection, request)? {
         let class = if pools::has_waiting_claims(connection, pool)? {
             Class::Urgent
         } else {

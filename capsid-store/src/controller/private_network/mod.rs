@@ -76,7 +76,7 @@ const RELEASE_NAME: &str = "UPDATE private_networks SET name = NULL WHERE id = ?
 const UPDATE_PRIVATE_NETWORK: &str = "UPDATE private_networks SET record = ?2 WHERE id = ?1";
 
 // The live networks that import a service of the network ?1, by path.
-const IMPORTERS: &str = "
+const LIST_IMPORTERS: &str = "
     SELECT p.path || '/' || n.name FROM private_networks n
     JOIN projects p ON p.id = n.project
     WHERE n.name IS NOT NULL AND EXISTS (
@@ -882,7 +882,7 @@ impl ControllerStore {
     ) -> Result<Network> {
         let tx = self.connection.write()?;
         let network: Network = named::find_named(&tx, self.scope, target)?;
-        let importers: Vec<String> = records::values(&tx, IMPORTERS, [network.id])?;
+        let importers: Vec<String> = records::values(&tx, LIST_IMPORTERS, [network.id])?;
         if !importers.is_empty() {
             return Err(StoreError::conflict(format!(
                 "networks below import its services: {}",

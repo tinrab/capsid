@@ -74,7 +74,7 @@ impl Owner {
             return Ok(Self::new(project, kind, workload.id, workload.name, tags));
         }
 
-        if let Some(member) = pools::owning_member(connection, id)? {
+        if let Some(member) = pools::get_owning_member(connection, id)? {
             let name = pools::name(connection, member.pool)?;
             return Ok(Self::new(project, "pool", member.pool, name, tags));
         }

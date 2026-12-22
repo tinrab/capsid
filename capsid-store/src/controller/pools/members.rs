@@ -14,7 +14,7 @@ use crate::controller::{
     instances::get_intent,
     placement,
     pools::{
-        claims::{awaited, owning_member},
+        claims::{awaited, get_owning_member},
         find,
     },
     runs::OwnedLaunch,
@@ -38,7 +38,7 @@ const COUNT_LIVE_MEMBERS: &str =
 
 const INSERT_MEMBER: &str = "INSERT INTO pool_members (request, pool, record) VALUES (?1, ?2, ?3)";
 
-pub(crate) fn members(connection: &Connection, pool: PoolId) -> Result<Vec<Member>> {
+pub(crate) fn list_members(connection: &Connection, pool: PoolId) -> Result<Vec<Member>> {
     records::list(connection, LIST_MEMBERS, [pool])
 }
 
@@ -70,7 +70,7 @@ fn compare_member(connection: &Connection, old: &Member, next: &Member) -> Resul
     Ok(())
 }
 
-pub(crate) fn member(connection: &Connection, request: RequestId) -> Result<Member> {
+pub(crate) fn find_member(connection: &Connection, request: RequestId) -> Result<Member> {
     records::find(
         connection,
         MEMBER_BY_REQUEST,
@@ -100,26 +100,38 @@ fn outdated<'a>(record: &Pool, live: &'a [Member]) -> impl Iterator<Item = &'a M
         .filter(move |member| waits(member) && member.revision != revision)
 }
 
-pub(crate) fn worker(connection: &Connection, member: &Member) -> Result<Option<NodeId>> {
+pub(crate) fn get_member_worker(
+    connection: &Connection,
+    member: &Member,
+) -> Result<Option<NodeId>> {
     records::value(connection, MEMBER_WORKER, [member.run_request])
 }
 
 // The pool that a run starts a member of.
-pub(crate) fn pool(connection: &Connection, request: RequestId) -> Result<Option<PoolId>> {
+pub(crate) fn get_member_pool(
+    connection: &Connection,
+    request: RequestId,
+) -> Result<Option<PoolId>> {
     records::value(connection, MEMBER_POOL, [request])
 }
 
 // The waiting member that an instance is, which gives way to other work.
-pub(crate) fn waiting(connection: &Connection, instance: InstanceId) -> Result<Option<Member>> {
-    Ok(owning_member(connection, instance)?.filter(waits))
+pub(crate) fn get_waiting_member(
+    connection: &Connection,
+    instance: InstanceId,
+) -> Result<Option<Member>> {
+    Ok(get_owning_member(connection, instance)?.filter(waits))
 }
 
 // How many of a pool's members each worker has.
-pub(crate) fn by_worker(connection: &Connection, pool: PoolId) -> Result<BTreeMap<NodeId, usize>> {
+pub(crate) fn count_by_worker(
+    connection: &Connection,
+    pool: PoolId,
+) -> Result<BTreeMap<NodeId, usize>> {
     let mut counts = BTreeMap::new();
-    for member in members(connection, pool)? {
+    for member in list_members(connection, pool)? {
         if member.state != MemberState::Removed
-            && let Some(worker) = worker(connection, &member)?
+            && let Some(worker) = get_member_worker(connection, &member)?
         {
             *counts.entry(worker).or_default() += 1;
         }
@@ -148,7 +160,7 @@ impl Supply {
                 MemberState::Ready => supply.ready += 1,
                 MemberState::Assigned { .. } => supply.claimed += 1,
                 MemberState::Retiring => {
-                    if let Some(worker) = worker(connection, member)?
+                    if let Some(worker) = get_member_worker(connection, member)?
                         && failure::unavailable(connection, worker)?.is_some()
                     {
                         continue;
@@ -180,7 +192,7 @@ pub(crate) fn obstacle(connection: &Connection, record: &Pool) -> Result<String>
         return Ok("the pool is paused or being removed".to_owned());
     }
 
-    let live = members(connection, record.id)?;
+    let live = list_members(connection, record.id)?;
     let supply = Supply::of(connection, &live)?;
     if supply.available() == 0 && supply.total >= usize::from(record.spec.max_total) {
         return Ok(format!(
@@ -240,7 +252,7 @@ pub(crate) fn launch_source(
 
 impl ControllerStore {
     pub fn list_pool_members(&self, pool: PoolId) -> Result<Vec<Member>> {
-        members(&self.connection, pool)
+        list_members(&self.connection, pool)
     }
 
     // Starts the next member that the pool lacks.
@@ -261,7 +273,7 @@ impl ControllerStore {
             return Ok(None);
         }
 
-        let live = members(&tx, pool)?;
+        let live = list_members(&tx, pool)?;
         let supply = Supply::of(&tx, &live)?;
         let needed = supply.needed(&tx, &record)?;
         // A member of the new revision starts before an old one goes.
@@ -301,11 +313,11 @@ impl ControllerStore {
     pub fn trim_pool(&mut self, pool: PoolId) -> Result<()> {
         let tx = self.connection.write()?;
         let record = find(&tx, pool)?;
-        let live = members(&tx, pool)?;
+        let live = list_members(&tx, pool)?;
         let mut retired = Vec::new();
         let mut kept = Vec::new();
         for member in live.iter().filter(|member| waits(member)) {
-            let leaving = match worker(&tx, member)? {
+            let leaving = match get_member_worker(&tx, member)? {
                 Some(worker) => placement::leaving(&tx, worker)?,
                 None => false,
             };

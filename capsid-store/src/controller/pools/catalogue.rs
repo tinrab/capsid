@@ -99,7 +99,7 @@ impl ControllerStore {
             record.blocked = None;
             update_pool(&tx, &record, now)?;
             if request.recreate {
-                for member in members::members(&tx, record.id)? {
+                for member in members::list_members(&tx, record.id)? {
                     if matches!(member.state, MemberState::Starting | MemberState::Ready) {
                         members::retire(&tx, &member)?;
                     }
@@ -216,7 +216,7 @@ impl ControllerStore {
     pub fn inspect_pool(&self, target: impl Into<Target<PoolId>>) -> Result<Inspection> {
         let tx = self.connection.snapshot()?;
         let record: Pool = named::find_named(&tx, self.scope, target)?;
-        let members = members::members(&tx, record.id)?
+        let members = members::list_members(&tx, record.id)?
             .into_iter()
             .filter(|member| member.state != MemberState::Removed)
             .map(|member| {
@@ -227,7 +227,7 @@ impl ControllerStore {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let claims: Vec<_> = claims::list(&tx, record.id)?
+        let claims: Vec<_> = claims::list_claims(&tx, record.id)?
             .into_iter()
             .filter(|claim| !matches!(claim.state, ClaimState::Ended { .. }))
             .collect();
