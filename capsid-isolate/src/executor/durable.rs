@@ -517,7 +517,7 @@ impl Executor {
                             sent: sequence,
                             acknowledged,
                         };
-                        object.failure = Some(error.to_string());
+                        object.failure = Some(error.report().to_string());
                     }
                     Err(CommitError::Full(reason)) => {
                         object.failure = Some(reason);
