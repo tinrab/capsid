@@ -24,6 +24,7 @@ use uuid::Uuid;
 use crate::{
     controller::{
         ControllerStore,
+        bindings::{self, Bound},
         keyring::{current_project_key, project_key},
         pools,
         projects::{self, path_ids, quota},
@@ -65,132 +66,6 @@ const LIST_SECRETS: &str = concat!(
     WHERE ",
     in_scope!("?1"),
     " ORDER BY name"
-);
-
-// Whether a record binds the secret named ?2: a binding is the name, or the
-// name followed by `@` or `:`, under a `secrets` map or its `environment` and
-// `files` maps.
-macro_rules! binds {
-    () => {
-        "instr(record, ?2) > 0 AND EXISTS (SELECT 1 FROM json_tree(record) b
-            WHERE b.type = 'text'
-                AND (b.path GLOB '*.secrets' OR b.path GLOB '*.secrets.environment'
-                    OR b.path GLOB '*.secrets.files')
-                AND (b.atom = ?2 OR substr(b.atom, 1, length(?2) + 1) IN (?2 || '@', ?2 || ':')))"
-    };
-}
-
-// What still binds a secret, by kind: a query for up to ten records of the
-// project ?1 that bind the secret named ?2. Every revision of a live workload
-// counts, since a rollback can return to it.
-const USERS: [(&str, &str); 10] = [
-    (
-        "log sinks",
-        "SELECT json_extract(record, '$.url') FROM log_sinks
-        WHERE project = ?1 AND EXISTS (
-            SELECT 1 FROM json_each(record, '$.headers') WHERE value = ?2)
-        ORDER BY 1 LIMIT 10",
-    ),
-    (
-        "registry logins",
-        "SELECT registry FROM registry_logins WHERE project = ?1 AND secret = ?2
-        ORDER BY 1 LIMIT 10",
-    ),
-    (
-        "instances",
-        concat!(
-            "SELECT COALESCE(name, id) FROM instances
-            WHERE project = ?1 AND state <> 'removed' AND ",
-            binds!(),
-            " ORDER BY 1 LIMIT 10"
-        ),
-    ),
-    (
-        "pending runs",
-        concat!(
-            "SELECT COALESCE(name, request) FROM run_intents
-            WHERE project = ?1 AND json_extract(record, '$.state.kind') = 'pending'
-                AND ",
-            binds!(),
-            " ORDER BY 1 LIMIT 10"
-        ),
-    ),
-    (
-        "workloads",
-        concat!(
-            "SELECT DISTINCT COALESCE(w.name, w.id) FROM workloads w
-            JOIN workload_revisions r ON r.workload = w.id
-            WHERE w.project = ?1 AND w.state <> 'removed' AND r.id IN (
-                SELECT id FROM workload_revisions WHERE ",
-            binds!(),
-            ") ORDER BY 1 LIMIT 10"
-        ),
-    ),
-    (
-        "pools",
-        concat!(
-            "SELECT name FROM sandbox_pools
-            WHERE project = ?1 AND name IS NOT NULL AND ",
-            binds!(),
-            " ORDER BY 1 LIMIT 10"
-        ),
-    ),
-    (
-        "functions",
-        concat!(
-            "SELECT DISTINCT f.name FROM functions f
-            JOIN function_revisions r ON r.function = f.id
-            WHERE f.project = ?1 AND f.name IS NOT NULL AND r.rowid IN (
-                SELECT rowid FROM function_revisions WHERE ",
-            binds!(),
-            ") ORDER BY 1 LIMIT 10"
-        ),
-    ),
-    (
-        "durable classes",
-        concat!(
-            "SELECT COALESCE(name, id) FROM durable_classes
-            WHERE project = ?1 AND state <> 'removed' AND ",
-            binds!(),
-            " ORDER BY 1 LIMIT 10"
-        ),
-    ),
-    (
-        "scripts",
-        concat!(
-            "SELECT DISTINCT COALESCE(s.name, s.id) FROM scripts s
-            JOIN script_versions v ON v.script = s.id
-            WHERE s.project = ?1 AND s.state <> 'removed' AND v.rowid IN (
-                SELECT rowid FROM script_versions WHERE ",
-            binds!(),
-            ") ORDER BY 1 LIMIT 10"
-        ),
-    ),
-    (
-        "issuers",
-        "SELECT name FROM issuers
-        WHERE project = ?1 AND json_extract(record, '$.spec.admin_secret') = ?2
-        ORDER BY 1 LIMIT 10",
-    ),
-];
-
-// Egress brokers name a secret by its ID ?2, so a match in the record text is
-// a reference.
-const EGRESS_USERS: &str = "
-    SELECT c.name FROM egress_catalog c
-    JOIN egress_revisions r ON r.id = c.id AND r.revision = c.revision
-    WHERE c.project = ?1 AND c.name IS NOT NULL AND instr(r.record, ?2) > 0
-    ORDER BY 1 LIMIT 10";
-
-// The live services of the project ?1 whose current revision binds the
-// secret named ?2, in any way.
-const LIST_BINDING_SERVICES: &str = concat!(
-    "SELECT w.id FROM workloads w
-    JOIN workload_revisions r ON r.id = w.revision
-    WHERE w.project = ?1 AND w.state <> 'removed' AND w.job IS NULL AND r.id IN (
-        SELECT id FROM workload_revisions WHERE ",
-    binds!(),
-    ") ORDER BY w.id"
 );
 
 const DELETE_SECRET: &str = "DELETE FROM managed_secrets WHERE id = ?1";
@@ -417,77 +292,45 @@ fn bound(
     Ok((current.project, reference))
 }
 
-// What binds the secret, in its own project and, by path, in the projects
-// below that take it.
-fn users(connection: &Connection, secret: &SecretMetadata) -> Result<Vec<Dependents>> {
-    let id = secret.reference.id.to_string();
-    let mut users = binders(connection, secret.project, &secret.name, None)?;
-    let names: Vec<String> =
-        records::values(connection, EGRESS_USERS, params![secret.project, id])?;
-    if !names.is_empty() {
-        users.push(Dependents {
-            kind: "egress policies".to_owned(),
-            names,
-        });
-    }
+fn bound_by(secret: &SecretMetadata) -> Bound {
+    Bound::Secret(secret.reference.id)
+}
 
-    users.extend(heir_users(connection, secret)?);
+// What binds the secret in the projects below that take it, by path.
+fn heir_users(connection: &Connection, secret: &SecretMetadata) -> Result<Vec<Dependents>> {
+    let mut users = Vec::new();
+    for heir in heirs(connection, secret)? {
+        let path = projects::find(connection, heir)?.path;
+        for mut used in bindings::dependents(connection, heir, bound_by(secret))? {
+            for name in &mut used.names {
+                *name = format!("{path}/{name}");
+            }
+
+            users.push(used);
+        }
+    }
     Ok(users)
+}
+
+fn ensure_no_heir_uses(connection: &Connection, secret: &SecretMetadata) -> Result<()> {
+    let users = heir_users(connection, secret)?;
+    if users.is_empty() {
+        return Ok(());
+    }
+    Err(StoreError::conflict(format!(
+        "secret {} is still used below by {}",
+        secret.name,
+        bindings::described(&users)
+    )))
 }
 
 // The services below that restart when the secret they take changes.
 fn heir_services(connection: &Connection, secret: &SecretMetadata) -> Result<Vec<WorkloadId>> {
     let mut services = Vec::new();
     for heir in heirs(connection, secret)? {
-        services.extend(records::values::<WorkloadId>(
-            connection,
-            LIST_BINDING_SERVICES,
-            params![heir, secret.name],
-        )?);
+        services.extend(bindings::services(connection, heir, bound_by(secret))?);
     }
     Ok(services)
-}
-
-// What binds the secret in the projects below that take it.
-fn heir_users(connection: &Connection, secret: &SecretMetadata) -> Result<Vec<Dependents>> {
-    let mut users = Vec::new();
-    for heir in heirs(connection, secret)? {
-        let path = projects::find(connection, heir)?.path;
-        users.extend(binders(connection, heir, &secret.name, Some(&path))?);
-    }
-    Ok(users)
-}
-
-// The records of `project` that bind a secret by `name`, named by `path`
-// when the project is another than the secret's.
-fn binders(
-    connection: &Connection,
-    project: ProjectId,
-    name: &str,
-    path: Option<&str>,
-) -> Result<Vec<Dependents>> {
-    let mut users = Vec::new();
-    for (kind, query) in USERS {
-        let names: Vec<String> = records::values(connection, query, params![project, name])?;
-        if !names.is_empty() {
-            users.push(Dependents {
-                kind: kind.to_owned(),
-                names: match path {
-                    Some(path) => names.iter().map(|name| format!("{path}/{name}")).collect(),
-                    None => names,
-                },
-            });
-        }
-    }
-    Ok(users)
-}
-
-fn described(users: &[Dependents]) -> String {
-    users
-        .iter()
-        .map(|used| format!("{} {}", used.kind, used.names.join(", ")))
-        .collect::<Vec<_>>()
-        .join("; ")
 }
 
 // Drops the revisions past the newest `MAX_REVISIONS` that nothing names.
@@ -723,10 +566,9 @@ impl ControllerStore {
             RequestKind::ManagedSecret,
             request,
             &receipt,
-            wall,
+            now,
         )?;
-        let mut following: Vec<WorkloadId> =
-            records::values(&tx, LIST_BINDING_SERVICES, params![project, name])?;
+        let mut following = bindings::services(&tx, project, bound_by(&result))?;
         following.extend(heir_services(&tx, &result)?);
         restart_for_secret(&tx, &following, name, now)?;
         tx.secret_changed();
@@ -739,13 +581,8 @@ impl ControllerStore {
         let project = self.project();
         let tx = self.connection.write()?;
         let current = find(&tx, project, name)?;
-        let users = users(&tx, &current)?;
-        if !users.is_empty() {
-            return Err(StoreError::conflict(format!(
-                "secret {name} is still used by {}; remove them or bind another secret first",
-                described(&users)
-            )));
-        }
+        bindings::ensure_unused(&tx, project, bound_by(&current))?;
+        ensure_no_heir_uses(&tx, &current)?;
 
         let id = current.reference.id.to_string();
         records::execute(&tx, DELETE_REVISIONS, [&id])?;
@@ -771,13 +608,7 @@ impl ControllerStore {
         }
 
         if !shared {
-            let users = heir_users(&tx, &current)?;
-            if !users.is_empty() {
-                return Err(StoreError::conflict(format!(
-                    "secret {name} is still used below by {}",
-                    described(&users)
-                )));
-            }
+            ensure_no_heir_uses(&tx, &current)?;
         }
 
         current.shared = shared;
@@ -802,10 +633,9 @@ impl ControllerStore {
     pub fn inspect_secret(&self, name: &str) -> Result<SecretInspection> {
         let tx = self.connection.snapshot()?;
         let metadata = find(&tx, self.project(), name)?;
-        Ok(SecretInspection {
-            users: users(&tx, &metadata)?,
-            metadata,
-        })
+        let mut users = bindings::dependents(&tx, metadata.project, bound_by(&metadata))?;
+        users.extend(heir_users(&tx, &metadata)?);
+        Ok(SecretInspection { metadata, users })
     }
 
     pub(crate) fn resolve_secret(

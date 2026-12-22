@@ -339,16 +339,24 @@ pub(crate) fn dependents(
     Ok(dependents)
 }
 
-// What binds it in `project`, as text for a person, such as "instances web, db".
+fn described_each(dependents: &[Dependents]) -> Vec<String> {
+    dependents
+        .iter()
+        .map(|used| format!("{} {}", used.kind, used.names.join(", ")))
+        .collect()
+}
+
+// Dependents as text for a person, such as "instances web, db; pools warm".
+pub(crate) fn described(dependents: &[Dependents]) -> String {
+    described_each(dependents).join("; ")
+}
+
 pub(crate) fn users(
     connection: &Connection,
     project: ProjectId,
     bound: Bound,
 ) -> Result<Vec<String>> {
-    Ok(dependents(connection, project, bound)?
-        .iter()
-        .map(|used| format!("{} {}", used.kind, used.names.join(", ")))
-        .collect())
+    Ok(described_each(&dependents(connection, project, bound)?))
 }
 
 pub(crate) fn ensure_unused(

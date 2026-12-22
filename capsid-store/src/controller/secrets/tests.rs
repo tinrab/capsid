@@ -800,7 +800,7 @@ fn test_removal_names_every_kind_of_record_that_still_uses_a_secret() -> Result 
         )?;
         // Egress brokers name a secret by ID; the rest bind it by name.
         let record = if kind == "egress policies" {
-            serde_json::json!({ "secret": stored.reference })
+            serde_json::json!({ "definition": { "spec": { "secret": stored.reference } } })
         } else {
             serde_json::json!({ "spec": { "secrets": { "environment": { "TOKEN": "database" } } } })
         }
