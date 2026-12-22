@@ -2,8 +2,8 @@ use std::{cmp::Reverse, collections::BTreeMap};
 
 use capsid_database::{Result, StoreError};
 use capsid_model::{
-    AttemptId, DesiredState, Instance, InstanceId, ObservedState, OperationKind, ReplicaId,
-    RequestId,
+    AttemptId, DesiredState, Instance, InstanceId, ObservedState, OperationKind, PublishedPort,
+    ReplicaId, RequestId,
     placement::Blocked,
     restart::Phase,
     time::UnixMillis,
@@ -91,7 +91,7 @@ pub(crate) fn validate_template_change(
         ));
     }
 
-    if !capsid_model::PublishedPort::same_bindings(
+    if !PublishedPort::same_bindings(
         &current.launch.published_ports,
         &next.launch.published_ports,
     ) {

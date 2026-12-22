@@ -34,7 +34,7 @@ use crate::{
     scope::{Scope, in_scope},
 };
 
-const REVISION_ENVELOPE: &str = concat!(
+const GET_REVISION_ENVELOPE: &str = concat!(
     "
     SELECT s.project, r.generation, r.envelope FROM managed_secret_revisions r
     JOIN managed_secrets s ON s.id = r.secret
@@ -215,7 +215,7 @@ fn resolve(
 ) -> Result<Value> {
     let (project, generation, envelope) = records::row(
         connection,
-        REVISION_ENVELOPE,
+        GET_REVISION_ENVELOPE,
         params![reference.id.to_string(), reference.revision, scope.glob()],
         |row| {
             Ok((

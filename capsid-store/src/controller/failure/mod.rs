@@ -20,7 +20,7 @@ const LIST_INSTANCES_ON_WORKER: &str = "
     SELECT record FROM instances WHERE node = ?1 AND state <> 'removed' ORDER BY rowid";
 
 const LIST_VOLUMES_ON_WORKER: &str =
-    "SELECT record FROM volumes WHERE node = ?1 AND state != 'removed' ORDER BY rowid";
+    "SELECT record FROM volumes WHERE node = ?1 AND state <> 'removed' ORDER BY rowid";
 
 const LIST_PENDING_BACKUPS_ON_WORKER: &str = "
     SELECT record FROM volume_backups

@@ -205,6 +205,7 @@ named_enum! {
         DurableClass = "durable class",
         Durable = "durable sandbox",
         Script = "script",
+        ScriptVersion = "script version",
         PrivateNetwork = "private network",
         PrivateService = "private service",
         Hook = "hook",

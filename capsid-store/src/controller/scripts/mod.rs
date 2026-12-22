@@ -206,7 +206,7 @@ fn update_version(
             version.state.as_str(),
             records::encode(version)?
         ],
-        Resource::Script,
+        Resource::ScriptVersion,
         version.id.clone(),
     )?;
     let deployed = |version| Deployed {
@@ -230,7 +230,7 @@ fn find_version(connection: &Connection, script: ScriptId, id: &ContentDigest) -
         connection,
         GET_VERSION,
         params![script, id],
-        Resource::Script,
+        Resource::ScriptVersion,
         id.clone(),
     )
 }
@@ -241,7 +241,7 @@ fn find_modules(
     id: &ContentDigest,
 ) -> Result<Vec<Module>> {
     let encoded: String = records::value(connection, GET_MODULES, params![script, id])?
-        .ok_or_else(|| StoreError::missing(Resource::Script, id.to_string()))?;
+        .ok_or_else(|| StoreError::missing(Resource::ScriptVersion, id.to_string()))?;
     records::decode(&encoded)
 }
 
@@ -252,7 +252,7 @@ fn find_version_owner(
     id: &ContentDigest,
 ) -> Result<Script> {
     let script: ScriptId = records::value(connection, GET_VERSION_OWNER, params![id, project])?
-        .ok_or_else(|| StoreError::missing(Resource::Script, format!("version {id}")))?;
+        .ok_or_else(|| StoreError::missing(Resource::ScriptVersion, id.to_string()))?;
     named::find_id(connection, &script)
 }
 
