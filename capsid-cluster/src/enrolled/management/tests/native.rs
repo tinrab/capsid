@@ -15,7 +15,7 @@ use capsid_error::{self as error, Error};
 use capsid_host::{StateRoot, find_executable, systemd::Units};
 use capsid_model::{
     ClusterId, InstanceId, InstanceSpec, ObservedState, OperationKind, ProcessIdentity, RequestId,
-    RuntimeMode,
+    RuntimeMode, Valid,
     cluster::{Role, WorkerSession},
     execution::Delivery,
     time::UnixMillis,
@@ -199,14 +199,13 @@ fn begin(
     // This fixture drives the unfinished source adapter through the internal API.
     // Production agents continue omitting this capability.
     report.capabilities.insert(Capability::Management);
-    let request = protocol::Request {
+    let request = Valid::create(protocol::Request {
         instance: parent.id,
         expected_attempt: parent.attempt,
         request_id: RequestId::new(),
         action,
-        now: UnixMillis::now(),
-    };
-    let lease = source.begin_management(&request, &report)?;
+    })?;
+    let lease = source.begin_management(&request, &report, UnixMillis::now())?;
     sync(source, journal, delivery)?;
     Ok(lease.intent)
 }

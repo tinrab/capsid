@@ -754,10 +754,9 @@ async fn test_revoking_a_node_ends_its_open_and_pending_attachments_only() -> Re
 #[test]
 fn test_management_channel_requires_a_live_grant_and_never_authorizes_application_exec() -> Result {
     let mut f = Fixture::create()?;
-    let mut request = f.request();
+    let request = f.request()?;
     let now = UnixMillis::now();
-    request.now = now;
-    let lease = f.source.begin_management(&request, &f.report)?;
+    let lease = f.source.begin_management(&request, &f.report, now)?;
     let target = Target {
         project: ProjectId::DEFAULT,
         node: lease.node,

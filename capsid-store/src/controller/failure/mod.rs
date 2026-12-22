@@ -8,19 +8,21 @@ use capsid_model::{
 use rusqlite::{Connection, params};
 
 use crate::controller::{
-    ControllerStore, dispatch::departures, durables, instances, ledgers, metering, relocations,
-    saves, volumes::update_volume,
+    ControllerStore,
+    dispatch::departures,
+    durables, instances, ledgers, metering, relocations, saves,
+    volumes::{update_backup, update_volume},
 };
 
-const LOST: &str = "SELECT record FROM lost_workers WHERE node = ?1";
+const LOST_WORKER_BY_NODE: &str = "SELECT record FROM lost_workers WHERE node = ?1";
 
-const ON_WORKER: &str = "
+const LIST_INSTANCES_ON_WORKER: &str = "
     SELECT record FROM instances WHERE worker = ?1 AND state <> 'removed' ORDER BY rowid";
 
-const VOLUMES_ON_WORKER: &str =
+const LIST_VOLUMES_ON_WORKER: &str =
     "SELECT record FROM volumes WHERE worker = ?1 AND state != 'removed' ORDER BY rowid";
 
-const BACKUPS_ON_WORKER: &str = "
+const LIST_PENDING_BACKUPS_ON_WORKER: &str = "
     SELECT record FROM volume_backups
     WHERE state = 'creating' AND json_extract(record, '$.worker') = ?1";
 
@@ -39,10 +41,7 @@ const INSERT_LOST_WORKER: &str = "INSERT INTO lost_workers (node, record) VALUES
 
 const DELETE_WORKER_LOSS_BY_NODE: &str = "DELETE FROM worker_losses WHERE node = ?1";
 
-const FAIL_VOLUME_BACKUP: &str =
-    "UPDATE volume_backups SET state = 'failed', record = ?2 WHERE id = ?1";
-
-const DELETING_VOLUMES_ON_WORKER: &str =
+const LIST_DELETING_VOLUMES_ON_WORKER: &str =
     "SELECT record FROM volumes WHERE worker = ?1 AND state = 'deleting'";
 
 const LIST_WORKER_LOSSES: &str = "
@@ -67,7 +66,7 @@ pub(crate) fn unavailable(
     connection: &Connection,
     node: NodeId,
 ) -> Result<Option<failure::Retirement>> {
-    if let Some(worker) = records::get::<LostWorker>(connection, LOST, [node])? {
+    if let Some(worker) = records::get::<LostWorker>(connection, LOST_WORKER_BY_NODE, [node])? {
         return Ok(Some(failure::Retirement {
             node,
             incident: worker.request_id,
@@ -133,12 +132,12 @@ impl ControllerStore {
     ) -> Result<LostWorker> {
         self.advance_standbys(now)?;
         let tx = self.connection.write()?;
-        if let Some(record) = records::get::<LostWorker>(&tx, LOST, [node])? {
+        if let Some(record) = records::get::<LostWorker>(&tx, LOST_WORKER_BY_NODE, [node])? {
             return Ok(record);
         }
 
-        let instances: Vec<Instance> = records::list(&tx, ON_WORKER, [node])?;
-        let volumes: Vec<Volume> = records::list(&tx, VOLUMES_ON_WORKER, [node])?;
+        let instances: Vec<Instance> = records::list(&tx, LIST_INSTANCES_ON_WORKER, [node])?;
+        let volumes: Vec<Volume> = records::list(&tx, LIST_VOLUMES_ON_WORKER, [node])?;
         let record = LostWorker {
             node,
             request_id: request,
@@ -175,16 +174,13 @@ impl ControllerStore {
             update_volume(&tx, &volume, now)?;
         }
 
-        let backups: Vec<backup::Backup> = records::list(&tx, BACKUPS_ON_WORKER, [node])?;
+        let backups: Vec<backup::Backup> =
+            records::list(&tx, LIST_PENDING_BACKUPS_ON_WORKER, [node])?;
         for mut pending in backups {
             pending.state = backup::State::Failed {
                 reason: WORKER_LOST.into(),
             };
-            records::execute(
-                &tx,
-                FAIL_VOLUME_BACKUP,
-                params![pending.id, records::encode(&pending)?],
-            )?;
+            update_backup(&tx, &pending)?;
         }
 
         tx.commit()?;
@@ -199,7 +195,7 @@ impl ControllerStore {
         let lost = self.list_lost_workers()?;
         for worker in lost {
             let instances: Vec<Instance> =
-                records::list(&self.connection, ON_WORKER, [worker.node])?;
+                records::list(&self.connection, LIST_INSTANCES_ON_WORKER, [worker.node])?;
             for mut instance in instances {
                 // One that goes on from a save finds out by itself.
                 if saves::takeover::covered(&self.connection, &instance)? {
@@ -216,12 +212,7 @@ impl ControllerStore {
 
                 let observed = if instance.desired == DesiredState::Absent {
                     ObservedState::Removed
-                } else if matches!(
-                    instance.observed,
-                    ObservedState::Stopped { .. }
-                        | ObservedState::Failed { .. }
-                        | ObservedState::Removed
-                ) {
+                } else if instance.observed.ended() || instance.observed == ObservedState::Removed {
                     continue;
                 } else {
                     ObservedState::Failed {
@@ -235,8 +226,11 @@ impl ControllerStore {
                 }
             }
 
-            let deleting: Vec<Volume> =
-                records::list(&self.connection, DELETING_VOLUMES_ON_WORKER, [worker.node])?;
+            let deleting: Vec<Volume> = records::list(
+                &self.connection,
+                LIST_DELETING_VOLUMES_ON_WORKER,
+                [worker.node],
+            )?;
             if deleting.is_empty() {
                 continue;
             }

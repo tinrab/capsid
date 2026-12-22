@@ -28,23 +28,24 @@ const REWRAP_BATCH: u32 = 64;
 
 const NEWEST_TERM: &str = "SELECT MAX(number) FROM keyring_terms";
 
-const TERM: &str = "SELECT envelope FROM keyring_terms WHERE number = ?1";
+const TERM_BY_NUMBER: &str = "SELECT envelope FROM keyring_terms WHERE number = ?1";
 
 const INSERT_TERM: &str =
     "INSERT INTO keyring_terms (number, envelope, created_at) VALUES (?1, ?2, ?3)";
 
-const TERMS: &str = "
+const LIST_TERMS: &str = "
     SELECT t.number, t.created_at,
         (SELECT COUNT(*) FROM project_keys k WHERE k.term = t.number)
     FROM keyring_terms t ORDER BY t.number";
 
-const SEALS: &str = "SELECT kind, threshold, shares, created_at FROM keyring_seals ORDER BY kind";
+const LIST_SEALS: &str =
+    "SELECT kind, threshold, shares, created_at FROM keyring_seals ORDER BY kind";
 
 const COUNT_SEALS: &str = "SELECT COUNT(*) FROM keyring_seals";
 
-const SEAL_ENVELOPE: &str = "SELECT envelope FROM keyring_seals WHERE kind = ?1";
+const SEAL_ENVELOPE_BY_KIND: &str = "SELECT envelope FROM keyring_seals WHERE kind = ?1";
 
-const SEAL_THRESHOLD: &str = "SELECT threshold FROM keyring_seals WHERE kind = ?1";
+const SEAL_THRESHOLD_BY_KIND: &str = "SELECT threshold FROM keyring_seals WHERE kind = ?1";
 
 const DELETE_SEAL: &str = "DELETE FROM keyring_seals WHERE kind = ?1";
 
@@ -54,7 +55,7 @@ const PUT_SEAL: &str = "
     ON CONFLICT(kind) DO UPDATE SET threshold = excluded.threshold, shares = excluded.shares,
         envelope = excluded.envelope, created_at = excluded.created_at";
 
-const PROJECT_KEY: &str =
+const PROJECT_KEY_BY_GENERATION: &str =
     "SELECT term, envelope FROM project_keys WHERE project = ?1 AND generation = ?2";
 
 const NEWEST_GENERATION: &str = "SELECT MAX(generation) FROM project_keys WHERE project = ?1";
@@ -78,15 +79,15 @@ const REWRAP_PENDING: &str = "
             WHERE k.generation < (SELECT MAX(generation) FROM project_keys newer
                 WHERE newer.project = k.project))";
 
-const STALE_PROJECT_KEYS: &str = "
+const LIST_STALE_PROJECT_KEYS: &str = "
     SELECT project, generation, term, envelope FROM project_keys
     WHERE term < ?1 LIMIT ?2";
 
-const REWRAP_PROJECT_KEY: &str =
+const UPDATE_PROJECT_KEY: &str =
     "UPDATE project_keys SET term = ?3, envelope = ?4 WHERE project = ?1 AND generation = ?2";
 
 // A project key older than the project's newest that no value still needs.
-const DROP_PROJECT_KEYS: &str = "
+const DELETE_UNUSED_PROJECT_KEYS: &str = "
     DELETE FROM project_keys
     WHERE generation < (SELECT MAX(generation) FROM project_keys newer
             WHERE newer.project = project_keys.project)
@@ -112,10 +113,17 @@ const DROP_PROJECT_KEYS: &str = "
             SELECT 1 FROM authority_keys a
             WHERE a.project = project_keys.project AND a.generation = project_keys.generation)";
 
-const DROP_TERMS: &str = "
+const DELETE_UNUSED_TERMS: &str = "
     DELETE FROM keyring_terms
     WHERE number < (SELECT MAX(number) FROM keyring_terms)
         AND NOT EXISTS (SELECT 1 FROM project_keys k WHERE k.term = keyring_terms.number)";
+
+struct StaleProjectKey {
+    project: ProjectId,
+    generation: u64,
+    term: u64,
+    envelope: Vec<u8>,
+}
 
 // A seal to add to the keyring.
 pub enum NewSeal<'a> {
@@ -142,7 +150,7 @@ fn term_key(
     authority: Uuid,
     term: u64,
 ) -> Result<SealingKey> {
-    let envelope = records::value::<Vec<u8>>(connection, TERM, [term])?
+    let envelope = records::value::<Vec<u8>>(connection, TERM_BY_NUMBER, [term])?
         .ok_or_else(|| StoreError::corrupt("stored keyring term is corrupt"))?;
     root.open_key(Context::term(authority, term)?, &envelope)
         .map_err(|_| StoreError::denied("the key does not open this cluster's keyring"))
@@ -169,7 +177,7 @@ pub(crate) fn project_key(
 ) -> Result<SealingKey> {
     let (term, envelope) = records::row(
         connection,
-        PROJECT_KEY,
+        PROJECT_KEY_BY_GENERATION,
         params![project, generation],
         |row| Ok((row.get::<_, u64>(0)?, row.get::<_, Vec<u8>>(1)?)),
     )?
@@ -264,7 +272,7 @@ impl ControllerStore {
     // The keyring as this controller sees it, with `keyring` its own handle.
     pub fn keyring_status(&self, keyring: &Keyring) -> Result<Status> {
         let tx = self.connection.snapshot()?;
-        let seals = records::rows(&tx, SEALS, [], |row| {
+        let seals = records::rows(&tx, LIST_SEALS, [], |row| {
             Ok(Seal {
                 kind: row.get(0)?,
                 threshold: row.get(1)?,
@@ -272,7 +280,7 @@ impl ControllerStore {
                 created_at: row.get(3)?,
             })
         })?;
-        let terms = records::rows(&tx, TERMS, [], |row| {
+        let terms = records::rows(&tx, LIST_TERMS, [], |row| {
             Ok(Term {
                 number: row.get(0)?,
                 created_at: row.get(1)?,
@@ -352,10 +360,12 @@ impl ControllerStore {
 
     // Opens the root key with a seal file, if the keyring has a file seal.
     pub fn open_file_seal(&self, file: &SealingKey) -> Result<Option<SealingKey>> {
-        let Some(envelope) =
-            records::value::<Option<Vec<u8>>>(&self.connection, SEAL_ENVELOPE, [SealKind::File])?
-                .flatten()
-        else {
+        let Some(envelope) = records::value::<Option<Vec<u8>>>(
+            &self.connection,
+            SEAL_ENVELOPE_BY_KIND,
+            [SealKind::File],
+        )?
+        .flatten() else {
             return Ok(None);
         };
         let root = file
@@ -369,17 +379,21 @@ impl ControllerStore {
 
     // The root key sealed by the seal file, as a snapshot carries it.
     pub fn file_seal_envelope(&self) -> Result<Option<Vec<u8>>> {
-        Ok(
-            records::value::<Option<Vec<u8>>>(&self.connection, SEAL_ENVELOPE, [SealKind::File])?
-                .flatten(),
-        )
+        Ok(records::value::<Option<Vec<u8>>>(
+            &self.connection,
+            SEAL_ENVELOPE_BY_KIND,
+            [SealKind::File],
+        )?
+        .flatten())
     }
 
     pub fn shamir_threshold(&self) -> Result<Option<u8>> {
-        Ok(
-            records::value::<Option<u8>>(&self.connection, SEAL_THRESHOLD, [SealKind::Shamir])?
-                .flatten(),
-        )
+        Ok(records::value::<Option<u8>>(
+            &self.connection,
+            SEAL_THRESHOLD_BY_KIND,
+            [SealKind::Shamir],
+        )?
+        .flatten())
     }
 
     // Checks that a candidate root key, from shares or a peer, opens the
@@ -432,15 +446,28 @@ impl ControllerStore {
             return Ok(0);
         };
         let mut moved = 0;
-        let stale: Vec<(ProjectId, u64, u64, Vec<u8>)> = records::rows(
+        let stale = records::rows(
             &tx,
-            STALE_PROJECT_KEYS,
+            LIST_STALE_PROJECT_KEYS,
             params![newest, REWRAP_BATCH],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| {
+                Ok(StaleProjectKey {
+                    project: row.get(0)?,
+                    generation: row.get(1)?,
+                    term: row.get(2)?,
+                    envelope: row.get(3)?,
+                })
+            },
         )?;
         if !stale.is_empty() {
             let sealer = term_key(&tx, root, authority, newest)?;
-            for (project, generation, term, envelope) in stale {
+            for StaleProjectKey {
+                project,
+                generation,
+                term,
+                envelope,
+            } in stale
+            {
                 let key = term_key(&tx, root, authority, term)?.open_key(
                     Context::project_key(authority, project, generation, term)?,
                     &envelope,
@@ -451,7 +478,7 @@ impl ControllerStore {
                 )?;
                 records::execute(
                     &tx,
-                    REWRAP_PROJECT_KEY,
+                    UPDATE_PROJECT_KEY,
                     params![project, generation, newest, envelope],
                 )?;
                 moved += 1;
@@ -464,8 +491,8 @@ impl ControllerStore {
         moved += LEDGER_KEYS.rewrap(&tx, root, authority, REWRAP_BATCH)?;
         moved += KMS_KEY_VERSIONS.rewrap(&tx, root, authority, REWRAP_BATCH)?;
         moved += AUTHORITY_KEYS.rewrap(&tx, root, authority, REWRAP_BATCH)?;
-        records::execute(&tx, DROP_PROJECT_KEYS, [])?;
-        records::execute(&tx, DROP_TERMS, [])?;
+        records::execute(&tx, DELETE_UNUSED_PROJECT_KEYS, [])?;
+        records::execute(&tx, DELETE_UNUSED_TERMS, [])?;
         tx.commit()?;
         Ok(moved)
     }

@@ -21,8 +21,12 @@ pub struct Request {
     pub request_id: RequestId,
 
     pub action: copy::Action,
+}
 
-    pub now: UnixMillis,
+impl Validate for Request {
+    fn validate(&self) -> Result<()> {
+        Ok(self.action.validate()?)
+    }
 }
 
 named_enum! {

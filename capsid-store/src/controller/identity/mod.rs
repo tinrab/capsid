@@ -51,11 +51,11 @@ const INSERT_IDENTITY_KEY: &str = "
     INSERT INTO identity_keys (id, kind, state, public, envelope, created_at, changed_at)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)";
 
-const RETIRE_ACTIVE_KEY: &str = "
+const UPDATE_RETIRED_KEY: &str = "
     UPDATE identity_keys SET state = 'retired', changed_at = ?2, until = ?3
     WHERE kind = ?1 AND state = 'active'";
 
-const ACTIVATE_KEY: &str =
+const UPDATE_ACTIVE_KEY: &str =
     "UPDATE identity_keys SET state = 'active', changed_at = ?2 WHERE id = ?1";
 
 const DELETE_RETIRED_KEYS: &str =
@@ -169,10 +169,10 @@ fn insert_key(
 // Retires the active key of `kind` and puts `id` in its place.
 fn activate(connection: &Connection, kind: KeyKind, id: Uuid, now: UnixMillis) -> Result<()> {
     let until = now + PASS_TTL + RETIRED_MARGIN;
-    records::execute(connection, RETIRE_ACTIVE_KEY, params![kind, now, until])?;
+    records::execute(connection, UPDATE_RETIRED_KEY, params![kind, now, until])?;
     records::update(
         connection,
-        ACTIVATE_KEY,
+        UPDATE_ACTIVE_KEY,
         params![id.to_string(), now],
         Resource::IdentityKey,
         id,

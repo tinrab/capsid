@@ -33,22 +33,22 @@ const INSERT_EVENT: &str = "
 // How many events are written between two looks for those to drop.
 const TRIM_EVERY: u64 = 64;
 
-const EXPIRED: &str = "SELECT MAX(sequence) FROM events WHERE at < ?1";
+const LAST_EXPIRED_EVENT: &str = "SELECT MAX(sequence) FROM events WHERE at < ?1";
 
-const TRIM_EXPIRED: &str = "DELETE FROM events WHERE at < ?1";
+const DELETE_EXPIRED_EVENTS: &str = "DELETE FROM events WHERE at < ?1";
 
 // The newest event of a tree that is one too many.
-const BEYOND: &str = "
+const EVENT_BEYOND: &str = "
     SELECT sequence FROM events WHERE top = ?1 ORDER BY sequence DESC LIMIT 1 OFFSET ?2";
 
-const TRIM: &str = "DELETE FROM events WHERE top = ?1 AND sequence <= ?2";
+const DELETE_EVENTS_THROUGH: &str = "DELETE FROM events WHERE top = ?1 AND sequence <= ?2";
 
-const LARGEST: &str = "
+const LARGEST_TREE: &str = "
     SELECT top, COUNT(*) AS held, SUM(COUNT(*)) OVER () FROM events
     GROUP BY top ORDER BY held DESC LIMIT 1";
 
 // Up to where events of a tree are gone; those that expired are under no tree.
-const TRIMMED: &str = "
+const PUT_EVENT_TRIM: &str = "
     INSERT INTO event_trims (top, sequence) VALUES (?1, ?2)
     ON CONFLICT(top) DO UPDATE SET sequence = MAX(sequence, excluded.sequence)";
 
@@ -57,12 +57,12 @@ const EVERY_TREE: &str = "";
 const JOB_WORKLOAD: &str =
     "SELECT project, json_extract(record, '$.name') FROM workloads WHERE id = ?1";
 
-const LAST: &str = "SELECT COALESCE(MAX(sequence), 0) FROM events";
+const LAST_EVENT: &str = "SELECT COALESCE(MAX(sequence), 0) FROM events";
 
-const GONE: &str = "
+const LAST_TRIMMED_EVENT: &str = "
     SELECT COALESCE(MAX(sequence), 0) FROM event_trims WHERE ?1 IS NULL OR top IN ('', ?1)";
 
-const PAGE: &str = concat!(
+const LIST_EVENTS: &str = concat!(
     "
     SELECT events.sequence, events.record, projects.path FROM events
     LEFT JOIN projects ON projects.id = events.project
@@ -407,16 +407,18 @@ fn top(connection: &Connection, project: ProjectId) -> Result<ProjectId> {
 
 fn trim(connection: &Connection, project: ProjectId, now: UnixMillis) -> Result<()> {
     let old = now.before(RETENTION_MS);
-    let expired: Option<u64> = records::one_row(connection, EXPIRED, [old], |row| row.get(0))?;
+    let expired: Option<u64> =
+        records::one_row(connection, LAST_EXPIRED_EVENT, [old], |row| row.get(0))?;
     if let Some(expired) = expired {
-        records::execute(connection, TRIM_EXPIRED, [old])?;
-        records::execute(connection, TRIMMED, params![EVERY_TREE, expired])?;
+        records::execute(connection, DELETE_EXPIRED_EVENTS, [old])?;
+        records::execute(connection, PUT_EVENT_TRIM, params![EVERY_TREE, expired])?;
     }
 
     keep(connection, top(connection, project)?, MAX_SHARE)?;
-    let largest: Option<(ProjectId, u64, u64)> = records::row(connection, LARGEST, [], |row| {
-        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-    })?;
+    let largest: Option<(ProjectId, u64, u64)> =
+        records::row(connection, LARGEST_TREE, [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
     if let Some((largest, held, total)) = largest
         && total > MAX_EVENTS
     {
@@ -427,18 +429,19 @@ fn trim(connection: &Connection, project: ProjectId, now: UnixMillis) -> Result<
 
 // Keeps the newest events of a tree.
 fn keep(connection: &Connection, top: ProjectId, count: u64) -> Result<()> {
-    let beyond: Option<u64> =
-        records::row(connection, BEYOND, params![top, count], |row| row.get(0))?;
+    let beyond: Option<u64> = records::row(connection, EVENT_BEYOND, params![top, count], |row| {
+        row.get(0)
+    })?;
     if let Some(beyond) = beyond {
-        records::execute(connection, TRIM, params![top, beyond])?;
-        records::execute(connection, TRIMMED, params![top, beyond])?;
+        records::execute(connection, DELETE_EVENTS_THROUGH, params![top, beyond])?;
+        records::execute(connection, PUT_EVENT_TRIM, params![top, beyond])?;
     }
     Ok(())
 }
 
 // The sequence of the newest event in the cluster.
 pub(crate) fn last_sequence(connection: &Connection) -> Result<u64> {
-    records::one_row(connection, LAST, [], |row| row.get(0))
+    records::one_row(connection, LAST_EVENT, [], |row| row.get(0))
 }
 
 impl ControllerStore {
@@ -447,14 +450,14 @@ impl ControllerStore {
     // most events out still moves forward.
     pub fn list_events(&self, filter: &EventFilter) -> Result<Page> {
         let tx = self.connection.snapshot()?;
-        let last: u64 = records::one_row(&tx, LAST, [], |row| row.get(0))?;
+        let last: u64 = records::one_row(&tx, LAST_EVENT, [], |row| row.get(0))?;
         let after = filter.after.unwrap_or(0);
         let tree = filter
             .scope
             .project()
             .map(|project| top(&tx, project))
             .transpose()?;
-        let gone: u64 = records::one_row(&tx, GONE, [tree], |row| row.get(0))?;
+        let gone: u64 = records::one_row(&tx, LAST_TRIMMED_EVENT, [tree], |row| row.get(0))?;
         let truncated = filter.after.is_some() && after < gone;
         let kinds = serde_json::to_string(
             &filter
@@ -465,7 +468,7 @@ impl ControllerStore {
         )?;
         let rows = records::rows(
             &tx,
-            PAGE,
+            LIST_EVENTS,
             // A cursor past the newest event reads nothing either way, and
             // the caller's cursor may not fit an SQLite integer.
             params![

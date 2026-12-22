@@ -91,7 +91,7 @@ const INSERT_CREDENTIAL: &str = "
 const UPDATE_CREDENTIAL: &str = "UPDATE credentials SET state = ?2, record = ?3 WHERE id = ?1";
 
 // A revoked credential no longer needs its password.
-const CLEAR_PASSWORD: &str =
+const UPDATE_CLEARED_PASSWORD: &str =
     "UPDATE credentials SET generation = NULL, envelope = NULL WHERE id = ?1";
 
 const DELETE_REVOKED_CREDENTIALS: &str = "
@@ -541,7 +541,7 @@ impl ControllerStore {
                 CredentialStep::Revoke => {
                     credential.state = CredentialState::Revoked;
                     credential.revoked_at = Some(now);
-                    records::execute(&tx, CLEAR_PASSWORD, [credential.id])?;
+                    records::execute(&tx, UPDATE_CLEARED_PASSWORD, [credential.id])?;
                 }
             }
         }

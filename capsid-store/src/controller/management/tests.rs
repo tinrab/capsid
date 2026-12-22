@@ -15,19 +15,22 @@ use capsid_worker_journal::WorkerJournal;
 
 use crate::{
     controller::{management::*, placement},
-    testing::{accept_execution, management::Fixture},
+    testing::{
+        accept_execution,
+        management::{Fixture, NOW},
+    },
 };
 
 #[test]
 fn test_management_grant_replay_blocks_lifecycle_until_termination_and_preserves_app_result()
 -> Result {
     let mut f = Fixture::create()?;
-    let request = f.request();
-    let lease = f.source.begin_management(&request, &f.report)?;
-    let mut retry = request.clone();
-    retry.now = retry.now.after(1000);
+    let request = f.request()?;
+    let lease = f.source.begin_management(&request, &f.report, NOW)?;
     assert_eq!(
-        f.source.begin_management(&retry, &f.report)?.intent,
+        f.source
+            .begin_management(&request, &f.report, NOW.after(1000))?
+            .intent,
         lease.intent
     );
     assert!(!f.source.management_accepted(lease.intent.id)?);
@@ -149,11 +152,11 @@ fn test_source_reconstruction_and_worker_reopen_preserve_close_and_unproven_owne
         Desired::Closed
     );
     assert!(f.worker.management_busy(request.instance)?);
-    assert!(f.source.begin_management(&request, &f.report).is_err());
+    assert!(f.source.begin_management(&request, &f.report, NOW).is_err());
     assert_eq!(
         f.source.connection.query_row(
             "SELECT COUNT(*) FROM copy_requests WHERE request = ?1",
-            [request.request],
+            [request.request_id],
             |row| row.get::<_, i64>(0)
         )?,
         1
@@ -202,14 +205,14 @@ fn test_receipt_becomes_replayable_only_with_matching_termination_proof_and_exac
     let mut f = Fixture::create()?;
     let (request, lease) = f.grant()?;
     let receipt = copy::Receipt {
-        request_id: request.request,
+        request_id: request.request_id,
         identity: capsid_protocol::ContentDigest::of(b"b"),
         entries: 1,
         bytes: 5,
     };
     assert!(
         f.source
-            .cached_management_upload(request.instance, request.request, &request.action)?
+            .cached_management_upload(request.instance, request.request_id, &request.action)?
             .is_none()
     );
     let mut invalid = receipt.clone();
@@ -260,7 +263,7 @@ fn test_receipt_becomes_replayable_only_with_matching_termination_proof_and_exac
     f.send_observation()?;
     assert_eq!(
         f.source
-            .cached_management_upload(request.instance, request.request, &request.action)?,
+            .cached_management_upload(request.instance, request.request_id, &request.action)?,
         Some(receipt.clone())
     );
     assert!(f.worker.management_confirmed(lease.intent.id)?);
@@ -350,7 +353,7 @@ fn test_expiration_closes_without_releasing_disk_and_missing_worker_projection_i
 #[test]
 fn test_old_capability_insufficient_memory_and_disk_refuse_before_upload_binding() -> Result {
     let mut f = Fixture::create()?;
-    let request = f.request();
+    let request = f.request()?;
     for failure in 0..3 {
         let mut report = f.report.clone();
         match failure {
@@ -360,7 +363,7 @@ fn test_old_capability_insufficient_memory_and_disk_refuse_before_upload_binding
             1 => report.capacity.memory_total_mib = 512,
             _ => report.capacity.storage_available_bytes = 512 * 1024 * 1024,
         }
-        assert!(f.source.begin_management(&request, &report).is_err());
+        assert!(f.source.begin_management(&request, &report, NOW).is_err());
         assert_eq!(
             f.source
                 .connection
@@ -370,20 +373,20 @@ fn test_old_capability_insufficient_memory_and_disk_refuse_before_upload_binding
         );
     }
     // One CPU is enough: management replaces the stopped one-CPU application.
-    f.source.begin_management(&request, &f.report)?;
+    f.source.begin_management(&request, &f.report, NOW)?;
     Ok(())
 }
 
 #[test]
 fn test_a_copy_into_a_stopped_sandbox_does_not_count_the_sandbox_s_memory() -> Result {
     let mut f = Fixture::create()?;
-    let request = f.request();
+    let request = f.request()?;
     // The helper's 256 MiB and its supervisor's 128 MiB, beside the headroom.
     let mut report = f.report.clone();
     report.capacity.memory_total_mib = 512 + 256 + 128 - 1;
-    assert!(f.source.begin_management(&request, &report).is_err());
+    assert!(f.source.begin_management(&request, &report, NOW).is_err());
     report.capacity.memory_total_mib += 1;
-    f.source.begin_management(&request, &report)?;
+    f.source.begin_management(&request, &report, NOW)?;
     Ok(())
 }
 
@@ -392,7 +395,7 @@ fn test_failed_cleanup_never_becomes_a_successful_cached_upload() -> Result {
     let mut f = Fixture::create()?;
     let (request, lease) = f.grant()?;
     let receipt = copy::Receipt {
-        request_id: request.request,
+        request_id: request.request_id,
         identity: capsid_protocol::ContentDigest::of(b"b"),
         entries: 1,
         bytes: 5,
@@ -409,7 +412,7 @@ fn test_failed_cleanup_never_becomes_a_successful_cached_upload() -> Result {
     f.send_observation()?;
     assert!(
         f.source
-            .cached_management_upload(request.instance, request.request, &request.action)?
+            .cached_management_upload(request.instance, request.request_id, &request.action)?
             .is_none()
     );
     Ok(())
@@ -475,9 +478,9 @@ fn test_scratch_slots_survive_termination_and_released_slot_can_be_replaced_in_o
         },
     })?;
     f.send_observation()?;
-    let third = f.request();
+    let third = f.request()?;
     assert!(matches!(
-        f.source.begin_management(&third, &f.report),
+        f.source.begin_management(&third, &f.report, NOW),
         Err(ref error) if error.is_busy()
     ));
     assert_eq!(f.worker.list_management_intents()?.len(), 2);
@@ -489,7 +492,7 @@ fn test_scratch_slots_survive_termination_and_released_slot_can_be_replaced_in_o
         },
     })?;
     f.send_observation()?;
-    let grant = f.source.begin_management(&third, &f.report)?;
+    let grant = f.source.begin_management(&third, &f.report, NOW)?;
     let command = f.deliver()?;
     assert_eq!(command.management.len(), 2);
     assert!(
@@ -512,10 +515,11 @@ fn test_scratch_slots_survive_termination_and_released_slot_can_be_replaced_in_o
 fn test_stale_application_and_unproven_cleanup_are_rejected_before_a_grant_or_upload_binding()
 -> Result {
     let mut f = Fixture::create()?;
-    let mut request = f.request();
+    let mut request = f.request()?.into_inner();
     request.expected_attempt = AttemptId::new();
-    assert!(f.source.begin_management(&request, &f.report).is_err());
-    request = f.request();
+    let stale = Valid::create(request)?;
+    assert!(f.source.begin_management(&stale, &f.report, NOW).is_err());
+    let request = f.request()?;
     // A terminal guest observation without worker cleanup proof is insufficient.
     let mut message = f.worker.list_execution_observations()?;
     assert!(message.is_empty());
@@ -534,7 +538,7 @@ fn test_stale_application_and_unproven_cleanup_are_rejected_before_a_grant_or_up
     message = f.worker.list_execution_observations()?;
     assert_eq!(message.len(), 1);
     f.send_observation()?;
-    assert!(f.source.begin_management(&request, &f.report).is_err());
+    assert!(f.source.begin_management(&request, &f.report, NOW).is_err());
     assert_eq!(
         f.source
             .connection
@@ -570,8 +574,8 @@ fn test_placement_charges_management_memory_until_termination_and_scratch_until_
             placement::select_worker(&f.source.connection, RequestId::new(), &spec, &candidates)?,
             report.id
         );
-        let request = f.request();
-        let lease = f.source.begin_management(&request, &report)?;
+        let request = f.request()?;
+        let lease = f.source.begin_management(&request, &report, NOW)?;
         f.deliver()?;
         assert!(matches!(
             placement::select_worker(&f.source.connection, RequestId::new(), &spec, &candidates),

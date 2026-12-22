@@ -31,9 +31,9 @@ use crate::{
     scope::{Scope, in_projects, in_scope},
 };
 
-const GET_CREATED: &str = "SELECT record FROM instances WHERE creation_request = ?1";
+const INSTANCE_BY_REQUEST: &str = "SELECT record FROM instances WHERE creation_request = ?1";
 
-const PAGE_INSTANCES: &str = concat!(
+const LIST_INSTANCES_AFTER: &str = concat!(
     "
     SELECT id, record FROM instances
     WHERE name IS NOT NULL
@@ -393,7 +393,7 @@ pub(crate) fn get(connection: &Connection, id: InstanceId) -> Result<Option<Inst
 
 // The instance that a request created, also once it is removed.
 pub(crate) fn get_created(connection: &Connection, request: RequestId) -> Result<Option<Instance>> {
-    records::get(connection, GET_CREATED, [request])
+    records::get(connection, INSTANCE_BY_REQUEST, [request])
 }
 
 pub(crate) fn find(connection: &Connection, id: InstanceId) -> Result<Instance> {
@@ -471,7 +471,7 @@ impl ControllerStore {
     pub fn page_instances(&self, after: Option<&str>) -> Result<Page<Instance>> {
         records::page(
             &self.connection,
-            PAGE_INSTANCES,
+            LIST_INSTANCES_AFTER,
             params![self.scope.glob(), after],
         )
     }

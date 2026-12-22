@@ -29,7 +29,8 @@ const INSERT_FUNCTION: &str =
 
 const UPDATE_FUNCTION: &str = "UPDATE functions SET name = ?2, record = ?3 WHERE id = ?1";
 
-const REVISION: &str = "SELECT record FROM function_revisions WHERE function = ?1 AND number = ?2";
+const REVISION_BY_NUMBER: &str =
+    "SELECT record FROM function_revisions WHERE function = ?1 AND number = ?2";
 
 named::named!(Function {
     id: FunctionId,
@@ -155,7 +156,7 @@ fn update(connection: &Connection, function: &Function, now: UnixMillis) -> Resu
 fn revision(connection: &Connection, function: FunctionId, number: u32) -> Result<Revision> {
     records::find(
         connection,
-        REVISION,
+        REVISION_BY_NUMBER,
         params![function, number],
         Resource::Function,
         function,

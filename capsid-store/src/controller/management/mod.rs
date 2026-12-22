@@ -2,7 +2,7 @@ use std::{collections::HashSet, num::NonZeroU64};
 
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, RequestId, Validate,
+    AttemptId, DesiredState, Instance, InstanceId, NodeId, RequestId, Valid, Validate,
     management::{self as protocol, Desired, Intent, Observation, State},
     time::UnixMillis,
 };
@@ -20,7 +20,7 @@ use crate::controller::{
     placement,
 };
 
-const LEASES: &str = "
+const LIST_UNRELEASED_LEASES: &str = "
     SELECT record FROM remote_management
     WHERE state <> 'released' AND (?1 IS NULL OR instance = ?1)
     ORDER BY rowid";
@@ -33,7 +33,7 @@ const PUT_LEASE: &str = "
         state = excluded.state,
         record = excluded.record";
 
-const EXPIRED_LEASES: &str = "
+const LEASE_EXPIRED: &str = "
     SELECT EXISTS(
         SELECT 1 FROM remote_management
         WHERE state <> 'released'
@@ -44,7 +44,7 @@ const EXPIRED_LEASES: &str = "
 const ACCEPTED_SEQUENCE: &str = "
     SELECT json_extract(record, '$.accepted.sequence') FROM execution_channels WHERE node = ?1";
 
-const REQUEST_LEASES: &str = "
+const LIST_REQUEST_LEASES: &str = "
     SELECT record FROM remote_management
     WHERE instance = ?1 AND request = ?2
     ORDER BY rowid DESC";
@@ -54,6 +54,7 @@ const INSTANCE_LEASE: &str = "SELECT record FROM remote_management WHERE id = ?1
 const LEASE_BY_ID: &str = "SELECT record FROM remote_management WHERE id = ?1";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ManagementLease {
     pub node: NodeId,
 
@@ -66,8 +67,18 @@ pub struct ManagementLease {
     pub command: Option<NonZeroU64>,
 }
 
+fn find(connection: &Connection, id: AttemptId) -> Result<ManagementLease> {
+    records::find(
+        connection,
+        LEASE_BY_ID,
+        [id],
+        Resource::ManagementIntent,
+        id,
+    )
+}
+
 fn leases(connection: &Connection, instance: Option<InstanceId>) -> Result<Vec<ManagementLease>> {
-    records::list(connection, LEASES, [instance])
+    records::list(connection, LIST_UNRELEASED_LEASES, [instance])
 }
 
 pub(crate) fn busy(connection: &Connection, instance: InstanceId) -> Result<bool> {
@@ -231,15 +242,15 @@ impl ControllerStore {
     }
 
     pub fn find_management_lease(&self, id: AttemptId) -> Result<ManagementLease> {
-        records::find(&self.connection, LEASE_BY_ID, [id], Resource::Instance, id)
+        find(&self.connection, id)
     }
 
     pub fn begin_management(
         &mut self,
-        request: &protocol::Request,
+        request: &Valid<protocol::Request>,
         report: &Report,
+        now: UnixMillis,
     ) -> Result<ManagementLease> {
-        request.action.validate()?;
         let tx = self.connection.write()?;
         let parent = instances::find(&tx, request.instance)?;
         if parent.attempt != request.expected_attempt {
@@ -250,10 +261,7 @@ impl ControllerStore {
 
         let node = parent.worker;
         if parent.desired != DesiredState::Stopped
-            || !matches!(
-                parent.observed,
-                ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-            )
+            || !parent.observed.ended()
             || !dispatch::terminated(&tx, &parent)?
         {
             return Err(StoreError::conflict(
@@ -262,7 +270,7 @@ impl ControllerStore {
         }
 
         let existing = leases(&tx, None)?;
-        if let Some(lease) = existing_lease(&existing, &parent, node, request)? {
+        if let Some(lease) = existing_lease(&existing, &parent, node, request, now)? {
             return Ok(lease);
         }
 
@@ -272,8 +280,8 @@ impl ControllerStore {
             source_attempt: parent.attempt,
             request_id: request.request_id,
             action_digest: protocol::action_digest(&request.action)?,
-            created_at: request.now,
-            expires_at: request.now + copy::DEADLINE,
+            created_at: now,
+            expires_at: now + copy::DEADLINE,
             desired: Desired::Open,
         };
         intent.validate()?;
@@ -296,15 +304,14 @@ impl ControllerStore {
 
     pub fn close_management(&mut self, id: AttemptId) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut lease: ManagementLease =
-            records::get(&tx, LEASE_BY_ID, [id])?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        let mut lease = find(&tx, id)?;
         lease.intent.desired = Desired::Closed;
         put_lease(&tx, &lease)?;
         tx.commit()
     }
 
     pub fn expire_management(&mut self, now: UnixMillis) -> Result<()> {
-        if !records::exists(&self.connection, EXPIRED_LEASES, [now])? {
+        if !records::exists(&self.connection, LEASE_EXPIRED, [now])? {
             return Ok(());
         }
 
@@ -320,10 +327,10 @@ impl ControllerStore {
     }
 
     pub fn management_accepted(&self, id: AttemptId) -> Result<bool> {
-        let lease = self.find_management_lease(id)?;
+        let tx = self.connection.snapshot()?;
+        let lease = find(&tx, id)?;
         let accepted =
-            records::value::<Option<u64>>(&self.connection, ACCEPTED_SEQUENCE, [lease.node])?
-                .flatten();
+            records::value::<Option<u64>>(&tx, ACCEPTED_SEQUENCE, [lease.node])?.flatten();
         Ok(lease
             .command
             .is_some_and(|issued| accepted.is_some_and(|accepted| accepted >= issued.get())))
@@ -339,8 +346,11 @@ impl ControllerStore {
             return Ok(None);
         }
 
-        let leases: Vec<ManagementLease> =
-            records::list(&self.connection, REQUEST_LEASES, params![instance, request])?;
+        let leases: Vec<ManagementLease> = records::list(
+            &self.connection,
+            LIST_REQUEST_LEASES,
+            params![instance, request],
+        )?;
         for lease in leases {
             if lease.action == *action
                 && let State::Terminated {
@@ -366,6 +376,7 @@ fn existing_lease(
     parent: &Instance,
     node: NodeId,
     request: &protocol::Request,
+    now: UnixMillis,
 ) -> Result<Option<ManagementLease>> {
     for lease in existing {
         if lease.intent.instance == parent.id
@@ -380,7 +391,7 @@ fn existing_lease(
             return if lease.intent.request_id == request.request_id
                 && lease.action == request.action
                 && lease.intent.desired == Desired::Open
-                && request.now < lease.intent.expires_at
+                && now < lease.intent.expires_at
             {
                 Ok(Some(lease.clone()))
             } else {

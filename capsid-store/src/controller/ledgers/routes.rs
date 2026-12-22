@@ -22,7 +22,7 @@ use crate::{
 
 // The ledgers the sandboxes on a worker bind, and those its project's
 // scripts bind for a script host there.
-const NODE_BOUND: &str = "
+const LIST_LEDGERS_BOUND_ON_WORKER: &str = "
     SELECT json_extract(json_each.value, '$.ledger')
     FROM instances, json_each(instances.record, '$.spec.ledgers')
     WHERE instances.state <> 'removed'
@@ -40,7 +40,7 @@ const NODE_BOUND: &str = "
         AND json_extract(json_each.value, '$.ledger') IS NOT NULL";
 
 // The workers whose sandboxes, or whose script hosts' scripts, bind a ledger.
-const CLIENTS: &str = "
+const LIST_WORKERS_BINDING_LEDGER: &str = "
     SELECT json_extract(instances.record, '$.worker')
     FROM instances, json_each(instances.record, '$.spec.ledgers')
     WHERE instances.state <> 'removed'
@@ -65,7 +65,7 @@ pub(crate) fn ledger_routes(
     connection: &Connection,
     node: NodeId,
 ) -> Result<(Vec<LedgerRoute>, Vec<LedgerId>)> {
-    let bound: Vec<LedgerId> = records::values(connection, NODE_BOUND, [node])?;
+    let bound: Vec<LedgerId> = records::values(connection, LIST_LEDGERS_BOUND_ON_WORKER, [node])?;
     let mut routes = Vec::new();
     let mut held = Vec::new();
     for ledger in active(connection)? {
@@ -97,7 +97,7 @@ fn route(
         sequencer,
         replicas: ledger.replicas.clone(),
         previous: ledger.previous.clone(),
-        clients: records::values(connection, CLIENTS, [ledger.id])?,
+        clients: records::values(connection, LIST_WORKERS_BINDING_LEDGER, [ledger.id])?,
         max_bytes: ledger.max_bytes(),
         batch_bytes: limit(Ceiling::LedgerBatchKib) * KIB,
         append_rate: to_u32(limit(Ceiling::LedgerAppendRate), "ledger append rate")?,

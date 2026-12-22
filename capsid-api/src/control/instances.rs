@@ -12,7 +12,7 @@ use capsid_error::{Error, Result};
 use capsid_job::runs;
 use capsid_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, ObservedState, Operation, OperationId,
-    OperationKind, RequestId, SleepReason,
+    OperationKind, RequestId, SleepReason, Valid,
     api::{CopyRequest, CreateRequest, Creation, InstanceRequest, RunRequest},
     management as remote,
     placement::Pending,
@@ -611,14 +611,14 @@ fn stopped_copy_target(
     }
 
     let lease = context.store.begin_management(
-        &remote::Request {
+        &Valid::create(remote::Request {
             instance: instance.id,
             expected_attempt: instance.attempt,
             request: request.request_id,
             action: request.action.clone(),
-            now: context.wall,
-        },
+        })?,
         &report,
+        context.wall,
     )?;
     Ok(CopyTarget::Managed {
         target: Target {

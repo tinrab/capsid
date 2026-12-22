@@ -71,47 +71,39 @@ pub struct Demand {
     pub preemptible: bool,
 }
 
-impl From<&InstanceSpec> for Demand {
-    fn from(spec: &InstanceSpec) -> Self {
-        Self {
-            resources: spec.resources.clone(),
-            egress: spec.egress,
-            private_network: spec.private_network.is_some(),
-            runtime: spec.runtime,
-            workspaces: !spec.workspaces.is_empty(),
-            published_ports: spec.published_ports.clone(),
-            image: Some(spec.image.clone()),
-            image_mib: spec.image_mib,
-            datasets: versions(&spec.datasets),
+// A spec and a launch name what they ask for alike, but only a spec's image is
+// resolved.
+macro_rules! demand {
+    ($from:expr, $image:expr, $image_mib:expr) => {
+        Demand {
+            resources: $from.resources.clone(),
+            egress: $from.egress,
+            private_network: $from.private_network.is_some(),
+            runtime: $from.runtime,
+            workspaces: !$from.workspaces.is_empty(),
+            published_ports: $from.published_ports.clone(),
+            image: $image,
+            image_mib: $image_mib,
+            datasets: versions(&$from.datasets),
             gpu_kind: None,
             gpu_kinds: Kinds::ALL,
             volumes_mib: 0,
             dormant: false,
-            priority: spec.priority,
-            preemptible: spec.preemptible,
+            priority: $from.priority,
+            preemptible: $from.preemptible,
         }
+    };
+}
+
+impl From<&InstanceSpec> for Demand {
+    fn from(spec: &InstanceSpec) -> Self {
+        demand!(spec, Some(spec.image.clone()), spec.image_mib)
     }
 }
 
 impl From<&Launch> for Demand {
     fn from(launch: &Launch) -> Self {
-        Self {
-            resources: launch.resources.clone(),
-            egress: launch.egress,
-            private_network: launch.private_network.is_some(),
-            runtime: launch.runtime,
-            workspaces: !launch.workspaces.is_empty(),
-            published_ports: launch.published_ports.clone(),
-            image: None,
-            image_mib: 0,
-            datasets: versions(&launch.datasets),
-            gpu_kind: None,
-            gpu_kinds: Kinds::ALL,
-            volumes_mib: 0,
-            dormant: false,
-            priority: launch.priority,
-            preemptible: launch.preemptible,
-        }
+        demand!(launch, None, 0)
     }
 }
 
@@ -227,20 +219,38 @@ pub struct Preemption {
     pub victims: Vec<InstanceId>,
 }
 
-// How a worker ranks once the hard rules accept it; lower is better.
-type Rank = (usize, Reverse<u32>, usize, usize, u64, Load, Choice);
+// How a worker ranks once the hard rules accept it. Ranks compare field by
+// field in this order, and the lowest wins.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Rank {
+    // The place of the worker's kind of GPU in the request's order.
+    gpu_preference: usize,
 
-// A worker whose CPUs would not be shared goes first, then the one with the
-// least of the datasets left to copy, then one that has the image, then the
-// one that promised the smallest share of its CPUs.
-type Load = (bool, u64, bool, u64);
+    preferences: Reverse<u32>,
+
+    // The replicas on the workers that share its spread value.
+    spread: usize,
+
+    siblings: usize,
+
+    // The fewest go first, so that whole hosts stay free for large requests,
+    // and work without a GPU goes to hosts without one.
+    gpus_left: u64,
+
+    shares_cpus: bool,
+
+    // A dataset is usually larger than an image.
+    missing_datasets_mib: u64,
+
+    lacks_image: bool,
+
+    promised_cpus_per_mille: u64,
+
+    choice: Choice,
+}
 
 // Queued work explains, worker by worker, whether it waits for capacity or
-// for a capable worker. The ranking is lexicographic: the kind of GPU the
-// request named first, the preferences the worker satisfies, the replicas in
-// its spread value, the replicas on the worker, the GPUs it would have left,
-// and its load. The fewest GPUs left go first, so that whole hosts stay free
-// for large requests, and work without a GPU goes to hosts without one.
+// for a capable worker.
 pub fn score(inputs: &Inputs<'_>, request: &Request<'_>) -> Result<Choice, Refusal> {
     let mut choices = Vec::new();
     let mut rejected = Vec::new();
@@ -267,7 +277,7 @@ pub fn score(inputs: &Inputs<'_>, request: &Request<'_>) -> Result<Choice, Refus
     choices
         .into_iter()
         .min()
-        .map(|(.., choice)| choice)
+        .map(|rank| rank.choice)
         .ok_or_else(|| Refusal::new(rejected))
 }
 
@@ -325,7 +335,7 @@ pub fn preempt(inputs: &Inputs<'_>, request: &Request<'_>) -> Option<Preemption>
             }
 
             victims.extend(resident.id);
-            let Ok((.., choice)) = evaluate(inputs, node, request, &victims) else {
+            let Ok(Rank { choice, .. }) = evaluate(inputs, node, request, &victims) else {
                 continue;
             };
             // Some were passed on the way whose stop makes no room, such as
@@ -333,9 +343,7 @@ pub fn preempt(inputs: &Inputs<'_>, request: &Request<'_>) -> Option<Preemption>
             // them are spared first.
             for id in victims.clone().into_iter().rev() {
                 let fewer: Vec<_> = victims.iter().copied().filter(|&kept| kept != id).collect();
-                if evaluate(inputs, node, request, &fewer)
-                    .is_ok_and(|(.., without)| without == choice)
-                {
+                if evaluate(inputs, node, request, &fewer).is_ok_and(|rank| rank.choice == choice) {
                     victims = fewer;
                 }
             }
@@ -394,7 +402,7 @@ pub fn reserve(
                 .collect();
             let excluded: Vec<InstanceId> =
                 leaving.iter().filter_map(|resident| resident.id).collect();
-            let (.., choice) = evaluate(inputs, node, request, &excluded).ok()?;
+            let Rank { choice, .. } = evaluate(inputs, node, request, &excluded).ok()?;
             let vcpus: u64 = leaving
                 .iter()
                 .map(|resident| u64::from(resident.demand.resources.vcpus))
@@ -424,17 +432,12 @@ fn evaluate(
         return Err(Rejection::Storage);
     }
 
-    let capabilities = report.scheduling.as_ref().ok_or(Rejection::Execution)?;
-    let peer_memory = peer_memory(report)?;
-    if let Some(missing) = missing_capability(report, capabilities, request.demand) {
-        return Err(missing);
-    }
-
-    if request.workload.is_some()
-        && !request.demand.published_ports.is_empty()
-        && !report.serves_ingress()
-    {
-        return Err(Rejection::Ingress);
+    let Eligible {
+        capabilities,
+        peer_memory,
+    } = eligible(report, request.demand)?;
+    if request.workload.is_some() {
+        publishes(report, request.demand)?;
     }
 
     let siblings = siblings(inputs, node.candidate.node, request, excluded);
@@ -454,29 +457,68 @@ fn evaluate(
     let gpus = choose_gpus(inputs, node, request, excluded)?;
     let cpu = load(inputs, node, capabilities, peer_memory, request, excluded)?;
     let capacity = &report.capacity;
-    let cached = has_image(inputs, node, request.demand);
-    let (preference, left, kind) = match gpus {
+    let (gpu_preference, gpus_left, gpu) = match gpus {
         Some((preference, left, kind)) => (preference, left, Some(kind)),
         None => (0, len_u64(capacity.gpus.len()), None),
     };
-    Ok((
-        preference,
-        Reverse(request.rules.preference(&capabilities.labels)),
-        spread(inputs, node, request),
+    Ok(Rank {
+        gpu_preference,
+        preferences: Reverse(request.rules.preference(&capabilities.labels)),
+        spread: spread(inputs, node, request),
         siblings,
-        left,
-        (
-            cpu > len_u64(capacity.logical_cpus),
-            // A dataset is usually larger than an image.
-            missing_datasets_mib(inputs, node, request.demand),
-            !cached,
-            cpu.saturating_mul(PER_MILLE) / capacity.vcpus.max(1),
-        ),
-        Choice {
+        gpus_left,
+        shares_cpus: cpu > len_u64(capacity.logical_cpus),
+        missing_datasets_mib: missing_datasets_mib(inputs, node, request.demand),
+        lacks_image: !has_image(inputs, node, request.demand),
+        promised_cpus_per_mille: cpu.saturating_mul(PER_MILLE) / capacity.vcpus.max(1),
+        choice: Choice {
             node: node.candidate.node,
-            gpu: kind,
+            gpu,
         },
-    ))
+    })
+}
+
+struct Eligible<'a> {
+    capabilities: &'a Scheduling,
+
+    // What the worker keeps for its peer network.
+    peer_memory: u64,
+}
+
+// Whether the worker is one that could run `demand` at all.
+fn eligible<'a>(report: &'a Report, demand: &Demand) -> Result<Eligible<'a>, Rejection> {
+    let capabilities = report.scheduling.as_ref().ok_or(Rejection::Execution)?;
+    let peer_memory = peer_memory(report)?;
+    match missing_capability(report, capabilities, demand) {
+        Some(missing) => Err(missing),
+        None => Ok(Eligible {
+            capabilities,
+            peer_memory,
+        }),
+    }
+}
+
+// Whether a service could reach the ports of its replica on the worker.
+fn publishes(report: &Report, demand: &Demand) -> Result<(), Rejection> {
+    if !demand.published_ports.is_empty() && !report.serves_ingress() {
+        return Err(Rejection::Ingress);
+    }
+    Ok(())
+}
+
+fn labelled(
+    capabilities: &Scheduling,
+    labels: &Labels,
+    tolerate: &Labels,
+) -> Result<(), Rejection> {
+    if !capabilities.labels.contains(labels) {
+        return Err(Rejection::Labels);
+    }
+
+    if !tolerate.contains(&capabilities.taints) {
+        return Err(Rejection::Taint);
+    }
+    Ok(())
 }
 
 // Whether `candidate` could ever hold `demand`: it has the capabilities the
@@ -489,24 +531,9 @@ pub fn covers(
     tolerate: &Labels,
 ) -> Result<(), Rejection> {
     let report = &candidate.report;
-    let capabilities = report.scheduling.as_ref().ok_or(Rejection::Execution)?;
-    peer_memory(report)?;
-    if let Some(missing) = missing_capability(report, capabilities, demand) {
-        return Err(missing);
-    }
-
-    if !demand.published_ports.is_empty() && !report.serves_ingress() {
-        return Err(Rejection::Ingress);
-    }
-
-    if !capabilities.labels.contains(labels) {
-        return Err(Rejection::Labels);
-    }
-
-    if !tolerate.contains(&capabilities.taints) {
-        return Err(Rejection::Taint);
-    }
-    Ok(())
+    let Eligible { capabilities, .. } = eligible(report, demand)?;
+    publishes(report, demand)?;
+    labelled(capabilities, labels, tolerate)
 }
 
 // The hard rules: the worker's labels and taints, the replicas it already
@@ -527,14 +554,7 @@ fn rules(
         return Err(Rejection::Node);
     }
 
-    if !capabilities.labels.contains(&request.rules.labels) {
-        return Err(Rejection::Labels);
-    }
-
-    if !request.tolerate.contains(&capabilities.taints) {
-        return Err(Rejection::Taint);
-    }
-
+    labelled(capabilities, &request.rules.labels, request.tolerate)?;
     if request
         .rules
         .max_per_worker

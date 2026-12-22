@@ -52,6 +52,7 @@ pub enum Capability {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Report {
     // What a checkpoint must have been captured with to restore here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -183,7 +184,7 @@ impl Report {
         Ok(())
     }
 
-    pub fn native_platform(&self) -> bool {
+    pub(crate) fn native_platform(&self) -> bool {
         self.architecture == ARCHITECTURE && self.operating_system == OPERATING_SYSTEM
     }
 
@@ -217,7 +218,7 @@ impl Report {
             .map_or(0, |scheduling| scheduling.public_egress_mib)
     }
 
-    pub fn egress_authority_memory_mib(&self) -> u64 {
+    pub(crate) fn egress_authority_memory_mib(&self) -> u64 {
         if self.has(Capability::RestrictedEgress) {
             EGRESS_AUTHORITY_MEMORY_MIB
         } else {
@@ -334,6 +335,7 @@ pub struct Scheduling {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Capacity {
     pub logical_cpus: usize,
 

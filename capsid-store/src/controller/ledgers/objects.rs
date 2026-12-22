@@ -21,13 +21,13 @@ use crate::{
 // time its bytes may take to reach the sequencer after they were kept.
 const UPLOAD_GRACE_MS: u64 = 15 * MINUTE_MS;
 
-const KEEP: &str = "
+const PUT_LEDGER_OBJECT: &str = "
     INSERT INTO ledger_objects (ledger, snapshot, bucket, object_key, etag, kept_at)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
     ON CONFLICT(ledger, snapshot, bucket, object_key) DO UPDATE SET
         etag = excluded.etag, kept_at = excluded.kept_at";
 
-const KEEPER: &str = "
+const OBJECT_KEEPER: &str = "
     SELECT l.name, o.snapshot FROM ledger_objects o
     JOIN ledgers l ON l.id = o.ledger
     WHERE o.bucket = ?1 AND o.object_key = ?2
@@ -41,7 +41,7 @@ const BUCKET_KEEPER: &str = "
     ORDER BY o.object_key
     LIMIT 1";
 
-const KEPT: &str = "SELECT snapshot, kept_at FROM ledger_objects WHERE ledger = ?1";
+const LIST_KEPT_SNAPSHOTS: &str = "SELECT snapshot, kept_at FROM ledger_objects WHERE ledger = ?1";
 
 const DELETE_SNAPSHOT_OBJECTS: &str =
     "DELETE FROM ledger_objects WHERE ledger = ?1 AND snapshot = ?2";
@@ -51,7 +51,7 @@ const DELETE_LEDGER_OBJECTS: &str = "DELETE FROM ledger_objects WHERE ledger = ?
 // Refuses to overwrite or delete `key` of `bucket` while a snapshot keeps it.
 pub(crate) fn check_unkept(connection: &Connection, bucket: &Bucket, key: &str) -> Result<()> {
     let keeper: Option<(String, u64)> =
-        records::row(connection, KEEPER, params![bucket.id, key], |row| {
+        records::row(connection, OBJECT_KEEPER, params![bucket.id, key], |row| {
             Ok((row.get(0)?, row.get(1)?))
         })?;
     match keeper {
@@ -88,9 +88,10 @@ pub(crate) fn sweep(
     now: UnixMillis,
 ) -> Result<()> {
     let oldest = snapshots.first().map_or(0, |snapshot| snapshot.index);
-    let kept: Vec<(u64, UnixMillis)> = records::rows(connection, KEPT, [ledger], |row| {
-        Ok((row.get(0)?, row.get(1)?))
-    })?;
+    let kept: Vec<(u64, UnixMillis)> =
+        records::rows(connection, LIST_KEPT_SNAPSHOTS, [ledger], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
     for (snapshot, kept_at) in kept {
         let listed = snapshots.iter().any(|known| known.index == snapshot);
         let overdue = kept_at.after(UPLOAD_GRACE_MS).reached_by(now);
@@ -139,7 +140,7 @@ pub(crate) fn keep(
 
         records::execute(
             connection,
-            KEEP,
+            PUT_LEDGER_OBJECT,
             params![ledger.id, index, found.id, object.key, current.etag(), now],
         )?;
     }

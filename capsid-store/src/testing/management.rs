@@ -4,7 +4,7 @@ use capsid_authority::Authority;
 use capsid_core::{testing::Result, units::GIB};
 use capsid_host::StateRoot;
 use capsid_model::{
-    InstanceSpec, ObservedState, OperationKind, RequestId, Runtime, RuntimeMode,
+    InstanceSpec, ObservedState, OperationKind, RequestId, Runtime, RuntimeMode, Valid,
     execution::{Command, Delivery},
     management as protocol,
     time::{BootId, UnixMillis},
@@ -18,6 +18,9 @@ use crate::{
     ControllerStore, ManagementLease,
     testing::{accept_execution, enrolled_journal, new_instance, small_spec},
 };
+
+// When the fixture's copies are asked for.
+pub const NOW: UnixMillis = UnixMillis::from_ms(1000);
 
 pub struct Fixture {
     pub root: tempfile::TempDir,
@@ -131,18 +134,17 @@ impl Fixture {
         Ok(fixture)
     }
 
-    pub fn request(&self) -> protocol::Request {
-        protocol::Request {
+    pub fn request(&self) -> Result<Valid<protocol::Request>> {
+        Ok(Valid::create(protocol::Request {
             instance: self.delivery.command.instance.id,
             expected_attempt: self.delivery.command.instance.attempt,
-            request: RequestId::new(),
+            request_id: RequestId::new(),
             action: copy::Action::Upload {
                 path: "/data/result".into(),
                 identity: capsid_protocol::ContentDigest::of(b"b"),
                 durable: true,
             },
-            now: UnixMillis::from_ms(1000),
-        }
+        })?)
     }
 
     pub fn deliver(&mut self) -> Result<Command> {
@@ -175,9 +177,9 @@ impl Fixture {
         Ok(())
     }
 
-    pub fn grant(&mut self) -> Result<(protocol::Request, ManagementLease)> {
-        let request = self.request();
-        let lease = self.source.begin_management(&request, &self.report)?;
+    pub fn grant(&mut self) -> Result<(Valid<protocol::Request>, ManagementLease)> {
+        let request = self.request()?;
+        let lease = self.source.begin_management(&request, &self.report, NOW)?;
         self.deliver()?;
         self.send_observation()?;
         Ok((request, lease))

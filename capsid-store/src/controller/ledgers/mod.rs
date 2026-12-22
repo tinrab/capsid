@@ -52,16 +52,16 @@ const LIST_LEDGERS: &str = concat!(
     ORDER BY name"
 );
 
-const ACTIVE_LEDGERS: &str = "
+const LIST_ACTIVE_LEDGERS: &str = "
     SELECT record FROM ledgers
     WHERE json_extract(record, '$.state') = 'active'
     ORDER BY rowid";
 
-const ANY_LEDGER: &str = "SELECT EXISTS(SELECT 1 FROM ledgers)";
+const LEDGER_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM ledgers)";
 
 // What the active ledgers of the projects in `?1` store, as their sequencers
 // last reported.
-const STORED: &str = concat!(
+const SUM_STORED_BYTES: &str = concat!(
     "
     SELECT COALESCE(SUM(json_extract(record, '$.reported.stored_bytes')), 0) FROM ledgers
     WHERE json_extract(record, '$.state') = 'active'
@@ -159,14 +159,14 @@ pub(crate) fn in_scope(connection: &Connection, scope: Scope) -> Result<Vec<Ledg
 }
 
 pub(crate) fn active(connection: &Connection) -> Result<Vec<Ledger>> {
-    records::list(connection, ACTIVE_LEDGERS, [])
+    records::list(connection, LIST_ACTIVE_LEDGERS, [])
 }
 
 // What the ledgers of the projects in `scope` store. Sizes come from the
 // sequencers' reports, so a project can go over its quota by what it appends
 // between two of them.
 pub(crate) fn stored_mib(connection: &Connection, scope: Scope) -> Result<u64> {
-    quota::stored_mib(connection, STORED, scope)
+    quota::stored_mib(connection, SUM_STORED_BYTES, scope)
 }
 
 // A removed ledger too, unlike a lookup through `Named`.
@@ -344,7 +344,7 @@ impl ControllerStore {
     // Whether a worker's routes may come to name a ledger, so that a change
     // to them answers its poll.
     pub fn has_ledger_routes(&self) -> Result<bool> {
-        records::exists(&self.connection, ANY_LEDGER, [])
+        records::exists(&self.connection, LEDGER_EXISTS, [])
     }
 
     // Removes a ledger that nothing binds; its workers delete its entries

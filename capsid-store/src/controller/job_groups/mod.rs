@@ -40,7 +40,7 @@ const UPDATE_JOB_GROUP_MEMBER_QUEUE_ORDER: &str =
 
 const LAST_QUEUE_ORDER: &str = "SELECT COALESCE(MAX(queue_order), 0) FROM job_group_members";
 
-const PAGE_JOB_GROUPS: &str = concat!(
+const LIST_JOB_GROUPS_AFTER: &str = concat!(
     "
     SELECT id, record FROM job_groups
     WHERE name IS NOT NULL
@@ -124,7 +124,7 @@ const GROUP_BY_LAUNCH: &str = "
     JOIN workload_launches l ON l.workload = m.workload
     WHERE l.request = ?1";
 
-const RELEASED: &str = "
+const MEMBER_RELEASED: &str = "
     SELECT EXISTS(
         SELECT 1 FROM job_group_members m
         JOIN workload_launches l ON l.workload = m.workload
@@ -132,7 +132,7 @@ const RELEASED: &str = "
         WHERE i.id = ?1 AND m.group_id = ?2 AND m.slot_run IS NULL
     )";
 
-const RETRYING: &str = "
+const MEMBER_RETRYING: &str = "
     SELECT EXISTS(
         SELECT 1 FROM job_group_members m
         JOIN workloads w ON w.id = m.workload
@@ -322,13 +322,13 @@ pub(crate) fn dormant(connection: &Connection, instance: &Instance) -> Result<bo
         return Ok(false);
     }
 
-    if records::exists(connection, RELEASED, params![instance.id, group])? {
+    if records::exists(connection, MEMBER_RELEASED, params![instance.id, group])? {
         return Ok(true);
     }
 
     // A group slot is not a worker reservation. A queued retry must reacquire
     // compute atomically at start, without charging its terminated predecessor.
-    let retrying = records::exists(connection, RETRYING, params![instance.id, group])?;
+    let retrying = records::exists(connection, MEMBER_RETRYING, params![instance.id, group])?;
     Ok(retrying && terminated(connection, instance)?)
 }
 
@@ -435,7 +435,7 @@ impl ControllerStore {
     pub fn page_job_groups(&self, after: Option<&str>) -> Result<Page<Group>> {
         records::page(
             &self.connection,
-            PAGE_JOB_GROUPS,
+            LIST_JOB_GROUPS_AFTER,
             params![self.scope.glob(), after],
         )
     }

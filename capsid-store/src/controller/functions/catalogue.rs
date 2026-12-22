@@ -55,10 +55,10 @@ const DELETE_OLD_REVISIONS: &str = "
             SELECT 1 FROM function_runners r
             WHERE r.function = ?1 AND r.revision = function_revisions.number)";
 
-const OLD_REVISIONS: &str = "
+const OLD_REVISION_EXISTS: &str = "
     SELECT EXISTS(SELECT 1 FROM function_revisions WHERE function = ?1 AND number < ?2)";
 
-const PREVIOUS_REVISION: &str =
+const PREVIOUS_REVISION_NUMBER: &str =
     "SELECT MAX(number) FROM function_revisions WHERE function = ?1 AND number < ?2";
 
 const LIST_REVISIONS: &str = "SELECT record FROM function_revisions";
@@ -313,7 +313,7 @@ impl ControllerStore {
             Some(number) => Some(number),
             None => records::one(
                 &tx,
-                PREVIOUS_REVISION,
+                PREVIOUS_REVISION_NUMBER,
                 params![function.id, function.revision],
             )?,
         };
@@ -412,7 +412,7 @@ impl ControllerStore {
     pub fn drop_old_revisions(&mut self, function: &Function) -> Result<()> {
         let oldest = function.revision.saturating_sub(KEPT_REVISIONS);
         let scope = params![function.id, oldest];
-        if !records::exists(&self.connection, OLD_REVISIONS, scope)? {
+        if !records::exists(&self.connection, OLD_REVISION_EXISTS, scope)? {
             return Ok(());
         }
 

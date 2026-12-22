@@ -134,7 +134,11 @@ pub(crate) fn ensure_covered(runtime: Runtime) -> Result<()> {
     Ok(())
 }
 
-fn update_backup(connection: &Connection, backup: &Backup, now: UnixMillis) -> Result<()> {
+pub(crate) fn update_backup(
+    connection: &Connection,
+    backup: &Backup,
+    now: UnixMillis,
+) -> Result<()> {
     let before = find(connection, backup.id)?;
     records::update(
         connection,

@@ -21,10 +21,10 @@ const COUNT_OCCUPIED_SLOTS: &str =
 
 const LIST_LIVE_JOB_GROUPS: &str = "SELECT record FROM job_groups WHERE name IS NOT NULL";
 
-const RELEASE_SLOT: &str =
+const UPDATE_RELEASED_SLOT: &str =
     "UPDATE job_group_members SET slot_run = NULL, slot_order = NULL WHERE workload = ?1";
 
-const OCCUPY_SLOT: &str = "
+const UPDATE_OCCUPIED_SLOT: &str = "
     UPDATE job_group_members SET slot_run = ?1, slot_order = ?2
     WHERE workload = ?3 AND slot_run IS NULL";
 
@@ -124,7 +124,7 @@ fn release(connection: &Connection, member: &mut Membership, run: &Run) -> Resul
 
     records::update(
         connection,
-        RELEASE_SLOT,
+        UPDATE_RELEASED_SLOT,
         [member.workload],
         Resource::Workload,
         member.workload,
@@ -174,7 +174,7 @@ fn dispatch(
         last = records::next_sequence(last, "group dispatch order")?;
         records::update(
             connection,
-            OCCUPY_SLOT,
+            UPDATE_OCCUPIED_SLOT,
             params![run, last, member.workload],
             Resource::Workload,
             member.workload,

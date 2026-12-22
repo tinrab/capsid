@@ -60,11 +60,11 @@ const UPDATE_CALL: &str = "
     SET state = ?2, due = ?3, runner = ?4, input = ?5, result = ?6, record = ?7
     WHERE id = ?1";
 
-const COUNT_UNFINISHED: &str = "
+const COUNT_UNFINISHED_CALLS: &str = "
     SELECT COALESCE(SUM(state = 'queued'), 0), COALESCE(SUM(state = 'running'), 0)
     FROM function_calls WHERE function = ?1 AND state IN ('queued', 'running')";
 
-const QUEUED: &str = "
+const LIST_QUEUED_GROUPS: &str = "
     SELECT revision, parameters, COUNT(*),
         MIN(MAX(due, json_extract(record, '$.submitted_at')))
     FROM function_calls
@@ -72,21 +72,21 @@ const QUEUED: &str = "
     GROUP BY revision, parameters
     ORDER BY revision, MIN(position)";
 
-const AWAITED: &str = "
+const COUNT_AWAITED_CALLS: &str = "
     SELECT COUNT(*) FROM function_calls
     WHERE function = ?1 AND state = 'queued' AND revision = ?2 AND parameters = ?4
         AND batch = 0 AND due <= ?3";
 
-const RUNNING: &str = "
+const COUNT_RUNNING_CALLS: &str = "
     SELECT COUNT(*) FROM function_calls
     WHERE function = ?1 AND state = 'running' AND revision = ?2 AND parameters = ?3";
 
-const UNFINISHED_FROM: &str = "
+const COUNT_UNFINISHED_CALLS_FROM: &str = "
     SELECT COUNT(*) FROM function_calls
     WHERE project = ?1 AND state IN ('queued', 'running')
         AND json_extract(record, '$.from') = ?2";
 
-const UNFINISHED: &str = concat!(
+const COUNT_UNFINISHED_CALLS_IN_SCOPE: &str = concat!(
     "
     SELECT COUNT(*) FROM function_calls
     WHERE state IN ('queued', 'running')
@@ -100,24 +100,25 @@ const NEXT_CALL: &str = "
     WHERE function = ?1 AND state = 'queued' AND revision = ?2 AND parameters = ?4 AND due <= ?3
     ORDER BY batch, position LIMIT 1";
 
-const ON_RUNNER: &str = "SELECT record FROM function_calls WHERE runner = ?1 ORDER BY position";
+const LIST_CALLS_ON_RUNNER: &str =
+    "SELECT record FROM function_calls WHERE runner = ?1 ORDER BY position";
 
-const OF_FUNCTION: &str = "
+const LIST_UNFINISHED_CALLS: &str = "
     SELECT record FROM function_calls
     WHERE function = ?1 AND state IN ('queued', 'running') ORDER BY position";
 
-const SCHEDULED: &str = "
+const LIST_SCHEDULED_CALLS: &str = "
     SELECT record FROM function_calls
     WHERE function = ?1 AND state IN ('queued', 'running')
         AND json_extract(record, '$.scheduled') = 1";
 
-const LATEST_CALLS: &str = "
+const LIST_LATEST_CALLS: &str = "
     SELECT record FROM function_calls WHERE function = ?1 ORDER BY position DESC LIMIT 100";
 
-const TIMED_OUT: &str = "
+const LIST_TIMED_OUT_CALLS: &str = "
     SELECT record FROM function_calls WHERE function = ?1 AND state = 'running' AND due <= ?2";
 
-const EXPIRED: &str = "
+const LIST_EXPIRED_CALLS: &str = "
     SELECT record FROM function_calls WHERE state = 'finished' AND due <= ?1 LIMIT 500";
 
 const DELETE_EXPIRED_CALLS: &str =
@@ -365,9 +366,10 @@ pub(crate) fn insert_call(
 }
 
 pub(crate) fn counts(connection: &Connection, function: FunctionId) -> Result<Counts> {
-    let (queued, running) = records::one_row(connection, COUNT_UNFINISHED, [function], |row| {
-        Ok((row.get(0)?, row.get(1)?))
-    })?;
+    let (queued, running) =
+        records::one_row(connection, COUNT_UNFINISHED_CALLS, [function], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
     Ok(Counts {
         queued,
         running,
@@ -381,13 +383,18 @@ pub(crate) fn queued(
     function: FunctionId,
     now: UnixMillis,
 ) -> Result<Vec<(Group, Queue)>> {
-    let rows = records::rows(connection, QUEUED, params![function, now], |row| {
-        let queue = Queue {
-            calls: row.get(2)?,
-            since: row.get(3)?,
-        };
-        Ok((row.get(0)?, row.get::<_, String>(1)?, queue))
-    })?;
+    let rows = records::rows(
+        connection,
+        LIST_QUEUED_GROUPS,
+        params![function, now],
+        |row| {
+            let queue = Queue {
+                calls: row.get(2)?,
+                since: row.get(3)?,
+            };
+            Ok((row.get(0)?, row.get::<_, String>(1)?, queue))
+        },
+    )?;
     rows.into_iter()
         .map(|(revision, parameters, queue)| {
             let parameters = records::decode(&parameters)?;
@@ -412,7 +419,7 @@ pub(crate) fn awaited(
     let parameters = records::encode(&group.parameters)?;
     records::one(
         connection,
-        AWAITED,
+        COUNT_AWAITED_CALLS,
         params![function, group.revision, now, parameters],
     )
 }
@@ -425,17 +432,17 @@ pub(crate) fn running(
     let parameters = records::encode(&group.parameters)?;
     records::one(
         connection,
-        RUNNING,
+        COUNT_RUNNING_CALLS,
         params![function, group.revision, parameters],
     )
 }
 
 pub(crate) fn latest(connection: &Connection, function: FunctionId) -> Result<Vec<Call>> {
-    records::list(connection, LATEST_CALLS, [function])
+    records::list(connection, LIST_LATEST_CALLS, [function])
 }
 
 pub(crate) fn scheduled(connection: &Connection, function: FunctionId) -> Result<Vec<Call>> {
-    records::list(connection, SCHEDULED, [function])
+    records::list(connection, LIST_SCHEDULED_CALLS, [function])
 }
 
 // A running call ends with its sandbox, unless that has other calls as well.
@@ -467,12 +474,12 @@ pub(crate) fn cancel_all(
     function: FunctionId,
     now: UnixMillis,
 ) -> Result<()> {
-    let calls: Vec<Call> = records::list(connection, OF_FUNCTION, [function])?;
+    let calls: Vec<Call> = records::list(connection, LIST_UNFINISHED_CALLS, [function])?;
     end(connection, &calls, &Outcome::Cancelled, now)
 }
 
 fn on_runner(connection: &Connection, attempt: AttemptId) -> Result<Vec<Call>> {
-    records::list(connection, ON_RUNNER, [attempt])
+    records::list(connection, LIST_CALLS_ON_RUNNER, [attempt])
 }
 
 // A call that the sandbox runs and does not know of, because the answer that
@@ -521,7 +528,11 @@ fn admit(connection: &Connection, project: ProjectId, from: ProjectId, new: u64)
 
     // One customer of a shared function leaves room in its queue for others.
     if from != project
-        && records::count(connection, UNFINISHED_FROM, params![project, from])? + new
+        && records::count(
+            connection,
+            COUNT_UNFINISHED_CALLS_FROM,
+            params![project, from],
+        )? + new
             > queue_share(queue_share(MAX_UNFINISHED_CALLS))
     {
         return Err(StoreError::busy(
@@ -529,8 +540,16 @@ fn admit(connection: &Connection, project: ProjectId, from: ProjectId, new: u64)
         ));
     }
 
-    let held = records::count(connection, UNFINISHED, [Scope::Project(project).glob()])?;
-    let all = records::count(connection, UNFINISHED, [Scope::All.glob()])?;
+    let held = records::count(
+        connection,
+        COUNT_UNFINISHED_CALLS_IN_SCOPE,
+        [Scope::Project(project).glob()],
+    )?;
+    let all = records::count(
+        connection,
+        COUNT_UNFINISHED_CALLS_IN_SCOPE,
+        [Scope::All.glob()],
+    )?;
     match queue_refusal(
         "queue of function calls",
         MAX_UNFINISHED_CALLS,
@@ -996,12 +1015,18 @@ impl ControllerStore {
     // A call that runs too long takes its sandbox with it, since nothing else
     // ends it there. Others in the same sandbox start again elsewhere.
     pub fn time_out_calls(&mut self, function: FunctionId, now: UnixMillis) -> Result<()> {
-        if records::get::<Call>(&self.connection, TIMED_OUT, params![function, now])?.is_none() {
+        if records::get::<Call>(
+            &self.connection,
+            LIST_TIMED_OUT_CALLS,
+            params![function, now],
+        )?
+        .is_none()
+        {
             return Ok(());
         }
 
         let tx = self.connection.write()?;
-        let late: Vec<Call> = records::list(&tx, TIMED_OUT, params![function, now])?;
+        let late: Vec<Call> = records::list(&tx, LIST_TIMED_OUT_CALLS, params![function, now])?;
         let places: Vec<Place> = late.iter().filter_map(|call| call.place).collect();
         for call in late {
             interrupt(&tx, call, &Interruption::TimedOut, now)?;
@@ -1030,7 +1055,7 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<()> {
         let tx = self.connection.write()?;
-        for call in records::list::<Call>(&tx, OF_FUNCTION, [function])? {
+        for call in records::list::<Call>(&tx, LIST_UNFINISHED_CALLS, [function])? {
             if matches!(call.state, CallState::Queued { .. }) {
                 let outcome = Outcome::Failed {
                     reason: reason.to_owned(),
@@ -1067,7 +1092,7 @@ impl ControllerStore {
     pub fn expire_calls(&mut self, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         let mut changed = records::execute(&tx, DELETE_EXPIRED_CALLS, [now])?;
-        for mut call in records::list::<Call>(&tx, EXPIRED, [now])? {
+        for mut call in records::list::<Call>(&tx, LIST_EXPIRED_CALLS, [now])? {
             steps::forget(&tx, call.id)?;
             call.state = CallState::Expired { expired_at: now };
             update_call(&tx, &call, 0)?;
