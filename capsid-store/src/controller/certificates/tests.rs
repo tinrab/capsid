@@ -389,7 +389,7 @@ fn test_a_host_without_routes_loses_its_certificate_after_a_week() -> Result {
     let (mut store, keyring, project) = store()?;
     let id = route(&mut store, project, "shop", Some("shop.example.com"))?;
     due(&mut store, &keyring, NOW)?;
-    store.remove_route(id)?;
+    store.remove_route(id, NOW)?;
     due(&mut store, &keyring, NOW.after(DAY_MS))?;
     assert!(store.find_certificate("shop.example.com").is_ok());
     due(&mut store, &keyring, NOW.after(UNUSED_MS))?;

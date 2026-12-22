@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use capsid_database::{Result, records};
+use capsid_database::{Resource, Result, records};
 use capsid_host::secret::SealingKey;
 use capsid_model::{
     PassId, ProjectId,
@@ -24,18 +24,18 @@ pub const OPEN_ROUTE: Action = Action::new(ObjectKind::Route, Verb::Act);
 
 // `expires_at` is the end of the ticket until an edge takes it, and then the
 // end of the pass.
-const INSERT: &str = "
+const INSERT_PASS: &str = "
     INSERT INTO route_passes (id, project, ticket_sha256, expires_at, record)
     VALUES (?1, ?2, ?3, ?4, ?5)";
 
-const BY_TICKET: &str =
+const PASS_BY_TICKET: &str =
     "SELECT record FROM route_passes WHERE ticket_sha256 = ?1 AND expires_at > ?2";
 
-const UPDATE: &str = "UPDATE route_passes SET expires_at = ?2, record = ?3 WHERE id = ?1";
+const UPDATE_PASS: &str = "UPDATE route_passes SET expires_at = ?2, record = ?3 WHERE id = ?1";
 
-const LIVE: &str = "SELECT record FROM route_passes WHERE expires_at > ?1 ORDER BY id";
+const LIVE_PASSES: &str = "SELECT record FROM route_passes WHERE expires_at > ?1 ORDER BY id";
 
-const PRUNE: &str = "DELETE FROM route_passes WHERE expires_at <= ?1";
+const DELETE_EXPIRED_PASSES: &str = "DELETE FROM route_passes WHERE expires_at <= ?1";
 
 // Who opens an address, as their API request named them.
 pub struct Opener {
@@ -78,14 +78,13 @@ struct Pass {
 impl ControllerStore {
     // The route that takes `path` on `host`, in any project.
     pub fn route_at(&self, host: &str, path: &str) -> Result<Option<Route>> {
-        let found = records::list::<Route>(&self.connection, ALL_ROUTES, [])?
+        let tx = self.connection.snapshot()?;
+        let found = records::list::<Route>(&tx, ALL_ROUTES, [])?
             .into_iter()
             .filter(|route| route.host == host && covers(&route.spec.path, path))
             .max_by_key(|route| route.spec.path.len());
         match found {
-            Some(route) if may_have(&self.connection, route.project, &route.host)? => {
-                Ok(Some(route))
-            }
+            Some(route) if may_have(&tx, route.project, &route.host)? => Ok(Some(route)),
             _ => Ok(None),
         }
     }
@@ -117,10 +116,10 @@ impl ControllerStore {
         };
         let until = now + TICKET_TTL;
         let tx = self.connection.write()?;
-        records::execute(&tx, PRUNE, [now])?;
+        records::execute(&tx, DELETE_EXPIRED_PASSES, [now])?;
         records::execute(
             &tx,
-            INSERT,
+            INSERT_PASS,
             params![
                 pass.id,
                 project,
@@ -141,8 +140,11 @@ impl ControllerStore {
         ticket_sha256: &str,
         now: UnixMillis,
     ) -> Result<Option<Entered>> {
-        let found: Option<Pass> =
-            records::get(&self.connection, BY_TICKET, params![ticket_sha256, now])?;
+        let found: Option<Pass> = records::get(
+            &self.connection,
+            PASS_BY_TICKET,
+            params![ticket_sha256, now],
+        )?;
         let Some(mut pass) = found.filter(|pass| pass.entered_at.is_none() && pass.host == host)
         else {
             return Ok(None);
@@ -164,10 +166,12 @@ impl ControllerStore {
         )?;
         pass.entered_at = Some(now);
         let tx = self.connection.write()?;
-        records::execute(
+        records::update(
             &tx,
-            UPDATE,
+            UPDATE_PASS,
             params![pass.id, pass.expires_at, records::encode(&pass)?],
+            Resource::RoutePass,
+            pass.id,
         )?;
         tx.commit()?;
         Ok(Some(Entered {
@@ -180,7 +184,7 @@ impl ControllerStore {
     // The passes that edges have to refuse before their time is up.
     pub(crate) fn withdrawn_passes(&self, now: UnixMillis) -> Result<BTreeSet<PassId>> {
         let mut withdrawn = BTreeSet::new();
-        for pass in records::list::<Pass>(&self.connection, LIVE, [now])? {
+        for pass in records::list::<Pass>(&self.connection, LIVE_PASSES, [now])? {
             if pass.entered_at.is_some() && !self.admits(&pass, now)? {
                 withdrawn.insert(pass.id);
             }

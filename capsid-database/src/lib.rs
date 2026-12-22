@@ -216,6 +216,7 @@ named_enum! {
         RegistryLogin = "registry login",
         Issuer = "issuer",
         Route = "route",
+        RoutePass = "route pass",
         SharedAddress = "shared address",
         KmsKey = "KMS key",
         Authority = "certificate authority",

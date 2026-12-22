@@ -113,7 +113,7 @@ fn test_a_sandbox_goes_on_from_its_save_when_its_worker_is_gone() -> Result {
     world.passed_ms = DEFAULT_EVERY_MS;
     world.settle()?;
     assert_eq!(world.find(sandbox.id)?.attempt, taken.attempt);
-    assert_eq!(world.core.store.departures(world.home)?, []);
+    assert_eq!(world.core.store.list_departures(world.home)?, []);
     assert_eq!(
         world.workers.told[&(world.home, sandbox.id)]
             .instance

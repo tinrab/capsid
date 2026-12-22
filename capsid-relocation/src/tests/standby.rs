@@ -2,7 +2,7 @@ use capsid_cluster_protocol::sessions::{FRESH_MS, LIVE_MS};
 use capsid_core::testing::Result;
 use capsid_model::{
     ClusterId, DesiredState, Instance, InstanceId, InstanceSpec, NodeId, OperationKind, RequestId,
-    SleepCopy, Standby,
+    SleepCopy, Standby, Valid,
     drain::DrainRequest,
     project::Limit,
     relocation::{MoveRequest, State},
@@ -58,7 +58,7 @@ impl World {
         };
         self.core
             .store
-            .drain_node(node, request, UnixMillis::now())?;
+            .drain_node(node, Valid::create(request)?, UnixMillis::now())?;
         Ok(())
     }
 
@@ -268,7 +268,7 @@ fn test_a_sandbox_wakes_at_its_standby_when_its_worker_is_unavailable() -> Resul
     world.settle()?;
     let told = &world.workers.told[&(world.home, sandbox.id)];
     assert_eq!(told.instance.desired, DesiredState::Absent);
-    assert_eq!(world.core.store.departures(world.home)?, []);
+    assert_eq!(world.core.store.list_departures(world.home)?, []);
     assert_eq!(world.kept()?, [world.away]);
     assert!(world.find(sandbox.id)?.serves_traffic());
     Ok(())

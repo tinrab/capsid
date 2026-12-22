@@ -373,10 +373,10 @@ fn test_admitted_group_retry_waits_for_node_resume_before_creating_a_new_attempt
     };
     store.drain_node(
         node,
-        drain::DrainRequest {
+        Valid::create(drain::DrainRequest {
             request_id: RequestId::new(),
             timeout_ms: 60_000,
-        },
+        })?,
         UnixMillis::from_ms(0),
     )?;
     assert!(matches!(

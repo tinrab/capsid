@@ -57,20 +57,17 @@ const REFERENCED_IMAGES: &str = "
 const NODE_INSTANCES: &str = "SELECT id FROM instances WHERE worker = ?1 ORDER BY rowid";
 
 const PUT_ASSIGNMENT: &str = "
-    INSERT INTO execution_assignments VALUES (?1, ?2)
+    INSERT INTO execution_assignments (instance, record) VALUES (?1, ?2)
     ON CONFLICT(instance) DO UPDATE SET record = excluded.record";
 
 const PUT_CHANNEL: &str = "
-    INSERT INTO execution_channels VALUES (?1, ?2)
+    INSERT INTO execution_channels (node, record) VALUES (?1, ?2)
     ON CONFLICT(node) DO UPDATE SET record = excluded.record";
 
 const EXECUTION_ASSIGNMENT_BY_INSTANCE: &str =
     "SELECT record FROM execution_assignments WHERE instance = ?1";
 
 const EXECUTION_CHANNEL_BY_NODE: &str = "SELECT record FROM execution_channels WHERE node = ?1";
-
-const UPDATE_EXECUTION_ASSIGNMENT: &str =
-    "UPDATE execution_assignments SET record = ?1 WHERE instance = ?2";
 
 const DELETE_EXECUTION_ASSIGNMENT_BY_INSTANCE: &str =
     "DELETE FROM execution_assignments WHERE instance = ?1";
@@ -211,6 +208,15 @@ fn assignment(connection: &Connection, id: InstanceId) -> Result<Option<Assignme
     records::get(connection, EXECUTION_ASSIGNMENT_BY_INSTANCE, [id])
 }
 
+fn put_assignment(connection: &Connection, id: InstanceId, assignment: &Assignment) -> Result<()> {
+    records::execute(
+        connection,
+        PUT_ASSIGNMENT,
+        params![id, records::encode(assignment)?],
+    )?;
+    Ok(())
+}
+
 // Takes a worker's accepted sequence as the base of its assignments and
 // clears their fingerprints, so each instance gets a new command after it.
 fn adopt(connection: &Connection, node: NodeId, accepted: NonZeroU64) -> Result<()> {
@@ -218,11 +224,7 @@ fn adopt(connection: &Connection, node: NodeId, accepted: NonZeroU64) -> Result<
         if let Some(mut entry) = assignment(connection, id)? {
             entry.command = entry.command.max(accepted);
             entry.fingerprint.clear();
-            records::execute(
-                connection,
-                PUT_ASSIGNMENT,
-                params![id, records::encode(&entry)?],
-            )?;
+            put_assignment(connection, id, &entry)?;
         }
     }
     departures::adopt(connection, node, accepted)
@@ -266,11 +268,16 @@ pub(crate) fn recovery_ownership(
 impl ControllerStore {
     pub fn referenced_images(&self) -> Result<BTreeSet<ContentDigest>> {
         let images: Vec<Option<String>> = records::values(&self.connection, REFERENCED_IMAGES, [])?;
-        Ok(images
+        images
             .into_iter()
             .flatten()
-            .filter_map(|image| image.parse().ok())
-            .collect())
+            .map(|image| {
+                image.parse::<ContentDigest>().map_err(|error| {
+                    StoreError::corrupt("a record names its image by something other than a digest")
+                        .with_source(error)
+                })
+            })
+            .collect()
     }
 
     pub fn accepted_execution_instance(
@@ -495,13 +502,8 @@ impl ControllerStore {
             metering::observe(&tx, &current, span)?;
         }
 
-        records::execute(
-            &tx,
-            UPDATE_EXECUTION_ASSIGNMENT,
-            params![records::encode(&assigned)?, id],
-        )?;
-        tx.commit()?;
-        Ok(())
+        put_assignment(&tx, id, &assigned)?;
+        tx.commit()
     }
 
     // An instance made after the snapshot this controller was restored
@@ -562,10 +564,8 @@ impl ControllerStore {
         proof: bool,
     ) -> Result<()> {
         let id = current.id;
-        let terminal = matches!(
-            observation.instance.observed,
-            ObservedState::Stopped { .. } | ObservedState::Failed { .. } | ObservedState::Removed
-        );
+        let observed = &observation.instance.observed;
+        let terminal = observed.ended() || *observed == ObservedState::Removed;
         if terminal && !proof {
             return Ok(());
         }
@@ -636,11 +636,7 @@ impl ControllerStore {
                 },
             }),
         };
-        records::execute(
-            &tx,
-            PUT_ASSIGNMENT,
-            params![instance.id, records::encode(&entry)?],
-        )?;
+        put_assignment(&tx, instance.id, &entry)?;
         tx.commit()
     }
 
@@ -749,15 +745,15 @@ fn put_channel(connection: &Connection, node: NodeId, channel: &Channel) -> Resu
 // Adds a command for each changed instance, up to what one poll carries.
 // Returns whether it added any, and the instances left for a later poll.
 fn issue(
-    tx: &Connection,
+    connection: &Connection,
     node: NodeId,
     channel: &mut Channel,
     work: Changed<InstanceId>,
 ) -> Result<(bool, Changed<InstanceId>)> {
     let changed: Vec<InstanceId> = match work {
-        Changed::All => records::values(tx, NODE_INSTANCES, [node])?
+        Changed::All => records::values(connection, NODE_INSTANCES, [node])?
             .into_iter()
-            .chain(departures::departed(tx, node)?)
+            .chain(departures::departed(connection, node)?)
             .collect(),
         Changed::Only(changed) => changed.into_iter().collect(),
     };
@@ -782,9 +778,9 @@ fn issue(
         }
 
         let last = channel.last_sequence();
-        let command = match instances::get(tx, id)? {
-            Some(instance) if instance.worker == node => next_command(tx, last, instance)?,
-            _ => departures::next_command(tx, last, node, id)?,
+        let command = match instances::get(connection, id)? {
+            Some(instance) if instance.worker == node => next_command(connection, last, instance)?,
+            _ => departures::next_command(connection, last, node, id)?,
         };
         if let Some(command) = command {
             bytes += serde_json::to_vec(&command)?.len();
@@ -795,14 +791,15 @@ fn issue(
     Ok((issued, rest))
 }
 
-fn next_command(tx: &Connection, last: u64, instance: Instance) -> Result<Option<Command>> {
+fn next_command(connection: &Connection, last: u64, instance: Instance) -> Result<Option<Command>> {
     // The worker has nothing of it until it starts there or goes.
     if instance.arrived && instance.desired == DesiredState::Stopped {
         return Ok(None);
     }
 
-    let old = assignment(tx, instance.id)?;
-    let mut attempts: Vec<Attempt> = records::list(tx, ATTEMPT_HISTORY_BY_INSTANCE, [instance.id])?;
+    let old = assignment(connection, instance.id)?;
+    let mut attempts: Vec<Attempt> =
+        records::list(connection, ATTEMPT_HISTORY_BY_INSTANCE, [instance.id])?;
     attempts.push(Attempt {
         id: instance.attempt,
         instance: instance.id,
@@ -811,14 +808,14 @@ fn next_command(tx: &Connection, last: u64, instance: Instance) -> Result<Option
     let collect = match old.as_ref().and_then(|a| a.collection.as_ref()) {
         Some(collection) => collection.attempts.clone(),
         None if instance.desired != DesiredState::Absent => {
-            retention::remote_candidates(tx, &instance)?
+            retention::remote_candidates(connection, &instance)?
         }
         None => Vec::new(),
     };
-    let management = management::intents(tx, instance.id)?;
-    let checkpoints = checkpoints::worker_work(tx, instance.id, instance.worker)?;
-    let restore = checkpoints::restore_source(tx, instance.id, instance.attempt)?;
-    let arm = pools::arm(tx, instance.id)?;
+    let management = management::intents(connection, instance.id)?;
+    let checkpoints = checkpoints::worker_work(connection, instance.id, instance.worker)?;
+    let restore = checkpoints::restore_source(connection, instance.id, instance.attempt)?;
+    let arm = pools::arm(connection, instance.id)?;
     let id = instance.id;
     let order = Order {
         instance,
@@ -834,8 +831,8 @@ fn next_command(tx: &Connection, last: u64, instance: Instance) -> Result<Option
     let Some((command, entry)) = compose(last, old, order)? else {
         return Ok(None);
     };
-    records::execute(tx, PUT_ASSIGNMENT, params![id, records::encode(&entry)?])?;
-    management::publish(tx, id, command.sequence)?;
+    put_assignment(connection, id, &entry)?;
+    management::publish(connection, id, command.sequence)?;
     Ok(Some(command))
 }
 
@@ -1006,7 +1003,8 @@ fn without_log_tails(observation: &Observation) -> Observation {
 }
 
 fn check_accepted(connection: &Connection, node: NodeId, observation: &Observation) -> Result<()> {
-    let channel = channel(connection, node)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+    let channel = channel(connection, node)?
+        .ok_or_else(|| StoreError::conflict("the worker was never given a command"))?;
     if channel
         .accepted
         .as_ref()

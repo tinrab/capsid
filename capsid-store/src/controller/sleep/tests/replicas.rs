@@ -129,7 +129,7 @@ fn test_a_drain_leaves_what_sleeps_on_its_worker_asleep() -> Result {
         request_id: RequestId::new(),
         timeout_ms: MINUTE_MS,
     };
-    store.drain_node(node(), drain, NOW)?;
+    store.drain_node(node(), Valid::create(drain)?, NOW)?;
     fall_asleep(&mut store, &sandbox)?;
     store.advance_sleep(NOW, Instant::now())?;
     let moves = store.drain_moves()?;

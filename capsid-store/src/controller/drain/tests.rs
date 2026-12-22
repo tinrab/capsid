@@ -27,13 +27,21 @@ fn test_policy_replay_cannot_undo_resume_or_newer_drain_and_survives_projection_
         request_id: RequestId::new(),
         timeout_ms: 10_000,
     };
-    let initial = store.drain_node(node, first.clone(), UnixMillis::from_ms(100))?;
+    let initial = store.drain_node(
+        node,
+        Valid::create(first.clone())?,
+        UnixMillis::from_ms(100),
+    )?;
     assert_eq!(initial.phase, Phase::Drained);
     let resume = RequestId::new();
     store.resume_node(node, resume, UnixMillis::from_ms(200))?;
     assert_eq!(
         store
-            .drain_node(node, first.clone(), UnixMillis::from_ms(300))?
+            .drain_node(
+                node,
+                Valid::create(first.clone())?,
+                UnixMillis::from_ms(300)
+            )?
             .phase,
         Phase::Enabled
     );
@@ -41,7 +49,11 @@ fn test_policy_replay_cannot_undo_resume_or_newer_drain_and_survives_projection_
         request_id: RequestId::new(),
         timeout_ms: 20_000,
     };
-    store.drain_node(node, second.clone(), UnixMillis::from_ms(400))?;
+    store.drain_node(
+        node,
+        Valid::create(second.clone())?,
+        UnixMillis::from_ms(400),
+    )?;
     assert_eq!(
         store
             .resume_node(node, resume, UnixMillis::from_ms(500))?
@@ -53,7 +65,7 @@ fn test_policy_replay_cannot_undo_resume_or_newer_drain_and_survives_projection_
     let mut changed = first.clone();
     changed.timeout_ms = 11_000;
     assert!(matches!(
-        store.drain_node(node, changed, UnixMillis::from_ms(600)),
+        store.drain_node(node, Valid::create(changed)?, UnixMillis::from_ms(600)),
         Err(ref error) if error.category() == Category::Conflict
     ));
     assert!(matches!(
@@ -65,7 +77,7 @@ fn test_policy_replay_cannot_undo_resume_or_newer_drain_and_survives_projection_
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(
         store
-            .node_drain(node, UnixMillis::from_ms(700))?
+            .inspect_node_drain(node, UnixMillis::from_ms(700))?
             .policy
             .as_ref()
             .map(|p| p.request_id),
@@ -107,10 +119,10 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
     store.observe_volume(volume.id, volume::State::Ready)?;
     store.drain_node(
         node,
-        drain::DrainRequest {
+        Valid::create(drain::DrainRequest {
             request_id: RequestId::new(),
             timeout_ms: 10_000,
-        },
+        })?,
         UnixMillis::from_ms(100),
     )?;
     assert_eq!(
@@ -146,7 +158,7 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
         store.request_operation(first.instance.id, RequestId::new(), OperationKind::Start),
         Err(ref error) if error.is_busy()
     ));
-    let status = store.node_drain(node, UnixMillis::from_ms(200))?;
+    let status = store.inspect_node_drain(node, UnixMillis::from_ms(200))?;
     assert_eq!(status.phase, Phase::Blocked);
     // Nothing references the ready volume, so the drain moves it.
     assert!(
@@ -163,7 +175,9 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
             .any(|b| matches!(b, Blocker::DirectInstance { .. }))
     );
     assert_eq!(
-        store.node_drain(node, UnixMillis::from_ms(20_000))?.phase,
+        store
+            .inspect_node_drain(node, UnixMillis::from_ms(20_000))?
+            .phase,
         Phase::DeadlineExceeded
     );
     assert_eq!(store.find_instance("accepted")?.id, first.instance.id);
@@ -224,15 +238,15 @@ fn test_job_deadline_is_observational_and_finished_data_requires_operator_cleanu
     let now = UnixMillis::now();
     store.drain_node(
         node,
-        drain::DrainRequest {
+        Valid::create(drain::DrainRequest {
             request_id: RequestId::new(),
             timeout_ms: 1000,
-        },
+        })?,
         now,
     )?;
-    assert_eq!(store.node_drain(node, now)?.phase, Phase::Draining);
+    assert_eq!(store.inspect_node_drain(node, now)?.phase, Phase::Draining);
     assert_eq!(
-        store.node_drain(node, now.after(2000))?.phase,
+        store.inspect_node_drain(node, now.after(2000))?.phase,
         Phase::DeadlineExceeded
     );
     assert_eq!(
@@ -257,10 +271,10 @@ fn test_job_deadline_is_observational_and_finished_data_requires_operator_cleanu
         },
     )?;
     assert!(store.observe_job(&run, &finished)?);
-    assert_eq!(store.node_drain(node, now)?.phase, Phase::Blocked);
+    assert_eq!(store.inspect_node_drain(node, now)?.phase, Phase::Blocked);
     assert!(
         store
-            .node_drain(node, now)?
+            .inspect_node_drain(node, now)?
             .blockers
             .iter()
             .any(|b| matches!(b, Blocker::Job { active: false, .. }))
@@ -291,7 +305,7 @@ fn test_drain_uses_one_stable_rollout_and_failed_replacement_requires_new_operat
         request_id: RequestId::new(),
         timeout_ms: 60_000,
     };
-    store.drain_node(node, request.clone(), now)?;
+    store.drain_node(node, Valid::create(request.clone())?, now)?;
     store.reconcile_workload(workload.id, UnixMillis::now())?;
     let current = store.find_workload("service")?;
     let rollout = current.replicas[0].rollout.clone().ok_or("no migration")?;
@@ -320,7 +334,7 @@ fn test_drain_uses_one_stable_rollout_and_failed_replacement_requires_new_operat
         UnixMillis::now(),
     )?;
     store.reconcile_workload(workload.id, UnixMillis::now())?;
-    assert_eq!(store.node_drain(node, now)?.phase, Phase::Blocked);
+    assert_eq!(store.inspect_node_drain(node, now)?.phase, Phase::Blocked);
     assert_eq!(
         store.find_workload("service")?.replicas[0]
             .rollout
@@ -330,10 +344,10 @@ fn test_drain_uses_one_stable_rollout_and_failed_replacement_requires_new_operat
     );
     store.drain_node(
         node,
-        drain::DrainRequest {
+        Valid::create(drain::DrainRequest {
             request_id: RequestId::new(),
             timeout_ms: 60_000,
-        },
+        })?,
         now,
     )?;
     store.reconcile_workload(workload.id, UnixMillis::now())?;

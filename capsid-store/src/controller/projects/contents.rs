@@ -473,10 +473,11 @@ const CONTENTS: &[Content] = &[
         held: held!("edge_routes", "name", "TRUE"),
         record: Some(record!(Route, Route, "edge_routes", "TRUE")),
         purge: |store, purge| {
+            let now = purge.now;
             purge.each(
                 store,
                 ids!("edge_routes", "id", "TRUE"),
-                |store, id: RouteId, _| store.remove_route(id),
+                |store, id: RouteId, _| store.remove_route(id, now),
             )
         },
     },

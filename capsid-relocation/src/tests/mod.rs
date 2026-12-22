@@ -451,7 +451,7 @@ fn test_a_running_sandbox_moves_with_its_memory_and_volume() -> Result {
             .restore
             .is_some()
     );
-    assert_eq!(world.core.store.departures(world.home)?, []);
+    assert_eq!(world.core.store.list_departures(world.home)?, []);
     Ok(())
 }
 
@@ -483,7 +483,7 @@ fn test_a_sandbox_that_fails_on_its_new_worker_goes_back_once_its_restore_settle
     assert!(returned.serves_traffic());
     assert_eq!(returned.spec.mounts[0].volume, volume.id);
     assert!(matches!(&world.states()?[..], [State::Failed { .. }]));
-    assert_eq!(world.core.store.departures(world.home)?, []);
+    assert_eq!(world.core.store.list_departures(world.home)?, []);
     Ok(())
 }
 
@@ -527,7 +527,7 @@ fn test_a_drain_moves_the_running_and_the_sleeping_and_somebody_can_wait() -> Re
     world
         .core
         .store
-        .drain_node(world.home, request, UnixMillis::now())?;
+        .drain_node(world.home, Valid::create(request)?, UnixMillis::now())?;
     world.sweep()?;
     assert_eq!(world.wake(called.id)?.sleep_error, None);
     world.settle()?;

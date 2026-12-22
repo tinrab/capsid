@@ -5,7 +5,7 @@ use capsid_database::{
     records::{exists, get, list},
     target::Target,
 };
-use capsid_model::ProjectId;
+use capsid_model::{Name, ProjectId};
 use rusqlite::{Connection, ToSql, params};
 use serde::de::DeserializeOwned;
 
@@ -88,6 +88,19 @@ pub(crate) fn get_named<T: Named>(
             Ok(found.pop())
         }
     }
+}
+
+// The project's own record of the name that a spec gives, which is never an ID.
+pub(crate) fn get_in<T: Named>(
+    connection: &Connection,
+    project: ProjectId,
+    name: &Name,
+) -> Result<Option<T>> {
+    get(
+        connection,
+        T::BY_NAME,
+        params![name.as_str(), Scope::Project(project).glob()],
+    )
 }
 
 pub(crate) fn find_named<T: Named>(

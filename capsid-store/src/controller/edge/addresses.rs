@@ -9,41 +9,39 @@ use rusqlite::{Connection, params};
 
 use crate::controller::ControllerStore;
 
-const LIST: &str = "SELECT record FROM shared_addresses ORDER BY name";
+const LIST_ADDRESSES: &str = "SELECT record FROM shared_addresses ORDER BY name";
 
-const BY_ID: &str = "SELECT record FROM shared_addresses WHERE id = ?1";
+const ADDRESS_BY_ID: &str = "SELECT record FROM shared_addresses WHERE id = ?1";
 
-const BY_NAME: &str = "SELECT record FROM shared_addresses WHERE name = ?1";
+const ADDRESS_BY_NAME: &str = "SELECT record FROM shared_addresses WHERE name = ?1";
 
-const COUNT: &str = "SELECT COUNT(*) FROM shared_addresses";
+const COUNT_ADDRESSES: &str = "SELECT COUNT(*) FROM shared_addresses";
 
-const PUT: &str = "
+const PUT_ADDRESS: &str = "
     INSERT INTO shared_addresses (id, name, record, password) VALUES (?1, ?2, ?3, ?4)
     ON CONFLICT(id) DO UPDATE SET record = excluded.record, password = excluded.password";
 
-const PASSWORD: &str = "SELECT password FROM shared_addresses WHERE id = ?1";
+const PASSWORD_BY_ID: &str = "SELECT password FROM shared_addresses WHERE id = ?1";
 
-const REMOVE: &str = "DELETE FROM shared_addresses WHERE id = ?1";
+const DELETE_ADDRESS: &str = "DELETE FROM shared_addresses WHERE id = ?1";
 
-fn by_target(
-    connection: &Connection,
-    target: &Target<SharedAddressId>,
-) -> Result<Option<SharedAddress>> {
+// The addresses are the cluster's, so their table has no project to look in.
+fn get(connection: &Connection, target: &Target<SharedAddressId>) -> Result<Option<SharedAddress>> {
     match target {
-        Target::Id(id) => records::get(connection, BY_ID, [id]),
-        Target::Name(name) => records::get(connection, BY_NAME, [name]),
+        Target::Id(id) => records::get(connection, ADDRESS_BY_ID, [id]),
+        Target::Name(name) => records::get(connection, ADDRESS_BY_NAME, [name]),
     }
 }
 
-fn find(connection: &Connection, target: &str) -> Result<SharedAddress> {
-    by_target(connection, &Target::parse(target))?
-        .ok_or_else(|| StoreError::missing(Resource::SharedAddress, target))
+fn find(connection: &Connection, target: &Target<SharedAddressId>) -> Result<SharedAddress> {
+    get(connection, target)?
+        .ok_or_else(|| StoreError::missing(Resource::SharedAddress, target.to_string()))
 }
 
 // Two edges announce one address by BGP to different routers, and two groups
 // of hosts hold different floating addresses.
 fn check_conflicts(connection: &Connection, name: &Name, wanted: &PutAddress) -> Result<()> {
-    for other in records::list::<SharedAddress>(connection, LIST, [])? {
+    for other in records::list::<SharedAddress>(connection, LIST_ADDRESSES, [])? {
         if other.name == *name {
             continue;
         }
@@ -84,9 +82,9 @@ impl ControllerStore {
         let epoch = self.authority_epoch().uuid();
         let tx = self.connection.write()?;
         check_conflicts(&tx, name, &wanted)?;
-        let held = by_target(&tx, &Target::Name(name.to_string()))?;
+        let held = get(&tx, &Target::Name(name.to_string()))?;
         if held.is_none() {
-            records::ensure_capacity(&tx, COUNT, [], MAX_ADDRESSES, || {
+            records::ensure_capacity(&tx, COUNT_ADDRESSES, [], MAX_ADDRESSES, || {
                 StoreError::quota_exceeded(format!(
                     "a cluster has at most {MAX_ADDRESSES} shared addresses"
                 ))
@@ -113,7 +111,7 @@ impl ControllerStore {
             .transpose()?;
         records::execute(
             &tx,
-            PUT,
+            PUT_ADDRESS,
             params![
                 address.id,
                 address.name,
@@ -126,17 +124,23 @@ impl ControllerStore {
     }
 
     pub fn list_addresses(&self) -> Result<Vec<SharedAddress>> {
-        records::list(&self.connection, LIST, [])
+        records::list(&self.connection, LIST_ADDRESSES, [])
     }
 
-    pub fn find_address(&self, target: &str) -> Result<SharedAddress> {
-        find(&self.connection, target)
+    pub fn find_address(
+        &self,
+        target: impl Into<Target<SharedAddressId>>,
+    ) -> Result<SharedAddress> {
+        find(&self.connection, &target.into())
     }
 
-    pub fn remove_address(&mut self, target: &str) -> Result<SharedAddress> {
+    pub fn remove_address(
+        &mut self,
+        target: impl Into<Target<SharedAddressId>>,
+    ) -> Result<SharedAddress> {
         let tx = self.connection.write()?;
-        let address = find(&tx, target)?;
-        records::execute(&tx, REMOVE, [address.id])?;
+        let address = find(&tx, &target.into())?;
+        records::execute(&tx, DELETE_ADDRESS, [address.id])?;
         tx.commit()?;
         Ok(address)
     }
@@ -147,7 +151,8 @@ impl ControllerStore {
         keyring: &Keyring,
         address: SharedAddressId,
     ) -> Result<Option<BgpPassword>> {
-        let envelope = records::value::<Option<Vec<u8>>>(&self.connection, PASSWORD, [address])?;
+        let envelope =
+            records::value::<Option<Vec<u8>>>(&self.connection, PASSWORD_BY_ID, [address])?;
         let Some(envelope) = envelope.flatten() else {
             return Ok(None);
         };
@@ -218,7 +223,7 @@ mod tests {
         assert_eq!(second.id, first.id);
         assert!(!second.has_password);
         assert_eq!(store.bgp_password(&keyring, first.id)?, None);
-        assert_eq!(store.find_address(&first.id.to_string())?, second);
+        assert_eq!(store.find_address(first.id)?, second);
         store.remove_address("web")?;
         assert_eq!(store.list_addresses()?, []);
         Ok(())

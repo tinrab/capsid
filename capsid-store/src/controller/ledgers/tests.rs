@@ -8,7 +8,7 @@ use capsid_core::{
 use capsid_database::records;
 use capsid_host::secret::Keyring;
 use capsid_model::{
-    InstanceSpec, LedgerId, NodeId, RequestId, Runtime, Standby,
+    InstanceSpec, LedgerId, NodeId, RequestId, Runtime, Standby, Valid,
     cluster::Labels,
     drain::{Blocker, DrainRequest},
     event::{Detail, Kind},
@@ -461,13 +461,13 @@ fn test_new_generations_are_events_and_a_drain_waits_for_the_move() -> Result {
 
     store.drain_node(
         sequencer,
-        DrainRequest {
+        Valid::create(DrainRequest {
             request_id: RequestId::new(),
             timeout_ms: 60_000,
-        },
+        })?,
         now(),
     )?;
-    let blockers = store.node_drain(sequencer, now())?.blockers;
+    let blockers = store.inspect_node_drain(sequencer, now())?.blockers;
     assert!(
         blockers
             .iter()
@@ -479,9 +479,19 @@ fn test_new_generations_are_events_and_a_drain_waits_for_the_move() -> Result {
     assert_ne!(moved.sequencer, Some(sequencer));
     assert!(!moved.replicas.contains(&sequencer));
     // The drain still waits for the new sequencer to settle.
-    assert!(!store.node_drain(sequencer, now())?.blockers.is_empty());
+    assert!(
+        !store
+            .inspect_node_drain(sequencer, now())?
+            .blockers
+            .is_empty()
+    );
     settle(&mut store, ledger, 0)?;
-    assert!(store.node_drain(sequencer, now())?.blockers.is_empty());
+    assert!(
+        store
+            .inspect_node_drain(sequencer, now())?
+            .blockers
+            .is_empty()
+    );
 
     let page = store.list_events(&EventFilter {
         scope: Scope::All,

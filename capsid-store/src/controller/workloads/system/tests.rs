@@ -129,10 +129,10 @@ fn test_system_replicas_follow_workers_but_stay_through_drains_and_outages() -> 
     let draining = workers[0].node;
     store.drain_node(
         draining,
-        DrainRequest {
+        Valid::create(DrainRequest {
             request_id: RequestId::new(),
             timeout_ms: 10_000,
-        },
+        })?,
         UnixMillis::now(),
     )?;
     // The worker that loses its label gives up its replica; the one that

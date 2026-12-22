@@ -1022,10 +1022,10 @@ fn test_commits_name_the_workloads_they_concern() -> Result {
     // Where work may run concerns all of them.
     store.drain_node(
         node(),
-        DrainRequest {
+        Valid::create(DrainRequest {
             request_id: RequestId::new(),
             timeout_ms: 60_000,
-        },
+        })?,
         UnixMillis::now(),
     )?;
     assert_eq!(commits.take_workloads(), Changed::All);

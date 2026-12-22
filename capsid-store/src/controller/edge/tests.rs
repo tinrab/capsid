@@ -210,6 +210,7 @@ fn test_a_route_follows_the_terms_of_its_project() -> Result {
             domains: [("a.example".to_owned(), true)].into(),
             ..UpdateRequest::default()
         },
+        NOW,
     )?;
     put(&mut store, other, "web", spec(Some("a.example"), "/")?)??;
     store.set_scope(Scope::All);
@@ -310,7 +311,7 @@ fn test_a_project_gets_a_domain_from_one_that_has_it() -> Result {
             ..UpdateRequest::default()
         };
         store
-            .update_project(project, &update)
+            .update_project(project, &update, NOW)
             .map(|_| String::new())
     };
     let own = || spec(Some("shop.example"), "/");
@@ -451,7 +452,7 @@ fn test_traffic_is_counted_once_and_closes_routes_when_a_budget_is_used_up() -> 
         used.contains(&(Meter::RouteRequests, None, 10 * MILLI)),
         "{used:?}"
     );
-    store.remove_route(route)?;
+    store.remove_route(route, NOW)?;
     put(&mut store, acme, "web", spec(None, "/")?)??;
     assert_eq!(measured(&store)?.1, 0);
     Ok(())

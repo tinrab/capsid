@@ -242,7 +242,7 @@ fn test_a_running_sandbox_moves_with_its_memory_and_keeps_its_identity() -> Resu
     let told = &c.workers.told[&(c.from, source.id)];
     assert_eq!(told.instance.desired, DesiredState::Absent);
     assert_eq!(told.checkpoints.len(), 1);
-    assert_eq!(c.store.departures(c.from)?, []);
+    assert_eq!(c.store.list_departures(c.from)?, []);
     assert_eq!(
         c.store.place_relocation(
             &moved,
@@ -303,7 +303,7 @@ fn test_a_sleeping_sandbox_moves_asleep_with_its_volumes_and_wakes_there() -> Re
     c.workers.run(&mut c.store, c.to)?;
     assert!(!c.workers.told.contains_key(&(c.to, source.id)));
     c.clean(c.from)?;
-    assert_eq!(c.store.departures(c.from)?, []);
+    assert_eq!(c.store.list_departures(c.from)?, []);
     assert!(matches!(
         c.store.wake_instance(source.id, NOW)?,
         Wake::Waking(Some(_))
@@ -328,7 +328,7 @@ fn test_a_sandbox_that_moved_asleep_twice_leaves_nothing_on_the_way() -> Result 
         let record = c.copied(&record)?;
         c.handed_over(&record)?;
         c.clean(c.from)?;
-        assert_eq!(c.store.departures(c.from)?, []);
+        assert_eq!(c.store.list_departures(c.from)?, []);
         c.from = next;
     }
 
@@ -391,7 +391,7 @@ fn test_a_sandbox_that_fails_on_its_new_worker_wakes_where_it_was() -> Result {
     assert_eq!(c.store.find_volume(copy.id)?.state, volume::State::Deleting);
     c.workers.run(&mut c.store, c.from)?;
     assert!(c.store.find_instance(source.id)?.serves_traffic());
-    assert_eq!(c.store.departures(to)?, [source.id]);
+    assert_eq!(c.store.list_departures(to)?, [source.id]);
     Ok(())
 }
 
@@ -507,7 +507,7 @@ fn test_a_whole_copy_survives_the_loss_of_the_worker_it_came_from() -> Result {
     let record = c.handed_over(&record)?;
     assert_eq!(record.state, State::Moved);
     assert!(c.store.find_instance(source.id)?.asleep());
-    assert_eq!(c.store.departures(c.from)?, []);
+    assert_eq!(c.store.list_departures(c.from)?, []);
     assert_eq!(
         c.store.find_volume(volume.id)?.state,
         volume::State::Removed
@@ -553,10 +553,10 @@ fn test_a_drain_moves_the_running_first_and_each_sandbox_once() -> Result {
     let drain = RequestId::new();
     c.store.drain_node(
         c.from,
-        DrainRequest {
+        Valid::create(DrainRequest {
             request_id: drain,
             timeout_ms: 60_000,
-        },
+        })?,
         NOW,
     )?;
     let moves = c.store.drain_moves()?;
@@ -585,7 +585,7 @@ fn test_a_drain_moves_the_running_first_and_each_sandbox_once() -> Result {
     };
     assert!(c.store.advance_relocation(&records[1], &failed)?);
     assert_eq!(c.store.drain_moves()?, []);
-    let inspection = c.store.node_drain(c.from, NOW)?;
+    let inspection = c.store.inspect_node_drain(c.from, NOW)?;
     assert!(inspection.blockers.iter().any(
         |blocker| matches!(blocker, drain::Blocker::Moving { instance } if *instance == awake.id)
     ));
@@ -607,16 +607,16 @@ fn test_a_drain_waits_until_its_worker_removed_what_a_sandbox_left() -> Result {
     let checkpoint = c.asleep(source.id, SleepReason::Requested)?;
     c.store.drain_node(
         c.from,
-        DrainRequest {
+        Valid::create(DrainRequest {
             request_id: RequestId::new(),
             timeout_ms: 60_000,
-        },
+        })?,
         NOW,
     )?;
     let record = c.set_out(source.id, Some(checkpoint), false)?;
     let record = c.copied(&record)?;
     c.handed_over(&record)?;
-    let inspection = c.store.node_drain(c.from, NOW)?;
+    let inspection = c.store.inspect_node_drain(c.from, NOW)?;
     assert!(matches!(
         inspection.blockers[..],
         [
@@ -626,7 +626,7 @@ fn test_a_drain_waits_until_its_worker_removed_what_a_sandbox_left() -> Result {
     ));
     c.clean(c.from)?;
     assert_eq!(
-        c.store.node_drain(c.from, NOW)?.phase,
+        c.store.inspect_node_drain(c.from, NOW)?.phase,
         drain::Phase::Drained
     );
     Ok(())
@@ -640,14 +640,14 @@ fn test_a_pinned_sandbox_moves_only_to_a_named_worker() -> Result {
     let source = c.run(pinned)?;
     c.store.drain_node(
         c.from,
-        DrainRequest {
+        Valid::create(DrainRequest {
             request_id: RequestId::new(),
             timeout_ms: 60_000,
-        },
+        })?,
         NOW,
     )?;
     assert_eq!(c.store.drain_moves()?, []);
-    let inspection = c.store.node_drain(c.from, NOW)?;
+    let inspection = c.store.inspect_node_drain(c.from, NOW)?;
     assert_eq!(inspection.phase, drain::Phase::Blocked);
     assert!(matches!(
         inspection.blockers[..],

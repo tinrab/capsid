@@ -391,10 +391,10 @@ fn test_draining_nodes_are_excluded_atomically_and_existing_placement_receipts_s
     let workers = [candidate(2), candidate(2)];
     store.drain_node(
         workers[0].node,
-        DrainRequest {
+        Valid::create(DrainRequest {
             request_id: RequestId::new(),
             timeout_ms: 60_000,
-        },
+        })?,
         UnixMillis::now(),
     )?;
     let (input, spec) = input("placed")?;
@@ -407,10 +407,10 @@ fn test_draining_nodes_are_excluded_atomically_and_existing_placement_receipts_s
     assert_eq!(selected.instance.worker, workers[1].node);
     store.drain_node(
         workers[1].node,
-        DrainRequest {
+        Valid::create(DrainRequest {
             request_id: RequestId::new(),
             timeout_ms: 60_000,
-        },
+        })?,
         UnixMillis::now(),
     )?;
     assert_eq!(

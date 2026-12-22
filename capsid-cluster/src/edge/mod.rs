@@ -144,7 +144,7 @@ fn edges<'a>(
     nodes: &'a [Node],
     controllers: &BTreeSet<NodeId>,
 ) -> Result<Vec<&'a Node>> {
-    let allowed = store.edge_nodes()?;
+    let allowed = store.list_edge_nodes()?;
     Ok(nodes
         .iter()
         .filter(|node| node.reported(&[]))

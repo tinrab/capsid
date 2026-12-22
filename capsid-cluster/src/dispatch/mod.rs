@@ -808,7 +808,7 @@ pub(crate) fn check_edge(
     store: &ControllerStore,
     node: NodeId,
 ) -> Result<()> {
-    if !controllers.contains(&node) && !store.edge_nodes()?.contains(&node) {
+    if !controllers.contains(&node) && !store.list_edge_nodes()?.contains(&node) {
         return Err(Error::denied("the worker may not be an edge"));
     }
     Ok(())

@@ -456,6 +456,7 @@ impl ControllerStore {
         &mut self,
         target: impl Into<Target<ProjectId>>,
         update: &UpdateRequest,
+        now: UnixMillis,
     ) -> Result<Project> {
         let id = self.lookup(target.into())?.id;
         let tx = self.connection.write()?;
@@ -479,7 +480,7 @@ impl ControllerStore {
 
         update.apply(&mut project)?;
         update_project(&tx, &project)?;
-        edge::change_domains(&tx, &project, &update.domains)?;
+        edge::change_domains(&tx, &project, &update.domains, now)?;
         tx.commit()?;
         self.present(project)
     }

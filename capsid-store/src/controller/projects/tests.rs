@@ -66,7 +66,7 @@ fn test_projects_are_created_once_and_default_is_fixed() -> Result {
     assert_eq!(names, ["default", "team-a"]);
     assert!(
         store
-            .update_project("default", &UpdateRequest::default())
+            .update_project("default", &UpdateRequest::default(), UnixMillis::from_ms(1))
             .is_err()
     );
     assert!(store.remove_project("default").is_err());
@@ -89,7 +89,11 @@ fn test_a_project_takes_its_profile_and_a_used_profile_stays() -> Result {
         profile: Some(Some("pro".into())),
         ..UpdateRequest::default()
     };
-    assert!(store.update_project("team-a", &missing).is_err());
+    assert!(
+        store
+            .update_project("team-a", &missing, UnixMillis::from_ms(1))
+            .is_err()
+    );
 
     let pro = ProfileUpdate {
         limits: LimitsUpdate {
@@ -99,7 +103,7 @@ fn test_a_project_takes_its_profile_and_a_used_profile_stays() -> Result {
         ..ProfileUpdate::default()
     };
     store.put_profile(None, "pro", &pro)?;
-    store.update_project("team-a", &missing)?;
+    store.update_project("team-a", &missing, UnixMillis::from_ms(1))?;
     let terms = store.project_terms("team-a")?;
     assert_eq!(terms.limit(Limit::Vcpus), Some(8));
     assert!(matches!(

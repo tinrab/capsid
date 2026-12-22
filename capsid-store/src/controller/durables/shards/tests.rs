@@ -454,10 +454,10 @@ fn test_replicas_are_the_owners_worker_and_two_live_others() -> Result {
     // A worker the leader doesn't hear from, and a draining one, take none.
     store.drain_node(
         d,
-        DrainRequest {
+        Valid::create(DrainRequest {
             request_id: RequestId::new(),
             timeout_ms: 60_000,
-        },
+        })?,
         UnixMillis::from_ms(0),
     )?;
     let mut contacts = online(&[a, b, c, d]);
@@ -518,10 +518,10 @@ fn test_replicas_are_the_owners_worker_and_two_live_others() -> Result {
     // A draining replica is replaced by a live worker.
     store.drain_node(
         c,
-        DrainRequest {
+        Valid::create(DrainRequest {
             request_id: RequestId::new(),
             timeout_ms: 60_000,
-        },
+        })?,
         UnixMillis::from_ms(30),
     )?;
     store.resume_node(d, RequestId::new(), UnixMillis::from_ms(30))?;

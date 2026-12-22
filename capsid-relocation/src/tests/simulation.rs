@@ -337,7 +337,7 @@ fn play(seed: u64, standby: Standby, seen: &mut Seen) -> Result {
     world.pass(1)?;
     assert_eq!(runners(&world, id)?, [instance.worker], "seed {seed}");
     for node in nodes {
-        assert_eq!(world.core.store.departures(node)?, [], "seed {seed}");
+        assert_eq!(world.core.store.list_departures(node)?, [], "seed {seed}");
     }
     seen.add(&world.states()?);
     Ok(())

@@ -282,7 +282,9 @@ impl Request for Update {
 
     fn run(self, context: Context<'_>) -> Result<Project> {
         let project = changed(&context, &self.caller, &self.target)?;
-        Ok(context.store.update_project(project.id, &self.update)?)
+        Ok(context
+            .store
+            .update_project(project.id, &self.update, context.wall)?)
     }
 }
 

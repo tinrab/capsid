@@ -44,6 +44,9 @@ const INSERT_CHILD: &str = "
     INSERT INTO guest_children (workload, parent, name) VALUES (?1, ?2, ?3)
     ON CONFLICT(workload) DO NOTHING";
 
+// How deep a tree of children goes.
+const MAX_DEPTH: usize = 4;
+
 pub struct Child {
     pub name: String,
 
@@ -215,8 +218,6 @@ fn current(connection: &Connection, parent: &str) -> Result<Vec<Child>> {
     Ok(children)
 }
 
-const MAX_DEPTH: usize = 4;
-
 fn charge(template: &Template, replicas: u16) -> Charge {
     let replicas = u32::from(replicas);
     let (own_cpu, own_memory) = template
@@ -348,14 +349,12 @@ impl ControllerStore {
         parent: Parent<'_>,
         request_id: RequestId,
         child: ChildDefinition,
-        wall: UnixMillis,
+        now: UnixMillis,
     ) -> Result<Child> {
         let ChildDefinition { name, spec } = child;
         let by = self.requester();
         let tx = self.connection.write()?;
-        if receipts::get::<workloads::Request>(&tx, self.scope, RequestKind::Workload, request_id)?
-            .is_none()
-        {
+        if !receipts::exists(&tx, self.scope, RequestKind::Workload, request_id)? {
             let budget = parent.budget()?;
             let depth = match parent {
                 Parent::Instance(instance) => depth(&tx, instance.id)?,
@@ -369,7 +368,7 @@ impl ControllerStore {
 
             let children = current(&tx, &parent.key())?;
             if children.iter().any(|child| child.name == name) {
-                return Err(StoreError::conflict(format!("child {name} already exists")));
+                return Err(StoreError::conflict(format!("child {name} exists already")));
             }
 
             if children.len() >= usize::from(budget.max) {
@@ -399,7 +398,7 @@ impl ControllerStore {
             request_id,
             spec,
             Owner::Project,
-            wall,
+            now,
         )?;
         records::execute(&tx, INSERT_CHILD, params![workload.id, parent.key(), name])?;
         tx.commit()?;
@@ -433,12 +432,8 @@ impl ControllerStore {
                 (Some(record), _) => {
                     let parent: Instance = records::decode(&record)?;
                     parent.desired != DesiredState::Running
-                        || matches!(
-                            parent.observed,
-                            ObservedState::Stopped { .. }
-                                | ObservedState::Failed { .. }
-                                | ObservedState::Removed
-                        )
+                        || parent.observed.ended()
+                        || parent.observed == ObservedState::Removed
                 }
             };
             if ended {

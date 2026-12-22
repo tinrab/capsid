@@ -497,10 +497,10 @@ fn test_a_claim_takes_the_oldest_member_of_the_fullest_worker_it_can_reach() -> 
 
     fixture.store.drain_node(
         draining,
-        DrainRequest {
+        Valid::create(DrainRequest {
             request_id: RequestId::new(),
             timeout_ms: 60_000,
-        },
+        })?,
         UnixMillis::now(),
     )?;
     assert!(fixture.claim_on(claim_request(0), &[draining]).is_err());
@@ -517,10 +517,10 @@ fn test_a_drain_waits_for_a_claimed_member() -> Result {
     fixture.hold(&reserved)?;
     let drain = fixture.store.drain_node(
         instance.worker,
-        DrainRequest {
+        Valid::create(DrainRequest {
             request_id: RequestId::new(),
             timeout_ms: 60_000,
-        },
+        })?,
         UnixMillis::now(),
     )?;
     assert_eq!(drain.phase, Phase::Draining);

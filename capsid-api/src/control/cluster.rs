@@ -177,7 +177,7 @@ impl Request for DrainStatus {
     type Reply = Drain;
 
     fn run(self, context: Context<'_>) -> Result<Drain> {
-        let mut drain = context.store.node_drain(self.node, context.wall)?;
+        let mut drain = context.store.inspect_node_drain(self.node, context.wall)?;
         addresses::block(&context, &mut drain)?;
         Ok(drain)
     }
@@ -197,9 +197,10 @@ impl Request for StartDrain {
     }
 
     fn run(self, context: Context<'_>) -> Result<Drain> {
-        let mut drain = context
-            .store
-            .drain_node(self.node, self.request, context.wall)?;
+        let mut drain =
+            context
+                .store
+                .drain_node(self.node, Valid::create(self.request)?, context.wall)?;
         addresses::block(&context, &mut drain)?;
         Ok(drain)
     }
@@ -284,7 +285,11 @@ impl Request for AllowEdge {
 
     fn run(self, context: Context<'_>) -> Result<edge::AllowEdge> {
         let edge::AllowEdge { node, allowed } = self.request;
-        context.store.allow_edge(node, allowed)?;
+        if allowed {
+            context.store.allow_edge(node)?;
+        } else {
+            context.store.deny_edge(node)?;
+        }
         Ok(self.request)
     }
 }

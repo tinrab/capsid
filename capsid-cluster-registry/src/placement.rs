@@ -78,7 +78,7 @@ pub fn edge_tls(root: &StateRoot, store: &ControllerStore) -> Result<Vec<EdgeTls
     let Some(registry) = Registry::load_if_initialized(root, store)? else {
         return Ok(Vec::new());
     };
-    let mut allowed = store.edge_nodes()?;
+    let mut allowed = store.list_edge_nodes()?;
     allowed.extend(registry.controller_nodes()?);
     let epoch = accepted_epoch(&registry.connection)?;
     Ok(registry

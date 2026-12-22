@@ -1,8 +1,12 @@
-use capsid_core::named_enum;
+use capsid_core::{
+    named_enum, range,
+    units::{DAY_MS, SECOND_MS},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    InstanceId, LedgerId, Name, NodeId, RequestId, VolumeId, WorkloadId, time::UnixMillis,
+    InstanceId, LedgerId, Name, NodeId, RequestId, Validate, VolumeId, WorkloadId, error::Result,
+    time::UnixMillis,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -12,6 +16,13 @@ pub struct DrainRequest {
     pub request_id: RequestId,
 
     pub timeout_ms: u64,
+}
+
+impl Validate for DrainRequest {
+    fn validate(&self) -> Result<()> {
+        range::check("drain timeout_ms", self.timeout_ms, SECOND_MS..=DAY_MS)?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

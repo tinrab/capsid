@@ -107,7 +107,7 @@ impl Request for Remove {
     type Reply = Route;
 
     fn run(self, context: Context<'_>) -> Result<Route> {
-        Ok(context.store.remove_route(&self.name)?)
+        Ok(context.store.remove_route(&self.name, context.wall)?)
     }
 }
 
