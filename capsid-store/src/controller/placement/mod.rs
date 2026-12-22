@@ -1,9 +1,8 @@
 mod capacity;
 
-pub(crate) use capacity::committed;
-
 use std::collections::{BTreeMap, BTreeSet, btree_map};
 
+pub(crate) use capacity::committed;
 use capsid_core::units::MINUTE_MS;
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
