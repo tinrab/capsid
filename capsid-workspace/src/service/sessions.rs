@@ -10,7 +10,7 @@ use capsid_core::{IgnoreNotFound, poll_until, procfs};
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
     VERSION, WorkspaceGrantId,
-    workspace::{Access, DataRequest, DataResponse, MAX_SESSIONS, StorageGrantState},
+    workspace::{DataRequest, DataResponse, MAX_SESSIONS, StorageGrantState},
     write_frame,
 };
 use capsid_relay::Handshake;
@@ -21,7 +21,7 @@ use rustix::{
 use uuid::Uuid;
 
 use crate::{
-    Role, SESSION_GATE,
+    SESSION_GATE,
     conversion::to_i32,
     journal::{Journal, Session},
     service::Service,
@@ -108,15 +108,11 @@ impl Service {
             .ok_or_else(|| Error::internal("data grant lacks workspace"))?;
         let root = self.workspace_root(grant.spec.workspace);
         let output = OwnedFd::from(stream.socket().try_clone()?);
-        let role = match grant.spec.access {
-            Access::ReadOnly => Role::Reader,
-            Access::ReadWrite => Role::Writer,
-        };
         let child = Command::new(env::current_exe()?)
             .arg("session")
             .arg(root)
             .arg(workspace.uid.to_string())
-            .arg(role.as_str())
+            .arg(grant.spec.access.as_str())
             .arg(process::id().to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::from(output))

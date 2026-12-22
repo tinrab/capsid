@@ -146,7 +146,7 @@ fn spawn_client(binding: &Mount, attempt: AttemptId, identity: &Identity) -> io:
         &attempt.to_string(),
         &identity.uid.as_raw().to_string(),
         &identity.gid.as_raw().to_string(),
-        client::Access::from(binding.access).argument(),
+        binding.access.as_str(),
     ]);
     command
         .env_clear()

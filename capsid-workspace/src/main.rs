@@ -9,9 +9,12 @@ use std::{
     process::{Command, ExitCode},
 };
 
-use capsid_core::{ErrorReport, named_enum};
+use capsid_core::ErrorReport;
 use capsid_guest::{Error, Result, boot};
-use capsid_protocol::{AttemptId, workspace::is_storage_uid};
+use capsid_protocol::{
+    AttemptId,
+    workspace::{Access, is_storage_uid},
+};
 use clap::{Parser, Subcommand};
 use nix::{
     sched::{CloneFlags, unshare},
@@ -26,7 +29,6 @@ use rustix::{
     stdio::dup2_stdin,
     thread::{set_thread_gid, set_thread_groups, set_thread_uid},
 };
-use serde::{Deserialize, Serialize};
 
 const SFTP_SERVER: &str = "/bin/sftp-server";
 
@@ -61,17 +63,9 @@ struct SessionArguments {
 
     uid: u32,
 
-    role: Role,
+    access: Access,
 
     parent: u32,
-}
-
-named_enum! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-    pub(crate) enum Role {
-        Reader = "reader",
-        Writer = "writer",
-    }
 }
 
 fn guest_attempt() -> Result<AttemptId> {
@@ -138,7 +132,7 @@ fn session(arguments: &SessionArguments) -> Result<()> {
     )?;
     let mut command = Command::new(SFTP_SERVER);
     command.args(["-e", "-d", "/data", "-u", "0077"]);
-    if arguments.role == Role::Reader {
+    if arguments.access == Access::ReadOnly {
         command.arg("-R");
     }
     Err(command.env_clear().exec().into())
