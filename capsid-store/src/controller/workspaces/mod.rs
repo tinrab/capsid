@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{ControllerStore, workspaces::attachments::apply_detach},
-    named::{self, Named},
+    named,
     receipts::{self, RequestKind},
     scope::{Scope, in_projects, in_scope},
 };
@@ -106,29 +106,11 @@ const LIST_WORKSPACES: &str = concat!(
             ORDER BY rowid"
 );
 
-impl Named for Workspace {
-    type Id = WorkspaceId;
-
-    const RESOURCE: Resource = Resource::Workspace;
-
-    const BY_ID: &'static str = concat!(
-        "
-        SELECT record FROM workspaces
-        WHERE id = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-
-    const BY_NAME: &'static str = concat!(
-        "
-        SELECT record FROM workspaces
-        WHERE name = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-}
+named::named!(Workspace {
+    id: WorkspaceId,
+    resource: Workspace,
+    table: "workspaces"
+});
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]

@@ -336,6 +336,7 @@ impl ControllerStore {
                 operation: Box::new(mutation.operation.clone()),
                 result: Box::new(state.clone()),
             },
+            now,
         )?;
         tx.commit()?;
         Ok(state)

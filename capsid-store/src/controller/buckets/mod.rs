@@ -27,7 +27,7 @@ use crate::{
         metering::{self, Owner},
         projects::{quota, terms_for},
     },
-    named::{self, Named},
+    named,
     receipts::{self, RequestKind},
     scope::{Scope, in_projects, in_scope},
 };
@@ -119,23 +119,11 @@ const SCRIPT_BINDS: &str = "
 // prefix.
 const PAGE_ROWS: u32 = 1_000;
 
-impl Named for Bucket {
-    type Id = BucketId;
-
-    const RESOURCE: Resource = Resource::Bucket;
-
-    const BY_ID: &'static str = concat!(
-        "SELECT record FROM buckets WHERE id = ?1 AND (",
-        in_scope!("?2"),
-        ")"
-    );
-
-    const BY_NAME: &'static str = concat!(
-        "SELECT record FROM buckets WHERE name = ?1 AND (",
-        in_scope!("?2"),
-        ")"
-    );
-}
+named::named!(Bucket {
+    id: BucketId,
+    resource: Bucket,
+    table: "buckets"
+});
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -403,7 +391,7 @@ impl ControllerStore {
             name: name.to_string(),
             bucket: bucket.clone(),
         };
-        receipts::insert(&tx, self.scope, RequestKind::Bucket, request, &receipt)?;
+        receipts::insert(&tx, self.scope, RequestKind::Bucket, request, &receipt, now)?;
         tx.commit()?;
         Ok(bucket)
     }

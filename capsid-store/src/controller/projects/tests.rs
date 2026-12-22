@@ -635,11 +635,13 @@ fn test_an_expired_receipt_frees_its_request_id_and_its_place_in_the_history() -
     let reused = RequestId::new();
     let first = store.create_ledger(reused, ledger("first")?)?;
     assert!(store.create_ledger(reused, ledger("second")?).is_err());
+    let now = UnixMillis::now();
     let count = |store: &ControllerStore, project| {
         receipts::count(
             &store.connection,
             RequestKind::Ledger,
             Scope::Project(project),
+            now,
         )
     };
     assert_eq!(count(&store, team.id)?, 1);
@@ -650,21 +652,32 @@ fn test_an_expired_receipt_frees_its_request_id_and_its_place_in_the_history() -
             RequestKind::Ledger,
             Scope::Project(team.id),
             0,
-            1
+            1,
+            now
         )
         .is_err()
     );
-    receipts::ensure_capacity(&store.connection, RequestKind::Ledger, Scope::All, 0, 1)?;
+    receipts::ensure_capacity(
+        &store.connection,
+        RequestKind::Ledger,
+        Scope::All,
+        0,
+        1,
+        now,
+    )?;
 
     // Age every receipt past the window.
     let tx = store.connection.write()?;
     tx.execute("UPDATE requests SET created = 0", [])?;
     tx.commit()?;
     assert_eq!(count(&store, team.id)?, 0);
+    let tx = store.connection.write()?;
+    receipts::prune(&tx, now)?;
+    tx.commit()?;
     let second = store.create_ledger(reused, ledger("second")?)?;
     assert_ne!(second.id, first.id);
     let rows = records::count(&store.connection, "SELECT COUNT(*) FROM requests", [])?;
-    assert_eq!(rows, 1, "the insert prunes expired receipts");
+    assert_eq!(rows, 1);
     Ok(())
 }
 

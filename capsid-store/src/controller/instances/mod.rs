@@ -26,7 +26,7 @@ use crate::{
         projects::{self, quota},
         retention, saves, workloads, workspaces,
     },
-    named::{self, Named},
+    named,
     scope::{Scope, in_projects, in_scope},
 };
 
@@ -124,29 +124,11 @@ const COUNT_COPY_REQUESTS_BY_INSTANCE: &str =
 const INSERT_COPY_REQUEST: &str =
     "INSERT INTO copy_requests (request, instance, action) VALUES (?1, ?2, ?3)";
 
-impl Named for Instance {
-    type Id = InstanceId;
-
-    const RESOURCE: Resource = Resource::Instance;
-
-    const BY_ID: &'static str = concat!(
-        "
-        SELECT record FROM instances
-        WHERE id = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-
-    const BY_NAME: &'static str = concat!(
-        "
-        SELECT record FROM instances
-        WHERE name = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-}
+named::named!(Instance {
+    id: InstanceId,
+    resource: Instance,
+    table: "instances"
+});
 
 fn live_name(instance: &Instance) -> Option<&str> {
     (instance.observed != ObservedState::Removed && instance.replaced_by.is_none())

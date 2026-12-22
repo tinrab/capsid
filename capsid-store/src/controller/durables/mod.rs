@@ -42,7 +42,7 @@ use crate::{
         relocations,
         runs::NewInstance,
     },
-    named::{self, Named},
+    named,
     receipts::{self, RequestKind},
     scope::{Scope, in_scope},
 };
@@ -143,29 +143,11 @@ struct Receipt {
     input: String,
 }
 
-impl Named for DurableClass {
-    type Id = DurableClassId;
-
-    const RESOURCE: Resource = Resource::Durable;
-
-    const BY_ID: &'static str = concat!(
-        "
-        SELECT record FROM durable_classes
-        WHERE id = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-
-    const BY_NAME: &'static str = concat!(
-        "
-        SELECT record FROM durable_classes
-        WHERE name = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-}
+named::named!(DurableClass {
+    id: DurableClassId,
+    resource: Durable,
+    table: "durable_classes"
+});
 
 fn save_class(connection: &Connection, class: &DurableClass) -> Result<()> {
     let live = class.state != ClassState::Removed;
@@ -395,7 +377,14 @@ impl ControllerStore {
             class: class.id,
             input,
         };
-        receipts::insert(&tx, self.scope, RequestKind::Durable, request, &receipt)?;
+        receipts::insert(
+            &tx,
+            self.scope,
+            RequestKind::Durable,
+            request,
+            &receipt,
+            now,
+        )?;
         tx.commit()?;
         Ok(class)
     }

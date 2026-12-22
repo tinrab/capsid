@@ -588,6 +588,7 @@ impl ControllerStore {
             RequestKind::Project,
             request.request_id,
             &project.id,
+            now,
         )?;
         tx.commit()?;
         self.present(project)

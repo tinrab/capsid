@@ -275,6 +275,7 @@ impl ControllerStore {
                     template_generation: workload.template_generation,
                 },
             },
+            wall,
         )?;
         current.last_decision = Some(decision);
         put(&tx, &current)?;

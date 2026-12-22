@@ -629,6 +629,7 @@ impl ControllerStore {
             RequestKind::ManagedSecret,
             request,
             &receipt,
+            wall,
         )?;
         let mut following: Vec<WorkloadId> =
             records::values(&tx, BINDING_SERVICES, params![project, name])?;

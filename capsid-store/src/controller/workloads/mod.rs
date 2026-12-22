@@ -38,7 +38,7 @@ use crate::{
         instances::{find_operation, get_operation_for_request, request_in_transaction},
         job_groups,
     },
-    named::{self, Named},
+    named,
     receipts::{self, RequestKind},
     scope::in_scope,
 };
@@ -127,29 +127,11 @@ const LIST_WORKLOADS: &str = concat!(
             ORDER BY rowid"
 );
 
-impl Named for Workload {
-    type Id = WorkloadId;
-
-    const RESOURCE: Resource = Resource::Workload;
-
-    const BY_ID: &'static str = concat!(
-        "
-        SELECT record FROM workload_records
-        WHERE id = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-
-    const BY_NAME: &'static str = concat!(
-        "
-        SELECT record FROM workload_records
-        WHERE name = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-}
+named::named!(Workload {
+    id: WorkloadId,
+    resource: Workload,
+    table: "workload_records"
+});
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]

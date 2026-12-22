@@ -13,9 +13,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::events,
-    named::{self, Named},
+    named,
     receipts::{self, RequestKind},
-    scope::{Scope, in_scope},
+    scope::Scope,
 };
 
 pub use self::claims::PoolAccess;
@@ -39,29 +39,11 @@ struct Receipt {
     input: String,
 }
 
-impl Named for Pool {
-    type Id = PoolId;
-
-    const RESOURCE: Resource = Resource::Pool;
-
-    const BY_ID: &'static str = concat!(
-        "
-        SELECT record FROM sandbox_pools
-        WHERE id = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-
-    const BY_NAME: &'static str = concat!(
-        "
-        SELECT record FROM sandbox_pools
-        WHERE name = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-}
+named::named!(Pool {
+    id: PoolId,
+    resource: Pool,
+    table: "sandbox_pools"
+});
 
 const HAS_WAITING_CLAIMS: &str = "
     SELECT EXISTS(

@@ -325,6 +325,7 @@ pub(crate) fn deploy(
             selection: desired(&workload),
             job: workload.job,
         },
+        wall,
     )?;
     Ok(workload)
 }
@@ -531,6 +532,7 @@ impl ControllerStore {
                 replicas,
                 selection: desired(&workload),
             },
+            wall,
         )?;
         tx.commit()?;
         Ok(workload)
@@ -566,6 +568,7 @@ impl ControllerStore {
                 revision: selected,
                 selection: desired(&workload),
             },
+            wall,
         )?;
         tx.commit()?;
         Ok(workload)

@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{ControllerStore, dispatch::terminated, events, jobs, workloads},
-    named::{self, Named},
+    named,
     receipts::{self, RequestKind},
     scope::{Scope, in_scope},
 };
@@ -159,29 +159,11 @@ const INSERT_MEMBER: &str = "
         (workload, group_id, submission, queue_order, cancel_request, remove_request)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
 
-impl Named for Group {
-    type Id = JobGroupId;
-
-    const RESOURCE: Resource = Resource::JobGroup;
-
-    const BY_ID: &'static str = concat!(
-        "
-        SELECT record FROM job_groups
-        WHERE id = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-
-    const BY_NAME: &'static str = concat!(
-        "
-        SELECT record FROM job_groups
-        WHERE name = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-}
+named::named!(Group {
+    id: JobGroupId,
+    resource: JobGroup,
+    table: "job_groups"
+});
 
 fn insert_receipt(
     connection: &Connection,

@@ -24,7 +24,7 @@ use crate::{
         },
         workloads,
     },
-    named::{self, Named},
+    named,
     receipts::{self, RequestKind},
     scope::{Requester, in_scope},
 };
@@ -72,29 +72,11 @@ const RESTORING_FROM_BACKUP: &str = "
 const UPDATE_VOLUME_BACKUP_VOLUME: &str =
     "UPDATE volume_backups SET volume = ?2, record = ?3 WHERE id = ?1";
 
-impl Named for Backup {
-    type Id = BackupId;
-
-    const RESOURCE: Resource = Resource::Backup;
-
-    const BY_ID: &'static str = concat!(
-        "
-        SELECT record FROM volume_backups
-        WHERE id = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-
-    const BY_NAME: &'static str = concat!(
-        "
-        SELECT record FROM volume_backups
-        WHERE name = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-}
+named::named!(Backup {
+    id: BackupId,
+    resource: Backup,
+    table: "volume_backups"
+});
 
 fn find(connection: &Connection, id: BackupId) -> Result<Backup> {
     named::find_id::<Backup>(connection, &id)
@@ -267,6 +249,7 @@ impl ControllerStore {
                 backup: backup.id,
                 target: target.to_string(),
             },
+            now,
         )?;
         tx.commit()?;
         Ok(backup)

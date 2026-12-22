@@ -20,7 +20,7 @@ use crate::{
         ControllerStore,
         projects::{path_to, quota, terms_for},
     },
-    named::{self, Named},
+    named,
     receipts::{self, RequestKind},
     scope::{Scope, in_projects, in_scope},
 };
@@ -80,23 +80,11 @@ const STORED: &str = concat!(
     ")"
 );
 
-impl Named for Dataset {
-    type Id = DatasetId;
-
-    const RESOURCE: Resource = Resource::Dataset;
-
-    const BY_ID: &'static str = concat!(
-        "SELECT record FROM datasets WHERE id = ?1 AND (",
-        in_scope!("?2"),
-        ")"
-    );
-
-    const BY_NAME: &'static str = concat!(
-        "SELECT record FROM datasets WHERE name = ?1 AND (",
-        in_scope!("?2"),
-        ")"
-    );
-}
+named::named!(Dataset {
+    id: DatasetId,
+    resource: Dataset,
+    table: "datasets"
+});
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -298,7 +286,14 @@ impl ControllerStore {
             name: name.to_string(),
             dataset: dataset.clone(),
         };
-        receipts::insert(&tx, self.scope, RequestKind::Dataset, request, &receipt)?;
+        receipts::insert(
+            &tx,
+            self.scope,
+            RequestKind::Dataset,
+            request,
+            &receipt,
+            now,
+        )?;
         tx.commit()?;
         Ok(dataset)
     }
@@ -440,7 +435,7 @@ impl ControllerStore {
             manifest: digest,
             version: version.clone(),
         };
-        receipts::insert(&tx, scope, RequestKind::Dataset, request, &receipt)?;
+        receipts::insert(&tx, scope, RequestKind::Dataset, request, &receipt, now)?;
         tx.commit()?;
         Ok(version)
     }

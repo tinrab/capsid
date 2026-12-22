@@ -32,7 +32,7 @@ use crate::{
         volumes::{self, keys as volume_keys},
         workloads, workspaces,
     },
-    named::{self, Named},
+    named,
     receipts::{self, RequestKind},
     scope::{Scope, in_scope},
 };
@@ -130,29 +130,11 @@ const LIST_CHECKPOINTS: &str = concat!(
     ORDER BY rowid"
 );
 
-impl Named for Checkpoint {
-    type Id = CheckpointId;
-
-    const RESOURCE: Resource = Resource::Checkpoint;
-
-    const BY_ID: &'static str = concat!(
-        "
-        SELECT record FROM checkpoints
-        WHERE id = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-
-    const BY_NAME: &'static str = concat!(
-        "
-        SELECT record FROM checkpoints
-        WHERE name = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-}
+named::named!(Checkpoint {
+    id: CheckpointId,
+    resource: Checkpoint,
+    table: "checkpoints"
+});
 
 pub(crate) fn find(connection: &Connection, id: CheckpointId) -> Result<Checkpoint> {
     named::find_id::<Checkpoint>(connection, &id)

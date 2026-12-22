@@ -35,7 +35,7 @@ use crate::{
         projects::{self, quota, terms, terms_for},
         scripts::project_host,
     },
-    named::{self, Named},
+    named,
     receipts::{self, RequestKind},
     scope::{Scope, in_scope},
 };
@@ -109,41 +109,17 @@ const DELETE_KEY: &str = "DELETE FROM api_keys WHERE id = ?1";
 // A quarter of what an edge holds.
 const MAX_PROJECT_BYTES: u64 = MIB / 2;
 
-impl Named for Route {
-    type Id = RouteId;
+named::named!(Route {
+    id: RouteId,
+    resource: Route,
+    table: "edge_routes"
+});
 
-    const RESOURCE: Resource = Resource::Route;
-
-    const BY_ID: &'static str = concat!(
-        "SELECT record FROM edge_routes WHERE id = ?1 AND (",
-        in_scope!("?2"),
-        ")"
-    );
-
-    const BY_NAME: &'static str = concat!(
-        "SELECT record FROM edge_routes WHERE name = ?1 AND (",
-        in_scope!("?2"),
-        ")"
-    );
-}
-
-impl Named for ApiKey {
-    type Id = ApiKeyId;
-
-    const RESOURCE: Resource = Resource::ApiKey;
-
-    const BY_ID: &'static str = concat!(
-        "SELECT record FROM api_keys WHERE id = ?1 AND (",
-        in_scope!("?2"),
-        ")"
-    );
-
-    const BY_NAME: &'static str = concat!(
-        "SELECT record FROM api_keys WHERE name = ?1 AND (",
-        in_scope!("?2"),
-        ")"
-    );
-}
+named::named!(ApiKey {
+    id: ApiKeyId,
+    resource: ApiKey,
+    table: "api_keys"
+});
 
 // The hosts that a project's routes may have. Each project below a domain gets
 // its own name there, so two with the same profile can't take each other's.

@@ -30,7 +30,7 @@ use crate::{
         projects::{path_ids, quota},
     },
     conversion::to_u16,
-    named::{self, Named},
+    named,
     receipts::{self, RequestKind},
     scope::{Scope, in_scope},
 };
@@ -87,29 +87,12 @@ const IMPORTERS: &str = "
         WHERE json_extract(s.value, '$.source.network') = ?1)
     ORDER BY p.path, n.name";
 
-impl Named for Network {
-    type Id = NetworkId;
-
-    const RESOURCE: Resource = Resource::PrivateNetwork;
-
-    const BY_ID: &'static str = concat!(
-        "
-        SELECT record FROM private_networks
-        WHERE name IS NOT NULL AND id = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-
-    const BY_NAME: &'static str = concat!(
-        "
-        SELECT record FROM private_networks
-        WHERE name IS NOT NULL AND name = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-}
+named::named!(Network {
+    id: NetworkId,
+    resource: PrivateNetwork,
+    table: "private_networks",
+    held
+});
 
 #[derive(Clone, Default)]
 struct PrivateRole {

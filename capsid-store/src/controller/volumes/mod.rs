@@ -20,8 +20,8 @@ use rusqlite::{Connection, params};
 
 use crate::{
     controller::{events, relocations},
-    named::{self, Named},
-    scope::{Scope, in_scope},
+    named,
+    scope::Scope,
 };
 
 const PENDING_RECORDS_ON_WORKER: &str =
@@ -34,29 +34,11 @@ const INSERT_VOLUME: &str = "
 
 const UPDATE_VOLUME: &str = "UPDATE volumes SET name = ?2, state = json_extract(?3, '$.state.kind'), record = ?3 WHERE id = ?1";
 
-impl Named for Volume {
-    type Id = VolumeId;
-
-    const RESOURCE: Resource = Resource::Volume;
-
-    const BY_ID: &'static str = concat!(
-        "
-        SELECT record FROM volumes
-        WHERE id = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-
-    const BY_NAME: &'static str = concat!(
-        "
-        SELECT record FROM volumes
-        WHERE name = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-}
+named::named!(Volume {
+    id: VolumeId,
+    resource: Volume,
+    table: "volumes"
+});
 
 pub(crate) fn find(connection: &Connection, id: VolumeId) -> Result<Volume> {
     named::find_id::<Volume>(connection, &id)

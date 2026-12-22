@@ -29,7 +29,7 @@ use crate::{
         metering::{self, Ledger, Owner},
         projects::{self, quota},
     },
-    named::{self, Named},
+    named,
     receipts::{self, RequestKind},
     scope::{Scope, in_scope},
 };
@@ -90,29 +90,11 @@ struct Receipt {
     input: String,
 }
 
-impl Named for Script {
-    type Id = ScriptId;
-
-    const RESOURCE: Resource = Resource::Script;
-
-    const BY_ID: &'static str = concat!(
-        "
-        SELECT record FROM scripts
-        WHERE id = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-
-    const BY_NAME: &'static str = concat!(
-        "
-        SELECT record FROM scripts
-        WHERE name = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-}
+named::named!(Script {
+    id: ScriptId,
+    resource: Script,
+    table: "scripts"
+});
 
 fn save(connection: &Connection, script: &Script) -> Result<()> {
     let live = script.state != ScriptState::Removed;
@@ -441,7 +423,7 @@ impl ControllerStore {
             version: version.id.clone(),
             input,
         };
-        receipts::insert(&tx, self.scope, RequestKind::Script, request, &receipt)?;
+        receipts::insert(&tx, self.scope, RequestKind::Script, request, &receipt, now)?;
         tx.commit()?;
         Ok(version)
     }

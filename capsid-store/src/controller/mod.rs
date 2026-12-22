@@ -4,6 +4,7 @@ mod admission;
 mod authorities;
 mod autoscale;
 mod autoscale_queue;
+mod bindings;
 mod buckets;
 mod bundles;
 mod certificates;

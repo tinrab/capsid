@@ -478,6 +478,7 @@ impl ControllerStore {
                 spec,
                 fault: fault.clone(),
             },
+            now,
         )?;
         tx.commit()?;
         Ok(fault)

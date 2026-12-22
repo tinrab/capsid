@@ -162,6 +162,7 @@ impl ControllerStore {
                 RequestKind::Admission,
                 request,
                 admitted,
+                wall,
             )?;
         }
 

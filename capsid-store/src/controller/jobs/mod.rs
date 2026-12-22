@@ -420,6 +420,7 @@ impl ControllerStore {
                 job: next,
                 allow_unknown: request.allow_unknown,
             },
+            wall,
         )?;
         tx.commit()?;
         Ok(workload)

@@ -144,6 +144,7 @@ impl ControllerStore {
             RequestKind::EgressGrant,
             request.request_id,
             &receipt,
+            now,
         )?;
         tx.commit()?;
         Ok(grant)
@@ -173,7 +174,14 @@ impl ControllerStore {
             change,
             grant: grant.id,
         };
-        receipts::insert(&tx, self.scope, RequestKind::EgressGrant, request, &receipt)?;
+        receipts::insert(
+            &tx,
+            self.scope,
+            RequestKind::EgressGrant,
+            request,
+            &receipt,
+            now,
+        )?;
         tx.commit()?;
         Ok(grant)
     }
@@ -200,7 +208,14 @@ impl ControllerStore {
         grant.observed_ms = now_ms;
         put_grant(&tx, &grant)?;
         let receipt = Receipt { change, grant: id };
-        receipts::insert(&tx, self.scope, RequestKind::EgressGrant, request, &receipt)?;
+        receipts::insert(
+            &tx,
+            self.scope,
+            RequestKind::EgressGrant,
+            request,
+            &receipt,
+            now,
+        )?;
         tx.commit()?;
         Ok(grant)
     }

@@ -28,7 +28,7 @@ use crate::{
         ControllerStore, measures,
         projects::{self, quota},
     },
-    named::{self, Named},
+    named,
     receipts::{self, RequestKind},
     scope::{Scope, in_scope},
 };
@@ -95,29 +95,12 @@ const BINDINGS: &str = "
             WHERE s.removed_at IS NULL
                 AND json_extract(json_each.value, '$.ledger') = ?1)";
 
-impl Named for Ledger {
-    type Id = LedgerId;
-
-    const RESOURCE: Resource = Resource::Ledger;
-
-    const BY_ID: &'static str = concat!(
-        "
-        SELECT record FROM ledgers
-        WHERE name IS NOT NULL AND id = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-
-    const BY_NAME: &'static str = concat!(
-        "
-        SELECT record FROM ledgers
-        WHERE name IS NOT NULL AND name = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-}
+named::named!(Ledger {
+    id: LedgerId,
+    resource: Ledger,
+    table: "ledgers",
+    held
+});
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]

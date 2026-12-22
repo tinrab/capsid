@@ -19,37 +19,19 @@ pub(crate) use self::{
 };
 use crate::{
     controller::{events, projects::path_to},
-    named::{self, Named},
-    scope::{Scope, in_scope},
+    named,
+    scope::Scope,
 };
 
 const UPDATE_FUNCTION: &str = "UPDATE functions SET name = ?2, record = ?3 WHERE id = ?1";
 
 const REVISION: &str = "SELECT record FROM function_revisions WHERE function = ?1 AND number = ?2";
 
-impl Named for Function {
-    type Id = FunctionId;
-
-    const RESOURCE: Resource = Resource::Function;
-
-    const BY_ID: &'static str = concat!(
-        "
-        SELECT record FROM functions
-        WHERE id = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-
-    const BY_NAME: &'static str = concat!(
-        "
-        SELECT record FROM functions
-        WHERE name = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-}
+named::named!(Function {
+    id: FunctionId,
+    resource: Function,
+    table: "functions"
+});
 
 fn find(connection: &Connection, id: FunctionId) -> Result<Function> {
     named::find_id::<Function>(connection, &id)

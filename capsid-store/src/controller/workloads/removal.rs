@@ -61,6 +61,7 @@ impl ControllerStore {
                 target: target.to_string(),
                 workload: workload.id,
             },
+            wall,
         )?;
         tx.commit()?;
         Ok(workload)

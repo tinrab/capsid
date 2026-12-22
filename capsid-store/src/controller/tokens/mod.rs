@@ -9,7 +9,7 @@ use rusqlite::{Connection, params};
 
 use crate::{
     controller::{ControllerStore, access, projects::quota},
-    named::{self, Named},
+    named,
     receipts::{self, RequestKind},
     scope::{Scope, in_scope},
 };
@@ -18,29 +18,11 @@ const DIGEST: &str = "SELECT secret_sha256, record FROM api_tokens WHERE id = ?1
 
 // A cluster token has no project, so only a request across every project
 // sees it.
-impl Named for Token {
-    type Id = TokenId;
-
-    const RESOURCE: Resource = Resource::Token;
-
-    const BY_ID: &'static str = concat!(
-        "
-        SELECT record FROM api_tokens
-        WHERE id = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-
-    const BY_NAME: &'static str = concat!(
-        "
-        SELECT record FROM api_tokens
-        WHERE name = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-}
+named::named!(Token {
+    id: TokenId,
+    resource: Token,
+    table: "api_tokens"
+});
 
 const LIST_TOKENS: &str = concat!(
     "

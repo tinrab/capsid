@@ -109,7 +109,14 @@ impl ControllerStore {
                 mode,
             };
             records::execute(&tx, PUT_POLICY, params![node, records::encode(&value)?])?;
-            receipts::insert(&tx, self.scope, RequestKind::NodePolicy, request, &input)?;
+            receipts::insert(
+                &tx,
+                self.scope,
+                RequestKind::NodePolicy,
+                request,
+                &input,
+                now,
+            )?;
         }
 
         tx.commit()?;
