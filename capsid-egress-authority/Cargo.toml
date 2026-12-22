@@ -12,9 +12,6 @@ keywords = ["capsid", "egress", "authority"]
 categories = ["network-programming"]
 include.workspace = true
 
-[features]
-fault-injection = ["capsid-fault/fault-injection"]
-
 [dependencies]
 capsid-core.workspace = true
 capsid-cluster-protocol.workspace = true

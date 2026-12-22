@@ -5,12 +5,15 @@ use capsid_core::{
     OCTET_STREAM,
     units::{KIB, bytes_usize},
 };
+use capsid_egress::grants::Action as Accounting;
 use capsid_error::{Error, Result};
-#[cfg(feature = "fault-injection")]
 use capsid_fault as fault;
 use capsid_host::{ServiceTask, StateRoot, net};
 use capsid_membership::MemberLink;
-use capsid_model::api::{CREDENTIAL_VERSION, CREDENTIAL_VERSION_HEADER, route};
+use capsid_model::{
+    RequestId,
+    api::{CREDENTIAL_VERSION, CREDENTIAL_VERSION_HEADER, route},
+};
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::{
     body::{Bytes, Incoming},
@@ -53,6 +56,23 @@ impl AsRef<[u8]> for Payload {
     }
 }
 
+// The fault that loses the reply to an accounting request after the controller took it.
+fn reply_fault(action: &Action) -> Option<(&'static str, RequestId)> {
+    let Action::Account { request } = action else {
+        return None;
+    };
+    match &request.action {
+        Accounting::Reserve { id, .. } => Some(("egress_reserve_reply", *id)),
+        Accounting::Dispatch { id } => Some(("egress_dispatch_reply", *id)),
+        Accounting::Credit { id, .. } => Some(("egress_credit_reply", *id)),
+        Accounting::Close { id, .. } => Some(("egress_close_reply", *id)),
+        Accounting::Check
+        | Accounting::Snapshot
+        | Accounting::Cancel { .. }
+        | Accounting::Renew { .. } => None,
+    }
+}
+
 async fn request(source: Source, request: HttpRequest<Incoming>) -> Result<Response<Full<Bytes>>> {
     if request.method() != Method::POST {
         return Err(Error::invalid("network authority requires POST"));
@@ -81,24 +101,10 @@ async fn request(source: Source, request: HttpRequest<Incoming>) -> Result<Respo
         }
     };
     let session = source.session().ok_or_else(unavailable)?;
-    #[cfg(feature = "fault-injection")]
-    let checkpoint = match &action {
-        Action::Account { request } => {
-            use capsid_egress::grants::Action as Accounting;
-            match &request.action {
-                Accounting::Reserve { id, .. } => Some(("egress_reserve_reply", *id)),
-                Accounting::Dispatch { id } => Some(("egress_dispatch_reply", *id)),
-                Accounting::Credit { id, .. } => Some(("egress_credit_reply", *id)),
-                Accounting::Close { id, .. } => Some(("egress_close_reply", *id)),
-                _ => None,
-            }
-        }
-        _ => None,
-    };
+    let checkpoint = reply_fault(&action);
     let bytes = source.forward(session, action).await?;
-    #[cfg(feature = "fault-injection")]
     if let Some((name, id)) = checkpoint {
-        fault::reply(&source.root, name, &id.to_string()).await?;
+        fault::reply(&source.root, name, &id).await?;
     }
 
     let mut response = Response::new(Full::new(Bytes::from_owner(Payload(Zeroizing::new(bytes)))));

@@ -491,10 +491,6 @@ fn retry(
         return step.block(context, plan, Blocked::new(&reason, None));
     }
 
-    if fault::blocked(context.root, "job_retry_ready", plan.start)? {
-        return Ok(());
-    }
-
     let candidates = match placement_candidates(context.root, context.store) {
         Ok(candidates) => candidates,
         Err(error) => return step.block(context, plan, error.blocked()),

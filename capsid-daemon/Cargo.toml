@@ -13,7 +13,7 @@ categories = ["virtualization"]
 include.workspace = true
 
 [features]
-fault-injection = ["capsid-cluster/fault-injection", "capsid-job/fault-injection"]
+fault-injection = ["capsid-cluster/fault-injection"]
 
 [dependencies]
 capsid-core.workspace = true

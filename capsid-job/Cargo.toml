@@ -12,9 +12,6 @@ keywords = ["capsid", "job", "batch", "scheduler"]
 categories = ["virtualization"]
 include.workspace = true
 
-[features]
-fault-injection = ["capsid-fault/fault-injection"]
-
 [dependencies]
 capsid-authority.workspace = true
 capsid-core.workspace = true
