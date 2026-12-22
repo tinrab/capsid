@@ -41,15 +41,15 @@ async fn test_proxy_credentials_enroll_renew_and_revoke_without_worker_privilege
     let state = StateRoot::new(root.path().join("proxy"));
     let wrong = StateRoot::new(root.path().join("wrong"));
     assert!(
-        capsid_membership::join(&wrong, &file, None, Role::Worker)
+        capsid_membership::join(&wrong, private_read(&file)?, None, Role::Worker)
             .await
             .is_err()
     );
     assert!(!wrong.exists());
-    let first = capsid_membership::join(&state, &file, None, Role::Proxy).await?;
+    let first = capsid_membership::join(&state, private_read(&file)?, None, Role::Proxy).await?;
     assert_eq!(first.role, Role::Proxy);
     assert_eq!(
-        capsid_membership::join(&state, &file, None, Role::Proxy)
+        capsid_membership::join(&state, private_read(&file)?, None, Role::Proxy)
             .await?
             .certificate_sha256,
         first.certificate_sha256
@@ -102,7 +102,7 @@ async fn test_proxy_credentials_enroll_renew_and_revoke_without_worker_privilege
     assert!(capsid_membership::probe(&state, Role::Proxy).await.is_err());
     assert!(capsid_membership::renew(&state, Role::Proxy).await.is_err());
     assert!(
-        capsid_membership::join(&state, &file, None, Role::Proxy)
+        capsid_membership::join(&state, private_read(&file)?, None, Role::Proxy)
             .await
             .is_err()
     );
@@ -157,7 +157,7 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
         capsid_cluster_protocol::call(&state_root, &info, None, &enrollment).await?;
     assert!(!state.membership().exists());
     assert_eq!(
-        capsid_membership::join(&state, &file, None, Role::Proxy)
+        capsid_membership::join(&state, private_read(&file)?, None, Role::Proxy)
             .await?
             .certificate_sha256,
         accepted.member.certificate_sha256
@@ -217,7 +217,8 @@ async fn test_proxy_role_survives_missing_and_forged_membership_without_consumin
     capsid_host::atomic_json(&proxy_file, &proxy_grant)?;
     capsid_host::atomic_json(&worker_file, &worker_grant)?;
     let state = StateRoot::new(root.path().join("proxy"));
-    let first = capsid_membership::join(&state, &proxy_file, None, Role::Proxy).await?;
+    let first =
+        capsid_membership::join(&state, private_read(&proxy_file)?, None, Role::Proxy).await?;
     let mut member: serde_json::Value = private_read(&state.membership())?;
     member["certificate"]["member"]["role"] = serde_json::json!("worker");
     capsid_host::atomic_json(&state.membership(), &member)?;
@@ -228,14 +229,14 @@ async fn test_proxy_role_survives_missing_and_forged_membership_without_consumin
     );
     fs::remove_file(state.membership())?;
     assert!(
-        capsid_membership::join(&state, &worker_file, None, Role::Worker)
+        capsid_membership::join(&state, private_read(&worker_file)?, None, Role::Worker)
             .await
             .is_err()
     );
     assert!(
         capsid_membership::join(
             &StateRoot::new(root.path().join("wrong")),
-            &worker_file,
+            private_read(&worker_file)?,
             None,
             Role::Proxy
         )
@@ -245,7 +246,7 @@ async fn test_proxy_role_survives_missing_and_forged_membership_without_consumin
     assert!(!root.path().join("wrong").exists());
     let worker_member = capsid_membership::join(
         &StateRoot::new(root.path().join("worker")),
-        &worker_file,
+        private_read(&worker_file)?,
         None,
         Role::Worker,
     )

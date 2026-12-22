@@ -10,6 +10,7 @@ use capsid_cluster::{self as cluster, agent};
 use capsid_cluster_protocol::sessions::Node;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
+use capsid_identity::private_read;
 use capsid_membership::peers;
 use capsid_model::{
     NodeId,
@@ -374,8 +375,13 @@ async fn host(command: HostCommand, output: Output) -> Result<ExitCode> {
             address,
             api_listen,
         } => {
-            let member =
-                cluster::join_controller(&state_dir, &enrollment_file, address, api_listen).await?;
+            let member = cluster::join_controller(
+                &state_dir,
+                &private_read(&enrollment_file)?,
+                address,
+                api_listen,
+            )
+            .await?;
             output.show(&Joined { member }, |out| {
                 writeln!(out, "joined as controller member {member}")
             })?;

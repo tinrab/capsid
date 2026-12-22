@@ -15,13 +15,15 @@ You need:
 The CA checks that you control the name by connecting to port 443 of it, with the TLS-ALPN-01 challenge.
 A load balancer that ends TLS in front of the edge would answer instead, so this doesn't work with `--edge-behind-tls`.
 
+With [a cluster file](/docs/guides/set-up-a-cluster#put-the-api-at-an-edge), `edge = true` on a host and `[acme]` do the next two steps.
+
 ## Start the edge
 
 ```sh
-sudo capsid daemon --edge 0.0.0.0:443 --edge-acme
+sudo capsid install --edge 0.0.0.0:443 --edge-acme
 ```
 
-`--edge-acme` works on `capsid worker` too.
+`capsid install` [replaces the flags](/docs/installation#change-the-daemons-flags) the daemon had, so pass the others too.
 A worker's edge needs `capsid node allow-edge` first; the daemon's own edge doesn't.
 
 ## Set the account

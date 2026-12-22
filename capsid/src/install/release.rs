@@ -9,7 +9,7 @@ use std::{
 
 use capsid_core::units::GIB;
 use capsid_error::{Error, Result};
-use capsid_model::release::{RELEASE_FILE, Release};
+use capsid_model::release::{CAPSID, RELEASE_FILE, Release};
 use capsid_protocol::ContentDigest;
 use rustix::fs::syncfs;
 use ruzstd::decoding::StreamingDecoder;
@@ -184,6 +184,39 @@ pub(crate) fn receive(source: impl Read, releases: &Path) -> Result<Release> {
         settle(staging, &target, releases)?;
     }
     Ok(release)
+}
+
+// The release in an archive and its `capsid`, which a host runs to receive
+// the rest.
+pub(crate) fn program(archive: impl Read) -> Result<(Release, Vec<u8>)> {
+    let decoder = StreamingDecoder::new(archive)
+        .map_err(|error| Error::invalid("the release is not zstd").with_source(error))?;
+    let mut archive = tar::Archive::new(decoder);
+    let mut release: Option<Release> = None;
+    let mut program = Vec::new();
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let name = entry.path()?.into_owned();
+        match inside(&name)? {
+            Some(path) if path == Path::new(CAPSID) => {
+                entry.read_to_end(&mut program)?;
+            }
+            Some(path) if path == Path::new(RELEASE_FILE) => {
+                release = Some(serde_json::from_reader(&mut entry)?);
+            }
+            _ => {}
+        }
+    }
+
+    let release =
+        release.ok_or_else(|| Error::invalid(format!("the archive has no {RELEASE_FILE}")))?;
+    release.validate()?;
+    if release.files.get(CAPSID).map(|file| &file.digest) != Some(&ContentDigest::of(&program)) {
+        return Err(Error::invalid(format!(
+            "{CAPSID} is not the file the release names"
+        )));
+    }
+    Ok((release, program))
 }
 
 // A path of the archive without its top directory, `capsid-VERSION`, or

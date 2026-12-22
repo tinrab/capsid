@@ -199,6 +199,11 @@
       in
       {
         packages.firecracker = firecracker;
+        # The hosts of `scripts/test_cluster_up.py`.
+        packages.ubuntu-image = pkgs.fetchurl {
+          url = "https://cloud-images.ubuntu.com/releases/noble/release-20261213/ubuntu-24.04-server-cloudimg-amd64.img";
+          sha256 = "ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2";
+        };
         packages.guest-kernel = guestKernel;
         packages.guest-busybox = guestBusybox;
         packages.rusty-v8 = rustyV8;

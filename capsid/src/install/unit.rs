@@ -1,6 +1,7 @@
-use std::{collections::BTreeMap, fmt::Write as _, net::SocketAddr};
+use std::{fmt::Write as _, net::SocketAddr};
 
 use capsid_error::{Error, Result};
+use capsid_model::{cluster::Labels, cluster_file::HostRole};
 use serde::{Deserialize, Serialize};
 
 use crate::install::layout::{
@@ -24,20 +25,10 @@ const WRITTEN_FLAGS: [&str; 12] = [
     "--socket",
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Role {
-    Controller,
-
-    Worker,
-}
-
-impl Role {
-    pub(crate) fn unit(self) -> &'static str {
-        match self {
-            Self::Controller => CONTROLLER_UNIT,
-            Self::Worker => WORKER_UNIT,
-        }
+pub(crate) fn unit_name(role: HostRole) -> &'static str {
+    match role {
+        HostRole::Controller => CONTROLLER_UNIT,
+        HostRole::Worker => WORKER_UNIT,
     }
 }
 
@@ -55,7 +46,7 @@ pub(crate) struct Edge {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Setup {
-    pub role: Role,
+    pub role: HostRole,
 
     // A controller that also runs instances.
     pub worker: bool,
@@ -69,9 +60,9 @@ pub(crate) struct Setup {
 
     pub edge: Option<Edge>,
 
-    pub labels: BTreeMap<String, String>,
+    pub labels: Labels,
 
-    pub taints: BTreeMap<String, String>,
+    pub taints: Labels,
 
     // Flags the cluster file passes through unchanged.
     pub args: Vec<String>,
@@ -80,14 +71,21 @@ pub(crate) struct Setup {
 impl Setup {
     // A unit is one line per setting, so nothing it holds may break a line.
     pub(crate) fn validate(&self) -> Result<()> {
-        let words = self
-            .labels
+        let misplaced = match self.role {
+            HostRole::Controller => self.ingress.is_some(),
+            HostRole::Worker => {
+                self.api_listen.is_some() || self.ssh_listen.is_some() || !self.worker
+            }
+        };
+        if misplaced {
+            return Err(Error::invalid(
+                "--ingress-endpoint is for workers; --api-listen, --ssh-listen, and --no-worker are for controllers",
+            ));
+        }
+
+        if let Some(word) = self
+            .args
             .iter()
-            .chain(&self.taints)
-            .flat_map(|(key, value)| [key, value])
-            .chain(&self.args);
-        if let Some(word) = words
-            .into_iter()
             .find(|word| word.chars().any(char::is_control))
         {
             return Err(Error::invalid(format!(
@@ -106,8 +104,8 @@ impl Setup {
     // The command line of the unit, after the program.
     pub(crate) fn command(&self) -> Vec<String> {
         let mut command = match self.role {
-            Role::Controller => vec!["daemon".to_owned()],
-            Role::Worker => vec![
+            HostRole::Controller => vec!["daemon".to_owned()],
+            HostRole::Worker => vec![
                 "worker".to_owned(),
                 "--state-dir".to_owned(),
                 WORKER_STATE.to_owned(),
@@ -115,7 +113,7 @@ impl Setup {
         };
         command.extend(["--guest-assets".to_owned(), CURRENT_GUEST_ASSETS.to_owned()]);
         let mut flag = |name: &str, value: String| command.extend([name.to_owned(), value]);
-        if self.role == Role::Controller {
+        if self.role == HostRole::Controller {
             flag("--seal-file", SEAL_FILE.to_owned());
         }
 
@@ -131,11 +129,11 @@ impl Setup {
             flag("--ingress-endpoint", address.to_string());
         }
 
-        for (key, value) in &self.labels {
+        for (key, value) in self.labels.iter() {
             flag("--label", format!("{key}={value}"));
         }
 
-        for (key, value) in &self.taints {
+        for (key, value) in self.taints.iter() {
             flag("--taint", format!("{key}={value}"));
         }
 
@@ -147,7 +145,7 @@ impl Setup {
             command.push("--edge-acme".to_owned());
         }
 
-        if self.role == Role::Controller && !self.worker {
+        if self.role == HostRole::Controller && !self.worker {
             command.push("--no-worker".to_owned());
         }
 
@@ -163,8 +161,8 @@ impl Setup {
         }
 
         let description = match self.role {
-            Role::Controller => "Capsid",
-            Role::Worker => "Capsid worker",
+            HostRole::Controller => "Capsid",
+            HostRole::Worker => "Capsid worker",
         };
         let mut unit = String::new();
         let _ = write!(

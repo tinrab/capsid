@@ -1,0 +1,236 @@
+use std::{
+    fmt,
+    io::{self, Write},
+};
+
+use capsid_error::{Error, Result};
+use capsid_model::{
+    cluster_file::{ClusterFile, Host, HostRole},
+    release::Release,
+};
+use capsid_protocol::ContentDigest;
+use serde::Serialize;
+
+use crate::{
+    cluster_up::probe::Probe,
+    install::unit::{Edge, Setup},
+    version::VERSION,
+};
+
+// What `capsid cluster up` does to one host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Action {
+    CopyRelease,
+
+    StartCluster,
+
+    Join,
+
+    // Writes the unit and starts it, or restarts it where one runs.
+    Install,
+
+    Restart,
+
+    Start,
+}
+
+impl fmt::Display for Action {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::CopyRelease => "copy the release",
+            Self::StartCluster => "start the cluster",
+            Self::Join => "join the cluster",
+            Self::Install => "install",
+            Self::Restart => "change the service and restart it",
+            Self::Start => "start",
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct HostPlan {
+    pub(crate) name: String,
+
+    pub(crate) role: HostRole,
+
+    pub(crate) actions: Vec<Action>,
+
+    #[serde(skip)]
+    pub(crate) setup: Setup,
+}
+
+impl HostPlan {
+    pub(crate) fn does(&self, action: Action) -> bool {
+        self.actions.contains(&action)
+    }
+
+    // Whether `capsid install` has work on the host.
+    pub(crate) fn installs(&self) -> bool {
+        self.does(Action::Install) || self.does(Action::Restart)
+    }
+}
+
+// What a host runs by the cluster file.
+pub(crate) fn setup(file: &ClusterFile, host: &Host) -> Result<Setup> {
+    let controller = host.role == HostRole::Controller;
+    let setup = Setup {
+        role: host.role,
+        worker: host.worker,
+        api_listen: controller.then(|| host.api_endpoint()),
+        ssh_listen: None,
+        ingress: (!controller).then(|| host.ingress_endpoint()),
+        edge: host.edge_listen().map(|listen| Edge {
+            listen,
+            acme: file.acme.is_some(),
+        }),
+        labels: host.labels.clone(),
+        taints: host.taints.clone(),
+        args: host.args.clone(),
+    };
+    setup
+        .validate()
+        .map_err(|error| Error::invalid(format!("host {}: {error}", host.name)))?;
+    Ok(setup)
+}
+
+// The actions that bring the hosts to what the file says, in the file's order.
+// `probes` has one for each host of the file, in the same order.
+pub(crate) fn plan(file: &ClusterFile, probes: &[Probe]) -> Result<Vec<HostPlan>> {
+    let exists = check(file, probes)?;
+    let mut first = !exists;
+    file.hosts
+        .iter()
+        .zip(probes)
+        .map(|(host, probe)| {
+            let setup = setup(file, host)?;
+            let mut actions = Vec::new();
+            if !probe.has_release {
+                actions.push(Action::CopyRelease);
+            }
+
+            let digest = ContentDigest::of(setup.unit().as_bytes());
+            let current = probe.current.is_some()
+                && probe.unit_digest.as_deref() == Some(digest.hex())
+                && probe
+                    .record
+                    .as_ref()
+                    .is_some_and(|record| record.setup == setup);
+            if probe.joined.is_none() {
+                actions.push(Action::Install);
+                let starts = first && host.role == HostRole::Controller;
+                if starts {
+                    first = false;
+                }
+
+                actions.push(if starts {
+                    Action::StartCluster
+                } else {
+                    Action::Join
+                });
+            } else if !current {
+                actions.push(if probe.active {
+                    Action::Restart
+                } else {
+                    Action::Install
+                });
+            } else if !probe.active {
+                actions.push(Action::Start);
+            }
+            Ok(HostPlan {
+                name: host.name.to_string(),
+                role: host.role,
+                actions,
+                setup,
+            })
+        })
+        .collect()
+}
+
+// Refuses hosts that this file can't be applied to, naming all of them, and
+// tells whether the cluster exists already.
+fn check(file: &ClusterFile, probes: &[Probe]) -> Result<bool> {
+    let exists = file
+        .hosts
+        .iter()
+        .zip(probes)
+        .any(|(host, probe)| host.role == HostRole::Controller && is_member(host, probe));
+    let starter = file.controllers().next().map(|host| &host.name);
+    let mut problems = Vec::new();
+    for (host, probe) in file.hosts.iter().zip(probes) {
+        let mut problem = |what: String| problems.push(format!("{}: {what}", host.name));
+        for lacks in &probe.problems {
+            problem(lacks.clone());
+        }
+
+        if let Some(current) = &probe.current
+            && current != VERSION
+        {
+            problem(format!(
+                "it runs Capsid {current}, and this program is {VERSION}"
+            ));
+        }
+
+        let role = probe
+            .joined
+            .or_else(|| probe.record.as_ref().map(|record| record.setup.role));
+        if role.is_some_and(|role| role != host.role) {
+            problem(format!(
+                "it has another role now; take it out with capsid cluster down FILE --host {} first",
+                host.name
+            ));
+        } else if probe.has_controller_state
+            && probe.joined.is_none()
+            && (exists || Some(&host.name) != starter)
+        {
+            problem(
+                "it already runs a Capsid of its own, which can't join a cluster; remove that with capsid uninstall --purge --yes there"
+                    .to_owned(),
+            );
+        } else if probe.joined.is_some() && !exists {
+            problem("it belongs to a cluster that none of the file's controllers is in".to_owned());
+        }
+    }
+
+    if !problems.is_empty() {
+        return Err(Error::precondition_failed(format!(
+            "nothing was changed:\n  {}",
+            problems.join("\n  ")
+        )));
+    }
+    Ok(exists)
+}
+
+fn is_member(host: &Host, probe: &Probe) -> bool {
+    probe.joined == Some(host.role)
+}
+
+pub(crate) fn show(out: &mut impl Write, hosts: &[HostPlan]) -> io::Result<()> {
+    writeln!(out, "HOST\tROLE\tACTIONS")?;
+    for host in hosts {
+        let actions: Vec<String> = host.actions.iter().map(Action::to_string).collect();
+        writeln!(
+            out,
+            "{}\t{}\t{}",
+            host.name,
+            host.role,
+            if actions.is_empty() {
+                "none".to_owned()
+            } else {
+                actions.join(", ")
+            }
+        )?;
+    }
+    Ok(())
+}
+
+// A release archive for the hosts must be the one this program belongs to.
+pub(crate) fn check_release(release: &Release) -> Result<()> {
+    if release.version != VERSION {
+        return Err(Error::invalid(format!(
+            "the release is {}, and this program is {VERSION}; use the two of one version",
+            release.version
+        )));
+    }
+    Ok(())
+}

@@ -115,6 +115,11 @@ pub(crate) enum Command {
         ssh_config: Option<PathBuf>,
         #[arg(
             long,
+            help = "Run capsid with sudo on the far side, for a login that isn't root and needs no password for it"
+        )]
+        sudo: bool,
+        #[arg(
+            long,
             conflicts_with = "credentials",
             help = "The project requests through this context use unless `--project` names another; a credentials file already fixes its own"
         )]
@@ -338,6 +343,7 @@ pub(crate) fn run(command: Command, output: Output) -> Result<ExitCode> {
             remote_socket,
             remote_capsid,
             ssh_config,
+            sudo,
             default_project: project,
         } => {
             let endpoint = match (endpoint, credentials) {
@@ -346,7 +352,7 @@ pub(crate) fn run(command: Command, output: Output) -> Result<ExitCode> {
                     keep_credentials(&directory, &key, &credentials)?
                 }
                 (Some(endpoint), None) => {
-                    parse_endpoint(endpoint, remote_socket, remote_capsid, ssh_config)?
+                    parse_endpoint(endpoint, remote_socket, remote_capsid, ssh_config, sudo)?
                 }
                 (None, None) => {
                     return Err(Error::invalid(
@@ -418,6 +424,7 @@ fn parse_endpoint(
     remote_socket: PathBuf,
     remote_capsid: String,
     ssh_config: Option<PathBuf>,
+    sudo: bool,
 ) -> Result<Endpoint> {
     let endpoint = if endpoint.starts_with("ssh://") {
         Endpoint::Ssh {
@@ -426,12 +433,14 @@ fn parse_endpoint(
                 socket: remote_socket,
                 remote_capsid,
                 config: ssh_config.map(fs::canonicalize).transpose()?,
+                sudo,
             },
         }
     } else if let Some(socket) = endpoint.strip_prefix("unix://") {
         if ssh_config.is_some()
             || remote_capsid != "capsid"
             || remote_socket != Path::new(DEFAULT_SOCKET)
+            || sudo
         {
             return Err(Error::invalid("SSH settings require an SSH endpoint"));
         }
@@ -502,13 +511,13 @@ fn sign_in_endpoint(config: &Config, key: &str, path: &Path) -> Result<bool> {
     }
 }
 
-// Keeps the credentials of a sign-in as context `key` and makes it active;
-// signing in again replaces the session a context holds.
-pub(crate) fn keep_sign_in(key: &str, credentials: &Credentials) -> Result<()> {
-    keep_sign_in_at(&directory()?, key, credentials)
+// Keeps credentials as context `key` and makes it active; signing in again, or
+// another `cluster up`, replaces the bearer a context holds.
+pub(crate) fn keep(key: &str, credentials: &Credentials) -> Result<()> {
+    keep_at(&directory()?, key, credentials)
 }
 
-fn keep_sign_in_at(directory: &Path, key: &str, credentials: &Credentials) -> Result<()> {
+fn keep_at(directory: &Path, key: &str, credentials: &Credentials) -> Result<()> {
     let path = credentials_path(directory, key)?;
     change(directory, |config| {
         if sign_in_endpoint(config, key, &path)? {
@@ -525,6 +534,16 @@ fn keep_sign_in_at(directory: &Path, key: &str, credentials: &Credentials) -> Re
         key.clone_into(&mut config.active);
         Ok(())
     })
+}
+
+// The credentials that context `key` keeps, if there is such a context.
+pub(crate) fn credentials_of(key: &str) -> Result<Option<Credentials>> {
+    let directory = directory()?;
+    let path = credentials_path(&directory, key)?;
+    if sign_in_endpoint(&read(&directory)?, key, &path)? {
+        return Ok(None);
+    }
+    Ok(Some(Credentials::read(&path)?))
 }
 
 // Where `capsid ssh setup` keeps the SSH key of context `key`; its
@@ -637,7 +656,7 @@ mod tests {
             provider: Some("corp".into()),
             project: Some("shop".into()),
         });
-        keep_sign_in_at(directory, "corp", &credentials)?;
+        keep_at(directory, "corp", &credentials)?;
         let config = read(directory)?;
         assert_eq!(config.active, "corp");
         let Some(Endpoint::Https { credentials: path }) = config.contexts.get("corp") else {
@@ -647,7 +666,7 @@ mod tests {
         assert_eq!(Credentials::read(path)?, credentials);
 
         credentials.token = Some("capsid_session_second".into());
-        keep_sign_in_at(directory, "corp", &credentials)?;
+        keep_at(directory, "corp", &credentials)?;
         assert_eq!(
             Credentials::read(path)?.token.as_deref(),
             Some("capsid_session_second")
@@ -661,8 +680,8 @@ mod tests {
             },
             None,
         )?;
-        assert!(keep_sign_in_at(directory, "laptop", &credentials).is_err());
-        assert!(keep_sign_in_at(directory, LOCAL, &credentials).is_err());
+        assert!(keep_at(directory, "laptop", &credentials).is_err());
+        assert!(keep_at(directory, LOCAL, &credentials).is_err());
         Ok(())
     }
 

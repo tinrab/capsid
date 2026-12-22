@@ -230,6 +230,11 @@ test-pool-cluster *args:
 test-claim-egress *args:
     {{ python }} scripts/test_claim_egress.py "$@"
 
+# Make and change a cluster on three Ubuntu VMs with `capsid cluster up`; needs `just release`, nested KVM, and a network.
+[positional-arguments]
+test-cluster-up *args:
+    {{ python }} scripts/test_cluster_up.py "$@"
+
 # Keep published ports open while the daemon restarts; needs root, as in the test VM.
 [positional-arguments]
 test-publisher-unit *args:

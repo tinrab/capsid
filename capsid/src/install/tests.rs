@@ -7,9 +7,14 @@ use std::{
 };
 
 use capsid_core::testing::Result;
-use capsid_model::release::{
-    ARCHITECTURE, CAPSID, FIRECRACKER, GUEST_ASSETS, JAILER, RELEASE_FILE, RELEASE_SCHEMA, Release,
-    ReleaseFile,
+use capsid_model::{
+    NodeId,
+    cluster::Labels,
+    cluster_file::HostRole,
+    release::{
+        ARCHITECTURE, CAPSID, FIRECRACKER, GUEST_ASSETS, JAILER, RELEASE_FILE, RELEASE_SCHEMA,
+        Release, ReleaseFile,
+    },
 };
 use capsid_protocol::ContentDigest;
 use ruzstd::encoding::{CompressionLevel, compress_to_vec};
@@ -20,7 +25,7 @@ use crate::{
         mounts_under, packages,
         record::HostRecord,
         release,
-        unit::{Edge, Role, Setup},
+        unit::{Edge, Setup},
     },
     version,
 };
@@ -75,21 +80,21 @@ fn archive(root: &Path) -> Result<Vec<u8>> {
 // with no flags.
 fn single() -> Setup {
     Setup {
-        role: Role::Controller,
+        role: HostRole::Controller,
         worker: true,
         api_listen: None,
         ssh_listen: None,
         ingress: None,
         edge: None,
-        labels: BTreeMap::new(),
-        taints: BTreeMap::new(),
+        labels: Labels::default(),
+        taints: Labels::default(),
         args: Vec::new(),
     }
 }
 
 fn worker() -> Setup {
     Setup {
-        role: Role::Worker,
+        role: HostRole::Worker,
         worker: true,
         api_listen: None,
         ssh_listen: None,
@@ -98,8 +103,8 @@ fn worker() -> Setup {
             listen: SocketAddr::from(([0, 0, 0, 0], 443)),
             acme: true,
         }),
-        labels: BTreeMap::from([("zone".to_owned(), "a".to_owned())]),
-        taints: BTreeMap::new(),
+        labels: "zone=a".parse().unwrap_or_default(),
+        taints: Labels::default(),
         args: vec!["--cpu-overcommit".to_owned(), "2".to_owned()],
     }
 }
@@ -167,11 +172,6 @@ fn test_a_setup_with_a_line_break_is_refused() {
     let mut setup = worker();
     assert!(setup.validate().is_ok());
     setup.args.push("--label\nExecStartPre=/bin/sh".to_owned());
-    assert!(setup.validate().is_err());
-    let mut setup = worker();
-    setup
-        .labels
-        .insert("zone".to_owned(), "a\r\nUser=nobody".to_owned());
     assert!(setup.validate().is_err());
 }
 
@@ -279,7 +279,7 @@ fn test_archive_paths_stay_inside_the_release() -> Result {
 
 #[test]
 fn test_a_host_record_reads_back_and_refuses_another_schema() -> Result {
-    let record = HostRecord::create(VERSION, &worker());
+    let record = HostRecord::create(VERSION, &worker(), Some(NodeId::new()));
     let bytes = serde_json::to_vec(&record)?;
     assert_eq!(HostRecord::parse(&bytes)?, record);
     assert_eq!(
@@ -290,6 +290,17 @@ fn test_a_host_record_reads_back_and_refuses_another_schema() -> Result {
     other["schema_version"] = serde_json::json!(record.schema_version + 1);
     assert!(HostRecord::parse(&serde_json::to_vec(&other)?).is_err());
     Ok(())
+}
+
+#[test]
+fn test_a_role_refuses_the_flags_of_the_other() {
+    let listen = Some(SocketAddr::from(([10, 0, 0, 10], 7443)));
+    let mut setup = worker();
+    setup.api_listen = listen;
+    assert!(setup.validate().is_err());
+    let mut setup = single();
+    setup.ingress = listen;
+    assert!(setup.validate().is_err());
 }
 
 #[test]

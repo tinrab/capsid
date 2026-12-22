@@ -35,6 +35,7 @@ use tokio::time;
 use crate::{
     address,
     cli::{RequestArgs, Scope, parse},
+    cluster_up,
     conversion::to_u32,
     output::{JsonFile, Output},
     peer, snapshot,
@@ -60,6 +61,14 @@ pub(crate) enum Command {
         about = "Snapshots of the controllers' state for backups, and restores from them"
     )]
     Snapshot(snapshot::Command),
+
+    #[command(
+        about = "Bring the hosts of a cluster file to what it says, over your own ssh: install the release, start or join the cluster, and add a context for you"
+    )]
+    Up(cluster_up::UpArgs),
+
+    #[command(about = "Stop the cluster of a cluster file, or take one host out of it")]
+    Down(cluster_up::DownArgs),
 
     Init(InitArgs),
 
@@ -220,6 +229,7 @@ impl Command {
     pub(crate) fn scope(&self) -> Scope {
         match self {
             Self::Snapshot(command) if command.offline() => Scope::Host,
+            Self::Up(_) | Self::Down(_) => Scope::Host,
             _ => Scope::Daemon,
         }
     }
@@ -231,6 +241,8 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             snapshot::save(client, &file, output).await
         }
         Command::Snapshot(command) => snapshot::run_offline(command, output),
+        Command::Up(args) => cluster_up::up(args, output).await,
+        Command::Down(args) => cluster_up::down(args, output).await,
         Command::Init(args) => init(client, args, output).await,
         Command::Inspect => describe::<Info>(client, route::CLUSTER, output).await,
         // The networking report embeds the peer runtime's own inspection,

@@ -6,6 +6,7 @@ use std::{
     task::{Context, Poll},
 };
 
+use capsid_core::is_default;
 use capsid_host::net::Framed;
 use capsid_model::api;
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,10 @@ pub struct Endpoint {
     pub remote_capsid: String,
 
     pub config: Option<PathBuf>,
+
+    // The login isn't root, and `sudo` without a password makes it so.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub sudo: bool,
 }
 
 impl Endpoint {
@@ -86,39 +91,11 @@ impl Endpoint {
         Ok(())
     }
 
-    fn helper(&self) -> String {
-        format!(
-            "exec {} --socket {} transport --protocol {}",
-            quote(&self.remote_capsid),
-            quote(&self.socket.to_string_lossy()),
-            api::VERSION
-        )
-    }
-}
-
-fn quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
-
-pub(crate) struct Transport {
-    endpoint: Endpoint,
-    // A private per-CLI control path prevents another context sharing its connection.
-    directory: tempfile::TempDir,
-}
-
-impl Transport {
-    pub(crate) fn create(endpoint: Endpoint) -> Result<Self> {
-        endpoint.validate()?;
-        let directory = tempfile::Builder::new().prefix("capsid-ssh-").tempdir()?;
-        Ok(Self {
-            endpoint,
-            directory,
-        })
-    }
-
-    pub(crate) fn connect(&self) -> Result<Stream> {
+    // An `ssh` to the destination that shares the connection at `control`; the
+    // remote command is still to be added.
+    pub fn ssh(&self, control: &Path, options: &[&str]) -> Command {
         let mut command = Command::new("ssh");
-        if let Some(config) = &self.endpoint.config {
+        if let Some(config) = &self.config {
             command.arg("-F").arg(config);
         }
 
@@ -146,15 +123,56 @@ impl Transport {
                 "-o",
                 "ServerAliveCountMax=2",
             ])
+            .args(options)
             .arg("-S")
-            .arg(self.directory.path().join("control"))
+            .arg(control)
             .arg("--")
-            .arg(&self.endpoint.destination)
+            .arg(&self.destination)
+            .kill_on_drop(true);
+        command
+    }
+
+    fn helper(&self) -> String {
+        format!(
+            "exec {}{} --socket {} transport --protocol {}",
+            if self.sudo { "sudo -n -- " } else { "" },
+            quote(&self.remote_capsid),
+            quote(&self.socket.to_string_lossy()),
+            api::VERSION
+        )
+    }
+}
+
+// One word of a command for the far side's shell.
+pub fn quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+pub(crate) struct Transport {
+    endpoint: Endpoint,
+    // A private per-CLI control path prevents another context sharing its connection.
+    directory: tempfile::TempDir,
+}
+
+impl Transport {
+    pub(crate) fn create(endpoint: Endpoint) -> Result<Self> {
+        endpoint.validate()?;
+        let directory = tempfile::Builder::new().prefix("capsid-ssh-").tempdir()?;
+        Ok(Self {
+            endpoint,
+            directory,
+        })
+    }
+
+    pub(crate) fn connect(&self) -> Result<Stream> {
+        let mut command = self
+            .endpoint
+            .ssh(&self.directory.path().join("control"), &[]);
+        command
             .arg(self.endpoint.helper())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .kill_on_drop(true);
+            .stderr(Stdio::inherit());
         let mut child = command.spawn()?;
         let input = child
             .stdin
@@ -215,6 +233,7 @@ mod tests {
             socket: DEFAULT_SOCKET.into(),
             remote_capsid: "capsid".into(),
             config: None,
+            sudo: false,
         }
     }
 

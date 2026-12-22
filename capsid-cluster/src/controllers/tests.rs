@@ -4,6 +4,7 @@ use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_database::StoreError;
 use capsid_host::{StateRoot, testing::free_address};
+use capsid_identity::private_read;
 use capsid_model::{
     NodeId, RequestId, Valid,
     ledger::{Ledger, LedgerReport, LedgerSettled, LedgerUse, SnapshotRef, Spec, Writer},

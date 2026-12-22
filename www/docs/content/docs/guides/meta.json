@@ -53,6 +53,7 @@
     "connect-to-a-database",
     "---Clusters---",
     "sign-in-with-your-identity-provider",
+    "set-up-a-cluster",
     "add-workers",
     "run-three-controllers",
     "drain-or-replace-a-host",

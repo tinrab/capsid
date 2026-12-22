@@ -56,7 +56,7 @@ async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certifi
     let accepted: Certificate =
         capsid_cluster_protocol::call(&state_root, &info, None, &request).await?;
     assert!(!state.membership().exists());
-    let recovered = join(&state, &grant_path, None, Role::Worker).await?;
+    let recovered = join(&state, private_read(&grant_path)?, None, Role::Worker).await?;
     assert_eq!(
         recovered.certificate_sha256,
         accepted.member.certificate_sha256
@@ -104,11 +104,9 @@ async fn test_copied_credentials_cannot_replace_another_workers_journal_identity
         .await?;
     for name in ["first", "second"] {
         let grant = service.token(Role::Worker, 900).await?;
-        let path = root.path().join(format!("{name}.json"));
-        capsid_host::atomic_json(&path, &grant)?;
         join(
             &StateRoot::new(root.path().join(name)),
-            &path,
+            grant,
             None,
             Role::Worker,
         )
@@ -169,9 +167,9 @@ async fn test_real_tls_enrollment_rotation_controller_restart_and_revocation() -
     let grant_path = root.path().join("grant.json");
     capsid_host::atomic_json(&grant_path, &grant)?;
     let state = StateRoot::new(root.path().join("worker"));
-    let member = join(&state, &grant_path, None, Role::Worker).await?;
+    let member = join(&state, private_read(&grant_path)?, None, Role::Worker).await?;
     assert_eq!(
-        join(&state, &grant_path, None, Role::Worker)
+        join(&state, private_read(&grant_path)?, None, Role::Worker)
             .await?
             .certificate_sha256,
         member.certificate_sha256
@@ -233,42 +231,19 @@ async fn test_invalid_cluster_trust_rejects_before_creating_enrollment_state() -
         } else {
             info.version = versions::STATE_RECORD + 1;
         }
-        let file = temporary.path().join("grant.json");
-        capsid_host::atomic_json(
-            &file,
-            &Grant {
-                cluster: info,
-                role: Role::Worker,
-                expires_at: UnixMillis::now() + Duration::from_mins(15),
-                token: "invalid-trust-never-dispatched".into(),
-            },
-        )?;
+        let grant = Grant {
+            cluster: info,
+            role: Role::Worker,
+            expires_at: UnixMillis::now() + Duration::from_mins(15),
+            token: "invalid-trust-never-dispatched".into(),
+        };
         let root = StateRoot::new(temporary.path().join("worker"));
-        let result = join(&root, &file, None, Role::Worker).await;
+        let result = join(&root, grant, None, Role::Worker).await;
         assert_eq!(
             result.err().map(|e| e.category()),
             Some(Category::InvalidInput)
         );
         assert!(!root.exists());
     }
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_missing_enrollment_file_does_not_create_node_state() -> Result {
-    let temporary = tempfile::tempdir()?;
-    let root = StateRoot::new(temporary.path().join("worker"));
-    let result = join(
-        &root,
-        &temporary.path().join("missing.json"),
-        None,
-        Role::Worker,
-    )
-    .await;
-    assert_eq!(
-        result.err().map(|error| error.category()),
-        Some(Category::NotFound)
-    );
-    assert!(!root.exists());
     Ok(())
 }

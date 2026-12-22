@@ -2,15 +2,15 @@ pub mod artifacts;
 mod connections;
 pub mod keyring;
 
-use std::{net::SocketAddr, path::Path, sync::Arc};
+use std::{net::SocketAddr, sync::Arc};
 
 use capsid_authority::{Authority, ReplicatedConnection, prepare_join};
-use capsid_cluster_protocol::Route;
+use capsid_cluster_protocol::{Grant, Route};
 use capsid_cluster_registry::Registry;
 use capsid_core::files;
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, present};
-use capsid_identity::{ControlTransport, Identity, Info, private_read};
+use capsid_identity::{ControlTransport, Identity, Info};
 use capsid_model::{
     NodeId,
     cluster::{Endpoint, Role},
@@ -116,20 +116,19 @@ pub fn join(
 
 pub async fn join_controller(
     root: &StateRoot,
-    enrollment_file: &Path,
+    grant: &Grant,
     address: SocketAddr,
     api: Option<SocketAddr>,
 ) -> Result<u64> {
-    let grant: capsid_cluster_protocol::Grant = private_read(enrollment_file)?;
     grant.cluster.validate()?;
     files::private_directory(root)?;
     let node = WorkerJournal::open(&root.worker_db()).and_then(|journal| journal.node_id())?;
-    join_cluster(root, &grant, node, address, api).await
+    join_cluster(root, grant, node, address, api).await
 }
 
 async fn join_cluster(
     root: &StateRoot,
-    grant: &capsid_cluster_protocol::Grant,
+    grant: &Grant,
     node: NodeId,
     address: SocketAddr,
     api: Option<SocketAddr>,

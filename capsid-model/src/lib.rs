@@ -9,6 +9,7 @@ pub mod ca;
 pub mod certificate;
 pub mod checkpoint;
 pub mod cluster;
+pub mod cluster_file;
 mod conversion;
 pub mod dataset;
 pub mod dev;

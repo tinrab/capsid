@@ -56,6 +56,7 @@ pub(crate) fn run(args: SshArgs, context: Option<&str>) -> Result<ExitCode> {
             socket: DEFAULT_SOCKET.into(),
             remote_capsid: "capsid".into(),
             config: None,
+            sudo: false,
         },
         (None, context) => {
             let selected = context::select(context, None)?;

@@ -14,7 +14,9 @@ A **release** has both, with Firecracker and the guest assets that every VM boot
   With `/dev/userfaultfd`, from Linux 6.1, a restore reads a checkpoint's memory from its encrypted file as the guest needs it; without it, the restore decrypts the memory to disk first.
 - Root. The daemon then starts each VM through Firecracker's jailer.
   Without root, the daemon confines each VM itself; [Run without root](#run-without-root) lists what that needs.
-- At least 3 GiB of free disk space in `/var/lib`. To use checkpoints, you need more than 20 GiB.
+- At least 17 GiB of free disk space in `/var/lib`.
+  A pull sets 16 GiB aside until it knows how large the image is, and waits while there is less.
+  To use checkpoints, you need more than 20 GiB.
 - On Debian and Ubuntu, `capsid install` installs the packages Capsid uses.
   On other distributions, install `ip`, `nft`, `conntrack`, `nsenter`, `unshare`, `dnsmasq`, and `sysctl` first; `capsid install` names the packages it misses.
 

@@ -1,8 +1,9 @@
-mod layout;
-mod packages;
-mod record;
-mod release;
-mod unit;
+pub(crate) mod layout;
+pub(crate) mod packages;
+pub(crate) mod record;
+pub(crate) mod release;
+pub(crate) mod request;
+pub(crate) mod unit;
 
 use std::{
     fs::{self, DirBuilder},
@@ -16,8 +17,12 @@ use std::{
 use capsid_client::DEFAULT_SOCKET;
 use capsid_core::{IgnoreNotFound as _, files::atomic_write_at};
 use capsid_error::{Error, Result};
-use capsid_host::{StateRoot, secret::SealingKey};
-use capsid_model::cluster::Role as MemberRole;
+use capsid_identity::private_read;
+use capsid_model::{
+    NodeId,
+    cluster::{Labels, Role},
+    cluster_file::HostRole,
+};
 use clap::Args;
 use rustix::fs::{CWD, Mode, OFlags, openat};
 use serde::{Deserialize, Serialize};
@@ -28,11 +33,12 @@ use crate::{
     install::{
         layout::{
             COMMAND_LINK, CONTROLLER_STATE, CONTROLLER_UNIT, CURRENT_BIN, CURRENT_CAPSID,
-            CURRENT_GUEST_ASSETS, ETC, FORWARDING, HOST_RECORD, OPT, RELEASES, SEAL_FILE, STORAGE,
+            CURRENT_GUEST_ASSETS, ETC, FORWARDING, HOST_RECORD, OPT, RELEASES, STORAGE,
             SYSTEM_PATH, UNITS, WORKER_STATE, WORKER_UNIT,
         },
         record::HostRecord,
-        unit::{Edge, Role, Setup},
+        request::{Join, Request},
+        unit::{Edge, Setup, unit_name},
     },
     output::Output,
     service::{self, systemctl},
@@ -46,6 +52,9 @@ const PRIVATE_DIRECTORY: u32 = 0o700;
 const ATTEMPT_UNITS: &str = "capsid-vm-*.service";
 
 const PUBLISHER_UNITS: &str = "capsid-publisher-*.service";
+
+// The check of `capsid doctor` for free disk space.
+const STORAGE_CHECK: &str = "storage";
 
 #[derive(Args)]
 pub(crate) struct InstallArgs {
@@ -67,11 +76,35 @@ pub(crate) struct InstallArgs {
 
     #[arg(
         long,
+        hide = true,
+        conflicts_with_all = [
+            "receive",
+            "join",
+            "api_listen",
+            "ssh_listen",
+            "labels",
+            "taints",
+            "edge",
+            "no_worker",
+            "args",
+        ],
+        help = "Read what to install from standard input, as capsid cluster up sends it"
+    )]
+    request: bool,
+
+    #[arg(
+        long,
         value_name = "FILE",
-        conflicts_with_all = ["api_listen", "ssh_listen", "no_worker"],
-        help = "Join a cluster as a worker with an enrollment file from capsid cluster token; the host then runs capsid-worker.service"
+        help = "Join a cluster with an enrollment file from capsid cluster token, as the worker or the controller the file is for"
     )]
     join: Option<PathBuf>,
+
+    #[arg(
+        long,
+        requires = "join",
+        help = "Where the cluster's other hosts reach a joining controller, such as 10.0.0.12:7000"
+    )]
+    endpoint: Option<SocketAddr>,
 
     #[arg(
         long,
@@ -127,6 +160,46 @@ pub(crate) struct InstallArgs {
     args: Vec<String>,
 }
 
+impl InstallArgs {
+    fn request(self) -> Result<Request> {
+        let join = match &self.join {
+            Some(file) => Some(Join {
+                grant: private_read(file)?,
+                endpoint: self.endpoint,
+                replaces: false,
+            }),
+            None => None,
+        };
+        let setup = Setup {
+            role: match join.as_ref().map(|join| join.grant.role) {
+                None | Some(Role::Controller) => HostRole::Controller,
+                Some(Role::Worker) => HostRole::Worker,
+                Some(Role::Proxy) => {
+                    return Err(Error::invalid(
+                        "the enrollment file is for a proxy, which capsid proxy join takes",
+                    ));
+                }
+            },
+            worker: !self.no_worker,
+            api_listen: self.api_listen,
+            ssh_listen: self.ssh_listen,
+            ingress: self.ingress_endpoint,
+            edge: self.edge.map(|listen| Edge {
+                listen,
+                acme: self.edge_acme,
+            }),
+            labels: Labels::from_pairs(self.labels)?,
+            taints: Labels::from_pairs(self.taints)?,
+            args: self.args,
+        };
+        Ok(Request {
+            setup,
+            seal: None,
+            join,
+        })
+    }
+}
+
 #[derive(Args)]
 pub(crate) struct UninstallArgs {
     #[arg(
@@ -141,10 +214,12 @@ pub(crate) struct UninstallArgs {
 }
 
 #[derive(Serialize)]
-struct Installed<'a> {
-    version: &'a str,
-    role: Role,
-    unit: &'a str,
+struct Installed {
+    version: String,
+    role: HostRole,
+    unit: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    node: Option<NodeId>,
     packages: Vec<&'static str>,
     restarted: bool,
 }
@@ -174,8 +249,8 @@ struct DoctorCheck {
 }
 
 pub(crate) async fn install(args: InstallArgs, output: Output) -> Result<ExitCode> {
+    packages::require_root()?;
     if args.receive {
-        packages::require_root()?;
         let release = release::receive(io::stdin().lock(), Path::new(RELEASES))?;
         output.show(
             &Received {
@@ -186,24 +261,25 @@ pub(crate) async fn install(args: InstallArgs, output: Output) -> Result<ExitCod
         return Ok(ExitCode::SUCCESS);
     }
 
-    let setup = Setup {
-        role: if args.join.is_some() {
-            Role::Worker
-        } else {
-            Role::Controller
-        },
-        worker: !args.no_worker,
-        api_listen: args.api_listen,
-        ssh_listen: args.ssh_listen,
-        ingress: args.ingress_endpoint,
-        edge: args.edge.map(|listen| Edge {
-            listen,
-            acme: args.edge_acme,
-        }),
-        labels: args.labels.into_iter().collect(),
-        taints: args.taints.into_iter().collect(),
-        args: args.args,
+    let request = if args.request {
+        Request::read(io::stdin().lock())?
+    } else {
+        args.request()?
     };
+    let installed = apply(request, output).await?;
+    output.show(&installed, |out| {
+        writeln!(
+            out,
+            "Capsid {} runs as {}",
+            installed.version, installed.unit
+        )
+    })?;
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn apply(request: Request, output: Output) -> Result<Installed> {
+    let setup = &request.setup;
+    let role = setup.role;
     setup.validate()?;
     packages::check_host()?;
     let source = release::own()?;
@@ -219,12 +295,12 @@ pub(crate) async fn install(args: InstallArgs, output: Output) -> Result<ExitCod
 
     let previous = HostRecord::load()?;
     if let Some(record) = &previous
-        && record.setup.role != setup.role
+        && record.setup.role != role
     {
         return Err(Error::conflict(format!(
             "this host runs {}; remove it with capsid uninstall before it runs {}",
-            record.setup.role.unit(),
-            setup.role.unit()
+            unit_name(record.setup.role),
+            unit_name(role)
         )));
     }
 
@@ -234,44 +310,47 @@ pub(crate) async fn install(args: InstallArgs, output: Output) -> Result<ExitCod
     release::place(&source, &release, Path::new(RELEASES))?;
     release::make_current(&release.version)?;
     private_directory(Path::new(ETC))?;
-    if setup.role == Role::Controller && !Path::new(SEAL_FILE).exists() {
-        SealingKey::generate(Path::new(SEAL_FILE))?;
-    }
+    request::seal(&request)?;
 
     output.progress("running capsid doctor");
-    doctor().await?;
-    if let Some(enrollment) = &args.join {
-        join(enrollment, output).await?;
+    doctor(previous.is_some(), output).await?;
+    if let Some(join) = request.join {
+        output.progress("joining the cluster");
+        request::join(role, setup.api_listen, join).await?;
     }
 
-    let unit = setup.role.unit();
-    let record = HostRecord::create(&release.version, &setup);
-    write_unit(unit, &setup.unit())?;
-    systemctl(false, &["daemon-reload"]).await?;
-    systemctl(false, &["enable", "--quiet", "--", unit]).await?;
+    let name = unit_name(role);
+    let unit = setup.unit();
+    let node = match role {
+        HostRole::Controller => None,
+        HostRole::Worker => Some(request::worker_node()?),
+    };
+    let record = HostRecord::create(&release.version, setup, node);
 
     // The record is stored last, so a run that stopped before the restart
     // leaves the old one, and the next run still restarts the daemon.
-    let restarted = previous.as_ref() != Some(&record) && active(unit).await?;
+    let written = fs::read_to_string(Path::new(UNITS).join(name)).ignore_not_found()?;
+    let unchanged = previous.as_ref() == Some(&record) && written.as_ref() == Some(&unit);
+    write_unit(name, &unit)?;
+    systemctl(false, &["daemon-reload"]).await?;
+    systemctl(false, &["enable", "--quiet", "--", name]).await?;
+    let restarted = !unchanged && active(name).await?;
     if restarted {
-        systemctl(false, &["restart", "--", unit]).await?;
+        systemctl(false, &["restart", "--", name]).await?;
     }
 
-    output.progress(format_args!("starting {unit}"));
-    let socket = (setup.role == Role::Controller).then(|| PathBuf::from(DEFAULT_SOCKET));
-    service::start(false, unit, socket.as_deref()).await?;
+    output.progress(format_args!("starting {name}"));
+    let socket = (role == HostRole::Controller).then(|| Path::new(DEFAULT_SOCKET));
+    service::start(false, name, socket).await?;
     record.store()?;
-    let installed = Installed {
-        version: &release.version,
-        role: setup.role,
-        unit,
+    Ok(Installed {
+        version: release.version,
+        role,
+        unit: name,
+        node,
         packages,
         restarted,
-    };
-    output.show(&installed, |out| {
-        writeln!(out, "Capsid {} runs as {unit}", release.version)
-    })?;
-    Ok(ExitCode::SUCCESS)
+    })
 }
 
 pub(crate) async fn uninstall(args: UninstallArgs, output: Output) -> Result<ExitCode> {
@@ -361,20 +440,6 @@ fn private_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
-// Joins the cluster as a worker, unless this host's worker already belongs to
-// one. A join that failed halfway resumes with the same enrollment file.
-async fn join(enrollment: &Path, output: Output) -> Result<()> {
-    let state = StateRoot::new(WORKER_STATE);
-    if state.membership().exists() {
-        return Ok(());
-    }
-
-    output.progress("joining the cluster");
-    let member = capsid_membership::join(&state, enrollment, None, MemberRole::Worker).await?;
-    output.progress(format_args!("joined as worker {}", member.node));
-    Ok(())
-}
-
 fn write_unit(unit: &str, contents: &str) -> Result<()> {
     let directory = openat(
         CWD,
@@ -399,7 +464,9 @@ async fn active(unit: &str) -> Result<bool> {
 
 // Runs the installed release's `capsid doctor` with the unit's `PATH`, so it
 // checks the Firecracker and guest assets the daemon will use.
-async fn doctor() -> Result<()> {
+// A host that runs already may be full, which keeps no change of its service
+// from being made.
+async fn doctor(installed: bool, output: Output) -> Result<()> {
     let finished = Command::new(CURRENT_CAPSID)
         .args(["--json", "doctor", "--storage-path", STORAGE])
         .args(["--guest-assets", CURRENT_GUEST_ASSETS])
@@ -420,8 +487,19 @@ async fn doctor() -> Result<()> {
         .checks
         .iter()
         .filter(|check| check.status == "failed")
+        .filter(|check| {
+            let full = installed && check.name == STORAGE_CHECK;
+            if full {
+                output.progress(format_args!("warning: {}", check.detail));
+            }
+            !full
+        })
         .map(|check| format!("{}: {}", check.name, check.detail))
         .collect();
+    if failed.is_empty() {
+        return Ok(());
+    }
+
     Err(Error::precondition_failed(format!(
         "capsid doctor found problems on this host; {}",
         failed.join("; ")

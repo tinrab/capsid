@@ -104,6 +104,7 @@ HOST = [
     ("faults", "cluster", "test_faults.py", []),
     ("disruption", "cluster", "test_disruption.py", []),
     ("system", "cluster", "test_system.py", []),
+    ("cluster-up", "cluster", "test_cluster_up.py", []),
     ("placement", "cluster", "test_placement.py", []),
     ("gpu-cluster", "cluster", "test_gpu_cluster.py", []),
     ("datasets", "cluster", "test_datasets.py", []),
