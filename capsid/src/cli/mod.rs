@@ -16,7 +16,7 @@ use crate::{
     volume, workload, workspace,
 };
 
-pub(crate) use args::{
+pub(crate) use crate::cli::args::{
     ConfirmArgs, MoveArgs, PlacementArgs, ProjectTarget, RequestArgs, StateDirArgs, TargetArgs,
     TimeoutArgs, WaitArgs,
 };

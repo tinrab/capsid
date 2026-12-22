@@ -135,10 +135,24 @@ fn test_ledger_commands_parse() -> Result {
 }
 
 #[test]
-fn test_project_rm_waits_only_for_a_purge() -> Result {
+fn test_a_purge_takes_the_waiting_flags() -> Result {
     Cli::try_parse_from(["capsid", "project", "rm", "team"])?;
-    Cli::try_parse_from(["capsid", "project", "rm", "team", "--purge", "--wait"])?;
-    assert!(Cli::try_parse_from(["capsid", "project", "rm", "team", "--wait"]).is_err());
+    Cli::try_parse_from([
+        "capsid", "project", "rm", "team", "--purge", "--yes", "--detach",
+    ])?;
+    assert!(
+        Cli::try_parse_from([
+            "capsid",
+            "project",
+            "rm",
+            "team",
+            "--purge",
+            "--detach",
+            "--timeout",
+            "10m",
+        ])
+        .is_err()
+    );
     Ok(())
 }
 
