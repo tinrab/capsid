@@ -3,13 +3,13 @@ use std::fs;
 use capsid_authority::Authority;
 use capsid_core::{Category, testing::Result};
 use capsid_host::{StateRoot, secret::MAX_SECRET_BYTES};
-use capsid_model::{ProjectId, project::CreateRequest, time::UnixMillis};
+use capsid_model::{ProjectId, time::UnixMillis};
 use rusqlite::ToSql;
 
 use crate::{
     controller::secrets::*,
     scope::Scope,
-    testing::{self, keyring, new_instance},
+    testing::{self, keyring, new_instance, project},
 };
 
 fn wrong() -> Result<Keyring> {
@@ -875,21 +875,6 @@ fn test_a_restored_controller_opens_its_secrets_with_the_same_root() -> Result {
         b"kept-credential"
     );
     Ok(())
-}
-
-fn project(store: &mut ControllerStore, path: &str) -> Result<ProjectId> {
-    Ok(store
-        .create_project(
-            &CreateRequest {
-                request_id: RequestId::new(),
-                path: path.into(),
-                kind: None,
-                profile: None,
-                labels: Default::default(),
-            },
-            UnixMillis::now(),
-        )?
-        .id)
 }
 
 #[test]
