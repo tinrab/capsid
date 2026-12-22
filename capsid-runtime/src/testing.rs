@@ -1,7 +1,10 @@
 use capsid_model::Name;
 use capsid_protocol::ContentDigest;
 
-use crate::{Drivers, Firecracker, firecracker::Guest};
+use crate::{
+    Drivers, Firecracker,
+    firecracker::{Guest, GuestBundle},
+};
 
 pub fn valid_name(value: impl Into<String>) -> Name {
     let value = value.into();
@@ -23,10 +26,10 @@ pub fn drivers() -> Drivers {
         firecracker: Some(Firecracker {
             firecracker: "/unused/firecracker".into(),
             jailer: None,
-            guest: Guest {
+            guest: Guest::new(GuestBundle {
                 kernel: image_id('1'),
                 runtime: image_id('2'),
-            },
+            }),
         }),
         gvisor: None,
         docker: None,

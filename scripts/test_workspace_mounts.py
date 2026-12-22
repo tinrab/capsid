@@ -2,10 +2,10 @@
 """Check init-owned dynamic mounts in three VMs; data routes are fixed fixtures."""
 
 import base64
+import contextlib
 import json
 import select
 import shutil
-import socket
 import subprocess
 import threading
 
@@ -17,6 +17,7 @@ from guest_vm import Guest, launch
 from workspace_guest import (
     DATA_PORT,
     VERSION,
+    GuestStream,
     Observer,
     connect,
     constant,
@@ -40,11 +41,7 @@ class ClientRoute:
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.errors = []
-        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.listener.bind(
-            str(client.root / f"vsock.sock_{constant('ports.rs', 'WORKSPACE_CLIENT')}")
-        )
-        self.listener.listen(4)
+        self.listener = client.listener(constant("ports.rs", "WORKSPACE_CLIENT"))
         self.listener.settimeout(0.1)
         self.thread = threading.Thread(target=self.run)
         self.thread.start()
@@ -60,8 +57,11 @@ class ClientRoute:
                     client, _ = self.listener.accept()
                 except TimeoutError:
                     continue
-                with client:
-                    client.settimeout(2)
+                with client as wire:
+                    wire.settimeout(2)
+                    client = GuestStream.accept(wire)
+                    if client is None:
+                        continue
                     request = receive(client)
                     with self.lock:
                         value = self.allowed.get(request.get("grant"))
@@ -86,19 +86,26 @@ class ClientRoute:
                         send(client, response)
                         if response["kind"] != "connected":
                             continue
-                        while not self.stop.is_set():
-                            ready, _, _ = select.select([client, server], [], [], 0.1)
-                            closed = False
-                            for source in ready:
-                                data = source.recv(65536)
-                                if not data:
-                                    closed = True
-                                    break
-                                (server if source is client else client).sendall(data)
-                            if closed:
-                                break
+                        # A guest kills the client of a mount it cleans up.
+                        with contextlib.suppress(ConnectionError):
+                            self.carry(client, server)
         except BaseException as error:
             self.errors.append(repr(error))
+
+    def carry(self, client, server):
+        while not client.ended and not self.stop.is_set():
+            ready, _, _ = select.select([client, server], [], [], 0.1)
+            if client in ready:
+                # It may only say what it has taken.
+                client.frame()
+            if client.buffer:
+                server.sendall(client.recv(len(client.buffer)))
+            if server in ready:
+                data = server.recv(65536)
+                if not data:
+                    break
+                client.sendall(data)
+        client.end()
 
     def close(self):
         self.stop.set()

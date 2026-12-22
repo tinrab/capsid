@@ -486,13 +486,13 @@ impl ControllerStore {
                 _ => return Err(StoreError::conflict("a copied volume was removed")),
             }
 
-            // The old allocation says until when the controllers have their
-            // copy.
-            if volume.restored.is_none()
-                && self
-                    .find_volume(volume.from)?
-                    .moving
-                    .is_some_and(|moving| moving.to == to)
+            // The old allocation names the new one until the controllers have
+            // their copy, and of one filled from a backup, until the sandbox
+            // mounts it.
+            if self
+                .find_volume(volume.from)?
+                .moving
+                .is_some_and(|moving| moving.to == to)
             {
                 return Ok(false);
             }

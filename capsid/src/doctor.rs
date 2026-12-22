@@ -1,13 +1,10 @@
 use std::{io::Write, path::PathBuf, process::ExitCode};
 
-use capsid_core::units::GIB;
 use capsid_daemon::doctor::{self, CheckStatus, DoctorOptions};
 use capsid_error::Result;
 use clap::Args;
 
 use crate::output::Output;
-
-const MINIMUM_FREE_BYTES: u64 = 3 * GIB;
 
 #[derive(Args)]
 pub(crate) struct DoctorArgs {
@@ -47,7 +44,6 @@ pub(crate) struct DoctorArgs {
 pub(crate) fn run(args: DoctorArgs, output: Output) -> Result<ExitCode> {
     let report = doctor::inspect(&DoctorOptions {
         storage_path: args.storage_path,
-        minimum_free_bytes: MINIMUM_FREE_BYTES,
         docker_socket: args.docker_socket,
         runsc: args.runsc,
         host_runtime: args.host_runtime,

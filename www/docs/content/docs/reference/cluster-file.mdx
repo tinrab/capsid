@@ -1,0 +1,110 @@
+---
+title: cluster.toml
+description: Every field of the file that capsid cluster up takes, its defaults, and what each action changes on a host.
+---
+
+`capsid cluster up FILE` brings hosts to what the file says.
+[Set up a cluster from one file](/docs/guides/set-up-a-cluster) shows how.
+
+```toml title="cluster.toml"
+name = "prod"
+
+[api]
+host = "capsid.example.com"
+
+[acme]
+email = "ops@example.com"
+agree_terms = true
+
+[[host]]
+name = "c1"
+ssh = "root@203.0.113.10"
+address = "10.0.0.10"
+role = "controller"
+edge = true
+labels = { zone = "a" }
+
+[[host]]
+name = "w1"
+ssh = "admin@203.0.113.21"
+address = "10.0.0.21"
+role = "worker"
+args = ["--cpu-overcommit", "2"]
+```
+
+An unknown field is an error.
+
+## The cluster
+
+| Field              | Default       | What it is                                                                |
+| ------------------ | ------------- | ------------------------------------------------------------------------- |
+| `name`             | Required      | The name of your context for the cluster                                  |
+| `api.host`         | None          | The host name of [the route to the API](/docs/reference/route#the-api)    |
+| `acme.email`       | Required      | Where the CA may write about the certificates                             |
+| `acme.agree_terms` | Required      | `true` when you agree to the CA's terms of service; nothing else is taken |
+| `acme.directory`   | Let's Encrypt | The CA's directory URL                                                    |
+
+`[api]` and `[acme]` need a host with `edge = true`.
+`cluster up` sets them and never removes them: `capsid route rm api` and `capsid certificate acme rm` do.
+A CA that wants an account binding, or has private roots, is set with [`capsid certificate acme set`](/docs/guides/serve-routes-over-https) instead.
+
+## Hosts
+
+| Field          | Default        | What it is                                                                                |
+| -------------- | -------------- | ----------------------------------------------------------------------------------------- |
+| `name`         | Required       | What the output and `--host` call it                                                      |
+| `address`      | Required       | The IP address where the other hosts reach it                                             |
+| `role`         | Required       | `controller` or `worker`                                                                  |
+| `ssh`          | `root@ADDRESS` | Where you reach it: `[user@]host`, `ssh://[user@]host:port`, or a host of `~/.ssh/config` |
+| `worker`       | `true`         | `false` for a controller that runs no instances                                           |
+| `edge`         | `false`        | Whether it [serves routes](/docs/reference/route#edges)                                   |
+| `edge_listen`  | `0.0.0.0:443`  | Where the edge listens                                                                    |
+| `labels`       | None           | The labels of its worker                                                                  |
+| `taints`       | None           | The taints of its worker                                                                  |
+| `cluster_port` | 7000           | The port on `address` where a controller serves the other hosts                           |
+| `api_port`     | 7443           | The port on `address` where a controller serves the API                                   |
+| `ingress_port` | 7001           | The port on `address` where the other hosts reach a worker                                |
+| `args`         | None           | More flags for `capsid daemon` or `capsid worker`, such as `["--runsc", "/opt/runsc"]`    |
+
+- A cluster has 1, 3, or 5 controllers, and the file names at most 256 hosts.
+- Names, addresses, and `ssh` destinations are unique.
+- `args` can't have a flag that another field sets, such as `--label`.
+- An edge serves certificates from the CA when the file has `[acme]`, and plain HTTP otherwise, unless `args` names `--edge-certificates` or `--edge-behind-tls`.
+
+## What it does to a host
+
+| Action in `--plan`                | When                                                                      |
+| --------------------------------- | ------------------------------------------------------------------------- |
+| copy the release                  | The host doesn't have this version under `/opt/capsid/releases`           |
+| install                           | It isn't in the cluster yet, or its daemon is stopped and its service old |
+| upgrade                           | It runs another release, and you passed `--upgrade`                       |
+| start the cluster                 | No controller of the file is in a cluster; the first one starts it        |
+| join the cluster                  | The cluster exists, and the host isn't in it                              |
+| change the service and restart it | The file or the host's service changed                                    |
+| start                             | Only its daemon is stopped                                                |
+
+On the host, `capsid install` does the work, and [Installation](/docs/installation#install) lists what it changes there.
+`cluster up` refuses, before it changes any host:
+
+- a host that isn't x86-64, runs no systemd, has no `/dev/kvm`, or lacks packages on another distribution than Debian and Ubuntu;
+- a host that runs another version of Capsid, without `--upgrade` or with other formats;
+- a host whose role changed, that belongs to another cluster, or that runs a Capsid of its own and isn't the file's first controller.
+
+## Secrets
+
+The seal file and the enrollment credentials pass through the memory of your `capsid` from one SSH connection to another, and are never written to your disk.
+An enrollment credential works once, for 15 minutes.
+Your context's token is in your configuration directory, readable only by you.
+
+## Commands
+
+| Command                                                | What it does                                                             |
+| ------------------------------------------------------ | ------------------------------------------------------------------------ |
+| `capsid cluster up FILE --plan`                        | Prints the actions and changes nothing                                   |
+| `capsid cluster up FILE [--release ARCHIVE]`           | Applies the file; a host without the release needs the archive           |
+| `capsid cluster up FILE --upgrade --release ARCHIVE`   | Moves the cluster to another release with the same formats               |
+| `capsid cluster down FILE`                             | Stops every daemon and keeps the rest                                    |
+| `capsid cluster down FILE --purge --yes`               | Stops every sandbox, and removes Capsid and its state from every host    |
+| `capsid cluster down FILE --host NAME [--timeout 10m]` | Drains one host, takes it out of the cluster, and removes Capsid from it |
+
+`--ssh-config FILE` makes them all use another `ssh` configuration than yours.

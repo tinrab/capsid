@@ -43,9 +43,6 @@ enum Mode {
         #[arg(default_value = "/storage")]
         root: PathBuf,
 
-        #[arg(default_value = "/dev/vdd")]
-        device: PathBuf,
-
         #[arg(default_value = SFTP_SERVER)]
         sftp_server: PathBuf,
     },
@@ -163,11 +160,9 @@ fn run(arguments: Arguments) -> Result<()> {
     }
     match arguments.command {
         Mode::Session(arguments) => session(&arguments),
-        Mode::Serve {
-            root,
-            device,
-            sftp_server,
-        } => service::Service::open(&root, &device, &sftp_server, attempt)?.run(),
+        Mode::Serve { root, sftp_server } => {
+            service::Service::open(&root, &sftp_server, attempt)?.run()
+        }
     }
 }
 

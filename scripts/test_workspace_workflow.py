@@ -15,7 +15,7 @@ from pathlib import Path
 from acceptance_arguments import WORKSPACE_IMAGE, suite_parser
 from acceptance_process import process, resources, terminate_owned, wait_until
 from acceptance_suite import suite
-from cli_session import FAILURE, CliSession
+from cli_session import FAILURE, CliSession, vm_directory
 from guest_images import digest
 from node_observer import NodeObserver
 from workspace_guest import VERSION, constant
@@ -297,7 +297,7 @@ def main():
                 [
                     "/bin/sh",
                     "-c",
-                    "while :; do /bin/capsid-workspace serve /storage /dev/vdd /bin/sftp-server & "
+                    "while :; do /bin/capsid-workspace serve /storage /bin/sftp-server & "
                     "server=$!; echo $server > /state/workspace-service.pid; "
                     "wait $server || :; /bin/busybox sleep 1; done",
                 ]
@@ -306,7 +306,6 @@ def main():
                     "/bin/capsid-workspace",
                     "serve",
                     "/storage",
-                    "/dev/vdd",
                     "/bin/sftp-server",
                 ]
             ),
@@ -394,10 +393,7 @@ def main():
             peer.settimeout(2)
             peer.connect(
                 str(
-                    root
-                    / "attempts"
-                    / parent_attempt
-                    / "vm"
+                    vm_directory(root, parent_attempt)
                     / f"vsock.sock_{constant('ports.rs', 'WORKSPACE_CLIENT')}"
                 )
             )

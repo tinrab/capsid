@@ -234,9 +234,19 @@ impl WorkerJournal {
         }
 
         let now = capsid_host::boot_time()?;
-        let ownership = check_command(&tx, delivery)?;
+        let ownership = check_command(delivery)?;
         let incoming = &command.instance;
         let previous = get_intent(&tx, incoming.id)?;
+        // An attempt that this worker took had its volumes then. They leave
+        // with an instance that another worker takes over, and orders from
+        // before it has landed there must not hold up the ones after them.
+        let taken = previous
+            .as_ref()
+            .is_some_and(|old| old.instance.attempt == incoming.attempt);
+        if !taken {
+            volumes::check_worker_mounts(&tx, incoming, delivery.session.node)?;
+        }
+
         match &previous {
             Some(old) if returned(old, incoming) => {
                 admit_intent(&tx, delivery)?;
@@ -556,7 +566,7 @@ fn checked_receipt(command: &execution::Command) -> Result<Receipt> {
     })
 }
 
-fn check_command(connection: &Connection, delivery: &Delivery) -> Result<CommandOwnership> {
+fn check_command(delivery: &Delivery) -> Result<CommandOwnership> {
     let command = &delivery.command;
     let incoming = &command.instance;
     if incoming.worker != delivery.session.node {
@@ -566,7 +576,6 @@ fn check_command(connection: &Connection, delivery: &Delivery) -> Result<Command
     }
 
     incoming.spec.validate()?;
-    volumes::check_worker_mounts(connection, incoming, delivery.session.node)?;
     if incoming.spec.argv.first().is_none_or(String::is_empty) {
         return Err(StoreError::invalid("invalid worker executable"));
     }

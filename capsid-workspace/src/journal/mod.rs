@@ -9,7 +9,7 @@ use std::{
 use capsid_core::{IgnoreNotFound, files, len_u64};
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
-    AttemptId, WorkspaceGrantId, WorkspaceId, read_bounded,
+    AttemptId, WORKSPACE_JOURNAL, WorkspaceGrantId, WorkspaceId, read_bounded,
     workspace::{
         Access, GrantSpec, GrantStatus, MAX_GRANTS, MAX_NEW_GRANTS, MAX_SESSIONS, MAX_WORKSPACES,
         Quota, StorageGrantState, StorageState, is_storage_uid,
@@ -18,8 +18,6 @@ use capsid_protocol::{
 use rustix::fs::OFlags;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-
-const VERSION: u32 = 1;
 
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -72,7 +70,7 @@ fn authority(spec: &GrantSpec) -> Result<()> {
 impl Journal {
     pub(crate) fn empty(boot: Uuid) -> Self {
         Self {
-            version: VERSION,
+            version: WORKSPACE_JOURNAL,
             boot,
             workspaces: BTreeMap::new(),
             grants: BTreeMap::new(),
@@ -104,7 +102,7 @@ impl Journal {
             return Err(Error::corrupt("storage journal names no boot"));
         }
 
-        if self.version != VERSION
+        if self.version != WORKSPACE_JOURNAL
             || self.workspaces.len() > MAX_WORKSPACES
             || self.grants.len() > MAX_GRANTS
             || self.sessions.len() > MAX_SESSIONS

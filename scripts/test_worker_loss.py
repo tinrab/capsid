@@ -242,17 +242,20 @@ def main():
                 if instance
                 and instance["worker"] == nodes[1]
                 and current["durable"]["state"] == "running"
-                and current["durable"]["generation"] == 2
                 else None
             )
 
         recovered = session.wait(durable_back, timeout=400)
         assert recovered["durable"]["volume"] != durable["durable"]["volume"]
+        # The same instance serves the key, on another worker.
+        assert recovered["durable"]["instance"] == durable["durable"]["instance"]
+        assert recovered["durable"]["generation"] == 1
         assert "durable" in shell(sandbox, "/bin/busybox cat /data/marker")
         report.check("a_durable_sandbox_on_the_lost_worker_follows_its_restored_volume")
 
         moved = session.wait(lambda: serving_on(nodes[1], "stateful"), timeout=400)
-        assert moved["revision"]["id"] != service["revision"]["id"]
+        assert moved["revision"]["id"] == service["revision"]["id"]
+        assert moved["revision"]["mounts"] != service["revision"]["mounts"]
         assert "service" in shell(
             moved["instance"]["id"], "/bin/busybox cat /data/marker"
         )

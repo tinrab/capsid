@@ -10,7 +10,7 @@ from pathlib import Path
 
 import scratch
 from acceptance_report import Report
-from host_prerequisites import prerequisites
+from host_prerequisites import jailed, prerequisites
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -63,6 +63,10 @@ def suite(
         raise SystemExit(BLOCKED)
     directory = args.report_dir.resolve()
     directory.mkdir(mode=0o700, parents=True, exist_ok=False)
+    if jailed():
+        # The jail's directories make the paths of a guest's sockets longer, and
+        # Linux allows them 107 bytes.
+        prefix = "c"
     root = Path(scratch.mkdtemp(prefix=prefix, default_dir=scratch_dir))
     capsid = getattr(args, "capsid", None)
     report = Report(directory, capsid=capsid, state_root=str(root), **fields)

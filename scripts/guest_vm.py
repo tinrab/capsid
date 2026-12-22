@@ -96,7 +96,14 @@ class Guest:
             ],
             "vsock": {"guest_cid": 3, "uds_path": path("vsock.sock")},
         }
-        config["drives"].extend(extra_drives)
+        for drive in extra_drives:
+            source = Path(drive["path_on_host"])
+            if self.jailed:
+                # The same file, so that what one guest writes outlives it.
+                os.link(source, self.root / source.name)
+                os.chown(source, 65534, 65534)
+                drive = {**drive, "path_on_host": path(source.name)}
+            config["drives"].append(drive)
         (self.root / "config.json").write_text(json.dumps(config))
         self.before = {
             name: digest(self.root / name)
@@ -151,6 +158,17 @@ class Guest:
                 command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT
             )
         self.identity = identity(self.process.pid)
+
+    def listener(self, port):
+        """A socket that takes what the guest connects to on the host's `port`."""
+        path = self.root / f"vsock.sock_{port}"
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(str(path))
+        if self.jailed:
+            # The jailer gives the VMM this user.
+            os.chown(path, 65534, 65534)
+        listener.listen(8)
+        return listener
 
     def request(self, action, request_id=None, lose_response=False):
         request = {

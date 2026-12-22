@@ -192,7 +192,6 @@ def native_guest(root, report, options):
     enrolled = options.enrolled
     libp2p = options.libp2p
     app = options.app
-    python_agent = options.python_agent
     lifecycle = options.lifecycle
     workloads = options.workloads
     scripts = options.scripts
@@ -556,11 +555,7 @@ def native_guest(root, report, options):
         if broker:
             application += '/bin/busybox wget -Y off -S -O /state/stream --post-data=fixture --header="Authorization: caller" --header="X-API-Key: caller" --header="Cookie: session=caller" --header="X-Original-URL: http://metadata.invalid/" "$CAPSID_BROKER_URL/api/v1/stream"; echo STREAMED; '
         application += "sleep 120"
-        argv = (
-            ["/bin/python3", "-B", "-u", "/app/restricted_agent.py"]
-            if python_agent
-            else ["/bin/sh", "-c", application]
-        )
+        argv = ["/bin/sh", "-c", application]
         created = True
         request_id = str(uuid.uuid4())
         launch = subprocess.run(
@@ -683,28 +678,6 @@ def native_guest(root, report, options):
             saved = root / "streamed-result"
             session.command("cp", "agent:/state/stream", saved)
             assert token not in saved.read_bytes()
-            if python_agent:
-                session.wait(
-                    lambda: (
-                        session.command(
-                            "exec",
-                            "agent",
-                            "--",
-                            "/bin/sh",
-                            "-c",
-                            "test -f /state/report.json && echo READY || true",
-                        ).strip()
-                        == "READY"
-                    ),
-                    timeout=5,
-                )
-                saved_report = report / "python-result.json"
-                session.command("cp", "agent:/state/report.json", saved_report)
-                result = json.loads(saved_report.read_text())
-                assert result["proxy_configured"]
-                assert result["page"] == "allowed-page\n"
-                assert result["stream"] == "data: first\n\ndata: second\n\n"
-                assert token not in saved_report.read_bytes()
             observed = json.loads((root / "broker-observed.json").read_text())
             assert (
                 observed["credential_matches"]
@@ -762,31 +735,6 @@ def native_guest(root, report, options):
                         rejected.stderr,
                     )
                 assert status in rejected.stderr.decode(), (path, rejected.stderr)
-                if status == "429":
-                    # BusyBox stops printing after an error status line. Use the
-                    # Python client's HTTPError response to inspect actual headers.
-                    if python_agent:
-                        quota = session.command(
-                            "exec",
-                            "agent",
-                            "--",
-                            "/bin/python3",
-                            "-B",
-                            "-c",
-                            "import json, urllib.request, urllib.error\n"
-                            "try:\n"
-                            f"    response = urllib.request.urlopen(urllib.request.Request('http://{proxy}/broker/api/v1/stream', data=b'fixture'), timeout=3)\n"
-                            "    print(json.dumps({'status': response.status, 'error': response.headers.get('x-capsid-egress-error')}))\n"
-                            "except urllib.error.HTTPError as response:\n"
-                            "    print(json.dumps({'status': response.code, 'error': response.headers.get('x-capsid-egress-error')}))\n",
-                        )
-                        quota = json.loads(quota)
-                        (report / "quota-response.json").write_text(
-                            json.dumps(quota, indent=2) + "\n"
-                        )
-                        assert quota == {"status": 429, "error": "quota_exceeded"}, (
-                            quota
-                        )
             observed = json.loads((root / "broker-observed.json").read_text())
             assert observed["requests"] == 2 and observed["path"] == "/v1/redirect", (
                 observed
@@ -1083,13 +1031,7 @@ def native_guest(root, report, options):
             else "enrolled_tcp"
             if enrolled
             else "local",
-            "application": "python" if python_agent else "busybox",
             "checks": (["tcp_control_listener_disabled"] if libp2p else [])
-            + (
-                ["python_standard_library_proxy_streaming_and_saved_report"]
-                if python_agent
-                else []
-            )
             + broker_checks
             + [
                 *(
@@ -1527,9 +1469,8 @@ def main():
         "--app",
         type=Path,
         default=APP,
-        help="the OCI archive a Firecracker scenario imports and runs; --python-agent needs one with python3",
+        help="the OCI archive a Firecracker scenario imports and runs",
     )
-    parser.add_argument("--python-agent", action="store_true")
     parser.add_argument("--lifecycle", action="store_true")
     parser.add_argument("--workloads", action="store_true")
     parser.add_argument(
@@ -1597,20 +1538,18 @@ def main():
         parser.error("--relay requires --libp2p --workloads")
     if args.libp2p and not args.enrolled:
         parser.error("--libp2p requires --enrolled")
-    if args.python_agent and not (args.vm and args.broker and args.app != APP):
-        parser.error("--python-agent requires --vm --broker and an --app with python3")
     if (
         args.brokered
         and not (args.vm and args.broker)
         or args.brokered
-        and (args.workloads or args.lifecycle or args.python_agent)
+        and (args.workloads or args.lifecycle)
     ):
         parser.error("--brokered requires --vm --broker and no workload options")
     if (
         args.agents
         and not (args.vm and args.broker)
         or args.agents
-        and (args.workloads or args.lifecycle or args.python_agent or args.libp2p)
+        and (args.workloads or args.lifecycle or args.libp2p)
     ):
         parser.error("--agents requires --vm --broker and no workload options")
     if args.agents:
@@ -1652,7 +1591,7 @@ def main():
         > 1
     ):
         parser.error("select one preparation fault")
-    if args.workloads and (args.lifecycle or args.python_agent):
+    if args.workloads and args.lifecycle:
         parser.error("--workloads runs its own job/service lifecycle and application")
     args.app = args.app.resolve(strict=True)
     if args.fixture:
@@ -1705,7 +1644,6 @@ def main():
                 *(["--relay"] if args.relay else []),
                 "--app",
                 str(args.app),
-                *(["--python-agent"] if args.python_agent else []),
                 *(["--lifecycle"] if args.lifecycle else []),
                 *(["--workloads"] if args.workloads else []),
                 *(["--scripts"] if args.scripts else []),

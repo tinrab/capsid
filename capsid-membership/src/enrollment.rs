@@ -41,11 +41,10 @@ pub(crate) fn pending_authority(root: &StateRoot) -> Result<Option<(Info, Role)>
 
 pub async fn join(
     root: &StateRoot,
-    grant_file: &Path,
+    grant: Grant,
     profile: Option<&Config>,
     role: Role,
 ) -> Result<MemberInfo> {
-    let grant: Grant = private_read(grant_file)?;
     grant.cluster.validate()?;
     if grant.role != role || grant.token.len() != TOKEN_LENGTH {
         return Err(Error::invalid(

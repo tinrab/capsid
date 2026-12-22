@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{ErrorReport, poll_until};
+use capsid_core::{ErrorReport, poll_until, units::GIB};
 use capsid_host::{
     effective_capabilities, find_executable,
     secret::{KeyDirectory, MEMORY},
@@ -16,7 +16,8 @@ use capsid_host::{
     userfault,
 };
 use capsid_model::{RuntimeMode, versions};
-use capsid_preparation as preparation;
+use capsid_placement::reservation::Reservations;
+use capsid_preparation::{self as preparation, pull::ACQUISITION_RESERVATION};
 use capsid_runtime::{Gvisor, Host, docker::Engine, firecracker};
 use rustix::{
     fs::{Access, StatVfsMountFlags, access, statvfs},
@@ -28,8 +29,6 @@ use thiserror::Error;
 #[derive(Debug)]
 pub struct DoctorOptions {
     pub storage_path: PathBuf,
-
-    pub minimum_free_bytes: u64,
 
     pub docker_socket: Option<PathBuf>,
 
@@ -564,10 +563,12 @@ fn storage(options: &DoctorOptions) -> Result<String, ProbeError> {
     access(&options.storage_path, Access::WRITE_OK | Access::EXEC_OK)
         .map_err(failed("storage directory access"))?;
     let bytes = stat.f_bavail.saturating_mul(stat.f_frsize);
-    if bytes < options.minimum_free_bytes {
+    // A pull that doesn't fit waits without failing.
+    if !Reservations::default().fits_disk(bytes, ACQUISITION_RESERVATION.disk_bytes) {
         return Err(ProbeError::Unmet(format!(
-            "{bytes} bytes available; need at least {}",
-            options.minimum_free_bytes
+            "{} GiB available; a pull of an image needs more than {} GiB",
+            bytes / GIB,
+            ACQUISITION_RESERVATION.disk_bytes / GIB
         )));
     }
     Ok(format!(

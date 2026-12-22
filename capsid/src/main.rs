@@ -12,6 +12,7 @@ mod certificate;
 mod checkpoint;
 mod cli;
 mod cluster;
+mod cluster_up;
 mod context;
 mod conversion;
 mod daemon;
@@ -29,6 +30,7 @@ mod hook;
 mod http;
 mod identity;
 mod image;
+mod install;
 mod instance;
 mod issuer;
 mod job_group;
@@ -162,12 +164,16 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Logout => block_on(sign_in::logout(context, output)),
         Commands::Transport(args) => block_on(ssh::transport(args, socket)),
         Commands::Up(args) => block_on(service::up(args, socket, output)),
+        Commands::Install(args) => block_on(install::install(args, output)),
+        Commands::Uninstall(args) => block_on(install::uninstall(args, output)),
         Commands::Daemon(args) => block_on(daemon::run(*args, socket)),
         Commands::Worker(args) => block_on(daemon::worker(*args)),
         Commands::Peer(command) => block_on(peer::run(command, output)),
         Commands::Proxy(command) => block_on(proxy::run(command, output)),
         Commands::Node(command) => block_on(node::run(command, target, output)),
         Commands::Keyring(command) => block_on(keyring::run(command, target, output)),
+        Commands::Cluster(cluster::Command::Up(args)) => block_on(cluster_up::up(args, output)),
+        Commands::Cluster(cluster::Command::Down(args)) => block_on(cluster_up::down(args, output)),
         Commands::Cluster(command) => block_on(session::run(target, async |client| {
             cluster::run(command, client, output).await
         })),

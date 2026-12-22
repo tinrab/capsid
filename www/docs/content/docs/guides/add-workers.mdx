@@ -4,12 +4,13 @@ description: Turn a single Capsid host into a cluster, join a second host as a w
 ---
 
 When one host isn't enough, you can add others as workers.
+[`capsid cluster up`](/docs/guides/set-up-a-cluster) does this over SSH from a file that names your hosts; this guide does it by hand.
 In this guide, a second host joins your first one, and Capsid spreads a service over both.
 
 You need:
 
 - a host with a running daemon, here `10.0.0.10`;
-- a second host, here `10.0.0.11`, with everything from [Installation](/docs/installation) up to "Check the host".
+- a second host, here `10.0.0.11`, that meets the [requirements](/docs/installation#requirements).
 
 The second host must be able to reach the first on port 7000.
 
@@ -34,40 +35,21 @@ sudo scp /root/worker-1.json root@10.0.0.11:/root/
 
 The file works once, and only for 15 minutes.
 
-On the new host, join with it:
+On the new host, unpack the same release as on the controller, and install it with the file:
 
 ```sh
-sudo capsid node join --state-dir /var/lib/capsid-worker --enrollment-file /root/worker-1.json
+sudo capsid-VERSION/bin/capsid install --join /root/worker-1.json --ingress-endpoint 10.0.0.11:7001 --label zone=a
 ```
 
-The state directory must be empty or not exist yet.
-
-Then create a service that runs the worker:
-
-```ini title="/etc/systemd/system/capsid-worker.service"
-[Unit]
-Description=Capsid worker
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-ExecStart=/usr/local/bin/capsid worker --state-dir /var/lib/capsid-worker --guest-assets /opt/capsid/guest/builder.json --ingress-endpoint 10.0.0.11:7001 --label zone=a
-Restart=on-failure
-
-[Install]
-WantedBy=multi-user.target
-```
-
-```sh
-sudo systemctl daemon-reload
-sudo systemctl enable --now capsid-worker
-```
+`capsid install` sets up the host as [Installation](/docs/installation#install) describes, joins the cluster with the file, and starts `capsid-worker.service`, which runs `capsid worker` with its state in `/var/lib/capsid-worker`.
+The host runs no controller.
+To change the worker's flags later, run `capsid install` again [with all of them](/docs/installation#change-the-daemons-flags), without `--join`.
 
 `--ingress-endpoint` is the address where the other hosts reach this one, for things like `capsid exec` and private services.
 Open that port between your hosts.
-If nothing can connect to the worker, use `--control-only`.
+If nothing can connect to the worker, pass `-- --control-only` instead.
 
-`--guest-assets` must name the same guest assets as on the controller.
+The worker must run the same release as the controller, for its guest assets.
 A worker boots VMs only from its own kernel and agent disk, so it refuses an image that the controller prepared with others.
 `capsid node inspect` shows each worker's `guest_assets` fingerprint.
 

@@ -21,8 +21,7 @@ Your backend connects to Capsid over TLS.
 That needs `--api-listen` on the daemon, and a cluster, even if it's just one host:
 
 ```sh
-capsid daemon --guest-assets /opt/capsid/guest/builder.json \
-  --seal-file /etc/capsid/seal.key --api-listen 203.0.113.10:7443
+capsid install --api-listen 203.0.113.10:7443
 capsid cluster init --endpoint 203.0.113.10:7000
 ```
 

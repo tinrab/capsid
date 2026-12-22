@@ -35,7 +35,7 @@ from acceptance_network import (
 from acceptance_process import kill
 from acceptance_process import process as alive
 from acceptance_suite import suite
-from cli_session import FAILURE, CliSession
+from cli_session import FAILURE, CliSession, vm_directory
 from host_prerequisites import jailed
 
 UDP_ECHO = ("93.184.216.34", 18081)
@@ -469,7 +469,7 @@ def lab(args):
             else:
                 config = json.loads(
                     (
-                        root / "attempts" / isolated["attempt"] / "vm/config.json"
+                        vm_directory(root, isolated["attempt"]) / "config.json"
                     ).read_bytes()
                 )
                 assert "network-interfaces" not in config

@@ -8,6 +8,7 @@ use std::{
 };
 
 use capsid_client::{Client, DEFAULT_SOCKET};
+use capsid_core::find;
 use capsid_error::{Error, Result};
 use capsid_model::api::{self, Health, route};
 use clap::Args;
@@ -45,14 +46,39 @@ pub(crate) async fn up(args: UpArgs, socket: Option<&Path>, output: Output) -> R
     let unit = unit.unwrap_or_else(|| "capsid.service".to_owned());
     validate_unit(&unit)?;
     let socket: PathBuf = socket.map_or_else(|| DEFAULT_SOCKET.into(), Path::to_owned);
-    let manager = if user { "user" } else { "system" };
+    start(user, &unit, Some(&socket)).await?;
+    let ready = Ready {
+        socket: &socket,
+        manager: manager(user),
+        unit: &unit,
+    };
+    output.show(&ready, |out| {
+        writeln!(
+            out,
+            "Capsid is ready at unix://{} ({} service {unit})",
+            socket.display(),
+            manager(user)
+        )
+    })?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn manager(user: bool) -> &'static str {
+    if user { "user" } else { "system" }
+}
+
+// Starts a unit that is installed, unless it is ready already, and waits
+// until it is: active and answering on `socket`, or only active for a unit
+// with no socket, such as a worker's.
+pub(crate) async fn start(user: bool, unit: &str, socket: Option<&Path>) -> Result<()> {
+    let manager = manager(user);
     let journal = format!(
         "journalctl {}-u {unit} -n 50 --no-pager",
         if user { "--user " } else { "" }
     );
     let show = systemctl(
         user,
-        &["show", "--property=LoadState", "--value", "--", &unit],
+        &["show", "--property=LoadState", "--value", "--", unit],
     )
     .await?;
     if String::from_utf8_lossy(&show.stdout).trim() != "loaded" {
@@ -61,9 +87,9 @@ pub(crate) async fn up(args: UpArgs, socket: Option<&Path>, output: Output) -> R
         )));
     }
 
-    if !readiness(user, &unit, &socket).await? {
+    if !readiness(user, unit, socket).await? {
         for action in ["reset-failed", "start"] {
-            systemctl(user, &[action, "--", &unit])
+            systemctl(user, &[action, "--", unit])
                 .await
                 .map_err(|error| {
                     Error::failure(error.category(), format!("inspect {journal}"))
@@ -74,31 +100,13 @@ pub(crate) async fn up(args: UpArgs, socket: Option<&Path>, output: Output) -> R
 
     wait::until(
         READY_TIMEOUT,
-        async || Ok(readiness(user, &unit, &socket).await?.then_some(())),
-        || {
-            format!(
-                "{manager} service {unit} did not become ready at {}; inspect {journal}",
-                socket.display()
-            )
-        },
+        async || Ok(readiness(user, unit, socket).await?.then_some(())),
+        || format!("{manager} service {unit} did not become ready; inspect {journal}"),
     )
-    .await?;
-    let ready = Ready {
-        socket: &socket,
-        manager,
-        unit: &unit,
-    };
-    output.show(&ready, |out| {
-        writeln!(
-            out,
-            "Capsid is ready at unix://{} ({manager} service {unit})",
-            socket.display()
-        )
-    })?;
-    Ok(ExitCode::SUCCESS)
+    .await
 }
 
-async fn readiness(user: bool, unit: &str, socket: &Path) -> Result<bool> {
+async fn readiness(user: bool, unit: &str, socket: Option<&Path>) -> Result<bool> {
     let probe = async {
         let state = systemctl(
             user,
@@ -136,10 +144,15 @@ async fn readiness(user: bool, unit: &str, socket: &Path) -> Result<bool> {
         let Some(pid) = NonZeroU32::new(pid).filter(|_| active) else {
             return Ok(false);
         };
+        let Some(socket) = socket else {
+            return Ok(true);
+        };
         let client = Client::for_local_process(socket.to_owned(), pid);
         let health: Health = match client.get(route::HEALTH).await {
             Ok(health) => health,
-            Err(capsid_client::Error::Io(error)) if not_listening(&error) => return Ok(false),
+            // The client wraps a failed connection in a failure that names
+            // the socket, with the I/O error as its source.
+            Err(error) if find::<io::Error>(&error).is_some_and(not_listening) => return Ok(false),
             Err(error) => {
                 let error = Error::from(error);
                 return Err(Error::failure(
@@ -196,7 +209,7 @@ fn validate_unit(unit: &str) -> Result<()> {
     Ok(())
 }
 
-async fn systemctl(user: bool, arguments: &[&str]) -> Result<process::Output> {
+pub(crate) async fn systemctl(user: bool, arguments: &[&str]) -> Result<process::Output> {
     let mut command = Command::new("systemctl");
     command
         .args(user.then_some("--user"))

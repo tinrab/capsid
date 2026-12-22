@@ -4,7 +4,11 @@ use capsid_core::testing::Result;
 use capsid_model::EgressPolicy;
 use capsid_protocol::{ContentDigest, boot::Network};
 
-use crate::{Artifact, firecracker::Guest, guest_network};
+use crate::{
+    Artifact,
+    firecracker::{Guest, GuestBundle},
+    guest_network,
+};
 
 #[test]
 fn test_artifacts_copy_across_filesystems_and_reject_changed_bytes() -> Result {
@@ -45,10 +49,11 @@ fn test_a_worker_boots_only_its_own_kernel_and_runtime_disk() {
         artifact(b"runtime"),
         artifact(b"other"),
     );
-    let guest = Guest {
+    let bundle = |kernel: &Artifact, runtime: &Artifact| GuestBundle {
         kernel: kernel.digest.clone(),
         runtime: runtime.digest.clone(),
     };
+    let mut guest = Guest::new(bundle(&kernel, &runtime));
     assert!(guest.check(&kernel, &runtime).is_ok());
     for (kernel, runtime) in [(&other, &runtime), (&kernel, &other)] {
         let Err(error) = guest.check(kernel, runtime) else {
@@ -56,4 +61,8 @@ fn test_a_worker_boots_only_its_own_kernel_and_runtime_disk() {
         };
         assert!(error.to_string().contains("prepare it again"), "{error}");
     }
+
+    guest.earlier.push(bundle(&other, &other));
+    assert!(guest.check(&other, &other).is_ok());
+    assert!(guest.check(&other, &runtime).is_err());
 }

@@ -15,6 +15,7 @@ from pathlib import Path
 
 from guest_images import (
     FIXTURE_PROCESS,
+    PREPARED_IMAGE_VERSION,
     PROTOCOL_VERSION,
     build_guest_packages,
     digest,
@@ -175,10 +176,9 @@ def main():
     shutil.rmtree(tree)
     bundle = json.loads(args.assets.read_text())
     manifest = {
-        "schema_version": 3,
+        "schema_version": PREPARED_IMAGE_VERSION,
         "architecture": "x86_64",
         "guest_protocol_version": PROTOCOL_VERSION,
-        "firecracker_version": "1.17.0",
         "argv": ["/app/hello", "long"],
         "env": {},
         "process": FIXTURE_PROCESS,

@@ -36,6 +36,12 @@ FAILURE = frozenset(EXIT_CODES.values())
 COMMAND_TIMEOUT = 330
 
 
+def vm_directory(root, attempt):
+    """The directory of an attempt's VM: its jail's root, or the attempt's `vm`."""
+    jail = root / "jails" / "firecracker" / attempt / "root"
+    return jail if jail.exists() else root / "attempts" / attempt / "vm"
+
+
 class UnixHTTP(http.client.HTTPConnection):
     def __init__(self, path, timeout=5):
         super().__init__("capsid", timeout=timeout)

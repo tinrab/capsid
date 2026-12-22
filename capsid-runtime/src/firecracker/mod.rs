@@ -4,6 +4,7 @@ mod confine;
 
 use std::{
     fs::{self, File},
+    iter,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -93,22 +94,42 @@ impl Firecracker {
     }
 }
 
-// The kernel and runtime disk of the host's own guest asset bundle: the only
-// ones its Firecracker guests boot, since the runtime disk holds the agent
-// that the host talks to.
+// The kernel and runtime disk of the host's own guest asset bundle, and those
+// of the bundles it had before under the same guest protocol: the only ones
+// its Firecracker guests boot, since the runtime disk holds the agent that the
+// host talks to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Guest {
+    pub own: GuestBundle,
+
+    // Images prepared before an upgrade name these.
+    pub earlier: Vec<GuestBundle>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuestBundle {
     pub kernel: ContentDigest,
 
     pub runtime: ContentDigest,
 }
 
 impl Guest {
+    pub fn new(own: GuestBundle) -> Self {
+        Self {
+            own,
+            earlier: Vec::new(),
+        }
+    }
+
     pub fn check(&self, kernel: &Artifact, runtime: &Artifact) -> Result<()> {
-        if kernel.digest != self.kernel || runtime.digest != self.runtime {
+        let trusted = iter::once(&self.own)
+            .chain(&self.earlier)
+            .any(|bundle| kernel.digest == bundle.kernel && runtime.digest == bundle.runtime);
+        if !trusted {
             return Err(Error::conflict(
-                "the image was prepared with other guest assets than this worker's; prepare it again",
+                "the image was prepared with guest assets this worker never had; prepare it again",
             ));
         }
 

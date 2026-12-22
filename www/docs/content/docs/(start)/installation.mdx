@@ -1,48 +1,46 @@
 ---
 title: Installation
-description: Build Capsid, install Firecracker, and run the Capsid daemon on a Linux host.
+description: Install a Capsid release on a Linux server with capsid install, which sets up the host and starts the daemon.
 icon: Download
 ---
 
 On a Capsid server, a service called the daemon does the work, and you talk to it with the `capsid` command.
-This page sets up both.
-
-There are no packages yet, so you build Capsid yourself.
-That's most of the work here.
+A **release** has both, with Firecracker and the guest assets that every VM boots, in one archive.
+`capsid install` puts it on the server and starts the daemon.
 
 ## Requirements
 
 - x86-64 Linux with KVM (`/dev/kvm`), systemd, and cgroup v2.
   With `/dev/userfaultfd`, from Linux 6.1, a restore reads a checkpoint's memory from its encrypted file as the guest needs it; without it, the restore decrypts the memory to disk first.
-- Root, on a server. The daemon then starts each VM through Firecracker's jailer.
+- Root. The daemon then starts each VM through Firecracker's jailer.
   Without root, the daemon confines each VM itself; [Run without root](#run-without-root) lists what that needs.
-- At least 3 GiB of free disk space in `/var/lib/capsid`. To use checkpoints, you need more than 20 GiB.
-- [Nix](https://nixos.org/download/) with flakes enabled. The build gets the kernel for the VMs and other tools from it.
-- Rust, from [rustup](https://rustup.rs/).
-- To give VMs network access: `ip`, `nft`, `conntrack`, `nsenter`, `unshare`, `dnsmasq`, and IPv4 forwarding turned on.
+- At least 17 GiB of free disk space in `/var/lib`.
+  A pull sets 16 GiB aside until it knows how large the image is, and waits while there is less.
+  To use checkpoints, you need more than 20 GiB.
+- On Debian and Ubuntu, `capsid install` installs the packages Capsid uses.
+  On other distributions, install `ip`, `nft`, `conntrack`, `nsenter`, `unshare`, `dnsmasq`, and `sysctl` first; `capsid install` names the packages it misses.
 
-## Build Capsid
+## Get a release
 
-First the `capsid` command:
+Releases aren't published yet, so build one from a checkout, in the Nix shell, with Rust from [rustup](https://rustup.rs/) and [Nix](https://nixos.org/download/) with flakes:
 
 ```sh
 git clone https://github.com/tinrab/capsid
 cd capsid
 rustup target add x86_64-unknown-linux-musl
 nix develop
-cargo build --release --locked -p capsid
-sudo install target/release/capsid /usr/local/bin/
+just release
 ```
 
-Then the **guest assets**: the kernel and the programs that run inside every VM.
-A VM boots only the kernel and agent disk of its own host's guest assets, so install the same ones on every host.
-Stay in the `nix develop` shell for this:
+This writes `dist/capsid-VERSION-x86_64-linux.tar.zst` and `dist/SHA256SUMS`.
+The archive holds a static `capsid`, so it runs on any of the distributions above:
 
-```sh
-python3 scripts/build_builder.py --output guest-assets
-sudo mkdir -p /opt/capsid
-sudo cp -r guest-assets /opt/capsid/guest
-```
+| Path                 | What it is                                                                          |
+| -------------------- | ----------------------------------------------------------------------------------- |
+| `bin/capsid`         | The command and the daemon                                                          |
+| `bin/firecracker`    | Firecracker 1.17.0, and `bin/jailer`, with its license files in `share/firecracker` |
+| `guest/builder.json` | The guest assets: the kernel and the programs that run inside every VM              |
+| `release.json`       | The digest of every file, and the formats the release reads and writes              |
 
 <Callout>
 
@@ -51,77 +49,85 @@ Install it with `cargo install capsid --version 0.1.0-alpha.3 --locked`.
 
 </Callout>
 
-## Install Firecracker
+## Install
 
-You need version 1.17.0 of `firecracker`, and of `jailer` for a daemon that runs as root:
-
-```sh
-version=v1.17.0
-curl -fsSL "https://github.com/firecracker-microvm/firecracker/releases/download/$version/firecracker-$version-x86_64.tgz" | tar -xz
-sudo install "release-$version-x86_64/firecracker-$version-x86_64" /usr/local/bin/firecracker
-sudo install "release-$version-x86_64/jailer-$version-x86_64" /usr/local/bin/jailer
-```
-
-## Check the host
+Copy the archive to the server, unpack it, and run its `capsid install` as root:
 
 ```sh
-sudo capsid doctor --storage-path /var/lib --guest-assets /opt/capsid/guest/builder.json
-```
-
-This checks that the host has everything, such as KVM and the right versions.
-Run it as the user the daemon runs as: as root it checks the jailer, and as anyone else what a confined daemon needs.
-It also verifies the guest assets and prints their fingerprint, which should be the same on every host.
-If something is missing, it tells you how to fix it.
-
-## Run the daemon
-
-Capsid encrypts the secrets you store.
-The key for that is in a **seal file**, so create one:
-
-```sh
-sudo mkdir -p /etc/capsid
-sudo capsid keyring keygen --output /etc/capsid/seal.key
-```
-
-Make a copy of it and keep it somewhere safe, but not next to your backups.
-Without it, you can't read your secrets anymore.
-[The keyring](/docs/concepts/secrets-and-identity#the-keyring) explains other ways to do this.
-
-Now create a systemd service:
-
-```ini title="/etc/systemd/system/capsid.service"
-[Unit]
-Description=Capsid
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-ExecStart=/usr/local/bin/capsid daemon --guest-assets /opt/capsid/guest/builder.json --seal-file /etc/capsid/seal.key
-Restart=on-failure
-RestartSec=5s
-
-[Install]
-WantedBy=multi-user.target
-```
-
-Keep `Restart=on-failure`: a controller that loses the others in the middle of a write [exits on purpose](/docs/architecture/replication#if-a-commit-has-no-answer), and a restart brings its database up to date.
-
-`capsid up` starts it and waits until it's ready:
-
-```sh
-sudo systemctl daemon-reload
-sudo systemctl enable capsid
-sudo capsid up
+tar --zstd -xf capsid-VERSION-x86_64-linux.tar.zst
+sudo capsid-VERSION/bin/capsid install
 ```
 
 ```txt
-Capsid is ready at unix:///run/capsid/api.sock (system service capsid.service)
+Capsid VERSION runs as capsid.service
 ```
+
+`tar --zstd` needs the `zstd` program; on Debian and Ubuntu it's in the `zstd` package.
+
+`capsid install` checks every file against `release.json`, then:
+
+1. installs the missing packages with `apt-get` on Debian and Ubuntu, and turns on IPv4 forwarding;
+2. copies the release to `/opt/capsid/releases/VERSION`, points `/opt/capsid/current` at it, and links `/usr/local/bin/capsid` to its command;
+3. makes the **seal file**, `/etc/capsid/seal.key`, which holds the key that encrypts the secrets you store;
+4. runs `capsid doctor`, and stops with what it found if the host lacks something;
+5. writes `/etc/systemd/system/capsid.service`, which runs `capsid daemon` with the release's Firecracker and guest assets;
+6. starts the service, waits until the daemon answers, and records what it did in `/etc/capsid/host.json`.
+
+The host is then a controller and a worker, with the API on the Unix socket `/run/capsid/api.sock` only.
+Its state is in `/var/lib/capsid`.
+
+Make a copy of the seal file and keep it somewhere safe, but not next to your backups.
+Without it, you can't read your secrets anymore.
+[The keyring](/docs/concepts/secrets-and-identity#the-keyring) explains other ways to do this.
 
 Only root can use the daemon, so run `capsid` with `sudo`, or in a root shell.
 The other pages leave out the `sudo`.
 
-### Run without root
+### Change the daemon's flags
+
+`capsid install` writes the service from its own flags, each time it runs.
+Run it again with the flags you want, and it rewrites the service and restarts the daemon if the service changed:
+
+```sh
+sudo capsid install --api-listen 203.0.113.10:7443 -- --docker-socket /var/run/docker.sock
+```
+
+Flags after `--` go to `capsid daemon` unchanged, apart from those `capsid install` writes itself.
+Pass all of them each time: a flag you leave out is gone from the service.
+Sandboxes keep running while the daemon restarts.
+
+### Check the host again
+
+```sh
+sudo capsid doctor --storage-path /var/lib --guest-assets /opt/capsid/current/guest/builder.json
+```
+
+This checks that the host has everything, such as KVM and the right versions, and verifies the guest assets.
+It prints their fingerprint, which should be the same on every host.
+Run it as the user the daemon runs as: as root it checks the jailer, and as anyone else what a confined daemon needs.
+
+### Upgrade
+
+Unpack the new release on the server, and run its `capsid install`:
+
+```sh
+sudo capsid-NEW/bin/capsid install --upgrade
+```
+
+The daemon restarts on the new release with the flags it had, and sandboxes keep running.
+Both releases must have the same formats, or the upgrade is refused.
+[Upgrade a cluster](/docs/guides/set-up-a-cluster#upgrade-it) lists what happens to images, checkpoints, and sleeping sandboxes; for a cluster, use `capsid cluster up --upgrade` there instead.
+
+### Remove Capsid
+
+```sh
+sudo capsid uninstall
+```
+
+This stops the daemon and removes its service; sandboxes keep running, and the state, the seal file, and the releases stay.
+`sudo capsid uninstall --purge --yes` also stops every sandbox and removes `/var/lib/capsid`, `/etc/capsid`, `/opt/capsid`, and the link in `/usr/local/bin`.
+
+## Run without root
 
 A daemon that isn't root runs each Firecracker VM **confined**.
 The VM's Firecracker process runs in user and mount namespaces that show it only that VM's files and `/dev/kvm`, with no capabilities.
@@ -138,23 +144,25 @@ A confined daemon needs:
 - For restores that read memory as the guest needs it, access to `/dev/userfaultfd` or `vm.unprivileged_userfaultfd=1`.
 - To give VMs network access: `pasta`, from the `passt` package, with `ip`, `nft`, `dnsmasq`, and `sysctl`.
 
-On Ubuntu 24.04, give `capsid` this profile, then load it with `sudo apparmor_parser -r /etc/apparmor.d/capsid`:
+Unpack a release in your home directory, say as `~/capsid`, and add `~/capsid/bin` to your `PATH`.
+On Ubuntu 24.04, give its `capsid` this profile, then load it with `sudo apparmor_parser -r /etc/apparmor.d/capsid`:
 
 ```txt title="/etc/apparmor.d/capsid"
 abi <abi/4.0>,
 include <tunables/global>
 
-profile capsid /usr/local/bin/capsid flags=(unconfined) {
+profile capsid @{HOME}/capsid/bin/capsid flags=(unconfined) {
   userns,
 }
 ```
 
-Run the daemon as a user service, with its state, seal file, and socket in your own directories.
+Run the daemon as a user service, with its state, seal file, and socket in your own directories, and the release's `bin` on its `PATH` for Firecracker.
 Make the seal file with `capsid keyring keygen --output ~/.config/capsid/seal.key`.
 
 ```ini title="~/.config/systemd/user/capsid.service"
 [Service]
-ExecStart=/usr/local/bin/capsid daemon --state-dir %h/.local/share/capsid --socket %t/capsid/api.sock --guest-assets /opt/capsid/guest/builder.json --seal-file %h/.config/capsid/seal.key
+Environment=PATH=%h/capsid/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/capsid/bin/capsid daemon --state-dir %h/.local/share/capsid --socket %t/capsid/api.sock --guest-assets %h/capsid/guest/builder.json --seal-file %h/.config/capsid/seal.key
 Restart=on-failure
 RestartSec=5s
 
@@ -171,25 +179,27 @@ capsid context use local
 
 `capsid doctor` says which mode a host gets, and what a confined one lacks.
 
+## Other runtimes
+
 ### gVisor
 
 With [gVisor](https://gvisor.dev/docs/user_guide/install/), Capsid can run untrusted code on a server without KVM.
 Install its `runsc` program on the daemon's `PATH`, or name it with `--runsc PATH`.
 Docker isn't needed.
+To name it, pass `-- --runsc PATH` to `capsid install`.
 `capsid doctor` starts a small sandbox to check that it works.
 
 ### Docker
 
-To run trusted images in plain containers, let the daemon use Docker.
-Add this option to `ExecStart` in the service:
+To run trusted images in plain containers, let the daemon use Docker:
 
-```txt
---docker-socket /var/run/docker.sock
+```sh
+sudo capsid install -- --docker-socket /var/run/docker.sock
 ```
 
 ### The host runtime
 
-With `--allow-host-runtime`, projects that you allow can run images as normal processes.
+With `--allow-host-runtime` after `--`, projects that you allow can run images as normal processes.
 That gives you no protection from them, so read [Run an image on this machine](/docs/guides/run-image-locally) first.
 
 ## Use Capsid from another machine
@@ -206,9 +216,10 @@ capsid ps
 To let people in who shouldn't have SSH access, give them a token.
 For that, the daemon has to listen on the network.
 Say the server's IP address is `203.0.113.10`.
-Add `--api-listen 203.0.113.10:7443` to the service, restart it, and run this once on the server:
+Run this once on the server:
 
 ```sh
+capsid install --api-listen 203.0.113.10:7443
 capsid cluster init --endpoint 203.0.113.10:7000
 capsid token create ana --credentials ana.json
 ```
@@ -233,7 +244,7 @@ capsid token create ana --credentials ana.json --url https://capsid.acme.example
 
 Inside a sandbox, the `capsid` command needs no context: when you name none, it uses the sandbox's [guest API](/docs/reference/guest-api#the-project-api), with the roles granted to the sandbox's workload.
 
-To let people open shells in sandboxes with plain `ssh` and a certificate from their project's SSH authority, also add `--ssh-listen 203.0.113.10:2222`; [Connect to a sandbox over SSH](/docs/guides/connect-to-a-sandbox-over-ssh) shows the rest.
+To let people open shells in sandboxes with plain `ssh` and a certificate from their project's SSH authority, also pass `--ssh-listen 203.0.113.10:2222` to `capsid install`; [Connect to a sandbox over SSH](/docs/guides/connect-to-a-sandbox-over-ssh) shows the rest.
 
 ## Next
 

@@ -62,7 +62,13 @@ pub(crate) async fn run(command: Command, role: Role, output: Output) -> Result<
                 Some(path) => Some(peer::profile(&path).await?),
                 None => None,
             };
-            capsid_membership::join(&state_dir, &enrollment_file, config.as_ref(), role).await?
+            capsid_membership::join(
+                &state_dir,
+                private_read(&enrollment_file)?,
+                config.as_ref(),
+                role,
+            )
+            .await?
         }
         Command::Probe(args) => capsid_membership::probe(&args.state_dir, role).await?,
         Command::Renew(args) => capsid_membership::renew(&args.state_dir, role).await?,

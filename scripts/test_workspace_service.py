@@ -43,7 +43,7 @@ def checks(storage, parent, child, routes, report):
     assert ready["state"] == "ready" and ready["uid"] == 1_000_000, ready
     execute(
         storage,
-        "/bin/capsid-workspace serve /storage /dev/vdd /bin/sftp-server",
+        "/bin/capsid-workspace serve /storage /bin/sftp-server",
         success=False,
     )
     rpc(storage, {**create, "uid": 1_000_001}, error=True)

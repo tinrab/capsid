@@ -8,7 +8,7 @@ use capsid_core::{Category, files, testing::Result};
 use capsid_durable_storage::Shards;
 use capsid_error::{self as error, Error};
 use capsid_host::{StateRoot, net, testing::free_address};
-use capsid_identity::{ControlTransport, MemberInfo};
+use capsid_identity::{ControlTransport, MemberInfo, private_read};
 use capsid_ledger_storage::{Ledgers, NoLedgerKeys};
 use capsid_membership::{
     p2p::{self, PeerTraffic, install_peer_profile},
@@ -154,7 +154,9 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
         let grant = service.token(Role::Worker, 900).await?;
         let grant_file = temporary.path().join("grant.json");
         capsid_host::atomic_json(&grant_file, &grant)?;
-        let enrolled = capsid_membership::join(&worker, &grant_file, None, Role::Worker).await?;
+        let enrolled =
+            capsid_membership::join(&worker, private_read(&grant_file)?, None, Role::Worker)
+                .await?;
         assert!(!worker.join("peer/peer.sock").exists());
         let bindings = service.peer_bindings().await?;
         assert_eq!(bindings.len(), 1);
@@ -348,7 +350,7 @@ fn test_retained_profile_cannot_disable_control_reservation_before_startup() -> 
         &profile(address()?, vec![permission(controller, vec![])]),
     )?;
     let path = worker.peer().config();
-    let mut config: Config = capsid_identity::private_read(&path)?;
+    let mut config: Config = private_read(&path)?;
     config
         .management
         .as_mut()
@@ -388,7 +390,7 @@ async fn test_enrollment_preflight_preserves_key_and_intent_while_correcting_pro
 
     let initial = profile(address()?, vec![permission(controller, vec![])]);
     assert!(
-        capsid_membership::join(&node, &file, Some(&initial), Role::Worker)
+        capsid_membership::join(&node, private_read(&file)?, Some(&initial), Role::Worker)
             .await
             .is_err()
     );
@@ -400,7 +402,7 @@ async fn test_enrollment_preflight_preserves_key_and_intent_while_correcting_pro
     invalid.peers[0].protocols.remove(CONTROL_PROTOCOL);
     let retained = fs::read(node.peer().config())?;
     assert!(
-        capsid_membership::join(&node, &file, Some(&invalid), Role::Worker)
+        capsid_membership::join(&node, private_read(&file)?, Some(&invalid), Role::Worker)
             .await
             .is_err()
     );
@@ -411,12 +413,12 @@ async fn test_enrollment_preflight_preserves_key_and_intent_while_correcting_pro
     let mut corrected = initial;
     corrected.limits.connections += 1;
     assert!(
-        capsid_membership::join(&node, &file, Some(&corrected), Role::Worker)
+        capsid_membership::join(&node, private_read(&file)?, Some(&corrected), Role::Worker)
             .await
             .is_err()
     );
     let expected = p2p::normalize_peer_profile(&corrected)?;
-    let actual: Config = capsid_identity::private_read(&node.peer().config())?;
+    let actual: Config = private_read(&node.peer().config())?;
     assert_eq!(serde_json::to_vec(&actual)?, serde_json::to_vec(&expected)?);
     assert_eq!(fs::read(node.join("peer/identity.json"))?, key);
     assert_eq!(fs::read(node.enrollment_pending())?, pending);
@@ -440,7 +442,7 @@ async fn test_invalid_enrollment_profile_has_no_key_journal_or_pending_intent() 
     capsid_host::atomic_json(&file, &grant)?;
     let invalid = profile(address()?, vec![]);
     assert!(
-        capsid_membership::join(&node, &file, Some(&invalid), Role::Worker)
+        capsid_membership::join(&node, private_read(&file)?, Some(&invalid), Role::Worker)
             .await
             .is_err()
     );
@@ -498,7 +500,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         let grant = service.token(role, 900).await?;
         let file = temporary.path().join("grant.json");
         capsid_host::atomic_json(&file, &grant)?;
-        let enrolled = capsid_membership::join(&node, &file, None, role).await?;
+        let enrolled = capsid_membership::join(&node, private_read(&file)?, None, role).await?;
         let networking = peers::inspect(&node, role).await?;
         assert_eq!(networking.node, enrolled.node);
         assert_eq!(networking.local_peer, Some(old));
@@ -568,8 +570,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         assert_eq!(fs::read(node.peer().config())?, profile);
         assert!(!node.join("peer/peer.sock").exists());
         service.shutdown().await;
-        let mut controller_profile: Config =
-            capsid_identity::private_read(&controller.peer().config())?;
+        let mut controller_profile: Config = private_read(&controller.peer().config())?;
         controller_profile.limits.connections += 1;
         peers::configure_profile(&controller, &controller_profile)?;
         let restarted = Service::new(controller.clone(), service.authority().clone());
@@ -672,7 +673,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
         let grant = service.token(Role::Worker, 900).await?;
         let file = temporary.path().join("grant.json");
         capsid_host::atomic_json(&file, &grant)?;
-        capsid_membership::join(root, &file, None, Role::Worker).await?;
+        capsid_membership::join(root, private_read(&file)?, None, Role::Worker).await?;
     }
     let source_member = capsid_membership::load_membership(&source, Role::Worker)?;
     let destination_member = capsid_membership::load_membership(&destination, Role::Worker)?;
@@ -812,7 +813,7 @@ async fn test_tcp_probe_rejects_retired_peer_binding_without_revoking_its_tls_ce
     let grant = service.token(Role::Worker, 900).await?;
     let file = temporary.path().join("grant.json");
     capsid_host::atomic_json(&file, &grant)?;
-    let enrolled = capsid_membership::join(&node, &file, None, Role::Worker).await?;
+    let enrolled = capsid_membership::join(&node, private_read(&file)?, None, Role::Worker).await?;
     let proof = peers::replacement_proof(&node, &replacement, Role::Worker)?;
     service.replace_peer(old, proof).await?;
     let member = capsid_membership::load_membership(&node, Role::Worker)?;

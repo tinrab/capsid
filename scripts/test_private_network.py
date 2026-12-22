@@ -22,7 +22,7 @@ from acceptance_network import (
 )
 from acceptance_process import kill, process
 from acceptance_suite import REPO, suite
-from cli_session import FAILURE, CliSession
+from cli_session import FAILURE, CliSession, vm_directory
 from guest_images import digest
 from host_prerequisites import jailed
 
@@ -276,13 +276,7 @@ def lab(args):
                         client.wait(timeout=10)
         isolated = run("isolated", "api", "--entrypoint", "/bin/sleep", argv=("3600",))
         config = json.loads(
-            (
-                root / "jails/firecracker" / isolated["attempt"] / "root"
-                if jailed()
-                else root / "attempts" / isolated["attempt"] / "vm"
-            )
-            .joinpath("config.json")
-            .read_bytes()
+            (vm_directory(root, isolated["attempt"]) / "config.json").read_bytes()
         )
         assert "network-interfaces" not in config
         report.check("isolated_vm_has_no_nic")

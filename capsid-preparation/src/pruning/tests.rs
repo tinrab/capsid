@@ -15,7 +15,11 @@ use capsid_model::{
     image::{ConversionKey, ObjectSpec},
 };
 use capsid_protocol::image::ImageDefaults;
-use capsid_runtime::{Firecracker, Purpose, RuntimeConfig, firecracker::Guest, testing};
+use capsid_runtime::{
+    Firecracker, Purpose, RuntimeConfig,
+    firecracker::{Guest, GuestBundle},
+    testing,
+};
 use capsid_store::testing::{new_instance, valid_name};
 
 use super::*;
@@ -168,10 +172,10 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
             runtime: RuntimeConfig::Firecracker(Firecracker {
                 firecracker: "/unused/firecracker".into(),
                 jailer: None,
-                guest: Guest {
+                guest: Guest::new(GuestBundle {
                     kernel: ContentDigest::of(b"kernel"),
                     runtime: ContentDigest::of(b"runtime"),
-                },
+                }),
             }),
         },
     )?;

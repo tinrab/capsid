@@ -18,6 +18,7 @@ from acceptance_http import unused_port
 from acceptance_process import process, remember, stat
 from acceptance_suite import suite
 from cli_session import FAILURE, CliSession, UnixHTTP
+from host_prerequisites import prerequisites
 from ssh_fixture import SshFixture
 
 
@@ -39,6 +40,12 @@ def transport_processes(root=None):
     return records
 
 
+def ordinary_user():
+    if os.geteuid() == 0:
+        return "needs an ordinary user: sshd refuses a locked root, and no file mode keeps root out"
+    return prerequisites()
+
+
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout")
     parser.add_argument(
@@ -50,6 +57,7 @@ def main():
     with suite(
         args,
         "capsid-remote-",
+        requires=ordinary_user,
         topology="real loopback SSH server and two separate daemon stores on one host",
         forwarding_readiness_probe=args.readiness_probe,
     ) as report:

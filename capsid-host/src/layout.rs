@@ -138,6 +138,8 @@ directory! {
         controller_endpoints = "controllers.json";
         worker_connectivity = "worker-connectivity.json";
         agent_status = "agent-status.json";
+        // The guest bundles this worker had, whose images it still boots.
+        guest_bundles = "guest-bundles.json";
         peer_binding = "peer-binding.json";
         peer_binding_pending = "peer-binding.pending.json";
         peer_binding_request = "peer-binding.request.json";

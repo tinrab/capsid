@@ -230,6 +230,11 @@ test-pool-cluster *args:
 test-claim-egress *args:
     {{ python }} scripts/test_claim_egress.py "$@"
 
+# Make and change a cluster on three Ubuntu VMs with `capsid cluster up`; needs `just release`, nested KVM, and a network.
+[positional-arguments]
+test-cluster-up *args:
+    {{ python }} scripts/test_cluster_up.py "$@"
+
 # Keep published ports open while the daemon restarts; needs root, as in the test VM.
 [positional-arguments]
 test-publisher-unit *args:
@@ -341,6 +346,11 @@ test-crawler-swarm *args:
 [positional-arguments]
 test-guest-protocol *args:
     {{ python }} scripts/test_guest_protocol.py "$@"
+
+# Build a release archive of capsid, Firecracker, and the guest assets in dist/; --version names it otherwise, for suites.
+[positional-arguments]
+release *args:
+    {{ python }} scripts/release.py "$@"
 
 # List the crates whose version crates.io does not have; --dry-run builds them as crates.io would, --publish publishes them.
 [positional-arguments]

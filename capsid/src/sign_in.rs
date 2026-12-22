@@ -107,7 +107,7 @@ pub(crate) async fn login(
         None => browser::sign_in(&credentials).await?,
     };
     credentials.token = Some(bearer);
-    context::keep_sign_in(&name, &credentials)?;
+    context::keep(&name, &credentials)?;
     let key = context::ssh_key(&name)?;
     if key.exists() {
         // The session is kept already; a certificate that failed to renew

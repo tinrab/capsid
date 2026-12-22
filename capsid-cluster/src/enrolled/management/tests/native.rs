@@ -24,7 +24,10 @@ use capsid_model::{
 };
 use capsid_placement::node::Capability;
 use capsid_protocol::{ContentDigest, copy};
-use capsid_runtime::{Channel, Drivers, Firecracker, firecracker::Guest};
+use capsid_runtime::{
+    Channel, Drivers, Firecracker,
+    firecracker::{Guest, GuestBundle},
+};
 use capsid_store::{ControllerStore, testing::new_instance};
 use capsid_worker::{Host, WorkerConfig};
 use tokio::{io::duplex, runtime};
@@ -225,10 +228,10 @@ fn native_drivers(assets: &Path) -> Result<Drivers> {
         firecracker: Some(Firecracker {
             firecracker: find("firecracker")?,
             jailer: None,
-            guest: Guest {
+            guest: Guest::new(GuestBundle {
                 kernel: digest("vmlinux")?,
                 runtime: digest("runtime.ext4")?,
-            },
+            }),
         }),
         gvisor: None,
         docker: None,
