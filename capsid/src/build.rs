@@ -4,8 +4,7 @@ use capsid_client::Client;
 use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    EgressPolicy, Instance, Launch, RegistryReference, RequestId, Resources, RunSpec, Runtime,
-    Standby,
+    EgressPolicy, Instance, Launch, RegistryReference, RequestId, Resources, Runtime,
     api::route,
     bundle::Mount,
     image::{BUILD_IMAGE, BuildImageRequest, Preparation},
@@ -15,7 +14,7 @@ use clap::Args;
 use crate::{
     cli::parse,
     egress, image,
-    instance::{self, Change, create, exec},
+    instance::{create, exec},
     output::Output,
 };
 
@@ -72,7 +71,7 @@ pub(crate) struct BuildArgs {
     memory_mib: u32,
 
     #[arg(long, default_value_t = 20 * 1024, help = "The sandbox's writable disk")]
-    disk_mib: u32,
+    writable_mib: u32,
 }
 
 // Builds in a sandbox of the project: the context as a bundle, BuildKit from
@@ -107,32 +106,15 @@ pub(crate) async fn run(mut args: BuildArgs, client: &Client, output: Output) ->
     launch.resources = Resources {
         vcpus: args.cpus,
         memory_mib: args.memory_mib,
-        writable_mib: args.disk_mib,
+        writable_mib: args.writable_mib,
         ..Resources::default()
     };
-    let request = RequestId::new().to_string();
-    let run = RunSpec {
-        name: format!("build-{}", &request[..8]).parse()?,
-        auto_remove: true,
-        sleep_after_ms: None,
-        standby: Standby::None,
-        standby_every_ms: None,
-        launch,
-    };
-    let sandbox = create::start(client, run, output).await?;
-    let built = build(client, &sandbox, &args, build_args, output).await;
-    let stopped = instance::change(
-        client,
-        sandbox.id,
-        Change::Stop,
-        RequestId::new(),
-        None,
-        output,
-    )
-    .await;
-    let code = built?;
-    stopped?;
-    Ok(code)
+    // The image's entrypoint is the BuildKit daemon.
+    let run = create::throwaway("build", launch)?;
+    create::with_sandbox(client, run, output, async |sandbox| {
+        build(client, sandbox, &args, build_args, output).await
+    })
+    .await
 }
 
 async fn build(

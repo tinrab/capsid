@@ -6,8 +6,8 @@ use capsid_model::{
     IdempotentRequest, Selector, Validate,
     api::route,
     private_network::{
-        Attachment, Caller, CreateRequest, DnsLabel, HolderName, HttpRule, Import, Inspection,
-        Network, NetworkSpec, OrdinalNames, ServicePort, ShareRequest,
+        CreateRequest, DnsLabel, HolderName, Import, Inspection, Network, NetworkSpec,
+        OrdinalNames, ServicePort, ShareRequest,
     },
 };
 use clap::Subcommand;
@@ -153,27 +153,4 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
     };
     output.describe(&network)?;
     Ok(ExitCode::SUCCESS)
-}
-
-pub(crate) async fn attachment(
-    client: &Client,
-    target: Option<Selector>,
-    provide: Vec<ServicePort>,
-    allow: Vec<ServicePort>,
-    callers: Vec<Caller>,
-    http: Vec<HttpRule>,
-) -> Result<Option<Attachment>> {
-    let Some(target) = target else {
-        return Ok(None);
-    };
-    let network: Network = client.get(&route::network(&target)).await?;
-    let attachment = Attachment {
-        network: network.id,
-        provide,
-        allow,
-        callers,
-        http,
-    };
-    network.validate_attachment(&attachment)?;
-    Ok(Some(attachment))
 }

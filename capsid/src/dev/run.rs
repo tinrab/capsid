@@ -11,7 +11,7 @@ use capsid_client::Client;
 use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    EgressPolicy, IdempotentRequest, InstanceId, Launch, RequestId, RunSpec, Selector, Standby,
+    EgressPolicy, IdempotentRequest, InstanceId, Launch, RequestId, Selector,
     access::Principal,
     api::route,
     dataset::{Entry, Inspection as DatasetInspection, Mount, Selected, Version},
@@ -232,13 +232,9 @@ fn command(launch: &mut Launch, argv: &[String]) -> Result<()> {
     Ok(())
 }
 
-// The name of a run, or of a fanned-out run's group.
-fn run_name(found: &Found) -> String {
-    format!(
-        "dev-{}-{}",
-        found.name(),
-        &RequestId::new().to_string()[..8]
-    )
+// How the name of a run, or of a fanned-out run's group, starts.
+fn run_prefix(found: &Found) -> String {
+    format!("dev-{}", found.name())
 }
 
 // One run in the foreground: a run is urgent, since someone waits for it.
@@ -249,14 +245,7 @@ async fn once(client: &Client, found: &Found, args: &RunArgs, output: Output) ->
         _ = interrupts.recv() => return Ok(ExitCode::from(INTERRUPTED)),
     };
     command(&mut prepared.launch, &args.command)?;
-    let run = RunSpec {
-        name: run_name(found).parse()?,
-        auto_remove: true,
-        sleep_after_ms: None,
-        standby: Standby::None,
-        standby_every_ms: None,
-        launch: prepared.launch,
-    };
+    let run = create::throwaway(&run_prefix(found), prepared.launch)?;
     let (instance, code) = create::foreground(client, run, output).await?;
     if let Some(out) = &args.out
         && code == ExitCode::SUCCESS
@@ -476,7 +465,7 @@ async fn fan_out(
 ) -> Result<ExitCode> {
     let prepared = prepare(client, found, args, output).await?;
     let jobs = jobs(args, &prepared.snapshot_entries)?;
-    let name = run_name(found);
+    let name = create::unique_name(&run_prefix(found));
     if u64::try_from(jobs.len()).is_ok_and(|jobs| jobs > MAX_MEMBERS) {
         return Err(Error::quota_exceeded(format!(
             "a fanned-out run has at most {MAX_MEMBERS} jobs, and this one has {}",

@@ -29,7 +29,10 @@ use capsid_model::{
 use capsid_protocol::{ContentDigest, read_bounded};
 use clap::Subcommand;
 
-use crate::output::Output;
+use crate::{
+    dev::instance::{commands, prebuild},
+    output::Output,
+};
 
 // The tags every sandbox, job, and service of `capsid dev` carries.
 pub(crate) const TAG_ENVIRONMENT: &str = "dev.environment";
@@ -67,12 +70,12 @@ pub(crate) enum Command {
     Up(instance::UpArgs),
 
     #[command(about = "Copy a running instance into projects below it, each starting where it is")]
-    Fork(instance::ForkArgs),
+    Fork(prebuild::ForkArgs),
 
     #[command(
         about = "Save a box after its first start and the [dev] prebuild commands, for new boxes below to start from"
     )]
-    Prebuild(instance::PrebuildArgs),
+    Prebuild(prebuild::PrebuildArgs),
 
     #[command(about = "Stop an instance's box and services; --purge removes its project")]
     Down(instance::DownArgs),
@@ -81,25 +84,25 @@ pub(crate) enum Command {
     Ls,
 
     #[command(about = "Push the working tree to an instance's box, then run a command there")]
-    Exec(instance::ExecArgs),
+    Exec(commands::ExecArgs),
 
     #[command(about = "A shell in an instance's box, after a push")]
     Shell(instance::InstanceArgs),
 
     #[command(about = "Push the working tree to an instance's box; --watch keeps pushing")]
-    Sync(instance::SyncArgs),
+    Sync(commands::SyncArgs),
 
     #[command(about = "Copy a path from an instance's box into the working tree")]
-    Pull(instance::PullArgs),
+    Pull(commands::PullArgs),
 
     #[command(about = "The box's changes to tracked files, as a patch")]
     Diff(instance::InstanceArgs),
 
     #[command(about = "Forward ports of an instance's box to this machine's loopback")]
-    Forward(instance::ForwardArgs),
+    Forward(commands::ForwardArgs),
 
     #[command(about = "Open a port of an instance's box in the browser")]
-    Open(instance::OpenArgs),
+    Open(commands::OpenArgs),
 }
 
 pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
@@ -119,17 +122,17 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
         Command::Run(args) => run::run(client, &found, args, output).await,
         Command::Up(args) => instance::up(client, &found, args, output).await,
-        Command::Fork(args) => instance::fork(client, &found, args, output).await,
-        Command::Prebuild(args) => instance::prebuild(client, &found, args, output).await,
+        Command::Fork(args) => prebuild::fork(client, &found, args, output).await,
+        Command::Prebuild(args) => prebuild::prebuild(client, &found, args, output).await,
         Command::Down(args) => instance::down(client, args, output).await,
         Command::Ls => instance::list(client, output).await,
-        Command::Exec(args) => instance::exec(client, &found, args, output).await,
-        Command::Shell(selected) => instance::shell(client, &found, selected, output).await,
-        Command::Sync(args) => instance::sync(client, &found, args, output).await,
-        Command::Pull(args) => instance::pull(client, &found, args, output).await,
-        Command::Diff(selected) => instance::diff(client, &found, selected).await,
-        Command::Forward(args) => instance::forward(client, &found, args, output).await,
-        Command::Open(args) => instance::open(client, &found, args, output).await,
+        Command::Exec(args) => commands::exec(client, &found, args, output).await,
+        Command::Shell(selected) => commands::login(client, &found, selected, output).await,
+        Command::Sync(args) => commands::sync(client, &found, args, output).await,
+        Command::Pull(args) => commands::pull(client, &found, args, output).await,
+        Command::Diff(selected) => commands::diff(client, &found, selected).await,
+        Command::Forward(args) => commands::forward(client, &found, args, output).await,
+        Command::Open(args) => commands::open(client, &found, args, output).await,
     }
 }
 

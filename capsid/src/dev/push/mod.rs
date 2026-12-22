@@ -26,7 +26,7 @@ use tokio::time;
 use crate::{
     dataset,
     dev::{Found, cache_directory, quote, snapshot},
-    instance::{exec, files::Files},
+    instance::{exec, files::Files, shell},
     output::Output,
 };
 
@@ -50,7 +50,7 @@ const SCRIPT_ARGUMENTS: usize = 4;
 const PATHS_BYTES: usize = 32 * 1024;
 
 // How often a push looks whether another one to the same box has ended.
-const LOCK_POLL: Duration = Duration::from_millis(200);
+const LOCK_INTERVAL: Duration = Duration::from_millis(200);
 
 // Removes files and links, and leaves a directory that the box has in the
 // place of one.
@@ -246,7 +246,7 @@ async fn lock(instance: InstanceId, output: Output) -> Result<Option<FileLock>> 
             waits = true;
         }
 
-        time::sleep(LOCK_POLL).await;
+        time::sleep(LOCK_INTERVAL).await;
     }
 }
 
@@ -312,12 +312,8 @@ async fn on_paths(
 }
 
 fn script_argv(root: &str, script: &str, paths: &[String]) -> Vec<String> {
-    let mut argv = vec![
-        "/bin/sh".to_owned(),
-        "-ec".to_owned(),
-        format!("cd {}\n{script}", quote(root)),
-        "sh".to_owned(),
-    ];
+    let mut argv = shell::script(format!("cd {}\n{script}", quote(root)));
+    argv.push("sh".to_owned());
     argv.extend_from_slice(paths);
     argv
 }

@@ -21,11 +21,10 @@ use capsid_model::{
 use capsid_protocol::{ContentDigest, secrets};
 use globset::GlobBuilder;
 use serde::Serialize;
-use tokio::time;
 
 use crate::{
     image::{fetch, wait_preparation},
-    instance::{create, exec},
+    instance::{create, exec, shell},
     output::Output,
 };
 
@@ -359,7 +358,9 @@ async fn run_step(
         gpu: step.gpu_request()?,
         ..Resources::default()
     };
-    create::with_sandbox(client, "step", launch, output, async |sandbox| {
+    shell::idle(&mut launch);
+    let run = create::throwaway("step", launch)?;
+    create::with_sandbox(client, run, output, async |sandbox| {
         commit_step(client, sandbox, planned, runtime, timeout, output).await
     })
     .await
@@ -378,17 +379,7 @@ async fn commit_step(
     } else {
         format!("cd {INPUTS}\n{}", planned.step.run)
     };
-    let argv = vec!["/bin/sh".to_owned(), "-ec".to_owned(), script];
-    // no-slop-allow: no-discarded-error -- an elapsed timeout carries nothing but its timeout
-    let code = time::timeout(timeout, exec::streamed(client, sandbox, argv))
-        .await
-        .map_err(|_| {
-            Error::timed_out(format!("the script ran longer than {}s", timeout.as_secs()))
-        })??;
-    if code != ExitCode::SUCCESS {
-        return Err(Error::invalid("the script failed; its output is above"));
-    }
-
+    shell::run_script(client, sandbox, "the script", script, timeout).await?;
     if !planned.inputs.is_empty() {
         let argv = ["rm", "-rf", INPUTS].map(str::to_owned).to_vec();
         if exec::streamed(client, sandbox, argv).await? != ExitCode::SUCCESS {

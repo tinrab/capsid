@@ -6,6 +6,7 @@ pub(crate) mod forward;
 mod group_logs;
 pub(crate) mod local;
 pub(crate) mod logs;
+pub(crate) mod shell;
 mod terminal;
 
 use std::{fmt::Display, io::Write, process::ExitCode, time::Duration};

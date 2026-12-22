@@ -10,7 +10,7 @@ use capsid_client::Client;
 use capsid_core::{len_u64, millis, units::HOUR_MS};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    AttemptId, CallId, FunctionId, Name, RequestId, Selector,
+    AttemptId, CallId, FunctionId, Selector,
     api::route,
     function::{
         Answer, AnswersRequest, Call, CallState, CancelRequest, DeployRequest, Format, Function,
@@ -29,16 +29,14 @@ use crate::{
     conversion::to_usize,
     definition::read_definition,
     instance::{
-        self,
+        create, exec,
         logs::{Log, Page},
+        shell,
     },
     output::{self, Output, Table},
 };
 
 const COPY_WAIT: Duration = Duration::from_secs(2);
-
-// The main process of a sandbox that only a shell uses.
-const IDLE_SCRIPT: &str = "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done";
 
 // Ends the sandbox of a shell whose client went away.
 const MAX_SHELL_MS: u64 = 8 * HOUR_MS;
@@ -324,29 +322,16 @@ async fn shell(
     output: Output,
 ) -> Result<ExitCode> {
     let inspection: Inspection = client.get(&route::function(target)).await?;
-    let mut run = inspection.revision.spec.run();
-    let request = RequestId::new();
-    run.name = Name::create(format!("shell-{request}"))?;
-    run.auto_remove = true;
-    run.launch.entrypoint = Some("/bin/sh".to_owned());
-    run.launch.argv = vec!["-c".to_owned(), IDLE_SCRIPT.to_owned()];
-    run.launch.lifetime_ms = Some(MAX_SHELL_MS);
+    let mut launch = inspection.revision.spec.run().launch;
+    shell::idle(&mut launch);
+    launch.lifetime_ms = Some(MAX_SHELL_MS);
     // A shell looks around; what it writes is no version of a dataset.
-    run.launch.datasets.retain(|mount| !mount.writes());
-    let instance = instance::create::start(client, run, output).await?;
-    let outcome = instance::exec::terminal(client, &instance, argv).await;
-    let stopped = instance::change(
-        client,
-        instance.id,
-        instance::Change::Stop,
-        RequestId::new(),
-        None,
-        output,
-    )
-    .await;
-    let outcome = outcome?;
-    stopped?;
-    Ok(outcome)
+    launch.datasets.retain(|mount| !mount.writes());
+    let run = create::throwaway("shell", launch)?;
+    create::with_sandbox(client, run, output, async |sandbox| {
+        exec::terminal(client, sandbox, argv).await
+    })
+    .await
 }
 
 async fn list(client: &Client, output: Output) -> Result<()> {

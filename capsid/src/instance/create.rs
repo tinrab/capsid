@@ -1,29 +1,22 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    io::Write,
-    path::PathBuf,
-    process::ExitCode,
-    time::Duration,
-};
+use std::{io::Write, path::PathBuf, process::ExitCode, time::Duration};
 
 use capsid_client::Client;
 use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_model::{
     EgressPolicy, Instance, InstanceId, Launch, Name, ObservedState, PublishedPort, PullPolicy,
-    RequestId, Resources, RunSpec, Runtime, Selector, Standby, VolumeMountRequest,
+    RequestId, Resources, RunSpec, Runtime, Selector, Standby, Validate, VolumeMountRequest,
     WorkspaceMountRequest,
     api::{Creation, RunRequest, route},
     bucket, bundle, ca,
     cluster::Labels,
     dataset, event, gpu, kms,
     ledger::Binding,
-    placement::{Priority, Rules},
-    private_network::{Attachment, Caller, HttpRule, ServicePort},
+    placement::Priority,
+    private_network::{Attachment, Caller, HttpRule, Network, ServicePort},
     project::parse_mib,
     restart::Policy,
     run::{self, RunResponse, RunStage},
-    validate_secrets,
 };
 use capsid_protocol::{
     Probe, Signal,
@@ -39,19 +32,19 @@ use crate::{
     instance::{
         Change, change,
         logs::{self, Follow},
+        shell,
         terminal::Sink,
         wait_operation,
     },
     output::Output,
-    private_network, secret, wait,
+    secret, wait,
 };
 
 const RUN_TIMEOUT: Duration = Duration::from_secs(420);
 
 const REMOVAL_TIMEOUT: Duration = Duration::from_secs(45);
 
-// What a sandbox that commands drive runs between them.
-pub(crate) const IDLE: &str = "while :; do sleep 3600; done";
+const NAME_DIGITS: usize = 8;
 
 #[derive(Args)]
 pub(crate) struct RunArgs {
@@ -371,48 +364,6 @@ pub(crate) struct RunArgs {
     argv: Vec<String>,
 }
 
-// The launch settings, validated before the run is sent.
-struct Settings {
-    name: Name,
-    auto_remove: bool,
-    sleep_after_ms: Option<u64>,
-    standby: Standby,
-    standby_every_ms: Option<u64>,
-    argv: Vec<String>,
-    environment: BTreeMap<String, String>,
-    secrets: secrets::Delivery,
-    working_directory: Option<String>,
-    user: Option<String>,
-    stop_signal: Option<Signal>,
-    readiness: Option<Probe>,
-    restart: Policy,
-    lifetime_ms: Option<u64>,
-    init: Vec<InitStep>,
-    pre_stop: Vec<String>,
-    stop_grace_ms: Option<u64>,
-    workspaces: Vec<WorkspaceMountRequest>,
-    mounts: Vec<VolumeMountRequest>,
-    bundles: Vec<bundle::Mount>,
-    datasets: Vec<dataset::Mount>,
-    published_ports: Vec<PublishedPort>,
-    events: BTreeSet<event::Kind>,
-    functions: BTreeSet<Name>,
-    durables: BTreeSet<Name>,
-    private_network: Option<Attachment>,
-    egress: EgressPolicy,
-    ledgers: Vec<Binding>,
-    buckets: Vec<bucket::Binding>,
-    kms: Vec<kms::Binding>,
-    ca: Vec<ca::Binding>,
-    identity: Delivery,
-    resources: Resources,
-    runtime: Runtime,
-    priority: Priority,
-    preemptible: bool,
-    tags: Labels,
-    placement: Rules,
-}
-
 pub(crate) async fn run(args: RunArgs, client: &Client, output: Output) -> Result<ExitCode> {
     let detach = args.detach;
     let auto_remove = args.auto_remove;
@@ -430,12 +381,8 @@ pub(crate) async fn run(args: RunArgs, client: &Client, output: Output) -> Resul
 // Submits the run and waits until its instance is created and launched.
 pub(crate) async fn launch(client: &Client, args: RunArgs, output: Output) -> Result<Creation> {
     let request_id = args.request.announce("run", output);
-    let image = args.image.clone();
-    let pull_policy = args.pull_policy;
-    let entrypoint = args.entrypoint.clone();
-    let settings = settings(client, args, request_id).await?;
-    let run = run_spec(settings, image, pull_policy, entrypoint);
-    let creation = submit(client, request_id, run).await?;
+    let run = run_spec(client, args, request_id).await?;
+    let creation = submit(client, request_id, run, output).await?;
     output.progress(format_args!(
         "instance {} attempt {} operation {}",
         creation.instance.id, creation.instance.attempt, creation.operation.id
@@ -444,80 +391,68 @@ pub(crate) async fn launch(client: &Client, args: RunArgs, output: Output) -> Re
     Ok(creation)
 }
 
-async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Result<Settings> {
-    VolumeMountRequest::validate_all(&args.mounts)?;
-    WorkspaceMountRequest::validate_all(&args.workspaces)?;
-    bundle::Mount::validate_all(&args.bundles)?;
-    let egress = match args.egress_policy {
-        Some(selector) => egress::selection(client, &selector).await?,
+async fn run_spec(client: &Client, args: RunArgs, request_id: RequestId) -> Result<RunSpec> {
+    let egress = match &args.egress_policy {
+        Some(policy) => egress::selection(client, policy).await?,
         None => args.egress.unwrap_or_default(),
     };
-    let private_network = private_network::attachment(
-        client,
-        args.network,
-        args.private_services,
-        args.allowed_services,
-        args.allowed_callers,
-        args.http_rules,
-    )
-    .await?;
-    let environment = parse::variables("--env", args.environment)?;
-    let secrets = secrets::Delivery {
-        environment: secret::parse_bindings("--secret-env", args.secret_environment)?,
-        files: secret::parse_bindings("--secret-file", args.secret_files)?,
-        credentials: secret::parse_credentials(args.credentials)?,
+    let private_network = match &args.network {
+        Some(network) => {
+            let network: Network = client.get(&route::network(network)).await?;
+            let attachment = Attachment {
+                network: network.id,
+                provide: args.private_services,
+                allow: args.allowed_services,
+                callers: args.allowed_callers,
+                http: args.http_rules,
+            };
+            network.validate_attachment(&attachment)?;
+            Some(attachment)
+        }
+        None => None,
     };
-    validate_secrets(&secrets, &environment)?;
-    Binding::validate_all(&args.ledgers)?;
-    bucket::Binding::validate_all(&args.buckets)?;
-    kms::Binding::validate_all(&args.kms)?;
-    ca::Binding::validate_all(&args.ca)?;
-    PublishedPort::validate_all(&args.published_ports)?;
-    args.restart.check(args.auto_remove)?;
     let readiness = match (args.readiness_http, args.readiness_file) {
         (Some(value), _) => Some(Probe::http(&value)?),
         (_, Some(path)) => Some(Probe::File { path }),
         _ => None,
     };
-    if let Some(probe) = &readiness {
-        probe.validate()?;
-    }
-
-    Ok(Settings {
-        name: match args.name {
-            Some(name) => name,
-            None => Name::create(format!("capsid-{request_id}"))?,
-        },
-        auto_remove: args.auto_remove,
-        sleep_after_ms: args.sleep_after.map(millis),
-        standby: args.standby,
-        standby_every_ms: args.standby_every.map(millis),
+    let init = args
+        .init
+        .into_iter()
+        .zip(1..)
+        .map(|(text, index)| InitStep {
+            name: format!("init-{index}"),
+            command: Command::new(shell::command(text)),
+            timeout_ms: None,
+        })
+        .collect();
+    let launch = Launch {
+        image: args.image,
+        pull_policy: args.pull_policy,
+        entrypoint: args.entrypoint,
         argv: args.argv,
-        environment,
-        secrets,
+        environment: parse::variables("--env", args.environment)?,
+        secrets: secrets::Delivery {
+            environment: secret::parse_bindings("--secret-env", args.secret_environment)?,
+            files: secret::parse_bindings("--secret-file", args.secret_files)?,
+            credentials: secret::parse_credentials(args.credentials)?,
+        },
         working_directory: args.working_directory,
         user: args.user,
         stop_signal: args.stop_signal,
         readiness,
+        liveness: None,
         restart: args.restart,
         lifetime_ms: args.lifetime.map(millis),
-        init: args
-            .init
-            .into_iter()
-            .zip(1..)
-            .map(|(command, index)| InitStep {
-                name: format!("init-{index}"),
-                command: Command::new(shell(command)),
-                timeout_ms: None,
-            })
-            .collect(),
-        pre_stop: args.pre_stop.map_or_default(shell),
+        init,
+        sidecars: Vec::new(),
+        pre_stop: args.pre_stop.map_or_default(shell::command),
         stop_grace_ms: args.stop_grace.map(millis),
         workspaces: args.workspaces,
         mounts: args.mounts,
         bundles: args.bundles,
-        datasets: args.datasets,
         published_ports: args.published_ports,
+        exposed_ports: Vec::new(),
         events: args.events.into_iter().collect(),
         functions: args.functions.into_iter().collect(),
         durables: args.durables.into_iter().collect(),
@@ -527,6 +462,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         buckets: args.buckets,
         kms: args.kms,
         ca: args.ca,
+        children: None,
         identity: Delivery {
             tokens: args.identity_tokens,
             certificate: args.identity_certificate,
@@ -543,79 +479,50 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
             shm_mib: args.shm_mib,
         },
         runtime: args.runtime.unwrap_or_default(),
+        placement: args.placement.rules()?,
         priority: args.priority,
         preemptible: args.preemptible,
+        datasets: args.datasets,
         tags: Labels::from_pairs(args.tags)?,
-        placement: args.placement.rules()?,
+    };
+    let run = RunSpec {
+        name: match args.name {
+            Some(name) => name,
+            None => Name::create(format!("capsid-{request_id}"))?,
+        },
+        auto_remove: args.auto_remove,
+        sleep_after_ms: args.sleep_after.map(millis),
+        standby: args.standby,
+        standby_every_ms: args.standby_every.map(millis),
+        launch,
+    };
+    run.validate()?;
+    Ok(run)
+}
+
+// `PREFIX-XXXXXXXX`, for what someone runs without naming it.
+pub(crate) fn unique_name(prefix: &str) -> String {
+    format!("{prefix}-{}", &RequestId::new().to_string()[..NAME_DIGITS])
+}
+
+// A run of `launch` for one command, which is removed when it ends.
+pub(crate) fn throwaway(prefix: &str, launch: Launch) -> Result<RunSpec> {
+    Ok(RunSpec {
+        auto_remove: true,
+        ..RunSpec::new(unique_name(prefix).parse()?, launch)
     })
 }
 
-fn shell(command: String) -> Vec<String> {
-    vec!["/bin/sh".to_owned(), "-c".to_owned(), command]
-}
-
-fn run_spec(
-    settings: Settings,
-    image: String,
-    pull_policy: PullPolicy,
-    entrypoint: Option<String>,
-) -> RunSpec {
-    RunSpec {
-        name: settings.name,
-        auto_remove: settings.auto_remove,
-        sleep_after_ms: settings.sleep_after_ms,
-        standby: settings.standby,
-        standby_every_ms: settings.standby_every_ms,
-        launch: Launch {
-            placement: settings.placement,
-            image,
-            pull_policy,
-            entrypoint,
-            argv: settings.argv,
-            environment: settings.environment,
-            secrets: settings.secrets,
-            working_directory: settings.working_directory,
-            user: settings.user,
-            stop_signal: settings.stop_signal,
-            readiness: settings.readiness,
-            liveness: None,
-            restart: settings.restart,
-            lifetime_ms: settings.lifetime_ms,
-            init: settings.init,
-            sidecars: Vec::new(),
-            pre_stop: settings.pre_stop,
-            stop_grace_ms: settings.stop_grace_ms,
-            workspaces: settings.workspaces,
-            mounts: settings.mounts,
-            bundles: settings.bundles,
-            datasets: settings.datasets,
-            published_ports: settings.published_ports,
-            exposed_ports: Vec::new(),
-            events: settings.events,
-            functions: settings.functions,
-            durables: settings.durables,
-            private_network: settings.private_network,
-            egress: settings.egress,
-            ledgers: settings.ledgers,
-            buckets: settings.buckets,
-            kms: settings.kms,
-            ca: settings.ca,
-            children: None,
-            identity: settings.identity,
-            resources: settings.resources,
-            runtime: settings.runtime,
-            priority: settings.priority,
-            preemptible: settings.preemptible,
-            tags: settings.tags,
-        },
-    }
-}
-
 // Sends the run and waits until its instance is created.
-async fn submit(client: &Client, request_id: RequestId, run: RunSpec) -> Result<Creation> {
+async fn submit(
+    client: &Client,
+    request_id: RequestId,
+    run: RunSpec,
+    output: Output,
+) -> Result<Creation> {
     let request = RunRequest { request_id, run };
     let response: RunResponse = client.post(route::RUNS, &request).await?;
-    wait_run(client, request_id, response).await
+    wait_run(client, request_id, response, output).await
 }
 
 // Streams a launched instance's output until it ends, and waits for its
@@ -659,33 +566,20 @@ async fn follow_to_end(
 }
 
 // Starts an instance that a command drives afterwards, and waits until it runs.
-pub(crate) async fn start(client: &Client, run: RunSpec, output: Output) -> Result<Instance> {
-    let creation = submit(client, RequestId::new(), run).await?;
+async fn start(client: &Client, run: RunSpec, output: Output) -> Result<Instance> {
+    let creation = submit(client, RequestId::new(), run, output).await?;
     wait_operation(client, creation.operation, output).await?;
     Ok(creation.instance)
 }
 
-// Starts a sandbox of `launch` named `PREFIX-XXXXXXXX` that idles while
-// `work` drives it, then stops it, which removes it. The work's error is
-// reported ahead of the stop's.
+// Starts `run` for `work` to drive, then stops it, which removes a throwaway.
+// The work's error is reported ahead of the stop's.
 pub(crate) async fn with_sandbox<T>(
     client: &Client,
-    prefix: &str,
-    mut launch: Launch,
+    run: RunSpec,
     output: Output,
     work: impl AsyncFnOnce(&Instance) -> Result<T>,
 ) -> Result<T> {
-    launch.entrypoint = Some("/bin/sh".to_owned());
-    launch.argv = vec!["-c".to_owned(), IDLE.to_owned()];
-    let request = RequestId::new().to_string();
-    let run = RunSpec {
-        name: format!("{prefix}-{}", &request[..8]).parse()?,
-        auto_remove: true,
-        sleep_after_ms: None,
-        standby: Standby::None,
-        standby_every_ms: None,
-        launch,
-    };
     let sandbox = start(client, run, output).await?;
     let worked = work(&sandbox).await;
     let stopped = change(
@@ -711,13 +605,18 @@ pub(crate) async fn foreground(
     output: Output,
 ) -> Result<(Instance, ExitCode)> {
     let auto_remove = run.auto_remove;
-    let creation = submit(client, RequestId::new(), run).await?;
+    let creation = submit(client, RequestId::new(), run, output).await?;
     wait_operation(client, creation.operation.clone(), output).await?;
     let outcome = follow_to_end(client, &creation, auto_remove, output).await?;
     Ok((creation.instance, outcome))
 }
 
-async fn wait_run(client: &Client, request: RequestId, response: RunResponse) -> Result<Creation> {
+async fn wait_run(
+    client: &Client,
+    request: RequestId,
+    response: RunResponse,
+    output: Output,
+) -> Result<Creation> {
     let path = route::run(request);
     let mut observed = wait::Observed::new(client, path, response);
     let mut previous = None;
@@ -736,7 +635,7 @@ async fn wait_run(client: &Client, request: RequestId, response: RunResponse) ->
                         _ => stage_name(stage).to_owned(),
                     };
                     if previous.as_ref() != Some(&status) {
-                        eprintln!("run request {request}: {status}");
+                        output.progress(format_args!("run request {request}: {status}"));
                         previous = Some(status);
                     }
                     Ok(None)

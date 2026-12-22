@@ -56,6 +56,12 @@ impl Output {
         }
     }
 
+    // Prints a record as JSON with `--json`, and otherwise one line for a
+    // reader, such as the name of what changed.
+    pub(crate) fn line(self, value: &impl Serialize, line: impl fmt::Display) -> io::Result<()> {
+        self.show(value, |out| writeln!(out, "{line}"))
+    }
+
     // Prints a record as JSON with `--json`, and otherwise as indented
     // `field: value` lines for a reader.
     pub(crate) fn describe(self, value: &impl Serialize) -> io::Result<()> {
