@@ -109,7 +109,6 @@ pub fn capture(root: &StateRoot, volume: &Volume, backup: BackupId) -> Result<()
 fn expect_state(result: GuestResult) -> Result<()> {
     match result {
         GuestResult::State { .. } => Ok(()),
-        GuestResult::Error { category, message } => Err(Error::failure(category, message)),
         _ => Err(Error::internal(
             "unexpected guest volume freeze acknowledgement",
         )),

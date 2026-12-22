@@ -419,7 +419,6 @@ fn ask(config: &SupervisorConfig, channel: &Channel, action: Action) -> Result<S
         {
             Ok(status)
         }
-        GuestResult::Error { category, message } => Err(Error::failure(category, message)),
         _ => Err(Error::invalid("unexpected checkpoint barrier response")),
     }
 }

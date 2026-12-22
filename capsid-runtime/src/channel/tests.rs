@@ -10,10 +10,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::{testing::Result, thread::JoinExt as _};
+use capsid_core::{Category, testing::Result, thread::JoinExt as _};
 use capsid_model::AttemptId;
 use capsid_protocol::{
-    GuestAction, VERSION, boot::guest_socket, ports, read_frame_body, write_frame,
+    GuestAction, GuestResponse, GuestResult, VERSION, boot::guest_socket, ports, read_frame_body,
+    write_frame,
 };
 use socket2::{Domain, SockAddr, Socket, Type};
 
@@ -98,6 +99,38 @@ fn test_the_length_check_covers_the_longest_vmm_port_listener() {
             .is_some_and(|message| message.contains("1 bytes shorter")),
         "{error:?}"
     );
+}
+
+#[test]
+fn test_a_guest_that_refuses_a_request_answers_an_error() -> Result {
+    let directory = tempfile::tempdir()?;
+    let listener = UnixListener::bind(guest_socket(directory.path(), ports::GUEST))?;
+    let attempt = AttemptId::new();
+    let guest = thread::spawn(move || -> io::Result<()> {
+        let (mut stream, _) = listener.accept()?;
+        read_frame_body(&mut stream)?;
+        write_frame(
+            &mut stream,
+            &GuestResponse {
+                version: VERSION,
+                attempt_id: attempt,
+                result: GuestResult::Error {
+                    category: Category::Conflict,
+                    message: "the application runs already".to_owned(),
+                },
+            },
+        )
+    });
+    let error = Channel::Unix {
+        directory: directory.path().to_owned(),
+    }
+    .request(attempt, "hello", GuestAction::Hello)
+    .err()
+    .ok_or("a refusal was taken for an answer")?;
+    assert_eq!(error.category(), Category::Conflict);
+    assert_eq!(error.to_string(), "the application runs already");
+    guest.join_named("fake guest")??;
+    Ok(())
 }
 
 // A guest built from another protocol version may answer in a shape this host

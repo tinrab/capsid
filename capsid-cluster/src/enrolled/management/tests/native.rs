@@ -445,17 +445,18 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         .acquire(intent.id, request.clone(), cancel.clone())?;
     let channel = session.ready()?;
     owned.record(&worker_root, intent.id)?;
-    assert!(matches!(
-        channel.request(
-            intent.id,
-            "forbidden",
-            capsid_protocol::GuestAction::Exec {
-                argv: vec!["/bin/echo".into(), "forbidden".into()],
-                overrides: Default::default()
-            }
-        )?,
-        capsid_protocol::GuestResult::Error { .. }
-    ));
+    assert!(
+        channel
+            .request(
+                intent.id,
+                "forbidden",
+                capsid_protocol::GuestAction::Exec {
+                    argv: vec!["/bin/echo".into(), "forbidden".into()],
+                    overrides: Default::default()
+                }
+            )
+            .is_err()
+    );
     owned
         .checked("authorized_worker_helper_boots_with_current_assets_and_rejects_application_exec");
     let async_runtime = runtime::Builder::new_multi_thread().enable_all().build()?;
