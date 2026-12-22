@@ -278,8 +278,8 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let request = CancelRequest {
                 calls: BTreeSet::from([call]),
             };
-            let () = client
-                .post(&route::function_cancel(record.function), &request)
+            client
+                .notify(&route::function_cancel(record.function), &request)
                 .await?;
         }
         Command::Send { call, name, value } => {
@@ -300,8 +300,8 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                     parts: Vec::new(),
                 },
             };
-            let () = client
-                .post(&route::function_messages(record.function), &request)
+            client
+                .notify(&route::function_messages(record.function), &request)
                 .await?;
         }
         Command::Shell { target, argv } => return shell(client, &target, argv, output).await,

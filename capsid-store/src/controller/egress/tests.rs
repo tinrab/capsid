@@ -228,22 +228,23 @@ fn test_broker_publication_requires_a_retained_secret_and_pins_its_revision() ->
 }
 
 #[test]
-fn test_catalogue_pages_are_bounded_and_resume_after_the_last_name() -> Result {
+fn test_a_catalogue_page_goes_on_after_the_id_it_is_given() -> Result {
     let mut store = testing::store()?;
-    for index in 0..65 {
+    for name in ["agents", "builds", "crawls"] {
         store.put_egress(
             RequestId::new(),
-            &format!("policy-{index:03}"),
+            name,
             None,
             Valid::create(policy("example.com:443")?)?,
         )?;
     }
-    let first = store.list_egress_entries(None)?;
-    assert_eq!(first.len(), 64);
-    let last = first.last().ok_or("missing page cursor")?;
-    let second = store.list_egress_entries(Some(&last.name))?;
-    assert_eq!(second.len(), 1);
-    assert_eq!(second[0].name, "policy-064");
+    let all = store.page_egress(None)?;
+    assert_eq!(all.records.len(), 3);
+    assert_eq!(all.next, None);
+
+    let first = all.records[0].reference.id.to_string();
+    let rest = store.page_egress(Some(&first))?;
+    assert_eq!(rest.records, all.records[1..]);
     Ok(())
 }
 

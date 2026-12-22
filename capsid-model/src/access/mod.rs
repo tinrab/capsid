@@ -86,7 +86,9 @@ named_enum! {
 
 impl ObjectKind {
     // Kinds a role can be granted on one object of, besides the cluster and
-    // a project: each has routes that name one record.
+    // a project: each has routes that name one record. Routes, hooks, API keys,
+    // and egress policies act on a whole project, so their roles are granted
+    // on it.
     pub fn grantable(self) -> bool {
         matches!(
             self,
@@ -415,14 +417,11 @@ impl Role {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PutRoleRequest {
-    pub name: String,
-
     pub actions: Vec<ActionPattern>,
 }
 
 impl Validate for PutRoleRequest {
     fn validate(&self) -> Result<()> {
-        NAME.validate(&self.name)?;
         if self.actions.is_empty() || self.actions.len() > MAX_ROLE_ACTIONS {
             return Err(Error::invalid(format!(
                 "a role grants between 1 and {MAX_ROLE_ACTIONS} actions"

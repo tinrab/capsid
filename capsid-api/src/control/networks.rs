@@ -40,18 +40,6 @@ pub(crate) struct Get {
 }
 
 impl Request for Get {
-    type Reply = Network;
-
-    fn run(self, context: Context<'_>) -> Result<Network> {
-        Ok(context.store.find_private_network(&self.target)?)
-    }
-}
-
-pub(crate) struct Status {
-    pub target: String,
-}
-
-impl Request for Status {
     type Reply = Inspection;
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
@@ -61,21 +49,13 @@ impl Request for Status {
 
 pub(crate) struct Remove {
     pub target: String,
-
-    pub request_id: RequestId,
 }
 
 impl Request for Remove {
     type Reply = Network;
 
-    fn request_id(&self) -> Option<RequestId> {
-        Some(self.request_id)
-    }
-
     fn run(self, context: Context<'_>) -> Result<Network> {
-        Ok(context
-            .store
-            .remove_private_network(&self.target, self.request_id, context.wall)?)
+        Ok(context.store.remove_private_network(&self.target)?)
     }
 }
 

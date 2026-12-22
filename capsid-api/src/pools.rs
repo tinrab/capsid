@@ -41,7 +41,7 @@ async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Ins
     state.reply(control::Get { target }).await
 }
 
-async fn mutate(
+async fn change(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<ChangeRequest>,
@@ -93,8 +93,11 @@ pub(crate) fn routes() -> Routes {
             collection(ObjectKind::Pool),
             get(list).post(deploy),
         )
-        .route(route::POOL, record(ObjectKind::Pool), get(inspect))
-        .route(route::POOL_MUTATE, record(ObjectKind::Pool), post(mutate))
+        .route(
+            route::POOL,
+            record(ObjectKind::Pool),
+            get(inspect).post(change),
+        )
         .route(
             route::POOL_CLAIM,
             record(ObjectKind::Pool).act(),

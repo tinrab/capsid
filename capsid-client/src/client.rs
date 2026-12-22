@@ -651,6 +651,14 @@ impl Client {
         self.post_bytes(path, bytes).await
     }
 
+    // A POST that has nothing to answer.
+    pub async fn notify<T: Serialize>(&self, path: &str, value: &T) -> Result<()> {
+        let bytes = serde_json::to_vec(value)?;
+        self.send_buffered(&Call::new(Method::POST, path), bytes)
+            .await?;
+        Ok(())
+    }
+
     // Writes an object of `bytes` whose pieces its first holder has; the
     // answer waits until a majority of its holders have them.
     pub async fn put_object<T: DeserializeOwned>(
@@ -696,7 +704,7 @@ impl Client {
         }
 
         self.send_buffered(
-            &Call::new(Method::POST, &path).with_headers(headers),
+            &Call::new(Method::PUT, &path).with_headers(headers),
             value.to_vec(),
         )
         .await?

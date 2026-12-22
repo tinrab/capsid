@@ -2,6 +2,7 @@ use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::bundle::{Bundle, Mount};
 use capsid_protocol::ContentDigest;
+use capsid_store::RemovedBundle;
 
 pub(crate) struct Record {
     pub bundle: Bundle,
@@ -43,11 +44,10 @@ pub(crate) struct Remove {
     pub id: ContentDigest,
 }
 
-// Whether another project still holds the content.
 impl Request for Remove {
-    type Reply = bool;
+    type Reply = RemovedBundle;
 
-    fn run(self, context: Context<'_>) -> Result<bool> {
+    fn run(self, context: Context<'_>) -> Result<RemovedBundle> {
         Ok(context.store.remove_bundle(&self.id)?)
     }
 }

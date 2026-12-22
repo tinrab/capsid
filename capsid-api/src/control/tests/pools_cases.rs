@@ -25,7 +25,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         ),
     );
     cases.hidden(
-        &[route::POOL_MUTATE],
+        &[route::POOL],
         dispatch(
             pools::Change {
                 target: "agents".into(),

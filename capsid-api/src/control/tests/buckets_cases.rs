@@ -9,10 +9,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         &[route::BUCKET],
         dispatch(buckets::Get { target: target() }, core),
     );
-    let remove = buckets::Remove {
-        target: target(),
-        request_id: RequestId::new(),
-    };
+    let remove = buckets::Remove { target: target() };
     cases.hidden(&[route::BUCKET_REMOVE], dispatch(remove, core));
     let admit = buckets::Admit {
         target: target(),

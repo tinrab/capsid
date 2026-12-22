@@ -474,7 +474,7 @@ impl Validate for KeyGrant {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct CreateKey {
-    pub request: RequestId,
+    pub request_id: RequestId,
 
     pub name: Name,
 

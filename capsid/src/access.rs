@@ -150,7 +150,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 object: on,
                 subject: from,
             };
-            client.post::<_, ()>(route::ACCESS_REVOKE, &request).await?;
+            client.notify(route::ACCESS_REVOKE, &request).await?;
         }
         Command::Ls { on, subject } => {
             let query = Query::new(route::ACCESS)
@@ -168,10 +168,7 @@ pub(crate) async fn run_role(args: RoleArgs, client: &Client, output: Output) ->
     match args.command {
         RoleCommand::Create { name, actions } => {
             let role: Role = client
-                .post(
-                    &owned(route::ROLES.to_owned()),
-                    &PutRoleRequest { name, actions },
-                )
+                .post(&owned(route::role(name)), &PutRoleRequest { actions })
                 .await?;
             output.describe(&role)?;
         }

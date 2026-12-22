@@ -106,10 +106,11 @@ struct PrivateRole {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-enum Receipt {
-    Create { spec: NetworkSpec, network: Network },
-    Remove { target: String, network: Network },
+#[serde(deny_unknown_fields)]
+struct Receipt {
+    spec: NetworkSpec,
+
+    network: Network,
 }
 
 pub(crate) fn validate_attachment(
@@ -792,10 +793,7 @@ impl ControllerStore {
             self.scope,
             RequestKind::PrivateNetwork,
             request,
-            |old: Receipt| match old {
-                Receipt::Create { spec: old, network } if old == spec => Some(network),
-                _ => None,
-            },
+            |old: Receipt| (old.spec == spec).then_some(old.network),
         )? {
             return Ok(network);
         }
@@ -824,7 +822,7 @@ impl ControllerStore {
                 records::encode(&network)?
             ],
         )?;
-        let receipt = Receipt::Create {
+        let receipt = Receipt {
             spec,
             network: network.clone(),
         };
@@ -881,28 +879,9 @@ impl ControllerStore {
     pub fn remove_private_network(
         &mut self,
         target: impl Into<Target<NetworkId>>,
-        request: RequestId,
-        now: UnixMillis,
     ) -> Result<Network> {
-        let target = target.into();
         let tx = self.connection.write()?;
-        if let Some(network) = receipts::replay(
-            &tx,
-            self.scope,
-            RequestKind::PrivateNetwork,
-            request,
-            |old: Receipt| match old {
-                Receipt::Remove {
-                    target: old,
-                    network,
-                } if target.matches(&network.id, &old) => Some(network),
-                _ => None,
-            },
-        )? {
-            return Ok(network);
-        }
-
-        let network: Network = named::find_named(&tx, self.scope, &target)?;
+        let network: Network = named::find_named(&tx, self.scope, target)?;
         let importers: Vec<String> = records::values(&tx, IMPORTERS, [network.id])?;
         if !importers.is_empty() {
             return Err(StoreError::conflict(format!(
@@ -926,18 +905,6 @@ impl ControllerStore {
             [network.id],
             Resource::PrivateNetwork,
             network.id,
-        )?;
-        let receipt = Receipt::Remove {
-            target: target.to_string(),
-            network: network.clone(),
-        };
-        receipts::insert(
-            &tx,
-            self.scope,
-            RequestKind::PrivateNetwork,
-            request,
-            &receipt,
-            now,
         )?;
         tx.commit()?;
         Ok(network)

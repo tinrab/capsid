@@ -86,28 +86,28 @@ fn certified(store: &ControllerStore, route: &mut Route) -> Result<()> {
 }
 
 pub(crate) struct Get {
-    pub target: String,
+    pub name: String,
 }
 
 impl Request for Get {
     type Reply = Route;
 
     fn run(self, context: Context<'_>) -> Result<Route> {
-        let mut route = context.store.find_route(&self.target)?;
+        let mut route = context.store.find_route(&self.name)?;
         certified(context.store, &mut route)?;
         Ok(route)
     }
 }
 
 pub(crate) struct Remove {
-    pub target: String,
+    pub name: String,
 }
 
 impl Request for Remove {
     type Reply = Route;
 
     fn run(self, context: Context<'_>) -> Result<Route> {
-        Ok(context.store.remove_route(&self.target)?)
+        Ok(context.store.remove_route(&self.name)?)
     }
 }
 
@@ -188,12 +188,12 @@ impl Request for CreateKey {
     type Reply = CreatedKey;
 
     fn request_id(&self) -> Option<RequestId> {
-        Some(self.request.request)
+        Some(self.request.request_id)
     }
 
     fn run(self, context: Context<'_>) -> Result<CreatedKey> {
         let edge::CreateKey {
-            request,
+            request_id,
             name,
             grant,
         } = self.request;
@@ -208,20 +208,20 @@ impl Request for CreateKey {
         };
         context
             .store
-            .create_api_key(request, &key, &secret_digest(&secret))?;
+            .create_api_key(request_id, &key, &secret_digest(&secret))?;
         Ok(CreatedKey { key, secret })
     }
 }
 
 pub(crate) struct RemoveKey {
-    pub target: String,
+    pub name: String,
 }
 
 impl Request for RemoveKey {
     type Reply = ApiKey;
 
     fn run(self, context: Context<'_>) -> Result<ApiKey> {
-        Ok(context.store.remove_api_key(&self.target)?)
+        Ok(context.store.remove_api_key(&self.name)?)
     }
 }
 

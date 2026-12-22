@@ -3,7 +3,10 @@ mod grants;
 use std::{mem, num::NonZeroU64};
 
 use capsid_core::Category;
-use capsid_database::{Resource, Result, StoreError, records};
+use capsid_database::{
+    Resource, Result, StoreError,
+    records::{self, Page},
+};
 use capsid_egress::access::{Definition, Entry, Policy};
 use capsid_model::{EgressPolicy, NAME, PolicyReference, ProjectId, RequestId, Valid, Validate};
 use rusqlite::{Connection, params};
@@ -21,16 +24,16 @@ const CURRENT: &str = "
     JOIN egress_revisions r ON c.id = r.id AND c.revision = r.revision
     WHERE c.name = ?1 AND c.project = ?2";
 
-const ENTRIES: &str = concat!(
+const PAGE: &str = concat!(
     "
-    SELECT r.record FROM egress_catalog c
+    SELECT c.id, r.record FROM egress_catalog c
     JOIN egress_revisions r ON c.id = r.id AND c.revision = r.revision
-    WHERE c.name IS NOT NULL AND (?1 IS NULL OR c.name > ?1)
+    WHERE c.name IS NOT NULL
+        AND (?2 IS NULL OR c.id > ?2)
         AND (",
-    in_scope!("c.project", "?2"),
+    in_scope!("c.project", "?1"),
     ")
-    ORDER BY c.name
-    LIMIT 64"
+    ORDER BY c.id"
 );
 
 const SECRET_REVISION_EXISTS: &str = "
@@ -199,8 +202,8 @@ fn previous(
 }
 
 impl ControllerStore {
-    pub fn list_egress_entries(&self, after: Option<&str>) -> Result<Vec<Entry>> {
-        records::list(&self.connection, ENTRIES, params![after, self.scope.glob()])
+    pub fn page_egress(&self, after: Option<&str>) -> Result<Page<Entry>> {
+        records::page(&self.connection, PAGE, params![self.scope.glob(), after])
     }
 
     pub fn put_egress(

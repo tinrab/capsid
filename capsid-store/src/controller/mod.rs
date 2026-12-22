@@ -76,6 +76,7 @@ pub use access::{Holder, Reach, Resolved};
 pub use activity::Filter;
 pub use admission::PathHook;
 pub use autoscale::Scaled;
+pub use bundles::RemovedBundle;
 pub use certificates::{AcmePlan, Due, Ordered, Renewal};
 pub use children::{Child, ChildDefinition, Parent};
 pub use dispatch::RecoveryOwnership;

@@ -25,14 +25,14 @@ impl Request for Put {
 }
 
 pub(crate) struct Remove {
-    pub target: String,
+    pub name: String,
 }
 
 impl Request for Remove {
     type Reply = SharedAddress;
 
     fn run(self, context: Context<'_>) -> Result<SharedAddress> {
-        Ok(context.store.remove_address(&self.target)?)
+        Ok(context.store.remove_address(&self.name)?)
     }
 }
 
@@ -49,14 +49,14 @@ impl Request for List {
 }
 
 pub(crate) struct Get {
-    pub target: String,
+    pub name: String,
 }
 
 impl Request for Get {
     type Reply = AddressInspection;
 
     fn run(self, context: Context<'_>) -> Result<AddressInspection> {
-        let address = context.store.find_address(&self.target)?;
+        let address = context.store.find_address(&self.name)?;
         Ok(Reported::load(context.root, context.store)?
             .addresses(context.store)?
             .inspect(&address))

@@ -251,7 +251,7 @@ async fn class(command: ClassCommand, client: &Client, output: Output) -> Result
                 spec: read_definition(&file)?,
                 request_id: request.announce("durable class change", output),
             };
-            let path = route::durable_class_update(&target);
+            let path = route::durable_class(&target);
             let class: DurableClass = client.post(&path, &request).await?;
             show_class(&class, output)?;
         }

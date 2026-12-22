@@ -210,7 +210,6 @@ routes! {
         BACKUP_REMOVE, backup_remove = "/v1/backups/{target}/remove" (target);
 
         NETWORK, network = "/v1/networks/{target}" (target);
-        NETWORK_STATUS, network_status = "/v1/networks/{target}/status" (target);
         NETWORK_REMOVE, network_remove = "/v1/networks/{target}/remove" (target);
         NETWORK_SHARE, network_share = "/v1/networks/{target}/share" (target);
 
@@ -244,7 +243,6 @@ routes! {
         FUNCTION_MESSAGES, function_messages = "/v1/functions/{target}/messages" (target);
         CALL, call = "/v1/calls/{target}" (target);
         POOL, pool = "/v1/pools/{target}" (target);
-        POOL_MUTATE, pool_mutate = "/v1/pools/{target}/mutate" (target);
         POOL_CLAIM, pool_claim = "/v1/pools/{target}/claim" (target);
         CLAIM, claim = "/v1/pool-claims/{target}" (target);
         CLAIM_CANCEL, claim_cancel = "/v1/pool-claims/{target}/cancel" (target);
@@ -252,7 +250,6 @@ routes! {
         CLAIM_RELEASE, claim_release = "/v1/pool-claims/{target}/release" (target);
 
         DURABLE_CLASS, durable_class = "/v1/durable-classes/{target}" (target);
-        DURABLE_CLASS_UPDATE, durable_class_update = "/v1/durable-classes/{target}/update" (target);
         DURABLE_CLASS_REMOVE, durable_class_remove = "/v1/durable-classes/{target}/remove" (target);
         DURABLE_CLASS_SHARDS, durable_class_shards = "/v1/durable-classes/{target}/shards" (target);
         DURABLES, durables = "/v1/durable-classes/{target}/durables" (target);

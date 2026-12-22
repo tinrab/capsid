@@ -546,7 +546,7 @@ class App:
         except NotFound:
             request(client, "POST", "/durable-classes", body)
             return
-        request(client, "POST", f"/durable-classes/{spec['name']}/update", body)
+        request(client, "POST", f"/durable-classes/{spec['name']}", body)
 
     def _deploy(self, function):
         running = function.running

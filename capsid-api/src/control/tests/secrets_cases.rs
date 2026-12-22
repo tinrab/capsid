@@ -279,14 +279,15 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     assert_eq!(kept.sink, Some(sink("a.example")));
     world.core.store.set_scope(scope);
     cases.covered.insert(route::LOG_SINK);
-    let logout = dispatch(
-        registry_logins::Remove {
-            registry: "registry.example".into(),
-        },
-        &mut world.core,
-    )?;
-    assert!(!logout.removed);
-    cases.covered.insert(route::REGISTRY_LOGOUT);
+    cases.hidden(
+        &[route::REGISTRY_LOGOUT],
+        dispatch(
+            registry_logins::Remove {
+                registry: "registry.example".into(),
+            },
+            &mut world.core,
+        ),
+    );
     cases.empty(&[route::LEDGERS], dispatch(ledgers::List, &mut world.core))?;
     cases.empty(&[route::SCRIPTS], dispatch(scripts::List, &mut world.core))?;
     let hello = || "hello".to_owned();
@@ -372,7 +373,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     );
     cases.empty(
         &[route::EGRESS],
-        dispatch(egress::List { after: None }, &mut world.core),
+        dispatch(egress::List { after: None }, &mut world.core).map(|page| page.records),
     )?;
     cases.hidden(
         &[route::EGRESS_NAME],

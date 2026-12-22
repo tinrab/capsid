@@ -354,12 +354,7 @@ pub(crate) fn routes() -> Routes {
         .route(
             route::DURABLE_CLASS,
             record(ObjectKind::Durable),
-            get(inspect_class),
-        )
-        .route(
-            route::DURABLE_CLASS_UPDATE,
-            record(ObjectKind::Durable),
-            post(update_class),
+            get(inspect_class).post(update_class),
         )
         .route(
             route::DURABLE_CLASS_REMOVE,

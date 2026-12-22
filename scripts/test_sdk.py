@@ -577,7 +577,7 @@ class Daemon:
             files[operation["to"]] = files.pop(operation["from"])
         return done
 
-    def durable_class(self, parts, body):
+    def durable_class(self, method, parts, body):
         if len(parts) == 1:
             self.classes[body["spec"]["name"]] = body["spec"]
             return 200, body["spec"]
@@ -585,10 +585,10 @@ class Daemon:
         if name not in self.classes:
             return missing("durable class")
         if len(parts) == 2:
+            if method == "POST":
+                self.classes[name] = body["spec"]
             return 200, {"spec": self.classes[name]}
-        if parts[2] == "update":
-            self.classes[name] = body["spec"]
-        elif parts[2] == "remove":
+        if parts[2] == "remove":
             self.removed_classes.append(self.classes.pop(name))
         elif parts[2] == "durables":
             return 200, []
@@ -607,7 +607,7 @@ class Daemon:
         if parts[0] == "instances" and parts[-1] == "fs":
             return self.file_operation(body["operation"])
         if parts[0] == "durable-classes":
-            return self.durable_class(parts, body)
+            return self.durable_class(method, parts, body)
         if path == "functions":
             name = body["spec"]["name"]
             self.functions[name] = {"id": str(uuid.uuid4()), **body}

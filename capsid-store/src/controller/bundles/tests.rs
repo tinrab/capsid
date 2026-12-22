@@ -15,7 +15,9 @@ fn test_pushed_bundles_are_recorded_once_and_removed_by_id() -> Result {
     store.record_bundle(&bundle)?;
     assert_eq!(store.list_bundles()?, vec![bundle.clone()]);
 
-    assert!(!store.remove_bundle(&bundle.id)?);
+    let removed = store.remove_bundle(&bundle.id)?;
+    assert_eq!(removed.bundle, bundle);
+    assert!(!removed.held);
     assert_eq!(store.list_bundles()?, []);
     assert!(matches!(
         store.remove_bundle(&bundle.id),
@@ -46,7 +48,7 @@ fn test_a_bundle_is_referenced_per_project_and_its_content_outlives_one_removal(
     store.set_scope(Scope::Project(team));
     assert_eq!(store.list_bundles()?, []);
     store.record_bundle(&bundle)?;
-    assert!(store.remove_bundle(&bundle.id)?);
+    assert!(store.remove_bundle(&bundle.id)?.held);
     store.set_scope(Scope::All);
     assert_eq!(store.list_bundles()?, vec![bundle]);
     Ok(())

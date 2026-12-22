@@ -509,12 +509,6 @@ pub struct RegistryLogoutRequest {
     pub registry: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct RegistryLogout {
-    pub removed: bool,
-}
-
 // What a daemon has of an uploaded artifact, and until when the transfer
 // keeps it.
 #[derive(Debug, Clone, Serialize, Deserialize)]

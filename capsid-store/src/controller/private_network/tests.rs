@@ -514,11 +514,7 @@ fn test_workload_declarations_pin_networks_before_launch_and_reject_unknown_refe
             .network,
         network.id
     );
-    assert!(
-        store
-            .remove_private_network("app", RequestId::new(), UnixMillis::now())
-            .is_err()
-    );
+    assert!(store.remove_private_network("app").is_err());
     Ok(())
 }
 
@@ -527,7 +523,6 @@ fn test_catalogue_reopens_and_replays_without_reusing_names() -> Result {
     let dir = tempfile::tempdir()?;
     let path = StateRoot::new(dir.path()).controller_db();
     let create = RequestId::new();
-    let remove = RequestId::new();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let first = store.create_private_network(create, Valid::create(spec()?)?, UnixMillis::now())?;
     drop(store);
@@ -553,7 +548,7 @@ fn test_catalogue_reopens_and_replays_without_reusing_names() -> Result {
             .create_private_network(RequestId::new(), Valid::create(spec()?)?, UnixMillis::now())
             .is_err()
     );
-    store.remove_private_network("app", remove, UnixMillis::now())?;
+    store.remove_private_network("app")?;
     let second = store.create_private_network(
         RequestId::new(),
         Valid::create(spec()?)?,
@@ -561,14 +556,6 @@ fn test_catalogue_reopens_and_replays_without_reusing_names() -> Result {
     )?;
     assert_ne!(first.id, second.id);
     assert_ne!(first.services[0].id, second.services[0].id);
-    assert_eq!(
-        store.remove_private_network("app", remove, UnixMillis::now())?,
-        first
-    );
-    assert_eq!(
-        store.remove_private_network(first.id, remove, UnixMillis::now())?,
-        first
-    );
     assert_eq!(store.find_private_network("app")?, second);
     assert_eq!(
         store.create_private_network(create, Valid::create(spec()?)?, UnixMillis::now())?,
@@ -641,11 +628,7 @@ fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_bl
         attachment.provide = vec!["db:5432".parse()?];
     }
     store.create_instance(new_instance(RequestId::new(), instance))?;
-    assert!(
-        store
-            .remove_private_network("app", RequestId::new(), UnixMillis::now())
-            .is_err()
-    );
+    assert!(store.remove_private_network("app").is_err());
     Ok(())
 }
 
@@ -1019,11 +1002,7 @@ fn test_a_network_below_reaches_a_shared_service_at_its_own_address() -> Result 
     assert_eq!(serve.callers.len(), 1);
 
     store.set_scope(Scope::Project(team));
-    assert!(
-        store
-            .remove_private_network("team", RequestId::new(), UnixMillis::now())
-            .is_err()
-    );
+    assert!(store.remove_private_network("team").is_err());
     store.share_private_service("team", &"db".parse()?, false)?;
     store.set_scope(Scope::Project(app));
     assert_eq!(backends(&store, &request)?, []);

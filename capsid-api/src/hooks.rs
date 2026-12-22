@@ -12,7 +12,7 @@ use capsid_model::{
 
 use crate::{
     ApiState,
-    access::{Routes, collection},
+    access::{Routes, collection, record},
     control::hooks as control,
 };
 
@@ -35,10 +35,6 @@ async fn remove(state: ApiState, Path(name): Path<String>) -> Result<Json<Hook>>
 pub(crate) fn routes() -> Routes {
     Routes::new()
         .route(route::HOOKS, collection(ObjectKind::Hook), get(list))
-        .route(route::HOOK, collection(ObjectKind::Hook), post(put))
-        .route(
-            route::HOOK_REMOVE,
-            collection(ObjectKind::Hook),
-            post(remove),
-        )
+        .route(route::HOOK, record(ObjectKind::Hook), post(put))
+        .route(route::HOOK_REMOVE, record(ObjectKind::Hook), post(remove))
 }

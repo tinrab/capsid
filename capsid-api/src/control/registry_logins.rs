@@ -1,19 +1,16 @@
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
-use capsid_model::{
-    RegistryReference, Valid,
-    api::{RegistryLogin, RegistryLogout},
-};
+use capsid_model::{RegistryReference, Valid, api::RegistryLogin};
 
 fn normalize(registry: &str) -> Result<String> {
-    let invalid = || Error::invalid("invalid registry host");
+    const INVALID: &str = "invalid registry host";
     if registry.is_empty() || registry.contains(['/', '@']) {
-        return Err(invalid());
+        return Err(Error::invalid(INVALID));
     }
 
     let reference: RegistryReference = format!("{registry}/capsid/login:latest")
         .parse()
-        .map_err(|_| invalid())?;
+        .map_err(|error| Error::invalid(INVALID).with_source(error))?;
     Ok(reference.registry().to_owned())
 }
 
@@ -48,13 +45,11 @@ pub(crate) struct Remove {
 }
 
 impl Request for Remove {
-    type Reply = RegistryLogout;
+    type Reply = RegistryLogin;
 
-    fn run(self, context: Context<'_>) -> Result<RegistryLogout> {
-        Ok(RegistryLogout {
-            removed: context
-                .store
-                .remove_registry_login(&normalize(&self.registry)?)?,
-        })
+    fn run(self, context: Context<'_>) -> Result<RegistryLogin> {
+        Ok(context
+            .store
+            .remove_registry_login(&normalize(&self.registry)?)?)
     }
 }

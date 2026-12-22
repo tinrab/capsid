@@ -86,7 +86,7 @@ pub(crate) fn routes() -> Routes {
         .route(
             route::SECRET,
             record(ObjectKind::Secret),
-            get(inspect).post(put),
+            get(inspect).put(put),
         )
         .route(
             route::SECRET_REMOVE,

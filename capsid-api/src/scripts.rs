@@ -166,7 +166,7 @@ pub(crate) fn routes() -> Routes {
         .route(
             route::SCRIPT_HOST,
             collection(ObjectKind::Script),
-            get(host).put(set_host),
+            get(host).post(set_host),
         )
         .route(route::SCRIPT, record(ObjectKind::Script), get(inspect))
         .route(

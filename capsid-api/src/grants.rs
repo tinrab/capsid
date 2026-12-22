@@ -1,6 +1,7 @@
 use axum::{
     Json,
     extract::{Path, Query},
+    http::StatusCode,
     routing::{get, post},
 };
 use capsid_error::Result;
@@ -30,9 +31,10 @@ async fn grant(state: ApiState, Json(request): Json<GrantRequest>) -> Result<Jso
     state.reply(control::Grant { caller, request }).await
 }
 
-async fn revoke(state: ApiState, Json(request): Json<RevokeRequest>) -> Result<Json<()>> {
+async fn revoke(state: ApiState, Json(request): Json<RevokeRequest>) -> Result<StatusCode> {
     let caller = state.caller()?.clone();
-    state.reply(control::Revoke { caller, request }).await
+    state.call(control::Revoke { caller, request }).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn roles(state: ApiState, Query(query): Query<OwnerQuery>) -> Result<Json<Vec<Role>>> {
@@ -62,6 +64,7 @@ async fn role(
 
 async fn put_role(
     state: ApiState,
+    Path(name): Path<String>,
     Query(query): Query<OwnerQuery>,
     Json(request): Json<PutRoleRequest>,
 ) -> Result<Json<Role>> {
@@ -70,6 +73,7 @@ async fn put_role(
         .reply(control::PutRole {
             caller,
             owner: query.owner,
+            name,
             request,
         })
         .await
@@ -96,11 +100,7 @@ pub(crate) fn routes() -> Routes {
     Routes::new()
         .route(route::ACCESS, Access::Authenticated, get(list).post(grant))
         .route(route::ACCESS_REVOKE, Access::Authenticated, post(revoke))
-        .route(
-            route::ROLES,
-            Access::Authenticated,
-            get(roles).post(put_role),
-        )
-        .route(route::ROLE, Access::Authenticated, get(role))
+        .route(route::ROLES, Access::Authenticated, get(roles))
+        .route(route::ROLE, Access::Authenticated, get(role).post(put_role))
         .route(route::ROLE_REMOVE, Access::Authenticated, post(remove_role))
 }

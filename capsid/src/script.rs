@@ -612,9 +612,7 @@ async fn host(client: &Client, args: HostArgs, output: Output) -> Result<()> {
         let mut settings = status.settings.clone();
         args.apply(client, &mut settings).await?;
         settings.validate()?;
-        status = client
-            .put_bytes(route::SCRIPT_HOST, serde_json::to_vec(&settings)?)
-            .await?;
+        status = client.post(route::SCRIPT_HOST, &settings).await?;
     }
 
     output.show(&status, |out| describe_host(out, &status))?;

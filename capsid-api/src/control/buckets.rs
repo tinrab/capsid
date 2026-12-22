@@ -1,5 +1,5 @@
 use capsid_controller::{Context, Request};
-use capsid_error::Result;
+use capsid_error::{Error, Result};
 use capsid_model::{
     NodeId, RequestId,
     bucket::{
@@ -60,21 +60,13 @@ impl Request for Get {
 
 pub(crate) struct Remove {
     pub target: String,
-
-    pub request_id: RequestId,
 }
 
 impl Request for Remove {
     type Reply = Bucket;
 
-    fn request_id(&self) -> Option<RequestId> {
-        Some(self.request_id)
-    }
-
     fn run(self, context: Context<'_>) -> Result<Bucket> {
-        Ok(context
-            .store
-            .remove_bucket(&self.target, self.request_id, context.wall)?)
+        Ok(context.store.remove_bucket(&self.target)?)
     }
 }
 
@@ -179,12 +171,13 @@ pub(crate) struct Delete {
 }
 
 impl Request for Delete {
-    type Reply = Option<Object>;
+    type Reply = Object;
 
-    fn run(self, context: Context<'_>) -> Result<Option<Object>> {
-        Ok(context
+    fn run(self, context: Context<'_>) -> Result<Object> {
+        context
             .store
-            .delete_object(&self.target, &self.key, &self.conditions)?)
+            .delete_object(&self.target, &self.key, &self.conditions)?
+            .ok_or_else(|| Error::not_found(format!("object {} not found", self.key)))
     }
 }
 

@@ -213,6 +213,7 @@ named_enum! {
         Project = "project",
         Token = "token",
         Secret = "secret",
+        RegistryLogin = "registry login",
         Issuer = "issuer",
         Route = "route",
         SharedAddress = "shared address",

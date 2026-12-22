@@ -100,12 +100,11 @@ named::named!(Bucket {
 });
 
 #[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-enum Receipt {
-    Create { name: String, bucket: BucketId },
+#[serde(deny_unknown_fields)]
+struct Receipt {
+    name: String,
 
-    // The whole record, since none is left to read again.
-    Remove { target: String, bucket: Bucket },
+    bucket: BucketId,
 }
 
 // Who a bucket's meters bill.
@@ -337,10 +336,7 @@ impl ControllerStore {
             self.scope,
             RequestKind::Bucket,
             request,
-            |old: Receipt| match old {
-                Receipt::Create { name: old, bucket } if old == name.as_str() => Some(bucket),
-                _ => None,
-            },
+            |old: Receipt| (old.name == name.as_str()).then_some(old.bucket),
         )? {
             return named::find_id(&tx, &bucket);
         }
@@ -360,7 +356,7 @@ impl ControllerStore {
             INSERT_BUCKET,
             params![bucket.id, project, name, records::encode(&bucket)?],
         )?;
-        let receipt = Receipt::Create {
+        let receipt = Receipt {
             name: name.to_string(),
             bucket: bucket.id,
         };
@@ -393,46 +389,13 @@ impl ControllerStore {
 
     // Removes a bucket that nothing binds, with its objects; the controllers
     // sweep the blobs that no other object names.
-    pub fn remove_bucket(
-        &mut self,
-        target: impl Into<Target<BucketId>>,
-        request: RequestId,
-        now: UnixMillis,
-    ) -> Result<Bucket> {
-        let target = target.into();
+    pub fn remove_bucket(&mut self, target: impl Into<Target<BucketId>>) -> Result<Bucket> {
         let tx = self.connection.write()?;
-        if let Some(bucket) = receipts::replay(
-            &tx,
-            self.scope,
-            RequestKind::Bucket,
-            request,
-            |old: Receipt| match old {
-                Receipt::Remove {
-                    target: old,
-                    bucket,
-                } if target.to_string() == old => Some(bucket),
-                _ => None,
-            },
-        )? {
-            return Ok(bucket);
-        }
-
-        let bucket: Bucket = named::find_named(&tx, self.scope, &target)?;
+        let bucket: Bucket = named::find_named(&tx, self.scope, target)?;
         bindings::ensure_unused(&tx, bucket.project, Bound::Bucket(bucket.id))?;
         ledgers::check_bucket_unkept(&tx, &bucket)?;
         records::execute(&tx, DELETE_OBJECTS, [bucket.id])?;
         records::execute(&tx, DELETE_BUCKET, [bucket.id])?;
-        receipts::insert(
-            &tx,
-            self.scope,
-            RequestKind::Bucket,
-            request,
-            &Receipt::Remove {
-                target: target.to_string(),
-                bucket: bucket.clone(),
-            },
-            now,
-        )?;
         measures::forget(&tx, &bucket.id.to_string())?;
         tx.commit()?;
         Ok(bucket)

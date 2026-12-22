@@ -1,4 +1,5 @@
 use capsid_controller::{Context, Request};
+use capsid_database::records::Page;
 use capsid_egress::{
     access::{Entry, PutRequest, RemoveRequest},
     grants::{Grant, Inspection, OperationFilter, OperationPage},
@@ -7,6 +8,8 @@ use capsid_error::{Error, Result};
 use capsid_model::{EgressGrantId, IdempotentRequest, PolicyReference, RequestId, Valid};
 
 pub(crate) struct Put {
+    pub name: String,
+
     pub request: PutRequest,
 }
 
@@ -20,14 +23,13 @@ impl Request for Put {
     fn run(self, context: Context<'_>) -> Result<Entry> {
         let PutRequest {
             request_id,
-            name,
             expected,
             definition,
         } = self.request;
         let definition = Valid::create(definition)?;
         Ok(context
             .store
-            .put_egress(request_id, &name, expected, definition)?)
+            .put_egress(request_id, &self.name, expected, definition)?)
     }
 }
 
@@ -54,10 +56,10 @@ pub(crate) struct List {
 }
 
 impl Request for List {
-    type Reply = Vec<Entry>;
+    type Reply = Page<Entry>;
 
-    fn run(self, context: Context<'_>) -> Result<Vec<Entry>> {
-        Ok(context.store.list_egress_entries(self.after.as_deref())?)
+    fn run(self, context: Context<'_>) -> Result<Page<Entry>> {
+        Ok(context.store.page_egress(self.after.as_deref())?)
     }
 }
 

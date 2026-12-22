@@ -9,7 +9,7 @@ use capsid_model::{
     RequestId, Selector,
     api::route,
     private_network::{
-        Attachment, CreateRequest, DnsLabel, Import, Network, NetworkSpec, ServicePort,
+        Attachment, CreateRequest, DnsLabel, Import, Inspection, Network, NetworkSpec, ServicePort,
     },
 };
 
@@ -159,7 +159,8 @@ fn same_services(network: &Network, provided: &[ServicePort], imports: &[Import]
 // The instance's network, if it has one.
 pub(crate) async fn find_network(client: &Client) -> Result<Option<Network>> {
     let selector: Selector = NETWORK.parse()?;
-    Ok(client.find(&route::network(&selector)).await?)
+    let found: Option<Inspection> = client.find(&route::network(&selector)).await?;
+    Ok(found.map(|found| found.network))
 }
 
 // The copy's network, with the services of `source` at the same addresses.

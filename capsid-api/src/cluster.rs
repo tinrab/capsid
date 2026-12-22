@@ -135,8 +135,8 @@ async fn addresses(state: ApiState) -> Result<Json<Vec<AddressInspection>>> {
     state.reply(addresses::List).await
 }
 
-async fn address(state: ApiState, Path(target): Path<String>) -> Result<Json<AddressInspection>> {
-    state.reply(addresses::Get { target }).await
+async fn address(state: ApiState, Path(name): Path<String>) -> Result<Json<AddressInspection>> {
+    state.reply(addresses::Get { name }).await
 }
 
 async fn put_address(
@@ -147,11 +147,8 @@ async fn put_address(
     state.reply(addresses::Put { name, wanted }).await
 }
 
-async fn remove_address(
-    state: ApiState,
-    Path(target): Path<String>,
-) -> Result<Json<SharedAddress>> {
-    state.reply(addresses::Remove { target }).await
+async fn remove_address(state: ApiState, Path(name): Path<String>) -> Result<Json<SharedAddress>> {
+    state.reply(addresses::Remove { name }).await
 }
 
 async fn withdraw_gpu(

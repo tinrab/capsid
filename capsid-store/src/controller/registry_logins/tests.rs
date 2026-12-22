@@ -37,7 +37,14 @@ fn test_a_project_keeps_a_limited_number_of_logins_and_can_change_each() -> Resu
         Err(Category::QuotaExceeded)
     );
     store.put_registry_login(&first)?;
-    assert!(store.remove_registry_login("r0.example")?);
+    assert_eq!(
+        store.remove_registry_login("r0.example")?,
+        login("r0.example")?.into_inner()
+    );
+    assert!(matches!(
+        store.remove_registry_login("r0.example"),
+        Err(ref error) if error.is_not_found()
+    ));
     store.put_registry_login(&login("more.example")?)?;
     Ok(())
 }

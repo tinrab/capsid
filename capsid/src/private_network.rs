@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, process::ExitCode};
 use capsid_client::Client;
 use capsid_error::Result;
 use capsid_model::{
-    IdempotentRequest, Selector, Validate,
+    Selector, Validate,
     api::route,
     private_network::{
         CreateRequest, DnsLabel, HolderName, Import, Inspection, Network, NetworkSpec,
@@ -60,12 +60,7 @@ pub(crate) enum Command {
 
     Inspect(TargetArgs),
 
-    Rm {
-        target: Selector,
-
-        #[command(flatten)]
-        request: RequestArgs,
-    },
+    Rm(TargetArgs),
 
     #[command(
         about = "Let networks in the projects below import a service of a network, or no longer"
@@ -94,8 +89,8 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         } => {
             let spec = match like {
                 Some(source) => {
-                    let source: Network = client.get(&route::network(&source)).await?;
-                    NetworkSpec::like(name, &source)
+                    let source: Inspection = client.get(&route::network(&source)).await?;
+                    NetworkSpec::like(name, &source.network)
                 }
                 None => NetworkSpec {
                     name,
@@ -125,7 +120,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             return Ok(ExitCode::SUCCESS);
         }
         Command::Inspect(args) => {
-            let path = route::network_status(&args.target);
+            let path = route::network(&args.target);
             let network: Inspection = client.get(&path).await?;
             output.describe(&network)?;
             return Ok(ExitCode::SUCCESS);
@@ -143,12 +138,10 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 .post(&route::network_share(&target), &request)
                 .await?
         }
-        Command::Rm { target, request } => {
-            let path = route::network_remove(&target);
-            let request = IdempotentRequest {
-                request_id: request.announce("network removal", output),
-            };
-            client.post(&path, &request).await?
+        Command::Rm(args) => {
+            client
+                .post_empty(&route::network_remove(&args.target))
+                .await?
         }
     };
     output.describe(&network)?;

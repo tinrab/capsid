@@ -19,6 +19,7 @@ use capsid_model::{
     image::PushReceipt,
 };
 use capsid_protocol::ContentDigest;
+use capsid_store::RemovedBundle;
 use tokio::{fs, task};
 
 use crate::{
@@ -115,14 +116,16 @@ async fn list(state: ApiState) -> Result<Json<Vec<Bundle>>> {
 }
 
 // Other controllers delete their copies when their sweep finds no record.
-async fn remove(state: ApiState, Path(id): Path<ContentDigest>) -> Result<Json<ContentDigest>> {
-    let held = state.call(control::Remove { id: id.clone() }).await?;
+async fn remove(state: ApiState, Path(id): Path<ContentDigest>) -> Result<Json<Bundle>> {
+    let RemovedBundle {
+        bundle: removed,
+        held,
+    } = state.call(control::Remove { id: id.clone() }).await?;
     if !held {
         let root = Arc::clone(&state.root);
-        let removed = id.clone();
-        task::spawn_blocking(move || bundle::remove(&root, &removed)).await??;
+        task::spawn_blocking(move || bundle::remove(&root, &id)).await??;
     }
-    Ok(Json(id))
+    Ok(Json(removed))
 }
 
 pub(crate) fn routes() -> Routes {

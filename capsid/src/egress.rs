@@ -63,10 +63,7 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
-    Ls {
-        #[arg(long)]
-        after: Option<String>,
-    },
+    Ls,
 
     #[command(about = "Show an egress entry, by name or as ID:REVISION for one revision")]
     Inspect {
@@ -120,7 +117,10 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             expect,
             request,
         } => put(client, name, file, expect, request, output).await?,
-        Command::Ls { after } => list(client, after, output).await?,
+        Command::Ls => {
+            let entries: Vec<Entry> = client.list(route::EGRESS).await?;
+            output.describe(&entries)?;
+        }
         Command::Inspect { entry } => {
             let entry: Entry = client.get(&route::egress_policy(&entry)).await?;
             output.describe(&entry)?;
@@ -145,13 +145,6 @@ async fn remove(
     Ok(())
 }
 
-async fn list(client: &Client, after: Option<String>, output: Output) -> Result<()> {
-    let query = Query::new(route::EGRESS).with_some("after", after);
-    let entries: Vec<Entry> = client.get(&query.into_path()).await?;
-    output.describe(&entries)?;
-    Ok(())
-}
-
 async fn put(
     client: &Client,
     name: String,
@@ -167,11 +160,10 @@ async fn put(
     definition.validate()?;
     let request = PutRequest {
         request_id: request.announce("egress", output),
-        name,
         expected: expect,
         definition,
     };
-    let entry: Entry = client.post(route::EGRESS, &request).await?;
+    let entry: Entry = client.post(&route::egress_name(&name), &request).await?;
     output.describe(&entry)?;
     Ok(())
 }

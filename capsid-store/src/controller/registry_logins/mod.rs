@@ -15,8 +15,9 @@ const PUT_REGISTRY_LOGIN: &str = "
     INSERT INTO registry_logins (project, registry, username, secret) VALUES (?1, ?2, ?3, ?4)
     ON CONFLICT(project, registry) DO UPDATE SET username = excluded.username, secret = excluded.secret";
 
-const DELETE_REGISTRY_LOGIN: &str =
-    "DELETE FROM registry_logins WHERE project = ?1 AND registry = ?2";
+const DELETE_REGISTRY_LOGIN: &str = "
+    DELETE FROM registry_logins WHERE project = ?1 AND registry = ?2
+    RETURNING registry, username, secret";
 
 const COUNT_REGISTRY_LOGINS: &str = "SELECT COUNT(*) FROM registry_logins WHERE project = ?1";
 
@@ -84,12 +85,18 @@ impl ControllerStore {
         tx.commit()
     }
 
-    pub fn remove_registry_login(&mut self, registry: &str) -> Result<bool> {
+    pub fn remove_registry_login(&mut self, registry: &str) -> Result<RegistryLogin> {
         let project = self.project();
         let tx = self.connection.write()?;
-        let removed = records::execute(&tx, DELETE_REGISTRY_LOGIN, params![project, registry])?;
+        let removed = records::row(
+            &tx,
+            DELETE_REGISTRY_LOGIN,
+            params![project, registry],
+            read_login,
+        )?
+        .ok_or_else(|| StoreError::missing(Resource::RegistryLogin, registry.to_owned()))?;
         tx.commit()?;
-        Ok(removed > 0)
+        Ok(removed)
     }
 
     pub fn list_registry_logins(&self) -> Result<Vec<RegistryLogin>> {

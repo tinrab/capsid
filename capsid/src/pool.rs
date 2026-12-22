@@ -352,7 +352,7 @@ async fn change(
         request_id: request.announce("pool", output),
         change,
     };
-    let path = route::pool_mutate(target);
+    let path = route::pool(target);
     let result: Pool = client.post(&path, &request).await?;
     output.describe(&result)?;
     Ok(())

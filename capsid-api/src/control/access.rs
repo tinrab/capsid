@@ -1,7 +1,7 @@
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    RequestId, Valid,
+    NAME, RequestId, Valid,
     access::{
         AccessQuery, Action, GrantRequest, Object, ObjectKind, ObjectTarget, PutRoleRequest,
         Relationship, RevokeRequest, Role, SubjectTarget, Verb,
@@ -206,6 +206,8 @@ pub(crate) struct PutRole {
 
     pub owner: Option<String>,
 
+    pub name: String,
+
     pub request: PutRoleRequest,
 }
 
@@ -213,10 +215,11 @@ impl Request for PutRole {
     type Reply = Role;
 
     fn run(self, context: Context<'_>) -> Result<Role> {
+        NAME.validate(&self.name)?;
         let request = Valid::create(self.request)?.into_inner();
         let owner = owner_for(&context, &self.caller, self.owner.as_deref(), ROLE_WRITE)?;
         let role = Role {
-            name: request.name,
+            name: self.name,
             owner,
             actions: request.actions,
             built_in: false,

@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
     fs::{self, File},
-    io::{self, Read, Seek, SeekFrom, Write as _},
+    io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -13,8 +13,8 @@ use capsid_model::{
     api::route,
     bucket::{
         Bucket, Conditions, CopyObject, CopyRequest, CreateRequest, DEFAULT_CONTENT_TYPE,
-        Inspection, ListQuery, Listing, NoneMatch, Object, PIECE_BYTES, PutRequest, RemoveRequest,
-        Write, etag, parse_etag,
+        Inspection, ListQuery, Listing, NoneMatch, Object, PIECE_BYTES, PutRequest, Write, etag,
+        parse_etag,
     },
 };
 use capsid_protocol::ContentDigest;
@@ -81,9 +81,6 @@ pub(crate) enum Command {
 
         #[command(flatten)]
         confirm: ConfirmArgs,
-
-        #[command(flatten)]
-        request: RequestArgs,
     },
 
     #[command(subcommand, about = "Work with the objects of a bucket")]
@@ -198,17 +195,10 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let found: Inspection = client.get(&route::bucket(&args.target)).await?;
             output.describe(&found)?;
         }
-        Command::Rm {
-            target,
-            confirm,
-            request,
-        } => {
+        Command::Rm { target, confirm } => {
             confirm.require("the bucket and every object in it")?;
-            let request = RemoveRequest {
-                request_id: request.announce("bucket removal", output),
-            };
             let path = route::bucket_remove(&target);
-            let bucket: Bucket = client.post(&path, &request).await?;
+            let bucket: Bucket = client.post_empty(&path).await?;
             output.line(&bucket, &bucket.name)?;
         }
         Command::Object(command) => run_object(command, client, output).await?,
@@ -288,11 +278,8 @@ async fn run_object(command: ObjectCommand, client: &Client, output: Output) -> 
             if_match,
         } => {
             let query = keyed(route::bucket_objects(&bucket), &key).with_some("if_match", if_match);
-            let deleted: Option<Object> = client.delete(&query.into_path()).await?;
-            output.show(&deleted, |out| match &deleted {
-                Some(object) => writeln!(out, "{}", object.key),
-                None => Ok(()),
-            })?;
+            let deleted: Object = client.delete(&query.into_path()).await?;
+            output.line(&deleted, &deleted.key)?;
         }
         ObjectCommand::Ls {
             bucket,

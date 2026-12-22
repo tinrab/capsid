@@ -4,6 +4,7 @@ use axum::{
     Json,
     extract::{DefaultBodyLimit, Path},
     handler::Handler as _,
+    http::StatusCode,
     routing::{get, post},
 };
 use capsid_core::millis;
@@ -186,34 +187,36 @@ async fn cancel(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<CancelRequest>,
-) -> Result<Json<()>> {
+) -> Result<StatusCode> {
     let caller = state.caller()?.clone();
     let control::Found { function, readable } =
         state.call(control::Find { caller, target }).await?;
     state
-        .reply(control::Cancel {
+        .call(control::Cancel {
             function,
             request,
             readable,
         })
-        .await
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn send(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<SendRequest>,
-) -> Result<Json<()>> {
+) -> Result<StatusCode> {
     let caller = state.caller()?.clone();
     let control::Found { function, readable } =
         state.call(control::Find { caller, target }).await?;
     state
-        .reply(control::Send {
+        .call(control::Send {
             function,
             request,
             readable,
         })
-        .await
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn find_call(state: ApiState, Path(call): Path<CallId>) -> Result<Json<Call>> {

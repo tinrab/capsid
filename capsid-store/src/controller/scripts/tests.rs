@@ -401,14 +401,12 @@ fn test_a_deploy_binds_only_existing_buckets_which_it_keeps() -> Result {
     let loaded = store.load_script_version(&Keyring::default(), version.id)?;
     assert_eq!(loaded.buckets.get("FILES"), Some(&files));
     assert!(
-        store
-            .remove_bucket("files", RequestId::new(), UnixMillis::from_ms(1))
-            .is_err(),
+        store.remove_bucket("files").is_err(),
         "a bucket a script binds was removed"
     );
 
     store.remove_script("hello")?;
-    store.remove_bucket("files", RequestId::new(), UnixMillis::from_ms(1))?;
+    store.remove_bucket("files")?;
     Ok(())
 }
 

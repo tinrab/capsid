@@ -70,8 +70,8 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             output.table(&bundles, table)?;
         }
         Command::Rm { bundle } => {
-            let removed: ContentDigest = client.post_empty(&route::bundle_remove(&bundle)).await?;
-            output.show(&removed, |out| writeln!(out, "{removed}"))?;
+            let removed: Bundle = client.post_empty(&route::bundle_remove(&bundle)).await?;
+            output.line(&removed, &removed.id)?;
         }
     }
     Ok(ExitCode::SUCCESS)

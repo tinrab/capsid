@@ -413,11 +413,10 @@ const CONTENTS: &[Content] = &[
         held: held!("buckets", "name", "TRUE"),
         record: Some(record!(Bucket, Bucket, "buckets", "TRUE")),
         purge: |store, purge| {
-            let now = purge.now;
             purge.each(
                 store,
                 ids!("buckets", "id", "TRUE"),
-                |store, id: BucketId, request| store.remove_bucket(id, request, now),
+                |store, id: BucketId, _| store.remove_bucket(id),
             )
         },
     },
@@ -432,11 +431,10 @@ const CONTENTS: &[Content] = &[
             "name IS NOT NULL"
         )),
         purge: |store, purge| {
-            let now = purge.now;
             purge.each(
                 store,
                 ids!("private_networks", "id", "name IS NOT NULL"),
-                |store, id: NetworkId, request| store.remove_private_network(id, request, now),
+                |store, id: NetworkId, _| store.remove_private_network(id),
             )
         },
     },

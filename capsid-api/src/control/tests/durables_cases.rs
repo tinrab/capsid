@@ -28,7 +28,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         ),
     );
     cases.hidden(
-        &[route::DURABLE_CLASS_UPDATE],
+        &[route::DURABLE_CLASS],
         dispatch(
             durables::UpdateClass {
                 target: "chat".into(),

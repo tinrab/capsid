@@ -17,7 +17,7 @@ use capsid_model::{
 
 use crate::{
     ApiState,
-    access::{Access, CLUSTER_WIDE, Routes, collection},
+    access::{Access, CLUSTER_WIDE, Routes, collection, record},
     control::edge as control,
 };
 
@@ -61,13 +61,13 @@ async fn list(state: ApiState) -> Result<Json<Vec<Route>>> {
     Ok(Json(routes))
 }
 
-async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Route>> {
-    let found = state.call(control::Get { target }).await?;
+async fn inspect(state: ApiState, Path(name): Path<String>) -> Result<Json<Route>> {
+    let found = state.call(control::Get { name }).await?;
     Ok(Json(located(&state, found).await))
 }
 
-async fn remove(state: ApiState, Path(target): Path<String>) -> Result<Json<Route>> {
-    state.reply(control::Remove { target }).await
+async fn remove(state: ApiState, Path(name): Path<String>) -> Result<Json<Route>> {
+    state.reply(control::Remove { name }).await
 }
 
 // The link leads to the edge that the cluster reports, never to the port that
@@ -95,8 +95,8 @@ async fn create_key(state: ApiState, Json(request): Json<CreateKey>) -> Result<J
     state.reply(control::CreateKey { request }).await
 }
 
-async fn remove_key(state: ApiState, Path(target): Path<String>) -> Result<Json<ApiKey>> {
-    state.reply(control::RemoveKey { target }).await
+async fn remove_key(state: ApiState, Path(name): Path<String>) -> Result<Json<ApiKey>> {
+    state.reply(control::RemoveKey { name }).await
 }
 
 async fn set_acme(state: ApiState, Json(spec): Json<AcmeSpec>) -> Result<Json<AcmeAccount>> {
@@ -132,12 +132,12 @@ pub(crate) fn routes() -> Routes {
         .route(route::ROUTES, collection(ObjectKind::Route), get(list))
         .route(
             route::EDGE_ROUTE,
-            collection(ObjectKind::Route),
+            record(ObjectKind::Route),
             get(inspect).post(put),
         )
         .route(
             route::EDGE_ROUTE_REMOVE,
-            collection(ObjectKind::Route),
+            record(ObjectKind::Route),
             post(remove),
         )
         .route(route::ROUTE_PASSES, Access::Authenticated, post(open))
@@ -148,7 +148,7 @@ pub(crate) fn routes() -> Routes {
         )
         .route(
             route::API_KEY_REMOVE,
-            collection(ObjectKind::ApiKey),
+            record(ObjectKind::ApiKey),
             post(remove_key),
         )
 }

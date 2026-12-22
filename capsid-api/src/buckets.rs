@@ -18,7 +18,6 @@ use capsid_model::{
     bucket::{
         Bucket, Conditions, CopyRequest, CreateRequest, Inspection, KeyQuery, ListQuery, Listing,
         METADATA_HEADER_PREFIX, NO_HOLDERS, Object, PIECE_BYTES, Piece, PutRequest, Range, Read,
-        RemoveRequest,
     },
 };
 
@@ -49,17 +48,8 @@ async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Ins
     state.reply(control::Get { target }).await
 }
 
-async fn remove(
-    state: ApiState,
-    Path(target): Path<String>,
-    Json(request): Json<RemoveRequest>,
-) -> Result<Json<Bucket>> {
-    state
-        .reply(control::Remove {
-            target,
-            request_id: request.request_id,
-        })
-        .await
+async fn remove(state: ApiState, Path(target): Path<String>) -> Result<Json<Bucket>> {
+    state.reply(control::Remove { target }).await
 }
 
 // Adds a piece of a blob to the first worker that is to hold it and answers
@@ -242,7 +232,7 @@ async fn delete_object(
     state: ApiState,
     Path(target): Path<String>,
     Query(query): Query<KeyQuery>,
-) -> Result<Json<Option<Object>>> {
+) -> Result<Json<Object>> {
     let conditions = Conditions::parse(query.if_match.as_deref(), None)?;
     state
         .reply(control::Delete {

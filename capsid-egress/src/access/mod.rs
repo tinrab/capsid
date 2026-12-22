@@ -148,8 +148,6 @@ impl Destination {
 pub struct PutRequest {
     pub request_id: RequestId,
 
-    pub name: String,
-
     pub expected: Option<PolicyReference>,
 
     pub definition: Definition,

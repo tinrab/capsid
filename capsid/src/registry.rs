@@ -1,8 +1,8 @@
 use std::{io::Write, process::ExitCode};
 
 use capsid_client::Client;
-use capsid_error::{Error, Result};
-use capsid_model::api::{RegistryLogin, RegistryLogout, RegistryLogoutRequest, route};
+use capsid_error::Result;
+use capsid_model::api::{RegistryLogin, RegistryLogoutRequest, route};
 use clap::Subcommand;
 
 use crate::output::{Output, Table};
@@ -48,12 +48,10 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             })?;
         }
         Command::Logout { registry } => {
-            let logout: RegistryLogout = client
+            let login: RegistryLogin = client
                 .post(route::REGISTRY_LOGOUT, &RegistryLogoutRequest { registry })
                 .await?;
-            if !logout.removed {
-                return Err(Error::not_found("no login for this registry"));
-            }
+            output.line(&login, format_args!("logged out of {}", login.registry))?;
         }
         Command::Ls => {
             let logins: Vec<RegistryLogin> = client.get(route::REGISTRY_LOGINS).await?;

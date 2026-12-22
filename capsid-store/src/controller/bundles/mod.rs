@@ -23,7 +23,7 @@ const INSERT_BUNDLE: &str = "
     INSERT INTO bundles (project, id, record) VALUES (?1, ?2, ?3)
     ON CONFLICT(project, id) DO NOTHING";
 
-const DELETE_BUNDLE: &str = "DELETE FROM bundles WHERE project = ?1 AND id = ?2";
+const DELETE_BUNDLE: &str = "DELETE FROM bundles WHERE project = ?1 AND id = ?2 RETURNING record";
 
 const BUNDLE_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM bundles WHERE id = ?1)";
 
@@ -42,6 +42,14 @@ pub(crate) fn check(connection: &Connection, project: ProjectId, mounts: &[Mount
         ensure_held(connection, project, &mount.bundle)?;
     }
     Ok(())
+}
+
+#[derive(Debug)]
+pub struct RemovedBundle {
+    pub bundle: Bundle,
+
+    // Whether another project still holds the content.
+    pub held: bool,
 }
 
 fn ensure_held(connection: &Connection, project: ProjectId, id: &ContentDigest) -> Result<()> {
@@ -87,17 +95,19 @@ impl ControllerStore {
 
     // Removes the project's reference and reports whether another project
     // still holds the content.
-    pub fn remove_bundle(&mut self, id: &ContentDigest) -> Result<bool> {
+    pub fn remove_bundle(&mut self, id: &ContentDigest) -> Result<RemovedBundle> {
         let project = self.project();
         let tx = self.connection.write()?;
-        let removed = records::execute(&tx, DELETE_BUNDLE, params![project, id])?;
-        if removed == 0 {
-            return Err(StoreError::missing(Resource::Bundle, id.to_string()));
-        }
-
+        let bundle = records::find(
+            &tx,
+            DELETE_BUNDLE,
+            params![project, id],
+            Resource::Bundle,
+            id,
+        )?;
         let held = records::exists(&tx, BUNDLE_EXISTS, [id])?;
         tx.commit()?;
-        Ok(held)
+        Ok(RemovedBundle { bundle, held })
     }
 
     pub fn list_bundles(&self) -> Result<Vec<Bundle>> {

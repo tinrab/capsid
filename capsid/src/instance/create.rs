@@ -13,7 +13,7 @@ use capsid_model::{
     dataset, event, gpu, kms,
     ledger::Binding,
     placement::Priority,
-    private_network::{Attachment, Caller, HttpRule, Network, ServicePort},
+    private_network::{Attachment, Caller, HttpRule, Inspection, ServicePort},
     project::parse_mib,
     restart::Policy,
     run::{self, RunResponse, RunStage},
@@ -398,7 +398,7 @@ async fn run_spec(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
     };
     let private_network = match &args.network {
         Some(network) => {
-            let network: Network = client.get(&route::network(network)).await?;
+            let Inspection { network, .. } = client.get(&route::network(network)).await?;
             let attachment = Attachment {
                 network: network.id,
                 provide: args.private_services,
