@@ -416,6 +416,7 @@ impl World {
             data_request,
             Valid::create(volume_spec("data", Filesystem::Ext4))?,
             node(),
+            UnixMillis::now(),
         )?;
         core.store.observe_volume(data.id, volume::State::Ready)?;
         let data = core.store.find_volume(data.id)?;
@@ -583,6 +584,7 @@ impl World {
             RequestId::new(),
             Valid::create(volume_spec("shared", Filesystem::Ext4Quota))?,
             node(),
+            UnixMillis::now(),
         )?;
         core.store.observe_volume(shared.id, volume::State::Ready)?;
         let mut storage_spec = spec("storage");

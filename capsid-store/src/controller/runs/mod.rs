@@ -13,7 +13,6 @@ use capsid_model::{
     run::{self, RunIntent, RunSource, RunStage},
     standby::Saves,
     time::UnixMillis,
-    volume::{Owner, backup::Policy},
 };
 use capsid_placement::{Candidate, Choice};
 use rusqlite::{Connection, params};
@@ -29,7 +28,9 @@ use crate::{
         placement::{self, Placed, Refused},
         pools, private_network,
         projects::{self, policy, quota},
-        volumes::{self, resolve_mounts, validate_placed_mounts},
+        volumes::{
+            ClaimedVolume, Fork, create_fork_volumes, resolve_mounts, validate_placed_mounts,
+        },
         waiting::Queue,
         workloads, workspaces,
     },
@@ -131,7 +132,7 @@ pub struct NewInstance<'a> {
 
     // The claims a seeded replica's fork volumes are for, in the order of its
     // mounts.
-    pub claims: Vec<(Owner, Option<Policy>)>,
+    pub claims: Vec<ClaimedVolume>,
 
     // The instance a relocation replaces; the new instance takes its name.
     pub replaces: Option<InstanceId>,
@@ -168,7 +169,7 @@ impl<'a> NewInstance<'a> {
         self
     }
 
-    pub fn claimed(mut self, claims: Vec<(Owner, Option<Policy>)>) -> Self {
+    pub fn claimed(mut self, claims: Vec<ClaimedVolume>) -> Self {
         self.claims = claims;
         self
     }
@@ -605,18 +606,17 @@ impl Creator {
         }
 
         if let Some(checkpoint) = fork {
-            volumes::create_fork_volumes(
-                tx,
-                self.home,
+            let fork = Fork {
+                home: self.home,
                 project,
                 request,
                 checkpoint,
-                checkpoints::captured_volumes(tx, checkpoint)?,
-                &mut spec,
+                captured: checkpoints::captured_volumes(tx, checkpoint)?,
+                claims,
                 worker,
-                self.actor.as_ref(),
-                &claims,
-            )?;
+                created_by: self.actor.as_ref(),
+            };
+            create_fork_volumes(tx, fork, &mut spec)?;
         }
 
         let intent = admit_creation(tx, project, request, &spec, worker, fork)?;

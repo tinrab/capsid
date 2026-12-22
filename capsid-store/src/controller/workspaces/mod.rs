@@ -5,8 +5,8 @@ mod observations;
 
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    AttemptId, DesiredState, Instance, InstanceId, ObservedState, RequestId, VolumeId,
-    WorkspaceAttachmentId, WorkspaceId,
+    AttemptId, DesiredState, Instance, InstanceId, ObservedState, RequestId, WorkspaceAttachmentId,
+    WorkspaceId,
     workspace::{
         self, AttachRequest, Attachment, CreateRequest, DetachMode, DetachRequest, Inspection,
         Intent, State, Workspace,
@@ -34,9 +34,6 @@ const ATTACHMENTS: &str = "
     SELECT record FROM workspace_attachments
     WHERE (?1 IS NULL OR workspace = ?1) AND (?2 IS NULL OR instance = ?2)
     ORDER BY rowid";
-
-const VOLUME_WORKSPACES: &str =
-    "SELECT id FROM workspaces WHERE volume = ?1 AND state <> 'removed'";
 
 const VOLUME_RESERVATIONS: &str = "
     SELECT
@@ -249,16 +246,6 @@ fn insert_attachment(connection: &Connection, value: &Attachment) -> Result<()> 
 }
 
 impl ControllerStore {
-    pub fn list_volume_workspaces(&self, volume: VolumeId) -> Result<Vec<WorkspaceId>> {
-        let ids: Vec<String> = records::values(&self.connection, VOLUME_WORKSPACES, [volume])?;
-        ids.into_iter()
-            .map(|id| {
-                id.parse()
-                    .map_err(|_| StoreError::corrupt("stored workspace identity is corrupt"))
-            })
-            .collect()
-    }
-
     pub fn find_workspace(&self, target: impl Into<Target<WorkspaceId>>) -> Result<Workspace> {
         find(&self.connection, self.scope, target)
     }

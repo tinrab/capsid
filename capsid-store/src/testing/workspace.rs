@@ -3,6 +3,7 @@ use capsid_core::{testing::Result, units::KIB};
 use capsid_host::StateRoot;
 use capsid_model::{
     Instance, RequestId, Valid, VolumeMount,
+    time::UnixMillis,
     volume::{self, Filesystem},
     workspace::{
         self, Access, AttachRequest, Attachment, CreateRequest, MountState, Quota, Workspace,
@@ -43,6 +44,7 @@ impl Fixture {
                 filesystem: Filesystem::Ext4Quota,
             })?,
             node(),
+            UnixMillis::now(),
         )?;
         store.observe_volume(volume.id, volume::State::Ready)?;
         let mut storage = spec("storage");

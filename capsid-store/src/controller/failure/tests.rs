@@ -221,6 +221,7 @@ fn test_volumes_jobs_and_manual_stops_never_turn_into_fresh_stateless_execution(
             gid: 0,
         })?,
         id,
+        UnixMillis::now(),
     )?;
     store.observe_volume(volume.id, volume::State::Ready)?;
     let mut owners = Vec::new();
@@ -426,6 +427,7 @@ fn test_a_forgotten_worker_fails_its_executions_loses_its_volumes_and_takes_no_w
             gid: 0,
         })?,
         node,
+        UnixMillis::now(),
     )?;
     store.observe_volume(volume.id, volume::State::Ready)?;
     assert!(!store.restart_ready(&running)?);
@@ -463,13 +465,14 @@ fn test_a_forgotten_worker_fails_its_executions_loses_its_volumes_and_takes_no_w
                     name: valid_name("more"),
                     ..volume.spec.clone()
                 })?,
-                node
+                node,
+                UnixMillis::now()
             )
             .is_err()
     );
 
     // Removing a lost volume finishes without its worker.
-    store.remove_volume("data", RequestId::new())?;
+    store.remove_volume("data", RequestId::new(), UnixMillis::now())?;
     store.settle_lost_workers()?;
     assert_eq!(store.find_volume(volume.id)?.state, volume::State::Removed);
     Ok(())
@@ -490,6 +493,7 @@ fn test_services_on_a_forgotten_worker_come_back_elsewhere_with_restored_volumes
             gid: 0,
         })?,
         lost,
+        UnixMillis::now(),
     )?;
     store.observe_volume(data.id, volume::State::Ready)?;
     let backup = store.create_backup(
@@ -582,7 +586,13 @@ fn recovered(store: &mut ControllerStore, replica: &Instance, node: NodeId) -> R
             backup: backup.id.to_string(),
             node: Some(node),
         };
-        let restored = store.restore_volume(mount.volume, &request, node, Some(replica.id))?;
+        let restored = store.restore_volume(
+            mount.volume,
+            &request,
+            node,
+            Some(replica.id),
+            UnixMillis::now(),
+        )?;
         store.observe_volume(restored.id, volume::State::Ready)?;
         next.volumes.push(VolumeMove {
             from: mount.volume,
@@ -617,6 +627,7 @@ fn test_a_service_keeps_its_replica_when_that_moves_with_its_volume() -> Result 
             gid: 0,
         })?,
         from,
+        UnixMillis::now(),
     )?;
     store.observe_volume(data.id, volume::State::Ready)?;
     let spec: Spec = serde_json::from_value(serde_json::json!({
@@ -690,7 +701,13 @@ fn test_a_stateful_replica_on_a_forgotten_worker_comes_back_with_its_ordinal() -
     let revision = store.find_workload_revision(workload.revision)?;
     let mut instances = Vec::new();
     for replica in &workload.replicas {
-        store.create_replica_volumes(workload.id, &revision.spec, replica.ordinal, lost)?;
+        store.create_replica_volumes(
+            workload.id,
+            &revision.spec,
+            replica.ordinal,
+            lost,
+            UnixMillis::now(),
+        )?;
         let name = format!("db-data-{}", replica.ordinal);
         store.observe_volume(store.find_volume(name.as_str())?.id, volume::State::Ready)?;
         let backup = store.create_backup(

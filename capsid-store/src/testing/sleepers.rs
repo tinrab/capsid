@@ -22,7 +22,7 @@ pub fn service(store: &mut ControllerStore, spec: Spec) -> Result<(Workload, Ins
     let workload = store.deploy_workload(RequestId::new(), Valid::create(spec)?, NOW)?;
     let revision = store.find_workload_revision(workload.revision)?;
     if revision.spec.stateful() {
-        store.create_replica_volumes(workload.id, &revision.spec, 0, node())?;
+        store.create_replica_volumes(workload.id, &revision.spec, 0, node(), NOW)?;
         for volume in store.list_volumes()? {
             store.observe_volume(volume.id, volume::State::Ready)?;
         }

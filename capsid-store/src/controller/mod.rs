@@ -103,7 +103,7 @@ pub use saves::leased;
 pub use scripts::HostChange;
 pub use sleep::Wake;
 pub use ssh_gateway::GatewayKey;
-pub use volumes::VolumeReferences;
+pub use volumes::{ClaimedVolume, VolumeInput, VolumeReferences};
 pub use workloads::{ActionRun, claims::ClaimVolumes};
 pub use workspaces::GrantReport;
 

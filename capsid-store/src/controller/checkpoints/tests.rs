@@ -10,7 +10,7 @@ use capsid_model::{
 };
 
 use crate::{
-    NewInstance, NewSeal, Placement,
+    ClaimedVolume, NewInstance, NewSeal, Placement,
     controller::checkpoints::*,
     testing::{self, new_instance, spec, workers},
 };
@@ -443,6 +443,7 @@ fn test_a_fork_gets_its_own_copy_of_each_volume_that_its_restore_fills() -> Resu
             gid: 0,
         })?,
         node,
+        UnixMillis::now(),
     )?;
     store.observe_volume(volume.id, volume::State::Ready)?;
     let source = store
@@ -535,6 +536,7 @@ fn test_a_fork_gets_its_own_copy_of_each_volume_that_its_restore_fills() -> Resu
             gid: 0,
         })?,
         node,
+        UnixMillis::now(),
     )?;
     assert!(
         store
@@ -686,6 +688,7 @@ fn test_a_seed_gives_a_new_replica_the_volumes_of_its_claims() -> Result {
             gid: 0,
         })?,
         node,
+        UnixMillis::now(),
     )?;
     store.observe_volume(data.id, volume::State::Ready)?;
     let source = store
@@ -747,7 +750,10 @@ fn test_a_seed_gives_a_new_replica_the_volumes_of_its_claims() -> Result {
         .spec
         .claims(replica.ordinal)?
         .into_iter()
-        .map(|(owner, _)| (owner, None))
+        .map(|(owner, _)| ClaimedVolume {
+            owner,
+            backups: None,
+        })
         .collect();
     let seeded = store
         .create_instance(NewInstance {

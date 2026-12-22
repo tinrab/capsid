@@ -786,8 +786,8 @@ fn test_stateful_replicas_own_their_volumes_and_a_redeploy_adopts_them() -> Resu
         ClaimVolumes::Missing { existing } if existing.is_empty()
     ));
 
-    store.create_replica_volumes(workload.id, &revision.spec, 1, node())?;
-    store.create_replica_volumes(workload.id, &revision.spec, 1, node())?;
+    store.create_replica_volumes(workload.id, &revision.spec, 1, node(), UnixMillis::now())?;
+    store.create_replica_volumes(workload.id, &revision.spec, 1, node(), UnixMillis::now())?;
     let volumes = store.list_volumes()?;
     assert_eq!(volumes.len(), 1);
     let volume = &volumes[0];
@@ -806,7 +806,7 @@ fn test_stateful_replicas_own_their_volumes_and_a_redeploy_adopts_them() -> Resu
     assert_eq!(mounts[0].volume, volume.id);
     assert_eq!(mounts[0].target, "/data");
     assert!(matches!(
-        store.remove_volume(volume.id, RequestId::new()),
+        store.remove_volume(volume.id, RequestId::new(), UnixMillis::now()),
         Err(ref error) if error.category() == Category::Conflict
     ));
 
@@ -847,6 +847,7 @@ fn test_a_stateful_workload_refuses_a_volume_name_it_does_not_own() -> Result {
             gid: 0,
         })?,
         node(),
+        UnixMillis::now(),
     )?;
     assert!(matches!(
         store.deploy_workload(
@@ -873,7 +874,7 @@ fn test_a_stateful_workload_refuses_a_volume_name_it_does_not_own() -> Result {
         store.replica_volumes(&workload, &revision.spec, 1)?,
         ClaimVolumes::Waiting(_)
     ));
-    store.remove_volume(foreign.id, RequestId::new())?;
+    store.remove_volume(foreign.id, RequestId::new(), UnixMillis::now())?;
     Ok(())
 }
 

@@ -7,6 +7,7 @@ use capsid_core::{Category, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
     checkpoint,
+    time::UnixMillis,
     workspace::{Access, CreateRequest, DetachMode, DetachRequest, Grant, MountState, Quota},
 };
 use capsid_protocol::workspace::RequiredMount;
@@ -335,7 +336,11 @@ fn test_storage_removal_protects_workspaces_and_client_removal_preserves_files()
     ));
     assert!(
         f.store
-            .remove_volume(f.workspace.volume.to_string(), RequestId::new())
+            .remove_volume(
+                f.workspace.volume.to_string(),
+                RequestId::new(),
+                UnixMillis::now()
+            )
             .is_err()
     );
     f.store.observe_instance(

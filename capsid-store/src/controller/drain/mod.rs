@@ -19,6 +19,7 @@ use crate::{
         ControllerStore,
         dispatch::departures,
         failure, functions, ledgers, pools, relocations,
+        volumes::references::movable,
         workloads::{self, budget},
     },
     receipts::{self, RequestKind},
@@ -162,7 +163,7 @@ impl ControllerStore {
             let volumes: Vec<Volume> =
                 records::list(&self.connection, VOLUMES_ON_WORKER, [policy.node])?;
             for volume in volumes {
-                if volume.move_error.is_none() && self.volume_movable(&volume, None)? {
+                if volume.move_error.is_none() && movable(&self.connection, &volume, None)? {
                     moves.push(volume);
                 }
             }
@@ -224,7 +225,7 @@ impl ControllerStore {
         for volume in volumes {
             if volume.moving.is_some()
                 || volume.spare
-                || volume.move_error.is_none() && self.volume_movable(&volume, None)?
+                || volume.move_error.is_none() && movable(&self.connection, &volume, None)?
             {
                 blockers.push(Blocker::MovingVolume { volume: volume.id });
             } else {

@@ -20,7 +20,7 @@ use crate::controller::{
     relocations::{self, steps},
     saves::{self, list_saved},
     sleep::standby,
-    volumes::{self, spares},
+    volumes::{self, references::wanted_elsewhere, spares},
     workloads::{self, moves},
 };
 
@@ -140,11 +140,10 @@ impl ControllerStore {
             untried(&instance).ok_or_else(|| StoreError::conflict("the sandbox has no save"))?;
         if failure::unavailable(&self.connection, instance.worker)?.is_some() {
             for mount in &instance.spec.mounts {
-                let volume = self.find_volume(mount.volume)?;
-                if self.volume_wanted_elsewhere(&volume, Some(id))? {
+                if wanted_elsewhere(&self.connection, mount.volume, Some(id))? {
                     return Err(StoreError::conflict(format!(
                         "something else uses volume {}",
-                        volume.spec.name
+                        volumes::find(&self.connection, mount.volume)?.spec.name
                     )));
                 }
             }

@@ -2,11 +2,13 @@ mod backups;
 mod catalog;
 pub(crate) mod keys;
 mod moves;
+pub(crate) mod references;
 pub(crate) mod spares;
 mod sync;
 
-pub use catalog::VolumeReferences;
-pub(crate) use catalog::create_fork_volumes;
+pub use catalog::{ClaimedVolume, VolumeInput};
+pub(crate) use catalog::{Fork, create_fork_volumes};
+pub use references::VolumeReferences;
 
 use capsid_core::units::mib;
 use capsid_database::{Resource, Result, StoreError, records};
@@ -25,15 +27,14 @@ use crate::{
     scope::Scope,
 };
 
-const PENDING_RECORDS_ON_WORKER: &str =
+const LIST_PENDING_ON_WORKER: &str =
     "SELECT record FROM volumes WHERE worker = ?1 AND state IN ('creating', 'deleting')";
 
 const INSERT_VOLUME: &str = "
-    INSERT INTO volumes (id, name, worker, state, record, project, key)
-    VALUES (
-        ?1, ?2, ?3, json_extract(?4, '$.state.kind'), ?4, json_extract(?4, '$.project'), ?5)";
+    INSERT INTO volumes (id, project, name, worker, state, key, record)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
 
-const UPDATE_VOLUME: &str = "UPDATE volumes SET name = ?2, state = json_extract(?3, '$.state.kind'), record = ?3 WHERE id = ?1";
+const UPDATE_VOLUME: &str = "UPDATE volumes SET name = ?2, state = ?3, record = ?4 WHERE id = ?1";
 
 named::named!(Volume {
     id: VolumeId,
@@ -188,10 +189,12 @@ fn insert_volume(connection: &Connection, volume: &Volume) -> Result<()> {
         INSERT_VOLUME,
         params![
             volume.id,
+            volume.project,
             held_name(volume),
             volume.worker,
-            records::encode(volume)?,
-            keys::inherited(connection, volume)?
+            volume.state.kind().as_str(),
+            keys::inherited(connection, volume)?,
+            records::encode(volume)?
         ],
     )?;
     events::record(connection, None, volume, UnixMillis::now())
@@ -206,7 +209,12 @@ pub(crate) fn update_volume(connection: &Connection, volume: &Volume) -> Result<
     records::update(
         connection,
         UPDATE_VOLUME,
-        params![volume.id, held_name(volume), records::encode(volume)?],
+        params![
+            volume.id,
+            held_name(volume),
+            volume.state.kind().as_str(),
+            records::encode(volume)?
+        ],
         Resource::Volume,
         volume.id,
     )?;
@@ -215,7 +223,7 @@ pub(crate) fn update_volume(connection: &Connection, volume: &Volume) -> Result<
 
 pub(crate) fn reservations(connection: &Connection, node: NodeId) -> Result<Reservations> {
     let mut reserved = Reservations::default();
-    for volume in records::list::<Volume>(connection, PENDING_RECORDS_ON_WORKER, [node])? {
+    for volume in records::list::<Volume>(connection, LIST_PENDING_ON_WORKER, [node])? {
         // A fork's restore fills its copy of a volume, so no formatter runs.
         if !matches!(volume.source, Some(Source::Checkpoint { .. })) {
             reserved.memory_mib = reserved

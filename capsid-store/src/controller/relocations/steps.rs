@@ -28,7 +28,7 @@ use crate::controller::{
         takeover::{lapsed, write_off},
     },
     sleep::{lifetime_ended, standby, wake_request},
-    volumes::{self, spares},
+    volumes::{self, references, spares},
     workloads::{self, moves},
 };
 
@@ -394,7 +394,7 @@ impl ControllerStore {
                 )));
             }
 
-            if !self.volume_movable(&old, Some(expected.instance))? {
+            if !references::movable(&self.connection, &old, Some(expected.instance))? {
                 return Err(StoreError::conflict(format!(
                     "something else uses volume {}",
                     old.spec.name
@@ -513,11 +513,10 @@ impl ControllerStore {
     ) -> Result<Relocation> {
         let node = target(expected)?;
         for (from, _) in copied_volumes(expected)? {
-            let old = self.find_volume(from)?;
-            if !self.volume_unshared(&old, Some(expected.instance))? {
+            if !references::unshared(&self.connection, from, Some(expected.instance))? {
                 return Err(StoreError::conflict(format!(
                     "something else uses volume {} now",
-                    old.spec.name
+                    self.find_volume(from)?.spec.name
                 )));
             }
         }

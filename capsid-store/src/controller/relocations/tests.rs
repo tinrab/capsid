@@ -15,7 +15,7 @@ use capsid_model::{
 
 use crate::{
     Wake,
-    controller::relocations::*,
+    controller::{relocations::*, volumes::references},
     scope::Scope,
     testing::{
         self, candidate, new_instance, small_spec, valid_name,
@@ -66,6 +66,7 @@ impl Cluster {
                 gid: 0,
             })?,
             self.from,
+            NOW,
         )?;
         Workers::run_volumes(&mut self.store, self.from)?;
         Ok(self.store.find_volume(volume.id)?)
@@ -414,7 +415,11 @@ fn test_a_copy_that_fails_leaves_the_sandbox_asleep_where_it_was() -> Result {
     Workers::run_volumes(&mut c.store, c.to)?;
     let volume = c.store.find_volume("data")?;
     assert_eq!(volume.moving, None);
-    assert!(c.store.volume_movable(&volume, Some(source.id))?);
+    assert!(references::movable(
+        &c.store.connection,
+        &volume,
+        Some(source.id)
+    )?);
     Ok(())
 }
 
@@ -699,7 +704,7 @@ fn test_a_sandbox_starts_from_a_backup_only_once_it_mounts_what_that_filled() ->
     };
     let filled = c
         .store
-        .restore_volume(volume.id, &request, c.to, Some(source.id))?;
+        .restore_volume(volume.id, &request, c.to, Some(source.id), NOW)?;
     next.volumes[0].to = Some(filled.id);
     next.volumes[0].restored = Some(Restored {
         backup: backup.id,

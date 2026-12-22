@@ -23,7 +23,7 @@ use capsid_database::{
 };
 use capsid_model::{
     Instance, InstanceId, JobRunId, Name, Operation, OperationKind, ReplicaId, RequestId,
-    RevisionId, VolumeId, WorkloadId,
+    RevisionId, WorkloadId,
     autoscale::{Action, queue},
     restart::Origin,
     time::UnixMillis,
@@ -473,20 +473,6 @@ impl ControllerStore {
 
     pub fn list_workloads(&self) -> Result<Vec<Workload>> {
         records::list(&self.connection, LIST_WORKLOADS, [self.scope.glob()])
-    }
-
-    pub fn list_volume_workloads(&self, volume: VolumeId) -> Result<Vec<WorkloadId>> {
-        self.list_workloads()?
-            .into_iter()
-            .map(|workload| {
-                let revisions = self.list_workload_revisions(workload.id)?;
-                Ok(revisions
-                    .iter()
-                    .any(|revision| revision.mounts.iter().any(|mount| mount.volume == volume))
-                    .then_some(workload.id))
-            })
-            .collect::<Result<Vec<_>>>()
-            .map(|items| items.into_iter().flatten().collect())
     }
 }
 

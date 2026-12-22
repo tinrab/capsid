@@ -456,6 +456,7 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
         RequestId::new(),
         Valid::create(volume_spec.clone())?,
         workers[0].node,
+        UnixMillis::now(),
     )?;
     let connection = Connection::open(&path)?;
     let (_, mut spec) = input("volume-placement")?;
@@ -481,6 +482,7 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
             ..volume_spec
         })?,
         workers[1].node,
+        UnixMillis::now(),
     )?;
     store.observe_volume(second.id, volume::State::Ready)?;
     spec.mounts.push(VolumeMount {

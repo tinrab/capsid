@@ -7,6 +7,7 @@ use capsid_host::StateRoot;
 use capsid_model::{
     ObservedState, OperationKind, RequestId, Valid,
     execution::Observation,
+    time::UnixMillis,
     volume::{Filesystem, Spec, State},
     worker::{CleanupState, WorkerRecord},
 };
@@ -113,6 +114,7 @@ fn test_remote_deletion_ignores_controller_disk_release_and_retains_storage_depe
             gid: 0,
         })?,
         node,
+        UnixMillis::now(),
     )?;
     assert!(!crate::inspect(&state_root)?.quiescent);
     store.observe_volume(volume.id, State::Ready)?;
@@ -126,7 +128,7 @@ fn test_remote_deletion_ignores_controller_disk_release_and_retains_storage_depe
     let mut local =
         DiskClaims::acquire(&state_root, vec![Disk::Volume(volume.id)], volume.attempt)?;
     local.release()?;
-    store.remove_volume("data", RequestId::new())?;
+    store.remove_volume("data", RequestId::new(), UnixMillis::now())?;
     let deleting = crate::inspect(&state_root)?;
     assert!(!deleting.quiescent);
     assert!(deleting.blockers.iter().any(|blocker| matches!(blocker, Blocker::RemoteVolume { node: owner, volume: id, .. } if *owner == node && *id == volume.id)));
@@ -153,6 +155,7 @@ fn test_remote_failure_requires_cleanup_even_when_controller_local_claim_is_avai
             gid: 0,
         })?,
         NodeId::new(),
+        UnixMillis::now(),
     )?;
     store.observe_volume(
         volume.id,
@@ -191,6 +194,7 @@ fn test_remote_volume_catalogue_cannot_claim_a_controller_local_directory() -> R
             gid: 0,
         })?,
         NodeId::new(),
+        UnixMillis::now(),
     )?;
     store.observe_volume(volume.id, State::Ready)?;
     let directory = root.path().join("volumes").join(volume.id.to_string());

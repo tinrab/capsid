@@ -98,7 +98,12 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
         uid: 0,
         gid: 0,
     };
-    let volume = store.create_volume(volume_request, Valid::create(volume_spec.clone())?, node)?;
+    let volume = store.create_volume(
+        volume_request,
+        Valid::create(volume_spec.clone())?,
+        node,
+        UnixMillis::now(),
+    )?;
     store.observe_volume(volume.id, volume::State::Ready)?;
     store.drain_node(
         node,
@@ -117,7 +122,12 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
     );
     assert_eq!(
         store
-            .create_volume(volume_request, Valid::create(volume_spec.clone())?, node)?
+            .create_volume(
+                volume_request,
+                Valid::create(volume_spec.clone())?,
+                node,
+                UnixMillis::now()
+            )?
             .id,
         volume.id
     );
@@ -129,7 +139,7 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
         store.create_volume(RequestId::new(), Valid::create(volume::Spec {
                 name: valid_name("new"),
                 ..volume_spec
-            })?, node),
+            })?, node, UnixMillis::now()),
         Err(ref error) if error.is_busy()
     ));
     assert!(matches!(

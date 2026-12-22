@@ -209,6 +209,7 @@ impl World {
                 gid: 0,
             })?,
             self.home,
+            UnixMillis::now(),
         )?;
         Workers::run_volumes(&mut self.core.store, self.home)?;
         let instance = self.run(InstanceSpec {

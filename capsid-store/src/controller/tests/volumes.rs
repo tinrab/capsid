@@ -1,5 +1,5 @@
 use capsid_core::Category;
-use capsid_model::{Runtime, Valid};
+use capsid_model::{Runtime, Valid, time::UnixMillis};
 use capsid_protocol::copy;
 
 use crate::{
@@ -22,7 +22,12 @@ fn test_volume_location_binds_replays_and_partitions_provisioning_capacity() -> 
         uid: 0,
         gid: 0,
     };
-    let first = store.create_volume(request, Valid::create(spec.clone())?, worker)?;
+    let first = store.create_volume(
+        request,
+        Valid::create(spec.clone())?,
+        worker,
+        UnixMillis::now(),
+    )?;
     for index in 0..volume::MAX_PROVISIONING_JOBS {
         store.create_volume(
             RequestId::new(),
@@ -31,13 +36,14 @@ fn test_volume_location_binds_replays_and_partitions_provisioning_capacity() -> 
                 ..spec.clone()
             })?,
             node(),
+            UnixMillis::now(),
         )?;
     }
     assert!(matches!(
         store.create_volume(RequestId::new(), Valid::create(volume::Spec {
                 name: valid_name("excess"),
                 ..spec.clone()
-            })?, node()),
+            })?, node(), UnixMillis::now()),
         Err(ref error) if error.is_busy()
     ));
     store.create_volume(
@@ -47,29 +53,35 @@ fn test_volume_location_binds_replays_and_partitions_provisioning_capacity() -> 
             ..spec.clone()
         })?,
         worker,
+        UnixMillis::now(),
     )?;
     assert!(matches!(
         store.create_volume(RequestId::new(), Valid::create(volume::Spec {
                 name: valid_name("remote-excess"),
                 ..spec.clone()
-            })?, worker),
+            })?, worker, UnixMillis::now()),
         Err(ref error) if error.is_busy()
     ));
     drop(store);
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(
         store
-            .create_volume(request, Valid::create(spec.clone())?, worker)?
+            .create_volume(
+                request,
+                Valid::create(spec.clone())?,
+                worker,
+                UnixMillis::now()
+            )?
             .id,
         first.id
     );
     let changed = NodeId::new();
     assert!(matches!(
-        store.create_volume(request, Valid::create(spec.clone())?, changed),
+        store.create_volume(request, Valid::create(spec.clone())?, changed, UnixMillis::now()),
         Err(ref error) if error.category() == Category::Conflict
     ));
     assert!(matches!(
-        store.replay_create_volume(request, &spec, Some(changed)),
+        store.replay_create_volume(request, &Valid::create(spec.clone())?.into(), Some(changed)),
         Err(ref error) if error.category() == Category::Conflict
     ));
     assert_eq!(store.find_volume(first.id)?.worker, worker);
@@ -91,6 +103,7 @@ fn test_mounted_volume_location_must_match_execution_target() -> Result {
             gid: 0,
         })?,
         node,
+        UnixMillis::now(),
     )?;
     store.observe_volume(volume.id, volume::State::Ready)?;
     let mounts = [VolumeMount {
@@ -182,10 +195,20 @@ fn test_volume_requests_retain_identity_through_capacity_limits_deletion_and_nam
         gid: 1002,
     };
     let request = RequestId::new();
-    let first = store.create_volume(request, Valid::create(spec.clone())?, node())?;
+    let first = store.create_volume(
+        request,
+        Valid::create(spec.clone())?,
+        node(),
+        UnixMillis::now(),
+    )?;
     assert_eq!(
         store
-            .create_volume(request, Valid::create(spec.clone())?, node())?
+            .create_volume(
+                request,
+                Valid::create(spec.clone())?,
+                node(),
+                UnixMillis::now()
+            )?
             .id,
         first.id
     );
@@ -193,12 +216,17 @@ fn test_volume_requests_retain_identity_through_capacity_limits_deletion_and_nam
     changed.uid = 0;
     assert!(
         store
-            .create_volume(request, Valid::create(changed)?, node())
+            .create_volume(request, Valid::create(changed)?, node(), UnixMillis::now())
             .is_err()
     );
     assert!(
         store
-            .create_volume(RequestId::new(), Valid::create(spec.clone())?, node())
+            .create_volume(
+                RequestId::new(),
+                Valid::create(spec.clone())?,
+                node(),
+                UnixMillis::now()
+            )
             .is_err()
     );
     let second = store.create_volume(
@@ -208,19 +236,22 @@ fn test_volume_requests_retain_identity_through_capacity_limits_deletion_and_nam
             ..spec.clone()
         })?,
         node(),
+        UnixMillis::now(),
     )?;
     assert!(matches!(
         store.create_volume(RequestId::new(), Valid::create(volume::Spec {
                 name: valid_name("third"),
                 ..spec.clone()
-            })?, node()),
+            })?, node(), UnixMillis::now()),
         Err(ref error) if error.is_busy()
     ));
     store.observe_volume(first.id, volume::State::Ready)?;
     store.observe_volume(second.id, volume::State::Ready)?;
     let removed_request = RequestId::new();
     assert_eq!(
-        store.remove_volume("data", removed_request)?.state,
+        store
+            .remove_volume("data", removed_request, UnixMillis::now())?
+            .state,
         volume::State::Deleting
     );
     assert!(!store.observe_volume(first.id, volume::State::Ready)?);
@@ -229,27 +260,41 @@ fn test_volume_requests_retain_identity_through_capacity_limits_deletion_and_nam
         store.find_volume("data"),
         Err(ref error) if error.is_not_found()
     ));
-    assert_eq!(store.remove_volume("data", removed_request)?.id, first.id);
     assert_eq!(
         store
-            .remove_volume(first.id.to_string(), removed_request)?
+            .remove_volume("data", removed_request, UnixMillis::now())?
+            .id,
+        first.id
+    );
+    assert_eq!(
+        store
+            .remove_volume(first.id.to_string(), removed_request, UnixMillis::now())?
             .id,
         first.id
     );
     assert!(matches!(
-        store.remove_volume("different", removed_request),
+        store.remove_volume("different", removed_request, UnixMillis::now()),
         Err(ref error) if error.category() == Category::Conflict
     ));
-    let replacement =
-        store.create_volume(RequestId::new(), Valid::create(spec.clone())?, node())?;
+    let replacement = store.create_volume(
+        RequestId::new(),
+        Valid::create(spec.clone())?,
+        node(),
+        UnixMillis::now(),
+    )?;
     assert_ne!(replacement.id, first.id);
     assert_eq!(
         store
-            .create_volume(request, Valid::create(spec)?, node())?
+            .create_volume(request, Valid::create(spec)?, node(), UnixMillis::now())?
             .state,
         volume::State::Removed
     );
-    assert_eq!(store.remove_volume("data", removed_request)?.id, first.id);
+    assert_eq!(
+        store
+            .remove_volume("data", removed_request, UnixMillis::now())?
+            .id,
+        first.id
+    );
     assert_eq!(store.find_volume("data")?.id, replacement.id);
     assert_eq!(store.find_volume("data")?.state, volume::State::Creating);
     Ok(())
@@ -268,8 +313,12 @@ fn test_pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_referenc
         uid: 0,
         gid: 0,
     };
-    let volume =
-        store.create_volume(RequestId::new(), Valid::create(allocation.clone())?, node())?;
+    let volume = store.create_volume(
+        RequestId::new(),
+        Valid::create(allocation.clone())?,
+        node(),
+        UnixMillis::now(),
+    )?;
     store.observe_volume(volume.id, volume::State::Ready)?;
     let mut input = named("pending")?.run;
     input.launch.mounts = vec![VolumeMountRequest {
@@ -285,7 +334,11 @@ fn test_pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_referenc
     assert_eq!(intent.mounts[0].volume, volume.id);
     drop(store);
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
-    assert!(store.remove_volume("data", RequestId::new()).is_err());
+    assert!(
+        store
+            .remove_volume("data", RequestId::new(), UnixMillis::now())
+            .is_err()
+    );
     store.cancel_run(request)?;
     let mut selected = spec("retained");
     selected.mounts = intent.mounts.clone();
@@ -297,7 +350,11 @@ fn test_pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_referenc
         instance.attempt,
         ObservedState::Stopped { outcome: None },
     )?;
-    assert!(store.remove_volume("data", RequestId::new()).is_err());
+    assert!(
+        store
+            .remove_volume("data", RequestId::new(), UnixMillis::now())
+            .is_err()
+    );
     let aliased = vec![
         input.launch.mounts[0].clone(),
         VolumeMountRequest {
@@ -313,9 +370,14 @@ fn test_pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_referenc
     );
     store.request_operation(instance.id, RequestId::new(), OperationKind::Remove)?;
     store.observe_instance(instance.id, instance.attempt, ObservedState::Removed)?;
-    store.remove_volume("data", RequestId::new())?;
+    store.remove_volume("data", RequestId::new(), UnixMillis::now())?;
     store.observe_volume(volume.id, volume::State::Removed)?;
-    let replacement = store.create_volume(RequestId::new(), Valid::create(allocation)?, node())?;
+    let replacement = store.create_volume(
+        RequestId::new(),
+        Valid::create(allocation)?,
+        node(),
+        UnixMillis::now(),
+    )?;
     store.observe_volume(replacement.id, volume::State::Ready)?;
     assert_eq!(
         store

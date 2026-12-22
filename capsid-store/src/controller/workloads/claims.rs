@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     InstanceSpec, NodeId, ProjectId, RequestId, Valid, VolumeMount, WorkloadId,
+    time::UnixMillis,
     volume::{Owner, State as VolumeState, Volume},
     workload::{State, Template, Workload},
 };
@@ -14,6 +15,7 @@ use crate::{
         ControllerStore,
         placement::{self, NewVolumes},
         projects::policy,
+        volumes::VolumeInput,
         workloads::find,
     },
     scope::Scope,
@@ -178,41 +180,28 @@ impl ControllerStore {
         template: &Template,
         ordinal: u16,
         worker: NodeId,
+        now: UnixMillis,
     ) -> Result<()> {
         let workload = find(&self.connection, workload)?;
-        let scope = self.scope;
-        self.set_scope(Scope::Project(workload.project));
-        let created = self.create_claims(&workload, template, ordinal, worker);
-        self.set_scope(scope);
-        created
-    }
+        self.in_scope(Scope::Project(workload.project), |store| {
+            for (owner, claim) in template.claims(ordinal)? {
+                if claimed(&store.connection, workload.project, &owner)?.is_some() {
+                    continue;
+                }
 
-    fn create_claims(
-        &mut self,
-        workload: &Workload,
-        template: &Template,
-        ordinal: u16,
-        worker: NodeId,
-    ) -> Result<()> {
-        for (owner, claim) in template.claims(ordinal)? {
-            if claimed(&self.connection, workload.project, &owner)?.is_some() {
-                continue;
+                let spec = claim.volume(owner.volume_name()?, template.launch.runtime);
+                let input = VolumeInput {
+                    spec: Valid::create(spec)?,
+                    backup: None,
+                    backups: claim.backups.clone().map(Valid::create).transpose()?,
+                    owner: Some(owner),
+                };
+                // The name is what makes this idempotent: a second try finds the
+                // volume the first one made.
+                store.create_volume(RequestId::new(), input, worker, now)?;
             }
-
-            let spec = claim.volume(owner.volume_name()?, template.launch.runtime);
-            let backups = claim.backups.clone().map(Valid::create).transpose()?;
-            // The name is what makes this idempotent: a second try finds the
-            // volume the first one made.
-            self.create_owned_volume(
-                RequestId::new(),
-                Valid::create(spec)?,
-                worker,
-                None,
-                backups,
-                Some(owner),
-            )?;
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     // The worker for a stateful replica's first start, before its claims
@@ -252,20 +241,18 @@ impl ControllerStore {
     }
 
     // Removes the volumes a removed workload's replicas owned.
-    pub fn remove_owned_volumes(&mut self, workload: WorkloadId) -> Result<()> {
+    pub(crate) fn remove_owned_volumes(
+        &mut self,
+        workload: WorkloadId,
+        now: UnixMillis,
+    ) -> Result<()> {
         let workload = find(&self.connection, workload)?;
-        let scope = self.scope;
-        self.set_scope(Scope::Project(workload.project));
-        let removed = self.remove_claims(&workload);
-        self.set_scope(scope);
-        removed
-    }
-
-    fn remove_claims(&mut self, workload: &Workload) -> Result<()> {
-        for volume in owned(&self.connection, workload.project, &workload.name)? {
-            let request = RequestId::derived(volume.request_id, "owner removal");
-            self.remove_volume(volume.id, request)?;
-        }
-        Ok(())
+        self.in_scope(Scope::Project(workload.project), |store| {
+            for volume in owned(&store.connection, workload.project, &workload.name)? {
+                let request = RequestId::derived(volume.request_id, "owner removal");
+                store.remove_volume(volume.id, request, now)?;
+            }
+            Ok(())
+        })
     }
 }

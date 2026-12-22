@@ -8,6 +8,7 @@ use capsid_model::{
     DesiredState, Instance, NodeId, ObservedState, RequestId, SleepReason,
     checkpoint::{self, Checkpoint},
     relocation::{Relocation, Restored, State, VolumeMove},
+    time::UnixMillis,
     volume::{self, Volume, backup::RestoreRequest},
     workload::StopReason,
 };
@@ -338,7 +339,7 @@ fn copying(context: &mut Context<'_>, record: &mut Relocation, instance: &Instan
         if volume.to.is_none()
             && context.store.find_volume(volume.from)?.state == volume::State::Lost
         {
-            volume.to = Some(restore_lost(context.store, volume, node, instance)?.id);
+            volume.to = Some(restore_lost(context.store, volume, node, instance, context.wall)?.id);
             lost = true;
         }
     }
@@ -392,6 +393,7 @@ fn restore_lost(
     volume: &mut VolumeMove,
     node: NodeId,
     source: &Instance,
+    now: UnixMillis,
 ) -> Result<Volume> {
     let backup = store.newest_backup(volume.from)?.ok_or_else(|| {
         Error::conflict(format!(
@@ -408,5 +410,5 @@ fn restore_lost(
         backup: backup.id.to_string(),
         node: Some(node),
     };
-    Ok(store.restore_volume(volume.from, &request, node, Some(source.id))?)
+    Ok(store.restore_volume(volume.from, &request, node, Some(source.id), now)?)
 }

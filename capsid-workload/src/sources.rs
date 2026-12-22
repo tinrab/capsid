@@ -14,7 +14,7 @@ use capsid_model::{
 };
 use capsid_preparation::acquisition::{self, Progress, Selection};
 use capsid_protocol::{ContentDigest, reason};
-use capsid_store::{ClaimVolumes, ControllerStore, NewInstance};
+use capsid_store::{ClaimVolumes, ClaimedVolume, ControllerStore, NewInstance};
 
 pub fn poll(context: &mut Context<'_>) -> Result<()> {
     for source in context.store.list_acquiring_sources()? {
@@ -255,16 +255,19 @@ fn seeded(
         .as_ref()
         .ok_or_else(|| Error::conflict("the seed has no complete manifest"))?;
     let claims = revision.spec.claims(replica.ordinal)?;
-    let mut owners = Vec::new();
+    let mut claimed = Vec::new();
     for mount in &manifest.spec.mounts {
         let (owner, claim) = claims
             .iter()
             .find(|(_, claim)| claim.path == mount.target)
             .ok_or_else(|| Error::conflict("the seed's volumes are not the workload's claims"))?;
-        owners.push((owner.clone(), claim.backups.clone()));
+        claimed.push(ClaimedVolume {
+            owner: owner.clone(),
+            backups: claim.backups.clone(),
+        });
     }
 
-    let mut instance = instance.fork(record.id).claimed(owners);
+    let mut instance = instance.fork(record.id).claimed(claimed);
     instance.spec.mounts.clone_from(&manifest.spec.mounts);
     let candidates = restore_candidates(context.root, context.store, &record, manifest)?;
     if candidates.is_empty() {
@@ -310,9 +313,13 @@ fn create_volumes(
             .store
             .place_replica(workload.id, &revision.spec, &spec, &candidates)?
     };
-    context
-        .store
-        .create_replica_volumes(workload.id, &revision.spec, replica.ordinal, worker)?;
+    context.store.create_replica_volumes(
+        workload.id,
+        &revision.spec,
+        replica.ordinal,
+        worker,
+        context.wall,
+    )?;
     Ok(Launched::Waiting(Some(format!(
         "creating the volumes of replica {}",
         replica.ordinal

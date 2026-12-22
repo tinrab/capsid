@@ -18,7 +18,10 @@ pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
             node: Some(target),
             force: false,
         };
-        match context.store.move_volume(volume.id, &request, target, None) {
+        match context
+            .store
+            .move_volume(volume.id, &request, target, context.wall)
+        {
             Err(error) if error.is_temporary_refusal() => {}
             result => {
                 result?;

@@ -409,7 +409,12 @@ fn test_stored_volumes_bill_whether_or_not_anything_runs() -> Result {
         uid: 0,
         gid: 0,
     };
-    store.create_volume(RequestId::new(), Valid::create(spec)?, node())?;
+    store.create_volume(
+        RequestId::new(),
+        Valid::create(spec)?,
+        node(),
+        UnixMillis::now(),
+    )?;
     sample(&mut store, at(0))?;
     sample(&mut store, at(60_000))?;
     let query = Query {

@@ -67,7 +67,7 @@ impl ControllerStore {
                 Owned::Workload(id) => self
                     .remove_workload(id, RequestId::new(), false, now)
                     .map(drop),
-                Owned::Volume(id) => self.remove_volume(id, RequestId::new()).map(drop),
+                Owned::Volume(id) => self.remove_volume(id, RequestId::new(), now).map(drop),
                 Owned::Bucket(id) => self.remove_bucket(id, RequestId::new(), now).map(drop),
             };
             match removed {

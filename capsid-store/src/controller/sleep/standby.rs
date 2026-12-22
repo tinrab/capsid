@@ -11,7 +11,7 @@ use crate::controller::{
     placement,
     projects::quota,
     relocations,
-    volumes::spares,
+    volumes::{self, references, spares},
 };
 
 // Gives up the copies of what a sandbox sleeps in, if it has some.
@@ -52,10 +52,12 @@ impl ControllerStore {
 
     // Has `node` copy what a sandbox sleeps in.
     pub fn prepare_standby(&mut self, id: InstanceId, node: NodeId) -> Result<()> {
-        let mut copies = Vec::new();
-        for mount in instances::find(&self.connection, id)?.spec.mounts {
-            let volume = self.find_volume(mount.volume)?;
-            if !self.volume_movable(&volume, Some(id))? {
+        let tx = self.connection.write()?;
+        let mut instance = instances::find(&tx, id)?;
+        let mut copies = Vec::with_capacity(instance.spec.mounts.len());
+        for mount in &instance.spec.mounts {
+            let volume = volumes::find(&tx, mount.volume)?;
+            if !references::movable(&tx, &volume, Some(id))? {
                 return Err(StoreError::busy(format!(
                     "something else uses volume {}, or it is moving",
                     volume.spec.name
@@ -65,8 +67,6 @@ impl ControllerStore {
             copies.push(volume);
         }
 
-        let tx = self.connection.write()?;
-        let mut instance = instances::find(&tx, id)?;
         let Some(sleep) = &mut instance.sleep else {
             return Err(StoreError::busy("the sandbox is awake"));
         };
@@ -173,9 +173,9 @@ impl ControllerStore {
         }
 
         for mount in &instance.spec.mounts {
-            let volume = self.find_volume(mount.volume)?;
+            let volume = volumes::find(&self.connection, mount.volume)?;
             if volume.state == volume::State::Ready
-                && !self.volume_unshared(&volume, Some(instance.id))?
+                && !references::unshared(&self.connection, volume.id, Some(instance.id))?
             {
                 return Err(StoreError::conflict(format!(
                     "something else uses volume {} now",

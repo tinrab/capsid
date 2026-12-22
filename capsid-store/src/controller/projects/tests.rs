@@ -170,11 +170,21 @@ fn test_names_are_unique_per_project_and_lookups_stay_in_scope() -> Result {
         gid: 0,
     };
     store.set_scope(Scope::Project(ProjectId::DEFAULT));
-    let default = store.create_volume(RequestId::new(), Valid::create(spec.clone())?, node())?;
+    let default = store.create_volume(
+        RequestId::new(),
+        Valid::create(spec.clone())?,
+        node(),
+        UnixMillis::now(),
+    )?;
     store.set_scope(Scope::Project(team.id));
-    let owned = store.create_volume(RequestId::new(), Valid::create(spec.clone())?, node())?;
+    let owned = store.create_volume(
+        RequestId::new(),
+        Valid::create(spec.clone())?,
+        node(),
+        UnixMillis::now(),
+    )?;
     assert!(matches!(
-        store.create_volume(RequestId::new(), Valid::create(spec)?, node()),
+        store.create_volume(RequestId::new(), Valid::create(spec)?, node(), UnixMillis::now()),
         Err(ref error) if error.category() == Category::Conflict
     ));
     assert_eq!(store.find_volume("data")?.id, owned.id);
@@ -205,23 +215,36 @@ fn test_a_request_id_replayed_from_another_project_conflicts_without_detail() ->
     };
     let reused = RequestId::new();
     store.set_scope(Scope::Project(ProjectId::DEFAULT));
-    let created = store.create_volume(reused, Valid::create(spec.clone())?, node())?;
+    let created = store.create_volume(
+        reused,
+        Valid::create(spec.clone())?,
+        node(),
+        UnixMillis::now(),
+    )?;
     assert_eq!(
         store
-            .create_volume(reused, Valid::create(spec.clone())?, node())?
+            .create_volume(
+                reused,
+                Valid::create(spec.clone())?,
+                node(),
+                UnixMillis::now()
+            )?
             .id,
         created.id
     );
     let mut other = spec.clone();
     other.name = testing::valid_name("other");
-    let Err(different) = store.create_volume(reused, Valid::create(other)?, node()) else {
+    let Err(different) =
+        store.create_volume(reused, Valid::create(other)?, node(), UnixMillis::now())
+    else {
         return Err("a different request under a used ID was accepted".into());
     };
     assert_eq!(different.category(), Category::Conflict);
     let different = different.to_string();
 
     store.set_scope(Scope::Project(team.id));
-    let Err(foreign) = store.create_volume(reused, Valid::create(spec)?, node()) else {
+    let Err(foreign) = store.create_volume(reused, Valid::create(spec)?, node(), UnixMillis::now())
+    else {
         return Err("another project's request ID was replayed".into());
     };
     assert_eq!(foreign.category(), Category::Conflict);
@@ -247,6 +270,7 @@ fn test_a_spec_cannot_reference_another_projects_volume_or_network_by_id() -> Re
             gid: 0,
         })?,
         node(),
+        UnixMillis::now(),
     )?;
     let network = store.create_private_network(
         RequestId::new(),
@@ -375,9 +399,24 @@ fn test_volumes_and_backups_count_toward_disk_and_snapshots() -> Result {
         uid: 0,
         gid: 0,
     };
-    let volume = store.create_volume(RequestId::new(), Valid::create(spec("data", 64))?, node())?;
-    refused(store.create_volume(RequestId::new(), Valid::create(spec("more", 64))?, node()))?;
-    store.create_volume(RequestId::new(), Valid::create(spec("small", 36))?, node())?;
+    let volume = store.create_volume(
+        RequestId::new(),
+        Valid::create(spec("data", 64))?,
+        node(),
+        UnixMillis::now(),
+    )?;
+    refused(store.create_volume(
+        RequestId::new(),
+        Valid::create(spec("more", 64))?,
+        node(),
+        UnixMillis::now(),
+    ))?;
+    store.create_volume(
+        RequestId::new(),
+        Valid::create(spec("small", 36))?,
+        node(),
+        UnixMillis::now(),
+    )?;
     assert_eq!(store.project_usage(team.id)?.disk_mib, 100);
 
     store.observe_volume(volume.id, volume::State::Ready)?;

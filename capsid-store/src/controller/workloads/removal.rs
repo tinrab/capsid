@@ -80,7 +80,7 @@ impl ControllerStore {
 
         // Before the workload goes, so that a failure here is tried again.
         if workload.remove_volumes {
-            self.remove_owned_volumes(id)?;
+            self.remove_owned_volumes(id, wall)?;
         }
 
         let tx = self.connection.write()?;

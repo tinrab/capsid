@@ -40,6 +40,7 @@ use crate::{
         projects::{self, policy, quota},
         relocations,
         runs::NewInstance,
+        volumes::VolumeInput,
     },
     named,
     receipts::{self, RequestKind},
@@ -786,9 +787,7 @@ impl ControllerStore {
         class: &DurableClass,
         pass: &Pass<'_>,
     ) -> Result<Option<String>> {
-        let Pass {
-            now, candidates, ..
-        } = *pass;
+        let now = pass.now;
         // Nothing starts or stops the instance until it has moved.
         if let Some(moving) = durable.instance
             && relocations::under_way(&self.connection, moving)?.is_some()
@@ -835,7 +834,7 @@ impl ControllerStore {
         // does not stop it under the request that waits for it.
         let ready_until = now.after(class.spec.idle_ms());
         match durable.state {
-            State::Creating => self.create(durable, class, instance.as_ref(), candidates),
+            State::Creating => self.create(durable, class, instance.as_ref(), pass),
             // No request still waits for a sandbox that is not ready this
             // long after its idle time.
             State::Starting
@@ -893,8 +892,8 @@ impl ControllerStore {
                 }
                 Ok(None)
             }
-            State::Stopped => self.wake(durable, class, instance.as_ref(), ready_until, candidates),
-            State::Removing => self.dismantle(durable, instance.as_ref()),
+            State::Stopped => self.wake(durable, class, instance.as_ref(), ready_until, pass),
+            State::Removing => self.dismantle(durable, instance.as_ref(), now),
             State::Removed => Ok(None),
         }
     }
@@ -904,27 +903,29 @@ impl ControllerStore {
         durable: &mut Durable,
         class: &DurableClass,
         instance: Option<&Instance>,
-        candidates: &[Candidate],
+        pass: &Pass<'_>,
     ) -> Result<Option<String>> {
         if instance.is_some() {
             durable.state = State::Starting;
             return Ok(None);
         }
 
+        let Pass {
+            now, candidates, ..
+        } = *pass;
         if let Some(spec) = &class.spec.volume {
             let volume = if let Some(volume) = durable.volume {
                 self.find_volume(volume)?
             } else {
                 let worker = self.place_durable(durable, class, spec.size_mib, candidates)?;
-                let created = self.create_volume_with(
-                    step(durable, "volume"),
-                    Valid::create(
-                        spec.volume(durable.instance_name.clone(), sandbox(class)?.runtime),
-                    )?,
-                    worker,
-                    None,
-                    spec.backups.clone().map(Valid::create).transpose()?,
-                )?;
+                let volume = spec.volume(durable.instance_name.clone(), sandbox(class)?.runtime);
+                let input = VolumeInput {
+                    spec: Valid::create(volume)?,
+                    backup: None,
+                    backups: spec.backups.clone().map(Valid::create).transpose()?,
+                    owner: None,
+                };
+                let created = self.create_volume(step(durable, "volume"), input, worker, now)?;
                 durable.volume = Some(created.id);
                 created
             };
@@ -1102,11 +1103,11 @@ impl ControllerStore {
         class: &DurableClass,
         instance: Option<&Instance>,
         ready_until: UnixMillis,
-        candidates: &[Candidate],
+        pass: &Pass<'_>,
     ) -> Result<Option<String>> {
         let Some(current) = instance else {
             durable.state = State::Creating;
-            return self.create(durable, class, None, candidates);
+            return self.create(durable, class, None, pass);
         };
         if let Some(id) = durable.checkpoint {
             let record = self.find_checkpoint(id)?;
@@ -1157,6 +1158,7 @@ impl ControllerStore {
         &mut self,
         durable: &mut Durable,
         instance: Option<&Instance>,
+        now: UnixMillis,
     ) -> Result<Option<String>> {
         if let Some(id) = durable.checkpoint {
             let record = self.find_checkpoint(id)?;
@@ -1193,7 +1195,7 @@ impl ControllerStore {
             match self.find_volume(volume) {
                 Ok(found) if found.state == volume::State::Removed => {}
                 Ok(_) => {
-                    self.remove_volume(volume, step(durable, "volume/remove"))?;
+                    self.remove_volume(volume, step(durable, "volume/remove"), now)?;
                     return Ok(Some("removing its volume".to_owned()));
                 }
                 Err(error) if error.is_not_found() => {}

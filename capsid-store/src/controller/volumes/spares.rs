@@ -1,18 +1,21 @@
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    AttemptId, CheckpointId, Instance, NodeId, RequestId, VolumeId,
-    volume::{Export, Moving, Purpose, Source, State, Volume, remote::CAPACITY},
+    CheckpointId, Instance, NodeId, RequestId, VolumeId,
+    volume::{Export, Moving, Purpose, Source, State, Volume},
 };
 use rusqlite::Connection;
 
 use crate::controller::{
-    failure, placement,
+    failure,
     volumes::{
-        self, backups::reassign_backups, catalog::RETAINED_ON_WORKER, insert_volume, update_volume,
+        self,
+        backups::reassign_backups,
+        catalog::{NewVolume, insert_new},
+        update_volume,
     },
 };
 
-const BY_REQUEST: &str =
+const VOLUME_BY_REQUEST: &str =
     "SELECT record FROM volumes WHERE json_extract(record, '$.request_id') = ?1";
 
 // Fills a spare of a volume on `node` from its data. Nothing but the sandbox
@@ -23,7 +26,7 @@ pub(crate) fn prepare(
     request: RequestId,
     node: NodeId,
 ) -> Result<Volume> {
-    if let Some(spare) = records::get(tx, BY_REQUEST, [request])? {
+    if let Some(spare) = records::get(tx, VOLUME_BY_REQUEST, [request])? {
         return Ok(spare);
     }
 
@@ -71,31 +74,15 @@ fn insert(
     node: NodeId,
     source: Source,
 ) -> Result<Volume> {
-    placement::admit_node(tx, node)?;
-    records::ensure_capacity(tx, RETAINED_ON_WORKER, [node], CAPACITY, || {
-        StoreError::quota_exceeded(
-            "worker volume catalogue is full, including retained removal records",
-        )
-    })?;
-    let spare = Volume {
-        created_by: old.created_by.clone(),
-        project: old.project,
-        worker: node,
-        source: Some(source),
-        moving: None,
-        move_error: None,
-        owner: None,
-        spare: true,
-        backup: None,
-        backups: None,
-        id: VolumeId::new(),
-        attempt: AttemptId::new(),
-        request_id: request,
-        spec: old.spec.clone(),
-        state: State::Creating,
-    };
-    insert_volume(tx, &spare)?;
-    Ok(spare)
+    insert_new(
+        tx,
+        NewVolume {
+            spare: true,
+            owner: None,
+            backups: None,
+            ..NewVolume::replacing(old, request, node, source)
+        },
+    )
 }
 
 // Puts the spares in the place of the volumes that `instance` mounts: they

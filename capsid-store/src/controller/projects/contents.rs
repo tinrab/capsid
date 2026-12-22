@@ -358,10 +358,11 @@ const CONTENTS: &[Content] = &[
         held: held!("volume_backups", "COALESCE(name, id)", "TRUE"),
         record: Some(record!(Backup, Backup, "volume_backups", "TRUE")),
         purge: |store, purge| {
+            let now = purge.now;
             purge.each(
                 store,
                 ids!("volume_backups", "id", "TRUE"),
-                |store, id: BackupId, request| store.remove_backup(id, request),
+                |store, id: BackupId, request| store.remove_backup(id, request, now),
             )
         },
     },
@@ -371,10 +372,11 @@ const CONTENTS: &[Content] = &[
         held: held!("volumes", "COALESCE(name, id)", "state <> 'removed'"),
         record: Some(record!(Volume, Volume, "volumes", "state <> 'removed'")),
         purge: |store, purge| {
+            let now = purge.now;
             purge.each(
                 store,
                 ids!("volumes", "id", "state NOT IN ('deleting', 'removed')"),
-                |store, id: VolumeId, request| store.remove_volume(id, request),
+                |store, id: VolumeId, request| store.remove_volume(id, request, now),
             )
         },
     },

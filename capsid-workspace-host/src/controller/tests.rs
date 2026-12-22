@@ -4,6 +4,7 @@ use capsid_host::StateRoot;
 use capsid_model::{
     Instance, InstanceSpec, RequestId, Valid, VolumeMount,
     testing::instance_spec,
+    time::UnixMillis,
     volume::{self, Filesystem},
     workspace::{CreateRequest, Quota, STORAGE_TARGET},
 };
@@ -27,6 +28,7 @@ pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
             filesystem: Filesystem::Ext4Quota,
         })?,
         node(),
+        UnixMillis::now(),
     )?;
     store.observe_volume(volume.id, volume::State::Ready)?;
     let instance = store
