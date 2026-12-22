@@ -183,7 +183,9 @@ fn test_each_call_gets_its_own_sandbox_and_one_result() -> Result {
     let added = fixture.size()?;
     assert_eq!(added.len(), 2);
     let first = fixture.start(&added[0])?;
-    fixture.store.await_runner(added[0].run_request, true, fixture.now)?;
+    fixture
+        .store
+        .await_runner(added[0].run_request, true, fixture.now)?;
     let work = fixture.take(&first, &[])?;
     assert_eq!((work.call, work.attempt), (ids[0], 1));
 
@@ -811,7 +813,9 @@ fn test_a_sandbox_is_added_only_for_calls_that_the_others_would_not_finish_first
     let mut fixture = Fixture::create(|spec| spec.reuse = true)?;
     let calls = fixture.submit(1)?;
     let runner = fixture.size()?.pop().ok_or("no sandbox was added")?;
-    fixture.store.await_runner(runner.run_request, false, fixture.now)?;
+    fixture
+        .store
+        .await_runner(runner.run_request, false, fixture.now)?;
     let instance = fixture.start(&runner)?;
     // Getting ready takes 60 seconds, and a call 10.
     fixture.now = fixture.now.after(60_000);

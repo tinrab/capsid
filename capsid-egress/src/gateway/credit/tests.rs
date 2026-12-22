@@ -174,6 +174,10 @@ fn test_network_latency_consumes_deadline_without_relying_on_worker_wall_clock()
         },
     };
     assert!(authorized.deadline(UnixMillis::from_ms(2000)).is_err());
-    assert!(authorized.deadline(UnixMillis::from_ms(1000 + 3_600_001)).is_err());
+    assert!(
+        authorized
+            .deadline(UnixMillis::from_ms(1000 + 3_600_001))
+            .is_err()
+    );
     Ok(())
 }

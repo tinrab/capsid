@@ -127,7 +127,13 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     );
     cases.hidden(
         &[route::KMS_KEY_ROTATE],
-        dispatch(kms_keys::Rotate { target: orders(), request_id: RequestId::new() }, &mut world.core),
+        dispatch(
+            kms_keys::Rotate {
+                target: orders(),
+                request_id: RequestId::new(),
+            },
+            &mut world.core,
+        ),
     );
     cases.hidden(
         &[route::KMS_KEY],
