@@ -123,26 +123,8 @@ pub(crate) fn tokens(source: &str) -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn doc_words(source: &str) -> Vec<String> {
-    tokens(source)
-        .into_iter()
-        .flat_map(|token| {
-            let marker = ["///", "//!"]
-                .into_iter()
-                .find(|marker| token.starts_with(marker) && !token.starts_with("////"));
-            match marker {
-                Some(marker) => token[marker.len()..]
-                    .split_whitespace()
-                    .map(|word| format!("{marker}{word}"))
-                    .collect(),
-                None => vec![token],
-            }
-        })
-        .collect()
-}
-
 pub(crate) fn comparable_words(source: &str) -> Vec<String> {
-    let words = doc_words(source);
+    let words = tokens(source);
     let mut comparable = Vec::with_capacity(words.len());
     let mut index = 0;
     while index < words.len() {

@@ -41,6 +41,8 @@ Local deviations to keep:
 - The rules `require-tests-module-last` and `require-mods-before-imports`, copied from Singe's installed copy of the scanner on 2026-11-16.
 - Each rule has its own module.
   Upstream's `rules/comments.rs` is split into `rules/comments/decorative.rs`, `boilerplate.rs`, and `todos.rs`, with the comment scan they share in `rules/comments/mod.rs`; `rules/vague_names.rs` is split into `rules/vague_type_names.rs` and `rules/vague_module_names.rs`.
+- `require-grouped-imports` (`rules/grouped_imports.rs`) also rejects a second group of private imports for the same kind of root, which a re-export or a comment used to hide.
+  A child module's name reads as an external root, so its items are imported from `crate::`.
 - `source::spans` is the one tokenize loop; `source::comments` and `fix::tokens` both read it.
 - `super::super::` paths in the rule modules are written from `crate::no_slop::` instead, which `no-super-super-paths` requires.
 - Local rules, one module each with unit tests that run through `testing::findings`:

@@ -48,10 +48,12 @@ mod vague_type_names;
 mod visibility;
 
 pub(crate) use error_messages::without_trailing_punctuation;
+use serde::Serialize;
 use syn::{File, Item, Path};
 
 use super::{context::Context, diagnostic::Diagnostic};
 
+#[derive(Serialize)]
 pub(crate) struct Rule {
     pub id: &'static str,
 
@@ -59,6 +61,7 @@ pub(crate) struct Rule {
 
     pub fixable: bool,
 
+    #[serde(skip)]
     pub check: fn(&File, &Context<'_>) -> Vec<Diagnostic>,
 }
 

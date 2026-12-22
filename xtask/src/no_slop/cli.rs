@@ -140,8 +140,7 @@ pub(crate) fn run(args: &[OsString]) -> ExitCode {
                 }
             }
             Format::Json => {
-                let rules: Vec<_> = RULES.iter().map(|rule| serde_json::json!({ "id": rule.id, "description": rule.description, "fixable": rule.fixable })).collect();
-                if let Err(error) = write_json(&rules) {
+                if let Err(error) = write_json(&RULES) {
                     eprintln!("{error:#}");
                     return ExitCode::from(2);
                 }
