@@ -38,7 +38,7 @@ use crate::{
     upstream::Upstream,
 };
 
-const MAX_CONNECTIONS: usize = 16 * 1024;
+const MAX_CONNECTIONS: usize = 16_384;
 
 const MAX_HEADER_LIST_BYTES: u32 = 32 * 1024;
 
@@ -99,7 +99,13 @@ impl Accept for Listener {
     async fn accept(&mut self) -> io::Result<Self::Stream> {
         let (stream, address) = self.shared.accept(&self.listener).await?;
         let visit = self.shared.enter(&stream);
-        Ok((Visiting { stream, visit }, address))
+        Ok((
+            Visiting {
+                stream,
+                guard: visit,
+            },
+            address,
+        ))
     }
 }
 
@@ -249,7 +255,7 @@ async fn accept(
     context: Arc<Context>,
 ) -> Result<()> {
     net::configure_socket(&stream.stream)?;
-    let leaving = stream.visit.as_ref().map(Visit::leaving);
+    let leaving = stream.guard.as_ref().map(Visit::leaving);
     match tls {
         Some(tls) => {
             // Anyone can connect and say nothing, or something else.

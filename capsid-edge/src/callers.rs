@@ -70,10 +70,13 @@ impl Callers {
                     && key.grant.opens(&route.name)
             })
             .ok_or(Refusal::Unauthorized)?;
-        if let Some(rate) = key.grant.requests_per_minute {
-            self.0
+        if let Some(rate) = key.grant.requests_per_minute
+            && self
+                .0
                 .take(&[(key.id, rate.get())], Instant::now())
-                .map_err(|_| Refusal::Rate)?;
+                .is_err()
+        {
+            return Err(Refusal::Rate);
         }
         Ok(Caller {
             header: format!("key={}", key.name),

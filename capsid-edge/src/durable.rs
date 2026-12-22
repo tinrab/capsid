@@ -5,10 +5,11 @@ use capsid_model::{
     edge::{Destination, KeySource, TableRoute},
 };
 use hyper::HeaderMap;
-use tokio::time::{self, Instant};
+use tokio::time::Instant;
 
 use crate::{
-    admission::{Admission, RETRY_INTERVAL, destination},
+    admission::Admission,
+    attempts::Attempts,
     refusal::Refusal,
     upstream::{Connected, Upstream},
 };
@@ -42,8 +43,9 @@ pub(crate) fn key(
         }
     };
     let key = key.ok_or(Refusal::Key)?;
-    // no-slop-allow: no-discarded-error -- the client's answer names the key it sent, not why it failed
-    DURABLE_KEY.validate(key).map_err(|_| Refusal::Key)?;
+    if DURABLE_KEY.validate(key).is_err() {
+        return Err(Refusal::Key);
+    }
     Ok(key.to_owned())
 }
 
@@ -57,17 +59,16 @@ pub(crate) async fn enter(
     key: &str,
     deadline: Option<Instant>,
 ) -> Result<Attachment, Refusal> {
-    let patience = Instant::now() + SHARD_WAIT.min(route.limits.wait_timeout());
-    let patience = deadline.map_or(patience, |deadline| deadline.min(patience));
-    let mut table = upstream.table();
+    let patience = SHARD_WAIT.min(route.limits.wait_timeout());
+    let mut attempts = Attempts::start(upstream, route, patience, deadline);
     let mut queued = None;
     loop {
-        let current = destination(&table.borrow_and_update(), route.id);
-        let Some(Destination::Durable { class, shards, .. }) = current else {
+        let Some(Destination::Durable { class, shards, .. }) = attempts.destination() else {
             return Err(Refusal::Unavailable);
         };
-        // no-slop-allow: no-discarded-error -- the table never compiles more shards than a u16 counts
-        let count = u16::try_from(shards.len()).map_err(|_| Refusal::Unavailable)?;
+        let Ok(count) = u16::try_from(shards.len()) else {
+            return Err(Refusal::Unavailable);
+        };
         let index = shard_of(key, count);
         let shard = shards
             .get(usize::from(index))
@@ -92,10 +93,8 @@ pub(crate) async fn enter(
             queued = Some(admission.queue(route)?);
         }
 
-        tokio::select! {
-            _ = table.changed() => {}
-            () = time::sleep(RETRY_INTERVAL) => {}
-            () = time::sleep_until(patience) => return Err(Refusal::Moving),
+        if !attempts.another().await {
+            return Err(Refusal::Moving);
         }
     }
 }

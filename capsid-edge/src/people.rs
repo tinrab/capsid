@@ -1,4 +1,5 @@
 use capsid_core::{ErrorReport as _, diagnostic};
+use capsid_host::net::body;
 use capsid_identity::workload::verify_pass;
 use capsid_model::{
     access::Principal,
@@ -10,10 +11,8 @@ use capsid_model::{
     oauth::EDGE_CLIENT,
     time::UnixMillis,
 };
-use http_body_util::{BodyExt as _, Full};
 use hyper::{
     HeaderMap, Method, Request, Response, StatusCode,
-    body::Bytes,
     header::{self, HeaderValue},
 };
 use percent_encoding::{CONTROLS, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -187,7 +186,7 @@ fn welcome(entered: &Entered, origin: Origin<'_>) -> Result<Response<ResponseBod
         left.as_secs()
     );
     let mut response = answer(StatusCode::SEE_OTHER, String::new());
-    let value = |text: &str| HeaderValue::from_str(text).map_err(|_| Refusal::Failed);
+    let value = |text: &str| HeaderValue::from_str(text).map_err(Refusal::failed);
     let headers = response.headers_mut();
     headers.insert(header::SET_COOKIE, value(&cookie)?);
     headers.insert(header::LOCATION, value(&entered.path)?);
@@ -265,8 +264,7 @@ fn page(status: StatusCode, title: &str, text: &str, url: &str) -> Response<Resp
 }
 
 fn answer(status: StatusCode, html: String) -> Response<ResponseBody> {
-    let body = Full::new(Bytes::from(html));
-    let mut response = Response::new(body.map_err(|never| match never {}).boxed());
+    let mut response = Response::new(body::full(html));
     *response.status_mut() = status;
     let headers = response.headers_mut();
     for (name, value) in [

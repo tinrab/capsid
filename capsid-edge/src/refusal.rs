@@ -1,14 +1,13 @@
-use http_body_util::{BodyExt as _, Full};
+use capsid_host::net::body;
 use hyper::{
     Response, StatusCode,
-    body::Bytes,
     header::{self, HeaderValue},
 };
 
 use crate::body::ResponseBody;
 
-// Seconds, for a client that may try again.
-const RETRY_AFTER: HeaderValue = HeaderValue::from_static("5");
+// For a client that may try again.
+const RETRY_AFTER_SECONDS: HeaderValue = HeaderValue::from_static("5");
 
 // Why the edge answers a request itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +31,16 @@ pub(crate) enum Refusal {
 }
 
 impl Refusal {
+    // For `map_err`. The cause ends here: the client's answer only says which
+    // side is at fault, and a log would fill with what anyone can send.
+    pub(crate) fn invalid<E>(_: E) -> Self {
+        Self::Invalid
+    }
+
+    pub(crate) fn failed<E>(_: E) -> Self {
+        Self::Failed
+    }
+
     pub(crate) fn status(self) -> StatusCode {
         match self {
             Self::Invalid | Self::Arguments | Self::Key => StatusCode::BAD_REQUEST,
@@ -77,8 +86,7 @@ impl Refusal {
     }
 
     pub(crate) fn response(self) -> Response<ResponseBody> {
-        let body = Full::new(Bytes::from_static(self.body().as_bytes()));
-        let mut response = Response::new(body.map_err(|never| match never {}).boxed());
+        let mut response = Response::new(body::full(self.body()));
         *response.status_mut() = self.status();
         let headers = response.headers_mut();
         headers.insert(
@@ -90,7 +98,7 @@ impl Refusal {
                 headers.insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
             }
             Self::Rate | Self::Busy | Self::Unavailable | Self::Moving => {
-                headers.insert(header::RETRY_AFTER, RETRY_AFTER);
+                headers.insert(header::RETRY_AFTER, RETRY_AFTER_SECONDS);
             }
             _ => {}
         }

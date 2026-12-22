@@ -1,30 +1,33 @@
 use std::{net::IpAddr, sync::Arc, time::Instant};
 
-use capsid_core::units::MIB;
-use capsid_host::net::{self, Framed, hop};
+use capsid_client::Attachment;
+use capsid_core::{
+    Category,
+    units::{KIB, MIB, bytes_usize},
+};
+use capsid_host::net::{self, Framed, body, hop};
 use capsid_model::{
     RouteId,
     access::Principal,
-    edge::{Access, Destination, Table, passes::ENTER_PATH},
+    edge::{Access, Destination, Table, TableRoute, passes::ENTER_PATH},
     private_network::{CALLER_HEADER, normalize_path},
     script::SCRIPT_HEADER,
     time::UnixMillis,
 };
-use http_body_util::{BodyExt as _, Empty};
+use http_body_util::BodyExt as _;
 use hyper::{
     HeaderMap, Method, Request, Response, StatusCode, Uri, Version,
     body::{Body as _, Incoming},
     client::conn::http1,
     header::{self, HeaderName, HeaderValue},
     http::uri,
-    upgrade::{self, OnUpgrade},
 };
 use hyper_util::rt::TokioIo;
 use tokio::io;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    admission::{Admission, Admitted},
+    admission::{Admission, Admitted, Lease},
     api,
     body::{Download, ResponseBody, Upload},
     callers::Callers,
@@ -32,13 +35,13 @@ use crate::{
     durable,
     function::{self, Called},
     memory::Memory,
-    meter::{Meter, Timed},
+    meter::{self, Meter},
     people::{self, Origin},
     refusal::Refusal,
     upstream::Upstream,
 };
 
-pub(crate) const MAX_HEADER_BYTES: usize = 32 * 1024;
+pub(crate) const MAX_HEADER_BYTES: usize = bytes_usize(32 * KIB);
 
 // Headers that only Capsid writes.
 const RESERVED_PREFIX: &str = "capsid-";
@@ -92,7 +95,7 @@ pub(crate) async fn answer(
         }
     };
     match found {
-        Some(route) => Timed::wrap(response, &context.upstream, route, started),
+        Some(route) => meter::timed(response, &context.upstream, route, started),
         None => response,
     }
 }
@@ -126,7 +129,7 @@ async fn handle(
         secure: client.tls || client.fronted,
         authority: &authority,
     };
-    let path = normalize_path(request.uri().path()).map_err(|_| Refusal::Invalid)?;
+    let path = normalize_path(request.uri().path()).map_err(Refusal::invalid)?;
     let table: Arc<Table> = Arc::clone(&context.upstream.table().borrow());
     let pass = people::take_pass(request.headers_mut(), origin);
     if path == ENTER_PATH && table.admits_people(&host) {
@@ -180,44 +183,23 @@ async fn handle(
         return function::answer(context, called, request).await;
     }
 
-    let protocol = hop::take_upgrade(request.headers_mut());
+    let switch = hop::Switch::take(&mut request);
     // Requests inside such a connection would reach the replica past the routes
     // and their keys.
-    if protocol.as_ref().is_some_and(speaks_http) {
+    if switch
+        .as_ref()
+        .is_some_and(|switch| speaks_http(switch.protocol()))
+    {
         return Err(Refusal::Invalid);
     }
 
-    let (stream, lease) = if let Destination::Durable { key, .. } = &route.to {
-        let key = durable::key(key, &route.path, &path, request.headers())?;
-        let upstream = context.upstream.as_ref();
-        let deadline = clock.deadline();
-        let stream = durable::enter(upstream, &context.admission, route, &key, deadline).await?;
-        (stream, None)
-    } else {
-        let sticky = route
-            .sticky_header
-            .as_ref()
-            .and_then(|name| request.headers().get(name))
-            .map(|value| value.as_bytes().to_vec());
-        let Admitted { stream, lease } = context
-            .admission
-            .enter(
-                context.upstream.as_ref(),
-                route,
-                sticky.as_deref(),
-                clock.deadline(),
-            )
-            .await?;
-        (stream, Some(lease))
-    };
-    let upgraded = protocol.is_some().then(|| upgrade::on(&mut request));
+    let (stream, lease) = enter(context, route, &path, request.headers(), &clock).await?;
     clock.touch();
-
     let (mut parts, incoming) = request.into_parts();
     let query = parts.uri.query().map(|query| format!("?{query}"));
     parts.uri = format!("{path}{}", query.unwrap_or_default())
         .parse::<Uri>()
-        .map_err(|_| Refusal::Invalid)?;
+        .map_err(Refusal::invalid)?;
     parts.version = Version::HTTP_11;
     let caller = caller.as_ref().map(|caller| caller.header.as_str());
     prepare(&mut parts.headers, &host, client, caller)?;
@@ -226,45 +208,20 @@ async fn handle(
         ..
     } = &route.to
     {
-        let script = HeaderValue::from_str(script.as_str()).map_err(|_| Refusal::Invalid)?;
+        let script = HeaderValue::from_str(script.as_str()).map_err(Refusal::invalid)?;
         parts.headers.insert(SCRIPT_HEADER, script);
-    }
-
-    if let Some(protocol) = &protocol {
-        announce(&mut parts.headers, protocol);
     }
 
     let meter = Meter::start(&context.upstream, route.id);
     let upload = Upload::new(incoming, most, clock.clone(), meter.clone());
-
-    let (reader, writer) = io::split(stream);
-    let (mut sender, connection) = http1::Builder::new()
-        .max_buf_size(MAX_HEADER_BYTES)
-        .handshake(TokioIo::new(Framed::new(reader, writer)))
-        .await
-        .map_err(|_| Refusal::Failed)?;
-    // This task holds the slot. It ends with the connection, when both sides are
-    // silent for too long, or when the client leaves, even one that only stopped
-    // reading.
-    let left = CancellationToken::new();
-    let replica = left.clone().drop_guard();
-    let lease = Arc::new(lease);
-    let held = Arc::clone(&lease);
-    let ticking = clock.clone();
-    tokio::spawn(async move {
-        let _held = held;
-        tokio::select! {
-            _ = connection.with_upgrades() => {}
-            () = ticking.run_out() => {}
-            () = left.cancelled() => {}
-        }
-    });
-
-    let mut response = sender
-        .send_request(Request::from_parts(parts, upload))
-        .await
-        .map_err(|error| failed(&error, &clock))?;
-    clock.touch();
+    let request = Request::from_parts(parts, upload);
+    let replica = Replica {
+        stream,
+        lease,
+        clock,
+        meter,
+    };
+    let response = replica.send(request, switch).await?;
     // The owner's host doesn't hold the shard: it lost it since the worker
     // checked, or hasn't learned it has it. The body is gone, so the client
     // tries again.
@@ -273,58 +230,104 @@ async fn handle(
     {
         return Err(Refusal::Moving);
     }
+    Ok(response)
+}
 
-    if let Some((client, replica_side)) = switched(&mut response, protocol, upgraded)? {
+// Connects to what takes the requests of the route: a replica with a free slot,
+// or the owner of a durable's shard, which has no slots.
+async fn enter(
+    context: &Context,
+    route: &TableRoute,
+    path: &str,
+    headers: &HeaderMap,
+    clock: &Clock,
+) -> Result<(Attachment, Option<Lease>), Refusal> {
+    let upstream = context.upstream.as_ref();
+    let deadline = clock.deadline();
+    if let Destination::Durable { key, .. } = &route.to {
+        let key = durable::key(key, &route.path, path, headers)?;
+        let stream = durable::enter(upstream, &context.admission, route, &key, deadline).await?;
+        return Ok((stream, None));
+    }
+
+    let sticky = route
+        .sticky_header
+        .as_ref()
+        .and_then(|name| headers.get(name))
+        .map(HeaderValue::as_bytes);
+    let Admitted { stream, lease } = context
+        .admission
+        .enter(upstream, route, sticky, deadline)
+        .await?;
+    Ok((stream, Some(lease)))
+}
+
+// The connection to a replica for one request.
+struct Replica {
+    stream: Attachment,
+    lease: Option<Lease>,
+    clock: Clock,
+    meter: Meter,
+}
+
+impl Replica {
+    async fn send(
+        self,
+        request: Request<Upload>,
+        switch: Option<hop::Switch>,
+    ) -> Result<Response<ResponseBody>, Refusal> {
+        let Self {
+            stream,
+            lease,
+            clock,
+            meter,
+        } = self;
+        let (reader, writer) = io::split(stream);
+        let (mut sender, connection) = http1::Builder::new()
+            .max_buf_size(MAX_HEADER_BYTES)
+            .handshake(TokioIo::new(Framed::new(reader, writer)))
+            .await
+            .map_err(Refusal::failed)?;
+        // This task holds the slot. It ends with the connection, when both sides
+        // are silent for too long, or when the client leaves, even one that only
+        // stopped reading.
+        let left = CancellationToken::new();
+        let replica = left.clone().drop_guard();
+        let lease = Arc::new(lease);
+        let held = Arc::clone(&lease);
+        let ticking = clock.clone();
         tokio::spawn(async move {
-            let _held = (lease, replica);
-            if let Ok((client, replica)) = tokio::try_join!(client, replica_side) {
-                let mut client = meter.watch(TokioIo::new(client));
-                // Either side may close it at any time.
-                let _ = net::relay(&mut client, &mut TokioIo::new(replica)).await;
+            let _held = held;
+            tokio::select! {
+                _ = connection.with_upgrades() => {}
+                () = ticking.run_out() => {}
+                () = left.cancelled() => {}
             }
         });
-        return Ok(response.map(|_| empty()));
-    }
 
-    Ok(response.map(|incoming| Download::new(incoming, clock, meter, replica).boxed()))
+        let (response, switched) = hop::forward_upgrade(request, switch, &mut sender)
+            .await
+            .map_err(|error| failed(&error, &clock))?;
+        clock.touch();
+        let Some(switched) = switched else {
+            return Ok(response
+                .map(|incoming| Download::new(incoming, clock, meter, replica).boxed_unsync()));
+        };
+        tokio::spawn(async move {
+            let _held = (lease, replica);
+            if let Ok((client, mut replica)) = switched.streams().await {
+                // Either side may close it at any time.
+                let _ = net::relay(&mut meter.watch(client), &mut replica).await;
+            }
+        });
+        Ok(response.map(|_| body::empty()))
+    }
 }
 
-// Readies the response to a request that asked to switch to `protocol`.
-// Once the server switched, the response names the protocol it chose, and
-// the client's and the server's upgrades come back to be joined.
-pub(crate) fn switched(
-    response: &mut Response<Incoming>,
-    protocol: Option<HeaderValue>,
-    client: Option<OnUpgrade>,
-) -> Result<Option<(OnUpgrade, OnUpgrade)>, Refusal> {
-    if response.status() != StatusCode::SWITCHING_PROTOCOLS {
-        // A server may advertise a protocol in an ordinary response.
-        hop::take_upgrade(response.headers_mut());
-        hop::strip(response.headers_mut()).map_err(|_| Refusal::Failed)?;
-        return Ok(None);
-    }
-
-    let (Some(mut protocol), Some(client)) = (protocol, client) else {
-        return Err(Refusal::Failed);
-    };
-    if let Some(chosen) = hop::take_upgrade(response.headers_mut()) {
-        protocol = chosen;
-    }
-
-    let server = upgrade::on(&mut *response);
-    hop::strip(response.headers_mut()).map_err(|_| Refusal::Failed)?;
-    announce(response.headers_mut(), &protocol);
-    Ok(Some((client, server)))
-}
-
-pub(crate) fn empty() -> ResponseBody {
-    Empty::new().map_err(|never| match never {}).boxed()
-}
-
-fn failed(error: &hyper::Error, clock: &Clock) -> Refusal {
+fn failed(error: &capsid_host::Error, clock: &Clock) -> Refusal {
     if clock.expired() {
         Refusal::TimedOut
-    } else if error.is_user() {
+    } else if error.category() == Category::InvalidInput {
         // The body had no length, and grew past the limit.
         Refusal::TooLarge
     } else {
@@ -339,7 +342,7 @@ fn authority(request: &Request<Incoming>) -> Result<&str, Refusal> {
         .headers()
         .get_all(header::HOST)
         .iter()
-        .map(|value| value.to_str().map_err(|_| Refusal::Invalid));
+        .map(|value| value.to_str().map_err(Refusal::invalid));
     let header = named.next().transpose()?;
     if named.next().is_some() {
         return Err(Refusal::Invalid);
@@ -373,7 +376,7 @@ fn prepare(
     client: Client,
     caller: Option<&str>,
 ) -> Result<(), Refusal> {
-    hop::strip(headers).map_err(|_| Refusal::Invalid)?;
+    hop::strip(headers).map_err(Refusal::invalid)?;
     headers.remove(header::EXPECT);
     headers.remove(FORWARDED);
     let reserved: Vec<HeaderName> = headers
@@ -389,7 +392,7 @@ fn prepare(
         headers.remove(name);
     }
 
-    let value = |text: &str| HeaderValue::from_str(text).map_err(|_| Refusal::Invalid);
+    let value = |text: &str| HeaderValue::from_str(text).map_err(Refusal::invalid);
     headers.insert(header::HOST, value(host)?);
     headers.insert(FORWARDED_HOST, value(host)?);
     let address = client_address(headers, client);
@@ -417,10 +420,4 @@ pub(crate) fn client_address(headers: &HeaderMap, client: Client) -> IpAddr {
         .and_then(|value| value.rsplit(',').next())
         .and_then(|value| value.trim().parse().ok())
         .unwrap_or(client.address)
-}
-
-// The fields belong to one hop, so each hop writes its own.
-pub(crate) fn announce(headers: &mut HeaderMap, protocol: &HeaderValue) {
-    headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
-    headers.insert(header::UPGRADE, protocol.clone());
 }

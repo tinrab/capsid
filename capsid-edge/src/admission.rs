@@ -3,7 +3,6 @@ use std::{
     hash::{Hash, Hasher as _},
     num::NonZeroU16,
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 use capsid_client::Attachment;
@@ -12,23 +11,17 @@ use capsid_error::Error;
 use capsid_host::net::ErrorLog;
 use capsid_model::{
     AttemptId, RouteId,
-    edge::{Destination, Limits, Table, TableRoute},
+    edge::{Destination, Limits, TableRoute},
     private_network::{Canary, Endpoint},
     publication,
 };
-use tokio::{
-    sync::watch,
-    time::{self, Instant},
-};
+use tokio::{sync::watch, time::Instant};
 
 use crate::{
+    attempts::Attempts,
     refusal::Refusal,
     upstream::{Connected, Upstream},
 };
-
-// A slot at a replica may become free through another edge, which this one
-// can't see.
-pub(crate) const RETRY_INTERVAL: Duration = Duration::from_millis(100);
 
 // The requests that this edge carries.
 #[derive(Clone, Default)]
@@ -110,14 +103,11 @@ impl Admission {
         deadline: Option<Instant>,
     ) -> Result<Admitted, Refusal> {
         let limits = &route.limits;
-        let patience = Instant::now() + limits.wait_timeout();
-        let patience = deadline.map_or(patience, |deadline| deadline.min(patience));
-        let mut table = upstream.table();
+        let mut attempts = Attempts::start(upstream, route, limits.wait_timeout(), deadline);
         let mut freed = self.0.freed.subscribe();
         let mut queued = None;
         loop {
             freed.borrow_and_update();
-            let current = destination(&table.borrow_and_update(), route.id);
             let Some(Destination::Service {
                 workload,
                 port,
@@ -125,7 +115,7 @@ impl Admission {
                 canary,
                 wakes,
                 ..
-            }) = current
+            }) = attempts.destination()
             else {
                 return Err(Refusal::Unavailable);
             };
@@ -143,10 +133,10 @@ impl Admission {
             }
 
             tokio::select! {
-                _ = table.changed() => {}
                 _ = freed.changed() => {}
-                () = time::sleep(RETRY_INTERVAL) => {}
-                () = time::sleep_until(patience) => return Err(Refusal::TimedOut),
+                another = attempts.another() => if !another {
+                    return Err(Refusal::TimedOut);
+                },
             }
         }
     }
@@ -245,12 +235,4 @@ impl Admission {
         }
         order
     }
-}
-
-pub(crate) fn destination(table: &Table, route: RouteId) -> Option<Destination> {
-    table
-        .routes
-        .iter()
-        .find(|known| known.id == route)
-        .map(|known| known.to.clone())
 }

@@ -58,7 +58,7 @@ use tokio_rustls::TlsConnector;
 use super::*;
 use crate::{
     Calling, Challenging, Connected, Connecting, Entering, Managed, Opening, Syncing, Waiting,
-    admission::RETRY_INTERVAL, refusal::Refusal,
+    attempts::RETRY_INTERVAL, refusal::Refusal,
 };
 
 const SECRET: &str = "csk_test";
