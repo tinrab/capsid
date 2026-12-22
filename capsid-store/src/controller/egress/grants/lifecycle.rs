@@ -85,7 +85,7 @@ impl ControllerStore {
     }
 
     pub fn issue_egress_grant(&mut self, request: Issue, now: UnixMillis) -> Result<Grant> {
-        let authority = self.authority_epoch().uuid();
+        let authority = self.authority_epoch();
         let change = Change::Issue {
             scope: request.scope.clone(),
         };

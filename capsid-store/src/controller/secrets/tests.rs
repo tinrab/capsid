@@ -848,7 +848,7 @@ fn test_a_restored_controller_opens_its_secrets_with_the_same_root() -> Result {
         format: 0,
         id: snapshot_id(),
         cluster: ClusterId::new(),
-        authority: backup.epoch.uuid(),
+        authority: backup.epoch,
         controller: NodeId::new(),
         member: backup.member,
         index: backup.index,

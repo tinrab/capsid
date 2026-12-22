@@ -24,7 +24,7 @@ use aws_lc_rs::{
 };
 use capsid_core::len_u64;
 use capsid_model::{
-    AuthorityId, CheckpointId, CredentialId, KmsKeyId, LedgerId, OidcId, ProjectId,
+    AuthorityEpoch, AuthorityId, CheckpointId, CredentialId, KmsKeyId, LedgerId, OidcId, ProjectId,
     SharedAddressId, VolumeKeyId,
 };
 use rustix::{
@@ -97,7 +97,7 @@ enum Purpose {
 pub struct Context {
     purpose: Purpose,
 
-    authority: Uuid,
+    authority: AuthorityEpoch,
 
     project: Uuid,
 
@@ -108,19 +108,19 @@ pub struct Context {
 
 impl Context {
     // The root key, sealed by a seal file.
-    pub fn root(authority: Uuid) -> Result<Self> {
+    pub fn root(authority: AuthorityEpoch) -> Result<Self> {
         Self::create(Purpose::Root, authority, None, None, [0, 0])
     }
 
     // A keyring term, sealed by the root key.
-    pub fn term(authority: Uuid, term: u64) -> Result<Self> {
+    pub fn term(authority: AuthorityEpoch, term: u64) -> Result<Self> {
         nonzero(term)?;
         Self::create(Purpose::Term, authority, None, None, [term, 0])
     }
 
     // A project's data key of one generation, sealed by a keyring term.
     pub fn project_key(
-        authority: Uuid,
+        authority: AuthorityEpoch,
         project: ProjectId,
         generation: u64,
         term: u64,
@@ -138,7 +138,7 @@ impl Context {
 
     // A secret's value at one revision, sealed by a project data key.
     pub fn value(
-        authority: Uuid,
+        authority: AuthorityEpoch,
         project: ProjectId,
         secret: Uuid,
         revision: u64,
@@ -156,7 +156,7 @@ impl Context {
     // The password of a credential issued for one attempt, sealed by a
     // project data key.
     pub fn credential(
-        authority: Uuid,
+        authority: AuthorityEpoch,
         project: ProjectId,
         credential: CredentialId,
         generation: u64,
@@ -171,48 +171,48 @@ impl Context {
     }
 
     // A workload identity signing key, sealed by the root key.
-    pub fn identity_key(authority: Uuid, key: Uuid) -> Result<Self> {
+    pub fn identity_key(authority: AuthorityEpoch, key: Uuid) -> Result<Self> {
         Self::of_cluster(Purpose::IdentityKey, authority, key)
     }
 
     // The cluster's ACME account, its key and external binding, sealed by the
     // root key.
-    pub fn acme_account(authority: Uuid, account: Uuid) -> Result<Self> {
+    pub fn acme_account(authority: AuthorityEpoch, account: Uuid) -> Result<Self> {
         Self::of_cluster(Purpose::AcmeAccount, authority, account)
     }
 
     // The private key of one certificate that edges serve, sealed by the root
     // key.
-    pub fn tls_key(authority: Uuid, key: Uuid) -> Result<Self> {
+    pub fn tls_key(authority: AuthorityEpoch, key: Uuid) -> Result<Self> {
         Self::of_cluster(Purpose::TlsKey, authority, key)
     }
 
     // The SSH gateway's host key, which every controller presents, sealed by
     // the root key.
-    pub fn ssh_host_key(authority: Uuid, key: Uuid) -> Result<Self> {
+    pub fn ssh_host_key(authority: AuthorityEpoch, key: Uuid) -> Result<Self> {
         Self::of_cluster(Purpose::SshHostKey, authority, key)
     }
 
     // An OpenID Connect provider's client secret, sealed by the root key.
-    pub fn oidc_client_secret(authority: Uuid, provider: OidcId) -> Result<Self> {
+    pub fn oidc_client_secret(authority: AuthorityEpoch, provider: OidcId) -> Result<Self> {
         Self::of_cluster(Purpose::OidcClientSecret, authority, provider.as_uuid())
     }
 
     // The password of a shared address's BGP sessions, sealed by the root key.
-    pub fn bgp_password(authority: Uuid, address: SharedAddressId) -> Result<Self> {
+    pub fn bgp_password(authority: AuthorityEpoch, address: SharedAddressId) -> Result<Self> {
         Self::of_cluster(Purpose::BgpPassword, authority, address.as_uuid())
     }
 
     // The key that signs SSH certificates for sessions, sealed by the root
     // key.
-    pub fn sign_in_ssh_key(authority: Uuid, key: Uuid) -> Result<Self> {
+    pub fn sign_in_ssh_key(authority: AuthorityEpoch, key: Uuid) -> Result<Self> {
         Self::of_cluster(Purpose::SignInSshKey, authority, key)
     }
 
     // One version of a project's KMS key, sealed by the project's data key of
     // `generation`.
     pub fn kms_key(
-        authority: Uuid,
+        authority: AuthorityEpoch,
         project: ProjectId,
         key: KmsKeyId,
         version: u64,
@@ -230,7 +230,7 @@ impl Context {
     // Root `root` of a project's certificate authority `ca`, sealed by the
     // project's data key of `generation`.
     pub fn ca_key(
-        authority: Uuid,
+        authority: AuthorityEpoch,
         project: ProjectId,
         ca: AuthorityId,
         root: u64,
@@ -246,13 +246,18 @@ impl Context {
     }
 
     // The key of one snapshot file's payload, sealed by the root key.
-    pub fn snapshot_key(authority: Uuid, snapshot: Uuid) -> Result<Self> {
+    pub fn snapshot_key(authority: AuthorityEpoch, snapshot: Uuid) -> Result<Self> {
         Self::of_cluster(Purpose::SnapshotKey, authority, snapshot)
     }
 
     // One chunk of a snapshot file's payload, sealed by its key. The index
     // and the last flag keep chunks from being reordered or cut off.
-    pub fn snapshot_chunk(authority: Uuid, snapshot: Uuid, index: u64, last: bool) -> Result<Self> {
+    pub fn snapshot_chunk(
+        authority: AuthorityEpoch,
+        snapshot: Uuid,
+        index: u64,
+        last: bool,
+    ) -> Result<Self> {
         Self::create(
             Purpose::SnapshotChunk,
             authority,
@@ -265,7 +270,7 @@ impl Context {
     // The data key of one checkpoint, sealed by its project's data key of
     // `generation`.
     pub fn checkpoint_key(
-        authority: Uuid,
+        authority: AuthorityEpoch,
         project: ProjectId,
         checkpoint: CheckpointId,
         generation: u64,
@@ -282,7 +287,7 @@ impl Context {
     // The data key of one volume, sealed by its project's data key of
     // `generation`.
     pub fn volume_key(
-        authority: Uuid,
+        authority: AuthorityEpoch,
         project: ProjectId,
         volume: VolumeKeyId,
         generation: u64,
@@ -299,7 +304,7 @@ impl Context {
     // The data key of one ledger, sealed by its project's data key of
     // `generation`.
     pub fn ledger_key(
-        authority: Uuid,
+        authority: AuthorityEpoch,
         project: ProjectId,
         ledger: LedgerId,
         generation: u64,
@@ -335,7 +340,7 @@ impl Context {
 
         Ok(Self {
             purpose,
-            authority: Uuid::nil(),
+            authority: AuthorityEpoch::from_uuid(Uuid::nil()),
             project: Uuid::nil(),
             secret: artifact,
             numbers: [u64::from(file) << 56 | index, length],
@@ -343,14 +348,14 @@ impl Context {
     }
 
     // What the root key seals for the whole cluster.
-    fn of_cluster(purpose: Purpose, authority: Uuid, secret: Uuid) -> Result<Self> {
+    fn of_cluster(purpose: Purpose, authority: AuthorityEpoch, secret: Uuid) -> Result<Self> {
         Self::create(purpose, authority, None, Some(secret), [0, 0])
     }
 
     // What a project's data key of `generation` seals once.
     fn data_key(
         purpose: Purpose,
-        authority: Uuid,
+        authority: AuthorityEpoch,
         project: ProjectId,
         secret: Uuid,
         generation: u64,
@@ -369,7 +374,7 @@ impl Context {
     // and the generation of that key.
     fn versioned(
         purpose: Purpose,
-        authority: Uuid,
+        authority: AuthorityEpoch,
         project: ProjectId,
         secret: Uuid,
         numbers: [u64; 2],
@@ -382,13 +387,16 @@ impl Context {
 
     fn create(
         purpose: Purpose,
-        authority: Uuid,
+        authority: AuthorityEpoch,
         project: Option<ProjectId>,
         secret: Option<Uuid>,
         numbers: [u64; 2],
     ) -> Result<Self> {
         let project = project.map(|project| project.as_uuid());
-        for id in [Some(authority), project, secret].into_iter().flatten() {
+        for id in [Some(authority.as_uuid()), project, secret]
+            .into_iter()
+            .flatten()
+        {
             identity(id)?;
         }
         Ok(Self {

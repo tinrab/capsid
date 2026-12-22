@@ -7,7 +7,8 @@ use capsid_host::secret::{
     Context, Keyring, LaunchEnvironment, MAX_SECRET_BYTES, SealingKey, Value,
 };
 use capsid_model::{
-    Instance, ProjectId, RequestId, SECRET_NAME, SecretBindings, SecretReference, WorkloadId,
+    AuthorityEpoch, Instance, ProjectId, RequestId, SECRET_NAME, SecretBindings, SecretReference,
+    WorkloadId,
     api::{Dependents, SecretInspection, SecretMetadata},
     project::Limit,
     time::UnixMillis,
@@ -210,7 +211,7 @@ fn heirs(connection: &Connection, secret: &SecretMetadata) -> Result<Vec<Project
 fn resolve(
     connection: &Connection,
     root: &SealingKey,
-    authority: Uuid,
+    authority: AuthorityEpoch,
     scope: Scope,
     reference: SecretReference,
 ) -> Result<Value> {
@@ -242,7 +243,7 @@ fn resolve(
 pub(crate) fn open_secret(
     connection: &Connection,
     root: &SealingKey,
-    authority: Uuid,
+    authority: AuthorityEpoch,
     project: ProjectId,
     name: &str,
 ) -> Result<Value> {
@@ -392,7 +393,7 @@ impl ControllerStore {
 
             let (root, authority) = match &opener {
                 Some(opener) => opener,
-                None => opener.insert((keyring.root()?, self.authority_epoch().uuid())),
+                None => opener.insert((keyring.root()?, self.authority_epoch())),
             };
             let value = resolve(
                 &self.connection,
@@ -433,7 +434,7 @@ impl ControllerStore {
         let mut environment = LaunchEnvironment::new(ordinary);
         if !bindings.is_empty() {
             let root = keyring.root()?;
-            let authority = self.authority_epoch().uuid();
+            let authority = self.authority_epoch();
             for (name, binding) in bindings {
                 let (owner, reference) = bound(&self.connection, project, binding)?;
                 let value = resolve(
@@ -487,7 +488,7 @@ impl ControllerStore {
         }
 
         let root = keyring.root()?;
-        let authority = self.authority_epoch().uuid();
+        let authority = self.authority_epoch();
         let tx = self.connection.write()?;
         if let Some(stored) = receipts::replay(
             &tx,
@@ -649,7 +650,7 @@ impl ControllerStore {
         resolve(
             &self.connection,
             &keyring.root()?,
-            self.authority_epoch().uuid(),
+            self.authority_epoch(),
             scope,
             reference,
         )

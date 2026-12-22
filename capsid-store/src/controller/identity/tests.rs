@@ -86,10 +86,7 @@ fn test_a_token_names_the_attempt_and_verifies() -> Result {
     let issued = token(&store, &root, &instance, NOW)?;
     let claims = verify(&store, &issued, NOW)?;
     let settings = store.inspect_identity()?.settings;
-    assert_eq!(
-        settings.trust_domain,
-        store.authority_epoch().uuid().to_string()
-    );
+    assert_eq!(settings.trust_domain, store.authority_epoch().to_string());
     assert_eq!(claims.iss, format!("spiffe://{}", settings.trust_domain));
     assert_eq!(
         claims.sub,

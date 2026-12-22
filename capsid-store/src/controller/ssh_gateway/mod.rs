@@ -5,6 +5,7 @@ use capsid_database::{Result, StoreError, records};
 use capsid_host::secret::{Context, Keyring, SealingKey, Value};
 use capsid_identity::ssh;
 use capsid_model::{
+    AuthorityEpoch,
     ca::{Authority, CertificateKind, Kind, Signed},
     oidc::Session,
     time::UnixMillis,
@@ -44,7 +45,7 @@ impl Role {
         }
     }
 
-    fn context(self, authority: Uuid, key: Uuid) -> capsid_host::Result<Context> {
+    fn context(self, authority: AuthorityEpoch, key: Uuid) -> capsid_host::Result<Context> {
         match self {
             Self::Host => Context::ssh_host_key(authority, key),
             Self::SignIn => Context::sign_in_ssh_key(authority, key),
@@ -69,7 +70,7 @@ fn key_of(line: &str) -> Option<(&str, &str)> {
 impl ControllerStore {
     // Makes the gateway's keys it has not got yet; true when it made one.
     pub fn ensure_ssh_gateway_keys(&mut self, root: &SealingKey) -> Result<bool> {
-        let authority = self.authority_epoch().uuid();
+        let authority = self.authority_epoch();
         let tx = self.connection.write()?;
         let mut made = false;
         for &role in Role::ALL {
@@ -163,7 +164,7 @@ impl ControllerStore {
         let id: Uuid = id.parse().map_err(|error| {
             StoreError::corrupt("an SSH gateway key's ID is not a UUID").with_source(error)
         })?;
-        let authority = self.authority_epoch().uuid();
+        let authority = self.authority_epoch();
         let key = keyring
             .root()?
             .open(role.context(authority, id)?, &envelope)

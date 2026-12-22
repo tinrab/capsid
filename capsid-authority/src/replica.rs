@@ -5,8 +5,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use capsid_database::{AuthorityEpoch, Result, StoreError, schema, sql::Transactions};
+use capsid_database::{Result, StoreError, schema, sql::Transactions};
 use capsid_host::StateRoot;
+use capsid_model::AuthorityEpoch;
 use capsid_raft::{BasicNode, LogStore, MemberId, Request, Response, Transport, applied_index};
 use rusqlite::Connection as Sqlite;
 use tokio::sync::watch;
@@ -225,7 +226,7 @@ fn start(
         Database::Registry,
     )?);
     let epoch = if fresh {
-        let epoch = AuthorityEpoch::generate();
+        let epoch = AuthorityEpoch::new();
         LogStore::open(&log)?.put_label(EPOCH_LABEL, &epoch.to_string())?;
         epoch
     } else {

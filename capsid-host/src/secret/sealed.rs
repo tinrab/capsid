@@ -1,6 +1,7 @@
 use std::io::{self, Read, Write};
 
 use capsid_core::frame;
+use capsid_model::AuthorityEpoch;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -18,7 +19,7 @@ const LAST: u8 = 1;
 // at its place in the stream it was written for.
 #[derive(Debug, Clone, Copy)]
 pub struct StreamBinding {
-    pub authority: Uuid,
+    pub authority: AuthorityEpoch,
 
     pub snapshot: Uuid,
 }

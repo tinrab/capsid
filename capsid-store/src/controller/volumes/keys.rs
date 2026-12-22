@@ -1,11 +1,10 @@
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_host::secret::{Context, Keyring, SealingKey};
 use capsid_model::{
-    CheckpointId, InstanceId, NodeId, Runtime, VolumeId, VolumeKeyId,
+    AuthorityEpoch, CheckpointId, InstanceId, NodeId, Runtime, VolumeId, VolumeKeyId,
     volume::{Source, Volume},
 };
 use rusqlite::{Connection, params};
-use uuid::Uuid;
 
 use crate::controller::{
     ControllerStore, instances,
@@ -102,7 +101,7 @@ impl ControllerStore {
             ));
         }
 
-        let authority = self.authority_epoch().uuid();
+        let authority = self.authority_epoch();
         let root = keyring.root().ok();
         let named: Option<VolumeKeyId> =
             records::value(&self.connection, GET_VOLUME_KEY, [record.id])?.flatten();
@@ -126,7 +125,7 @@ impl ControllerStore {
     fn keep_volume_key(
         &mut self,
         root: Option<&SealingKey>,
-        authority: Uuid,
+        authority: AuthorityEpoch,
         volume: &Volume,
         key: &SealingKey,
     ) -> Result<()> {

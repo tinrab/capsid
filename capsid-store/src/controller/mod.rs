@@ -69,8 +69,8 @@ mod workspaces;
 use std::{mem, sync::Arc};
 
 use capsid_authority::{Authority, Commits, ControllerStatus, ReplicatedConnection};
-use capsid_database::{AuthorityEpoch, Result};
-use capsid_model::{ProjectId, access::Principal};
+use capsid_database::Result;
+use capsid_model::{AuthorityEpoch, ProjectId, access::Principal};
 
 pub use access::{Holder, Reach, Resolved};
 pub use activity::Filter;
@@ -128,7 +128,7 @@ pub struct ControllerStore {
 }
 
 impl ControllerStore {
-    pub(crate) fn authority_epoch(&self) -> &AuthorityEpoch {
+    pub(crate) fn authority_epoch(&self) -> AuthorityEpoch {
         self.connection.epoch()
     }
 

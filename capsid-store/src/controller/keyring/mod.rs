@@ -5,12 +5,11 @@ pub(crate) use sealed::{SealedKeys, Slot, sealed_keys, stale};
 use capsid_database::{Result, StoreError, records};
 use capsid_host::secret::{self, Context, Keyring, SealingKey, Share};
 use capsid_model::{
-    ProjectId,
+    AuthorityEpoch, ProjectId,
     keyring::{Seal, SealKind, Status, Term},
     time::UnixMillis,
 };
 use rusqlite::{Connection, params};
-use uuid::Uuid;
 
 use crate::{
     controller::{
@@ -150,7 +149,7 @@ fn newest_term(connection: &Connection) -> Result<Option<u64>> {
 fn term_key(
     connection: &Connection,
     root: &SealingKey,
-    authority: Uuid,
+    authority: AuthorityEpoch,
     term: u64,
 ) -> Result<SealingKey> {
     let envelope = records::value::<Vec<u8>>(connection, TERM_BY_NUMBER, [term])?
@@ -165,7 +164,7 @@ fn term_key(
 fn newest_term_key(
     connection: &Connection,
     root: &SealingKey,
-    authority: Uuid,
+    authority: AuthorityEpoch,
 ) -> Result<(u64, SealingKey)> {
     let term = newest_term(connection)?
         .ok_or_else(|| StoreError::busy("the keyring is not initialized"))?;
@@ -176,7 +175,7 @@ fn newest_term_key(
 pub(crate) fn project_key(
     connection: &Connection,
     root: &SealingKey,
-    authority: Uuid,
+    authority: AuthorityEpoch,
     project: ProjectId,
     generation: u64,
 ) -> Result<SealingKey> {
@@ -197,7 +196,7 @@ pub(crate) fn project_key(
 pub(crate) fn current_project_key(
     connection: &Connection,
     root: &SealingKey,
-    authority: Uuid,
+    authority: AuthorityEpoch,
     project: ProjectId,
 ) -> Result<(u64, SealingKey)> {
     if let Some(generation) = newest_generation(connection, project)? {
@@ -220,7 +219,7 @@ fn newest_generation(connection: &Connection, project: ProjectId) -> Result<Opti
 fn insert_project_key(
     connection: &Connection,
     root: &SealingKey,
-    authority: Uuid,
+    authority: AuthorityEpoch,
     project: ProjectId,
     generation: u64,
 ) -> Result<SealingKey> {
@@ -242,7 +241,7 @@ fn insert_project_key(
 // it into.
 fn write_seal(
     connection: &Connection,
-    authority: Uuid,
+    authority: AuthorityEpoch,
     root: &SealingKey,
     seal: &NewSeal<'_>,
     now: UnixMillis,
@@ -313,7 +312,7 @@ impl ControllerStore {
         seal: &NewSeal<'_>,
         now: UnixMillis,
     ) -> Result<Vec<Share>> {
-        let authority = self.authority_epoch().uuid();
+        let authority = self.authority_epoch();
         let tx = self.connection.write()?;
         if newest_term(&tx)?.is_some() {
             return Err(StoreError::conflict("the keyring already exists"));
@@ -337,7 +336,7 @@ impl ControllerStore {
         seal: &NewSeal<'_>,
         now: UnixMillis,
     ) -> Result<Vec<Share>> {
-        let authority = self.authority_epoch().uuid();
+        let authority = self.authority_epoch();
         let tx = self.connection.write()?;
         newest_term_key(&tx, root, authority)?;
         let shares = write_seal(&tx, authority, root, seal, now)?;
@@ -374,7 +373,7 @@ impl ControllerStore {
             return Ok(None);
         };
         let root = file
-            .open_key(Context::root(self.authority_epoch().uuid())?, &envelope)
+            .open_key(Context::root(self.authority_epoch())?, &envelope)
             .map_err(|error| {
                 StoreError::denied("the seal file does not open this cluster's keyring")
                     .with_source(error)
@@ -405,13 +404,13 @@ impl ControllerStore {
     // Checks that a candidate root key, from shares or a peer, opens the
     // keyring.
     pub fn verify_root(&self, root: &SealingKey) -> Result<()> {
-        newest_term_key(&self.connection, root, self.authority_epoch().uuid()).map(drop)
+        newest_term_key(&self.connection, root, self.authority_epoch()).map(drop)
     }
 
     // Adds a term that new project keys are sealed under; the rewrap moves
     // the others to it.
     pub fn rotate_keyring(&mut self, root: &SealingKey, now: UnixMillis) -> Result<u64> {
-        let authority = self.authority_epoch().uuid();
+        let authority = self.authority_epoch();
         let tx = self.connection.write()?;
         let (newest, _) = newest_term_key(&tx, root, authority)?;
         let term = newest + 1;
@@ -430,7 +429,7 @@ impl ControllerStore {
 
     // Gives a project a new data key; the rewrap moves its values to it.
     pub fn rotate_project_key(&mut self, root: &SealingKey, project: ProjectId) -> Result<u64> {
-        let authority = self.authority_epoch().uuid();
+        let authority = self.authority_epoch();
         let tx = self.connection.write()?;
         let generation = newest_generation(&tx, project)?.map_or(1, |newest| newest + 1);
         insert_project_key(&tx, root, authority, project, generation)?;
@@ -446,7 +445,7 @@ impl ControllerStore {
             return Ok(0);
         }
 
-        let authority = self.authority_epoch().uuid();
+        let authority = self.authority_epoch();
         let tx = self.connection.write()?;
         let Some(newest) = newest_term(&tx)? else {
             return Ok(0);

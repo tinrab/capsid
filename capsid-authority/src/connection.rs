@@ -9,7 +9,8 @@ use std::{
 };
 
 use capsid_core::{ErrorReport as _, diagnostic, sync};
-use capsid_database::{AuthorityEpoch, Result, StoreError, records, schema};
+use capsid_database::{Result, StoreError, records, schema};
+use capsid_model::AuthorityEpoch;
 use capsid_raft::{BasicNode, ChangeMembers, MemberId, replicated_tables};
 use rusqlite::{
     Connection as Sqlite, TransactionBehavior,
@@ -51,8 +52,8 @@ pub(crate) fn history(projection: &Sqlite) -> Result<Option<AuthorityEpoch>> {
 }
 
 impl ReplicatedConnection {
-    pub fn epoch(&self) -> &AuthorityEpoch {
-        &self.replica.epoch
+    pub fn epoch(&self) -> AuthorityEpoch {
+        self.replica.epoch
     }
 
     pub fn status(&self) -> ControllerStatus {
@@ -74,7 +75,7 @@ impl ReplicatedConnection {
     pub fn open_controller(authority: &Authority) -> Result<Self> {
         let mut connection = Self::open_named(authority, Database::Controller)?;
         if history(&connection.projection)?.is_none() && connection.leader() {
-            let epoch = connection.replica.epoch.clone();
+            let epoch = connection.replica.epoch;
             let tx = connection.write()?;
             records::execute(&tx, INSERT_HISTORY, [epoch])?;
             tx.commit()?;

@@ -7,7 +7,8 @@ use capsid_core::units::DAY_MS;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_host::secret::{Context, Keyring, SealingKey, Value};
 use capsid_model::{
-    AttemptId, CredentialId, Instance, InstanceId, IssuerId, Name, ObservedState, ProjectId, Valid,
+    AttemptId, AuthorityEpoch, CredentialId, Instance, InstanceId, IssuerId, Name, ObservedState,
+    ProjectId, Valid,
     issuer::{
         Credential, CredentialState, Issuer, IssuerInspection, IssuerSpec, MAX_ISSUERS, PostgresUrl,
     },
@@ -163,7 +164,7 @@ fn password() -> Zeroizing<String> {
     ))
 }
 
-fn context(authority: Uuid, credential: &Credential, generation: u64) -> Result<Context> {
+fn context(authority: AuthorityEpoch, credential: &Credential, generation: u64) -> Result<Context> {
     Ok(Context::credential(
         authority,
         credential.project,
@@ -175,7 +176,7 @@ fn context(authority: Uuid, credential: &Credential, generation: u64) -> Result<
 fn open_password(
     connection: &Connection,
     root: &SealingKey,
-    authority: Uuid,
+    authority: AuthorityEpoch,
     credential: &Credential,
 ) -> Result<Value> {
     let (generation, envelope): (Option<u64>, Option<Vec<u8>>) =
@@ -223,7 +224,7 @@ fn renews(connection: &Connection, credential: &Credential, now: UnixMillis) -> 
 fn reveal(
     connection: &Connection,
     root: &SealingKey,
-    authority: Uuid,
+    authority: AuthorityEpoch,
     credential: &Credential,
 ) -> Result<CredentialValue> {
     let issuer: Issuer = named::find_id(connection, &credential.issuer)?;
@@ -361,7 +362,7 @@ impl ControllerStore {
         }
 
         let root = keyring.root()?;
-        let authority = self.authority_epoch().uuid();
+        let authority = self.authority_epoch();
         let tx = self.connection.write()?;
         let mut issued = Vec::new();
         let mut pending = None;
@@ -468,7 +469,7 @@ impl ControllerStore {
         }
 
         let root = keyring.root()?;
-        let authority = self.authority_epoch().uuid();
+        let authority = self.authority_epoch();
         let mut work = Vec::new();
         for (credential, step) in due {
             let Some(issuer) = named::get_id::<Issuer>(&tx, &credential.issuer)? else {
@@ -562,7 +563,7 @@ impl ControllerStore {
 fn create(
     connection: &Connection,
     root: &SealingKey,
-    authority: Uuid,
+    authority: AuthorityEpoch,
     instance: &Instance,
     name: &str,
     binding: &CredentialBinding,

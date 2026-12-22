@@ -1,7 +1,7 @@
 use capsid_core::len_u64;
 use capsid_database::{Result, StoreError, records};
 use capsid_host::secret::{Context, SealingKey, Value};
-use capsid_model::ProjectId;
+use capsid_model::{AuthorityEpoch, ProjectId};
 use rusqlite::{
     Connection, params,
     types::{FromSql, ToSql},
@@ -168,7 +168,7 @@ impl<I: Copy + ToSql + FromSql> SealedKeys<I> {
         &self,
         connection: &Connection,
         root: Option<&SealingKey>,
-        authority: Uuid,
+        authority: AuthorityEpoch,
         id: I,
         version: u64,
     ) -> Result<Option<(ProjectId, Value)>> {
@@ -197,7 +197,7 @@ impl<I: Copy + ToSql + FromSql> SealedKeys<I> {
         &self,
         connection: &Connection,
         root: Option<&SealingKey>,
-        authority: Uuid,
+        authority: AuthorityEpoch,
         slot: Slot<I>,
         material: &[u8],
     ) -> Result<()> {
@@ -230,7 +230,7 @@ impl<I: Copy + ToSql + FromSql> SealedKeys<I> {
         &self,
         connection: &Connection,
         root: &SealingKey,
-        authority: Uuid,
+        authority: AuthorityEpoch,
         batch: u32,
     ) -> Result<u64> {
         let stale = records::rows(connection, self.list_stale, [batch], |row| {
@@ -264,7 +264,7 @@ impl<I: Copy + ToSql + FromSql> SealedKeys<I> {
         &self,
         connection: &Connection,
         root: Option<&SealingKey>,
-        authority: Uuid,
+        authority: AuthorityEpoch,
         stored: Stored<I>,
     ) -> Result<Value> {
         if stored.generation == PLAIN {
@@ -286,7 +286,7 @@ impl<I: Copy + ToSql + FromSql> SealedKeys<I> {
         &self,
         connection: &Connection,
         root: &SealingKey,
-        authority: Uuid,
+        authority: AuthorityEpoch,
         slot: Slot<I>,
         material: &[u8],
     ) -> Result<(u64, Vec<u8>)> {

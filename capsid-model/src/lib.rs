@@ -86,12 +86,13 @@ pub use capsid_protocol::{
 pub use egress::{EgressPolicy, EgressSelector, PolicyReference};
 pub use error::{Error, Result};
 pub use ids::{
-    AgentId, AgentTag, ApiKeyId, AuthorityId, BackupId, BucketId, CallId, ClusterId, CredentialId,
-    CustomObjectId, DatasetId, DiskStagingId, DurableId, EgressGrantId, FaultId, FunctionId,
-    HookId, IssuerId, JobGroupId, JobRunId, KindId, KmsKeyId, LeaseId, LeaseToken, LedgerId,
-    NetworkId, NodeId, OidcId, OperationId, PassId, PoolId, PreparationId, ProjectId, RelocationId,
-    ReplicaId, ReporterEpoch, ReporterId, RevisionId, RouteId, ScriptId, ServiceId, SessionId,
-    SharedAddressId, TicketId, TokenId, TransferId, UploadId, VolumeId, VolumeKeyId, WorkloadId,
+    AgentId, AgentTag, ApiKeyId, AuthorityEpoch, AuthorityId, BackupId, BucketId, CallId,
+    ClusterId, CredentialId, CustomObjectId, DatasetId, DiskStagingId, DurableId, EgressGrantId,
+    FaultId, FunctionId, HookId, IssuerId, JobGroupId, JobRunId, KindId, KmsKeyId, LeaseId,
+    LeaseToken, LedgerId, NetworkId, NodeId, OidcId, OperationId, PassId, PoolId, PreparationId,
+    ProjectId, RelocationId, ReplicaId, ReporterEpoch, ReporterId, RevisionId, RouteId, ScriptId,
+    ServiceId, SessionId, SharedAddressId, TicketId, TokenId, TransferId, UploadId, VolumeId,
+    VolumeKeyId, WorkloadId,
 };
 pub use instance::{
     Attempt, Completion, DesiredState, Instance, ObservedState, ObservedStateKind, PendingReason,

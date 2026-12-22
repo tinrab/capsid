@@ -8,11 +8,12 @@ use capsid_core::{
     Category, frame, len_u64,
     units::{KIB, MIB, bytes_usize},
 };
-use capsid_database::{AuthorityEpoch, Result, StoreError, records};
+use capsid_database::{Result, StoreError, records};
 use capsid_host::secret::{
     Context, MAX_SECRET_BYTES, SealedReader, SealedWriter, SealingKey, StreamBinding,
 };
 use capsid_model::{
+    AuthorityEpoch,
     snapshot::{SNAPSHOT_FORMAT, SnapshotHeader},
     versions,
 };
@@ -78,7 +79,7 @@ impl Authority {
         let index = capsid_raft::backup_index(&mut file)?;
         file.seek(SeekFrom::Start(0))?;
         Ok(Backup {
-            epoch: replica.epoch.clone(),
+            epoch: replica.epoch,
             member: replica.member,
             index,
             file,

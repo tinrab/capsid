@@ -12,7 +12,7 @@ use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, present};
 use capsid_identity::{ControlTransport, Identity, Info};
 use capsid_model::{
-    NodeId,
+    AuthorityEpoch, NodeId,
     cluster::{Endpoint, Role},
     time::UnixMillis,
 };
@@ -40,7 +40,7 @@ pub(crate) struct JoinRequest {
 pub(crate) struct JoinReply {
     member: u64,
 
-    epoch: String,
+    epoch: AuthorityEpoch,
 
     identity: Identity,
 }
@@ -129,7 +129,7 @@ pub(crate) fn join(
     joined.endpoint = Some(Endpoint::try_from(request.address)?);
     Ok(JoinReply {
         member,
-        epoch: registry.connection.epoch().to_string(),
+        epoch: registry.connection.epoch(),
         identity: joined,
     })
 }
@@ -180,7 +180,7 @@ async fn join_cluster(
     }
 
     files::private_directory(&root.cluster())?;
-    prepare_join(&root.controller_db(), reply.member, &reply.epoch.parse()?)?;
+    prepare_join(&root.controller_db(), reply.member, reply.epoch)?;
     capsid_host::atomic_json(&root.cluster().identity(), &reply.identity)?;
     Ok(reply.member)
 }

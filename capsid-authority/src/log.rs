@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use capsid_database::{AuthorityEpoch, Result, StoreError};
+use capsid_database::{Result, StoreError};
 use capsid_host::{FileKind, file_kind};
+use capsid_model::AuthorityEpoch;
 use capsid_raft::{LogStore, MemberId, caught_up};
 use rusqlite::Connection as Sqlite;
 
@@ -59,7 +60,7 @@ pub fn check_recovery_projection(source: &Sqlite, controller: &Path) -> Result<(
     Ok(())
 }
 
-pub fn prepare_join(controller: &Path, member: MemberId, epoch: &AuthorityEpoch) -> Result<()> {
+pub fn prepare_join(controller: &Path, member: MemberId, epoch: AuthorityEpoch) -> Result<()> {
     let log = log_path(controller);
     if regular(&log)? || regular(controller)? {
         return Err(StoreError::authority(

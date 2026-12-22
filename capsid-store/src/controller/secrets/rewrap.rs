@@ -1,7 +1,7 @@
 use capsid_core::len_u64;
 use capsid_database::{Result, StoreError, records};
 use capsid_host::secret::{Context, SealingKey};
-use capsid_model::ProjectId;
+use capsid_model::{AuthorityEpoch, ProjectId};
 use rusqlite::{Connection, params};
 use uuid::Uuid;
 
@@ -43,7 +43,7 @@ pub(crate) fn count_stale(connection: &Connection) -> Result<u64> {
 pub(crate) fn rewrap(
     connection: &Connection,
     root: &SealingKey,
-    authority: Uuid,
+    authority: AuthorityEpoch,
     batch: u32,
 ) -> Result<u64> {
     let stale = records::rows(connection, LIST_STALE_REVISIONS, [batch], |row| {

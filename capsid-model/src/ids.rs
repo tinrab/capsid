@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 capsid_core::uuid_id!(
+    AuthorityEpoch,
     BackupId,
     NetworkId,
     ServiceId,

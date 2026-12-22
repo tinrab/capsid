@@ -4,7 +4,7 @@ use capsid_database::{Resource, Result, StoreError, records};
 use capsid_host::secret::{Context, SealingKey, Value};
 use capsid_identity::workload::{self, NewKey};
 use capsid_model::{
-    Instance,
+    AuthorityEpoch, Instance,
     edge::passes::{PASS_TTL, PassClaims},
     identity::{
         AttemptClaims, Claims, Discovery, Jwks, Key, KeyKind, KeyState, RotateRequest, Settings,
@@ -82,7 +82,7 @@ fn list_keys(connection: &Connection) -> Result<Vec<Key>> {
     })
 }
 
-fn settings(connection: &Connection, authority: Uuid) -> Result<Settings> {
+fn settings(connection: &Connection, authority: AuthorityEpoch) -> Result<Settings> {
     Ok(records::get(connection, SETTINGS, [])?
         .unwrap_or_else(|| Settings::defaults(authority.to_string())))
 }
@@ -122,7 +122,7 @@ struct Signer {
 fn signer(
     connection: &Connection,
     root: &SealingKey,
-    authority: Uuid,
+    authority: AuthorityEpoch,
     kind: KeyKind,
 ) -> Result<Signer> {
     let (id, public, envelope): (Uuid, Vec<u8>, Vec<u8>) =
@@ -152,7 +152,7 @@ fn generate(kind: KeyKind, now: UnixMillis) -> Result<NewKey> {
 fn insert_key(
     connection: &Connection,
     root: &SealingKey,
-    authority: Uuid,
+    authority: AuthorityEpoch,
     kind: KeyKind,
     state: KeyState,
     now: UnixMillis,
@@ -251,7 +251,7 @@ impl Plan {
 
 impl ControllerStore {
     pub fn put_identity_settings(&mut self, update: &SettingsUpdate) -> Result<Settings> {
-        let authority = self.authority_epoch().uuid();
+        let authority = self.authority_epoch();
         let tx = self.connection.write()?;
         let mut settings = settings(&tx, authority)?;
         update.apply(&mut settings)?;
@@ -263,7 +263,7 @@ impl ControllerStore {
     pub fn inspect_identity(&self) -> Result<Status> {
         let tx = self.connection.snapshot()?;
         Ok(Status {
-            settings: settings(&tx, self.authority_epoch().uuid())?,
+            settings: settings(&tx, self.authority_epoch())?,
             keys: list_keys(&tx)?,
         })
     }
@@ -280,7 +280,7 @@ impl ControllerStore {
     }
 
     pub fn identity_discovery(&self) -> Result<Discovery> {
-        let settings = settings(&self.connection, self.authority_epoch().uuid())?;
+        let settings = settings(&self.connection, self.authority_epoch())?;
         let issuer = settings.issuer.ok_or_else(|| {
             StoreError::conflict(
                 "no issuer URL is set; set one with `capsid identity set --issuer`",
@@ -298,7 +298,7 @@ impl ControllerStore {
             return Ok(false);
         }
 
-        let authority = self.authority_epoch().uuid();
+        let authority = self.authority_epoch();
         let tx = self.connection.write()?;
         for kind in plan.create {
             insert_key(&tx, root, authority, kind, KeyState::Active, now)?;
@@ -328,7 +328,7 @@ impl ControllerStore {
         request: &RotateRequest,
         now: UnixMillis,
     ) -> Result<Status> {
-        let authority = self.authority_epoch().uuid();
+        let authority = self.authority_epoch();
         let tx = self.connection.write()?;
         let existing = list_keys(&tx)?;
         for kind in KINDS {
@@ -367,7 +367,7 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<Token> {
         request.validate()?;
-        let authority = self.authority_epoch().uuid();
+        let authority = self.authority_epoch();
         let tx = self.connection.snapshot()?;
         let settings = settings(&tx, authority)?;
         let lifetime = settings.lifetime_seconds(request.lifetime_seconds)?;
@@ -392,7 +392,7 @@ impl ControllerStore {
     }
 
     pub(crate) fn sign_pass(&self, root: &SealingKey, claims: &PassClaims) -> Result<String> {
-        let authority = self.authority_epoch().uuid();
+        let authority = self.authority_epoch();
         let signer = signer(&self.connection, root, authority, KeyKind::Token)?;
         Ok(workload::sign_pass(
             signer.private.expose(),
@@ -410,7 +410,7 @@ impl ControllerStore {
         request: &CertificateRequest,
         now: UnixMillis,
     ) -> Result<Certificate> {
-        let authority = self.authority_epoch().uuid();
+        let authority = self.authority_epoch();
         let tx = self.connection.snapshot()?;
         let settings = settings(&tx, authority)?;
         let lifetime = settings.lifetime_seconds(request.lifetime_seconds)?;

@@ -156,7 +156,7 @@ impl ControllerStore {
         provider: &Provider,
         secret: Option<&str>,
     ) -> Result<()> {
-        let epoch = self.authority_epoch().uuid();
+        let epoch = self.authority_epoch();
         let tx = self.connection.write()?;
         named::ensure_free::<Provider>(&tx, provider.project, provider.name.as_ref())?;
         match provider.project {
@@ -204,7 +204,7 @@ impl ControllerStore {
         target: impl Into<Target<OidcId>>,
         update: &ProviderUpdate,
     ) -> Result<Provider> {
-        let epoch = self.authority_epoch().uuid();
+        let epoch = self.authority_epoch();
         let tx = self.connection.write()?;
         let mut provider: Provider =
             named::find_named(&tx, owned_by(self.scope.project()), target)?;
@@ -246,7 +246,7 @@ impl ControllerStore {
         let Some(envelope) = envelope.flatten() else {
             return Ok((provider, None));
         };
-        let epoch = self.authority_epoch().uuid();
+        let epoch = self.authority_epoch();
         let context = Context::oidc_client_secret(epoch, provider.id)?;
         Ok((provider, Some(keyring.root()?.open(context, &envelope)?)))
     }

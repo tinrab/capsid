@@ -1,4 +1,3 @@
-mod epoch;
 pub mod records;
 pub mod schema;
 pub mod sql;
@@ -9,8 +8,6 @@ use std::{borrow::Cow, fmt, io, result};
 use capsid_core::{Categorized, Category, Failure, io_category, named_enum};
 use capsid_model::{api::NOT_LEADER, placement::Refusal};
 use serde::{Deserialize, Serialize};
-
-pub use epoch::AuthorityEpoch;
 
 pub type Result<T, E = StoreError> = result::Result<T, E>;
 

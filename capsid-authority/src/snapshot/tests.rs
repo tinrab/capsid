@@ -1,6 +1,6 @@
 use capsid_core::{Category, testing::Result};
 use capsid_host::StateRoot;
-use capsid_model::{ClusterId, NodeId, time::UnixMillis};
+use capsid_model::{AuthorityEpoch, ClusterId, NodeId, time::UnixMillis};
 
 use super::*;
 use crate::ReplicatedConnection;
@@ -40,7 +40,7 @@ fn save(schema: u32) -> Result<Saved> {
         format: 0,
         id: snapshot_id(),
         cluster: ClusterId::new(),
-        authority: backup.epoch.uuid(),
+        authority: backup.epoch,
         controller: NodeId::new(),
         member: backup.member,
         index: backup.index,
@@ -62,7 +62,7 @@ fn save(schema: u32) -> Result<Saved> {
 fn test_a_restored_controller_is_the_only_voter_in_a_new_era() -> Result {
     let saved = save(versions::STORE_SCHEMA)?;
     let header = read_header(&mut saved.bytes.as_slice())?;
-    assert_eq!(header.authority, saved.epoch.uuid());
+    assert_eq!(header.authority, saved.epoch);
 
     let target = tempfile::tempdir()?;
     let path = StateRoot::new(target.path()).controller_db();

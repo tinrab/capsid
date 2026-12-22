@@ -1,13 +1,12 @@
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_host::secret::{Context, Keyring, SealingKey, Value};
 use capsid_model::{
-    KmsKeyId, RequestId, Valid,
+    AuthorityEpoch, KmsKeyId, RequestId, Valid,
     kms::{Answer, KeySpec, KeyUpdate, KmsKey, MAX_KMS_KEYS, MAX_VERSIONS, Operation},
     time::UnixMillis,
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::{
@@ -93,7 +92,7 @@ fn update(connection: &Connection, key: &KmsKey) -> Result<()> {
 fn add_version(
     connection: &Connection,
     root: &SealingKey,
-    authority: Uuid,
+    authority: AuthorityEpoch,
     key: &KmsKey,
     version: u32,
 ) -> Result<()> {
@@ -114,7 +113,7 @@ fn add_version(
 fn open_version(
     connection: &Connection,
     root: &SealingKey,
-    authority: Uuid,
+    authority: AuthorityEpoch,
     key: &KmsKey,
     version: u32,
 ) -> Result<Value> {
@@ -140,7 +139,7 @@ fn open_version(
 fn rotate(
     connection: &Connection,
     root: &SealingKey,
-    authority: Uuid,
+    authority: AuthorityEpoch,
     mut key: KmsKey,
     now: UnixMillis,
 ) -> Result<KmsKey> {
@@ -168,7 +167,7 @@ impl ControllerStore {
         let spec = spec.into_inner();
         let project = self.project();
         let root = keyring.root()?;
-        let authority = self.authority_epoch().uuid();
+        let authority = self.authority_epoch();
         let tx = self.connection.write()?;
         named::ensure_free::<KmsKey>(&tx, project, spec.name.as_str())?;
         quota::admit_counted(
@@ -213,7 +212,7 @@ impl ControllerStore {
     ) -> Result<KmsKey> {
         let target = target.into();
         let root = keyring.root()?;
-        let authority = self.authority_epoch().uuid();
+        let authority = self.authority_epoch();
         let tx = self.connection.write()?;
         let rotated = receipts::replay(
             &tx,
@@ -305,7 +304,7 @@ impl ControllerStore {
         let key: KmsKey = named::find_named(&tx, scope, target)?;
         operation.check(key.key_type)?;
         let root = keyring.root()?;
-        let authority = self.authority_epoch().uuid();
+        let authority = self.authority_epoch();
         let open = |version| open_version(&tx, &root, authority, &key, version);
         let seal = |context: &[u8], plaintext: &[u8]| -> Result<String> {
             let scope = capsid_kms::Scope {
@@ -394,7 +393,7 @@ impl ControllerStore {
         }
 
         let root = keyring.root()?;
-        let authority = self.authority_epoch().uuid();
+        let authority = self.authority_epoch();
         let tx = self.connection.write()?;
         let mut rotated = 0;
         for key in due {

@@ -7,14 +7,13 @@ use capsid_core::{
     units::{KIB, bytes_usize},
 };
 use capsid_model::{
-    AttemptId, ClusterId, EgressGrantId, InstanceId, NodeId, PolicyReference, RequestId,
-    time::UnixMillis,
+    AttemptId, AuthorityEpoch, ClusterId, EgressGrantId, InstanceId, NodeId, PolicyReference,
+    RequestId, time::UnixMillis,
 };
 pub use inspection::{
     Allowance, Authorization, BrokerInspection, Inspection, OperationFilter, OperationPage,
 };
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::access::{BrokerRoute, Destination, Operation, Policy};
 
@@ -142,7 +141,7 @@ pub struct Usage {
 pub struct Grant {
     pub id: EgressGrantId,
 
-    pub authority: Uuid,
+    pub authority: AuthorityEpoch,
 
     pub scope: Scope,
 

@@ -2,7 +2,7 @@ use std::{future, num::NonZeroU64, sync::atomic::AtomicUsize};
 
 use capsid_core::testing;
 use capsid_model::{
-    AttemptId, EgressGrantId, InstanceId, NodeId, PolicyReference, time::UnixMillis,
+    AttemptId, AuthorityEpoch, EgressGrantId, InstanceId, NodeId, PolicyReference, time::UnixMillis,
 };
 use tokio::{sync::Notify, time};
 use uuid::Uuid;
@@ -83,7 +83,7 @@ fn fixture() -> Result<Fixture> {
     };
     let grant = Grant {
         id: EgressGrantId::new(),
-        authority: Uuid::new_v4(),
+        authority: AuthorityEpoch::new(),
         scope: Scope {
             cluster: None,
             node: NodeId::new(),

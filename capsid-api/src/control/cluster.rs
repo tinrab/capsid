@@ -257,7 +257,7 @@ impl Request for Snapshot {
             format: SNAPSHOT_FORMAT,
             id: snapshot_id(),
             cluster: identity.info.id,
-            authority: backup.epoch.uuid(),
+            authority: backup.epoch,
             controller: identity.node,
             member: backup.member,
             index: backup.index,
