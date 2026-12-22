@@ -89,7 +89,7 @@ pub(crate) struct DownArgs {
 }
 
 // An instance: a project below the current one, `parent`.
-struct Target {
+pub(crate) struct Target {
     name: Name,
 
     parent: String,
@@ -275,7 +275,7 @@ async fn deploy_box(
 }
 
 // What a box runs, whatever snapshot it starts from.
-struct Boxed<'a> {
+pub(crate) struct Boxed<'a> {
     found: &'a Found,
 
     lock: &'a Lock,

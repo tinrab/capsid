@@ -1,4 +1,4 @@
-use std::{io::Write as _, process::ExitCode, time::Duration};
+use std::{process::ExitCode, time::Duration};
 
 use capsid_client::Client;
 use capsid_core::millis;

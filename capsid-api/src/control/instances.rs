@@ -614,7 +614,7 @@ fn stopped_copy_target(
         &Valid::create(remote::Request {
             instance: instance.id,
             expected_attempt: instance.attempt,
-            request: request.request_id,
+            request_id: request.request_id,
             action: request.action.clone(),
         })?,
         &report,

@@ -354,7 +354,7 @@ async fn put(
     // The first, empty piece asks how much the first holder has.
     loop {
         let target = Query::new(blobs.as_str())
-            .with("digest", write.digest)
+            .with("digest", &write.digest)
             .with("bytes", bytes)
             .with("offset", offset)
             .into_path();

@@ -1,4 +1,4 @@
-use std::{io::Write as _, process::ExitCode, time::Duration};
+use std::{process::ExitCode, time::Duration};
 
 use capsid_client::{Client, Query};
 use capsid_error::{Error, Result};
@@ -338,7 +338,7 @@ fn tree(mut projects: Vec<Project>, depth: Option<usize>) -> Vec<Project> {
     clippy::option_option,
     reason = "the update request's fields are absent to keep a value and `null` to clear it"
 )]
-fn change(set: Option<String>, clear: bool) -> Option<Option<String>> {
+fn change(set: Option<Name>, clear: bool) -> Option<Option<Name>> {
     if clear { Some(None) } else { set.map(Some) }
 }
 

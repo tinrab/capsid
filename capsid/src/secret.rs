@@ -111,7 +111,7 @@ pub(crate) fn parse_credentials(
 ) -> Result<BTreeMap<String, CredentialBinding>> {
     parse::pairs("--credential", "NAME=ISSUER", values, |issuer| {
         Ok(CredentialBinding {
-            issuer: issuer.to_owned(),
+            issuer: issuer.parse()?,
             environment: BTreeMap::new(),
         })
     })

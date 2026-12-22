@@ -425,7 +425,7 @@ pub(crate) async fn run(args: ProfileArgs, client: &Client, output: Output) -> R
             for profile in &list.profiles {
                 let projects = list
                     .projects
-                    .get(&profile.name)
+                    .get(profile.name.as_str())
                     .copied()
                     .unwrap_or_default();
                 table.row(format_args!("{}\t{projects}", profile.name));

@@ -109,7 +109,7 @@ pub(crate) async fn serve(address: SocketAddr, state: ApiState, stop: Cancellati
     };
     diagnostic::info!("SSH gateway listening on {address}");
     let gateway = Arc::new(Gateway { state });
-    let served = net::serve_connections(
+    net::serve_connections(
         listener,
         MAX_CONNECTIONS,
         stop,
@@ -117,9 +117,6 @@ pub(crate) async fn serve(address: SocketAddr, state: ApiState, stop: Cancellati
         |socket| serve_connection(Arc::clone(&gateway), Arc::clone(&config), socket),
     )
     .await;
-    if let Err(error) = served {
-        diagnostic::error!("SSH gateway: {}", error.report());
-    }
 }
 
 // Runs the session itself instead of in a task of its own, so that the

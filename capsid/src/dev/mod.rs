@@ -10,7 +10,6 @@ mod snapshot;
 use std::{
     collections::BTreeMap,
     env,
-    io::Write as _,
     path::{Component, Path, PathBuf},
     process::ExitCode,
 };

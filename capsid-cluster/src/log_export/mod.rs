@@ -251,7 +251,7 @@ impl Exporter {
 
     async fn pass(&mut self) -> Result<()> {
         let mut records = BTreeMap::new();
-        for record in WorkerJournal::open(&self.root.worker_db())?.list()? {
+        for record in WorkerJournal::open(&self.root.worker_db())?.list_attempts()? {
             if record.cleanup != CleanupState::ResourcesRemoved
                 && self.root.attempt(record.attempt).try_exists()?
             {

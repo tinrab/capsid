@@ -10,7 +10,7 @@ use clap::Subcommand;
 
 use crate::{
     cli::StateDirArgs,
-    output::{self, JsonFile, Output},
+    output::{JsonFile, Output},
     peer,
 };
 

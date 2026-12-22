@@ -248,7 +248,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                         pool.state,
                         pool.spec.ready,
                         pool.spec.max_total,
-                        pool.sandbox.launch.image,
+                        pool.sandbox.image,
                     ),
                 );
             }

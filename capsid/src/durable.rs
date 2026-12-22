@@ -17,7 +17,6 @@ use capsid_model::{
     },
 };
 use clap::Subcommand;
-use futures_util::StreamExt;
 use hyper::{Method, body::Bytes};
 
 use crate::{

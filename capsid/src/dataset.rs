@@ -259,7 +259,7 @@ pub(crate) async fn send_file(
         }
 
         let target = Query::new(route::dataset_files(dataset))
-            .with("digest", file.digest)
+            .with("digest", &file.digest)
             .with("bytes", file.bytes)
             .with("offset", file.offset)
             .into_path();

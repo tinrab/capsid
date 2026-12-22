@@ -196,8 +196,8 @@ where
         .alpn_protocol()
         .and_then(WorkerProtocol::parse)
         .ok_or_else(|| Error::denied("a connection to a worker names its protocol"))?;
-    let ends = || Ends::create(&membership, stream.get_ref().1, origin.as_ref());
-    let serving = || private.ok_or_else(|| Error::unsupported("private services unavailable"));
+    let ends = Ends::create(&membership, stream.get_ref().1, origin.as_ref());
+    let serving = private.ok_or_else(|| Error::unsupported("private services unavailable"));
     // Each protocol's handler is large; boxing keeps this dispatcher small.
     match protocol {
         WorkerProtocol::Attachment => {
@@ -209,7 +209,7 @@ where
             Box::pin(relay_published(root, &membership, stream, origin)).await
         }
         WorkerProtocol::PrivateService => {
-            let (ends, serving) = (ends()?, serving()?);
+            let (ends, serving) = (ends?, serving?);
             Box::pin(private_services::incoming(
                 root,
                 ends,
@@ -219,11 +219,11 @@ where
             .await
         }
         WorkerProtocol::Edge => {
-            let (ends, serving) = (ends()?, serving()?);
+            let (ends, serving) = (ends?, serving?);
             Box::pin(edge::incoming(root, ends, serving, stream)).await
         }
         WorkerProtocol::Durable => {
-            let (ends, serving) = (ends()?, serving()?);
+            let (ends, serving) = (ends?, serving?);
             Box::pin(durables::incoming(
                 root,
                 ends,
@@ -234,24 +234,24 @@ where
             .await
         }
         WorkerProtocol::Replica => {
-            let (ends, serving) = (ends()?, serving()?);
+            let (ends, serving) = (ends?, serving?);
             Box::pin(replicas::incoming(ends, serving.shards, stream)).await
         }
         WorkerProtocol::Segment => {
-            let (ends, serving) = (ends()?, serving()?);
+            let (ends, serving) = (ends?, serving?);
             Box::pin(ledgers::incoming_segment(ends, serving.ledgers, stream)).await
         }
         WorkerProtocol::Ledger => {
-            let (ends, serving) = (ends()?, serving()?);
+            let (ends, serving) = (ends?, serving?);
             Box::pin(ledgers::incoming_calls(ends, serving.ledgers, stream)).await
         }
         WorkerProtocol::Checkpoint => {
-            let ends = ends()?;
+            let ends = ends?;
             Box::pin(checkpoint_reads::incoming(root, ends, stream)).await
         }
         WorkerProtocol::Blob => {
-            ends()?;
-            Box::pin(blobs::incoming(serving()?.holders, stream)).await
+            ends?;
+            Box::pin(blobs::incoming(serving?.holders, stream)).await
         }
     }
 }

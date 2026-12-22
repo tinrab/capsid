@@ -1,5 +1,4 @@
 use std::{
-    io::Write as _,
     num::{NonZeroU16, NonZeroU32},
     process::ExitCode,
     time::Duration,
