@@ -62,7 +62,7 @@ An operation that takes longer than 60 seconds fails with `timed_out`.
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `not_found`         | The sandbox or the path doesn't exist                                                                                             |
 | `conflict`          | The sandbox isn't running or runs another attempt than `--attempt`, the path exists already, or a directory to remove isn't empty |
-| `invalid_input`     | A relative path, `..`, a directory where a file belongs, or the root as a target                                                  |
+| `invalid_input`     | A relative path, `..`, a directory, a pipe, or a device where a file belongs, or the root as a target                                               |
 | `permission_denied` | The sandbox's user can't change the path, or its filesystem is read-only                                                          |
 | `storage_full`      | The sandbox's disk is full                                                                                                        |
 
