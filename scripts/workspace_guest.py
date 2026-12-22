@@ -271,7 +271,7 @@ def mount(client, storage, port, grant, routes, target="/mnt/alpha"):
     result = client.request(
         {
             "kind": "exec",
-            "argv": ["/bin/workspace-probe", "mount", str(port), target, "/data", ""],
+            "argv": ["/bin/workspace-probe", "mount", str(port), target],
         },
         f"mount-{port}",
     )

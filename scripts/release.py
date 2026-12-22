@@ -13,10 +13,8 @@ from pathlib import Path
 
 import scratch
 from compression import zstd
-from guest_images import build_guest_packages, digest
+from guest_images import REPO, build_guest_packages, digest
 
-REPO = Path(__file__).resolve().parent.parent
-TARGET = "x86_64-unknown-linux-musl"
 ARCHITECTURE = "x86_64"
 RELEASE_SCHEMA = 1
 # Starting value: the host's cores, less two for the rest of the machine.
@@ -110,7 +108,7 @@ def main():
     if not os.environ.get("CC_x86_64_unknown_linux_musl"):
         parser.error("enter nix develop to select the musl compiler")
 
-    built = build_guest_packages(REPO, ["capsid"], TARGET, jobs=JOBS) / "capsid"
+    built = build_guest_packages(["capsid"], jobs=JOBS) / "capsid"
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     with scratch.TemporaryDirectory(prefix=".release-", dir=output) as temporary:

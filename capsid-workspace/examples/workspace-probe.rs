@@ -4,23 +4,18 @@ use std::{
     fs::{self, File},
     io::{self, Read as _, Write as _},
     net::Shutdown,
-    os::{fd::OwnedFd, unix::process::CommandExt as _},
     path::Path,
-    process::{self, Command, Stdio},
+    process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
-use capsid_core::{ErrorReport, procfs::block_device, thread::JoinExt as _};
+use capsid_core::{ErrorReport, thread::JoinExt as _};
 use capsid_protocol::{
     ports,
     workspace::{ClientRequest, DataResponse, GrantStatus, StorageGrantState},
 };
-use nix::{
-    sys::quota::{self, Dqblk, QuotaType, QuotaValidFlags},
-    unistd::{self, Gid, Uid},
-};
-use vsock::{VMADDR_CID_ANY, VMADDR_CID_HOST, VsockListener, VsockStream};
+use vsock::{VMADDR_CID_HOST, VsockStream};
 
 const READ_TIMEOUT: Duration = Duration::from_millis(100);
 
@@ -34,20 +29,18 @@ const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 const WIRE_TIMEOUT: Duration = Duration::from_secs(10);
 
-fn mount_client(port: u32, target: &str, remote: &str, options: &str) -> io::Result<()> {
+fn mount_client(port: u32, target: &str) -> io::Result<()> {
     let mut stream = VsockStream::connect_with_cid_port(VMADDR_CID_HOST, port)?;
     stream.set_read_timeout(Some(READ_TIMEOUT))?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
     let mut child = Command::new("/bin/sshfs")
         .args([
-            &format!("unused:{remote}"),
+            "unused:/data",
             target,
             "-f",
             "-o",
-            &format!(
-                "passive,direct_io,dir_cache=no,attr_timeout=0,entry_timeout=0,\
-                 negative_timeout=0,sshfs_sync,allow_other{options}"
-            ),
+            "passive,direct_io,dir_cache=no,attr_timeout=0,entry_timeout=0,\
+             negative_timeout=0,sshfs_sync,allow_other",
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -216,46 +209,8 @@ fn main() -> io::Result<()> {
         };
     }
 
-    if args.len() == 3 && args[1] == "quota-status" {
-        let limit = quota::quotactl_get(
-            QuotaType::USRQUOTA,
-            &block_device(Path::new(&args[2]))?,
-            65534,
-        )?;
-        println!(
-            "{} {}",
-            limit
-                .occupied_space()
-                .ok_or_else(|| io::Error::other("missing quota usage"))?,
-            limit
-                .allocated_inodes()
-                .ok_or_else(|| io::Error::other("missing inode usage"))?
-        );
-        return Ok(());
-    }
-
-    if args.len() == 5 && args[1] == "quota" {
-        let mut limit = Dqblk::default();
-        let bytes = args[3].parse::<u64>().map_err(io::Error::other)?;
-        limit.set_blocks_hard_limit(bytes.div_ceil(1024));
-        limit.set_inodes_hard_limit(args[4].parse().map_err(io::Error::other)?);
-        quota::quotactl_set(
-            QuotaType::USRQUOTA,
-            &block_device(Path::new(&args[2]))?,
-            65534,
-            &limit,
-            QuotaValidFlags::QIF_LIMITS,
-        )?;
-        return Ok(());
-    }
-
-    if args.len() == 6 && args[1] == "mount" {
-        return mount_client(
-            args[2].parse().map_err(io::Error::other)?,
-            &args[3],
-            &args[4],
-            &args[5],
-        );
+    if args.len() == 4 && args[1] == "mount" {
+        return mount_client(args[2].parse().map_err(io::Error::other)?, &args[3]);
     }
 
     if args.len() == 3 && args[1] == "assert-disconnected" {
@@ -277,51 +232,5 @@ fn main() -> io::Result<()> {
         return fs::rename(&temporary, &args[2]);
     }
 
-    if args.len() != 4 || !matches!(args[3].as_str(), "writer" | "reader") {
-        return Err(io::Error::other("usage: probe ROOT PORT writer|reader"));
-    }
-
-    let port = args[2].parse::<u32>().map_err(io::Error::other)?;
-    let listener = VsockListener::bind_with_cid_port(VMADDR_CID_ANY, port)?;
-    listener.set_nonblocking(true)?;
-    fs::write(
-        format!("/state/workspace-server-{port}.pid"),
-        process::id().to_string(),
-    )?;
-    let deadline = Instant::now() + EXIT_TIMEOUT;
-    let stream = loop {
-        match listener.accept() {
-            Ok((stream, _)) => break stream,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                if Instant::now() >= deadline {
-                    return Err(io::Error::new(io::ErrorKind::TimedOut, "no fixture client"));
-                }
-
-                thread::sleep(POLL_INTERVAL);
-            }
-            Err(error) => return Err(error),
-        }
-    };
-    drop(listener);
-    let input = OwnedFd::from(stream);
-    let output = input.try_clone()?;
-    // This single-threaded fixture drops privileges before executing a trusted
-    // static server. Only /data is writable by the resulting identity.
-    unistd::chroot(Path::new(&args[1]))?;
-    unistd::chdir("/data")?;
-    unistd::setgroups(&[])?;
-    unistd::setgid(Gid::from_raw(65534))?;
-    unistd::setuid(Uid::from_raw(65534))?;
-    let mut command = Command::new("/bin/sftp-server");
-    command.args(["-e", "-d", "/data", "-u", "0077"]);
-    if args[3] == "reader" {
-        command.arg("-R");
-    }
-
-    let error = command
-        .env_clear()
-        .stdin(Stdio::from(input))
-        .stdout(Stdio::from(output))
-        .exec();
-    Err(error)
+    Err(io::Error::other("unknown probe command"))
 }

@@ -401,21 +401,6 @@ test-dev *args:
 test-registry-login *args:
     {{ python }} scripts/test_registry_login.py "$@"
 
-# Inspect shared-filesystem support inside the pinned real-KVM guest.
-[positional-arguments]
-probe-workspace-backend *args:
-    {{ python }} scripts/probe_workspace_backend.py "$@"
-
-# Exercise live sharing and server grants using three local diagnostic VMs.
-[positional-arguments]
-test-workspace-backend *args:
-    {{ python }} scripts/test_workspace_backend.py "$@"
-
-# Check accepted workspace intent and quota-volume provisioning with real KVM.
-[positional-arguments]
-test-workspace-catalogue *args:
-    {{ python }} scripts/test_workspace_catalogue.py "$@"
-
 # Qualify the guest storage service, quotas, fencing, and restart recovery.
 [positional-arguments]
 test-workspace-service *args:

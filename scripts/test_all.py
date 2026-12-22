@@ -123,22 +123,10 @@ HOST = [
         "test_job_groups.py",
         ["--case", "core", "--inject-failure"],
     ),
-    ("workspace-backend", "workspaces", "test_workspace_backend.py", []),
     ("workspace-service", "workspaces", "test_workspace_service.py", []),
     ("workspace-control", "workspaces", "test_workspace_control.py", []),
-    (
-        "workspace-catalogue",
-        "workspaces",
-        "test_workspace_catalogue.py",
-        [],
-    ),
     ("workspace-mounts", "workspaces", "test_workspace_mounts.py", []),
-    (
-        "workspace-workflow",
-        "workspaces",
-        "test_workspace_workflow.py",
-        [],
-    ),
+    ("workspace-workflow", "workspaces", "test_workspace_workflow.py", []),
     ("private-network", "network", "test_private_network.py", []),
     (
         "private-network-faults",

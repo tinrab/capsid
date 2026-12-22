@@ -2,23 +2,14 @@
 """Build deterministic, layered OCI test inputs without a Docker daemon."""
 
 import argparse
-import gzip
-import hashlib
 import io
-import json
 import os
 import subprocess
 import tarfile
-import tempfile
 from pathlib import Path
 
 import scratch
-
-REPO = Path(__file__).resolve().parent.parent
-
-
-def encode(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+from guest_images import REPO, TARGET, oci_archive, oci_files
 
 
 def layer(entries):
@@ -40,7 +31,7 @@ def layer(entries):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=REPO / "fixtures/oci/hello")
+    parser.add_argument("--output", type=Path, required=True)
     parser.add_argument(
         "--mode",
         choices=("hello", "app", "identity", "private-network"),
@@ -49,23 +40,6 @@ def main():
     args = parser.parse_args()
     if not os.environ.get("CAPSID_GUEST_BUSYBOX"):
         parser.error("enter nix develop to select the pinned static BusyBox")
-    output = args.output.resolve()
-    blobs = output / "blobs/sha256"
-    blobs.mkdir(parents=True, exist_ok=True)
-
-    def blob(data, media):
-        checksum = hashlib.sha256(data).hexdigest()
-        path = blobs / checksum
-        try:
-            with path.open("xb") as target:
-                target.write(data)
-                target.flush()
-                os.fsync(target.fileno())
-            path.chmod(0o444)
-        except FileExistsError:
-            assert path.read_bytes() == data, f"corrupt existing fixture blob: {path}"
-        return {"mediaType": media, "digest": f"sha256:{checksum}", "size": len(data)}
-
     first = [
         (path, "directory", b"", 0o755, 0, 0)
         for path in (
@@ -120,7 +94,7 @@ def main():
                 [
                     "rustc",
                     "--edition=2024",
-                    "--target=x86_64-unknown-linux-musl",
+                    f"--target={TARGET}",
                     "-Copt-level=s",
                     "-Cpanic=abort",
                     str(REPO / f"guest/{probe}.rs"),
@@ -156,16 +130,6 @@ def main():
         ("state/hard-copy", "hardlink", "state/hard-source", 0o644, 0, 0),
         ("state/symlink", "symlink", "hard-source", 0o777, 0, 0),
     ]
-    layers, diff_ids = [], []
-    for entries in (first, second):
-        raw = layer(entries)
-        diff_ids.append(f"sha256:{hashlib.sha256(raw).hexdigest()}")
-        layers.append(
-            blob(
-                gzip.compress(raw, mtime=0),
-                "application/vnd.oci.image.layer.v1.tar+gzip",
-            )
-        )
     defaults = {
         "Entrypoint": ["/bin/echo"],
         "Cmd": ["works"],
@@ -197,70 +161,14 @@ def main():
                 "DUPLICATE=last",
             ],
         )
-    config = blob(
-        encode(
-            {
-                "architecture": "amd64",
-                "os": "linux",
-                "config": defaults,
-                "rootfs": {"type": "layers", "diff_ids": diff_ids},
-            }
-        ),
-        "application/vnd.oci.image.config.v1+json",
-    )
-    manifest = blob(
-        encode(
-            {
-                "schemaVersion": 2,
-                "mediaType": "application/vnd.oci.image.manifest.v1+json",
-                "config": config,
-                "layers": layers,
-            }
-        ),
-        "application/vnd.oci.image.manifest.v1+json",
-    )
-    manifest["annotations"] = {"org.opencontainers.image.ref.name": args.mode}
-    manifest["platform"] = {"os": "linux", "architecture": "amd64"}
-    metadata = {
-        "oci-layout": encode({"imageLayoutVersion": "1.0.0"}),
-        "index.json": encode({"schemaVersion": 2, "manifests": [manifest]}),
-    }
-    for name, data in metadata.items():
-        with tempfile.NamedTemporaryFile(dir=output, delete=False) as target:
-            target.write(data)
-            target.flush()
-            os.fsync(target.fileno())
-        os.replace(target.name, output / name)
-    archive_path = output.with_suffix(".oci.tar")
-    with tempfile.NamedTemporaryFile(dir=output.parent, delete=False) as target:
-        with tarfile.open(
-            fileobj=target, mode="w", format=tarfile.USTAR_FORMAT
-        ) as archive:
-            paths = [output / name for name in metadata]
-            paths += [
-                blobs / item["digest"].split(":", 1)[1]
-                for item in [*layers, config, manifest]
-            ]
-            for path in sorted(paths):
-                data = path.read_bytes()
-                header = tarfile.TarInfo(str(path.relative_to(output)))
-                header.size, header.mode, header.mtime = len(data), 0o444, 0
-                archive.addfile(header, io.BytesIO(data))
-        target.flush()
-        os.fsync(target.fileno())
-    os.replace(target.name, archive_path)
-    print(
-        json.dumps(
-            {
-                "layout": str(output),
-                "archive": str(archive_path),
-                "manifest": manifest["digest"],
-                "defaults": defaults,
-            },
-            indent=2,
-        )
-    )
+    files = oci_files([layer(first), layer(second)], defaults, args.mode)
+    output = args.output.resolve()
+    for name, data in files.items():
+        (output / name).parent.mkdir(parents=True, exist_ok=True)
+        (output / name).write_bytes(data)
+    oci_archive(files, output.with_suffix(".oci.tar"))
+    print(output)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()
