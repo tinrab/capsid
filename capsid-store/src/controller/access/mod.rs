@@ -756,7 +756,7 @@ impl ControllerStore {
     // API or reconciles a kind: one of the project's own, not one Capsid
     // keeps.
     pub fn acting_workload(&self, instance: &Instance) -> Result<Workload> {
-        let workload = workloads::owner(&self.connection, instance.id)?.ok_or_else(|| {
+        let workload = workloads::get_owner(&self.connection, instance.id)?.ok_or_else(|| {
             StoreError::denied("a sandbox outside a workload holds no roles for the project API")
         })?;
         if workload.state != Lifecycle::Active

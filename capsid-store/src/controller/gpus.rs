@@ -80,7 +80,7 @@ fn replaceable(connection: &Connection, instance: &Instance) -> Result<bool> {
     Ok(instance.desired == DesiredState::Running
         && (functions::owning_runner(connection, instance.id)?.is_some()
             || pools::waiting(connection, instance.id)?.is_some()
-            || workloads::owner(connection, instance.id)?
+            || workloads::get_owner(connection, instance.id)?
                 .is_some_and(|workload| workload.job.is_none())))
 }
 

@@ -1,7 +1,7 @@
 // A replica whose workload sets `handover_ms` hears that Capsid will stop it,
 // and the stop waits until its attempt answers or the time runs out.
 
-use capsid_database::{Result, StoreError, target::Target};
+use capsid_database::{Result, StoreError};
 use capsid_model::{
     AttemptId, DesiredState, InstanceId, ObservedState, Operation, OperationKind, RequestId,
     ledger::{Ledger, Writer},
@@ -14,10 +14,9 @@ use crate::{
     controller::{
         ControllerStore, failure,
         instances::{self, update_instance},
-        workloads::{cleanup_request, owner},
+        workloads::{cleanup_request, get_owner},
     },
     named,
-    scope::Scope,
 };
 
 // The instance whose attempt holds the claim of the ledger that `workload`'s
@@ -27,8 +26,7 @@ pub(crate) fn holder(tx: &Connection, workload: &Workload) -> Result<Option<Inst
     let Some(name) = &workload.disruption.ledger else {
         return Ok(None);
     };
-    let target = Target::Name(name.as_str().to_owned());
-    let ledger: Option<Ledger> = named::get_named(tx, Scope::Project(workload.project), &target)?;
+    let ledger: Option<Ledger> = named::get_in(tx, workload.project, name)?;
     Ok(match ledger.and_then(|ledger| ledger.reported?.holder) {
         Some(Writer::Attempt { instance, .. }) => Some(instance),
         _ => None,
@@ -76,7 +74,7 @@ fn gate(
         return Ok(true);
     }
 
-    let Some(workload) = owner(tx, id)? else {
+    let Some(workload) = get_owner(tx, id)? else {
         return Ok(true);
     };
     let handover_ms = workload.disruption.handover_ms;

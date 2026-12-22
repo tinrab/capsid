@@ -126,12 +126,12 @@ pub(crate) fn instance_removing(
     instance: &Instance,
     now: UnixMillis,
 ) -> Result<()> {
-    let Some(workload) = workloads::owner(connection, instance.id)? else {
+    let Some(workload) = workloads::get_owner(connection, instance.id)? else {
         return Ok(());
     };
     // An execution that the job moved away from ends without its run.
     if let Some(replica) = workload.job_replica()
-        && workloads::created(connection, replica.run_request)?
+        && instances::get_created(connection, replica.run_request)?
             .is_some_and(|current| current.id == instance.id)
     {
         settle_removal(connection, &workload, None, now)?;
@@ -159,7 +159,7 @@ fn settle_removal(
         .job_replica()
         .ok_or_else(|| StoreError::conflict("finite job allocation is missing"))?
         .run_request;
-    if let Some(instance) = workloads::created(connection, request)? {
+    if let Some(instance) = instances::get_created(connection, request)? {
         if let ObservedState::Unknown { reason } = &instance.observed
             && matches!(run.state, State::Preparing { .. } | State::Watching { .. })
         {
@@ -222,7 +222,7 @@ pub(crate) fn needs_operator_stop(connection: &Connection, instance: &Instance) 
         return Ok(true);
     }
 
-    let Some(workload) = workloads::owner(connection, instance.id)? else {
+    let Some(workload) = workloads::get_owner(connection, instance.id)? else {
         return Ok(false);
     };
     let Some(run) = workload.job else {
@@ -441,7 +441,7 @@ impl ControllerStore {
     // same transaction, so a controller that takes over sees it handled.
     pub fn schedule_job(&mut self, workload: WorkloadId, now: UnixMillis) -> Result<()> {
         let current = workloads::find(&self.connection, workload)?;
-        let settings = workloads::revision(&self.connection, current.revision)?
+        let settings = workloads::find_revision(&self.connection, current.revision)?
             .spec
             .job;
         if current.schedule.is_none()
@@ -453,7 +453,7 @@ impl ControllerStore {
 
         let tx = self.connection.write()?;
         let mut workload = workloads::find(&tx, workload)?;
-        let settings = workloads::revision(&tx, workload.revision)?.spec.job;
+        let settings = workloads::find_revision(&tx, workload.revision)?.spec.job;
         let (Some(settings), Some(id), Lifecycle::Active) =
             (settings, workload.job, workload.state)
         else {
@@ -524,7 +524,7 @@ impl ControllerStore {
             .iter_mut()
             .find(|replica| replica.failure.is_none())
             .ok_or_else(|| StoreError::conflict("finite job allocation is missing"))?;
-        let instance = workloads::created(&tx, replica.run_request)?
+        let instance = instances::get_created(&tx, replica.run_request)?
             .ok_or_else(|| StoreError::conflict("job has no instance"))?;
         if !instance.spec.mounts.is_empty() || instance.spec.has_exclusive_storage() {
             return Ok(false);

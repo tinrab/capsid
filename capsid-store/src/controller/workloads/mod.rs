@@ -22,22 +22,26 @@ use capsid_database::{
     target::Target,
 };
 use capsid_model::{
-    Instance, InstanceId, JobRunId, Name, Operation, OperationKind, ReplicaId, RequestId,
-    RevisionId, WorkloadId,
+    DesiredState, Instance, InstanceId, JobRunId, Name, Operation, OperationKind, ReplicaId,
+    RequestId, RevisionId, WorkloadId,
     autoscale::{Action, queue},
     restart::Origin,
     time::UnixMillis,
     workload::{AcquisitionState, DesiredSelection, Lifecycle, Revision, Spec, State, Workload},
 };
 use capsid_placement::reservation::PUBLISHER_MEMORY_MIB;
+use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{
         ControllerStore, events,
-        instances::{find_operation, get_operation_for_request, request_in_transaction},
-        job_groups,
+        instances::{
+            cancel_intent, find_operation, get_created, get_operation_for_request,
+            request_in_transaction,
+        },
+        job_groups, workload_sources,
     },
     named,
     receipts::{self, RequestKind},
@@ -46,25 +50,23 @@ use crate::{
 
 pub use self::actions::ActionRun;
 pub(crate) use self::{
-    deploy::{Owner, deploy, existing},
+    deploy::{Owner, deploy},
     removal::begin_removal,
     rollout::{restart_for_secret, retire_selected, scale_in_transaction},
 };
 
-const OWNER: &str = "
+const GET_OWNER: &str = "
     SELECT w.record FROM workload_records w
     JOIN workload_launches l ON l.workload = w.id
     JOIN instances i ON i.creation_request = l.request
     WHERE i.id = ?1";
 
-const LAUNCH_OWNER: &str = "
+const GET_LAUNCHED: &str = "
     SELECT w.record FROM workload_records w
     JOIN workload_launches l ON l.workload = w.id
     WHERE l.request = ?1";
 
-const CREATED: &str = "SELECT record FROM instances WHERE creation_request = ?1";
-
-const PUBLISHED_REVISIONS: &str = "
+const LIST_PUBLISHED_REVISIONS: &str = "
     SELECT r.record FROM workloads w
     JOIN workload_revisions r ON r.id = w.revision
     WHERE w.name IS NOT NULL
@@ -72,15 +74,15 @@ const PUBLISHED_REVISIONS: &str = "
         AND json_array_length(json_extract(r.record, '$.spec.published_ports')) > 0";
 
 const INSERT_WORKLOAD: &str = "
-    INSERT INTO workloads (id, name, state, revision, job, record, project)
-    VALUES (?1, ?2, json_extract(?5, '$.state.kind'), ?3, ?4, ?5, json_extract(?5, '$.project'))";
+    INSERT INTO workloads (id, project, name, state, revision, job, record)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
 
 const UPDATE_WORKLOAD: &str = "
-    UPDATE workloads SET name = ?2, state = json_extract(?5, '$.state.kind'), revision = ?3,
-        job = ?4, record = ?5
+    UPDATE workloads SET name = ?2, state = ?3, revision = ?4, job = ?5, record = ?6
     WHERE id = ?1";
 
-const REPLICAS: &str = "SELECT id, position, record FROM workload_replicas WHERE workload = ?1";
+const LIST_REPLICAS: &str =
+    "SELECT id, position, record FROM workload_replicas WHERE workload = ?1";
 
 const PUT_REPLICA: &str = "
     INSERT INTO workload_replicas (id, workload, position, record) VALUES (?1, ?2, ?3, ?4)
@@ -88,27 +90,26 @@ const PUT_REPLICA: &str = "
 
 const DELETE_REPLICA: &str = "DELETE FROM workload_replicas WHERE id = ?1";
 
-const INSTANCES: &str = "
+const LIST_INSTANCES: &str = "
     SELECT i.record FROM workload_launches l
     JOIN instances i ON i.creation_request = l.request
     WHERE l.workload = ?1 AND i.state <> 'removed'
     ORDER BY i.id";
 
-const IMAGES: &str = "
+const LIST_IMAGES: &str = "
     SELECT DISTINCT json_extract(i.record, '$.spec.image') FROM instances i
     JOIN workload_launches l ON l.request = i.creation_request
     JOIN workloads w ON w.id = l.workload
     WHERE w.name IS NOT NULL";
 
-const WORKLOAD_REVISION_BY_ID: &str = "SELECT record FROM workload_revisions WHERE id = ?1";
+const GET_REVISION: &str = "SELECT record FROM workload_revisions WHERE id = ?1";
 
-const WORKLOAD_REVISIONS_BY_WORKLOAD: &str =
+const LIST_REVISIONS: &str =
     "SELECT record FROM workload_revisions WHERE workload = ?1 ORDER BY number";
 
-const WORKLOAD_LAUNCH_EXISTS_BY_REQUEST: &str =
-    "SELECT EXISTS(SELECT 1 FROM workload_launches WHERE request = ?1)";
+const LAUNCH_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM workload_launches WHERE request = ?1)";
 
-const PAGE: &str = concat!(
+const PAGE_WORKLOADS: &str = concat!(
     "
     SELECT id, record FROM workload_records
     WHERE name IS NOT NULL
@@ -120,12 +121,13 @@ const PAGE: &str = concat!(
 );
 
 const LIST_WORKLOADS: &str = concat!(
-    "SELECT record FROM workload_records
-            WHERE name IS NOT NULL
-                AND (",
+    "
+    SELECT record FROM workload_records
+    WHERE name IS NOT NULL
+        AND (",
     in_scope!("?1"),
     ")
-            ORDER BY rowid"
+    ORDER BY rowid"
 );
 
 named::named!(Workload {
@@ -147,7 +149,6 @@ pub(crate) enum Request {
         spec: Box<Spec>,
         workload: WorkloadId,
         selection: DesiredSelection,
-        #[serde(default)]
         job: Option<JobRunId>,
     },
     Rollback {
@@ -199,40 +200,22 @@ pub(crate) fn find(connection: &Connection, id: WorkloadId) -> Result<Workload> 
     named::find_id::<Workload>(connection, &id)
 }
 
-pub(crate) fn revision(connection: &Connection, id: RevisionId) -> Result<Revision> {
-    records::find(
-        connection,
-        WORKLOAD_REVISION_BY_ID,
-        [id],
-        Resource::Revision,
-        id,
-    )
+pub(crate) fn find_revision(connection: &Connection, id: RevisionId) -> Result<Revision> {
+    records::find(connection, GET_REVISION, [id], Resource::Revision, id)
 }
 
 // The replicas have rows of their own, which `workload_records` puts back, so a
 // change to one of them writes only that one.
-fn write(connection: &Connection, sql: &str, workload: &Workload) -> Result<()> {
+fn encode_without_replicas(workload: &Workload) -> Result<String> {
     let mut record = serde_json::to_value(workload)?;
     if let Some(fields) = record.as_object_mut() {
         fields.remove("replicas");
     }
-
-    records::execute(
-        connection,
-        sql,
-        params![
-            workload.id,
-            (workload.state != Lifecycle::Removed).then_some(&workload.name),
-            workload.revision,
-            workload.job,
-            records::encode(&record)?,
-        ],
-    )?;
-    write_replicas(connection, workload)
+    records::encode(&record)
 }
 
 fn write_replicas(connection: &Connection, workload: &Workload) -> Result<()> {
-    let stored = records::rows(connection, REPLICAS, [workload.id], |row| {
+    let stored = records::rows(connection, LIST_REPLICAS, [workload.id], |row| {
         Ok((
             row.get::<_, ReplicaId>(0)?,
             (row.get::<_, i64>(1)?, row.get::<_, String>(2)?),
@@ -264,23 +247,50 @@ fn write_replicas(connection: &Connection, workload: &Workload) -> Result<()> {
     Ok(())
 }
 
-fn insert(connection: &Connection, workload: &Workload, wall: UnixMillis) -> Result<()> {
-    write(connection, INSERT_WORKLOAD, workload)?;
-    events::record(connection, None, workload, wall)
+fn insert_workload(connection: &Connection, workload: &Workload, now: UnixMillis) -> Result<()> {
+    records::execute(
+        connection,
+        INSERT_WORKLOAD,
+        params![
+            workload.id,
+            workload.project,
+            workload.name,
+            workload.state.as_str(),
+            workload.revision,
+            workload.job,
+            encode_without_replicas(workload)?,
+        ],
+    )?;
+    write_replicas(connection, workload)?;
+    events::record(connection, None, workload, now)
 }
 
 pub(crate) fn update_workload(
     connection: &Connection,
     workload: &Workload,
-    wall: UnixMillis,
+    now: UnixMillis,
 ) -> Result<()> {
     let before: Option<Workload> = named::get_id(connection, &workload.id)?;
     if before.as_ref() == Some(workload) {
         return Ok(());
     }
 
-    write(connection, UPDATE_WORKLOAD, workload)?;
-    events::record(connection, before.as_ref(), workload, wall)
+    records::update(
+        connection,
+        UPDATE_WORKLOAD,
+        params![
+            workload.id,
+            (workload.state != Lifecycle::Removed).then_some(&workload.name),
+            workload.state.as_str(),
+            workload.revision,
+            workload.job,
+            encode_without_replicas(workload)?,
+        ],
+        Resource::Workload,
+        workload.id,
+    )?;
+    write_replicas(connection, workload)?;
+    events::record(connection, before.as_ref(), workload, now)
 }
 
 // Whether the replica `instance` may sleep: it is the one its service wants,
@@ -299,10 +309,7 @@ pub(crate) fn check_settled(workload: &Workload, instance: &Instance) -> Result<
                     instance: instance.id,
                 }
                 && replica.generation == workload.template_generation
-                && replica
-                    .rollout
-                    .as_ref()
-                    .is_none_or(|rollout| rollout.phase.terminal())
+                && replica.active_rollout().is_none()
         });
     if !settled {
         return Err(StoreError::busy(format!(
@@ -313,22 +320,26 @@ pub(crate) fn check_settled(workload: &Workload, instance: &Instance) -> Result<
     Ok(())
 }
 
-pub(crate) fn owner(connection: &Connection, instance: InstanceId) -> Result<Option<Workload>> {
-    records::get(connection, OWNER, [instance])
+// The workload that `instance` is a replica of.
+pub(crate) fn get_owner(connection: &Connection, instance: InstanceId) -> Result<Option<Workload>> {
+    records::get(connection, GET_OWNER, [instance])
 }
 
 // The workload that a request launches a replica of.
-pub(crate) fn launched(connection: &Connection, request: RequestId) -> Result<Option<Workload>> {
-    records::get(connection, LAUNCH_OWNER, [request])
+pub(crate) fn get_launched(
+    connection: &Connection,
+    request: RequestId,
+) -> Result<Option<Workload>> {
+    records::get(connection, GET_LAUNCHED, [request])
 }
 
 pub(crate) fn publisher(connection: &Connection, request: RequestId) -> Result<Option<WorkloadId>> {
-    Ok(launched(connection, request)?
+    Ok(get_launched(connection, request)?
         .and_then(|workload| workload.managed_publications().then_some(workload.id)))
 }
 
 pub(crate) fn launch_allowed(connection: &Connection, request: RequestId) -> Result<bool> {
-    let Some(workload) = records::get::<Workload>(connection, LAUNCH_OWNER, [request])? else {
+    let Some(workload) = get_launched(connection, request)? else {
         return Ok(true);
     };
     Ok(workload.state == Lifecycle::Active
@@ -336,14 +347,10 @@ pub(crate) fn launch_allowed(connection: &Connection, request: RequestId) -> Res
         && workload.replicas.iter().any(|replica| {
             replica.run_request == request && replica.state == State::Pending
                 || matches!(replica.state, State::Bound { .. })
-                    && replica.rollout.as_ref().is_some_and(|rollout| {
-                        rollout.selection.run_request == request && !rollout.phase.terminal()
-                    })
+                    && replica
+                        .active_rollout()
+                        .is_some_and(|rollout| rollout.selection.run_request == request)
         }))
-}
-
-pub(crate) fn created(connection: &Connection, request: RequestId) -> Result<Option<Instance>> {
-    records::get(connection, CREATED, [request])
 }
 
 pub(crate) fn manual_stop(connection: &Connection, instance: &Instance) -> Result<bool> {
@@ -379,6 +386,22 @@ fn cleanup_request(
     )
 }
 
+// Stops the instance that `request` made, if it made one, and otherwise cancels
+// its run.
+fn stop_launch(
+    tx: &Connection,
+    request: RequestId,
+    stop: RequestId,
+    now: UnixMillis,
+) -> Result<()> {
+    if let Some(instance) = get_created(tx, request)?
+        && instance.desired != DesiredState::Absent
+    {
+        cleanup_request(tx, instance.id, stop, OperationKind::Stop, now)?;
+    }
+    cancel_intent(tx, request, now)
+}
+
 impl ControllerStore {
     pub fn manually_stopped(&self, instance: &Instance) -> Result<bool> {
         manual_stop(&self.connection, instance)
@@ -397,13 +420,13 @@ impl ControllerStore {
         Ok(operation)
     }
 
-    // The workload that `instance` is a replica of.
     pub fn replica_workload(&self, instance: InstanceId) -> Result<Option<Workload>> {
-        owner(&self.connection, instance)
+        get_owner(&self.connection, instance)
     }
 
     pub fn publication_memory_mib(&self) -> Result<u64> {
-        let revisions: Vec<Revision> = records::list(&self.connection, PUBLISHED_REVISIONS, [])?;
+        let revisions: Vec<Revision> =
+            records::list(&self.connection, LIST_PUBLISHED_REVISIONS, [])?;
         Ok(len_u64(revisions.len()).saturating_mul(PUBLISHER_MEMORY_MIB))
     }
 
@@ -426,27 +449,19 @@ impl ControllerStore {
         &self,
         target: impl Into<Target<WorkloadId>>,
     ) -> Result<Vec<Revision>> {
-        let target = target.into();
-        let workload = named::find_named::<Workload>(&self.connection, self.scope, &target)?;
-        records::list(
-            &self.connection,
-            WORKLOAD_REVISIONS_BY_WORKLOAD,
-            [workload.id],
-        )
+        let tx = self.connection.snapshot()?;
+        let workload = named::find_named::<Workload>(&tx, self.scope, target)?;
+        records::list(&tx, LIST_REVISIONS, [workload.id])
     }
 
     pub fn list_workload_instances(&self, id: WorkloadId) -> Result<Vec<Instance>> {
-        records::list(&self.connection, INSTANCES, [id])
+        records::list(&self.connection, LIST_INSTANCES, [id])
     }
 
-    pub fn list_workload_images(&self) -> Result<Vec<capsid_protocol::ContentDigest>> {
-        let stored: Vec<String> = records::values(&self.connection, IMAGES, [])?;
-        let mut images = stored
-            .into_iter()
-            .map(|image| image.parse())
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| StoreError::corrupt("stored instance image identity is corrupt"))?;
-        for source in self.list_revision_sources()? {
+    pub fn list_workload_images(&self) -> Result<Vec<ContentDigest>> {
+        let tx = self.connection.snapshot()?;
+        let mut images: Vec<ContentDigest> = records::values(&tx, LIST_IMAGES, [])?;
+        for source in workload_sources::list_live(&tx)? {
             if let AcquisitionState::Ready { resolved, .. } = source.state {
                 images.push(resolved.image);
             }
@@ -454,8 +469,8 @@ impl ControllerStore {
         Ok(images)
     }
 
-    pub fn workload_launch(&self, id: RequestId) -> Result<bool> {
-        records::exists(&self.connection, WORKLOAD_LAUNCH_EXISTS_BY_REQUEST, [id])
+    pub fn is_workload_launch(&self, id: RequestId) -> Result<bool> {
+        records::exists(&self.connection, LAUNCH_EXISTS, [id])
     }
 
     pub fn find_workload(&self, target: impl Into<Target<WorkloadId>>) -> Result<Workload> {
@@ -467,14 +482,18 @@ impl ControllerStore {
     }
 
     pub fn find_workload_revision(&self, id: RevisionId) -> Result<Revision> {
-        revision(&self.connection, id)
+        find_revision(&self.connection, id)
     }
 
     pub fn page_workloads(&self, after: Option<&str>) -> Result<Page<Workload>> {
-        records::page(&self.connection, PAGE, params![self.scope.glob(), after])
+        records::page(
+            &self.connection,
+            PAGE_WORKLOADS,
+            params![self.scope.glob(), after],
+        )
     }
 
-    pub fn list_workloads(&self) -> Result<Vec<Workload>> {
+    pub(crate) fn list_workloads(&self) -> Result<Vec<Workload>> {
         records::list(&self.connection, LIST_WORKLOADS, [self.scope.glob()])
     }
 }

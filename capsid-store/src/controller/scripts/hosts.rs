@@ -1,4 +1,4 @@
-use capsid_database::{Result, StoreError, records};
+use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
     Instance, InstanceId, ProjectId, RequestId, Valid,
     project::Project,
@@ -13,7 +13,8 @@ use crate::{
         ControllerStore, projects,
         workloads::{self, Owner, deploy},
     },
-    scope::Requester,
+    named,
+    scope::{Requester, Scope},
 };
 
 // Projects that have a live script or a live script durable class, and aren't
@@ -131,7 +132,7 @@ impl ControllerStore {
     // Whether the instance is a replica of its project's script host, which is
     // what lets it read the project's scripts and their secrets.
     pub fn is_script_host(&self, instance: InstanceId) -> Result<bool> {
-        Ok(workloads::owner(&self.connection, instance)?
+        Ok(workloads::get_owner(&self.connection, instance)?
             .is_some_and(|workload| workload.script_host.is_some()))
     }
 
@@ -174,7 +175,9 @@ impl ControllerStore {
     fn deploy_script_host(&mut self, project: &Project, now: UnixMillis) -> Result<bool> {
         let spec = Valid::create(project.script_host.workload()?)?;
         let tx = self.connection.write()?;
-        if let Some(existing) = workloads::existing(&tx, project.id, HOST_WORKLOAD)? {
+        let name = Target::Name(HOST_WORKLOAD.to_owned());
+        let existing: Option<Workload> = named::get_named(&tx, Scope::Project(project.id), &name)?;
+        if let Some(existing) = existing {
             if existing.script_host.is_none() {
                 return Err(StoreError::conflict(
                     "the project has a workload named script-host; remove or rename it so that its scripts get a host",

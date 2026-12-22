@@ -72,7 +72,7 @@ pub(crate) fn service_of(
     let Some(instance) = instance else {
         return Ok(None);
     };
-    Ok(workloads::owner(connection, instance)?.map(|workload| workload.id))
+    Ok(workloads::get_owner(connection, instance)?.map(|workload| workload.id))
 }
 
 // Whether a volume can move: ready on a worker, not moving, and named by

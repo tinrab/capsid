@@ -353,7 +353,7 @@ impl ControllerStore {
             project: project.id,
             project_path: project.path,
             // Its environment would say whatever its spec does.
-            workload: workloads::owner(&self.connection, instance.id)?
+            workload: workloads::get_owner(&self.connection, instance.id)?
                 .map(|workload| workload.name.to_string()),
             function: functions::owning_runner(&self.connection, instance.id)?
                 .map(|runner| functions::name(&self.connection, runner.function))

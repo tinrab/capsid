@@ -16,7 +16,7 @@ use rusqlite::Connection;
 use crate::{
     controller::{
         ControllerStore, buckets, datasets, durables, instances, kept_logs, ledgers,
-        projects::quota, workloads::revision,
+        projects::quota, workloads::find_revision,
     },
     scope::{Scope, in_projects, in_scope},
 };
@@ -207,7 +207,7 @@ pub(crate) fn usage_except(
     for workload in records::list::<Workload>(connection, WORKLOADS, [glob])? {
         for replica in &workload.replicas {
             if replica.state == workload::State::Pending && Some(replica.run_request) != launch {
-                let revision = revision(connection, replica.revision)?;
+                let revision = find_revision(connection, replica.revision)?;
                 usage.add(&quota::replicas(&revision.spec.launch, 1));
             }
         }

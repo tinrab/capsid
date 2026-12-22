@@ -63,7 +63,7 @@ impl Owner {
             return Ok(Self::new(project, "function", runner.function, name, tags));
         }
 
-        if let Some(workload) = workloads::owner(connection, id)? {
+        if let Some(workload) = workloads::get_owner(connection, id)? {
             let kind = if workload.system {
                 "system"
             } else if workload.job.is_some() || workload.schedule.is_some() {

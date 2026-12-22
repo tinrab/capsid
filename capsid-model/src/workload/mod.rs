@@ -17,7 +17,8 @@ pub use self::{
         StopReason,
     },
     inspection::{
-        Acquisition, AcquisitionState, Inspection, ReplicaInspection, RevisionInspection,
+        Acquisition, AcquisitionState, AcquisitionStateKind, Inspection, ReplicaInspection,
+        RevisionInspection,
     },
     plan::{Action, Change, DeployPlan, Expectation, PlanRequest, PlannedReplica, changed_paths},
     rollout::{

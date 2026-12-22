@@ -31,8 +31,7 @@ use crate::{
     scope::{Scope, in_projects, in_scope},
 };
 
-pub(crate) const INSTANCE_BY_CREATION: &str =
-    "SELECT record FROM instances WHERE creation_request = ?1";
+const GET_CREATED: &str = "SELECT record FROM instances WHERE creation_request = ?1";
 
 const PAGE_INSTANCES: &str = concat!(
     "
@@ -358,7 +357,7 @@ pub(crate) fn get_creation(
         }
     }
 
-    let Some(old) = records::get::<Instance>(connection, INSTANCE_BY_CREATION, [request])? else {
+    let Some(old) = get_created(connection, request)? else {
         return Ok(None);
     };
     let matches = match (&old.creation_input, input) {
@@ -392,8 +391,28 @@ pub(crate) fn get(connection: &Connection, id: InstanceId) -> Result<Option<Inst
     named::get_id::<Instance>(connection, &id)
 }
 
+// The instance that a request created, also once it is removed.
+pub(crate) fn get_created(connection: &Connection, request: RequestId) -> Result<Option<Instance>> {
+    records::get(connection, GET_CREATED, [request])
+}
+
 pub(crate) fn find(connection: &Connection, id: InstanceId) -> Result<Instance> {
     named::find_id::<Instance>(connection, &id)
+}
+
+// Cancels a run that has not created its instance yet, if the request made one.
+pub(crate) fn cancel_intent(
+    connection: &Connection,
+    request: RequestId,
+    now: UnixMillis,
+) -> Result<()> {
+    if let Some(mut intent) = get_intent(connection, request)?
+        && matches!(intent.state, run::State::Pending { .. })
+    {
+        intent.state = run::State::Cancelled;
+        update_intent(connection, &intent, now)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn update_intent(
@@ -927,14 +946,14 @@ fn admit_execution(
     }
 
     if !matches!(origin, Origin::Job { .. })
-        && workloads::owner(connection, id)?.is_some_and(|workload| workload.job.is_some())
+        && workloads::get_owner(connection, id)?.is_some_and(|workload| workload.job.is_some())
     {
         return Err(StoreError::conflict(
             "finite job instances require workload retry; direct start would bypass run results and retry budgets",
         ));
     }
 
-    if workloads::owner(connection, id)?
+    if workloads::get_owner(connection, id)?
         .is_some_and(|workload| !workload_admits_start(&workload, id))
     {
         return Err(StoreError::conflict(
@@ -968,9 +987,8 @@ fn workload_admits_start(workload: &Workload, id: InstanceId) -> bool {
     workload.state == Lifecycle::Active
         && workload.replicas.iter().any(|replica| {
             matches!(replica.state, State::Bound { instance: current } if current == id)
-                && !replica.rollout.as_ref().is_some_and(|rollout| {
-                    !rollout.phase.terminal()
-                        && rollout.settings.strategy == UpdateStrategy::StopBeforeStart
+                && !replica.active_rollout().is_some_and(|rollout| {
+                    rollout.settings.strategy == UpdateStrategy::StopBeforeStart
                 })
         })
 }

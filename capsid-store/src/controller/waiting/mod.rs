@@ -412,7 +412,7 @@ pub(crate) fn purpose(
     name: &Name,
     now: UnixMillis,
 ) -> Result<Option<Purpose>> {
-    if let Some(workload) = workloads::launched(connection, request)? {
+    if let Some(workload) = workloads::get_launched(connection, request)? {
         let (kind, class) = if workload.job.is_some() {
             (Kind::Job, Class::Batch)
         } else if workload.system || short(connection, &workload)? {

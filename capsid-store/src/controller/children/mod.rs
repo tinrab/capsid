@@ -15,7 +15,7 @@ use rusqlite::{Connection, params};
 use crate::{
     controller::{
         ControllerStore,
-        workloads::{self, Owner, deploy, owner, revision},
+        workloads::{self, Owner, deploy, find_revision, get_owner},
     },
     receipts::{self, RequestKind},
 };
@@ -237,7 +237,7 @@ fn charge(template: &Template, replicas: u16) -> Charge {
 
 fn depth(connection: &Connection, mut instance: InstanceId) -> Result<usize> {
     let mut depth = 0;
-    while let Some(workload) = owner(connection, instance)? {
+    while let Some(workload) = get_owner(connection, instance)? {
         let Some(parent) = records::value::<InstanceId>(connection, PARENT, [workload.id])? else {
             break;
         };
@@ -378,7 +378,7 @@ impl ControllerStore {
 
             let mut total = charge(&spec.template, spec.replicas);
             for child in &children {
-                let existing = revision(&tx, child.workload.revision)?.spec;
+                let existing = find_revision(&tx, child.workload.revision)?.spec;
                 let charged = charge(&existing, child.workload.desired_replicas);
                 total.vcpus += charged.vcpus;
                 total.memory_mib = total.memory_mib.saturating_add(charged.memory_mib);

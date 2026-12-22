@@ -20,7 +20,7 @@ use crate::controller::{
         calls::{self, Group, Queue},
         revision,
     },
-    instances::{INSTANCE_BY_CREATION, get_intent},
+    instances::{get_created, get_intent},
     placement,
     projects::policy,
     runs::OwnedLaunch,
@@ -160,7 +160,7 @@ pub(crate) fn warm(connection: &Connection, runner: &Runner) -> Result<bool> {
 }
 
 pub(crate) fn instance(connection: &Connection, runner: &Runner) -> Result<Option<Instance>> {
-    records::get(connection, INSTANCE_BY_CREATION, [runner.run_request])
+    get_created(connection, runner.run_request)
 }
 
 // Why the runner's sandbox has not started.

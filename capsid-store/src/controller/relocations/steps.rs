@@ -539,7 +539,7 @@ impl ControllerStore {
 
         let tx = self.connection.write()?;
         let mut record = unchanged(&tx, expected)?;
-        if let Some(workload) = workloads::owner(&tx, record.instance)? {
+        if let Some(workload) = workloads::get_owner(&tx, record.instance)? {
             moves::check_bound(&workload, record.instance)?;
         }
 

@@ -11,7 +11,7 @@ use capsid_model::{
 use rusqlite::{Connection, params};
 
 use crate::controller::{
-    ControllerStore,
+    ControllerStore, instances,
     job_groups::{Membership, member_run, members, membership, requeue, update},
     jobs, workloads,
 };
@@ -78,7 +78,7 @@ fn observe_member(
     let replica = workload
         .job_replica()
         .ok_or_else(|| StoreError::conflict("group member lost its finite-job allocation"))?;
-    let instance = workloads::created(connection, replica.run_request)?;
+    let instance = instances::get_created(connection, replica.run_request)?;
     if !same_instance(instance.as_ref(), observation.instance.as_ref()) {
         return Ok(None);
     }

@@ -301,7 +301,7 @@ fn ending(connection: &Connection, inputs: &Inputs<'_>) -> Result<BTreeSet<Insta
         let instance = instances::find(connection, id)?;
         if instance.desired != DesiredState::Running
             || instance.spec.lifetime_ms.is_some()
-            || workloads::owner(connection, id)?.is_some_and(|workload| workload.job.is_some())
+            || workloads::get_owner(connection, id)?.is_some_and(|workload| workload.job.is_some())
             || functions::owning_runner(connection, id)?.is_some()
             || pools::owning_member(connection, id)?.is_some()
         {
@@ -415,7 +415,7 @@ pub(crate) fn displace(
         pools::retire(tx, &member)?;
     } else if let Some(runner) = functions::idle(tx, victim)? {
         functions::retire(tx, &runner)?;
-    } else if let Some(mut workload) = workloads::owner(tx, victim)? {
+    } else if let Some(mut workload) = workloads::get_owner(tx, victim)? {
         let Some(index) = workload
             .replicas
             .iter()
@@ -795,7 +795,7 @@ fn budgeted(
         return Ok(None);
     }
 
-    let Some(workload) = workloads::owner(connection, instance.id)? else {
+    let Some(workload) = workloads::get_owner(connection, instance.id)? else {
         return Ok(None);
     };
     if let btree_map::Entry::Vacant(entry) = spare.entry(workload.id) {
@@ -854,7 +854,7 @@ fn standing(
     }
 
     // A replica that already retires is on its way out.
-    let displaceable = match workloads::owner(connection, instance.id)? {
+    let displaceable = match workloads::get_owner(connection, instance.id)? {
         Some(workload) => {
             workload.job.is_none()
                 && !workload.system

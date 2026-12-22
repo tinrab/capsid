@@ -75,8 +75,6 @@ const DELETE_ENDED_CLAIMS: &str = "
 const INSERT_CLAIM: &str =
     "INSERT INTO pool_claims (request, id, pool, record) VALUES (?1, ?2, ?3, ?4)";
 
-const MEMBER_INSTANCE: &str = "SELECT record FROM instances WHERE creation_request = ?1";
-
 pub(crate) fn list(connection: &Connection, pool: PoolId) -> Result<Vec<Claim>> {
     records::list(connection, LIST_CLAIMS, [pool])
 }
@@ -322,9 +320,7 @@ fn assign(
         .into_iter()
         .filter(|member| member.state == MemberState::Ready)
     {
-        let Some(instance) =
-            records::get::<Instance>(connection, MEMBER_INSTANCE, [owned.run_request])?
-        else {
+        let Some(instance) = instances::get_created(connection, owned.run_request)? else {
             continue;
         };
         if instance.serves_traffic()

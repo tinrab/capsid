@@ -47,8 +47,7 @@ fn survey(tx: &Connection, workload: &Workload) -> Result<Survey> {
     let mut count = 0;
     for replica in workload.replicas.iter().filter(|replica| active(replica)) {
         count += 1;
-        let rollout = replica.rollout.as_ref();
-        if rollout.is_some_and(|rollout| !rollout.phase.terminal()) {
+        if replica.active_rollout().is_some() {
             survey.running += 1;
             survey.complete = false;
         }
@@ -95,15 +94,14 @@ fn failure(replica: &Replica, generation: u64) -> Option<String> {
 }
 
 fn deadline(settings: &UpdateSettings, from: UnixMillis) -> Option<UnixMillis> {
-    (settings.progress_deadline_ms > 0)
-        .then(|| UnixMillis::from_ms(from.as_ms().saturating_add(settings.progress_deadline_ms)))
+    (settings.progress_deadline_ms > 0).then(|| from.after(settings.progress_deadline_ms))
 }
 
 // Brings the status of the workload's current update up to date with its
 // replicas: an update succeeds once every replica serves the revision,
 // pauses after its canaries, and fails on a failed replica or a missed
 // progress deadline. A new template generation starts a new status.
-pub(crate) fn track(tx: &Connection, workload: &mut Workload, wall: UnixMillis) -> Result<()> {
+pub(crate) fn track(tx: &Connection, workload: &mut Workload, now: UnixMillis) -> Result<()> {
     if workload.job.is_some() || workload.state != Lifecycle::Active {
         return Ok(());
     }
@@ -113,8 +111,8 @@ pub(crate) fn track(tx: &Connection, workload: &mut Workload, wall: UnixMillis) 
         .as_ref()
         .is_none_or(|status| status.template_generation != workload.template_generation)
     {
-        let mut status = UpdateStatus::new(workload.template_generation, workload.revision, wall);
-        status.deadline = deadline(&workload.update, wall);
+        let mut status = UpdateStatus::new(workload.template_generation, workload.revision, now);
+        status.deadline = deadline(&workload.update, now);
         status.traffic = workload.update.canary_traffic;
         workload.update_status = Some(status);
     }
@@ -129,7 +127,7 @@ pub(crate) fn track(tx: &Connection, workload: &mut Workload, wall: UnixMillis) 
     }
 
     if let Some(reason) = survey.failure {
-        return fail(tx, workload, reason, wall);
+        return fail(tx, workload, reason, now);
     }
 
     if survey.complete {
@@ -148,15 +146,15 @@ pub(crate) fn track(tx: &Connection, workload: &mut Workload, wall: UnixMillis) 
 
     if survey.updated > status.updated {
         status.updated = survey.updated;
-        status.deadline = deadline(settings, wall);
+        status.deadline = deadline(settings, now);
     }
 
-    if status.deadline.is_some_and(|deadline| wall >= deadline) {
+    if status.deadline.is_some_and(|deadline| now >= deadline) {
         let reason = format!(
             "no replica finished updating within {} ms; {} of {} are on the revision",
             settings.progress_deadline_ms, survey.updated, workload.desired_replicas
         );
-        return fail(tx, workload, reason, wall);
+        return fail(tx, workload, reason, now);
     }
 
     if settings.canary > 0
@@ -170,10 +168,14 @@ pub(crate) fn track(tx: &Connection, workload: &mut Workload, wall: UnixMillis) 
     Ok(())
 }
 
+fn no_canary() -> StoreError {
+    StoreError::conflict("the workload has no canary update waiting for promotion")
+}
+
 // Lets a canary update that paused go on to the remaining replicas.
 // Promoting again does nothing.
-pub(crate) fn promote(workload: &mut Workload, wall: UnixMillis) -> Result<()> {
-    let deadline = deadline(&workload.update, wall);
+pub(crate) fn promote(workload: &mut Workload, now: UnixMillis) -> Result<()> {
+    let deadline = deadline(&workload.update, now);
     match workload.update_status.as_mut() {
         Some(status) if status.state == UpdateState::Paused => {
             status.promoted = true;
@@ -182,9 +184,7 @@ pub(crate) fn promote(workload: &mut Workload, wall: UnixMillis) -> Result<()> {
             Ok(())
         }
         Some(status) if status.promoted && status.state == UpdateState::Progressing => Ok(()),
-        _ => Err(StoreError::conflict(
-            "the workload has no canary update waiting for promotion",
-        )),
+        _ => Err(no_canary()),
     }
 }
 
@@ -199,9 +199,7 @@ pub(crate) fn set_traffic(workload: &mut Workload, percent: u8) -> Result<()> {
             status.traffic = Some(percent);
             Ok(())
         }
-        _ => Err(StoreError::conflict(
-            "the workload has no canary update waiting for promotion",
-        )),
+        _ => Err(no_canary()),
     }
 }
 
@@ -238,7 +236,7 @@ fn fail(tx: &Connection, workload: &mut Workload, reason: String, now: UnixMilli
 
 // Rolls a workload whose update is reverting back to its healthy revision,
 // once no replica is mid-rollout.
-pub(crate) fn revert(tx: &Connection, workload: &mut Workload, wall: UnixMillis) -> Result<()> {
+pub(crate) fn revert(tx: &Connection, workload: &mut Workload, now: UnixMillis) -> Result<()> {
     let Some(UpdateStatus {
         template_generation,
         revision: failed,
@@ -248,17 +246,16 @@ pub(crate) fn revert(tx: &Connection, workload: &mut Workload, wall: UnixMillis)
     else {
         return Ok(());
     };
-    if workload.replicas.iter().any(|replica| {
-        replica
-            .rollout
-            .as_ref()
-            .is_some_and(|rollout| !rollout.phase.terminal())
-    }) {
+    if workload
+        .replicas
+        .iter()
+        .any(|replica| replica.active_rollout().is_some())
+    {
         return Ok(());
     }
 
     let before = workload.clone();
-    if let Err(error) = roll_back(tx, workload, revision, wall) {
+    if let Err(error) = roll_back(tx, workload, revision, now) {
         if error.is_infrastructure() {
             return Err(error);
         }
@@ -272,15 +269,15 @@ pub(crate) fn revert(tx: &Connection, workload: &mut Workload, wall: UnixMillis)
         return Ok(());
     }
 
-    let mut status = UpdateStatus::new(workload.template_generation, revision, wall);
-    status.deadline = deadline(&workload.update, wall);
+    let mut status = UpdateStatus::new(workload.template_generation, revision, now);
+    status.deadline = deadline(&workload.update, now);
     status.reverts = Some(Revert {
         template_generation,
         revision: failed,
         reason,
     });
     workload.update_status = Some(status);
-    start_rollout(tx, workload, wall)
+    start_rollout(tx, workload, now)
 }
 
 #[cfg(test)]

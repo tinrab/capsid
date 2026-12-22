@@ -21,7 +21,7 @@ use crate::{
     controller::{
         ControllerStore, buckets, bundles, checkpoints, datasets, egress, events, functions,
         instances::{
-            self, CreationLookup, INSTANCE_BY_CREATION, find_operation_for_request, get_creation,
+            self, CreationLookup, find_operation_for_request, get_created, get_creation,
             get_intent, insert_instance, insert_operation, update_instance, update_intent,
         },
         job_groups, ledgers,
@@ -277,7 +277,7 @@ impl ControllerStore {
 
     pub fn get_creation(&self, request: RequestId) -> Result<Option<Creation>> {
         let tx = self.connection.snapshot()?;
-        let Some(instance) = records::get::<Instance>(&tx, INSTANCE_BY_CREATION, [request])? else {
+        let Some(instance) = get_created(&tx, request)? else {
             return Ok(None);
         };
         if !self.sees(instance.project)? {
@@ -594,7 +594,7 @@ impl Creator {
         };
         admission.admit(tx, &spec, input.as_ref())?;
         let publisher = workloads::publisher(tx, request)?;
-        let script_host = workloads::launched(tx, request)?
+        let script_host = workloads::get_launched(tx, request)?
             .is_some_and(|workload| workload.script_host.is_some());
         let id = InstanceId::new();
         if let Some(source) = replaces {

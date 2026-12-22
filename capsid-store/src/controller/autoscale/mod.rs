@@ -174,7 +174,7 @@ impl ControllerStore {
         match mutation.action {
             Action::Pause => pause(&tx, workload.id, "operator pause")?,
             Action::Resume => {
-                let revision = workloads::revision(&tx, workload.revision)?;
+                let revision = workloads::find_revision(&tx, workload.revision)?;
                 revision.spec.validate_autoscale(&control.policy)?;
                 if workload.desired_replicas < control.policy.min_replicas
                     || workload.desired_replicas > control.policy.max_replicas

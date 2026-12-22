@@ -1,7 +1,7 @@
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
-use capsid_model::{ObservedState, OperationKind, RequestId};
+use capsid_model::{ObservedState, OperationKind, RequestId, time::UnixMillis};
 use capsid_protocol::{ContentDigest, copy};
 
 use crate::{
@@ -40,13 +40,15 @@ fn test_upload_bindings_survive_removal_and_reopen_and_keep_existing_receipts_at
         durable: true,
     };
     assert!(store.bind_copy(first, original.id, &changed).is_err());
+    let now = UnixMillis::now();
     store.observe_instance(
         original.id,
         original.attempt,
         ObservedState::Stopped { outcome: None },
+        now,
     )?;
-    store.request_operation(original.id, RequestId::new(), OperationKind::Remove)?;
-    store.observe_instance(original.id, original.attempt, ObservedState::Removed)?;
+    store.request_operation(original.id, RequestId::new(), OperationKind::Remove, now)?;
+    store.observe_instance(original.id, original.attempt, ObservedState::Removed, now)?;
     drop(store);
     let mut reopened = ControllerStore::open(&Authority::isolated(&path)?)?;
     let replacement = reopened

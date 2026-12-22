@@ -1,3 +1,4 @@
+use capsid_core::named_enum;
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
@@ -51,6 +52,29 @@ pub enum AcquisitionState {
     Failed {
         reason: String,
     },
+}
+
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum AcquisitionStateKind {
+        Deferred = "deferred",
+        Queued = "queued",
+        Acquiring = "acquiring",
+        Ready = "ready",
+        Failed = "failed",
+    }
+}
+
+impl AcquisitionState {
+    pub fn kind(&self) -> AcquisitionStateKind {
+        match self {
+            Self::Deferred => AcquisitionStateKind::Deferred,
+            Self::Queued => AcquisitionStateKind::Queued,
+            Self::Acquiring { .. } => AcquisitionStateKind::Acquiring,
+            Self::Ready { .. } => AcquisitionStateKind::Ready,
+            Self::Failed { .. } => AcquisitionStateKind::Failed,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]

@@ -99,12 +99,7 @@ fn rolling(workload: &Workload) -> Vec<usize> {
         .replicas
         .iter()
         .enumerate()
-        .filter(|(_, replica)| {
-            replica
-                .rollout
-                .as_ref()
-                .is_some_and(|rollout| !rollout.phase.terminal())
-        })
+        .filter(|(_, replica)| replica.active_rollout().is_some())
         .map(|(index, _)| index)
         .collect()
 }

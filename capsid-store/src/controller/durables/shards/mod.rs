@@ -5,7 +5,7 @@ use std::{
 
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    AttemptId, DURABLE_KEY, DurableClassId, Instance, InstanceId, NodeId, ProjectId,
+    AttemptId, DURABLE_KEY, DurableClassId, InstanceId, NodeId, ProjectId,
     cluster::Labels,
     durable::{
         Backing, ClassState, DEFAULT_STORAGE_MIB, DurableClass, FAILOVER_MARGIN_MS, MoveReason,
@@ -103,8 +103,6 @@ const SHARD_BY_INDEX: &str = "SELECT record FROM durable_shards WHERE class = ?1
 const INSTANCE_OWNS: &str = "
     SELECT EXISTS(
         SELECT 1 FROM durable_shards WHERE json_extract(record, '$.owner.instance') = ?1)";
-
-const INSTANCE_BY_CREATION: &str = "SELECT record FROM instances WHERE creation_request = ?1";
 
 const NODE_OWNS: &str = "
     SELECT EXISTS(SELECT 1 FROM durable_shards WHERE json_extract(record, '$.owner.node') = ?1)";
@@ -285,9 +283,7 @@ fn leaving_hosts(connection: &Connection, project: ProjectId) -> Result<BTreeSet
         }
 
         for (request, ..) in replica.retirement_launches() {
-            if let Some(instance) =
-                records::get::<Instance>(connection, INSTANCE_BY_CREATION, [request])?
-            {
+            if let Some(instance) = instances::get_created(connection, request)? {
                 leaving.insert(instance.id);
             }
         }

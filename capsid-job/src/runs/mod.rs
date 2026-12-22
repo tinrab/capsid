@@ -175,7 +175,7 @@ pub fn poll(context: &mut Context<'_>, room: bool) -> Result<()> {
             continue;
         }
 
-        if context.store.workload_launch(intent.request_id)? {
+        if context.store.is_workload_launch(intent.request_id)? {
             continue;
         }
         match advance(context, &intent) {

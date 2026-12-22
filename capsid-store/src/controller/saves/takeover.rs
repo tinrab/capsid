@@ -226,7 +226,7 @@ impl ControllerStore {
             return Err(StoreError::conflict("the sandbox's save is gone"));
         }
 
-        if let Some(workload) = workloads::owner(&tx, id)? {
+        if let Some(workload) = workloads::get_owner(&tx, id)? {
             moves::check_bound(&workload, id)?;
         }
 

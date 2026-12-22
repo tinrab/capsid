@@ -98,7 +98,7 @@ pub(crate) fn insert_relocation(
     node: Option<NodeId>,
     cause: Option<RequestId>,
 ) -> Result<Relocation> {
-    let workload = workloads::owner(tx, instance.id)?;
+    let workload = workloads::get_owner(tx, instance.id)?;
     let record = Relocation {
         id: RelocationId::new(),
         request_id,
@@ -208,7 +208,7 @@ fn check_movable(connection: &Connection, instance: &Instance) -> Result<()> {
     }
 
     let settled = failure::lost(connection, instance.worker)? || rests(connection, instance)?;
-    match workloads::owner(connection, instance.id)? {
+    match workloads::get_owner(connection, instance.id)? {
         Some(workload) => moves::check_movable(connection, &workload, instance, settled),
         None if settled => checkpoints::check_standalone_shape(connection, instance),
         None => checkpoints::check_standalone(connection, instance),
@@ -292,7 +292,7 @@ fn accept(
     check_movable(tx, instance)?;
     // A replica that is down already, with its worker or asleep, takes nothing
     // from the budget.
-    if let Some(workload) = workloads::owner(tx, instance.id)?
+    if let Some(workload) = workloads::get_owner(tx, instance.id)?
         && instance.desired == DesiredState::Running
         && !failure::lost(tx, instance.worker)?
         && !request.force
@@ -338,7 +338,7 @@ impl ControllerStore {
                     continue;
                 }
 
-                if let Some(workload) = workloads::owner(&self.connection, instance.id)?
+                if let Some(workload) = workloads::get_owner(&self.connection, instance.id)?
                     && let Some(allowance) = budget::allowance(&self.connection, &workload)?
                     && budget::instance_ready(&self.connection, &instance)?
                 {
@@ -478,7 +478,7 @@ impl ControllerStore {
             let instances: Vec<Instance> =
                 records::list(&self.connection, LIST_INSTANCES_BY_WORKER, [worker.node])?;
             for instance in instances {
-                let service = workloads::owner(&self.connection, instance.id)?.is_some();
+                let service = workloads::get_owner(&self.connection, instance.id)?.is_some();
                 let durable = durables::holds(&self.connection, &instance)?;
                 if instance.spec.mounts.is_empty()
                     || !service && !durable && instance.spec.restart.is_never()

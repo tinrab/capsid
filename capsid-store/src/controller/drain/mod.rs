@@ -215,7 +215,7 @@ impl ControllerStore {
         {
             // A system replica runs until its worker stops, as it is meant to
             // run on every worker.
-            if workloads::owner(&self.connection, instance.id)?
+            if workloads::get_owner(&self.connection, instance.id)?
                 .is_some_and(|workload| workload.system)
             {
                 continue;

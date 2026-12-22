@@ -10,7 +10,7 @@ use capsid_protocol::lifecycle::Command;
 use crate::{
     controller::{
         ControllerStore, events, instances,
-        workloads::{Request, owner, revision},
+        workloads::{Request, find_revision, get_owner},
     },
     named,
     receipts::{self, RequestKind},
@@ -36,7 +36,7 @@ impl ControllerStore {
         request: RequestId,
         action: &Name,
         ordinal: Option<u16>,
-        wall: UnixMillis,
+        now: UnixMillis,
     ) -> Result<ActionRun> {
         let by = self.requester().actor.map(|actor| actor.to_string());
         let target = target.into();
@@ -64,7 +64,7 @@ impl ControllerStore {
             },
         )?;
         let workload = named::find_named::<Workload>(&tx, self.scope, &target)?;
-        let template = revision(&tx, workload.revision)?.spec;
+        let template = find_revision(&tx, workload.revision)?.spec;
         let spec = template.actions.get(action).cloned().ok_or_else(|| {
             StoreError::missing(Resource::Action, format!("{}/{action}", workload.name))
         })?;
@@ -104,7 +104,7 @@ impl ControllerStore {
                 instance: instance.id,
                 by,
             },
-            wall,
+            now,
         )?;
         receipts::insert(
             &tx,
@@ -119,6 +119,7 @@ impl ControllerStore {
                 replica,
                 instance: instance.id,
             },
+            now,
         )?;
         tx.commit()?;
         Ok(ActionRun {
@@ -137,7 +138,7 @@ impl ControllerStore {
     ) -> Result<()> {
         let tx = self.connection.snapshot()?;
         let workload = named::find_named::<Workload>(&tx, self.scope, target)?;
-        match owner(&tx, instance)? {
+        match get_owner(&tx, instance)? {
             Some(owner) if owner.id == workload.id => Ok(()),
             _ => Err(StoreError::missing(
                 Resource::Instance,

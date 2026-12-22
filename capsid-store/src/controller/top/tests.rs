@@ -28,7 +28,7 @@ fn start(
         run,
         manifest: ContentDigest::of(b"manifest"),
     };
-    if workloads::launched(&store.connection, request)?.is_none() {
+    if workloads::get_launched(&store.connection, request)?.is_none() {
         let source = RunSource::Resolved {
             manifest: named.manifest.clone(),
             spec: Box::new(spec.clone()),

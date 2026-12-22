@@ -16,7 +16,7 @@ use rusqlite::Connection;
 use crate::{
     controller::{
         ControllerStore,
-        instances::{get_intent, request_in_transaction, update_intent},
+        instances::{self, cancel_intent, request_in_transaction},
         job_groups::{Membership, Request, find, insert_receipt, member_run, members, update},
         jobs, workloads,
     },
@@ -66,7 +66,7 @@ fn inspect_member(connection: &Connection, group: &Group, member: Membership) ->
     let replica = workload
         .job_replica()
         .ok_or_else(|| StoreError::conflict("group member lost its allocation"))?;
-    let instance = workloads::created(connection, replica.run_request)?;
+    let instance = instances::get_created(connection, replica.run_request)?;
     let blocked = blocked_reason(group, &member, &run, replica);
     Ok(Member {
         workload: workload.id,
@@ -199,7 +199,7 @@ impl ControllerStore {
             let replica = workload
                 .job_replica()
                 .ok_or_else(|| StoreError::conflict("group member lost its allocation"))?;
-            if let Some(instance) = workloads::created(&tx, replica.run_request)? {
+            if let Some(instance) = instances::get_created(&tx, replica.run_request)? {
                 run.state = JobState::Stopping {
                     attempt: instance.attempt,
                     stop: member.cancel,
@@ -215,13 +215,7 @@ impl ControllerStore {
                     now,
                 )?;
             } else {
-                if let Some(mut intent) = get_intent(&tx, replica.run_request)?
-                    && matches!(intent.state, run::State::Pending { .. })
-                {
-                    intent.state = run::State::Cancelled;
-                    update_intent(&tx, &intent, now)?;
-                }
-
+                cancel_intent(&tx, replica.run_request, now)?;
                 for replica in &mut workload.replicas {
                     if replica.failure.is_some() {
                         continue;

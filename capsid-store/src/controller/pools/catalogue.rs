@@ -14,7 +14,7 @@ use rusqlite::params;
 use crate::{
     controller::{
         ControllerStore, datasets, events,
-        instances::{INSTANCE_BY_CREATION, get_intent},
+        instances::{get_created, get_intent},
         pools::{
             Receipt, check_budget, claims, find, members, replay_change, replay_deploy, update_pool,
         },
@@ -221,7 +221,7 @@ impl ControllerStore {
             .filter(|member| member.state != MemberState::Removed)
             .map(|member| {
                 Ok(MemberInspection {
-                    instance: records::get(&tx, INSTANCE_BY_CREATION, [member.run_request])?,
+                    instance: get_created(&tx, member.run_request)?,
                     run: get_intent(&tx, member.run_request)?,
                     member,
                 })

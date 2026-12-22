@@ -14,7 +14,7 @@ use crate::{
         ControllerStore, drain, failure,
         projects::policy,
         workloads::{
-            find, revision,
+            find, find_revision,
             scaling::{active, add_replica, retire},
             update_workload,
         },
@@ -31,7 +31,7 @@ impl ControllerStore {
         &mut self,
         id: WorkloadId,
         candidates: &[Candidate],
-        wall: UnixMillis,
+        now: UnixMillis,
     ) -> Result<()> {
         let tx = self.connection.write()?;
         let mut workload = find(&tx, id)?;
@@ -39,8 +39,8 @@ impl ControllerStore {
             return Ok(());
         }
 
-        follow_workers(&tx, &mut workload, candidates, wall)?;
-        update_workload(&tx, &workload, wall)?;
+        follow_workers(&tx, &mut workload, candidates, now)?;
+        update_workload(&tx, &workload, now)?;
         tx.commit()
     }
 }
@@ -51,7 +51,7 @@ pub(crate) fn follow_workers(
     candidates: &[Candidate],
     now: UnixMillis,
 ) -> Result<()> {
-    let template = revision(tx, workload.revision)?.spec;
+    let template = find_revision(tx, workload.revision)?.spec;
     let covered = covered(tx, workload, &template, candidates)?;
     let online: BTreeSet<NodeId> = candidates.iter().map(|candidate| candidate.node).collect();
     for replica in &mut workload.replicas {

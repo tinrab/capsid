@@ -18,15 +18,13 @@ use crate::{
         volumes::VolumeInput,
         workloads::find,
     },
+    named,
     scope::Scope,
 };
 
-const BY_NAME: &str = "SELECT record FROM volumes WHERE name = ?1 AND project = ?2";
+const GET_VOLUME_BY_NAME: &str = "SELECT record FROM volumes WHERE name = ?1 AND project = ?2";
 
-const WORKLOAD_BY_NAME: &str =
-    "SELECT record FROM workload_records WHERE name = ?1 AND project = ?2";
-
-const OWNED: &str = "
+const LIST_OWNED_VOLUMES: &str = "
     SELECT record FROM volumes
     WHERE project = ?1 AND state <> 'removed'
         AND json_extract(record, '$.owner.workload') = ?2
@@ -51,7 +49,7 @@ pub enum ClaimVolumes {
 fn claimed(connection: &Connection, project: ProjectId, owner: &Owner) -> Result<Option<Volume>> {
     records::get(
         connection,
-        BY_NAME,
+        GET_VOLUME_BY_NAME,
         params![owner.volume_name()?.as_str(), project],
     )
 }
@@ -94,7 +92,7 @@ pub(crate) fn owned(
     project: ProjectId,
     workload: &Name,
 ) -> Result<Vec<Volume>> {
-    records::list(connection, OWNED, params![project, workload])
+    records::list(connection, LIST_OWNED_VOLUMES, params![project, workload])
 }
 
 // Whether a replica of the active workload that owns `volume` still holds it.
@@ -102,11 +100,7 @@ pub(crate) fn held(connection: &Connection, volume: &Volume) -> Result<bool> {
     let Some(owner) = &volume.owner else {
         return Ok(false);
     };
-    let found: Option<Workload> = records::get(
-        connection,
-        WORKLOAD_BY_NAME,
-        params![owner.workload.as_str(), volume.project],
-    )?;
+    let found = named::get_in::<Workload>(connection, volume.project, &owner.workload)?;
     Ok(found.is_some_and(|workload| {
         workload
             .replicas

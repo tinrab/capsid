@@ -304,7 +304,7 @@ fn check_running(instance: &Instance) -> Result<()> {
 // workspaces.
 pub(crate) fn check_standalone_shape(connection: &Connection, instance: &Instance) -> Result<()> {
     check_firecracker(instance)?;
-    if workloads::owner(connection, instance.id)?.is_some()
+    if workloads::get_owner(connection, instance.id)?.is_some()
         || instance.job_group.is_some()
         || instance.publisher.is_some()
     {
@@ -717,7 +717,7 @@ pub(crate) fn insert(
     validate_name(request.name.as_deref())?;
     // A replica sleeps in a checkpoint like any sandbox's: `replica` marks one
     // that only forks, which this one never does.
-    let replica = match workloads::owner(connection, instance.id)? {
+    let replica = match workloads::get_owner(connection, instance.id)? {
         Some(workload) if purpose != Purpose::Kept => {
             if purpose != Purpose::Move {
                 workloads::check_settled(&workload, instance)?;
