@@ -21,9 +21,13 @@ use crate::{
 
 pub struct Fixture {
     pub root: tempfile::TempDir,
+
     pub source: ControllerStore,
+
     pub worker: WorkerJournal,
+
     pub delivery: Delivery,
+
     pub report: Report,
 }
 

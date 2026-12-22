@@ -290,44 +290,83 @@ fn scoped_routes() -> Vec<&'static str> {
 // Project A's records, and project B's admin who reaches for them.
 struct World {
     _temporary: tempfile::TempDir,
+
     core: Core,
+
     a: project::Project,
+
     b: project::Project,
+
     creation_request: RequestId,
+
     created: Creation,
+
     instance: Instance,
+
     data_request: RequestId,
+
     data: volume::Volume,
+
     backup: backup::Backup,
+
     network: Network,
+
     ledger: ledger::Ledger,
+
     fault: fault::Fault,
+
     reports: bucket::Bucket,
+
     dataset: Dataset,
+
     entry: EgressEntry,
+
     hello_version: script::Version,
+
     deploy_request: RequestId,
+
     service: workload::Spec,
+
     workload: workload::Workload,
+
     group_request: RequestId,
+
     group_spec: group::Spec,
+
     group: group::Group,
+
     checkpoint: checkpoint::Checkpoint,
+
     function_spec: function::Spec,
+
     call: function::Call,
+
     pool_spec: pool::Spec,
+
     claim_request: ClaimRequest,
+
     claim: pool::Claim,
+
     class_spec: ClassSpec,
+
     storage: Instance,
+
     workspace: workspace::Workspace,
+
     attachment: workspace::Attachment,
+
     bundle: Bundle,
+
     import: ImportRequest,
+
     preparation: Preparation,
+
     pull: PullRequest,
+
     token: Token,
+
     before: Instance,
+
     caller: Caller,
 }
 

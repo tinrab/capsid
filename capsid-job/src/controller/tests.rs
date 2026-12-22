@@ -22,9 +22,13 @@ use super::*;
 
 struct Fixture {
     _root: tempfile::TempDir,
+
     state: StateRoot,
+
     core: Core,
+
     workload: Workload,
+
     instance: Instance,
 }
 

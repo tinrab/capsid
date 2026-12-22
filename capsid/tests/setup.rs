@@ -27,6 +27,7 @@ const HEALTH: &[u8] = br#"{"api_version":1,"mode":"confined","keyring_sealed":fa
 // the test process.
 struct Service {
     root: tempfile::TempDir,
+
     socket: PathBuf,
 }
 

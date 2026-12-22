@@ -36,9 +36,13 @@ fn binding(name: &str, access: Access) -> Result<Binding> {
 
 struct World {
     _root: tempfile::TempDir,
+
     root: StateRoot,
+
     store: ControllerStore,
+
     keyring: Keyring,
+
     guest: Instance,
 }
 

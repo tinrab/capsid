@@ -16,14 +16,19 @@ use super::{
 
 pub(crate) struct SourceFile {
     pub path: PathBuf,
+
     pub is_test: bool,
+
     pub is_crate_root: bool,
 }
 
 pub(crate) struct Workspace {
     pub root: PathBuf,
+
     pub config: Config,
+
     pub files: Vec<SourceFile>,
+
     pub report: Report,
 }
 
@@ -88,8 +93,11 @@ pub(crate) fn discover(options: &Options) -> Result<Workspace> {
 #[derive(Default)]
 struct SourceIndex {
     files: BTreeMap<PathBuf, (bool, bool)>,
+
     report: Report,
+
     visited: BTreeSet<PathBuf>,
+
     skipped_directories: BTreeSet<PathBuf>,
 }
 

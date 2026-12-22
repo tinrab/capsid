@@ -12,6 +12,7 @@ use super::{diagnostic::Level, rules};
 pub(crate) struct Config {
     #[serde(default)]
     pub exclude: Vec<String>,
+
     #[serde(default)]
     pub rules: BTreeMap<String, Level>,
 }

@@ -84,6 +84,7 @@ pub(crate) enum Argument {
 
 pub(crate) struct Placeholder {
     pub argument: Argument,
+
     pub spec: String,
 }
 
@@ -152,6 +153,7 @@ fn error_macro(mac: &Macro) -> Option<usize> {
 #[derive(Clone)]
 pub(crate) struct Message {
     pub literal: LitStr,
+
     pub formatted: bool,
 }
 

@@ -32,7 +32,9 @@ const IDLE_MS: u64 = 60_000;
 
 struct Fixture {
     store: ControllerStore,
+
     function: Function,
+
     now: UnixMillis,
 }
 

@@ -24,12 +24,19 @@ use crate::testing::Cluster;
 
 struct Fixture {
     cluster: Cluster,
+
     store: ControllerStore,
+
     peer: PeerDigest,
+
     node: NodeId,
+
     epoch: NonZeroU64,
+
     workload: WorkloadId,
+
     route: Route,
+
     ports: Vec<PublishedPort>,
 }
 

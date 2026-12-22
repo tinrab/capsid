@@ -24,12 +24,19 @@ fn source_store(path: &Path) -> capsid_database::Result<ControllerStore> {
 
 struct Fixture {
     root: tempfile::TempDir,
+
     source: ControllerStore,
+
     journal: WorkerJournal,
+
     worker: Worker,
+
     session: WorkerSession,
+
     node: NodeId,
+
     id: InstanceId,
+
     first: Attempt,
 }
 

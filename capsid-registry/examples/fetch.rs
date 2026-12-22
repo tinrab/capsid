@@ -15,20 +15,28 @@ const MAX_PLAN_BYTES: u64 = 40 * 1024 * 1024;
 #[derive(Parser)]
 struct Args {
     reference: RegistryReference,
+
     #[arg(long)]
     layout: Option<PathBuf>,
+
     #[arg(long)]
     plan_in: Option<PathBuf>,
+
     #[arg(long)]
     plan_out: Option<PathBuf>,
+
     #[arg(long)]
     insecure_registry: Vec<String>,
+
     #[arg(long)]
     ca: Vec<PathBuf>,
+
     #[arg(long, default_value_t = 180_000)]
     deadline_ms: u64,
+
     #[arg(long, default_value_t = 60_000)]
     request_ms: u64,
+
     #[arg(long, default_value_t = 10_000)]
     idle_ms: u64,
 }

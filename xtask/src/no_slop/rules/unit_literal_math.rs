@@ -37,6 +37,7 @@ const HELP: &str = "Scale by a named unit, such as `SECOND_MS` or `MIB` from `ca
 pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     struct Check<'a> {
         context: &'a Context<'a>,
+
         findings: Vec<Diagnostic>,
     }
 

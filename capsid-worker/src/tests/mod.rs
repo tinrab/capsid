@@ -34,6 +34,7 @@ use super::*;
 // The controller that the worker under test is enrolled with.
 struct Controller {
     store: ControllerStore,
+
     session: WorkerSession,
 }
 

@@ -64,8 +64,11 @@ pub fn manifest(store: &ControllerStore, record: &Checkpoint) -> Result<Manifest
 #[derive(Default)]
 pub struct Workers {
     heard: BTreeMap<NodeId, Receipt>,
+
     reports: BTreeMap<(NodeId, InstanceId), u64>,
+
     unreported: BTreeMap<NodeId, Vec<Command>>,
+
     unclean: BTreeMap<NodeId, Vec<Command>>,
 
     // What each worker was told last of each instance it has.

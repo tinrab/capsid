@@ -10,6 +10,7 @@ const NOW: UnixMillis = UnixMillis::from_ms(1_800_000_000_000);
 
 struct Signed {
     authority: String,
+
     certificate: Certificate,
 }
 

@@ -27,9 +27,13 @@ use self::{cli::Options, config::Config, rules::RULES};
 
 struct ParsedFile {
     path: PathBuf,
+
     source: String,
+
     syntax: File,
+
     is_test: bool,
+
     is_crate_root: bool,
 }
 

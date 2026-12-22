@@ -11,7 +11,9 @@ type StatementCheck = fn(&[Stmt], &Context<'_>, &mut Vec<Diagnostic>);
 
 struct Blocks<'a> {
     context: &'a Context<'a>,
+
     statement_check: StatementCheck,
+
     findings: Vec<Diagnostic>,
 }
 

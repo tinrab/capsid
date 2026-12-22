@@ -57,10 +57,15 @@ impl Rng {
 #[derive(Debug, Default)]
 struct Seen {
     moves: usize,
+
     failed_landings: usize,
+
     standbys: usize,
+
     failovers: usize,
+
     takeovers: usize,
+
     paused: usize,
 }
 

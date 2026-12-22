@@ -9,7 +9,9 @@ use super::{ParsedFile, context};
 
 struct Edge {
     source: usize,
+
     target: usize,
+
     test_only: bool,
 }
 

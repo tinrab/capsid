@@ -27,12 +27,15 @@ fn address() -> Result<SocketAddr> {
 // can start again.
 struct Running {
     service: Service,
+
     store: ControllerStore,
+
     connections: Arc<ControllerConnections>,
 }
 
 struct Controller {
     running: Option<Running>,
+
     root: tempfile::TempDir,
 }
 

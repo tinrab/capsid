@@ -20,8 +20,11 @@ const HOST: &str = "box.localhost";
 
 struct World {
     store: ControllerStore,
+
     keyring: Keyring,
+
     project: ProjectId,
+
     session: Session,
 }
 

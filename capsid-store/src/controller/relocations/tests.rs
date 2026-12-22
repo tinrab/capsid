@@ -36,8 +36,11 @@ fn to(node: Option<NodeId>) -> MoveRequest {
 // Two workers, and the steps that the controller's loop takes.
 struct Cluster {
     store: ControllerStore,
+
     workers: Workers,
+
     from: NodeId,
+
     to: NodeId,
 }
 

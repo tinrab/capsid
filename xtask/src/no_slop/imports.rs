@@ -11,10 +11,15 @@ use super::{fix, source};
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Import {
     pub path: Vec<String>,
+
     pub alias: Option<String>,
+
     pub glob: bool,
+
     pub type_only: bool,
+
     pub absolute: bool,
+
     pub visibility: Vec<String>,
 }
 

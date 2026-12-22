@@ -24,12 +24,19 @@ use crate::testing::Cluster;
 
 struct Fixture {
     cluster: Cluster,
+
     proxy: NodeId,
+
     proxy_peer: PeerDigest,
+
     worker: NodeId,
+
     worker_peer: PeerDigest,
+
     epoch: NonZeroU64,
+
     session: WorkerSession,
+
     report: Heartbeat,
 }
 

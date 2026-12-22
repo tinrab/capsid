@@ -18,6 +18,7 @@ const KINDS: &[&str] = &[
 pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     struct Check<'a> {
         context: &'a Context<'a>,
+
         findings: Vec<Diagnostic>,
     }
 

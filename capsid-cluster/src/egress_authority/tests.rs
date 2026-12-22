@@ -17,11 +17,17 @@ use crate::testing::Cluster;
 
 struct Fixture {
     cluster: Cluster,
+
     peer: PeerDigest,
+
     epoch: NonZeroU64,
+
     session: WorkerSession,
+
     store: ControllerStore,
+
     instance: Instance,
+
     command: Command,
 }
 

@@ -13,8 +13,11 @@ use crate::{
 
 pub struct Fixture {
     pub store: ControllerStore,
+
     pub grant: Grant,
+
     pub handle: Handle,
+
     pub issue: Issue,
 }
 

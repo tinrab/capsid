@@ -13,6 +13,7 @@ const OTHER_CRATES: &[&str] = &["capsid-oci-spec", "xtask"];
 pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     struct Check<'a> {
         context: &'a Context<'a>,
+
         findings: Vec<Diagnostic>,
     }
 

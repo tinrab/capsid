@@ -41,8 +41,11 @@ use crate::enrolled::Enrolled;
 
 struct Owned {
     root: StateRoot,
+
     processes: Vec<ProcessIdentity>,
+
     checks: Vec<&'static str>,
+
     success: bool,
 }
 

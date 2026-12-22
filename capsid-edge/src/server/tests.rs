@@ -67,27 +67,43 @@ const SECRET: &str = "csk_test";
 // `/hold` answers only once `released` is notified.
 struct Fake {
     table: watch::Sender<Arc<Table>>,
+
     replicas: Mutex<HashMap<AttemptId, u32>>,
+
     connects: AtomicU32,
+
     released: Arc<Notify>,
+
     held: Arc<AtomicU32>,
+
     waiting: Arc<AtomicU32>,
+
     // Replicas whose slots other edges have taken.
     full: Mutex<Vec<AttemptId>>,
+
     // Workers in another region.
     far: Mutex<BTreeSet<NodeId>>,
+
     steps: Mutex<Vec<RouteCall>>,
+
     used: Mutex<HashMap<RouteId, Used>>,
+
     answers: Mutex<BTreeMap<(RouteId, u16), u64>>,
+
     // The requests to durables, with the owners they went to, and the
     // generations whose owners answer that the shard moved.
     durables: Mutex<Vec<(Endpoint, ObjectCall)>>,
+
     moved: Mutex<Vec<u64>>,
+
     // The leader's challenges, and the ACME certificates the edge holds.
     challenges: Mutex<HashMap<String, Vec<u8>>>,
+
     // What tickets are good for, by host and ticket, once.
     tickets: Mutex<HashMap<(String, String), Entered>>,
+
     managed: watch::Sender<Arc<Managed>>,
+
     // The hosts, clients, and origins of the requests to the API.
     apis: Mutex<Vec<(String, IpAddr, String)>>,
 }
@@ -326,7 +342,9 @@ fn api(mut request: Request<Incoming>) -> Response<Full<Bytes>> {
 
 struct World {
     edge: Edge,
+
     fake: Arc<Fake>,
+
     project: ProjectId,
 }
 

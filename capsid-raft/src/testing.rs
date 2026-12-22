@@ -36,11 +36,15 @@ const POLLS: u32 = 200;
 #[derive(Default)]
 struct Members {
     running: BTreeMap<MemberId, Raft>,
+
     isolated: BTreeSet<MemberId>,
+
     // Members that receive heartbeats but no new entries.
     lagging: BTreeSet<MemberId>,
+
     // How long a snapshot takes to arrive.
     snapshot_delay: Duration,
+
     // How long each entry takes to arrive.
     entry_delay: Duration,
 }
@@ -48,6 +52,7 @@ struct Members {
 #[derive(Clone)]
 struct Router {
     from: MemberId,
+
     members: Arc<Mutex<Members>>,
 }
 
@@ -96,7 +101,9 @@ impl Transport for Router {
 
 pub(crate) struct Cluster {
     root: tempfile::TempDir,
+
     members: Arc<Mutex<Members>>,
+
     timing: Timing,
 }
 

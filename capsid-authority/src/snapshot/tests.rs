@@ -9,7 +9,9 @@ const IDENTITY: &[u8] = br#"{"cluster":"fixture"}"#;
 
 struct Saved {
     bytes: Vec<u8>,
+
     root: SealingKey,
+
     epoch: AuthorityEpoch,
 }
 

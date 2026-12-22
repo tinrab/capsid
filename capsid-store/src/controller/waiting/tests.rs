@@ -14,6 +14,7 @@ use crate::{
 
 struct Cluster {
     store: ControllerStore,
+
     workers: [Candidate; 1],
 }
 
@@ -21,7 +22,9 @@ struct Cluster {
 #[derive(Clone)]
 struct Work {
     request: RequestId,
+
     run: NamedCreation,
+
     spec: InstanceSpec,
 }
 

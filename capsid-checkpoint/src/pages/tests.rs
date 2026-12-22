@@ -37,8 +37,11 @@ enum Step {
 // they are given back.
 struct FakeGuest {
     memory: Vec<u8>,
+
     present: Vec<bool>,
+
     steps: VecDeque<Step>,
+
     calls: Vec<Call>,
 }
 

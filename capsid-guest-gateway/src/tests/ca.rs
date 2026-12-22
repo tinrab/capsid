@@ -15,9 +15,13 @@ use crate::{CaOperation, GuestCall, GuestOperation, GuestReply, execute};
 
 struct World {
     _root: tempfile::TempDir,
+
     root: StateRoot,
+
     store: ControllerStore,
+
     keyring: Keyring,
+
     guest: Instance,
 }
 

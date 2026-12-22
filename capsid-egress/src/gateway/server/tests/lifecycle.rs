@@ -20,8 +20,11 @@ use crate::{
 // cleanup of operations admitted before the revocation is still accepted.
 struct Revoked {
     grant: EgressGrantId,
+
     target: Target,
+
     checks: AtomicUsize,
+
     cleaned: Mutex<Vec<RequestId>>,
 }
 
@@ -65,7 +68,9 @@ impl Revoked {
 
 struct Fixture {
     authority: Arc<Revoked>,
+
     grant: Grant,
+
     pending: Arc<Mutex<Vec<Pending>>>,
 }
 
@@ -152,7 +157,9 @@ async fn test_revoked_authority_still_collects_pending_cleanup() -> testing::Res
 async fn test_slow_cleanup_does_not_delay_revocation_of_active_streams() -> testing::Result {
     struct SlowCleanup {
         authority: Arc<Revoked>,
+
         started: AtomicBool,
+
         release: Notify,
     }
 

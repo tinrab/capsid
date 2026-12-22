@@ -54,9 +54,13 @@ fn test_heartbeat_rejects_unknown_peer_memory_budgets_without_advancing_the_repo
 
 struct Fixture {
     cluster: Cluster,
+
     peer: PeerDigest,
+
     node: NodeId,
+
     tag: AgentTag,
+
     current: UnixMillis,
 }
 

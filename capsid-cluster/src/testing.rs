@@ -67,21 +67,27 @@ pub(crate) fn enroll(
 // A bootstrapped controller over a fresh state directory.
 pub(crate) struct Cluster {
     pub authority: Authority,
+
     pub root: tempfile::TempDir,
+
     pub identity: Identity,
 }
 
 // An enrolled node and the digest of the certificate the controller issued to it.
 pub(crate) struct Member {
     pub node: NodeId,
+
     pub peer: PeerDigest,
 }
 
 // An enrolled worker with an open session and one accepted heartbeat.
 pub(crate) struct ConnectedWorker {
     pub member: Member,
+
     pub epoch: NonZeroU64,
+
     pub session: WorkerSession,
+
     pub heartbeat: Heartbeat,
 }
 

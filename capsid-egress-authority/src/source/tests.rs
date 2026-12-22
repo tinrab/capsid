@@ -13,7 +13,9 @@ fn pending_reason(error: &Error) -> Option<PendingReason> {
 
 struct Fixture {
     source: Source,
+
     jobs: mpsc::Receiver<Job>,
+
     owner: Scope,
 }
 

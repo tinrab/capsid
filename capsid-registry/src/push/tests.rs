@@ -22,8 +22,11 @@ const TOKEN: &str = "push-token";
 #[derive(Debug, Clone)]
 struct Seen {
     method: String,
+
     target: String,
+
     authorized: bool,
+
     body: Vec<u8>,
 }
 
@@ -31,6 +34,7 @@ struct Seen {
 // uploads and manifests that it keeps.
 struct Registry {
     present: HashSet<String>,
+
     seen: Vec<Seen>,
 }
 

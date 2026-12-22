@@ -25,10 +25,15 @@ use crate::{
 
 struct Fixture {
     root: tempfile::TempDir,
+
     source: ControllerStore,
+
     worker: WorkerJournal,
+
     session: WorkerSession,
+
     cluster: ClusterId,
+
     volume: Volume,
 }
 

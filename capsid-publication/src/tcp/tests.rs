@@ -129,9 +129,13 @@ fn publications() -> io::Result<TcpPorts> {
 // This controlled vsock peer is not a guest VM or a replica controller.
 struct Guest {
     endpoint: Endpoint,
+
     received: mpsc::Receiver<Request>,
+
     release: Arc<AtomicBool>,
+
     stop: StopFlag,
+
     worker: Option<JoinHandle<io::Result<()>>>,
 }
 

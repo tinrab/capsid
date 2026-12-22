@@ -23,7 +23,9 @@ const NOW: UnixMillis = UnixMillis::from_ms(1_000);
 
 struct World {
     store: ControllerStore,
+
     keyring: Keyring,
+
     nodes: Vec<Node>,
 }
 

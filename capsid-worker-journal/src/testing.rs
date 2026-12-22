@@ -87,7 +87,9 @@ pub(crate) fn enrolled_journal(path: &Path) -> Result<(WorkerJournal, WorkerSess
 // controller creates it.
 pub(crate) struct Fixture {
     pub(crate) root: tempfile::TempDir,
+
     pub(crate) journal: WorkerJournal,
+
     pub(crate) delivery: Delivery,
 }
 

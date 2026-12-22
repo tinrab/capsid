@@ -14,20 +14,29 @@ pub(crate) enum Level {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub(crate) struct Position {
     pub line: usize,
+
     pub column: usize,
+
     pub byte: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct Diagnostic {
     pub rule: &'static str,
+
     pub level: Level,
+
     #[serde(serialize_with = "serialize_path")]
     pub path: PathBuf,
+
     pub start: Position,
+
     pub end: Position,
+
     pub message: String,
+
     pub help: &'static str,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fix: Option<TextEdit>,
 }
@@ -35,7 +44,9 @@ pub(crate) struct Diagnostic {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct TextEdit {
     pub start: usize,
+
     pub end: usize,
+
     pub replacement: String,
 }
 
@@ -59,7 +70,9 @@ impl Diagnostic {
 pub(crate) struct FileChange {
     #[serde(serialize_with = "serialize_path")]
     pub path: PathBuf,
+
     pub diff: String,
+
     pub applied: bool,
 }
 
@@ -67,7 +80,9 @@ pub(crate) struct FileChange {
 pub(crate) struct Failure {
     #[serde(serialize_with = "serialize_path")]
     pub path: PathBuf,
+
     pub message: String,
+
     pub position: Option<Position>,
 }
 
@@ -90,16 +105,22 @@ pub(crate) struct Summary {
     pub scanned: usize,
 
     pub skipped: usize,
+
     pub suppressed: usize,
+
     pub files_changed: usize,
+
     pub files_would_change: usize,
 }
 
 #[derive(Debug, Default, Serialize)]
 pub(crate) struct Report {
     pub diagnostics: Vec<Diagnostic>,
+
     pub failures: Vec<Failure>,
+
     pub summary: Summary,
+
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<FileChange>,
 }

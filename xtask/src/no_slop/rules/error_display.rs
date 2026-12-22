@@ -35,6 +35,7 @@ fn field_reference(tokens: &[TokenTree]) -> Option<String> {
 #[derive(Default)]
 struct Arguments {
     positional: Vec<Option<String>>,
+
     named: HashMap<String, Option<String>>,
 }
 
@@ -88,6 +89,7 @@ fn printed_source(
 pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     struct Check<'a> {
         context: &'a Context<'a>,
+
         findings: Vec<Diagnostic>,
     }
 

@@ -45,11 +45,17 @@ const ROOM_FOR_ONE_MIB: u64 = 900;
 
 struct World {
     _directory: tempfile::TempDir,
+
     core: Core,
+
     workers: Workers,
+
     home: NodeId,
+
     away: NodeId,
+
     reports: BTreeMap<NodeId, Report>,
+
     unreachable: BTreeSet<NodeId>,
 
     // Those that can be reached again and report only once the leader has looked
@@ -59,12 +65,15 @@ struct World {
     // What each worker heard last of the attempts that may run on there, and
     // when.
     leases: BTreeMap<NodeId, Leases>,
+
     heard: BTreeMap<NodeId, u64>,
 
     // How far the clock is ahead, and by how much more that of the leader, which
     // runs on a host that started at another time.
     passed_ms: u64,
+
     leader_ahead_ms: u64,
+
     epoch: u64,
 }
 

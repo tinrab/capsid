@@ -16,13 +16,19 @@ use super::{
 
 pub(crate) struct Context<'a> {
     pub path: &'a Path,
+
     pub source: &'a str,
+
     pub comments: Vec<Comment<'a>>,
 
     pub crate_root: bool,
+
     test_file: bool,
+
     test_ranges: Vec<Range<usize>>,
+
     pub targets: Vec<Range<usize>>,
+
     pub opaque_macros: Vec<Range<usize>>,
 }
 
@@ -127,7 +133,9 @@ pub(crate) fn test_attributes(attrs: &[Attribute]) -> bool {
 #[derive(Default)]
 struct Index {
     test_ranges: Vec<Range<usize>>,
+
     targets: Vec<Range<usize>>,
+
     opaque_macros: Vec<Range<usize>>,
 }
 

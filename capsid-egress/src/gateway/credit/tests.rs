@@ -22,9 +22,13 @@ use crate::{
 
 struct Fixture {
     reservation: Reservation,
+
     limit: u64,
+
     charged: Mutex<u64>,
+
     calls: AtomicUsize,
+
     unavailable: AtomicBool,
 }
 

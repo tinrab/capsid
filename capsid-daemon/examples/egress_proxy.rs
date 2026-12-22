@@ -49,10 +49,15 @@ const FIXTURE_IMAGE: &str =
 #[serde(deny_unknown_fields)]
 struct Config {
     root: PathBuf,
+
     listen: SocketAddr,
+
     dns_upstream: Ipv4Addr,
+
     protected: Vec<Ipv4Addr>,
+
     limits: Limits,
+
     #[serde(default)]
     authority_socket: Option<PathBuf>,
 }
@@ -61,7 +66,9 @@ struct Config {
 #[serde(deny_unknown_fields)]
 struct NetworkConfig {
     root: PathBuf,
+
     context: gateway::Context,
+
     network: NetworkOptions,
 }
 
@@ -129,7 +136,9 @@ fn main() -> io::Result<()> {
 
 struct Fixture {
     store: Mutex<ControllerStore>,
+
     handle: Handle,
+
     loss: Mutex<ReplyLoss>,
 }
 

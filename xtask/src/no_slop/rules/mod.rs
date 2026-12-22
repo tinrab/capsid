@@ -54,8 +54,11 @@ use super::{context::Context, diagnostic::Diagnostic};
 
 pub(crate) struct Rule {
     pub id: &'static str,
+
     pub description: &'static str,
+
     pub fixable: bool,
+
     pub check: fn(&File, &Context<'_>) -> Vec<Diagnostic>,
 }
 

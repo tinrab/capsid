@@ -14,6 +14,7 @@ const UNIT_CONSTANTS: &[&str] = &["KIB", "MIB", "GIB"];
 pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     struct Check<'a> {
         context: &'a Context<'a>,
+
         findings: Vec<Diagnostic>,
     }
 
@@ -127,6 +128,7 @@ fn boxes_errors(item: &ItemType) -> bool {
 
 struct Mentions<'a> {
     name: &'a str,
+
     found: bool,
 }
 

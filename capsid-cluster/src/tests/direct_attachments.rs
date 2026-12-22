@@ -104,6 +104,7 @@ async fn test_delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> R
 
 struct Fixture {
     cluster: Cluster,
+
     plan: Plan,
 }
 

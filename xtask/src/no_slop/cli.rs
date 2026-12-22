@@ -42,10 +42,15 @@ impl FixMode {
 #[derive(Default)]
 pub(crate) struct Options {
     pub manifest_path: Option<PathBuf>,
+
     pub packages: Vec<String>,
+
     pub format: Format,
+
     pub list_rules: bool,
+
     pub fix_mode: FixMode,
+
     pub help: bool,
 }
 

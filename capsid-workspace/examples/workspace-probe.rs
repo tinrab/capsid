@@ -99,12 +99,14 @@ fn mount_client(port: u32, target: &str) -> io::Result<()> {
 #[derive(serde::Deserialize)]
 struct JournalView {
     grants: BTreeMap<String, GrantStatus>,
+
     sessions: BTreeMap<String, SessionView>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct SessionView {
     pid: u32,
+
     start_ticks: u64,
 }
 

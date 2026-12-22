@@ -25,7 +25,9 @@ use crate::{
 
 struct Fixture {
     directory: tempfile::TempDir,
+
     store: ControllerStore,
+
     pool: Pool,
 }
 

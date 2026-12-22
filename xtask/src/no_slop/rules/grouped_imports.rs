@@ -10,7 +10,9 @@ use crate::no_slop::{
 #[derive(Default)]
 struct Node {
     name: String,
+
     aliases: Vec<(Option<String>, bool)>,
+
     children: Vec<Self>,
 }
 
@@ -79,8 +81,11 @@ impl Node {
 
 struct Group {
     root: String,
+
     absolute: bool,
+
     visibility: Vec<String>,
+
     tree: Node,
 }
 
