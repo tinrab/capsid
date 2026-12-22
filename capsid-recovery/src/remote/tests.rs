@@ -62,6 +62,7 @@ fn test_requested_stop_requires_accepted_remote_termination_and_retains_disk_dep
             held: None,
             completion: None,
         },
+        UnixMillis::from_ms(1),
     )?;
     let report = crate::inspect(&state)?;
     assert!(report.quiescent);

@@ -834,7 +834,7 @@ fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
         store.worker_receipt(node, request.receipt.as_ref())?;
         let (mut acknowledged, mut refused) = (Vec::new(), Vec::new());
         for observation in &request.observations {
-            match store.worker_observation(node, observation) {
+            match store.worker_observation(node, observation, now.wall) {
                 Ok(()) => acknowledged.push(ObservationAck {
                     instance: observation.instance.id,
                     attempt: observation.instance.attempt,

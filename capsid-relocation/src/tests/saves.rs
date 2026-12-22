@@ -279,7 +279,10 @@ fn test_a_save_that_fails_leaves_the_last_one_and_says_why() -> Result {
         source_running: true,
         busy: false,
     };
-    world.core.store.observe_checkpoint(&record)?;
+    world
+        .core
+        .store
+        .observe_checkpoint(&record, UnixMillis::from_ms(1))?;
     world.sweep()?;
     let saves = world.find(sandbox.id)?.saves;
     assert_eq!((saves.latest, saves.next), (Some(save), None));

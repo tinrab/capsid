@@ -1,6 +1,6 @@
 use axum::{
     Json,
-    extract::Path,
+    extract::{Path, Query},
     routing::{get, post},
 };
 use capsid_error::Result;
@@ -15,14 +15,16 @@ use crate::{
     ApiState,
     access::{Routes, collection, forkable_checkpoint, record},
     control::checkpoints as control,
+    pages::{Listed, PageQuery},
 };
 
 async fn create(state: ApiState, Json(request): Json<CreateRequest>) -> Result<Json<Checkpoint>> {
     state.reply(control::Create { request }).await
 }
 
-async fn list(state: ApiState) -> Result<Json<Vec<Checkpoint>>> {
-    state.reply(control::List).await
+async fn list(state: ApiState, Query(query): Query<PageQuery>) -> Result<Listed<Checkpoint>> {
+    let after = query.after;
+    state.call(control::List { after }).await.map(Listed)
 }
 
 async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Checkpoint>> {

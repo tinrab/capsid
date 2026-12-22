@@ -112,13 +112,16 @@ export class Client {
   }
 
   // The project's sandboxes, and its other instances.
-  async *sandboxes(): AsyncGenerator<Instance> {
+  sandboxes(): AsyncGenerator<Instance> {
+    return this.pages('/instances');
+  }
+
+  // Every record of a list that the API answers in pages.
+  private async *pages<T>(route: string): AsyncGenerator<T> {
     let after: string | undefined;
     do {
-      const { body, headers } = await this.transport.read('GET', '/instances', {
-        query: { after },
-      });
-      yield* JSON.parse(body.toString()) as Instance[];
+      const { body, headers } = await this.transport.read('GET', route, { query: { after } });
+      yield* JSON.parse(body.toString()) as T[];
       const next = headers[NEXT_HEADER];
       after = typeof next === 'string' ? next : undefined;
     } while (after !== undefined);
@@ -128,8 +131,8 @@ export class Client {
     return new Checkpoint(this.transport, id);
   }
 
-  checkpoints(): Promise<CheckpointRecord[]> {
-    return this.transport.call('GET', '/checkpoints');
+  checkpoints(): AsyncGenerator<CheckpointRecord> {
+    return this.pages('/checkpoints');
   }
 
   function(name: string): RemoteFunction {

@@ -357,7 +357,7 @@ fn test_a_sandbox_that_fails_on_its_new_worker_wakes_where_it_was() -> Result {
     let mut checkpoint = c.store.find_checkpoint(checkpoint)?;
     checkpoint.state = checkpoint::State::Ready;
     checkpoint.last_error = Some("no such CPU".into());
-    c.store.observe_checkpoint(&checkpoint)?;
+    c.store.observe_checkpoint(&checkpoint, NOW)?;
 
     let returning = Relocation {
         state: State::Returning {
@@ -446,7 +446,7 @@ fn test_a_wake_during_a_move_waits_for_the_new_worker() -> Result {
                 .is_err_and(|error| error.is_busy())
         );
     }
-    assert!(c.store.discard_sleep(source.id).is_err());
+    assert!(c.store.discard_sleep(source.id, NOW).is_err());
     assert!(
         c.handed_over(&record).is_err(),
         "the wake changed the record"

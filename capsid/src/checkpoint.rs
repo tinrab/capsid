@@ -200,7 +200,7 @@ pub(crate) async fn capture(client: &Client, request: &CreateRequest) -> Result<
 }
 
 async fn list(client: &Client, output: Output) -> Result<ExitCode> {
-    let records: Vec<Checkpoint> = client.get(route::CHECKPOINTS).await?;
+    let records: Vec<Checkpoint> = client.list(route::CHECKPOINTS).await?;
     let mut table = Table::listing(client, "ID\tNAME\tSTATE\tINSTANCE\tBYTES").await?;
     for record in &records {
         table.project_row(

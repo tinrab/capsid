@@ -157,7 +157,7 @@ impl Fixture {
     pub fn send_observation(&mut self) -> Result {
         for observation in self.worker.list_execution_observations()? {
             self.source
-                .worker_observation(self.report.id, &observation)?;
+                .worker_observation(self.report.id, &observation, UnixMillis::from_ms(1))?;
             self.worker.acknowledge_execution(
                 observation.instance.id,
                 observation.instance.attempt,

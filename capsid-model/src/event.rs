@@ -33,6 +33,9 @@ named_enum! {
         JobRun = "job_run",
         Run = "run",
         Volume = "volume",
+        // A checkpoint that an operator took. Those Capsid takes for a sandbox
+        // that sleeps, moves, or is saved have none.
+        Checkpoint = "checkpoint",
         Durable = "durable",
         // A shard of a durable class with storage got a new owner.
         DurableShard = "durable_shard",
@@ -63,6 +66,7 @@ impl Kind {
             Self::Instance | Self::Run => ObjectKind::Instance,
             Self::Workload | Self::JobRun => ObjectKind::Workload,
             Self::Volume => ObjectKind::Volume,
+            Self::Checkpoint => ObjectKind::Checkpoint,
             Self::Durable | Self::DurableShard => ObjectKind::Durable,
             Self::Ledger => ObjectKind::Ledger,
             Self::JobGroup => ObjectKind::JobGroup,

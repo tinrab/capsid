@@ -57,7 +57,7 @@ fn forget_sleep(context: &mut Context<'_>, instance: &Instance) -> Result<bool> 
         return Ok(true);
     }
 
-    match context.store.discard_sleep(instance.id) {
+    match context.store.discard_sleep(instance.id, context.wall) {
         Ok(()) => Ok(true),
         Err(error) if error.is_busy() => Ok(false),
         Err(error) => Err(error.into()),

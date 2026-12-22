@@ -8,6 +8,7 @@ use capsid_model::{
     execution::Observation,
     logs::{LOG_CAPACITY, LogStream},
     project::Limit,
+    time::UnixMillis,
     worker::{CleanupState, WorkerRecord},
 };
 
@@ -62,7 +63,7 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
         held: None,
         completion: Some(completion("old-output")?),
     };
-    store.worker_observation(node, &observed)?;
+    store.worker_observation(node, &observed, UnixMillis::from_ms(1))?;
     assert!(!store.completion_ready(&first)?);
     assert!(
         store
@@ -71,9 +72,9 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
     );
     observed.sequence = NonZeroU64::new(2).ok_or("zero")?;
     observed.ownership.as_mut().ok_or("no owner")?.cleanup = CleanupState::TerminationConfirmed;
-    store.worker_observation(node, &observed)?;
+    store.worker_observation(node, &observed, UnixMillis::from_ms(1))?;
     assert!(store.completion_ready(&first)?);
-    store.worker_observation(node, &observed)?;
+    store.worker_observation(node, &observed, UnixMillis::from_ms(1))?;
     let record: String = store.connection.query_row(
         "SELECT record FROM execution_assignments WHERE instance = ?1",
         [first.id],
@@ -99,7 +100,7 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
     store.retain_remote_completion(first.id, next.attempt, &completion("new-output")?)?;
     observed.sequence = NonZeroU64::new(3).ok_or("zero")?;
     observed.completion = Some(completion("stale-output")?);
-    store.worker_observation(node, &observed)?;
+    store.worker_observation(node, &observed, UnixMillis::from_ms(1))?;
     assert_eq!(
         store
             .get_remote_completion_log(first.id, first.attempt, LogStream::Application)?

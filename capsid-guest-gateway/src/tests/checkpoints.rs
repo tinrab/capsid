@@ -49,12 +49,15 @@ fn test_only_the_capturing_and_restoring_attempts_get_a_checkpoint_key() -> Resu
         .create_instance(new_instance(RequestId::new(), spec("session")))?
         .instance;
     running(&mut store, source.id, source.attempt)?;
-    let mut record = store.create_checkpoint(&CreateRequest {
-        request_id: RequestId::new(),
-        instance: "session".into(),
-        name: None,
-        keep_running: false,
-    })?;
+    let mut record = store.create_checkpoint(
+        &CreateRequest {
+            request_id: RequestId::new(),
+            instance: "session".into(),
+            name: None,
+            keep_running: false,
+        },
+        UnixMillis::from_ms(1),
+    )?;
     let now = UnixMillis::now();
     let capture = ask(&source, record.id);
 
@@ -84,14 +87,14 @@ fn test_only_the_capturing_and_restoring_attempts_get_a_checkpoint_key() -> Resu
     assert!(execute(&state, &mut store, &unsealed, node(), &other, now).is_err());
 
     record.state = State::Captured;
-    store.observe_checkpoint(&record)?;
+    store.observe_checkpoint(&record, UnixMillis::from_ms(1))?;
     store.observe_instance(
         source.id,
         source.attempt,
         ObservedState::Stopped { outcome: None },
     )?;
     record.state = State::Ready;
-    store.observe_checkpoint(&record)?;
+    store.observe_checkpoint(&record, UnixMillis::from_ms(1))?;
     assert!(execute(&state, &mut store, &unsealed, node(), &capture, now).is_err());
 
     let fork = store

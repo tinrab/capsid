@@ -781,12 +781,15 @@ fn test_an_unnamed_record_keeps_its_project_from_removal() -> Result {
             sidecars: Vec::new(),
         },
     )?;
-    let checkpoint = store.create_checkpoint(&checkpoint::CreateRequest {
-        request_id: RequestId::new(),
-        instance: "app".into(),
-        name: None,
-        keep_running: false,
-    })?;
+    let checkpoint = store.create_checkpoint(
+        &checkpoint::CreateRequest {
+            request_id: RequestId::new(),
+            instance: "app".into(),
+            name: None,
+            keep_running: false,
+        },
+        UnixMillis::from_ms(1),
+    )?;
     // The unnamed checkpoint is listed by its ID.
     let refused = store.remove_project(team.id);
     assert!(

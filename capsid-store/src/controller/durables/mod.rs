@@ -38,6 +38,7 @@ use crate::{
         ControllerStore, bundles, events, measures,
         placement::{self, NewVolumes},
         projects::{self, policy, quota},
+        reach::WorkerContact,
         relocations,
         runs::NewInstance,
         volumes::VolumeInput,
@@ -815,7 +816,7 @@ impl ControllerStore {
             durable.volume = Some(mount.volume);
         }
 
-        self.settle_checkpoint(durable, instance.as_ref())?;
+        self.settle_checkpoint(durable, instance.as_ref(), now)?;
         // A stopped sandbox starts for its alarm, and forgets it: its
         // storage holds the truth, which its worker reports again.
         if durable.state == State::Stopped && durable.alarm_at.is_some_and(|at| at <= now) {
@@ -851,7 +852,7 @@ impl ControllerStore {
                     None => durable.state = State::Stopped,
                     Some(current) if idle => {
                         durable.state = State::Stopping;
-                        self.idle_stop(durable, class, current)?;
+                        self.idle_stop(durable, class, current, now)?;
                     }
                     // An operator or a project suspension stopped it; the
                     // next request starts it again.
@@ -1031,10 +1032,11 @@ impl ControllerStore {
         durable: &mut Durable,
         class: &DurableClass,
         instance: &Instance,
+        now: UnixMillis,
     ) -> Result<()> {
         if class.spec.idle == Idle::Checkpoint && durable.checkpoint.is_none() {
             let request = cycle_step(durable, "checkpoint");
-            match self.create_idle_checkpoint(request, instance) {
+            match self.create_idle_checkpoint(request, instance, now) {
                 Ok(record) => {
                     durable.checkpoint = Some(record.id);
                     durable.checkpoint_error = None;
@@ -1052,6 +1054,7 @@ impl ControllerStore {
         &mut self,
         durable: &mut Durable,
         instance: Option<&Instance>,
+        now: UnixMillis,
     ) -> Result<()> {
         let Some(id) = durable.checkpoint else {
             return Ok(());
@@ -1073,17 +1076,22 @@ impl ControllerStore {
                     durable.checkpoint_error = Some(error.clone());
                 }
 
-                self.discard_checkpoint(durable, &record)?;
+                self.discard_checkpoint(durable, &record, now)?;
             }
             _ => {}
         }
         Ok(())
     }
 
-    fn discard_checkpoint(&mut self, durable: &Durable, record: &Checkpoint) -> Result<()> {
+    fn discard_checkpoint(
+        &mut self,
+        durable: &Durable,
+        record: &Checkpoint,
+        now: UnixMillis,
+    ) -> Result<()> {
         if matches!(record.state, checkpoint::State::Ready) {
             let request = step(durable, &format!("checkpoint/{}/remove", record.id));
-            self.remove_checkpoint(record.id, request)?;
+            self.remove_checkpoint(record.id, request, now)?;
         }
         Ok(())
     }
@@ -1105,6 +1113,9 @@ impl ControllerStore {
         ready_until: UnixMillis,
         pass: &Pass<'_>,
     ) -> Result<Option<String>> {
+        let Pass {
+            now, candidates, ..
+        } = *pass;
         let Some(current) = instance else {
             durable.state = State::Creating;
             return self.create(durable, class, None, pass);
@@ -1117,7 +1128,7 @@ impl ControllerStore {
 
             // An outdated instance is replaced instead of resumed.
             if outdated(durable, class) {
-                self.discard_checkpoint(durable, &record)?;
+                self.discard_checkpoint(durable, &record, now)?;
                 return Ok(Some("discarding its idle checkpoint".to_owned()));
             }
 
@@ -1127,14 +1138,14 @@ impl ControllerStore {
 
             durable.cycle += 1;
             let request = cycle_step(durable, "restore");
-            return match self.restore_idle_checkpoint(id, request) {
+            return match self.restore_idle_checkpoint(id, request, now) {
                 Ok(_) => {
                     durable.state = State::Starting;
                     Ok(None)
                 }
                 Err(error) => {
                     durable.checkpoint_error = Some(error.to_string());
-                    self.discard_checkpoint(durable, &record)?;
+                    self.discard_checkpoint(durable, &record, now)?;
                     Ok(Some("discarding its idle checkpoint".to_owned()))
                 }
             };
@@ -1162,7 +1173,7 @@ impl ControllerStore {
     ) -> Result<Option<String>> {
         if let Some(id) = durable.checkpoint {
             let record = self.find_checkpoint(id)?;
-            self.discard_checkpoint(durable, &record)?;
+            self.discard_checkpoint(durable, &record, now)?;
             return Ok(Some("discarding its idle checkpoint".to_owned()));
         }
 

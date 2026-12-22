@@ -117,14 +117,14 @@ pub fn observe_running(store: &mut ControllerStore, instance: &Instance) -> Resu
 pub fn captured(store: &mut ControllerStore, id: CheckpointId) -> Result<Checkpoint> {
     let mut record = store.find_checkpoint(id)?;
     record.state = CheckpointState::Captured;
-    store.observe_checkpoint(&record)?;
+    store.observe_checkpoint(&record, NOW)?;
     store.observe_instance(
         record.instance,
         record.source_attempt,
         ObservedState::Stopped { outcome: None },
     )?;
     record.state = CheckpointState::Ready;
-    store.observe_checkpoint(&record)?;
+    store.observe_checkpoint(&record, NOW)?;
     Ok(record)
 }
 

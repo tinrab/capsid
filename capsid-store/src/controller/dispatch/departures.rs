@@ -5,6 +5,7 @@ use capsid_model::{
     Attempt, DesiredState, Instance, InstanceId, NodeId, ObservedState,
     checkpoint::{Checkpoint, State},
     execution::{Command, Observation},
+    time::UnixMillis,
     worker::CleanupState,
 };
 use rusqlite::{Connection, params};
@@ -342,6 +343,7 @@ impl ControllerStore {
         &mut self,
         node: NodeId,
         observation: &Observation,
+        now: UnixMillis,
     ) -> Result<bool> {
         let id = observation.instance.id;
         let tx = self.connection.write()?;
@@ -377,7 +379,7 @@ impl ControllerStore {
             .iter()
             .cloned()
             .partition(|report| departure.discarded.iter().any(|gone| gone.id == report.id));
-        checkpoints::observe_worker(&tx, id, &reported)?;
+        checkpoints::observe_worker(&tx, id, &reported, now)?;
         departure.discarded.retain(|gone| {
             !discarded
                 .iter()

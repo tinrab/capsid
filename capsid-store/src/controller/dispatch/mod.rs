@@ -16,6 +16,7 @@ use capsid_model::{
     logs::LogStream,
     management::Intent,
     pool::Arm,
+    time::UnixMillis,
     versions,
     worker::{CleanupState, WorkerRecord},
 };
@@ -416,7 +417,12 @@ impl ControllerStore {
         Ok((current.pending, rest))
     }
 
-    pub fn worker_observation(&mut self, node: NodeId, observation: &Observation) -> Result<()> {
+    pub fn worker_observation(
+        &mut self,
+        node: NodeId,
+        observation: &Observation,
+        now: UnixMillis,
+    ) -> Result<()> {
         let id = observation.instance.id;
         check_sequences(observation)?;
         check_accepted(&self.connection, node, observation)?;
@@ -433,7 +439,7 @@ impl ControllerStore {
             current => current?,
         };
         if current.worker != node {
-            if self.observe_departure(node, observation)? {
+            if self.observe_departure(node, observation, now)? {
                 return Ok(());
             }
             // A controller restored from before the instance came here.
@@ -481,7 +487,7 @@ impl ControllerStore {
         });
         let tx = self.connection.write()?;
         management::apply_observations(&tx, &management)?;
-        checkpoints::observe_worker(&tx, id, &observation.checkpoints)?;
+        checkpoints::observe_worker(&tx, id, &observation.checkpoints, now)?;
         pools::observe_lease(&tx, id, observation.lease.as_ref())?;
         if let Some(span) = observation.held
             && observation.instance.attempt == current.attempt

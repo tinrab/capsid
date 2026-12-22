@@ -55,7 +55,7 @@ fn test_a_replica_sleeps_and_wakes_in_its_place() -> Result {
     observe_running(&mut store, &waking)?;
     let mut restored = store.find_checkpoint(checkpoint.id)?;
     restored.state = State::Ready;
-    store.observe_checkpoint(&restored)?;
+    store.observe_checkpoint(&restored, NOW)?;
     store.advance_sleep(NOW, now)?;
     let awake = store.find_instance(before.id)?;
     assert!(awake.serves_traffic() && awake.sleep.is_none());
@@ -108,7 +108,7 @@ fn test_an_idle_capture_that_finds_the_sandbox_in_use_leaves_no_error() -> Resul
         source_running: true,
         busy: true,
     };
-    store.observe_checkpoint(&record)?;
+    store.observe_checkpoint(&record, NOW)?;
     let now = Instant::now();
     store.advance_sleep(NOW, now)?;
     let current = store.find_instance(instance.id)?;
@@ -204,7 +204,7 @@ fn test_a_restore_that_fails_boots_the_sandbox_afresh() -> Result {
     let mut record = store.find_checkpoint(checkpoint_of(&sleeping)?)?;
     record.state = State::Ready;
     record.last_error = Some("the memory file is gone".to_owned());
-    store.observe_checkpoint(&record)?;
+    store.observe_checkpoint(&record, NOW)?;
     store.observe_instance(
         waking.id,
         waking.attempt,

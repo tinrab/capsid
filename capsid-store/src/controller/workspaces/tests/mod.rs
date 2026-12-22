@@ -465,12 +465,15 @@ fn test_checkpoint_rejects_detached_workspace_with_unreleased_mount() -> Result 
     assert_eq!(startup_mounts(&f.store.connection, f.client.id)?, []);
     let error = f
         .store
-        .create_checkpoint(&checkpoint::CreateRequest {
-            request_id: RequestId::new(),
-            instance: f.client.id.to_string(),
-            name: None,
-            keep_running: false,
-        })
+        .create_checkpoint(
+            &checkpoint::CreateRequest {
+                request_id: RequestId::new(),
+                instance: f.client.id.to_string(),
+                name: None,
+                keep_running: false,
+            },
+            UnixMillis::from_ms(1),
+        )
         .err()
         .ok_or("unreleased mount must prevent checkpoint acceptance")?;
     assert!(error.to_string().contains("cleanup"));

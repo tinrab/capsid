@@ -6,6 +6,7 @@ use capsid_host::StateRoot;
 use capsid_model::{
     Instance, InstanceSpec, ObservedState, RequestId, Runtime, RuntimeMode,
     restart::{Policy, delay_ms},
+    time::UnixMillis,
 };
 
 use crate::{
@@ -253,6 +254,7 @@ fn test_a_remote_instance_restarts_on_its_own_worker_after_it_reports_terminatio
             held: None,
             completion: None,
         },
+        UnixMillis::from_ms(1),
     )?;
     // Only its own worker, and only while that worker is available; a taint
     // the worker gained since does not move it.
@@ -278,7 +280,7 @@ fn test_a_remote_instance_restarts_on_its_own_worker_after_it_reports_terminatio
 
 #[test]
 fn test_a_restart_moves_an_instance_off_a_lost_worker() -> Result {
-    use capsid_model::{NodeId, time::UnixMillis};
+    use capsid_model::NodeId;
 
     let mut store = testing::store()?;
     let (lost, other) = (NodeId::new(), NodeId::new());

@@ -653,7 +653,7 @@ impl Call {
     }
 
     async fn list_checkpoints(&self) -> Result<Vec<Value>> {
-        let records: Vec<Checkpoint> = self.client.get(route::CHECKPOINTS).await?;
+        let records: Vec<Checkpoint> = self.client.list(route::CHECKPOINTS).await?;
         Ok(records.iter().map(summary).collect())
     }
 

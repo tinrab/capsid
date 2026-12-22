@@ -506,12 +506,15 @@ impl World {
         let group = core
             .store
             .create_job_group(group_request, Valid::create(group_spec.clone())?)?;
-        let checkpoint = core.store.create_checkpoint(&checkpoint::CreateRequest {
-            request_id: RequestId::new(),
-            instance: "app".into(),
-            name: Some("snap".into()),
-            keep_running: false,
-        })?;
+        let checkpoint = core.store.create_checkpoint(
+            &checkpoint::CreateRequest {
+                request_id: RequestId::new(),
+                instance: "app".into(),
+                name: Some("snap".into()),
+                keep_running: false,
+            },
+            UnixMillis::from_ms(1),
+        )?;
         let function_spec: function::Spec = serde_json::from_value(json!({
             "name":"square","image":"python","resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
         }))?;

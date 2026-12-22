@@ -93,7 +93,8 @@ impl Fixture {
                 .next();
             let idle = command.is_none() && observed.is_none();
             if let Some(observation) = observed {
-                self.source.worker_observation(self.node, &observation)?;
+                self.source
+                    .worker_observation(self.node, &observation, UnixMillis::from_ms(1))?;
                 self.journal.acknowledge_execution(
                     observation.instance.id,
                     observation.instance.attempt,
@@ -179,13 +180,15 @@ fn test_cleanup_receipt_replay_survives_projection_loss_and_retired_ids_cannot_r
             .exists()
     );
     let proof = f.journal.list_execution_observations()?.remove(0);
-    f.source.worker_observation(f.node, &proof)?;
+    f.source
+        .worker_observation(f.node, &proof, UnixMillis::from_ms(1))?;
     assert_eq!(f.count()?, 15);
     let old = mem::replace(&mut f.source, store()?);
     drop(old);
     fs::remove_file(f.root.path().join("source.db"))?;
     f.source = source_store(&f.root.path().join("source.db"))?;
-    f.source.worker_observation(f.node, &proof)?;
+    f.source
+        .worker_observation(f.node, &proof, UnixMillis::from_ms(1))?;
     assert_eq!(f.source.find_instance("retained")?.pruned_attempts, 1);
     f.journal
         .acknowledge_execution(f.id, proof.instance.attempt, proof.sequence)?;
@@ -259,7 +262,11 @@ fn test_collection_without_grant_or_for_current_or_predecessor_is_rejected() -> 
         let mut proof = f.journal.get(candidate)?.ok_or("no owner")?;
         proof.cleanup = CleanupState::ResourcesRemoved;
         bad.collected = vec![proof];
-        assert!(f.source.worker_observation(f.node, &bad).is_err());
+        assert!(
+            f.source
+                .worker_observation(f.node, &bad, UnixMillis::from_ms(1))
+                .is_err()
+        );
         assert_eq!(f.count()?, 16);
     }
     let mut bad = base;
@@ -268,7 +275,11 @@ fn test_collection_without_grant_or_for_current_or_predecessor_is_rejected() -> 
     let mut pinned = f.journal.get(current.attempt)?.ok_or("no current")?;
     pinned.cleanup = CleanupState::ResourcesRemoved;
     bad.collected = vec![first, pinned];
-    assert!(f.source.worker_observation(f.node, &bad).is_err());
+    assert!(
+        f.source
+            .worker_observation(f.node, &bad, UnixMillis::from_ms(1))
+            .is_err()
+    );
     assert_eq!(
         f.count()?,
         16,

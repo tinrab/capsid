@@ -122,6 +122,7 @@ impl ControllerStore {
                 SleepReason::Requested => Purpose::Sleep,
                 SleepReason::Moving => Purpose::Move,
             },
+            now,
         )?;
         let mut instance = instances::find(&tx, id)?;
         instance.sleep = Some(Sleep {
@@ -169,19 +170,19 @@ impl ControllerStore {
         }
 
         if lifetime_ended(&instance, now) {
-            self.forget_sleep(&instance, &record, None)?;
+            self.forget_sleep(&instance, &record, None, now)?;
             return Ok(Wake::Awake);
         }
 
         self.admit_wake(&instance)?;
-        if let Err(error) = self.restore_idle_checkpoint(record.id, request) {
+        if let Err(error) = self.restore_idle_checkpoint(record.id, request, now) {
             // Another operation of the sandbox ends first; the next call
             // tries again.
             if error.category() == Category::Busy {
                 return Ok(Wake::Waking(None));
             }
 
-            let operation = self.boot_instead(&instance, &record, error.to_string())?;
+            let operation = self.boot_instead(&instance, &record, error.to_string(), now)?;
             return Ok(Wake::Waking(Some(operation)));
         }
 
@@ -241,8 +242,9 @@ impl ControllerStore {
         instance: &Instance,
         record: &Checkpoint,
         error: String,
+        now: UnixMillis,
     ) -> Result<Operation> {
-        self.forget_sleep(instance, record, Some(error))?;
+        self.forget_sleep(instance, record, Some(error), now)?;
         let boot = RequestId::derived(wake_request(record), "boot");
         self.service_request(instance.id, boot, OperationKind::Start)
     }
@@ -295,7 +297,7 @@ impl ControllerStore {
 
     // Lets a sleeping sandbox be stopped or removed as a stopped one is: its
     // checkpoint goes, and the next start boots it afresh.
-    pub fn discard_sleep(&mut self, id: InstanceId) -> Result<()> {
+    pub fn discard_sleep(&mut self, id: InstanceId, now: UnixMillis) -> Result<()> {
         let instance = instances::find(&self.connection, id)?;
         let Some(sleep) = &instance.sleep else {
             return Ok(());
@@ -308,14 +310,14 @@ impl ControllerStore {
                 instance.spec.name
             )));
         }
-        self.forget_sleep(&instance, &record, None)
+        self.forget_sleep(&instance, &record, None, now)
     }
 
     // A lost worker took the checkpoint with it, so its sandbox failed there as
     // a running one did.
     pub(crate) fn lose_sleep(&mut self, id: InstanceId) -> Result<Instance> {
         let tx = self.connection.write()?;
-        checkpoints::discard_in_place(&tx, id, true)?;
+        checkpoints::forget_in_place(&tx, id)?;
         let mut instance = instances::find(&tx, id)?;
         standby::discard(&tx, &mut instance)?;
         instance.sleep = None;
@@ -336,9 +338,10 @@ impl ControllerStore {
         instance: &Instance,
         record: &Checkpoint,
         error: Option<String>,
+        now: UnixMillis,
     ) -> Result<()> {
         if matches!(record.state, State::Ready) {
-            self.remove_checkpoint(record.id, discard_request(record))?;
+            self.remove_checkpoint(record.id, discard_request(record), now)?;
         }
         self.end_sleep(instance.id, error)
     }
@@ -421,13 +424,13 @@ impl ControllerStore {
             State::Failed { error, .. } => self.end_sleep(instance.id, Some(error.clone())),
             State::Ready if instance.attempt != record.source_attempt => match &record.last_error {
                 Some(error) if instance.desired == DesiredState::Stopped => {
-                    self.boot_instead(instance, &record, error.clone())?;
+                    self.boot_instead(instance, &record, error.clone(), now)?;
                     Ok(())
                 }
-                error => self.forget_sleep(instance, &record, error.clone()),
+                error => self.forget_sleep(instance, &record, error.clone(), now),
             },
             State::Ready if instance.asleep() && lifetime_ended(instance, now) => {
-                self.forget_sleep(instance, &record, None)
+                self.forget_sleep(instance, &record, None, now)
             }
             _ => Ok(()),
         }

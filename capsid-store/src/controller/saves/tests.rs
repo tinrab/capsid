@@ -31,7 +31,7 @@ fn whole_save(store: &mut ControllerStore, instance: &Instance, second: NodeId) 
     let save = next.ok_or("no save was taken")?;
     let mut record = store.find_checkpoint(save.checkpoint)?;
     record.state = checkpoint::State::Ready;
-    store.observe_checkpoint(&record)?;
+    store.observe_checkpoint(&record, NOW)?;
     store.finish_checkpoint_copy(save.checkpoint, second)?;
     store.advance_saves(NOW)?;
     assert_eq!(store.find_instance(instance.id)?.saves.latest, Some(save));
@@ -115,8 +115,8 @@ fn test_an_operator_cannot_use_a_save() -> Result {
     let instance = running(&mut store, Standby::Always)?;
     let save = whole_save(&mut store, &instance, NodeId::new())?.checkpoint;
     let request = RequestId::new();
-    assert!(store.remove_checkpoint(save, request).is_err());
-    assert!(store.restore_checkpoint(save, request).is_err());
+    assert!(store.remove_checkpoint(save, request, NOW).is_err());
+    assert!(store.restore_checkpoint(save, request, NOW).is_err());
     assert!(store.share_checkpoint(save, true).is_err());
     assert!(store.export_checkpoint(save).is_err());
     assert_eq!(store.find_checkpoint(save)?.state, checkpoint::State::Ready);

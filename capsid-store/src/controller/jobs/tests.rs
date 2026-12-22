@@ -69,6 +69,7 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
                     cleanup: worker::CleanupState::TerminationConfirmed,
                 }),
             },
+            UnixMillis::from_ms(1),
         )?;
         let run = store.find_job_run("batch", workload.job.ok_or("missing run")?)?;
         let member = store

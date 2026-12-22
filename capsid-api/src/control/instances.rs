@@ -518,7 +518,7 @@ fn mutate(
     }
 
     if matches!(action, OperationKind::Stop | OperationKind::Remove) {
-        store.discard_sleep(instance.id)?;
+        store.discard_sleep(instance.id, context.wall)?;
     }
     Ok(store.request_operation(instance.id, request.request_id, action)?)
 }

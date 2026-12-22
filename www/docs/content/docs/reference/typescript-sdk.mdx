@@ -95,7 +95,7 @@ Files move in pieces of 1 MiB, each a request of its own, so `write` with `appen
 A `Session` speaks the `capsid-exec-v1` protocol over one connection: `write(data)`, `end()`, `resize(size)`, and `signal(number)` go to the command, and `events()` yields its output as `{ stderr, bytes }` and returns how it exited.
 
 A `Checkpoint` has `fork(names)`, `restore()`, which puts the sandbox it came from back to it, `export()`, which makes it movable to other hosts, and `remove()`.
-`client.checkpoint(id)` names one, and `client.checkpoints()` lists them.
+`client.checkpoint(id)` names one, and `client.checkpoints()` yields the record of each.
 
 ## Functions
 

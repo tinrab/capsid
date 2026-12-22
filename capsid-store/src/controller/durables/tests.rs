@@ -357,12 +357,16 @@ fn test_an_idle_checkpoint_resumes_the_sandbox_once_and_is_then_discarded() -> R
 
     // Plays the worker: the capture finishes and the instance stops.
     record.state = checkpoint::State::Captured;
-    fixture.store.observe_checkpoint(&record)?;
+    fixture
+        .store
+        .observe_checkpoint(&record, UnixMillis::from_ms(1))?;
     fixture
         .store
         .end_attempt(&instance, ObservedState::Stopped { outcome: None })?;
     record.state = checkpoint::State::Ready;
-    fixture.store.observe_checkpoint(&record)?;
+    fixture
+        .store
+        .observe_checkpoint(&record, UnixMillis::from_ms(1))?;
     let stopped = fixture.advance(IDLE_MS + 20)?;
     assert_eq!(stopped.durable.state, State::Stopped);
     assert_eq!(stopped.durable.checkpoint, Some(id));
@@ -380,7 +384,9 @@ fn test_an_idle_checkpoint_resumes_the_sandbox_once_and_is_then_discarded() -> R
     fixture.ready(&restored)?;
     let mut record = fixture.store.find_checkpoint(id)?;
     record.state = checkpoint::State::Ready;
-    fixture.store.observe_checkpoint(&record)?;
+    fixture
+        .store
+        .observe_checkpoint(&record, UnixMillis::from_ms(1))?;
 
     // A used checkpoint is discarded while the sandbox runs on.
     let running = fixture.advance(20_010)?;
@@ -388,7 +394,9 @@ fn test_an_idle_checkpoint_resumes_the_sandbox_once_and_is_then_discarded() -> R
     let mut record = fixture.store.find_checkpoint(id)?;
     assert_eq!(record.state, checkpoint::State::Deleting);
     record.state = checkpoint::State::Deleted;
-    fixture.store.observe_checkpoint(&record)?;
+    fixture
+        .store
+        .observe_checkpoint(&record, UnixMillis::from_ms(1))?;
     let settled = fixture.advance(20_020)?;
     assert_eq!(settled.durable.checkpoint, None);
     assert_eq!(settled.durable.checkpoint_error, None);

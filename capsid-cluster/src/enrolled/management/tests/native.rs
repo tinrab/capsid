@@ -144,7 +144,11 @@ fn sync(
             return Ok(());
         }
         for observation in observations {
-            source.worker_observation(delivery.session.node, &observation)?;
+            source.worker_observation(
+                delivery.session.node,
+                &observation,
+                UnixMillis::from_ms(1),
+            )?;
             journal.acknowledge_execution(
                 observation.instance.id,
                 observation.instance.attempt,

@@ -65,7 +65,7 @@ fn test_a_sandbox_sleeps_in_an_in_place_checkpoint_and_one_restore_wakes_it() ->
     observe_running(&mut store, &waking)?;
     let mut restored = store.find_checkpoint(record.id)?;
     restored.state = State::Ready;
-    store.observe_checkpoint(&restored)?;
+    store.observe_checkpoint(&restored, NOW)?;
     store.advance_sleep(NOW, Instant::now())?;
     let awake = store.find_instance(before.id)?;
     assert_eq!((awake.sleep, awake.sleep_error), (None, None));
@@ -80,9 +80,9 @@ fn test_a_sleeping_sandbox_can_be_stopped_and_removed() -> Result {
     let instance = running(&mut store, "agent")?;
     let asleep = store.sleep_instance(instance.id, RequestId::new(), SleepReason::Idle, NOW)?;
     let checkpoint = checkpoint_of(&asleep)?;
-    assert!(store.discard_sleep(instance.id).is_err());
+    assert!(store.discard_sleep(instance.id, NOW).is_err());
     captured(&mut store, checkpoint)?;
-    store.discard_sleep(instance.id)?;
+    store.discard_sleep(instance.id, NOW)?;
     assert!(!store.find_instance(instance.id)?.asleep());
     assert_eq!(store.find_checkpoint(checkpoint)?.state, State::Deleting);
     store.request_operation(instance.id, RequestId::new(), OperationKind::Remove)?;
@@ -100,7 +100,7 @@ fn test_a_failed_capture_ends_the_sleep_with_its_reason() -> Result {
         source_running: true,
         busy: false,
     };
-    store.observe_checkpoint(&record)?;
+    store.observe_checkpoint(&record, NOW)?;
     store.advance_sleep(NOW, Instant::now())?;
     let current = store.find_instance(instance.id)?;
     assert_eq!(current.sleep, None);
@@ -198,7 +198,7 @@ fn test_a_sandbox_sleeps_again_right_after_a_wake() -> Result {
     // The restore is done, but no cycle has ended the sleep yet.
     let mut restored = store.find_checkpoint(record.id)?;
     restored.state = State::Ready;
-    store.observe_checkpoint(&restored)?;
+    store.observe_checkpoint(&restored, NOW)?;
     let again = store.sleep_instance(waking.id, RequestId::new(), SleepReason::Requested, NOW)?;
     let sleep = again.sleep.ok_or("no sleep")?;
     assert_ne!(sleep.checkpoint, record.id);

@@ -1,10 +1,11 @@
 use capsid_cluster_registry::placement::restore_candidates;
 use capsid_controller::{Context, Request};
+use capsid_database::records::Page;
 use capsid_error::{Error, Result};
 use capsid_model::{
     DesiredState, IdempotentRequest, InstanceSpec, ObservedState, OperationKind, RequestId, Valid,
     api::Creation,
-    checkpoint::{self, Checkpoint, ForkRequest, Purpose, RestoreReply, State},
+    checkpoint::{self, Checkpoint, ForkRequest, RestoreReply, State},
     private_network::Attachment,
 };
 use capsid_store::{ControllerStore, NewInstance, PoolAccess};
@@ -34,22 +35,19 @@ impl Request for Create {
                 "instance is owned by a file-management operation",
             ));
         }
-        Ok(store.create_checkpoint(&self.request)?)
+        Ok(store.create_checkpoint(&self.request, context.wall)?)
     }
 }
 
-pub(crate) struct List;
+pub(crate) struct List {
+    pub after: Option<String>,
+}
 
 impl Request for List {
-    type Reply = Vec<Checkpoint>;
+    type Reply = Page<Checkpoint>;
 
-    fn run(self, context: Context<'_>) -> Result<Vec<Checkpoint>> {
-        Ok(context
-            .store
-            .list_checkpoints()?
-            .into_iter()
-            .filter(|record| record.state != State::Deleted && record.purpose != Purpose::Save)
-            .collect())
+    fn run(self, context: Context<'_>) -> Result<Page<Checkpoint>> {
+        Ok(context.store.page_checkpoints(self.after.as_deref())?)
     }
 }
 
@@ -89,7 +87,9 @@ impl Request for Restore {
                 .store
                 .get_operation_for_request(request, instance.id, OperationKind::Start)?
         {
-            let checkpoint = context.store.restore_checkpoint(&target, request)?;
+            let checkpoint = context
+                .store
+                .restore_checkpoint(&target, request, context.wall)?;
             return Ok(RestoreReply {
                 checkpoint,
                 operation,
@@ -110,7 +110,9 @@ impl Request for Restore {
             ));
         }
 
-        let checkpoint = context.store.restore_checkpoint(&target, request)?;
+        let checkpoint = context
+            .store
+            .restore_checkpoint(&target, request, context.wall)?;
         let operation = context
             .store
             .get_operation_for_request(request, instance.id, OperationKind::Start)?
@@ -299,7 +301,7 @@ impl Request for Remove {
         }
         Ok(context
             .store
-            .remove_checkpoint(&self.target, self.request.request_id)?)
+            .remove_checkpoint(&self.target, self.request.request_id, context.wall)?)
     }
 }
 

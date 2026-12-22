@@ -147,6 +147,7 @@ impl ControllerStore {
             &instance,
             None,
             Purpose::Save,
+            now,
         )?;
         checkpoints::copy_to(&tx, record.id, Some(node))?;
         instance.saves.next = Some(Save {

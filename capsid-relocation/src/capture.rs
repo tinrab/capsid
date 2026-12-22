@@ -76,7 +76,7 @@ fn settle(context: &mut Context<'_>, record: &Checkpoint) -> Result<()> {
     }
 
     if next != *record {
-        context.store.observe_checkpoint(&next)?;
+        context.store.observe_checkpoint(&next, context.wall)?;
     }
     Ok(())
 }

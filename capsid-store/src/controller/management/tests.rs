@@ -6,6 +6,7 @@ use capsid_host::StateRoot;
 use capsid_model::{
     OperationKind, RequestId,
     execution::{self, Command},
+    time::UnixMillis,
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_placement::{Candidate, node::Capability};
@@ -99,7 +100,11 @@ fn test_malformed_batch_cannot_partially_release_source_disk_or_change_parent_fa
         },
     });
     let before = f.source.find_instance("managed")?.observed;
-    assert!(f.source.worker_observation(f.report.id, &message).is_err());
+    assert!(
+        f.source
+            .worker_observation(f.report.id, &message, UnixMillis::from_ms(1))
+            .is_err()
+    );
     assert_eq!(
         f.source.find_management_lease(lease.intent.id)?.state,
         State::Reserved

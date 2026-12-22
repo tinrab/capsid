@@ -205,7 +205,7 @@ pub(crate) struct Stranded {
 
 pub(crate) async fn stranded(leader: &Client, firecracker: &ContentDigest) -> Result<Stranded> {
     let every = leader.clone().in_project(Some(ALL_PROJECTS.to_owned()));
-    let checkpoints: Vec<Checkpoint> = every.get(route::CHECKPOINTS).await?;
+    let checkpoints: Vec<Checkpoint> = every.list(route::CHECKPOINTS).await?;
     let checkpoints: Vec<CheckpointId> = checkpoints
         .into_iter()
         .filter(|checkpoint| {

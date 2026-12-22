@@ -487,7 +487,11 @@ impl ControllerStore {
         let references = references(&tx, old.id)?;
         ensure_unused(&tx, &references, mounted_by)?;
         for instance in &references.instances {
-            checkpoints::discard_in_place(&tx, *instance, old.state == State::Lost)?;
+            if old.state == State::Lost {
+                checkpoints::forget_in_place(&tx, *instance)?;
+            } else {
+                checkpoints::discard_in_place(&tx, *instance)?;
+            }
         }
 
         let source = Source::Backup { id: backup.id };

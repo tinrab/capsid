@@ -5,6 +5,7 @@ use capsid_model::{
     ClusterId, DesiredState, InstanceId, NodeId, ObservedState, RuntimeMode, StartupStage,
     checkpoint::{Artifact, Checkpoint, Compatibility, Manifest, Modified, State},
     execution::{Command, Observation, Receipt},
+    time::UnixMillis,
     volume,
     worker::{CleanupState, WorkerRecord},
 };
@@ -228,6 +229,7 @@ impl Workers {
                 held: None,
                 completion: None,
             },
+            UnixMillis::from_ms(1),
         )?;
         Ok(())
     }
@@ -286,7 +288,7 @@ fn settle_checkpoints(store: &mut ControllerStore) -> Result {
         if settled {
             record.state = State::Ready;
             record.last_error = failed;
-            store.observe_checkpoint(&record)?;
+            store.observe_checkpoint(&record, UnixMillis::from_ms(1))?;
         }
     }
     Ok(())

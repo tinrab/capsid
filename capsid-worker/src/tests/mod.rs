@@ -20,6 +20,7 @@ use capsid_model::{
     cluster::WorkerSession,
     execution::Delivery,
     private_network::Attachment,
+    time::UnixMillis,
     versions,
     worker::{CleanupState, WorkerRecord},
 };
@@ -73,8 +74,11 @@ impl Controller {
             }
 
             if let Some(observation) = observed {
-                self.store
-                    .worker_observation(self.session.node, &observation)?;
+                self.store.worker_observation(
+                    self.session.node,
+                    &observation,
+                    UnixMillis::from_ms(1),
+                )?;
                 journal.acknowledge_execution(
                     observation.instance.id,
                     observation.instance.attempt,
