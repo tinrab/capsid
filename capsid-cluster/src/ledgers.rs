@@ -23,7 +23,7 @@ use tokio_rustls::server::TlsStream;
 
 use crate::{
     ingress_server::Ends,
-    peer_connections::{self, PeerConnections},
+    peer_connections::{self, PeerConnections, SHORT_ANSWER_BYTES},
 };
 
 // The sequencer gives up on a replica sooner, and sends the entries again.
@@ -57,9 +57,13 @@ impl SegmentPeers {
 impl Peers<Request, Reply> for SegmentPeers {
     fn send(&self, node: NodeId, request: Request) -> Sending<'_, Reply> {
         Box::pin(async move {
+            let expected = match request {
+                Request::Fetch { .. } | Request::FetchSnapshot { .. } => MAX_MESSAGE_BYTES,
+                _ => SHORT_ANSWER_BYTES,
+            };
             let reply = self
                 .pool
-                .call(node, request.encode()?, SEGMENT_TIMEOUT)
+                .call(node, request.encode()?, expected, SEGMENT_TIMEOUT)
                 .await?;
             Reply::decode(&reply)
         })
@@ -99,10 +103,14 @@ impl LedgerClient {
             return self.ledgers.call(node, ledger, call, bodies).await;
         }
 
+        let expected = match call {
+            Call::Read { .. } | Call::GetSnapshot { .. } => MAX_MESSAGE_BYTES,
+            _ => SHORT_ANSWER_BYTES,
+        };
         let message = entries::encode_message(&Called { ledger, call }, &bodies)?;
         let reply = self
             .pool
-            .call(route.sequencer, message, CALL_TIMEOUT)
+            .call(route.sequencer, message, expected, CALL_TIMEOUT)
             .await?;
         Ok(entries::decode_message(&reply)?)
     }

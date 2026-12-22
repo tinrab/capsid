@@ -35,7 +35,7 @@ use tokio::{sync::watch, task, time};
 use tokio_rustls::server::TlsStream;
 
 use crate::{
-    peer_connections::{self, PeerConnections},
+    peer_connections::{self, PeerConnections, SHORT_ANSWER_BYTES},
     private_services::RouteTable,
 };
 
@@ -126,9 +126,13 @@ impl BlobHolders {
             )
             .with_source(error)
         })?;
+        let expected = match request.step {
+            BlobStep::Read { .. } => MAX_MESSAGE_BYTES,
+            _ => SHORT_ANSWER_BYTES,
+        };
         let reply = self
             .others
-            .call(holder, serde_json::to_vec(request)?, STEP_TIMEOUT)
+            .call(holder, serde_json::to_vec(request)?, expected, STEP_TIMEOUT)
             .await?;
         Ok(serde_json::from_slice(&reply)?)
     }

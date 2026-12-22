@@ -7,7 +7,7 @@ use std::{
 
 use capsid_client::Stream;
 use capsid_cluster_protocol::WorkerProtocol;
-use capsid_core::sync::lock;
+use capsid_core::{len_u64, sync::lock};
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, with_deadline};
 use capsid_model::{CheckpointId, NodeId, checkpoint::Manifest};
@@ -152,11 +152,14 @@ impl HolderReads {
             part,
             offset,
         })?;
+        let bytes = len_u64(request.len()) + MAX_MESSAGE_BYTES;
         with_deadline(READ_TIMEOUT, "checkpoint read", async {
-            // A connection that outlived its limits breaks during a long copy,
-            // so what was asked on it is asked again on a new one.
-            if let Some(connection) = &self.connection {
-                let read = connection.call(request.clone()).await;
+            // A long copy takes more than one connection, and what was asked on
+            // one that broke is asked again on a new one.
+            if let Some(connection) = &self.connection
+                && connection.reserve(bytes)
+            {
+                let read = connection.call(request.clone(), MAX_MESSAGE_BYTES).await;
                 if read.is_ok() || !connection.closed() {
                     return read;
                 }
@@ -169,7 +172,11 @@ impl HolderReads {
                 MAX_MESSAGE_BYTES,
             )
             .await?;
-            self.connection.insert(connection).call(request).await
+            connection.reserve(bytes);
+            self.connection
+                .insert(connection)
+                .call(request, MAX_MESSAGE_BYTES)
+                .await
         })
         .await?
     }

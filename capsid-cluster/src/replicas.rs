@@ -17,7 +17,7 @@ use tokio_rustls::server::TlsStream;
 
 use crate::{
     ingress_server::Ends,
-    peer_connections::{self, PeerConnections},
+    peer_connections::{self, PeerConnections, SHORT_ANSWER_BYTES},
 };
 
 // How often the worker claims the shards that moved to its hosts.
@@ -26,6 +26,11 @@ const CLAIM_INTERVAL: Duration = Duration::from_secs(1);
 // The longest message between replicas: a whole object at the largest
 // storage a class may have, and its header.
 const MAX_MESSAGE_BYTES: u64 = (MAX_STORAGE_MIB as u64 + 1) * MIB;
+
+// What is reserved for a copy that another worker sends, whose size nothing
+// says before: half of what a connection carries, so that two large ones never
+// share a connection while small ones still follow each other on it.
+const COPY_BYTES: u64 = 128 * MIB;
 
 // `Shards` gives up sooner, by what it asks for.
 const REQUEST_TIMEOUT: Duration = Duration::from_mins(3);
@@ -53,12 +58,15 @@ impl ReplicaPeers {
 impl Peers<Request, Reply> for ReplicaPeers {
     fn send(&self, node: NodeId, request: Request) -> Sending<'_, Reply> {
         Box::pin(async move {
-            let connections = match request {
-                Request::Claim { .. } | Request::Apply { .. } => &self.commits,
-                Request::Install { .. } | Request::Fetch { .. } => &self.copies,
+            let (connections, expected) = match request {
+                Request::Claim { .. } | Request::Apply { .. } => {
+                    (&self.commits, SHORT_ANSWER_BYTES)
+                }
+                Request::Install { .. } => (&self.copies, SHORT_ANSWER_BYTES),
+                Request::Fetch { .. } => (&self.copies, COPY_BYTES),
             };
             let reply = connections
-                .call(node, request.encode()?, REQUEST_TIMEOUT)
+                .call(node, request.encode()?, expected, REQUEST_TIMEOUT)
                 .await?;
             Reply::decode(&reply)
         })

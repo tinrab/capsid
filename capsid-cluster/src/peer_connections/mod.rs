@@ -7,8 +7,10 @@
 // the reply, or with 1 and the failure as JSON. A p2p stream has a deadline and
 // a byte budget for both directions (`capsid-p2p`'s `operation_timeout_ms` and
 // `stream_bytes`), so a connection takes no new requests after
-// `RENEW_INTERVAL` or once its requests and answers reach `MAX_BYTES`; the next
-// request opens another while the old one finishes what it carries. A
+// `RENEW_INTERVAL` or once `MAX_BYTES` can't hold another; the next request
+// opens another connection while the old one finishes what it carries. A
+// request counts from the start with the longest answer that its caller
+// expects, since answers that come later draw on the same budget. A
 // connection that fails fails every request on it, and the next request
 // connects again.
 
@@ -46,9 +48,13 @@ const IN_FLIGHT: usize = 64;
 // How long a connection takes new requests.
 const RENEW_INTERVAL: Duration = Duration::from_secs(240);
 
-// How many bytes a connection carries before it takes no new requests. One
-// larger message still travels, on a connection of its own.
-const MAX_BYTES: u64 = 128 * MIB;
+// How many bytes of requests and answers a connection carries: a p2p stream's
+// 256 MiB, less what TLS and framing add. One that needs more still travels,
+// on a connection of its own.
+const MAX_BYTES: u64 = 240 * MIB;
+
+// What a caller expects of an answer that carries no data, with room to spare.
+pub(crate) const SHORT_ANSWER_BYTES: u64 = MIB;
 
 // How long a connection may sit with no request in flight before it closes.
 const IDLE_TIMEOUT: Duration = Duration::from_mins(1);
@@ -57,7 +63,12 @@ pub(crate) type Connecting = Pin<Box<dyn Future<Output = Result<Attachment>> + S
 
 pub(crate) type Connector = Arc<dyn Fn(NodeId) -> Connecting + Send + Sync>;
 
-type Answer = oneshot::Sender<Result<Vec<u8>>>;
+// A request that waits for its answer, and the longest one it expects.
+struct Pending {
+    answer: oneshot::Sender<Result<Vec<u8>>>,
+
+    expected: u64,
+}
 
 // Connects to the workers that this worker's routes name.
 fn connector(root: StateRoot, protocol: WorkerProtocol) -> Connector {
@@ -90,11 +101,12 @@ impl PeerConnections {
     }
 
     // Sends one message to `node` and answers with its reply, which has to
-    // come within `timeout`.
+    // come within `timeout`. The reply takes about `expected` bytes at most.
     pub(crate) async fn call(
         &self,
         node: NodeId,
         message: Vec<u8>,
+        expected: u64,
         timeout: Duration,
     ) -> Result<Vec<u8>> {
         if len_u64(message.len()) > self.max_message {
@@ -105,15 +117,17 @@ impl PeerConnections {
         }
 
         with_deadline(timeout, &format!("request to worker {node}"), async {
-            let connection = self.connection(node, len_u64(message.len())).await?;
-            connection.call(message).await
+            let bytes = len_u64(message.len()).saturating_add(expected);
+            let connection = self.connection(node, bytes).await?;
+            connection.call(message, expected).await
         })
         .await?
     }
 
+    // A connection to `node` on which `bytes` are reserved.
     async fn connection(&self, node: NodeId, bytes: u64) -> Result<Arc<Connection>> {
         if let Some(connection) = lock(&self.connections).get(&node)
-            && connection.takes(bytes)
+            && connection.reserve(bytes)
         {
             return Ok(Arc::clone(connection));
         }
@@ -123,11 +137,12 @@ impl PeerConnections {
         let mut connections = lock(&self.connections);
         // Another request may have connected meanwhile; either works.
         if let Some(existing) = connections.get(&node)
-            && existing.takes(bytes)
+            && existing.reserve(bytes)
         {
             return Ok(Arc::clone(existing));
         }
 
+        connection.reserve(bytes);
         connections.insert(node, Arc::clone(&connection));
         Ok(connection)
     }
@@ -136,21 +151,26 @@ impl PeerConnections {
 // What the tasks of a connection share with its requests.
 struct Shared {
     // `None` once the connection closed, so no request can wait on it.
-    pending: Mutex<Option<BTreeMap<u64, Answer>>>,
+    pending: Mutex<Option<BTreeMap<u64, Pending>>>,
 
+    // What the connection carried, and what is reserved on it.
     bytes: AtomicU64,
 }
 
 impl Shared {
-    fn carry(&self, message: &[u8]) {
-        self.bytes
-            .fetch_add(len_u64(message.len()), Ordering::AcqRel);
+    // Counts the `actual` bytes of an answer in place of the expected ones.
+    fn settle(&self, expected: u64, actual: u64) {
+        if actual > expected {
+            self.bytes.fetch_add(actual - expected, Ordering::AcqRel);
+        } else {
+            self.bytes.fetch_sub(expected - actual, Ordering::AcqRel);
+        }
     }
 
     fn close(&self, error: &Error) {
         let pending = lock(&self.pending).take().unwrap_or_default();
-        for answer in pending.into_values() {
-            let _ = answer.send(Err(Error::busy(format!(
+        for waiting in pending.into_values() {
+            let _ = waiting.answer.send(Err(Error::busy(format!(
                 "the connection failed: {}",
                 reason::of(error)
             ))));
@@ -168,7 +188,8 @@ impl Shared {
     }
 }
 
-// Forgets a request that was answered or abandoned.
+// Forgets a request that was answered or abandoned. What an abandoned one
+// reserved stays reserved, since its answer may still come.
 struct Waiting<'a> {
     shared: &'a Shared,
 
@@ -231,14 +252,23 @@ impl Connection {
         lock(&self.shared.pending).is_none()
     }
 
-    fn takes(&self, bytes: u64) -> bool {
-        let carried = self.shared.bytes.load(Ordering::Acquire);
+    // Reserves `bytes` for a request and its answer, if the connection still
+    // takes them.
+    pub(crate) fn reserve(&self, bytes: u64) -> bool {
         !self.closed()
             && self.opened.elapsed() < RENEW_INTERVAL
-            && (carried == 0 || carried.saturating_add(bytes) <= MAX_BYTES)
+            && self
+                .shared
+                .bytes
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+                    let next = held.saturating_add(bytes);
+                    (held == 0 || next <= MAX_BYTES).then_some(next)
+                })
+                .is_ok()
     }
 
-    pub(crate) async fn call(&self, message: Vec<u8>) -> Result<Vec<u8>> {
+    // Sends a message for which `reserve` took its length and `expected`.
+    pub(crate) async fn call(&self, message: Vec<u8>, expected: u64) -> Result<Vec<u8>> {
         let closed = || Error::busy("the connection to another worker closed");
         let _permit = self
             .permits
@@ -250,12 +280,11 @@ impl Connection {
         lock(&self.shared.pending)
             .as_mut()
             .ok_or_else(closed)?
-            .insert(id, answer);
+            .insert(id, Pending { answer, expected });
         let _waiting = Waiting {
             shared: &self.shared,
             id,
         };
-        self.shared.carry(&message);
         if self.outgoing.send((id, message)).await.is_err() {
             return Err(closed());
         }
@@ -291,11 +320,11 @@ async fn read_answers(mut reader: impl AsyncRead + Unpin, max_message: u64, shar
         // An answer has its status before the reply.
         match read(&mut reader, max_message + 1).await {
             Ok(Some((id, message))) => {
-                shared.carry(&message);
-                let answer = lock(&shared.pending)
+                let waiting = lock(&shared.pending)
                     .as_mut()
                     .and_then(|pending| pending.remove(&id));
-                if let Some(answer) = answer {
+                if let Some(Pending { answer, expected }) = waiting {
+                    shared.settle(expected, len_u64(message.len()));
                     let _ = answer.send(answered(&message));
                 }
             }
