@@ -538,10 +538,10 @@ impl ControllerStore {
         Ok(pass.added)
     }
 
-    pub fn begin_runner(&mut self, request: RequestId) -> Result<()> {
+    pub fn begin_runner(&mut self, request: RequestId, now: UnixMillis) -> Result<()> {
         let OwnedLaunch { run, source, .. } = launch_source(&self.connection, request)?
             .ok_or_else(|| StoreError::missing(Resource::Run, request.to_string()))?;
-        self.begin_run(request, run, source)?;
+        self.begin_run(request, run, source, now)?;
         Ok(())
     }
 

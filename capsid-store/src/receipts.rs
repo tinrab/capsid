@@ -100,6 +100,12 @@ impl RequestKind {
     }
 }
 
+// For a request ID that a run, an instance, or an operation has, which keep
+// their own request and have no receipt.
+pub(crate) fn reused() -> StoreError {
+    StoreError::conflict("request ID was already used for a different request")
+}
+
 // Receipts older than this are expired.
 pub(crate) fn horizon(now: UnixMillis) -> UnixMillis {
     now.before(RETENTION_MS)

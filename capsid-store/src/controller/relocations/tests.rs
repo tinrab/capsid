@@ -146,7 +146,7 @@ impl Cluster {
     }
 
     fn copied(&mut self, record: &Relocation) -> Result<Relocation> {
-        let record = self.store.copy_for_relocation(record)?;
+        let record = self.store.copy_for_relocation(record, UnixMillis::now())?;
         Workers::run_volumes(&mut self.store, self.from)?;
         Workers::run_volumes(&mut self.store, self.to)?;
         Workers::run_copies(&mut self.store, self.to)?;
@@ -157,7 +157,7 @@ impl Cluster {
     fn handed_over(&mut self, record: &Relocation) -> Result<Relocation> {
         Ok(self
             .store
-            .hand_over_relocation(record, &[candidate(self.to)])?)
+            .hand_over_relocation(record, &[candidate(self.to)], UnixMillis::now())?)
     }
 
     // Removes what the workers were told to.
@@ -186,14 +186,15 @@ fn test_a_running_sandbox_moves_with_its_memory_and_keeps_its_identity() -> Resu
             &source,
             record.node,
             true,
-            &[candidate(c.from), candidate(c.to)]
+            &[candidate(c.from), candidate(c.to)],
+            UnixMillis::now()
         )?,
         c.to
     );
 
     let checkpoint = c.asleep(source.id, SleepReason::Moving)?;
     let record = c.depart(&record, Some(checkpoint), true)?;
-    let record = c.store.copy_for_relocation(&record)?;
+    let record = c.store.copy_for_relocation(&record, UnixMillis::now())?;
     // Without volumes, it wakes there before all of its memory has arrived.
     assert!(c.store.relocation_copied(&record)?);
     let record = c.handed_over(&record)?;
@@ -227,7 +228,13 @@ fn test_a_running_sandbox_moves_with_its_memory_and_keeps_its_identity() -> Resu
     let moved = c.store.find_instance("session")?;
     assert!(
         c.store
-            .place_relocation(&moved, back.node, true, &[candidate(c.from)])
+            .place_relocation(
+                &moved,
+                back.node,
+                true,
+                &[candidate(c.from)],
+                UnixMillis::now()
+            )
             .is_err_and(|error| error.is_busy())
     );
 
@@ -237,8 +244,13 @@ fn test_a_running_sandbox_moves_with_its_memory_and_keeps_its_identity() -> Resu
     assert_eq!(told.checkpoints.len(), 1);
     assert_eq!(c.store.departures(c.from)?, []);
     assert_eq!(
-        c.store
-            .place_relocation(&moved, back.node, true, &[candidate(c.from)])?,
+        c.store.place_relocation(
+            &moved,
+            back.node,
+            true,
+            &[candidate(c.from)],
+            UnixMillis::now()
+        )?,
         c.from
     );
     Ok(())
@@ -252,7 +264,7 @@ fn test_a_sleeping_sandbox_moves_asleep_with_its_volumes_and_wakes_there() -> Re
     let checkpoint = c.asleep(source.id, SleepReason::Requested)?;
     let before = c.store.find_instance(source.id)?;
     let record = c.set_out(source.id, Some(checkpoint), false)?;
-    let record = c.store.copy_for_relocation(&record)?;
+    let record = c.store.copy_for_relocation(&record, UnixMillis::now())?;
     assert!(!c.store.relocation_copied(&record)?);
     // The copies have no names, and nothing else may use the originals.
     assert_eq!(c.store.list_volumes()?.len(), 2);
@@ -368,7 +380,7 @@ fn test_a_sandbox_that_fails_on_its_new_worker_wakes_where_it_was() -> Result {
     c.store.advance_relocation(&record, &returning)?;
     let record = c
         .store
-        .return_relocation(&returning, "no such CPU")?
+        .return_relocation(&returning, "no such CPU", UnixMillis::now())?
         .ok_or("still returning")?;
     assert!(matches!(record.state, State::Failed { .. }));
     let back = c.store.find_instance(source.id)?;
@@ -390,7 +402,7 @@ fn test_a_copy_that_fails_leaves_the_sandbox_asleep_where_it_was() -> Result {
     let source = c.running("session", &[volume.id])?;
     let checkpoint = c.asleep(source.id, SleepReason::Requested)?;
     let record = c.set_out(source.id, Some(checkpoint), false)?;
-    let record = c.store.copy_for_relocation(&record)?;
+    let record = c.store.copy_for_relocation(&record, UnixMillis::now())?;
     let spare = record.volumes[0].to.ok_or("no spare")?;
     c.store.observe_volume(
         spare,
@@ -406,7 +418,7 @@ fn test_a_copy_that_fails_leaves_the_sandbox_asleep_where_it_was() -> Result {
     assert!(error.to_string().contains("disk full"));
     let record = c
         .store
-        .return_relocation(&record, "disk full")?
+        .return_relocation(&record, "disk full", UnixMillis::now())?
         .ok_or("still returning")?;
     assert!(matches!(record.state, State::Failed { .. }));
     let back = c.store.find_instance(source.id)?;
@@ -648,8 +660,13 @@ fn test_a_pinned_sandbox_moves_only_to_a_named_worker() -> Result {
         Err(error) if error.to_string().contains("--node")
     ));
     assert_eq!(
-        c.store
-            .place_relocation(&source, Some(c.to), true, &[candidate(c.to)])?,
+        c.store.place_relocation(
+            &source,
+            Some(c.to),
+            true,
+            &[candidate(c.to)],
+            UnixMillis::now()
+        )?,
         c.to
     );
     let checkpoint = c.asleep(source.id, SleepReason::Requested)?;
@@ -711,7 +728,7 @@ fn test_a_sandbox_starts_from_a_backup_only_once_it_mounts_what_that_filled() ->
         taken_at: Some(NOW),
     });
     assert!(c.store.advance_relocation(&record, &next)?);
-    let record = c.store.copy_for_relocation(&next)?;
+    let record = c.store.copy_for_relocation(&next, UnixMillis::now())?;
     assert!(!c.store.relocation_copied(&record)?);
 
     // The worker has filled the volume, and no sweep has come by since.

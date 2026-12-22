@@ -918,7 +918,7 @@ impl ControllerStore {
             let volume = if let Some(volume) = durable.volume {
                 self.find_volume(volume)?
             } else {
-                let worker = self.place_durable(durable, class, spec.size_mib, candidates)?;
+                let worker = self.place_durable(durable, class, spec.size_mib, candidates, now)?;
                 let volume = spec.volume(durable.instance_name.clone(), sandbox(class)?.runtime);
                 let input = VolumeInput {
                     spec: Valid::create(volume)?,
@@ -941,7 +941,7 @@ impl ControllerStore {
             manifest,
             spec: Box::new(spec),
         };
-        self.begin_run(run_request(durable), run, source)?;
+        self.begin_run(run_request(durable), run, source, now)?;
         durable.revision = class.revision;
         durable.replace = false;
         durable.state = State::Starting;
@@ -956,6 +956,7 @@ impl ControllerStore {
         class: &DurableClass,
         size_mib: u64,
         candidates: &[Candidate],
+        now: UnixMillis,
     ) -> Result<NodeId> {
         let tx = self.connection.snapshot()?;
         let allowed = policy::placement(&tx, durable.project, candidates, None)?;
@@ -968,6 +969,7 @@ impl ControllerStore {
             },
             sandbox(class)?,
             allowed,
+            now,
         )
     }
 
@@ -1291,7 +1293,7 @@ impl ControllerStore {
         // The candidates are the workers in contact, which the gone one
         // isn't.
         let (_, spec) = self.sandbox_spec(durable, class)?;
-        let new = NewInstance::new(generation_step(durable, "failover"), spec)
+        let new = NewInstance::new(generation_step(durable, "failover"), spec, pass.now)
             .replaces(instance.id)
             .scheduled(pass.candidates);
         self.create_instance(new)?;

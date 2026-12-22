@@ -293,7 +293,7 @@ fn test_pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_referenc
     let source = RunSource::Preparation {
         preparation: PreparationId::new(),
     };
-    let intent = store.begin_run(request, input.clone(), source.clone())?;
+    let intent = store.begin_run(request, input.clone(), source.clone(), UnixMillis::now())?;
     assert_eq!(intent.mounts[0].volume, volume.id);
     drop(store);
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
@@ -344,12 +344,12 @@ fn test_pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_referenc
     store.observe_volume(replacement.id, volume::State::Ready)?;
     assert_eq!(
         store
-            .begin_run(request, input.clone(), source.clone())?
+            .begin_run(request, input.clone(), source.clone(), UnixMillis::now())?
             .mounts[0]
             .volume,
         volume.id
     );
-    let next = store.begin_run(RequestId::new(), input, source)?;
+    let next = store.begin_run(RequestId::new(), input, source, UnixMillis::now())?;
     assert_eq!(next.mounts[0].volume, replacement.id);
     Ok(())
 }

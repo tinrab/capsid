@@ -201,10 +201,11 @@ impl Request for Fork {
 
         // Forks stay beside the checkpoint's files unless placed elsewhere.
         let holder = record.holder;
+        let now = context.wall;
         Ok(context
             .store
             .create_instances(forks.into_iter().map(|(request, spec)| {
-                let new = NewInstance::new(request, spec).fork(record.id);
+                let new = NewInstance::new(request, spec, now).fork(record.id);
                 if placed {
                     new.scheduled(&candidates)
                 } else {

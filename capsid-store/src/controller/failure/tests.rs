@@ -607,9 +607,9 @@ fn recovered(store: &mut ControllerStore, replica: &Instance, node: NodeId) -> R
 
     store.advance_volume_moves()?;
     assert!(store.advance_relocation(&record, &next)?);
-    let next = store.copy_for_relocation(&next)?;
+    let next = store.copy_for_relocation(&next, UnixMillis::now())?;
     assert!(store.relocation_copied(&next)?);
-    Ok(store.hand_over_relocation(&next, &[candidate(node)])?)
+    Ok(store.hand_over_relocation(&next, &[candidate(node)], UnixMillis::now())?)
 }
 
 #[test]
@@ -665,12 +665,12 @@ fn test_a_service_keeps_its_replica_when_that_moves_with_its_volume() -> Result 
         ..record.clone()
     };
     assert!(store.advance_relocation(&record, &next)?);
-    let next = store.copy_for_relocation(&next)?;
+    let next = store.copy_for_relocation(&next, UnixMillis::now())?;
     for node in [from, to] {
         Workers::run_volumes(&mut store, node)?;
     }
     Workers::run_copies(&mut store, to)?;
-    let next = store.hand_over_relocation(&next, &[candidate(to)])?;
+    let next = store.hand_over_relocation(&next, &[candidate(to)], UnixMillis::now())?;
     workers.run(&mut store, to)?;
     assert!(store.land_relocation(&next)?.is_some());
 

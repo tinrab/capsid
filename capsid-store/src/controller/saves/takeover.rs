@@ -154,13 +154,19 @@ impl ControllerStore {
                 ));
             }
 
-            self.place_relocation(&instance, Some(save.node), true, candidates)?;
+            self.place_relocation(&instance, Some(save.node), true, candidates, now)?;
             return self.take_over(id, save, now);
         }
-        self.restore_here(id, save, candidates)
+        self.restore_here(id, save, candidates, now)
     }
 
-    fn restore_here(&mut self, id: InstanceId, save: Save, candidates: &[Candidate]) -> Result<()> {
+    fn restore_here(
+        &mut self,
+        id: InstanceId,
+        save: Save,
+        candidates: &[Candidate],
+        now: UnixMillis,
+    ) -> Result<()> {
         let tx = self.connection.write()?;
         let mut instance = instances::find(&tx, id)?;
         if !instance.saves.resuming {
@@ -182,7 +188,7 @@ impl ControllerStore {
             return Ok(());
         }
 
-        placement::admit_restart(&tx, &instance, candidates)?;
+        placement::admit_restart(&tx, &instance, candidates, now)?;
         placement::admit_node(&tx, instance.worker)?;
         instance.saves.resuming = false;
         instance.saves.restored = Some(save.checkpoint);

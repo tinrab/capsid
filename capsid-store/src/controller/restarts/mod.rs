@@ -101,6 +101,7 @@ impl ControllerStore {
             Origin::Policy {
                 previous: &plan.previous,
             },
+            now,
         )?;
         tx.commit()?;
         Ok(true)
@@ -115,8 +116,9 @@ pub(crate) fn start_again(
     candidates: &[Candidate],
     request: RequestId,
     origin: Origin<'_>,
+    now: UnixMillis,
 ) -> Result<()> {
-    let Choice { node: target, gpu } = placement::admit_restart(tx, instance, candidates)?;
+    let Choice { node: target, gpu } = placement::admit_restart(tx, instance, candidates, now)?;
     placement::admit_node(tx, target)?;
     if target != instance.worker {
         departures::hand_over(tx, instance.id, target)?;

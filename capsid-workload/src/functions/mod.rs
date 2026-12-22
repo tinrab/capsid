@@ -194,7 +194,7 @@ fn poll_runner(context: &mut Context<'_>, runner: &Runner) -> Result<()> {
 }
 
 fn begin(context: &mut Context<'_>, runner: &Runner) -> Result<()> {
-    match context.store.begin_runner(runner.run_request) {
+    match context.store.begin_runner(runner.run_request, context.wall) {
         Ok(()) => Ok(()),
         // The queue of runs has room again soon.
         Err(error) if error.is_busy() => Ok(()),

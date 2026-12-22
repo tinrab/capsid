@@ -39,7 +39,7 @@ pub fn node() -> NodeId {
 }
 
 pub fn new_instance<'a>(request: RequestId, spec: InstanceSpec) -> NewInstance<'a> {
-    NewInstance::new(request, spec).on(node())
+    NewInstance::new(request, spec, UnixMillis::now()).on(node())
 }
 
 // The projects above `path` exist already.

@@ -6,6 +6,7 @@ use capsid_model::{
     InstanceSpec, Launch, NamedCreation, OperationKind, PreparationId, PullPolicy, RequestId,
     RunSpec, Runtime, Standby,
     run::{self, RunSource, RunStage},
+    time::UnixMillis,
 };
 
 use crate::{
@@ -83,22 +84,23 @@ fn test_full_pending_queue_rejects_without_binding_id_and_cancellation_releases_
 {
     let mut store = testing::store()?;
     let first = RequestId::new();
-    store.begin_run(first, input("first"), source())?;
+    store.begin_run(first, input("first"), source(), UnixMillis::now())?;
     for index in 1..MAX_PENDING_RUNS {
         store.begin_run(
             RequestId::new(),
             input(&format!("pending-{index}")),
             source(),
+            UnixMillis::now(),
         )?;
     }
     let overflow = RequestId::new();
     assert!(matches!(
-        store.begin_run(overflow, input("overflow"), source()),
+        store.begin_run(overflow, input("overflow"), source(), UnixMillis::now()),
         Err(ref error) if error.is_busy()
     ));
     assert!(store.get_run_intent(overflow)?.is_none());
     store.cancel_run(first)?;
-    store.begin_run(overflow, input("overflow"), source())?;
+    store.begin_run(overflow, input("overflow"), source(), UnixMillis::now())?;
     assert_eq!(len_u64(store.list_pending_runs()?.len()), MAX_PENDING_RUNS);
     Ok(())
 }
@@ -110,11 +112,14 @@ fn test_pending_run_reserves_name_and_request_then_commits_creation_atomically()
     let request = RequestId::new();
     let run = input("pending");
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
-    let original = store.begin_run(request, run.clone(), source())?;
-    assert_eq!(store.begin_run(request, run.clone(), source())?, original);
+    let original = store.begin_run(request, run.clone(), source(), UnixMillis::now())?;
+    assert_eq!(
+        store.begin_run(request, run.clone(), source(), UnixMillis::now())?,
+        original
+    );
     assert!(
         store
-            .begin_run(RequestId::new(), run.clone(), source())
+            .begin_run(RequestId::new(), run.clone(), source(), UnixMillis::now())
             .is_err()
     );
     assert!(
@@ -130,7 +135,11 @@ fn test_pending_run_reserves_name_and_request_then_commits_creation_atomically()
     let mut changed = run.clone();
     changed.launch.pull_policy = PullPolicy::Never;
     assert!(store.replay_create_run(request, &changed).is_err());
-    assert!(store.begin_run(request, changed, source()).is_err());
+    assert!(
+        store
+            .begin_run(request, changed, source(), UnixMillis::now())
+            .is_err()
+    );
     let existing =
         store.create_instance(new_instance(RequestId::new(), spec(&input("existing"))))?;
     assert!(
@@ -175,7 +184,7 @@ fn test_cancellation_is_terminal_and_releases_only_the_waiting_name() -> Result 
     let mut store = testing::store()?;
     let request = RequestId::new();
     let run = input("cancelled");
-    store.begin_run(request, run.clone(), source())?;
+    store.begin_run(request, run.clone(), source(), UnixMillis::now())?;
     let cancelled = store.cancel_run(request)?;
     assert_eq!(cancelled.state, run::State::Cancelled);
     assert_eq!(store.cancel_run(request)?, cancelled);
@@ -184,7 +193,10 @@ fn test_cancellation_is_terminal_and_releases_only_the_waiting_name() -> Result 
             .create_instance(new_instance(request, spec(&run)).run(named(&run)?))
             .is_err()
     );
-    assert_eq!(store.begin_run(request, run.clone(), source())?, cancelled);
+    assert_eq!(
+        store.begin_run(request, run.clone(), source(), UnixMillis::now())?,
+        cancelled
+    );
     assert_eq!(
         store.advance_run(
             request,
@@ -195,7 +207,7 @@ fn test_cancellation_is_terminal_and_releases_only_the_waiting_name() -> Result 
         )?,
         cancelled
     );
-    store.begin_run(RequestId::new(), run, source())?;
+    store.begin_run(RequestId::new(), run, source(), UnixMillis::now())?;
     assert_eq!(store.list_pending_runs()?.len(), 1);
     assert_eq!(store.list_instances()?, []);
     Ok(())
@@ -206,14 +218,17 @@ fn test_failed_run_retries_keep_failure_while_a_new_request_can_reuse_name() -> 
     let mut store = testing::store()?;
     let request = RequestId::new();
     let run = input("failed");
-    store.begin_run(request, run.clone(), source())?;
+    store.begin_run(request, run.clone(), source(), UnixMillis::now())?;
     let failed = store.advance_run(
         request,
         run::State::Failed {
             reason: "source unavailable".to_owned(),
         },
     )?;
-    assert_eq!(store.begin_run(request, run.clone(), source())?, failed);
+    assert_eq!(
+        store.begin_run(request, run.clone(), source(), UnixMillis::now())?,
+        failed
+    );
     assert!(
         store
             .create_instance(new_instance(request, spec(&run)).run(named(&run)?))
@@ -221,7 +236,7 @@ fn test_failed_run_retries_keep_failure_while_a_new_request_can_reuse_name() -> 
     );
     assert!(store.cancel_run(request).is_err());
     let next = RequestId::new();
-    store.begin_run(next, run.clone(), source())?;
+    store.begin_run(next, run.clone(), source(), UnixMillis::now())?;
     let created = store.create_instance(new_instance(next, spec(&run)).run(named(&run)?))?;
     assert!(store.cancel_run(next).is_err());
     assert_eq!(

@@ -422,7 +422,11 @@ fn create(context: &mut Context<'_>, request: CreateRequest) -> Result<Creation>
     }
 
     worker::validate_image(context.root, spec)?;
-    context.create_instance(NewInstance::new(request.request_id, request.spec))
+    context.create_instance(NewInstance::new(
+        request.request_id,
+        request.spec,
+        context.wall,
+    ))
 }
 
 pub(crate) fn start(

@@ -214,6 +214,7 @@ impl ControllerStore {
         template: &Template,
         spec: &InstanceSpec,
         candidates: &[Candidate],
+        now: UnixMillis,
     ) -> Result<NodeId> {
         let tx = self.connection.snapshot()?;
         let workload = find(&tx, workload)?;
@@ -237,6 +238,7 @@ impl ControllerStore {
             },
             spec,
             candidates,
+            now,
         )
     }
 

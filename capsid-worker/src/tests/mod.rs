@@ -49,7 +49,8 @@ impl Controller {
     }
 
     fn create(&mut self, worker: &mut Worker, spec: InstanceSpec) -> Result<Instance> {
-        let request = NewInstance::new(RequestId::new(), spec).on(self.session.node);
+        let request =
+            NewInstance::new(RequestId::new(), spec, UnixMillis::now()).on(self.session.node);
         let instance = self.store.create_instance(request)?.instance;
         self.deliver(worker)?;
         Ok(worker.journal.find_execution_instance(instance.id)?)

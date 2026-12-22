@@ -102,7 +102,8 @@ impl Fixture {
     }
 
     fn start(&mut self, runner: &Runner) -> Result<Instance> {
-        self.store.begin_runner(runner.run_request)?;
+        self.store
+            .begin_runner(runner.run_request, UnixMillis::now())?;
         let intent = self
             .store
             .get_run_intent(runner.run_request)?
@@ -460,9 +461,9 @@ fn test_a_reused_sandbox_makes_room_for_a_project_that_has_less() -> Result {
         manifest: named.manifest.clone(),
         spec: Box::new(spec.clone()),
     };
-    store.begin_run(request, named.run.clone(), source)?;
+    store.begin_run(request, named.run.clone(), source, UnixMillis::now())?;
     store.set_scope(Scope::All);
-    let new = NewInstance::new(request, spec)
+    let new = NewInstance::new(request, spec, UnixMillis::now())
         .run(named)
         .scheduled(slice::from_ref(&worker));
     assert!(store.create_instance(new).is_err());

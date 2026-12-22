@@ -55,6 +55,7 @@ fn test_replica_updates_preserve_siblings_and_removal_cancels_every_pending_laun
             RunSource::Preparation {
                 preparation: PreparationId::new(),
             },
+            UnixMillis::now(),
         )?;
     }
     let failure = State::Failed {
@@ -456,6 +457,7 @@ fn test_removal_cancels_candidate_acquisition_before_a_paused_rollout_can_create
         RunSource::Preparation {
             preparation: PreparationId::new(),
         },
+        UnixMillis::now(),
     )?;
     let source = store.request_revision_source(revision.id)?;
     let state = AcquisitionState::Acquiring {
@@ -662,6 +664,7 @@ fn test_removal_cancels_pending_acquisition_in_the_same_commit_before_reconcilia
         RunSource::Preparation {
             preparation: PreparationId::new(),
         },
+        UnixMillis::now(),
     )?;
     store.remove_workload("web", RequestId::new(), false, UnixMillis::now())?;
     drop(store);

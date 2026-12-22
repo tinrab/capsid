@@ -6,7 +6,7 @@ use capsid_controller::testing;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_image_catalog::ImageCatalog;
-use capsid_model::{InstanceSpec, NodeId, PreparationId, ProjectId, Runtime};
+use capsid_model::{InstanceSpec, NodeId, PreparationId, ProjectId, Runtime, time::UnixMillis};
 use capsid_protocol::ContentDigest;
 use capsid_store::testing::{candidate, image_id, node, valid_name};
 
@@ -173,6 +173,7 @@ fn test_resolved_capacity_wait_survives_restart_without_allocating_attempts() ->
             manifest: ContentDigest::read(b"manifest".as_slice())?,
             spec: Box::new(spec),
         },
+        UnixMillis::now(),
     )?;
     // No worker is online.
     poll(&mut core.context()?, true)?;

@@ -584,6 +584,7 @@ impl ControllerStore {
             Origin::Job {
                 previous: Some(&plan.previous),
             },
+            now,
         )?;
 
         let current = instances::find(&tx, instance)?;

@@ -6,7 +6,7 @@ use rusqlite::Connection;
 
 use crate::controller::{management, placement::ended, volumes};
 
-const NODE_INSTANCES: &str =
+const LIST_WORKER_INSTANCES: &str =
     "SELECT record FROM instances WHERE worker = ?1 AND state <> 'removed'";
 
 // What a worker sets aside for copies into its stopped sandboxes and for the
@@ -28,7 +28,7 @@ pub(crate) fn committed(
     report: &Report,
 ) -> Result<Reservations> {
     let mut committed = set_aside(connection, node, report)?;
-    for instance in records::list::<Instance>(connection, NODE_INSTANCES, [node])? {
+    for instance in records::list::<Instance>(connection, LIST_WORKER_INSTANCES, [node])? {
         let memory_mib = if ended(connection, &instance)? {
             0
         } else {

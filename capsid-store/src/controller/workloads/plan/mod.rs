@@ -1,11 +1,11 @@
 use capsid_database::Result;
 use capsid_model::{
-    ProjectId, RequestId, Valid,
+    RequestId, Valid,
     placement::{Blocked, Rules},
     time::UnixMillis,
     workload::{
         AcquisitionState, Action, Change, DeployPlan, PlannedReplica, Revision, Spec, State,
-        UpdateStrategy, Workload, changed_paths,
+        Workload, changed_paths,
     },
 };
 use capsid_placement::{Candidate, Demand};
@@ -13,7 +13,7 @@ use rusqlite::Connection;
 
 use crate::controller::{
     ControllerStore,
-    placement::{self, Planned},
+    placement::{self, Launches, Planned},
     projects::policy,
     workload_sources,
     workloads::{
@@ -88,7 +88,7 @@ impl ControllerStore {
                 rules: &current.spec.launch.placement,
                 candidates: &candidates,
             };
-            preview.place(&tx, project, &mut replicas)?;
+            preview.place(&tx, &mut replicas, wall)?;
         }
 
         let warnings = warnings(&after);
@@ -159,8 +159,8 @@ impl Preview<'_> {
     fn place(
         &self,
         tx: &Connection,
-        project: ProjectId,
         replicas: &mut [PlannedReplica],
+        now: UnixMillis,
     ) -> Result<()> {
         let launching = replicas
             .iter_mut()
@@ -174,17 +174,14 @@ impl Preview<'_> {
                     .filter(|_| replica.change == Change::Replace)
             })
             .collect::<Vec<_>>();
-        let placed = placement::preview(
-            tx,
-            project,
-            self.workload.id,
-            self.demand,
-            self.rules,
-            &self.revision.mounts,
-            self.candidates,
-            &replacing,
-            self.workload.update.strategy == UpdateStrategy::StopBeforeStart,
-        )?;
+        let launches = Launches {
+            workload: self.workload,
+            demand: self.demand,
+            rules: self.rules,
+            mounts: &self.revision.mounts,
+            replacing: &replacing,
+        };
+        let placed = placement::preview(tx, &launches, self.candidates, now)?;
         for (replica, Planned { choice, preemption }) in launching.into_iter().zip(placed) {
             match choice {
                 Ok(choice) => replica.worker = Some(choice.node),

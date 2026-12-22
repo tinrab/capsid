@@ -53,7 +53,7 @@ pub(crate) fn choose(
         });
         match context
             .store
-            .place_relocation(instance, None, false, &apart)
+            .place_relocation(instance, None, false, &apart, context.wall)
         {
             Err(error) if !error.is_infrastructure() => {}
             placed => return Ok(placed?),
@@ -61,7 +61,7 @@ pub(crate) fn choose(
     }
     Ok(context
         .store
-        .place_relocation(instance, None, false, candidates)?)
+        .place_relocation(instance, None, false, candidates, context.wall)?)
 }
 
 fn label<'a>(candidate: &'a Candidate, key: &str) -> Option<&'a str> {

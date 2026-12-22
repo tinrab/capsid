@@ -466,6 +466,7 @@ fn test_removing_an_instance_that_arrived_asleep_settles_no_attempt_of_another_w
             name: valid_name("arrived"),
             ..created.spec
         },
+        UnixMillis::now(),
     );
     let node = controller.session.node;
     let arrived = controller

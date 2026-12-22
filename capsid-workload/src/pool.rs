@@ -130,7 +130,7 @@ fn poll_member(context: &mut Context<'_>, record: &Pool, mut member: Member) -> 
 }
 
 fn begin(context: &mut Context<'_>, member: &Member) -> Result<()> {
-    match context.store.begin_pool_member(member) {
+    match context.store.begin_pool_member(member, context.wall) {
         // The queue of runs has room again soon.
         Err(error) if error.is_busy() => Ok(()),
         begun => Ok(begun?),

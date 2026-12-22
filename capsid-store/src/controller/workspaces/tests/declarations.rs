@@ -86,7 +86,9 @@ fn test_pending_run_pins_identity_and_cancelled_replay_cannot_retarget_name_reus
     let source = RunSource::Preparation {
         preparation: PreparationId::new(),
     };
-    let accepted = f.store.begin_run(id, run.clone(), source.clone())?;
+    let accepted = f
+        .store
+        .begin_run(id, run.clone(), source.clone(), UnixMillis::now())?;
     assert_eq!(accepted.workspaces[0].workspace, f.workspace.id);
     assert_eq!(f.store.inspect_workspace("shared")?.runs, vec![id]);
     assert!(matches!(
@@ -108,7 +110,7 @@ fn test_pending_run_pins_identity_and_cancelled_replay_cannot_retarget_name_reus
         quota: f.workspace.quota,
     })?;
     assert_ne!(next.id, f.workspace.id);
-    let replay = f.store.begin_run(id, run, source)?;
+    let replay = f.store.begin_run(id, run, source, UnixMillis::now())?;
     assert_eq!(replay.state, run::State::Cancelled);
     assert_eq!(replay.workspaces, accepted.workspaces);
     Ok(())

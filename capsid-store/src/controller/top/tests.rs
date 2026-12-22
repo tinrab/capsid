@@ -32,9 +32,9 @@ fn start(
             manifest: named.manifest.clone(),
             spec: Box::new(spec.clone()),
         };
-        store.begin_run(request, named.run.clone(), source)?;
+        store.begin_run(request, named.run.clone(), source, UnixMillis::now())?;
     }
-    let new = NewInstance::new(request, spec)
+    let new = NewInstance::new(request, spec, UnixMillis::now())
         .run(named)
         .scheduled(slice::from_ref(worker));
     Ok(store.create_instance(new).ok().map(|made| made.instance))

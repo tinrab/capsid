@@ -48,7 +48,11 @@ pub(crate) fn step(context: &mut Context<'_>, record: &mut Relocation) -> Result
         State::Copying => copying(context, record, &instance),
         State::Landing => landing(context, record, &instance),
         State::Returning { reason } => {
-            if let Some(returned) = context.store.return_relocation(record, &reason)? {
+            if let Some(returned) =
+                context
+                    .store
+                    .return_relocation(record, &reason, context.wall)?
+            {
                 *record = returned;
             }
             Ok(())
@@ -139,7 +143,7 @@ fn copy_target(
     let candidates = copy_candidates(context, checkpoint)?;
     Ok(context
         .store
-        .place_relocation(instance, named, awake, &candidates)?)
+        .place_relocation(instance, named, awake, &candidates, context.wall)?)
 }
 
 // Moves a sandbox at rest for somebody who waits for it, to the `named` worker
@@ -195,9 +199,10 @@ fn leave_running(
         return leave_cold(context, record, instance);
     }
 
-    let node = context
-        .store
-        .place_relocation(instance, record.node, true, &candidates)?;
+    let node =
+        context
+            .store
+            .place_relocation(instance, record.node, true, &candidates, context.wall)?;
     let slept = context.store.sleep_instance(
         instance.id,
         record.request_id,
@@ -240,9 +245,10 @@ fn leave_cold(
     }
 
     let candidates = placement_candidates(context.root, context.store)?;
-    let node = context
-        .store
-        .place_relocation(instance, record.node, true, &candidates)?;
+    let node =
+        context
+            .store
+            .place_relocation(instance, record.node, true, &candidates, context.wall)?;
     if !lost {
         context.store.stop_for_relocation(record)?;
     }
@@ -349,9 +355,11 @@ fn copying(context: &mut Context<'_>, record: &mut Relocation, instance: &Instan
         return Ok(());
     }
 
-    *record = context.store.copy_for_relocation(record)?;
+    *record = context.store.copy_for_relocation(record, context.wall)?;
     if context.store.relocation_copied(record)? {
-        *record = context.store.hand_over_relocation(record, &candidates)?;
+        *record = context
+            .store
+            .hand_over_relocation(record, &candidates, context.wall)?;
     } else if context.store.worker_lost(record.from)? && record.checkpoint.is_some() {
         return Err(Error::conflict(
             "its worker was lost before the sandbox was copied",

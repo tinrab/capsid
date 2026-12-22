@@ -116,7 +116,7 @@ impl Fixture {
     }
 
     fn start(&mut self, member: &Member, node: NodeId) -> Result<(Member, Instance)> {
-        self.store.begin_pool_member(member)?;
+        self.store.begin_pool_member(member, UnixMillis::now())?;
         let intent = self
             .store
             .get_run_intent(member.run_request)?
@@ -260,7 +260,9 @@ fn test_pool_retiring_and_leased_members_hold_the_total_capacity_limit() -> Resu
 fn test_a_member_launches_the_pools_pinned_spec_unchanged() -> Result {
     let mut fixture = Fixture::create()?;
     let member = fixture.allocate()?.ok_or("no member")?;
-    fixture.store.begin_pool_member(&member)?;
+    fixture
+        .store
+        .begin_pool_member(&member, UnixMillis::now())?;
     let intent = fixture
         .store
         .get_run_intent(member.run_request)?
@@ -275,7 +277,7 @@ fn test_a_member_launches_the_pools_pinned_spec_unchanged() -> Result {
     assert!(
         fixture
             .store
-            .begin_run(member.run_request, run, intent.source)
+            .begin_run(member.run_request, run, intent.source, UnixMillis::now())
             .is_err()
     );
     Ok(())
@@ -568,7 +570,9 @@ fn test_members_spread_over_the_workers() -> Result {
     let workers = [NodeId::new(), NodeId::new()].map(testing::candidate);
     for _ in 0..4 {
         let member = fixture.allocate()?.ok_or("no member")?;
-        fixture.store.begin_pool_member(&member)?;
+        fixture
+            .store
+            .begin_pool_member(&member, UnixMillis::now())?;
         let intent = fixture
             .store
             .get_run_intent(member.run_request)?

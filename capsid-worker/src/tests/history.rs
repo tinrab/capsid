@@ -54,7 +54,7 @@ impl Fixture {
             ..spec("retained")
         };
         let initial = source
-            .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
+            .create_instance(NewInstance::new(RequestId::new(), spec, UnixMillis::now()).on(node))?
             .instance;
         let first = Attempt {
             id: initial.attempt,

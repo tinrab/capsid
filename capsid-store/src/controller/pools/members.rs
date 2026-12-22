@@ -355,10 +355,10 @@ impl ControllerStore {
         tx.commit()
     }
 
-    pub fn begin_pool_member(&mut self, member: &Member) -> Result<()> {
+    pub fn begin_pool_member(&mut self, member: &Member, now: UnixMillis) -> Result<()> {
         let OwnedLaunch { run, source, .. } = launch_source(&self.connection, member.run_request)?
             .ok_or_else(|| StoreError::missing(Resource::Run, member.run_request.to_string()))?;
-        self.begin_run(member.run_request, run, source)?;
+        self.begin_run(member.run_request, run, source, now)?;
         Ok(())
     }
 

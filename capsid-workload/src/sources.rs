@@ -215,7 +215,8 @@ pub fn launch(
     spec.environment.extend(identity);
     spec.mounts = mounts;
     fault::service_capacity(context.root, request)?;
-    let instance = NewInstance::new(request, spec).run(NamedCreation { run, manifest });
+    let instance =
+        NewInstance::new(request, spec, context.wall).run(NamedCreation { run, manifest });
     if let Some(seed) = seed {
         return seeded(context, revision, replica, instance, seed);
     }
@@ -309,9 +310,13 @@ fn create_volumes(
             return Ok(Launched::Waiting(None));
         };
         let candidates = placement_candidates(context.root, context.store)?;
-        context
-            .store
-            .place_replica(workload.id, &revision.spec, &spec, &candidates)?
+        context.store.place_replica(
+            workload.id,
+            &revision.spec,
+            &spec,
+            &candidates,
+            context.wall,
+        )?
     };
     context.store.create_replica_volumes(
         workload.id,

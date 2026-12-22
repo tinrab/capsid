@@ -467,12 +467,12 @@ fn test_pending_runs_hold_their_place_until_cancelled() -> Result {
             pull_request: RequestId::new(),
         })
     };
-    let first = store.begin_run(RequestId::new(), run("a")?, source("a")?)?;
-    refused(store.begin_run(RequestId::new(), run("b")?, source("b")?))?;
+    let first = store.begin_run(RequestId::new(), run("a")?, source("a")?, UnixMillis::now())?;
+    refused(store.begin_run(RequestId::new(), run("b")?, source("b")?, UnixMillis::now()))?;
     assert_eq!(store.project_usage(team.id)?.instances, 1);
     store.cancel_run(first.request_id)?;
     assert_eq!(store.project_usage(team.id)?.instances, 0);
-    store.begin_run(RequestId::new(), run("b")?, source("b")?)?;
+    store.begin_run(RequestId::new(), run("b")?, source("b")?, UnixMillis::now())?;
     Ok(())
 }
 
@@ -562,7 +562,7 @@ fn test_a_pool_member_runs_in_its_pools_project() -> Result {
     let member = store
         .allocate_pool_member(pool.id, UnixMillis::now())?
         .ok_or("member allocation refused")?;
-    store.begin_pool_member(&member)?;
+    store.begin_pool_member(&member, UnixMillis::now())?;
     let intent = store
         .get_run_intent(member.run_request)?
         .ok_or("missing member intent")?;

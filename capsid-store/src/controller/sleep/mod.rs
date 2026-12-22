@@ -215,7 +215,7 @@ impl ControllerStore {
         }
 
         let admission = placement::admit_node(&self.connection, worker)
-            .and_then(|()| placement::admit_restart(&self.connection, instance, candidates));
+            .and_then(|()| placement::admit_restart(&self.connection, instance, candidates, now));
         Ok(placement::refusal(admission)?.map(|error| error.to_string()))
     }
 

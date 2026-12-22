@@ -239,7 +239,7 @@ async fn probe(path: &OsStr) -> io::Result<()> {
     }))?;
     let node = NodeId::new();
     let instance = store
-        .create_instance(NewInstance::new(RequestId::new(), spec).on(node))
+        .create_instance(NewInstance::new(RequestId::new(), spec, UnixMillis::now()).on(node))
         .map_err(io::Error::other)?
         .instance;
     let grant = store

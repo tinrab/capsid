@@ -442,14 +442,16 @@ fn moved(
         ..record.clone()
     };
     assert!(fixture.store.advance_relocation(&record, &next)?);
-    let next = fixture.store.copy_for_relocation(&next)?;
+    let next = fixture
+        .store
+        .copy_for_relocation(&next, UnixMillis::now())?;
     Workers::run_copies(&mut fixture.store, to)?;
     // Nothing happens to the durable on the way.
     let before = fixture.store.inspect_durable("chat", "room-1")?.durable;
     assert_eq!(fixture.advance(MOVING_MS)?.durable.state, before.state);
     let next = fixture
         .store
-        .hand_over_relocation(&next, &[candidate(to)])?;
+        .hand_over_relocation(&next, &[candidate(to)], UnixMillis::now())?;
     if wake {
         workers.run(&mut fixture.store, to)?;
         assert!(fixture.store.land_relocation(&next)?.is_some());

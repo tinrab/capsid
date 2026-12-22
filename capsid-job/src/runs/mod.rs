@@ -56,7 +56,7 @@ fn try_create(
         )));
     }
 
-    match context.create_instance(NewInstance::new(request, spec).run(input)) {
+    match context.create_instance(NewInstance::new(request, spec, context.wall).run(input)) {
         Ok(creation) => Ok(Attempt::Created(Box::new(creation))),
         Err(error) if error.is_busy() && context.store.get_creation(request)?.is_none() => {
             Ok(Attempt::Waiting(error.blocked()))
@@ -91,9 +91,12 @@ pub fn start(context: &mut Context<'_>, request: RequestId, run: RunSpec) -> Res
     let (image, preparation) = match selection {
         Selection::Ready { preparation, image } => (image, preparation),
         Selection::Pending(source) => {
-            return Ok(RunResponse::Pending(Box::new(
-                context.store.begin_run(request, run, source)?,
-            )));
+            return Ok(RunResponse::Pending(Box::new(context.store.begin_run(
+                request,
+                run,
+                source,
+                context.wall,
+            )?)));
         }
     };
     let mut spec = run.resolve(&image)?;
@@ -107,9 +110,12 @@ pub fn start(context: &mut Context<'_>, request: RequestId, run: RunSpec) -> Res
         Attempt::Waiting(blocked) => blocked,
     };
 
-    context
-        .store
-        .begin_run(request, run, RunSource::Preparation { preparation })?;
+    context.store.begin_run(
+        request,
+        run,
+        RunSource::Preparation { preparation },
+        context.wall,
+    )?;
     let intent = context.store.advance_run(request, waiting(blocked))?;
     Ok(RunResponse::Pending(Box::new(intent)))
 }

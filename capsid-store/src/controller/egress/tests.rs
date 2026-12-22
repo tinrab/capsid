@@ -265,7 +265,7 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
     let source = RunSource::Preparation {
         preparation: PreparationId::new(),
     };
-    store.begin_run(request, run.clone(), source.clone())?;
+    store.begin_run(request, run.clone(), source.clone(), UnixMillis::now())?;
     let declaration: Spec = serde_json::from_value(serde_json::json!({
         "name":"service", "kind":"service", "image":"fixture", "egress":selection
     }))?;
@@ -289,7 +289,7 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
     )?;
     assert_eq!(
         store
-            .begin_run(request, run.clone(), source)?
+            .begin_run(request, run.clone(), source, UnixMillis::now())?
             .run
             .launch
             .egress,
@@ -375,7 +375,8 @@ fn test_missing_or_wrong_kind_policies_cannot_reserve_run_or_workload_intent() -
                 run,
                 RunSource::Preparation {
                     preparation: PreparationId::new()
-                }
+                },
+                UnixMillis::now()
             )
             .is_err()
     );

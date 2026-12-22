@@ -46,7 +46,12 @@ fn test_targeted_run_waits_for_its_worker_and_replays_without_rechecking_capacit
     let source = RunSource::Preparation {
         preparation: PreparationId::new(),
     };
-    store.begin_run(request, named.run.clone(), source.clone())?;
+    store.begin_run(
+        request,
+        named.run.clone(),
+        source.clone(),
+        UnixMillis::now(),
+    )?;
     for _ in 0..2 {
         assert!(matches!(
             store.create_instance(

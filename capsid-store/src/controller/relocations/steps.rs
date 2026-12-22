@@ -170,13 +170,14 @@ fn start(
     record: &Relocation,
     instance: &Instance,
     candidates: &[Candidate],
+    now: UnixMillis,
 ) -> Result<()> {
     let Some(checkpoint) = record.checkpoint else {
         let request = RequestId::derived(record.request_id, "start");
-        return start_again(tx, instance, candidates, request, Origin::Rollout);
+        return start_again(tx, instance, candidates, request, Origin::Rollout, now);
     };
     let checkpoint = checkpoints::find(tx, checkpoint)?;
-    placement::admit_restart(tx, instance, candidates)?;
+    placement::admit_restart(tx, instance, candidates, now)?;
     placement::admit_node(tx, instance.worker)?;
     let request = wake_request(&checkpoint);
     checkpoints::restore_in(tx, home, checkpoint, request, Origin::Rollout)?;
@@ -189,11 +190,9 @@ fn resume(
     home: Option<ProjectId>,
     record: &Relocation,
     instance: &Instance,
+    now: UnixMillis,
 ) -> Result<()> {
-    if !record.wake
-        || lifetime_ended(instance, UnixMillis::now())
-        || failure::lost(tx, instance.worker)?
-    {
+    if !record.wake || lifetime_ended(instance, now) || failure::lost(tx, instance.worker)? {
         return Ok(());
     }
 
@@ -276,6 +275,7 @@ impl ControllerStore {
         named: Option<NodeId>,
         awake: bool,
         candidates: &[Candidate],
+        now: UnixMillis,
     ) -> Result<NodeId> {
         let clearing = departures::clearing(&self.connection, instance.id)?;
         let mut size_mib = 0;
@@ -327,7 +327,7 @@ impl ControllerStore {
         // The volumes are there already.
         if let Some(candidate) = prepared {
             let candidates = slice::from_ref(candidate);
-            match placement::admit_move(&self.connection, instance, 0, awake, candidates) {
+            match placement::admit_move(&self.connection, instance, 0, awake, candidates, now) {
                 Err(error) if !error.is_infrastructure() => waiting = Some(error),
                 placed => return placed,
             }
@@ -338,13 +338,19 @@ impl ControllerStore {
             let saved = instance.saves.latest.map(|save| save.node);
             if let Some(candidate) = able.iter().find(|other| Some(other.node) == saved) {
                 let candidates = slice::from_ref(candidate);
-                match placement::admit_move(&self.connection, instance, size_mib, awake, candidates)
-                {
+                match placement::admit_move(
+                    &self.connection,
+                    instance,
+                    size_mib,
+                    awake,
+                    candidates,
+                    now,
+                ) {
                     Err(error) if !error.is_infrastructure() => {}
                     placed => return placed,
                 }
             }
-            return placement::admit_move(&self.connection, instance, size_mib, awake, &able);
+            return placement::admit_move(&self.connection, instance, size_mib, awake, &able, now);
         }
 
         Err(waiting.unwrap_or_else(|| match named {
@@ -370,13 +376,14 @@ impl ControllerStore {
     }
 
     // Has the target worker copy the checkpoint and the volumes.
-    pub fn copy_for_relocation(&mut self, expected: &Relocation) -> Result<Relocation> {
+    pub fn copy_for_relocation(
+        &mut self,
+        expected: &Relocation,
+        now: UnixMillis,
+    ) -> Result<Relocation> {
         let node = target(expected)?;
         // It may be of no more use since the last sweep.
-        self.advance_standby(
-            &instances::find(&self.connection, expected.instance)?,
-            UnixMillis::now(),
-        )?;
+        self.advance_standby(&instances::find(&self.connection, expected.instance)?, now)?;
         if let Some(record) = self.claim_standby(expected, node)? {
             return Ok(record);
         }
@@ -510,6 +517,7 @@ impl ControllerStore {
         &mut self,
         expected: &Relocation,
         candidates: &[Candidate],
+        now: UnixMillis,
     ) -> Result<Relocation> {
         let node = target(expected)?;
         for (from, _) in copied_volumes(expected)? {
@@ -536,7 +544,7 @@ impl ControllerStore {
 
         update_instance(&tx, &instance)?;
         if record.wake {
-            start(&tx, self.home, &record, &instance, candidates).map_err(|error| {
+            start(&tx, self.home, &record, &instance, candidates, now).map_err(|error| {
                 if error.category() == Category::Busy {
                     StoreError::conflict(format!("worker {node} can't start it any more: {error}"))
                 } else {
@@ -584,6 +592,7 @@ impl ControllerStore {
         &mut self,
         expected: &Relocation,
         reason: &str,
+        now: UnixMillis,
     ) -> Result<Option<Relocation>> {
         let tx = self.connection.write()?;
         let mut record = unchanged(&tx, expected)?;
@@ -647,7 +656,7 @@ impl ControllerStore {
 
         if instance.worker == record.from {
             discard_copies(&tx, &record)?;
-            resume(&tx, self.home, &record, &instance)?;
+            resume(&tx, self.home, &record, &instance, now)?;
         }
 
         record.state = State::Failed {
