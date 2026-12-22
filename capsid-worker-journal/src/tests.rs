@@ -6,12 +6,14 @@ use std::{
 use capsid_core::{Category, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    Attempt, AttemptId, ClusterId, DesiredState, InstanceId, NodeId, ObservedState, OperationId,
-    PendingReason, StartupStage, WorkspaceAttachmentId,
+    Attempt, AttemptId, CheckpointId, ClusterId, DesiredState, InstanceId, Name, NodeId,
+    ObservedState, OperationId, PendingReason, ProjectId, RequestId, StartupStage, VolumeId,
+    VolumeMount, WorkspaceAttachmentId,
     cluster::Role,
     execution::Observation,
     logs::RetainedLog,
     versions,
+    volume::{self, Source, Volume, remote::Snapshot},
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_protocol::{ContentDigest, workspace};
@@ -108,7 +110,7 @@ fn test_an_execution_command_cannot_move_an_instance_to_another_project() -> Res
     f.journal.accept_execution(&f.delivery)?;
     let receipt = f.journal.get_execution_receipt()?;
     f.delivery.command.sequence = NonZeroU64::new(2).ok_or("sequence")?;
-    f.delivery.command.instance.project = capsid_model::ProjectId::new();
+    f.delivery.command.instance.project = ProjectId::new();
     assert!(matches!(
         f.journal.accept_execution(&f.delivery),
         Err(ref error) if error.category() == Category::Conflict
@@ -593,16 +595,76 @@ fn test_an_instance_comes_back_to_a_worker_only_after_that_removed_it() -> Resul
 }
 
 #[test]
+fn test_orders_of_an_attempt_are_taken_after_its_volume_left() -> Result {
+    let mut f = Fixture::create()?;
+    let session = f.delivery.session;
+    let mut volume = Volume {
+        created_by: None,
+        worker: session.node,
+        source: Some(Source::Checkpoint {
+            id: CheckpointId::new(),
+            mount: 0,
+        }),
+        backup: None,
+        backups: None,
+        moving: None,
+        move_error: None,
+        owner: None,
+        spare: false,
+        id: VolumeId::new(),
+        project: ProjectId::DEFAULT,
+        request_id: RequestId::new(),
+        attempt: AttemptId::new(),
+        spec: volume::Spec {
+            name: Name::create("data".to_owned())?,
+            size_mib: 64,
+            uid: 0,
+            gid: 0,
+            filesystem: Default::default(),
+            runtime: Default::default(),
+        },
+        state: volume::State::Creating,
+    };
+    let mut catalogue = Snapshot {
+        protocol: versions::CLUSTER_PROTOCOL,
+        cluster: session.cluster,
+        node: session.node,
+        volumes: vec![volume.clone()],
+    };
+    f.delivery.command.instance.spec.mounts = vec![VolumeMount {
+        volume: volume.id,
+        target: "/data".into(),
+        read_only: false,
+    }];
+    // A new attempt waits for its volume.
+    assert!(f.journal.accept_execution(&f.delivery).is_err());
+    f.journal.accept_volumes(session, &catalogue)?;
+    f.journal.accept_execution(&f.delivery)?;
+
+    volume.state = volume::State::Deleting;
+    catalogue.volumes = vec![volume];
+    f.journal.accept_volumes(session, &catalogue)?;
+    let mut late = f.delivery.clone();
+    late.command.sequence = next(late.command.sequence)?;
+    f.journal.accept_execution(&late)?;
+    let mut removal = late;
+    removal.command.sequence = next(removal.command.sequence)?;
+    removal.command.instance.desired = DesiredState::Absent;
+    f.journal.accept_execution(&removal)?;
+    Ok(())
+}
+
+#[test]
 fn test_a_stopped_instance_takes_a_restored_volume_but_a_running_one_does_not() -> Result {
     let f = Fixture::create()?;
     let mut old = f.delivery.command.instance.clone();
-    old.spec.mounts = vec![capsid_model::VolumeMount {
-        volume: capsid_model::VolumeId::new(),
+    old.spec.mounts = vec![VolumeMount {
+        volume: VolumeId::new(),
         target: "/data".into(),
         read_only: false,
     }];
     let mut incoming = old.clone();
-    incoming.spec.mounts[0].volume = capsid_model::VolumeId::new();
+    incoming.spec.mounts[0].volume = VolumeId::new();
     old.desired = DesiredState::Running;
     assert!(!remapped(&old, &incoming));
     old.desired = DesiredState::Stopped;
