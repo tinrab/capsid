@@ -12,6 +12,7 @@ command in it. `MODEL` selects the model.
     python agents.py answer ANSWERERS
 """
 
+import functools
 import json
 import os
 import sys
@@ -27,21 +28,14 @@ NAMESPACE = uuid.UUID("5d0f3c1e-6a43-4c0e-9b7e-0b8f3f2a6c51")
 MODEL = os.environ.get("MODEL", "claude-haiku-5-5")
 
 
-_model = None
-
-
+@functools.cache
 def model():
     """An ordinary Anthropic client whose requests go through the `model` broker.
 
     The broker adds the real API key on the host; the key given here is a
     placeholder the broker drops.
     """
-    global _model
-    if _model is None:
-        _model = anthropic.Anthropic(
-            base_url=capsid.broker("model"), api_key="brokered"
-        )
-    return _model
+    return anthropic.Anthropic(base_url=capsid.broker("model"), api_key="brokered")
 
 
 def ask(prompt):

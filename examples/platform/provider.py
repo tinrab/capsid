@@ -18,9 +18,7 @@ import time
 from decimal import Decimal
 from pathlib import Path
 
-from capsid.host import Cli
-
-from capsid import CapsidError
+from capsid import CapsidError, Cli
 
 IMAGE = os.environ.get("PLATFORM_IMAGE", "docker.io/library/python:3.14-slim")
 CUSTOMER = Path(__file__).with_name("customer.py")

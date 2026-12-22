@@ -14,7 +14,7 @@ import { Suspense, use } from 'react';
 import { useMDXComponents } from '@/components/mdx';
 import { OpenMenu } from '@/components/open-menu';
 import { baseOptions } from '@/lib/layout.shared';
-import { getPageImageUrl, gitConfig } from '@/lib/shared';
+import { appName, getPageImageUrl, getPageSourceUrl } from '@/lib/shared';
 import { docs, source } from '@/lib/source';
 
 export const Route = createFileRoute('/docs/$')({
@@ -27,7 +27,7 @@ export const Route = createFileRoute('/docs/$')({
   },
   head: ({ loaderData }) => {
     if (!loaderData) return {};
-    const title = `${loaderData.title} | Capsid`;
+    const title = `${loaderData.title} | ${appName}`;
     return {
       meta: [
         { title },
@@ -71,10 +71,7 @@ function Content({ path, markdownUrl }: { path: string; markdownUrl: string }) {
       <DocsDescription>{page.description}</DocsDescription>
       <div className="-mt-4 flex flex-row items-center gap-2 border-b pb-6">
         <MarkdownCopyButton markdownUrl={markdownUrl} />
-        <OpenMenu
-          markdownUrl={markdownUrl}
-          githubUrl={`https://github.com/${gitConfig.user}/${gitConfig.repo}/blob/${gitConfig.branch}/${gitConfig.contentDir}/${encodeURI(path)}`}
-        />
+        <OpenMenu markdownUrl={markdownUrl} githubUrl={getPageSourceUrl(path)} />
       </div>
       <DocsBody>
         <MDX components={useMDXComponents()} />

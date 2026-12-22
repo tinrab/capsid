@@ -1,10 +1,10 @@
 import { createFileRoute, Link } from '@tanstack/react-router';
+import { cn } from 'cn';
 import { DynamicCodeBlock } from 'fumadocs-ui/components/dynamic-codeblock';
 import { HomeLayout } from 'fumadocs-ui/layouts/home';
 import { type KeyboardEvent, useRef, useState } from 'react';
 
 import { Logo } from '@/components/logo';
-import { cn } from '@/lib/cn';
 import { baseOptions } from '@/lib/layout.shared';
 
 export const Route = createFileRoute('/')({

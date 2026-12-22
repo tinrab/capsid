@@ -2,6 +2,8 @@ import { createRootRoute, HeadContent, Outlet, Scripts } from '@tanstack/react-r
 import { RootProvider } from 'fumadocs-ui/provider/tanstack';
 import * as React from 'react';
 
+import { appName } from '@/lib/shared';
+
 import appCss from '@/styles/app.css?url';
 
 export const Route = createRootRoute({
@@ -15,7 +17,7 @@ export const Route = createRootRoute({
         content: 'width=device-width, initial-scale=1',
       },
       {
-        title: 'Capsid',
+        title: appName,
       },
       {
         name: 'description',
