@@ -31,10 +31,10 @@ import signal
 import subprocess
 
 from acceptance_arguments import suite_parser
-from acceptance_http import follow, unused_port
+from acceptance_http import follow, free_endpoint, unused_port
 from acceptance_suite import suite
-from cli_session import CliSession
-from cluster_fixture import free_endpoint
+from cli_session import CliSession, seal_key
+from node_observer import NodeObserver
 
 FILE = """[environment]
 name = "suite"
@@ -73,32 +73,26 @@ MANY = 300
 
 def main():
     args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
-    with suite(
-        args,
-    ) as report:
-        root = report.root
-        state = root / "s"
-        state.mkdir(mode=0o700)
-        key = root / "seal.key"
+    with suite(args) as report:
         edge = unused_port()
         session = CliSession(
-            args.capsid, state, report.directory, args.assets,
+            args.capsid,
+            report.state(),
+            report.directory,
+            args.assets,
             daemon_args=(
-                "--api-listen", free_endpoint(), "--seal-file", key,
-                "--edge", f"127.0.0.1:{edge}",
+                *("--api-listen", free_endpoint()),
+                *("--seal-file", seal_key(args.capsid, report.root / "seal.key")),
+                *("--edge", f"127.0.0.1:{edge}"),
             ),
-        )  # fmt: skip
-        report.defer(session.stop_daemon)
-        subprocess.run(
-            [args.capsid, "keyring", "keygen", "--output", key],
-            capture_output=True,
-            check=True,
-            timeout=10,
         )
+        report.defer(NodeObserver(session).close)
+        report.defer(session.stop_daemon)
+        report.defer(session.remove_everything)
         session.start()
         # Tokens reach the network API, which a cluster names.
         session.initialize_cluster()
-        session.import_image(args.layout, "base", runtime="firecracker")  # fmt: skip
+        session.import_image(args.layout, "base", runtime="firecracker")
         # The service runs the same image from the instance's project.
         session.command("image", "share", "base", "--with", "subtree")
 
@@ -115,16 +109,15 @@ def main():
             "--writable-mib", "32", "--egress", "none", "--network", "team",
             "--private-service", "db:8080", "--entrypoint", "/bin/sh", "base", "--",
             "-c", "mkdir -p /srv && echo team-db > /srv/value && exec /bin/busybox httpd -f -p 8080 -h /srv",
-            timeout=300,
         )  # fmt: skip
-        credentials = root / "developer.json"
+        credentials = report.root / "developer.json"
         session.command(
             "--project", "default", "token", "create", "suite-dev",
             "--role", "developer", "--credentials", credentials,
         )  # fmt: skip
         developer = session.with_credentials(credentials)
 
-        tree = root / "repository"
+        tree = report.root / "repository"
         (tree / "inputs").mkdir(parents=True)
         (tree / "scratch").mkdir()
         (tree / "capsid.toml").write_text(FILE)
@@ -221,7 +214,7 @@ def main():
             "echo $GREETING; /bin/busybox wget -qO- http://db:8080/value",
         )  # fmt: skip
         assert team.stdout == "hello from the team\nteam-db\n", team.stdout
-        report.check("the box reads the teams secret and calls its shared service")
+        report.check("the box reads the team's secret and calls its shared service")
 
         (tree / "new.txt").write_text("pushed\n")
         got = dev("exec", *box, "--", "/bin/sh", "-c", "cat /work/new.txt")
@@ -258,7 +251,7 @@ def main():
         shutil.rmtree(many)
         assert in_box("ls many; cat many/node_modules/own") == "node_modules\nown\n"
         in_box("rm -r many")
-        report.check("a push of many files and their removal keep the boxs own")
+        report.check("a push of many files and their removal keep the box's own")
 
         hello = tree / "hello.txt"
         before = in_box("cat .capsid-version").strip()
@@ -316,7 +309,7 @@ def main():
                 developer.wait(
                     lambda target=target: (
                         developer.execute(
-                            *instance, "sleep", target, expected=None, timeout=150
+                            *instance, "sleep", target, expected=None
                         ).returncode
                         == 0
                     ),
@@ -368,7 +361,7 @@ def main():
         assert "sleeping" in dev("ls").stdout
         seen = visit("/hello.txt", {"Cookie": cookie})
         assert seen == (200, "from the laptop\n"), seen
-        report.check("a request to the boxs url wakes it for a person with a pass")
+        report.check("a request to the box's URL wakes it for a person with a pass")
 
         watch = subprocess.Popen(
             [developer.capsid, "dev", "sync", *box, "--watch"],
@@ -392,7 +385,7 @@ def main():
             arrived = developer.wait(
                 lambda: developer.execute(
                     *instance, "fs", "cat", replica("box")["id"], "/work/watched.txt",
-                    expected=None, timeout=150,
+                    expected=None,
                 ).stdout,
                 60,
                 1,
@@ -423,9 +416,9 @@ def main():
         listed = dev("ls").stdout
         assert "suite-box" in listed and "suite-box/fork-2" in listed, listed
         assert "token suite-dev" in listed, listed
-        dev("down", *box, "--purge", "--yes", timeout=600)
+        dev("down", *box, "--purge", "--yes")
         report.check("an instance lists and purges")
-        dev("prebuild", "--rm", timeout=600, who=session)
+        dev("prebuild", "--rm", who=session)
         report.succeed()
 
 

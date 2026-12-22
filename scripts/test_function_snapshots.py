@@ -13,6 +13,7 @@ import json
 from acceptance_arguments import suite_parser
 from acceptance_suite import suite
 from cli_session import FAILURE, CliSession
+from guest_images import holds_text
 from host_prerequisites import nvidia_driver, runtime
 from node_observer import NodeObserver
 from sdk_project import SdkProject
@@ -118,23 +119,6 @@ if __name__ == "__main__":
 """
 
 
-def holds(directory, needle):
-    """Whether a sealed file under `directory` has `needle` in it.
-
-    The opened copy that a snapshot's clones share is plain on purpose.
-    """
-    for path in sorted(directory.rglob("*")):
-        if not path.is_file() or path.is_symlink() or "opened" in path.parts:
-            continue
-        with path.open("rb") as file:
-            tail = b""
-            while chunk := file.read(1 << 24):
-                if needle in tail + chunk:
-                    return True
-                tail = chunk[-len(needle) :]
-    return False
-
-
 def main():
     parser = suite_parser(
         __doc__, "capsid", "assets", "image", "runtime", "docker-socket"
@@ -214,12 +198,12 @@ def main():
         report.check("later sandboxes start from it with its memory and files")
 
         if args.runtime == "firecracker":
-            token = first["token"].encode()
             snapshots = session.root / "snapshots"
             assert any(snapshots.iterdir()), "no snapshot is stored"
+            # The opened copy that a snapshot's clones share is plain on purpose.
             report.check(
                 "a snapshot after a setup holds no copy of what it read",
-                not holds(snapshots, token),
+                not holds_text(snapshots, first["token"], except_in="opened"),
             )
             opened = list(snapshots.glob("*/opened/memory"))
             report.check(

@@ -1,35 +1,26 @@
 #!/usr/bin/env python3
-"""Exercise named disks through the actual CLI, independent workers, and KVM."""
+"""Named volumes of Firecracker sandboxes on one host: their creation and removal,
+one owner at a time, ownership, eight in one sandbox, and backups."""
 
 import json
 import os
 import uuid
 
 from acceptance_arguments import IDENTITY_LAYOUT, suite_parser
-from acceptance_process import process, wait_until
 from acceptance_suite import suite
 from cli_session import FAILURE, CliSession
+from guest_images import holds_text
+from node_observer import NodeObserver
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "app", "assets")
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "app", "assets").parse_args()
     with suite(args, host_kernel=os.uname().release) as report:
-        root = report.root
+        root = report.state()
         session = CliSession(args.capsid, root, report.directory, args.assets)
+        report.defer(NodeObserver(session).close)
         report.defer(session.stop_daemon)
-
-        @report.defer
-        def remove_instances():
-            if session.running:
-                for instance in session.json("ps"):
-                    session.command("stop", instance["id"])
-                    session.command("rm", instance["id"])
-                for volume in session.json("volume", "ls"):
-                    session.command("volume", "rm", "--yes", volume["id"])
-
-        identities = []
-        report["observed_processes"] = identities
+        report.defer(session.remove_everything)
 
         def create(name, *options, request=None):
             request = request or str(uuid.uuid4())
@@ -67,9 +58,6 @@ def main():
                 (root / "attempts" / instance["attempt"] / "status.json").read_bytes()
             )
             if expected == 0:
-                identities.extend(
-                    [snapshot["supervisor"], snapshot["runtime"]["process"]]
-                )
                 private = root / "instances" / instance["id"] / "private.ext4"
                 assert private.stat().st_blocks * 512 >= 64 * 1024 * 1024
             else:
@@ -78,6 +66,12 @@ def main():
                     snapshot,
                 )
             return instance
+
+        def shell(name, script):
+            return session.command("exec", name, "--", "sh", "-c", script)
+
+        def read(name, path):
+            return session.command("exec", name, "--", "cat", path)
 
         def stop_remove(name):
             session.command("stop", name)
@@ -99,7 +93,7 @@ def main():
         assert len(session.json("volume", "ls")) == 1
         report["allocated_bytes"] = metadata.st_blocks * 512
         report.check(
-            "creation is idempotent and ready disks retain their full physical allocation"
+            "creation is idempotent and a ready volume keeps its full allocation"
         )
 
         for value in [
@@ -136,7 +130,7 @@ def main():
         assert session.json("ps") == []
         assert len(session.json("volume", "ls")) == 1
         report.check(
-            "unsupported sharing host paths escaping targets and capacity fail before workload side effects"
+            "unsupported sharing, host paths, escaping targets, and capacity fail before anything starts"
         )
 
         writer = run("writer", ["volume=data,target=/data"])
@@ -144,18 +138,8 @@ def main():
             session.command("exec", "writer", "--", "/bin/busybox", "ls", "-A", "/data")
             == "lost+found\n"
         )
-        session.command(
-            "exec",
-            "writer",
-            "--",
-            "sh",
-            "-c",
-            "echo persisted > /data/marker; /bin/busybox sync",
-        )
-        assert (
-            session.command("exec", "writer", "--", "cat", "/data/marker")
-            == "persisted\n"
-        )
+        shell("writer", "echo persisted > /data/marker; /bin/busybox sync")
+        assert read("writer", "/data/marker") == "persisted\n"
         parent = json.loads(
             (root / "attempts" / writer["attempt"] / "status.json").read_bytes()
         )["supervisor"]
@@ -170,24 +154,17 @@ def main():
         before_group = group_path.read_bytes()
         assert info("data")["instances"] == [writer["id"]]
         report.check(
-            "empty volume is mounted before launch and shares one owner receipt with the private disk"
+            "an empty volume is mounted before launch and shares one lease record with the private disk"
         )
 
         # The guest formats the volume inside dm-crypt, so the host's file
         # holds neither the marker nor ext4's zeroed first kilobyte.
         probe = f"capsid-plaintext-probe-{uuid.uuid4()}"
-        session.command(
-            "exec",
-            "writer",
-            "--",
-            "sh",
-            "-c",
-            f"echo {probe} > /data/probe; /bin/busybox sync",
-        )
+        shell("writer", f"echo {probe} > /data/probe; /bin/busybox sync")
         assert probe.encode() not in backing.read_bytes()
         with backing.open("rb") as disk:
             assert any(disk.read(4096))
-        report.check("the host holds only the ciphertext of a vm volume")
+        report.check("the host holds only the ciphertext of a VM's volume")
 
         for mode in ("rw", "ro"):
             name = f"competing-{mode}"
@@ -196,13 +173,8 @@ def main():
             )
             assert failed["observed"]["kind"] == "failed", failed["observed"]
             session.command("rm", name)
-        assert (
-            session.command("exec", "writer", "--", "cat", "/data/marker")
-            == "persisted\n"
-        )
-        report.check(
-            "competing writable and read only attachments are rejected before vmm creation"
-        )
+        assert read("writer", "/data/marker") == "persisted\n"
+        report.check("a second sandbox can't mount the volume, writable or read-only")
 
         denied = session.execute("volume", "rm", "--yes", "data", expected=FAILURE)
         assert "referenced" in denied.stderr
@@ -211,60 +183,47 @@ def main():
         session.start()
         assert session.inspect("writer")["attempt"] == writer["attempt"]
         assert group_path.read_bytes() == before_group
-        assert (
-            session.command("exec", "writer", "--", "cat", "/data/marker")
-            == "persisted\n"
+        assert read("writer", "/data/marker") == "persisted\n"
+        report.check(
+            "a daemon that restarts keeps the VM, the volume's owner, and its data"
         )
-        report.check("controller restart preserves the same vm volume owner and data")
 
         session.command("stop", "writer")
         assert (
             "referenced"
             in session.execute("volume", "rm", "--yes", "data", expected=FAILURE).stderr
         )
-        output = root / "download"
+        output = report.root / "download"
         session.command("cp", "writer:/data/marker", output)
         assert output.read_bytes() == b"persisted\n"
         output.write_bytes(b"managed\n")
         session.command("cp", output, "writer:/data/marker")
         session.command("start", "writer")
-        assert (
-            session.command("exec", "writer", "--", "cat", "/data/marker")
-            == "managed\n"
-        )
+        assert read("writer", "/data/marker") == "managed\n"
         assert session.inspect("writer")["id"] == writer["id"]
         stop_remove("writer")
         assert info("data")["instances"] == []
         assert backing.stat().st_ino == metadata.st_ino
         report.check(
-            "stopped references block deletion and management copy and start preserve volume data"
+            "a stopped sandbox still blocks the removal, and cp and start keep the volume's data"
         )
 
         replacement = run("replacement", ["volume=data,target=/data"])
         assert replacement["id"] != writer["id"]
-        assert (
-            session.command("exec", "replacement", "--", "cat", "/data/marker")
-            == "managed\n"
-        )
+        assert read("replacement", "/data/marker") == "managed\n"
         stop_remove("replacement")
-        report.check("instance removal preserves the volume for a replacement instance")
+        report.check("a volume outlives its instance and serves the next one")
 
         run("reader", ["volume=data,target=/data,mode=ro"])
-        assert (
-            session.command("exec", "reader", "--", "cat", "/data/marker")
-            == "managed\n"
-        )
+        assert read("reader", "/data/marker") == "managed\n"
         denied = session.execute(
             "exec", "reader", "--", "sh", "-c", "echo denied > /data/marker", expected=1
         )
         assert "Read-only" in denied.stderr, denied.stderr
-        assert (
-            session.command("exec", "reader", "--", "cat", "/data/marker")
-            == "managed\n"
-        )
+        assert read("reader", "/data/marker") == "managed\n"
         stop_remove("reader")
         report.check(
-            "sole read only attachment reads committed data and rejects writes even as guest root"
+            "a read-only mount reads the data and rejects writes even as guest root"
         )
 
         removal = str(uuid.uuid4())
@@ -289,7 +248,7 @@ def main():
         assert "was removed" in old.stderr
         session.command("volume", "rm", "--yes", "data")
         report.check(
-            "creation and removal tombstones prevent name reuse from retargeting old requests"
+            "an old request sent again doesn't reach a new volume with the same name"
         )
 
         create("owned", "--uid", "1001", "--gid", "1002")
@@ -308,26 +267,19 @@ def main():
             "identity",
         )
         assert (
-            session.command(
-                "exec",
+            shell(
                 "nonroot",
-                "--",
-                "sh",
-                "-c",
                 "id -u; /bin/busybox stat -c %u:%g /workspace/data; echo owned > /workspace/data/marker",
             )
             == "1001\n1001:1002\n"
         )
         session.command("stop", "nonroot")
         session.command("start", "nonroot")
-        assert (
-            session.command("exec", "nonroot", "--", "cat", "/workspace/data/marker")
-            == "owned\n"
-        )
+        assert read("nonroot", "/workspace/data/marker") == "owned\n"
         stop_remove("nonroot")
         session.command("volume", "rm", "--yes", "owned")
         report.check(
-            "explicit numeric volume ownership supports converted nonroot images across restart"
+            "a volume with an owner serves an image without root across a restart"
         )
 
         mounts = []
@@ -335,63 +287,35 @@ def main():
             create(f"disk-{index}")
             mounts.append(f"volume=disk-{index},target=/vol-{index}")
         maximum = run("maximum", mounts, memory=256)
-        session.command(
-            "exec",
+        shell(
             "maximum",
-            "--",
-            "sh",
-            "-c",
             "for i in 0 1 2 3 4 5 6 7; do echo value-$i > /vol-$i/marker; done",
         )
         stop_remove("maximum")
         run("maximum-reader", [mount + ",mode=ro" for mount in mounts], memory=256)
         for index in range(8):
-            assert (
-                session.command(
-                    "exec", "maximum-reader", "--", "cat", f"/vol-{index}/marker"
-                )
-                == f"value-{index}\n"
-            )
+            assert read("maximum-reader", f"/vol-{index}/marker") == f"value-{index}\n"
         stop_remove("maximum-reader")
         report["maximum_attempt"] = maximum["attempt"]
         for index in range(8):
             session.command("volume", "rm", "--yes", f"disk-{index}")
-        report.check(
-            "eight distinct volumes map to their drives and cleanly remount read only after shutdown"
-        )
+        report.check("eight volumes map to their drives and mount again read-only")
 
         create("kept")
         run("writer", ["volume=kept,target=/data"])
-        session.command(
-            "exec",
-            "writer",
-            "--",
-            "sh",
-            "-c",
-            f"echo first > /data/marker; echo {probe} > /data/probe",
-        )
+        shell("writer", f"echo first > /data/marker; echo {probe} > /data/probe")
         backup = session.json("volume", "backup", "create", "kept", "--name", "kept-1")
         assert backup["state"] == {"kind": "ready"}, backup
         assert [item["id"] for item in info("kept")["backups"]] == [backup["id"]]
-        stored = [
-            path
-            for path in (root / "volume-backups" / backup["id"]).rglob("*")
-            if path.is_file()
-        ]
-        assert stored and all(
-            probe.encode() not in path.read_bytes() for path in stored
-        )
+        stored = root / "volume-backups" / backup["id"]
+        assert any(stored.iterdir()) and not holds_text(stored, probe)
         # The guest thawed the volume: it takes writes after the copy.
-        session.command(
-            "exec", "writer", "--", "sh", "-c", "echo second > /data/marker"
-        )
+        shell("writer", "echo second > /data/marker")
         report.check(
-            "a backup of a volume a running guest writes freezes it briefly and holds ciphertext"
+            "a backup of a volume in use holds ciphertext, and the guest writes on"
         )
 
-        copy = session.json(
-            "volume", "create", "copy", "--from-backup", "kept-1", timeout=200
-        )
+        copy = session.json("volume", "create", "copy", "--from-backup", "kept-1")
         assert copy["spec"]["size_mib"] == 32
         assert info("copy")["restored_from"]["id"] == backup["id"]
         run("reader", ["volume=copy,target=/data"])
@@ -407,9 +331,7 @@ def main():
             "volume", "restore", "kept", "--backup", "kept-1", expected=FAILURE
         )
         session.command("stop", "writer")
-        restored = session.json(
-            "volume", "restore", "kept", "--backup", "kept-1", timeout=200
-        )
+        restored = session.json("volume", "restore", "kept", "--backup", "kept-1")
         assert restored["id"] != old
         assert info("kept")["volume"]["id"] == restored["id"]
         session.command("start", "writer")
@@ -417,7 +339,9 @@ def main():
             session.command("exec", "writer", "--", "cat", "/data/marker") == "first\n"
         )
         stop_remove("writer")
-        report.check("a restore replaces a stopped sandbox volume and remaps its mount")
+        report.check(
+            "a restore replaces the volume of a stopped sandbox under its mount"
+        )
 
         session.command(
             "volume",
@@ -446,10 +370,7 @@ def main():
             assert len(ready) <= 2, current
             return len(seen) >= 4 and len(ready) == 2
 
-        try:
-            wait_until(rotated, 60, 0.5)
-        except TimeoutError as error:
-            raise AssertionError(f"scheduled backups did not rotate: {seen}") from error
+        session.wait(rotated, 60, 0.5, description="the rotation of scheduled backups")
         session.command("volume", "backup", "schedule", "kept", "--off")
         assert any(
             item["id"] == backup["id"]
@@ -462,13 +383,14 @@ def main():
             session.command("volume", "backup", "rm", item["id"])
         assert session.json("volume", "backup", "ls") == []
 
-        assert session.json("ps") == []
-        assert session.json("volume", "ls") == []
-        assert not list((root / "attempts").iterdir())
-        assert not list((root / "volumes").iterdir())
-        assert not any(process(identity) for identity in identities)
+        report.check(
+            "everything removed leaves no directory behind",
+            session.json("ps") == []
+            and session.json("volume", "ls") == []
+            and not list((root / "attempts").iterdir())
+            and not list((root / "volumes").iterdir()),
+        )
         report.succeed()
-        print(f"PASS: {len(report.checks)} named-volume checks through real KVM")
 
 
 if __name__ == "__main__":

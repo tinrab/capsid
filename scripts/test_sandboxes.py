@@ -28,6 +28,7 @@ from acceptance_process import stop, wait_until
 from acceptance_suite import suite
 from cli_session import CliSession, vm_directory
 from cluster_fixture import Cluster
+from guest_images import holds_text
 from host_prerequisites import jailed
 from node_observer import NodeObserver
 
@@ -299,21 +300,6 @@ def remember_marker(sandbox):
     return sandbox.fs.read("/root/marker").decode(), holder
 
 
-def holds(directory, marker):
-    """Whether a file under `directory` has `marker` in it."""
-    needle = marker.encode()
-    for path in sorted(directory.rglob("*")):
-        if not path.is_file():
-            continue
-        with path.open("rb") as file:
-            tail = b""
-            while chunk := file.read(1 << 24):
-                if needle in tail + chunk:
-                    return True
-                tail = chunk[-len(needle) :]
-    return False
-
-
 def moves_with_a_volume(cli, nodes, image, report):
     """Move a sandbox with a volume there, back, and there again."""
     cli.output("volume", "create", "work", "--node", nodes[0], "--size", "64MiB")
@@ -497,7 +483,8 @@ def cluster(report, session, cli, args):
     checkpoint = box.checkpoint()
     report.check(
         "a checkpoint's files on its worker hold no copy of the guest's memory or disk",
-        len(marker) == 32 and not holds(first / "checkpoints" / checkpoint.id, marker),
+        len(marker) == 32
+        and not holds_text(first / "checkpoints" / checkpoint.id, marker),
     )
     spread = checkpoint.fork(4, spread=True)
     placed = [fork.inspect()["worker"] for fork in spread]
@@ -521,7 +508,7 @@ def cluster(report, session, cli, args):
     )
     report.check(
         "the controllers' copy of a checkpoint holds no copy of the guest's memory or disk",
-        not holds(controller / "checkpoints" / checkpoint.id, marker),
+        not holds_text(controller / "checkpoints" / checkpoint.id, marker),
     )
     holder.kill()
     box.stop()
@@ -536,7 +523,7 @@ def cluster(report, session, cli, args):
     report.check(
         "a fetched copy of a checkpoint holds no copy of the guest's memory or disk, and the fork has it",
         fetched.is_dir()
-        and not holds(fetched, marker)
+        and not holds_text(fetched, marker)
         and orphan.fs.read("/root/marker").decode() == marker,
     )
     orphan.remove()
@@ -678,7 +665,7 @@ def seals_checkpoints(report, session, box):
     report.check(
         "a checkpoint's files hold no copy of the guest's memory or disk",
         len(marker) == 32
-        and not holds(session.root / "checkpoints" / saved.id, marker),
+        and not holds_text(session.root / "checkpoints" / saved.id, marker),
     )
     copy = session.root / "opened" / saved.id
     report.check(

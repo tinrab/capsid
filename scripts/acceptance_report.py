@@ -93,6 +93,14 @@ class Report(dict):
             if not self.passed and session.running:
                 self.update({key: answer(argv) for key, argv in commands.items()})
 
+    def keep_logs(self, session):
+        """When the suite fails, keep the record and the logs of every instance."""
+
+        @self.defer
+        def save():
+            if not self.passed and session.running:
+                session.save_instances()
+
     def close(self):
         """Run the deferred callbacks and return the tracebacks of those that raised."""
         errors = []

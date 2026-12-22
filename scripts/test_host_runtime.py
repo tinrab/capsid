@@ -24,6 +24,8 @@ from acceptance_arguments import PYTHON_LAYOUT, suite_parser
 from acceptance_http import fetch, unused_port
 from acceptance_suite import suite
 from cli_session import CliSession
+from manifest import write_manifest
+from node_observer import NodeObserver
 
 SYSCTLS = {
     "/proc/sys/kernel/unprivileged_userns_clone": "1",
@@ -57,24 +59,21 @@ def processes():
 
 
 def main():
-    parser = suite_parser(
+    args = suite_parser(
         __doc__, "capsid", "assets", "layout", python_layout=PYTHON_LAYOUT
-    )
-    args = parser.parse_args()
-    # Short enough for the guest channel sockets below the state directory.
+    ).parse_args()
     with suite(args, requires=user_namespaces) as report:
-        root, output = report.root, report.directory
-        state = root / "s"
-        state.mkdir(mode=0o700)
         # The host runtime needs no jailer, so the daemon runs as this user.
         session = CliSession(
             args.capsid,
-            state,
-            output,
+            report.state(),
+            report.directory,
             args.assets,
             default_egress="public",
         )
+        report.defer(NodeObserver(session).close)
         report.defer(session.stop_daemon)
+        report.defer(session.remove_everything)
         port = unused_port()
         dev = ("--project", "dev")
         host = ("--runtime", "host", "--entrypoint", "/bin/sh")
@@ -90,17 +89,7 @@ def main():
             f"{port}-{port}",
         )
         session.command("project", "create", "dev", "--profile", "hosted")
-        session.command(
-            *dev,
-            "image",
-            "import",
-            args.layout,
-            "--name",
-            "base",
-            "--runtime",
-            "host",
-            timeout=300,
-        )
+        session.import_image(args.layout, "base", *dev, runtime="host")
         # A queued run waits only while its client asks again, so the run
         # is sent once more, as the same request, after the restart.
         waited = (
@@ -123,7 +112,7 @@ def main():
         session.stop_daemon()
         session.daemon_args = ("--allow-host-runtime",)
         session.start()
-        session.command(*dev, *waited, timeout=120)
+        session.command(*dev, *waited)
         session.wait(
             lambda: (
                 session.json(*dev, "inspect", "waited")["observed"]["kind"] == "stopped"
@@ -133,26 +122,12 @@ def main():
         )
         session.command(*dev, "rm", "waited")
         report.check("a waiting run starts once a worker offers its runtime")
-        session.command(
-            "image",
-            "import",
-            args.layout,
-            "--name",
-            "base",
-            "--runtime",
-            "host",
-            timeout=300,
-        )
+        session.import_image(args.layout, "base", runtime="host")
         session.refused(
-            "run",
-            *host,
-            "base",
-            "--",
-            "-c",
-            "true",
+            *("run", *host, "base", "--", "-c", "true"),
             contains="capsid project set default --profile",
         )
-        report.check("a project uses it only when its profile lists host")
+        report.check("a project uses it only when its profile lists it")
 
         result = session.execute(
             *dev,
@@ -163,50 +138,22 @@ def main():
             "-c",
             "echo uid=$(id -u) init=$(cat /proc/1/comm); exit 7",
             expected=7,
-            timeout=120,
         )
         assert "uid=0 init=agent" in result.stdout, result.stdout
         report.check(
-            "the agent is pid one and the process sees root and its status returns"
+            "the agent is PID 1, the process sees root, and its status returns"
         )
 
-        session.refused(
-            *dev,
-            "run",
-            *host,
-            "--egress",
-            "none",
-            "base",
-            "--",
-            "-c",
-            "true",
-            contains="use public egress",
-        )
-        session.refused(
-            *dev,
-            "run",
-            *host,
-            "-p",
-            f"{port}:80",
-            "base",
-            "--",
-            "-c",
-            "true",
-            contains=f"80 cannot become {port}",
-        )
-        session.refused(
-            *dev,
-            "run",
-            *host,
-            "--user",
-            "1000",
-            "base",
-            "--",
-            "-c",
-            "true",
-            contains="run the process as user 0",
-        )
-        report.check("it refuses egress policies differing ports and other users")
+        for options, reason in (
+            (("--egress", "none"), "use public egress"),
+            (("-p", f"{port}:80"), f"80 cannot become {port}"),
+            (("--user", "1000"), "run the process as user 0"),
+        ):
+            session.refused(
+                *(*dev, "run", *host, *options, "base", "--", "-c", "true"),
+                contains=reason,
+            )
+        report.check("it refuses egress policies, differing ports, and other users")
 
         session.command(
             *dev,
@@ -225,7 +172,6 @@ def main():
             "echo serving; mkdir -p /www; "
             "[ -f /www/index.html ] || echo first > /www/index.html; "
             f"exec /bin/busybox httpd -f -p {port} -h /www",
-            timeout=120,
         )
         assert fetch(port) == b"first\n"
         # The supervisor persists the log on its next poll after the output.
@@ -256,7 +202,7 @@ def main():
             "echo second > /www/index.html; echo ok",
         )
         assert exec_result.strip() == "ok", exec_result
-        copied = root / "copied.html"
+        copied = report.root / "copied.html"
         session.command(*dev, "cp", "web:/www/index.html", copied)
         assert copied.read_text() == "second\n"
         copied.write_text("third\n")
@@ -269,31 +215,37 @@ def main():
             "web",
             contains="checkpoints and moves take a Firecracker sandbox",
         )
-        session.command(*dev, "stop", "web", timeout=60)
-        session.command(*dev, "start", "web", timeout=120)
+        session.command(*dev, "stop", "web")
+        session.command(*dev, "start", "web")
         assert session.wait(lambda: fetch(port) == b"second\n", 30)
-        report.check("logs exec cp stop and start work and keep the files")
+        report.check("logs, exec, cp, stop, and start work and keep the files")
 
         instance = session.json(*dev, "inspect", "web")["id"]
-        session.command(*dev, "stop", "web", timeout=60)
-        session.command(*dev, "rm", "web", timeout=60)
-        session.wait(lambda: not (state / "instances" / instance).exists(), 30)
+        session.command(*dev, "stop", "web")
+        session.command(*dev, "rm", "web")
+        session.wait(lambda: not (session.root / "instances" / instance).exists(), 30)
         report.check("removal deletes the unpacked root")
 
-        job = root / "job.toml"
-        job.write_text(
-            'name = "once"\nkind = "job"\nimage = "base"\nruntime = "host"\n'
-            'egress = "public"\nentrypoint = "/bin/sh"\n'
-            'argv = ["-c", "echo job-ran; exit 0"]\n'
+        job = write_manifest(
+            report.root,
+            {
+                "name": "once",
+                "kind": "job",
+                "image": "base",
+                "runtime": "host",
+                "egress": "public",
+                "entrypoint": "/bin/sh",
+                "argv": ["-c", "echo job-ran; exit 0"],
+            },
         )
-        deployed = session.json(*dev, "deploy", job, timeout=300)
+        deployed = session.json(*dev, "deploy", job)
         result = deployed["job_submission"]["state"]["result"]
         assert result["outcome"] == {"kind": "code", "value": 0}, deployed
         assert "job-ran" in session.command(*dev, "logs", deployed["instance"]["id"])
         report.check("a job runs to completion")
 
         session.stop_daemon()
-        local = root / "l"
+        local = report.root / "l"
         environment = {**session.environment, "CAPSID_LOCAL_STATE": str(local)}
         environment.pop("CAPSID_EGRESS", None)
 
@@ -314,7 +266,9 @@ def main():
                 env=environment,
                 check=False,
             )
-            (output / f"local-{name}.log").write_text(result.stdout + result.stderr)
+            (report.directory / f"local-{name}.log").write_text(
+                result.stdout + result.stderr
+            )
             return result
 
         run = run_local(
@@ -337,7 +291,7 @@ def main():
         assert not [pid for pid, argv in processes() if str(local) in argv], (
             "the local daemon is still running"
         )
-        report.check("run local runs a layout in a vm and leaves nothing running")
+        report.check("run --local runs a layout in a VM and leaves nothing running")
 
         python = run_local(
             "python",
@@ -353,7 +307,7 @@ def main():
         )
         assert python.returncode == 0, (python.returncode, python.stderr)
         assert "python 3" in python.stdout, python.stdout
-        report.check("run local runs the python layout in the host runtime")
+        report.check("run --local runs the Python layout in the host runtime")
         report.succeed()
 
 

@@ -430,11 +430,7 @@ def main():
         report.defer(session.stop_daemon)
 
         report.defer(session.remove_everything)
-
-        @report.defer
-        def save_instances():
-            if not report.passed and session.running:
-                session.save_instances()
+        report.keep_logs(session)
 
         def fetch_text(path):
             """What the script answers, or None when the request failed."""

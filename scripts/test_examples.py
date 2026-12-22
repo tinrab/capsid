@@ -21,24 +21,21 @@ import re
 import subprocess
 import sys
 import time
+import tomllib
 
-from acceptance_arguments import suite_parser
+from acceptance_arguments import DEFAULT_IMAGE, suite_parser
 from acceptance_http import unused_port
 from acceptance_suite import Blocked, suite
 from acceptance_websocket import Closed, Refused, WebSocket
 from cli_session import CliSession
-from cluster_fixture import free_endpoint, stop_attempts
 from host_prerequisites import prerequisites, runsc
+from manifest import write_manifest
+from node_observer import NodeObserver
 from pretended_gpus import A100, H100, listing, pretend
 from repository import REPO
 
-sys.path.insert(0, str(REPO / "sdk/python"))
-
-from capsid.options import DEFAULT_IMAGE  # noqa: E402
-
 EXAMPLES = REPO / "examples"
 FIXTURES = REPO / "fixtures"
-SERVER = "ghcr.io/ggml-org/llama.cpp:server-cuda"
 
 
 def main():
@@ -51,9 +48,7 @@ def main():
     # The chat rooms run in Firecracker, and the other examples under gVisor.
     requires = prerequisites if args.example in ("rooms", "databases") else runsc
     with suite(args, requires=requires, example=args.example) as report:
-        state = report.root / "s"
-        state.mkdir(mode=0o700)
-        CHECKS[args.example](report, state, args)
+        CHECKS[args.example](report, report.state(), args)
         report.succeed()
 
 
@@ -65,11 +60,20 @@ def create_session(report, state, args, *daemon_args):
         args.assets,
         daemon_args=["--gpu-headroom", "0", *daemon_args],
     )
+    report.defer(NodeObserver(session).close)
     report.defer(session.stop_daemon)
+    report.defer(session.remove_everything)
+    report.keep_logs(session)
+
     return session
 
 
-def python(report, session, program, *arguments, timeout=600, **environment):
+def example(path, **changes):
+    """The manifest of an example, with the fields that `changes` names replaced."""
+    return {**tomllib.loads((EXAMPLES / path).read_text()), **changes}
+
+
+def python(report, session, program, *arguments, **environment):
     """Run an example's program with the CLI of this daemon."""
     wrapper = report.root / "capsid"
     if not wrapper.exists():
@@ -91,7 +95,7 @@ def python(report, session, program, *arguments, timeout=600, **environment):
         },
         capture_output=True,
         text=True,
-        timeout=timeout,
+        timeout=900,
         check=False,
     )
     log = report.directory / f"{program.replace('/', '-')}.log"
@@ -121,19 +125,12 @@ def chat(report, state, args):
         raise Blocked("no GPU of this host can be used under gVisor")
 
     session.command("dataset", "create", "smollm2")
-    session.command(
-        "dataset", "put", "smollm2", FIXTURES / "models/smollm2", timeout=300
+    session.command("dataset", "put", "smollm2", FIXTURES / "models/smollm2")
+    session.import_image(
+        FIXTURES / "oci/llama", "llama", runtime="gvisor", timeout=1800
     )
-    session.command(
-        *("image", "import", "--runtime", "gvisor", "--name", "llama"),
-        FIXTURES / "oci/llama",
-        timeout=1800,
-    )
-    manifest = (EXAMPLES / "chat/chat.toml").read_text()
-    assert SERVER in manifest
-    local = report.root / "chat.toml"
-    local.write_text(manifest.replace(SERVER, "llama"))
-    session.command("deploy", "-d", local)
+    manifest = example("chat/chat.toml", image="llama")
+    session.command("deploy", "-d", write_manifest(report.root, manifest))
     route = session.json(
         *("route", "put", "chat", "--service", "chat", "--port", "8080"),
         *("--wait-timeout", "5m"),
@@ -157,8 +154,7 @@ def chat(report, state, args):
         ]
 
     def ask(question):
-        started = time.monotonic()
-        answer = python(
+        return python(
             report,
             session,
             "chat/chat.py",
@@ -167,7 +163,6 @@ def chat(report, state, args):
             CHAT_URL=f"http://127.0.0.1:{edge}",
             CHAT_HOST=route["host"],
         )
-        return answer, time.monotonic() - started
 
     def used_mib():
         """What the host's driver says is in use, whoever uses it."""
@@ -181,7 +176,7 @@ def chat(report, state, args):
 
     assert not holders()
     before = used_mib()
-    answer, cold = ask("What is the capital of France? Answer in one sentence.")
+    answer = ask("What is the capital of France? Answer in one sentence.")
     report["answer"] = answer
     assert "Paris" in answer, answer
     report.check("the first question starts the model and is answered")
@@ -191,26 +186,19 @@ def chat(report, state, args):
     report["gpu_mib"] = used_mib() - before
     # The weights alone have more than this.
     assert report["gpu_mib"] > 300, log[-2000:]
-    report.check("the model is on the gpu")
-    answer, warm = ask("What is the capital of Italy? Answer in one sentence.")
+    report.check("the model is on the GPU")
+    answer = ask("What is the capital of Italy? Answer in one sentence.")
     assert "Rome" in answer, answer
-    report["seconds"] = {"cold": cold, "warm": warm}
     session.wait(lambda: not holders(), timeout=240)
-    report.check("the gpu is free again when nobody asks")
-    session.command("workload", "rm", "chat")
-    session.wait(lambda: not session.json("ps"), timeout=120)
+    report.check("the GPU is free again when nobody asks")
 
 
 def batch(report, state, args):
     session = create_session(report, state, args)
     session.start()
     session.command("dataset", "create", "potion")
-    session.command("dataset", "put", "potion", FIXTURES / "models/potion", timeout=300)
-    session.command(
-        *("image", "import", "--runtime", "gvisor", "--name", "batch"),
-        FIXTURES / "oci/batch.oci.tar",
-        timeout=600,
-    )
+    session.command("dataset", "put", "potion", FIXTURES / "models/potion")
+    session.import_image(FIXTURES / "oci/batch.oci.tar", "batch", runtime="gvisor")
     output = python(report, session, "batch/batch.py")
     session.wait(lambda: not session.json("ps"), timeout=120)
     found = {
@@ -234,10 +222,7 @@ def platform(report, state, args):
     pretend(state, listing("pretended", [H100, A100]))
     session = create_session(report, state, args)
     session.start()
-    session.command(
-        *("cluster", "init", "--endpoint", free_endpoint()),
-        *("--api-listen", free_endpoint()),
-    )
+    session.initialize_cluster()
     kinds = session.wait(
         lambda: sorted({gpu["kind"] for gpu in session.json("node", "gpus")}),
         timeout=60,
@@ -256,7 +241,7 @@ def platform(report, state, args):
     report["output"] = output.splitlines()
     for name in ("north", "lab", "south"):
         assert f"{name}: trained for 5.0 seconds" in output, output
-    report.check("every customer works with the gpu they bought")
+    report.check("every customer works with the GPU they bought")
     assert re.search(rf"south wants a {h100}: .*{h100}", output), output
     report.check("a customer gets no other kind")
     assert re.search(r"south wants more: .*budget", output), output
@@ -274,43 +259,28 @@ def platform(report, state, args):
 
 def rooms(report, state, args):
     edge = unused_port()
-    report.defer(lambda: stop_attempts(state))
     session = create_session(report, state, args, "--edge", f"127.0.0.1:{edge}")
     session.start()
 
     @report.defer
-    def remove():
-        """Keep the logs of a failed run, and remove what the suite deployed."""
-        if not session.running:
-            return
-        if not report.passed:
-            for instance in session.json("ps", expected=None) or []:
-                logs = session.execute("logs", instance["id"], expected=None)
-                path = report.directory / f"{instance['id']}.log"
-                path.write_text(logs.stdout + logs.stderr)
+    def keep_script_logs():
+        if not report.passed and session.running:
             logs = session.execute("script", "logs", "chat", expected=None)
             (report.directory / "chat.log").write_text(logs.stdout + logs.stderr)
-        session.execute("durable", "class", "rm", "chat-digest", expected=None)
-        session.execute("function", "rm", "chat-summarize", expected=None)
-        for name in ("rooms", "limits"):
-            session.execute("durable", "class", "rm", name, expected=None)
-        session.execute("script", "rm", "chat", expected=None)
 
     # The room keeps messages for two minutes, long enough for the checks
     # before the alarm clears them, and a key sends 10 a minute.
-    example = EXAMPLES / "rooms"
-    settings = (example / "chat/script.toml").read_text()
+    directory = EXAMPLES / "rooms"
+    settings = (directory / "chat/script.toml").read_text()
     assert 'KEEP_SECONDS = "120"' in settings, settings
     assert 'MESSAGES_PER_MINUTE = "10"' in settings, settings
     session.command("pull", DEFAULT_IMAGE, timeout=900)
 
-    session.command("durable", "class", "create", example / "rooms.toml")
-    session.command("durable", "class", "create", example / "limits.toml")
-    deployed = session.json(
-        "script", "deploy", example / "chat", "--timeout", "300s", timeout=360
-    )
+    session.command("durable", "class", "create", directory / "rooms.toml")
+    session.command("durable", "class", "create", directory / "limits.toml")
+    deployed = session.json("script", "deploy", directory / "chat", "--timeout", "300s")
     report.check(
-        "the script and its two classes deploy and capsid runs their host",
+        "the script and its two classes deploy, and Capsid runs their host",
         deployed["state"] == "ready",
     )
     route = session.json("route", "put", "chat", "--durable", "rooms")
@@ -321,10 +291,10 @@ def rooms(report, state, args):
 
     def digest():
         """Run the Python example, and return the counts it prints."""
-        output = python(report, session, "rooms/digest.py", "lobby", timeout=900)
+        output = python(report, session, "rooms/digest.py", "lobby")
         return json.loads(output.strip().splitlines()[-1])
 
-    report.check("the python durable counts nothing in an empty room", digest() == {})
+    report.check("the Python durable counts nothing in an empty room", digest() == {})
 
     def request(method, path, name, body=None):
         """The status and JSON body of a request through the edge."""
@@ -393,7 +363,7 @@ def rooms(report, state, args):
 
     kept = history()
     report.check(
-        "the rooms history comes from its sqlite database",
+        "the room's history comes from its SQLite database",
         [(m["name"], m["text"]) for m in kept]
         == [("ana", "hi"), ("bob", "hello"), ("bob", "still here")],
     )
@@ -411,7 +381,7 @@ def rooms(report, state, args):
     other, _ = request("POST", "/lobby/messages?name=bob", "bob", "my turn")
     report["limit"] = {"statuses": statuses, "refused": answer}
     report.check(
-        "one api key hits its rate limit and another still sends",
+        "one API key hits its rate limit and another still sends",
         10 <= statuses.count(200) <= 11
         and statuses[-1] == refused == 429
         and answer["error"] == "too many messages"
@@ -428,38 +398,19 @@ def rooms(report, state, args):
     counted = digest()
     report["digest"] = counted
     report.check(
-        "a python function reads the room and counts it in a python durable",
+        "a Python function reads the room and counts it in a Python durable",
         counted == expected,
     )
 
     cleared = session.wait(lambda: history() == [], timeout=180)
-    report.check("the rooms alarm deletes the messages it no longer keeps", cleared)
+    report.check("the room's alarm deletes the messages it no longer keeps", cleared)
     report.check(
-        "the python durable keeps its counts after the room deleted the messages",
+        "the Python durable keeps its counts after the room deleted the messages",
         digest() == expected,
     )
 
     ana.close()
     bob.close()
-    session.command("route", "rm", "chat")
-    session.command("key", "rm", "ana")
-    session.command("key", "rm", "bob")
-    session.command("durable", "rm", "--yes", "chat-digest/lobby")
-    session.wait(
-        lambda: (
-            session.execute(
-                "durable", "class", "rm", "chat-digest", expected=None
-            ).returncode
-            == 0
-        ),
-        timeout=120,
-    )
-    session.command("function", "rm", "chat-summarize")
-    session.command("durable", "class", "rm", "rooms")
-    session.command("durable", "class", "rm", "limits")
-    session.command("script", "rm", "chat", timeout=60)
-    session.wait(lambda: session.json("ps") == [], timeout=180)
-    report.check("nothing is left running")
 
 
 # Sends one HTTP request from inside a replica and prints its status and body.
@@ -476,38 +427,18 @@ except urllib.error.HTTPError as error:
     print(error.read().decode())
 """
 
-UNSET_NETWORK = "00000000-0000-0000-0000-000000000000"
+# The suite sees trims without many writes.
+SNAPSHOT_EVERY = "10"
 
 
 def databases(report, state, args):
-    report.defer(lambda: stop_attempts(state))
     session = create_session(report, state, args)
-    session.start()
-
-    @report.defer
-    def keep_logs():
-        """Keep the replicas' logs and the workloads of a failed run."""
-        if report.passed or not session.running:
-            return
-        for name in ("kv", "sql", "sql-copy"):
-            inspected = session.execute(
-                "--json", "workload", "inspect", name, expected=None
-            )
-            path = report.directory / f"{name}.json"
-            path.write_text(inspected.stdout + inspected.stderr)
-        for instance in session.json("ps", expected=None) or []:
-            logs = session.execute("logs", instance["id"], expected=None)
-            path = report.directory / f"{instance['id']}.log"
-            path.write_text(logs.stdout + logs.stderr)
-
-    session.command(
-        "image",
-        "import",
-        "--name",
-        "database-examples",
-        FIXTURES / "oci/database.oci.tar",
-        timeout=600,
+    report.diagnose(
+        session,
+        {name: ("workload", "inspect", name) for name in ("kv", "sql", "sql-copy")},
     )
+    session.start()
+    session.import_image(FIXTURES / "oci/database.oci.tar", "database-examples")
     for name in ("kv", "sql"):
         session.command("ledger", "create", name)
     store = session.json(
@@ -516,21 +447,16 @@ def databases(report, state, args):
         "store",
         *("--service", "kv:8080", "--ordinals", "kv=3", "--holder", "kv=kv"),
         *("--service", "sql:8080", "--ordinals", "sql=3", "--holder", "sql=sql"),
-        timeout=300,
     )
 
-    def deploy(name, manifest):
-        path = report.root / f"{name}.toml"
-        path.write_text(manifest)
-        session.command("deploy", path, "-d", timeout=300)
+    def deploy(manifest, network):
+        manifest["private_network"]["network"] = network["id"]
+        path = write_manifest(report.root, manifest)
+        session.command("deploy", path, "-d")
 
-    # Snapshots every 10 entries, so the suite sees trims without many writes.
     for name in ("kv", "sql"):
-        manifest = (EXAMPLES / f"databases/{name}.toml").read_text()
-        manifest = manifest.replace(UNSET_NETWORK, store["id"])
-        deploy(
-            name, manifest + f'\n[environment]\n{name.upper()}_SNAPSHOT_EVERY = "10"\n'
-        )
+        environment = {f"{name.upper()}_SNAPSHOT_EVERY": SNAPSHOT_EVERY}
+        deploy(example(f"databases/{name}.toml", environment=environment), store)
 
     def running(name, count=3):
         live = {}
@@ -545,19 +471,19 @@ def databases(report, state, args):
         argv = ["python", "-c", CLIENT, method, f"http://localhost:8080{path}"]
         if body is not None:
             argv.append(body if isinstance(body, str) else json.dumps(body))
-        result = session.execute("exec", instance, "--", *argv, timeout=300)
+        result = session.execute("exec", instance, "--", *argv)
         status, _, text = result.stdout.partition("\n")
         return int(status), text.strip()
 
     def write(instance, method, path, body):
         """A write, sent again while no replica holds the ledger or the holder
         name hasn't followed the holder yet."""
-        deadline = time.monotonic() + 60
-        while True:
-            status, text = call(instance, method, path, body)
-            if status != 503 or time.monotonic() > deadline:
-                return status, text
-            time.sleep(1)
+
+        def sent():
+            answer = call(instance, method, path, body)
+            return None if answer[0] == 503 else answer
+
+        return session.wait(sent, 60, 1, description="a holder that takes writes")
 
     def holder(live):
         roles = {o: call(i, "GET", "/role")[1] for o, i in live.items()}
@@ -585,7 +511,7 @@ def databases(report, state, args):
             expected[key], last = key, max(last, int(index))
     dumps = [json.loads(call(i, "GET", f"/?index={last}")[1]) for i in kv.values()]
     report.check(
-        "kv writes through each replica are read with their index from every replica",
+        "KV writes through each replica are read with their index from every replica",
         all(dump == expected for dump in dumps),
     )
 
@@ -608,7 +534,7 @@ def databases(report, state, args):
     index = execute(sql[2], ["UPDATE t SET v = 'late' WHERE k = 's0-0'", []])
     everywhere = [rows(instance, index) for instance in sql.values()]
     report.check(
-        "sql copies of one file answer the same rows on every replica",
+        "SQL copies of one file answer the same rows on every replica",
         len(everywhere[0]) == 18
         and all(found == everywhere[0] for found in everywhere),
     )
@@ -631,7 +557,6 @@ def databases(report, state, args):
         "--",
         *("python", "-c", CLIENT, "POST", "http://localhost:8080/crash"),
         expected=None,
-        timeout=300,
     )
     session.wait(
         lambda: session.json("ledger", "tail", "sql")["epoch"] > epoch,
@@ -649,9 +574,9 @@ def databases(report, state, args):
     # The highest ordinal stops after it hands over, and comes back on an
     # empty disk, from the snapshot and the entries after it.
     started = time.monotonic()
-    session.command("scale", "sql", "--replicas", "2", timeout=300)
+    session.command("scale", "sql", "--replicas", "2")
     handed = time.monotonic() - started
-    session.command("scale", "sql", "--replicas", "3", timeout=300)
+    session.command("scale", "sql", "--replicas", "3")
     sql = session.wait(lambda: running("sql"), timeout=600, description="sql again")
     report.check(
         "a replica hands over before it stops and one starts again from the snapshot",
@@ -668,18 +593,16 @@ def databases(report, state, args):
         "create",
         "preview",
         *("--service", "sql:8080", "--ordinals", "sql=1", "--holder", "sql=sql-copy"),
-        timeout=300,
     )
-    manifest = (EXAMPLES / "databases/sql.toml").read_text()
-    for old, new in (
-        ('name = "sql"', 'name = "sql-copy"'),
-        ("replicas = 3", "replicas = 1"),
-        ('name = "sql", access', 'name = "sql-copy", access'),
-        ('ledger = "sql"', 'ledger = "sql-copy"'),
-        (UNSET_NETWORK, preview["id"]),
-    ):
-        manifest = manifest.replace(old, new)
-    deploy("sql-copy", manifest + '\n[environment]\nSQL_LEDGER = "sql-copy"\n')
+    manifest = example(
+        "databases/sql.toml",
+        name="sql-copy",
+        replicas=1,
+        ledgers=[{"name": "sql-copy", "access": "append"}],
+        environment={"SQL_LEDGER": "sql-copy"},
+    )
+    manifest["disruption"]["ledger"] = "sql-copy"
+    deploy(manifest, preview)
     copy = session.wait(
         lambda: running("sql-copy", 1), timeout=600, description="the copy"
     )
@@ -687,9 +610,6 @@ def databases(report, state, args):
         "a fork at an index is served by a second workload",
         rows(copy[0], fork_at) == before_fork,
     )
-    for name in ("sql-copy", "sql", "kv"):
-        session.command("workload", "rm", name, timeout=300)
-    session.wait(lambda: session.json("ps") == [], timeout=300)
 
 
 CHECKS = {

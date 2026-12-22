@@ -5,9 +5,9 @@ results runs post back."""
 import json
 
 from acceptance_arguments import suite_parser
-from acceptance_process import terminal
 from acceptance_suite import suite
 from cli_session import CliSession
+from node_observer import NodeObserver
 from registry_fixture import RegistryFixture
 
 RESOURCES = ["--memory-mib", "128", "--writable-mib", "64", "--egress", "none"]
@@ -21,31 +21,27 @@ POST = (
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout")
-    args = parser.parse_args()
-    with suite(
-        args,
-    ) as report:
-        root = report.root
+    args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
+    with suite(args) as report:
         registry = RegistryFixture(args.layout)
         report.defer(registry.close)
         session = CliSession(
             args.capsid,
-            root,
+            report.state(),
             report.directory,
             args.assets,
             daemon_args=["--registry-http-loopback", registry.authority],
         )
+        report.defer(NodeObserver(session).close)
         report.defer(session.stop_daemon)
+        report.defer(session.remove_everything)
 
         def run(*argv, expected=0):
-            return session.execute(
-                "run", "--rm", *RESOURCES, *argv, expected=expected, timeout=180
-            )
+            return session.execute("run", "--rm", *RESOURCES, *argv, expected=expected)
 
         session.start()
         session.import_image(args.layout, "hello")
-        project = root / "project"
+        project = report.root / "project"
         (project / "lib").mkdir(parents=True)
         (project / "lib/data.txt").write_text("first\n")
         (project / "run.sh").write_text("cat /app/lib/data.txt\n")
@@ -90,7 +86,7 @@ def main():
         )
 
         reference = f"{registry.authority}/team/code:v1"
-        pushed = session.json("bundle", "push", first["id"], reference, timeout=120)
+        pushed = session.json("bundle", "push", first["id"], reference)
         manifest = json.loads(registry.blobs[pushed["manifest"]])
         report["pushed_manifest"] = manifest
         report.check(
@@ -100,13 +96,13 @@ def main():
             and [layer["digest"] for layer in manifest["layers"]] == [first["id"]],
         )
         session.command("bundle", "rm", first["id"])
-        pulled = session.json("bundle", "pull", reference, timeout=120)
+        pulled = session.json("bundle", "pull", reference)
         result = run("--bundle", f"{pulled['id']}:/app", *SHELL, "sh /app/run.sh")
         report.check(
             "a bundle pulled back after removal keeps its ID and content",
             pulled["id"] == first["id"] and "first" in result.stdout,
         )
-        image = session.execute("pull", reference, expected=None, timeout=120)
+        image = session.execute("pull", reference, expected=None)
         report["image_pull_of_bundle"] = image.stdout + image.stderr
         report.check(
             "an image pull of a bundle names the command that takes it",
@@ -132,29 +128,22 @@ def main():
             *RESOURCES,
             *SHELL,
             "printf 'answer 42' > /tmp/out; " + POST.format(source="/tmp/out"),
-            timeout=180,
         )
-        posted = session.execute("result", "poster", timeout=60)
+        posted = session.execute("result", "poster")
         report.check(
             "a run posts a result that outlives its process",
             posted.stdout == "answer 42",
         )
         first_attempt = session.inspect("poster")["attempt"]
-        posted = session.execute(
-            "result", "poster", "--attempt", first_attempt, timeout=60
-        )
+        posted = session.execute("result", "poster", "--attempt", first_attempt)
         report.check("a result is read by attempt", posted.stdout == "answer 42")
-        session.command("rm", "poster", timeout=60)
 
-        session.command(
-            "run", "--name", "silent", *RESOURCES, *SHELL, "true", timeout=180
-        )
-        silent = session.execute("result", "silent", expected=None, timeout=60)
+        session.command("run", "--name", "silent", *RESOURCES, *SHELL, "true")
+        silent = session.execute("result", "silent", expected=None)
         report.check(
             "an attempt that posted nothing has no result",
             silent.returncode != 0 and "posted no result" in silent.stderr,
         )
-        session.command("rm", "silent", timeout=60)
 
         large = session.execute(
             "run",
@@ -165,24 +154,19 @@ def main():
             "/bin/busybox yes | /bin/busybox head -c 1048577 > /tmp/out; "
             + POST.format(source="/tmp/out"),
             expected=None,
-            timeout=180,
         )
-        refused = session.execute("result", "large", expected=None, timeout=60)
+        refused = session.execute("result", "large", expected=None)
         report.check(
             "results above 1 MiB are refused",
             large.returncode != 0 and refused.returncode != 0,
         )
-        session.command("rm", "large", timeout=60)
 
-        oversized = root / "oversized"
+        oversized = report.root / "oversized"
         oversized.mkdir()
         with (oversized / "blob").open("wb") as blob:
             blob.truncate(65 * 1024 * 1024)
-        result = session.execute(
-            "bundle", "import", oversized, expected=None, timeout=180
-        )
+        result = session.execute("bundle", "import", oversized, expected=None)
         report.check("bundles above 64 MiB are refused", result.returncode != 0)
-        session.wait(lambda: terminal(root), 60)
         report.succeed()
 
 

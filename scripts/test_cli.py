@@ -1,115 +1,54 @@
 #!/usr/bin/env python3
-"""Drive the real local CLI, daemon, supervisor, and application VM together."""
+"""One sandbox through the CLI on one host, and what a lost response, a daemon that
+restarts, and a VMM that is killed do to it."""
 
 import json
 import os
 import select
-import shutil
 import signal
 import subprocess
-import sys
-import traceback
 import uuid
 
 from acceptance_arguments import APP_READINESS, suite_parser
-from acceptance_process import process, terminate_owned
+from acceptance_process import stop, terminate_owned
 from acceptance_suite import suite
 from cli_session import CliSession
 from guest_images import digest
-from host_prerequisites import jailed
 from node_observer import NodeObserver
-from repository import REPO
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "app", "assets")
-    parser.add_argument("--readiness-file")
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "app", "assets").parse_args()
     with suite(
-        args,
-        host_kernel=os.uname().release,
-        app_sha256=digest(args.app),
-        observer_sha256=digest(REPO / "scripts/node_observer.py"),
+        args, host_kernel=os.uname().release, app_sha256=digest(args.app)
     ) as report:
-        root = report.root
-        session = CliSession(
-            args.capsid,
-            root,
-            report.directory,
-            guest_assets=args.assets,
-        )
+        root = report.state()
+        session = CliSession(args.capsid, root, report.directory, args.assets)
         socket_path = session.socket_path
         command, wait, inspect = session.command, session.wait, session.inspect
-        start, stop_daemon = session.start, session.stop_daemon
-        observer = NodeObserver(session)
+        report.defer(NodeObserver(session).close)
+        report.defer(session.stop_daemon)
+        report.defer(session.remove_everything)
+        report.keep_logs(session)
 
-        @report.defer
-        def stop_observer():
-            observed = observer.stop()
-            report["observed_processes"] = observed
-            if any(process(record) for record in observed):
-                raise RuntimeError("recorded lifecycle process remains live")
+        def running(name, *options):
+            """The arguments that run the application as `name`."""
+            return [
+                *("run", "-d", "--name", name, "fixture", "--memory-mib", 128),
+                *("--writable-mib", 64, *options, *APP_READINESS),
+            ]
 
-        report.defer(stop_daemon)
-
-        @report.defer
-        def remove_instances():
-            if not session.running:
-                raise RuntimeError("the daemon exited before cleanup")
-            for instance in session.json("ps"):
-                try:
-                    command("stop", instance["id"])
-                    command("rm", instance["id"])
-                except Exception as error:
-                    print(
-                        f"cleanup pending for {instance['id']}: {error}",
-                        file=sys.stderr,
-                    )
-            if leftovers := session.json("ps"):
-                raise RuntimeError(f"instances outlived the suite: {leftovers}")
-
-        @report.defer
-        def keep_attempts():
-            for directory in (root / "attempts").glob("*"):
-                destination = report.directory / directory.name
-                destination.mkdir(exist_ok=True, mode=0o700)
-                for name in ("status.json", "application-log.json", "serial-log.json"):
-                    source = directory / name
-                    if source.exists():
-                        shutil.copyfile(source, destination / name)
-
-        readiness = (
-            ("--readiness-file", args.readiness_file)
-            if args.readiness_file
-            else APP_READINESS
-        )
-
-        start()
+        session.start()
         session.import_image(args.app, "fixture")
         assert socket_path.stat().st_mode & 0o777 == 0o600
-        report.check("protected api socket")
-        request = str(uuid.uuid4())
-        command(
-            "run",
-            "-d",
-            "--name",
-            "hello",
-            "fixture",
-            "--memory-mib",
-            128,
-            "--writable-mib",
-            64,
-            "--request-id",
-            request,
-            *readiness,
-        )
+        report.check("only the daemon's user reaches the API socket")
+        command(*running("hello"))
         first = inspect("hello")
         wait(lambda: inspect("hello")["observed"].get("application_ready", False))
         assert command("exec", "hello", "--", "echo", "works") == "works\n"
         assert "CAPSID_APP_READY" in command("logs", "hello")
         wait(lambda: "CAPSID_AGENT_READY" in command("logs", "hello", "--serial"))
-        for name in ("image_import", "run", "inspect", "exec", "logs"):
-            report.check(name)
+        report.check("an imported image runs and answers exec, inspect, and logs")
 
         follower = subprocess.Popen(
             [str(session.capsid), "--socket", str(socket_path), "logs", "-f", "hello"],
@@ -126,33 +65,17 @@ def main():
             follower.send_signal(signal.SIGINT)
             assert follower.wait(timeout=5) == 0
         finally:
-            if follower.poll() is None:
-                follower.kill()
-                follower.wait(timeout=5)
+            stop(follower)
         assert (
             command("exec", "hello", "--", "echo", "still-running") == "still-running\n"
         )
-        report.check("log follower disconnect preserves execution")
+        report.check("a follower of the logs leaves the sandbox running")
 
         # Drop a creation response by killing the CLI once the instance exists,
         # then retry it through the CLI using the same request identity.
-        lost_request = str(uuid.uuid4())
-        lost_run = [
-            "run",
-            "-d",
-            "--name",
-            "lost",
-            "fixture",
-            "--memory-mib",
-            "128",
-            "--writable-mib",
-            "64",
-            "--request-id",
-            lost_request,
-            *readiness,
-        ]
+        lost_run = running("lost", "--request-id", str(uuid.uuid4()))
         dropped = subprocess.Popen(
-            [str(session.capsid), "--socket", str(socket_path), *lost_run],
+            [str(session.capsid), "--socket", str(socket_path), *map(str, lost_run)],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             env=session.environment,
@@ -174,7 +97,7 @@ def main():
         command(*lost_run)
         assert inspect("lost")["attempt"] == lost["attempt"]
         assert len(session.json("ps")) == 2
-        report.check("lost create response deduplication")
+        report.check("a creation sent again finds the sandbox of the first one")
 
         exec_id = str(uuid.uuid4())
         argv = [
@@ -190,7 +113,7 @@ def main():
         assert command(*argv, expected=7) == "captured\n"
         assert command(*argv, expected=7) == "captured\n"
         assert command("exec", "hello", "--", "cat", "/state/events") == "once\n"
-        report.check("exec request deduplication")
+        report.check("a command sent again answers without running twice")
 
         lost_exec_id = str(uuid.uuid4())
         lost_exec_argv = [
@@ -227,19 +150,19 @@ def main():
             == "recovered\n"
         )
         assert command("exec", "hello", "--", "cat", "/state/lost-exec") == "once\n"
-        report.check("lost exec response deduplication")
+        report.check("a command whose client left answers the next one")
 
         snapshot_path = root / "attempts" / first["attempt"] / "status.json"
         before = json.loads(snapshot_path.read_text())
-        stop_daemon()
-        start()
+        session.stop_daemon()
+        session.start()
         after = wait(lambda: inspect("hello"))
         assert after["attempt"] == first["attempt"]
         assert (
             json.loads(snapshot_path.read_text())["supervisor"] == before["supervisor"]
         )
         assert command("exec", "hello", "--", "echo", "survived") == "survived\n"
-        report.check("worker restart preserves vm")
+        report.check("a daemon that restarts keeps the VM")
 
         crashed = inspect("lost")
         crash_snapshot = json.loads(
@@ -256,7 +179,7 @@ def main():
             )
         )
         assert unknown["attempt"] == crashed["attempt"]
-        report.check("vmm crash reports unknown without restart")
+        report.check("a VMM that is killed leaves an unknown sandbox, not a new one")
 
         for name in ("hello", "lost"):
             command("stop", name)
@@ -267,13 +190,7 @@ def main():
         assert session.json("ps") == []
         assert not list((root / "attempts").iterdir())
         assert not list((root / "instances").iterdir())
-        for name in (
-            "stop",
-            "retained_logs_after_exit",
-            "remove",
-            "owned_resource_cleanup",
-        ):
-            report.check(name)
+        report.check("a stopped sandbox keeps its logs and removal leaves nothing")
         command(
             "run",
             "--name",
@@ -293,24 +210,9 @@ def main():
         command("rm", "finite")
         assert not list((root / "attempts").iterdir())
         assert not list((root / "instances").iterdir())
-        report.check("foreground application exit code")
-        print(
-            "PASS "
-            + ("JAILED" if jailed() else "CONFINED")
-            + ": full CLI workflow and worker recovery"
-        )
+        report.check("a foreground run exits with the application's code")
         report.succeed()
 
 
 if __name__ == "__main__":
-
-    def interrupted(signum, _frame):
-        raise KeyboardInterrupt(f"signal {signum}")
-
-    signal.signal(signal.SIGTERM, interrupted)
-    try:
-        main()
-    except (Exception, KeyboardInterrupt) as error:
-        traceback.print_exc()
-        print(f"FAIL: {error}", file=sys.stderr)
-        sys.exit(1)
+    main()

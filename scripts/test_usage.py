@@ -13,44 +13,26 @@ import time
 from acceptance_arguments import suite_parser
 from acceptance_suite import suite
 from cli_session import CliSession
+from node_observer import NodeObserver
 
 # The controller samples once a minute; allow one sample and some scheduling.
 TOLERANCE_SECONDS = 75
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "app", "assets")
-    args = parser.parse_args()
-    with suite(
-        args,
-    ) as report:
-        root = report.root
-        session = CliSession(
-            args.capsid,
-            root,
-            report.directory,
-            guest_assets=args.assets,
-        )
+    args = suite_parser(__doc__, "capsid", "app", "assets").parse_args()
+    with suite(args) as report:
+        session = CliSession(args.capsid, report.state(), report.directory, args.assets)
+        report.defer(NodeObserver(session).close)
         report.defer(session.stop_daemon)
-
-        @report.defer
-        def remove_instances():
-            if session.running:
-                for instance in session.json("--all-projects", "ps"):
-                    session.command("--all-projects", "stop", instance["id"])
-                    session.command("--all-projects", "rm", instance["id"])
-                session.wait(lambda: not session.json("--all-projects", "ps"), 60)
+        report.defer(session.remove_everything)
 
         metered = ("--project", "metered")
 
-        # Each check runs the CLI, so poll once a second rather than at the
-        # session's default rate.
         def observed(kind):
-            time.sleep(1)
             return session.json(*metered, "inspect", "app")["observed"]["kind"] == kind
 
         def used(meter):
-            time.sleep(1)
             totals = session.json(*metered, "usage")
             return sum(t["milli"] for t in totals if t["meter"] == meter) / 1000
 
@@ -77,11 +59,10 @@ def main():
             128,
             "--writable-mib",
             64,
-            timeout=300,
         )
-        session.wait(lambda: observed("running"), 120)
+        session.wait(lambda: observed("running"), 120, 1)
         started = time.monotonic()
-        session.wait(lambda: used("instance_seconds") >= 120, 300)
+        session.wait(lambda: used("instance_seconds") >= 120, 300, 1)
         elapsed = time.monotonic() - started
         seconds = used("instance_seconds")
         assert abs(seconds - elapsed) <= TOLERANCE_SECONDS, (seconds, elapsed)
@@ -113,11 +94,9 @@ def main():
             "--",
             "/bin/true",
             expected=None,
-            timeout=300,
         )
 
         def tagged():
-            time.sleep(1)
             totals = session.json(*metered, "usage", "--by", "tag", "--tag", "team")
             return [
                 total
@@ -125,18 +104,17 @@ def main():
                 if total.get("name") == "red" and total["meter"] == "instance_seconds"
             ]
 
-        session.wait(tagged, 30)
-        (short,) = tagged()
+        (short,) = session.wait(tagged, 30, 1)
         assert 0 < short["milli"] < 30_000, short
         assert abs(float(short["cost"]) - 2 * short["milli"] / 1000) < 1e-6, short
-        report.check("a short instance is billed by its tag and the projects price")
+        report.check("a short instance is billed by its tag and the project's price")
 
         export = session.json("usage", "export")
         assert {"buckets", "closed_before", "next"} <= export.keys(), export
         samples = session.metrics()
         assert samples['capsid_instances{project="metered",state="running"}'] == 1
-        used = 'capsid_usage_total{project="metered",meter="instance_seconds"}'
-        assert samples[used] > 0, samples
+        metric = 'capsid_usage_total{project="metered",meter="instance_seconds"}'
+        assert samples[metric] > 0, samples
         assert 1 in {
             value
             for name, value in samples.items()
@@ -170,16 +148,12 @@ def main():
         )
 
         def suspended():
-            time.sleep(1)
             project = session.json("project", "inspect", "metered")["project"]
             return project.get("suspension")
 
-        session.wait(suspended, 150)
-        suspension = session.json("project", "inspect", "metered")["project"][
-            "suspension"
-        ]
+        suspension = session.wait(suspended, 150, 1)
         assert "under its restriction" in suspension["reason"], suspension
-        session.wait(lambda: observed("stopped"), 120)
+        session.wait(lambda: observed("stopped"), 120, 1)
         sample = 'capsid_project_suspended{project="metered"}'
         assert session.metrics()[sample] == 1
         report.check("a budget that stops suspends the project")
@@ -193,7 +167,7 @@ def main():
 
         session.command("profile", "put", "trial", "--clear-budgets")
         session.command(*metered, "project", "restrict", "--clear-budgets")
-        session.wait(lambda: observed("running"), 180)
+        session.wait(lambda: observed("running"), 180, 1)
         assert not suspended()
         report.check("a project goes on when its budget has room again")
         report.succeed()

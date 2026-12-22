@@ -96,11 +96,7 @@ def main():
         )
         cluster = Cluster(report, session, 1, cpus=None)
         report.defer(session.remove_everything)
-
-        @report.defer
-        def save_instances():
-            if not report.passed and session.running:
-                session.save_instances()
+        report.keep_logs(session)
 
         def scoped(project):
             return ["--project", project] if project else []

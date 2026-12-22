@@ -146,6 +146,22 @@ def digest(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
+def holds_text(directory, text, *, except_in=None):
+    """Whether a file under `directory` has `text` in it, apart from the files in a
+    directory with the name `except_in`."""
+    needle = text.encode()
+    for path in sorted(directory.rglob("*")):
+        if not path.is_file() or path.is_symlink() or except_in in path.parts:
+            continue
+        with path.open("rb") as file:
+            tail = b""
+            while chunk := file.read(1 << 24):
+                if needle in tail + chunk:
+                    return True
+                tail = chunk[-len(needle) :]
+    return False
+
+
 def guest_tree(root, directories, programs, applets=()):
     """Create the `directories` under `root`, copy each of the `programs`, a map
     of paths to source files, and link the `applets` to BusyBox."""

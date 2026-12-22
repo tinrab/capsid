@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Exercise guest readiness, publication gating, management, and controller recovery."""
+"""Readiness checks of a sandbox, over HTTP and of a file: what they publish and
+withdraw, how a daemon that restarts takes them up, and what a deploy waits for."""
 
 import http.client
 import json
@@ -10,58 +11,25 @@ import uuid
 from acceptance_arguments import suite_parser
 from acceptance_http import fetch_ready as fetch
 from acceptance_http import unused_port
-from acceptance_process import process, remember, wait_until
+from acceptance_process import stop, wait_until
 from acceptance_suite import suite
 from cli_session import FAILURE, CliSession
-from repository import REPO
+from manifest import write_manifest
+from node_observer import NodeObserver
 from service_programs import PROGRAM
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "app", "assets")
-    args = parser.parse_args()
-    with suite(
-        args,
-        guest_assets=json.loads(args.assets.read_bytes()),
-    ) as report:
-        root = report.root
+    args = suite_parser(__doc__, "capsid", "app", "assets").parse_args()
+    with suite(args) as report:
+        root = report.state()
         session = CliSession(args.capsid, root, report.directory, args.assets)
-        identities, children = {}, []
-        held = None
-
-        @report.defer
-        def no_process_remains():
-            report["processes"] = list(identities.values())
-            assert not any(process(record) for record in identities.values()), (
-                "an owned process outlived the suite"
-            )
-
+        report.defer(NodeObserver(session).close)
         report.defer(session.stop_daemon)
-
-        @report.defer
-        def remove_instances():
-            if session.running:
-                remember(root, identities, ("attempts",))
-                for workload in session.json("workload", "ls"):
-                    session.command("workload", "rm", workload["id"])
-                for instance in session.json("ps"):
-                    remove(instance["id"])
-
-        @report.defer
-        def stop_children():
-            if held is not None:
-                held.close()
-            for child in children:
-                if child.poll() is None:
-                    child.terminate()
-                child.communicate(timeout=10)
-
-        def state(name):
-            remember(root, identities, ("attempts",))
-            return session.inspect(name)
+        report.defer(session.remove_everything)
 
         def ready(name, expected):
-            value = state(name)
+            value = session.inspect(name)
             return (
                 value
                 if value["observed"]["kind"] == "running"
@@ -69,7 +37,7 @@ def main():
                 else None
             )
 
-        def run(name, port, *, probe="8080:/health", options=()):
+        def run(name, port, *readiness):
             return session.command(
                 "run",
                 "-d",
@@ -79,17 +47,19 @@ def main():
                 128,
                 "--writable-mib",
                 32,
-                "--readiness-http",
-                probe,
+                *readiness,
                 "-p",
                 f"{port}:8080",
-                *options,
                 "fixture",
                 "--",
                 "/bin/sh",
                 "-c",
                 PROGRAM,
             )
+
+        def served(name):
+            """What the application answers inside the sandbox."""
+            return shell(name, "/bin/busybox wget -qO- http://127.0.0.1:8080/data")
 
         def shell(name, command):
             return session.command("exec", name, "--", "/bin/sh", "-c", command)
@@ -110,36 +80,32 @@ def main():
             assert "readiness" in failed.stderr, failed.stderr
         assert session.json("ps") == []
         assert not list((root / "images").iterdir())
-        report.check(
-            "invalid probe input fails before artifact transfer or instance creation"
-        )
+        report.check("an invalid check fails before anything is transferred or created")
         session.import_image(args.app, "fixture")
 
         port = unused_port()
-        run("web", port, options=("--restart", "on_failure"))
+        run("web", port, "--readiness-http", "8080:/health", "--restart", "on_failure")
         initial = session.wait(lambda: ready("web", False))
-        assert (
-            shell("web", "/bin/busybox wget -qO- http://127.0.0.1:8080/data")
-            == "served\n"
-        )
+        assert served("web") == "served\n"
         assert fetch(port) is None
-        marker = root / "marker"
+        marker = report.root / "marker"
         marker.write_text("debugging while unready\n")
         session.command("cp", marker, "web:/tmp/marker")
         assert shell("web", "cat /tmp/marker") == marker.read_text()
         assert session.command("logs", "web") == ""
         report.check(
-            "listening application stays unpublished until probe success while exec copy and logs work"
+            "an application that listens stays unpublished until its check passes, while exec, cp, and logs work"
         )
         shell("web", "echo ok > /tmp/www/health")
         good = session.wait(lambda: ready("web", True))
         assert good["observed"]["readiness"]["last_result"] == {"kind": "success"}
         session.wait(lambda: fetch(port) == b"served\n")
         report.check(
-            "successful http check opens publication and reports ready separately from running"
+            "a check that passes publishes the port and reports the sandbox ready"
         )
 
         held = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        report.defer(held.close)
         held.request("GET", "/cgi-bin/stream")
         stream = held.getresponse()
         assert stream.status == 200 and stream.read(5) == b"tick\n"
@@ -151,21 +117,17 @@ def main():
             "code": 404,
         }
         assert fetch(port) is None
-        assert (
-            shell("web", "/bin/busybox wget -qO- http://127.0.0.1:8080/data")
-            == "served\n"
-        )
+        assert served("web") == "served\n"
         # Read beyond the ticks that could have buffered before withdrawal.
         for _ in range(5):
             assert stream.read(5) == b"tick\n"
         held.close()
-        held = None
-        assert state("web")["attempt"] == initial["attempt"]
+        assert session.inspect("web")["attempt"] == initial["attempt"]
         shell("web", "echo recovered > /tmp/www/health")
         session.wait(lambda: ready("web", True))
         session.wait(lambda: fetch(port) == b"served\n")
         report.check(
-            "readiness loss withdraws new connections preserves existing streams and recovers in the same vm"
+            "a check that fails refuses new connections, keeps open ones, and recovers in the same VM"
         )
 
         response = session.request(
@@ -195,11 +157,9 @@ def main():
             description="publication recovery during controller outage",
         )
         session.start()
-        assert state("web")["attempt"] == initial["attempt"]
+        assert session.inspect("web")["attempt"] == initial["attempt"]
         session.wait(lambda: ready("web", True))
-        report.check(
-            "readiness and publication continue during controller loss without restarting the vm"
-        )
+        report.check("checks and publication go on without the daemon")
         session.command("stop", "web")
         session.command("start", "web")
         restarted = session.wait(lambda: ready("web", True))
@@ -209,34 +169,11 @@ def main():
             == initial["spec"]["process"]["readiness"]
         )
         remove("web")
-        report.check(
-            "retained start preserves the probe and private data and resets monitor state"
-        )
+        report.check("a sandbox that stops and starts keeps its check and its files")
         port = unused_port()
-        session.command(
-            "run",
-            "-d",
-            "--name",
-            "file",
-            "--readiness-file",
-            "/tmp/ready",
-            "-p",
-            f"{port}:8080",
-            "--memory-mib",
-            128,
-            "--writable-mib",
-            32,
-            "fixture",
-            "--",
-            "/bin/sh",
-            "-c",
-            PROGRAM,
-        )
+        run("file", port, "--readiness-file", "/tmp/ready")
         session.wait(lambda: ready("file", False))
-        assert (
-            shell("file", "/bin/busybox wget -qO- http://127.0.0.1:8080/data")
-            == "served\n"
-        )
+        assert served("file") == "served\n"
         assert fetch(port) is None
         session.command("cp", marker, "file:/tmp/ready")
         session.wait(lambda: ready("file", True))
@@ -245,19 +182,31 @@ def main():
         session.wait(lambda: ready("file", False))
         assert fetch(port) is None
         remove("file")
-        report.check(
-            "file readiness requires a regular guest file and controls publication without blocking copy"
-        )
+        report.check("a file check wants a regular file and controls publication")
 
-        # Convert ordinary OCI input using the new runtime and exercise TOML
-        # configuration plus a default deploy client waiting for actual readiness.
-        session.command(
-            "image", "import", REPO / "fixtures/oci/hello.oci.tar", "--name", "app"
-        )
+        # A deploy waits until its replica is ready.
         port = unused_port()
-        definition = root / "slow.toml"
-        definition.write_text(
-            f'name="slow"\nkind="service"\nimage="app"\nentrypoint="/bin/sh"\nargv=["-c",{json.dumps(PROGRAM)}]\npublished_ports=["{port}:8080"]\negress="none"\n[resources]\nvcpus=1\nmemory_mib=128\nwritable_mib=32\n[readiness]\nkind="http"\nport=8080\npath="/cgi-bin/slow"\ninterval_ms=200\ntimeout_ms=100\nsuccess_threshold=2\nfailure_threshold=2\n'
+        definition = write_manifest(
+            report.root,
+            {
+                "name": "slow",
+                "kind": "service",
+                "image": "fixture",
+                "entrypoint": "/bin/sh",
+                "argv": ["-c", PROGRAM],
+                "published_ports": [f"{port}:8080"],
+                "egress": "none",
+                "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32},
+                "readiness": {
+                    "kind": "http",
+                    "port": 8080,
+                    "path": "/cgi-bin/slow",
+                    "interval_ms": 200,
+                    "timeout_ms": 100,
+                    "success_threshold": 2,
+                    "failure_threshold": 2,
+                },
+            },
         )
         child = subprocess.Popen(
             [
@@ -273,7 +222,7 @@ def main():
             text=True,
             env=session.environment,
         )
-        children.append(child)
+        report.defer(stop, child)
 
         def bound():
             if not any(
@@ -292,7 +241,9 @@ def main():
         name = instance["id"]
         session.wait(
             lambda: (
-                state(name)["observed"].get("readiness", {}).get("last_result")
+                session.inspect(name)["observed"]
+                .get("readiness", {})
+                .get("last_result")
                 == {"kind": "timeout"}
             )
         )
@@ -300,12 +251,9 @@ def main():
         start = time.monotonic()
         assert shell(name, "echo responsive") == "responsive\n"
         assert time.monotonic() - start < 2
-        assert (
-            shell(name, "/bin/busybox wget -qO- http://127.0.0.1:8080/data")
-            == "served\n"
-        )
+        assert served(name) == "served\n"
         report.check(
-            "slow http checks time out without blocking management or completing synchronous deploy"
+            "slow checks time out, and neither block commands nor end a deploy"
         )
         shell(
             name,
@@ -327,11 +275,8 @@ def main():
         session.command("workload", "rm", "slow")
         assert time.monotonic() - start < 8
         report.check(
-            "declarative readiness thresholds reapply and stop work without health driven restarts"
+            "a deploy ends once its replica is ready, and deploying it again changes nothing"
         )
-
-        assert session.json("ps") == []
-        print(f"PASS: {len(report.checks)} readiness checks through real CLI and KVM")
         report.succeed()
 
 

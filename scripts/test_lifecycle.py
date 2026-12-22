@@ -8,11 +8,11 @@ pre-stop hook, then signals the application, and kills it once the grace is
 over.
 """
 
-import json
-
 from acceptance_arguments import LAYOUT, suite_parser
 from acceptance_suite import suite
 from cli_session import FAILURE, CliSession
+from manifest import write_manifest
+from node_observer import NodeObserver
 from registry_fixture import RegistryFixture
 
 # Prints `got-term` on SIGTERM, then takes three seconds to finish.
@@ -29,42 +29,23 @@ TICKER = (
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    args = parser.parse_args()
-    with suite(
-        args,
-    ) as report:
-        root = report.root
+    args = suite_parser(__doc__, "capsid", "assets").parse_args()
+    with suite(args) as report:
         registry = RegistryFixture(LAYOUT)
         report.defer(registry.close)
         image = f"{registry.authority}/test/app:latest"
         session = CliSession(
             args.capsid,
-            root,
+            report.state(),
             report.directory,
             args.assets,
             daemon_args=("--registry-http-loopback", registry.authority),
         )
+        report.defer(NodeObserver(session).close)
         report.defer(session.stop_daemon)
-        names = []
+        report.defer(session.remove_everything)
 
-        # Leave no VM behind when a check failed midway.
-        @report.defer
-        def remove_instances():
-            if (
-                report.passed
-                or session.daemon is None
-                or session.daemon.poll() is not None
-            ):
-                return
-            for workload in session.json("workload", "ls"):
-                session.command("workload", "rm", workload["id"], timeout=300)
-            for name in names:
-                session.execute("stop", name, expected=None, timeout=60)
-                session.execute("rm", name, expected=None, timeout=120)
-
-        def run(name, program, *flags, expected=0, timeout=300):
-            names.append(name)
+        def run(name, program, *flags, expected=0):
             return session.execute(
                 "run",
                 "-d",
@@ -84,7 +65,6 @@ def main():
                 "-c",
                 program,
                 expected=expected,
-                timeout=timeout,
             )
 
         def observed(name):
@@ -123,19 +103,28 @@ def main():
         assert "[init-1] failing" in logs("init-bad")
         report.check("a failing init step fails the start at the init stage")
 
-        manifest = root / "ticker.toml"
-        manifest.write_text(
-            'name = "ticker"\nkind = "service"\n'
-            f'image = "{image}"\n'
-            'entrypoint = "/bin/sh"\nargv = ["-c", "exec sleep 600"]\n'
-            'user = "0:0"\negress = "none"\nreplicas = 1\n'
-            "[[sidecars]]\n"
-            'name = "ticker"\nargv = ["/bin/sh", "-c", '
-            f"{json.dumps(TICKER)}]\n"
-            'readiness = { kind = "file", path = "/tmp/ticking" }\n'
-            "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
+        manifest = write_manifest(
+            report.root,
+            {
+                "name": "ticker",
+                "kind": "service",
+                "image": image,
+                "entrypoint": "/bin/sh",
+                "argv": ["-c", "exec sleep 600"],
+                "user": "0:0",
+                "egress": "none",
+                "replicas": 1,
+                "sidecars": [
+                    {
+                        "name": "ticker",
+                        "argv": ["/bin/sh", "-c", TICKER],
+                        "readiness": {"kind": "file", "path": "/tmp/ticking"},
+                    }
+                ],
+                "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32},
+            },
         )
-        deployed = session.json("deploy", manifest, timeout=300)
+        deployed = session.json("deploy", manifest)
         instance = deployed["replicas"][0]["instance"]["id"]
         running = session.wait(
             lambda: (state := observed(instance))["kind"] == "running" and state, 60
@@ -162,7 +151,7 @@ def main():
         for name in ("graceful", "hurried"):
             session.wait(lambda name=name: observed(name)["kind"] == "running", 120)
         for name in ("graceful", "hurried"):
-            session.command("stop", name, timeout=60)
+            session.command("stop", name)
         graceful = session.wait(
             lambda: (state := observed("graceful"))["kind"] == "stopped" and state, 30
         )
@@ -184,17 +173,12 @@ def main():
             "10s",
         )
         session.wait(lambda: observed("hooked")["kind"] == "running", 120)
-        session.command("stop", "hooked", timeout=60)
+        session.command("stop", "hooked")
         session.wait(lambda: observed("hooked")["kind"] == "stopped", 30)
         output = logs("hooked")
         drained = output.index("[pre-stop] drained")
         assert drained < output.index("got-term"), output
-        report.check("the pre stop hook runs before the stop signal")
-
-        session.command("workload", "rm", "ticker", timeout=300)
-        for name in names:
-            session.execute("stop", name, expected=None, timeout=60)
-            session.command("rm", name, timeout=120)
+        report.check("the pre-stop hook runs before the stop signal")
         report.succeed()
 
 
