@@ -41,6 +41,9 @@ pub(crate) fn label(path: &Path) -> Result<AuthorityEpoch> {
         .label(EPOCH_LABEL)?
         .ok_or_else(|| StoreError::authority("controller log has no history identity"))?
         .parse()
+        .map_err(|error| {
+            StoreError::corrupt("invalid controller authority epoch").with_source(error)
+        })
 }
 
 pub fn check_recovery_projection(source: &Sqlite, controller: &Path) -> Result<()> {

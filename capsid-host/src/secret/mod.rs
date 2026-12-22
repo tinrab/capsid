@@ -412,7 +412,7 @@ impl Context {
         let mut aad = [0; 73];
         aad[..8].copy_from_slice(HEADER);
         aad[8] = self.purpose as u8;
-        aad[9..25].copy_from_slice(self.authority.as_bytes());
+        aad[9..25].copy_from_slice(self.authority.as_uuid().as_bytes());
         aad[25..41].copy_from_slice(self.project.as_bytes());
         aad[41..57].copy_from_slice(self.secret.as_bytes());
         aad[57..65].copy_from_slice(&self.numbers[0].to_be_bytes());

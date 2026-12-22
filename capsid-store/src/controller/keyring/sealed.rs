@@ -6,7 +6,6 @@ use rusqlite::{
     Connection, params,
     types::{FromSql, ToSql},
 };
-use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::controller::keyring::{current_project_key, project_key};
@@ -33,7 +32,7 @@ pub(crate) struct SealedKeys<I> {
 
     // What binds an envelope to the cluster, to its slot, and to the
     // generation of the project's key.
-    pub(crate) context: fn(Uuid, Slot<I>, u64) -> capsid_host::Result<Context>,
+    pub(crate) context: fn(AuthorityEpoch, Slot<I>, u64) -> capsid_host::Result<Context>,
 }
 
 // Which key of a table: its ID, its version where a key has several, and the

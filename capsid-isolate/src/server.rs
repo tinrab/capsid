@@ -209,7 +209,7 @@ fn durable(request: &Request<Incoming>) -> Result<Option<(DurableClassId, String
     };
     match (header(CLASS_HEADER), header(KEY_HEADER)) {
         (Some(class), Some(key)) => {
-            let class = class.parse().map_err(|error| {
+            let class = class.parse::<DurableClassId>().map_err(|error| {
                 failure(
                     StatusCode::BAD_REQUEST,
                     format!(

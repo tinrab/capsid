@@ -7,7 +7,7 @@ use capsid_identity::{
     ssh,
 };
 use capsid_model::{
-    AuthorityId, RequestId, Valid,
+    AuthorityEpoch, AuthorityId, RequestId, Valid,
     ca::{
         self, Authority, AuthoritySpec, AuthorityUpdate, CertificateKind, Kind, MAX_AUTHORITIES,
         Root, SignRequest, Signed,
@@ -17,7 +17,6 @@ use capsid_model::{
 use capsid_protocol::identity::{IssueRequest, Issued};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::{
@@ -130,7 +129,7 @@ fn generate_root(
 fn put_root_key(
     connection: &Connection,
     sealing: &SealingKey,
-    epoch: Uuid,
+    epoch: AuthorityEpoch,
     authority: &Authority,
     number: u32,
     key: &[u8],
@@ -152,7 +151,7 @@ fn put_root_key(
 fn open_key(
     connection: &Connection,
     sealing: &SealingKey,
-    epoch: Uuid,
+    epoch: AuthorityEpoch,
     authority: &Authority,
 ) -> Result<Value> {
     AUTHORITY_KEYS

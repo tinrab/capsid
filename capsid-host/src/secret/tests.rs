@@ -218,7 +218,7 @@ fn test_zero_context_identities_and_numbers_are_rejected() {
     assert!(Context::value(authority, project, secret, 1, 0).is_err());
     assert!(Context::term(authority, 0).is_err());
     assert!(Context::project_key(authority, project, 0, 1).is_err());
-    assert!(Context::root(Uuid::nil()).is_err());
+    assert!(Context::root(AuthorityEpoch::from_uuid(Uuid::nil())).is_err());
 }
 
 #[test]

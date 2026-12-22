@@ -1,11 +1,10 @@
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_host::secret::{Context, Keyring, Value};
 use capsid_model::{
-    OidcId, ProjectId,
+    AuthorityEpoch, OidcId, ProjectId,
     oidc::{MAX_PROVIDERS, Provider, ProviderUpdate},
 };
 use rusqlite::{Connection, params};
-use uuid::Uuid;
 
 use crate::{
     controller::{ControllerStore, access, projects::quota, sessions},
@@ -116,7 +115,7 @@ fn update_provider(connection: &Connection, provider: &Provider) -> Result<()> {
 fn seal(
     connection: &Connection,
     keyring: &Keyring,
-    epoch: Uuid,
+    epoch: AuthorityEpoch,
     provider: OidcId,
     secret: &str,
 ) -> Result<()> {
