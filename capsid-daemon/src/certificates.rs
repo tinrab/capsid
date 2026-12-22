@@ -103,7 +103,7 @@ impl Certificates {
         let edges = edge_tls(context.root, context.store)?;
         let Some(plan) = context
             .store
-            .acme_plan(context.keyring, &edges, context.wall)?
+            .plan_acme(context.keyring, &edges, context.wall)?
         else {
             return Ok(());
         };

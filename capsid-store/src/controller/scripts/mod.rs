@@ -9,6 +9,7 @@ use capsid_model::{
     AttemptId, ProjectId, RequestId, ScriptId, Valid,
     access::Subject,
     bucket::Bucket,
+    ca::Authority,
     cluster::Labels,
     project::{Limit, Overrun},
     script::{
@@ -25,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{
-        ControllerStore, access, authorities, durables, events, functions, kinds, kms, ledgers,
+        ControllerStore, access, durables, events, functions, kinds, kms, ledgers,
         metering::{self, Ledger, Owner},
         projects::{self, quota},
     },
@@ -228,7 +229,7 @@ fn bound_kms_keys(connection: &Connection, project: ProjectId, spec: &Spec) -> R
 // The certificate authorities a version binds must exist when it deploys.
 fn bound_authorities(connection: &Connection, project: ProjectId, spec: &Spec) -> Result<()> {
     for binding in spec.ca.values() {
-        authorities::by_target(connection, project, binding.name.as_str())?;
+        named::find_named::<Authority>(connection, Scope::Project(project), binding.name.as_str())?;
     }
     Ok(())
 }

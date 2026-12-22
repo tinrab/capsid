@@ -111,7 +111,7 @@ impl Request for Asked {
                     digest: challenges.answer(&host).map(|bytes| Digest { bytes }),
                 },
                 Ask::Certificate { host, digest } => Answer::Certificate {
-                    issued: store.edge_certificate(keyring, &host, &digest)?,
+                    issued: store.get_edge_certificate(keyring, &host, &digest)?,
                 },
             })
         })

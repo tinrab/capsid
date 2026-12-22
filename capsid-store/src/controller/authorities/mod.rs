@@ -1,13 +1,13 @@
 use std::time::Duration;
 
-use capsid_database::{Resource, Result, StoreError, records};
+use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_host::secret::{Context, Keyring, SealingKey, Value};
 use capsid_identity::{
     project_ca::{self, LeafSpec},
     ssh,
 };
 use capsid_model::{
-    AuthorityId, ProjectId, Valid,
+    AuthorityId, RequestId, Valid,
     ca::{
         self, Authority, AuthoritySpec, AuthorityUpdate, CertificateKind, Kind, MAX_AUTHORITIES,
         Root, SignRequest, Signed,
@@ -16,20 +16,21 @@ use capsid_model::{
 };
 use capsid_protocol::identity::{IssueRequest, Issued};
 use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
     controller::{
         ControllerStore, access,
         keyring::{SealedKeys, Slot, sealed_keys},
+        projects::quota,
     },
-    scope::in_scope,
+    named,
+    receipts::{self, RequestKind},
+    scope::{Scope, in_scope},
 };
 
-const BY_TARGET: &str =
-    "SELECT record FROM authorities WHERE project = ?1 AND (id = ?2 OR name = ?2)";
-
-const LIST: &str = concat!(
+const LIST_AUTHORITIES: &str = concat!(
     "
     SELECT record FROM authorities
     WHERE ",
@@ -38,16 +39,14 @@ const LIST: &str = concat!(
     ORDER BY name"
 );
 
-const COUNT: &str = "SELECT COUNT(*) FROM authorities WHERE project = ?1";
+const COUNT_AUTHORITIES: &str = "SELECT COUNT(*) FROM authorities WHERE project = ?1";
 
-const NAME_TAKEN: &str =
-    "SELECT EXISTS(SELECT 1 FROM authorities WHERE project = ?1 AND name = ?2)";
+const INSERT_AUTHORITY: &str =
+    "INSERT INTO authorities (id, project, name, record) VALUES (?1, ?2, ?3, ?4)";
 
-const PUT: &str = "
-    INSERT INTO authorities (id, project, name, record) VALUES (?1, ?2, ?3, ?4)
-    ON CONFLICT(id) DO UPDATE SET record = excluded.record";
+const UPDATE_AUTHORITY: &str = "UPDATE authorities SET record = ?2 WHERE id = ?1";
 
-const REMOVE: &str = "DELETE FROM authorities WHERE id = ?1";
+const DELETE_AUTHORITY: &str = "DELETE FROM authorities WHERE id = ?1";
 
 // The key of an authority's newest root alone; the older ones never sign.
 pub(crate) const AUTHORITY_KEYS: SealedKeys<AuthorityId> = sealed_keys!(
@@ -65,19 +64,26 @@ pub(crate) const AUTHORITY_KEYS: SealedKeys<AuthorityId> = sealed_keys!(
     }
 );
 
-pub(crate) fn by_target(
-    connection: &Connection,
-    project: ProjectId,
-    target: &str,
-) -> Result<Authority> {
-    records::get(connection, BY_TARGET, params![project, target])?
-        .ok_or_else(|| StoreError::missing(Resource::Authority, target))
+named::named!(Authority {
+    id: AuthorityId,
+    resource: Authority,
+    table: "authorities"
+});
+
+// Rotating again makes another root, so a retry answers with the authority
+// that the first try rotated.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rotation {
+    target: String,
+
+    authority: AuthorityId,
 }
 
-fn put(connection: &Connection, authority: &Authority) -> Result<()> {
+fn insert(connection: &Connection, authority: &Authority) -> Result<()> {
     records::execute(
         connection,
-        PUT,
+        INSERT_AUTHORITY,
         params![
             authority.id,
             authority.project,
@@ -86,6 +92,16 @@ fn put(connection: &Connection, authority: &Authority) -> Result<()> {
         ],
     )?;
     Ok(())
+}
+
+fn update(connection: &Connection, authority: &Authority) -> Result<()> {
+    records::update(
+        connection,
+        UPDATE_AUTHORITY,
+        params![authority.id, records::encode(authority)?],
+        Resource::Authority,
+        &authority.name,
+    )
 }
 
 // Makes root `number` and seals its key under the project's newest data
@@ -159,18 +175,15 @@ impl ControllerStore {
         let sealing = keyring.root()?;
         let epoch = self.authority_epoch()?.uuid();
         let tx = self.connection.write()?;
-        if records::exists(&tx, NAME_TAKEN, params![project, spec.name])? {
-            return Err(StoreError::conflict(format!(
-                "certificate authority {} exists already",
-                spec.name
-            )));
-        }
-
-        records::ensure_capacity(&tx, COUNT, [project], MAX_AUTHORITIES, || {
-            StoreError::quota_exceeded(format!(
-                "a project has at most {MAX_AUTHORITIES} certificate authorities"
-            ))
-        })?;
+        named::ensure_free::<Authority>(&tx, project, spec.name.as_str())?;
+        quota::admit_counted(
+            &tx,
+            self.home,
+            project,
+            COUNT_AUTHORITIES,
+            MAX_AUTHORITIES,
+            "certificate authorities",
+        )?;
         let (default_lifetime_ms, max_lifetime_ms) = spec.lifetimes();
         let mut authority = Authority {
             id: AuthorityId::new(),
@@ -187,17 +200,17 @@ impl ControllerStore {
         };
         let root = add_root(&tx, &sealing, epoch, &authority, 1, now)?;
         authority.roots.push(root);
-        put(&tx, &authority)?;
+        insert(&tx, &authority)?;
         tx.commit()?;
         Ok(authority)
     }
 
     pub fn list_cas(&self) -> Result<Vec<Authority>> {
-        records::list(&self.connection, LIST, [self.scope.glob()])
+        records::list(&self.connection, LIST_AUTHORITIES, [self.scope.glob()])
     }
 
-    pub fn find_ca(&self, target: &str) -> Result<Authority> {
-        by_target(&self.connection, self.project(), target)
+    pub fn find_ca(&self, target: impl Into<Target<AuthorityId>>) -> Result<Authority> {
+        named::find_named(&self.connection, self.scope, target)
     }
 
     // A new root signs from now on. The previous one stays in the bundle
@@ -205,14 +218,30 @@ impl ControllerStore {
     pub fn rotate_ca(
         &mut self,
         keyring: &Keyring,
-        target: &str,
+        target: impl Into<Target<AuthorityId>>,
+        request: RequestId,
         now: UnixMillis,
     ) -> Result<Authority> {
+        let target = target.into();
         let sealing = keyring.root()?;
         let epoch = self.authority_epoch()?.uuid();
-        let project = self.project();
         let tx = self.connection.write()?;
-        let mut authority = by_target(&tx, project, target)?;
+        let rotated = receipts::replay(
+            &tx,
+            self.scope,
+            RequestKind::Authority,
+            request,
+            |old: Rotation| {
+                target
+                    .matches(&old.authority, &old.target)
+                    .then_some(old.authority)
+            },
+        )?;
+        if let Some(authority) = rotated {
+            return named::find_id(&tx, &authority);
+        }
+
+        let mut authority: Authority = named::find_named(&tx, self.scope, &target)?;
         let number = authority.root()?.number + 1;
         let trusted_until = now.after(authority.max_lifetime_ms);
         for root in &mut authority.roots {
@@ -225,43 +254,56 @@ impl ControllerStore {
         authority.roots.insert(0, root);
         authority.retire(now);
         authority.rotated_at = now;
-        put(&tx, &authority)?;
+        update(&tx, &authority)?;
+        receipts::insert(
+            &tx,
+            self.scope,
+            RequestKind::Authority,
+            request,
+            &Rotation {
+                target: target.to_string(),
+                authority: authority.id,
+            },
+            now,
+        )?;
         tx.commit()?;
         Ok(authority)
     }
 
-    pub fn update_ca(&mut self, target: &str, update: &AuthorityUpdate) -> Result<Authority> {
-        let project = self.project();
+    pub fn update_ca(
+        &mut self,
+        target: impl Into<Target<AuthorityId>>,
+        change: &AuthorityUpdate,
+    ) -> Result<Authority> {
         let tx = self.connection.write()?;
-        let mut authority = by_target(&tx, project, target)?;
-        authority.apply(update)?;
-        put(&tx, &authority)?;
+        let mut authority: Authority = named::find_named(&tx, self.scope, target)?;
+        authority.apply(change)?;
+        update(&tx, &authority)?;
         tx.commit()?;
         Ok(authority)
     }
 
-    pub fn remove_ca(&mut self, target: &str) -> Result<Authority> {
-        let project = self.project();
+    pub fn remove_ca(&mut self, target: impl Into<Target<AuthorityId>>) -> Result<Authority> {
         let tx = self.connection.write()?;
-        let authority = by_target(&tx, project, target)?;
+        let authority: Authority = named::find_named(&tx, self.scope, target)?;
         access::remove_ssh_authority(&tx, authority.id)?;
         AUTHORITY_KEYS.delete(&tx, authority.id)?;
-        records::execute(&tx, REMOVE, [authority.id])?;
+        records::execute(&tx, DELETE_AUTHORITY, [authority.id])?;
         tx.commit()?;
         Ok(authority)
     }
 
-    // A leaf of the authority named `target` in the project, signed on the
-    // leader; neither the leaf nor its key is stored.
+    // A leaf of an authority in `scope`, signed on the leader; neither the leaf nor its key is stored.
     pub fn issue_ca_certificate(
         &self,
         keyring: &Keyring,
-        project: ProjectId,
-        target: &str,
+        scope: Scope,
+        target: impl Into<Target<AuthorityId>>,
         request: &IssueRequest,
         now: UnixMillis,
     ) -> Result<Issued> {
-        let authority = by_target(&self.connection, project, target)?;
+        let tx = self.connection.snapshot()?;
+        let authority: Authority = named::find_named(&tx, scope, target)?;
         if authority.kind != Kind::Tls {
             return Err(StoreError::invalid(format!(
                 "{} is an SSH authority; it signs keys with capsid ca sign",
@@ -285,7 +327,7 @@ impl ControllerStore {
         let ttl = Duration::from_millis(authority.lifetime(request.lifetime_seconds)?);
         let sealing = keyring.root()?;
         let epoch = self.authority_epoch()?.uuid();
-        let key = open_key(&self.connection, &sealing, epoch, &authority)?;
+        let key = open_key(&tx, &sealing, epoch, &authority)?;
         let root = authority.root()?;
         let spec = LeafSpec {
             names: &names,
@@ -304,19 +346,19 @@ impl ControllerStore {
         })
     }
 
-    // An SSH certificate of the authority named `target` in the project: a
-    // user's, for principals the authority allows, or a host's, for names
+    // An SSH certificate of an authority in `scope`: a user's, for principals the authority allows, or a host's, for names
     // under its domains.
     pub fn sign_ca_ssh_certificate(
         &self,
         keyring: &Keyring,
-        project: ProjectId,
-        target: &str,
+        scope: Scope,
+        target: impl Into<Target<AuthorityId>>,
         kind: CertificateKind,
         request: &SignRequest,
         now: UnixMillis,
     ) -> Result<Signed> {
-        let authority = by_target(&self.connection, project, target)?;
+        let tx = self.connection.snapshot()?;
+        let authority: Authority = named::find_named(&tx, scope, target)?;
         if authority.kind != Kind::Ssh {
             return Err(StoreError::invalid(format!(
                 "{} is a TLS authority; it issues certificates with capsid ca issue",
@@ -332,7 +374,7 @@ impl ControllerStore {
         let ttl = Duration::from_millis(authority.lifetime(request.lifetime_seconds)?);
         let sealing = keyring.root()?;
         let epoch = self.authority_epoch()?.uuid();
-        let key = open_key(&self.connection, &sealing, epoch, &authority)?;
+        let key = open_key(&tx, &sealing, epoch, &authority)?;
         let certificate = ssh::sign(
             key.expose(),
             &ssh::CertificateSpec {
@@ -350,8 +392,14 @@ impl ControllerStore {
         })
     }
 
-    pub fn ca_bundle(&self, project: ProjectId, target: &str, now: UnixMillis) -> Result<String> {
-        Ok(by_target(&self.connection, project, target)?.bundle(now))
+    pub fn ca_bundle(
+        &self,
+        scope: Scope,
+        target: impl Into<Target<AuthorityId>>,
+        now: UnixMillis,
+    ) -> Result<String> {
+        let authority: Authority = named::find_named(&self.connection, scope, target)?;
+        Ok(authority.bundle(now))
     }
 }
 

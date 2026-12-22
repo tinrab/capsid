@@ -1,7 +1,7 @@
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
-    Valid,
+    RequestId, Valid,
     ca::{Authority, AuthoritySpec, AuthorityUpdate, Bundle, CertificateKind, SignRequest, Signed},
 };
 use capsid_protocol::identity::{IssueRequest, Issued};
@@ -45,15 +45,21 @@ impl Request for Inspect {
 
 pub(crate) struct Rotate {
     pub target: String,
+
+    pub request_id: RequestId,
 }
 
 impl Request for Rotate {
     type Reply = Authority;
 
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request_id)
+    }
+
     fn run(self, context: Context<'_>) -> Result<Authority> {
         Ok(context
             .store
-            .rotate_ca(context.keyring, &self.target, context.wall)?)
+            .rotate_ca(context.keyring, &self.target, self.request_id, context.wall)?)
     }
 }
 
@@ -93,10 +99,10 @@ impl Request for Issue {
     type Reply = Issued;
 
     fn run(self, context: Context<'_>) -> Result<Issued> {
-        let project = context.store.project();
+        let scope = context.store.scope();
         Ok(context.store.issue_ca_certificate(
             context.keyring,
-            project,
+            scope,
             &self.target,
             &self.request,
             context.wall,
@@ -115,10 +121,10 @@ impl Request for Sign {
     type Reply = Signed;
 
     fn run(self, context: Context<'_>) -> Result<Signed> {
-        let project = context.store.project();
+        let scope = context.store.scope();
         Ok(context.store.sign_ca_ssh_certificate(
             context.keyring,
-            project,
+            scope,
             &self.target,
             CertificateKind::User,
             &self.request,
@@ -135,11 +141,9 @@ impl Request for ReadBundle {
     type Reply = Bundle;
 
     fn run(self, context: Context<'_>) -> Result<Bundle> {
-        let project = context.store.project();
+        let scope = context.store.scope();
         Ok(Bundle {
-            bundle: context
-                .store
-                .ca_bundle(project, &self.target, context.wall)?,
+            bundle: context.store.ca_bundle(scope, &self.target, context.wall)?,
         })
     }
 }

@@ -81,7 +81,7 @@ impl Request for List {
 
 // A project sees the state of its own hosts' certificates, not of others'.
 fn certified(store: &ControllerStore, route: &mut Route) -> Result<()> {
-    route.certificate = store.certificate_state(&route.host)?;
+    route.certificate = store.get_certificate_state(&route.host)?;
     Ok(())
 }
 
@@ -236,7 +236,7 @@ impl Request for SetAcme {
         let spec = Valid::create(self.spec)?;
         Ok(context
             .store
-            .set_acme_account(context.keyring, spec, context.wall)?)
+            .put_acme_account(context.keyring, spec, context.wall)?)
     }
 }
 
@@ -249,7 +249,7 @@ impl Request for ShowAcme {
         let edges = edge_tls(context.root, context.store)?;
         context
             .store
-            .acme_account(context.keyring, &edges)?
+            .get_acme_account(context.keyring, &edges)?
             .ok_or_else(|| {
                 Error::not_found(
                     "no ACME account is set; set one with `capsid certificate acme set`",
@@ -274,7 +274,7 @@ impl Request for Certificates {
     type Reply = Vec<Certificate>;
 
     fn run(self, context: Context<'_>) -> Result<Vec<Certificate>> {
-        Ok(context.store.certificates()?)
+        Ok(context.store.list_certificates()?)
     }
 }
 
@@ -286,6 +286,6 @@ impl Request for ShowCertificate {
     type Reply = Certificate;
 
     fn run(self, context: Context<'_>) -> Result<Certificate> {
-        Ok(context.store.certificate(&self.host)?)
+        Ok(context.store.find_certificate(&self.host)?)
     }
 }

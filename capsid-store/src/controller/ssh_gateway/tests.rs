@@ -1,6 +1,6 @@
 use capsid_core::testing::Result;
 use capsid_model::{
-    OidcId, Valid,
+    OidcId, RequestId, Valid,
     ca::{AuthoritySpec, Kind},
 };
 
@@ -51,7 +51,7 @@ fn test_an_ssh_authority_is_found_by_a_trusted_root_key() -> Result {
     );
     assert!(store.find_ssh_authority("ssh-ed25519 AAAA", NOW)?.is_none());
 
-    let rotated = store.rotate_ca(&keyring, "ops", NOW)?;
+    let rotated = store.rotate_ca(&keyring, "ops", RequestId::new(), NOW)?;
     assert_ne!(rotated.root()?.certificate, first);
     assert!(store.find_ssh_authority(&first, NOW)?.is_some());
     let later = NOW.after(rotated.max_lifetime_ms);

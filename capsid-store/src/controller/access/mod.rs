@@ -11,7 +11,7 @@ use capsid_model::{
         Action, ActionPattern, MAX_ROLES, Object, ObjectKind, ObjectTarget, Relationship, Role,
         Subject, SubjectKind, SubjectTarget, Verb,
     },
-    ca::Kind,
+    ca::{Authority, Kind},
     kind::kind_of_access_id,
     time::UnixMillis,
     workload::{Lifecycle, Workload},
@@ -20,7 +20,7 @@ use rusqlite::{Connection, params, types::FromSql};
 
 use crate::{
     controller::{
-        ControllerStore, authorities, oidc,
+        ControllerStore, oidc,
         projects::{self, contents, owner_column},
         workloads,
     },
@@ -814,8 +814,8 @@ impl ControllerStore {
                     ))
                 };
                 let (authority, principal) = target.name.split_once('/').ok_or_else(invalid)?;
-                let authority =
-                    authorities::by_target(&self.connection, self.project(), authority)?;
+                let authority: Authority =
+                    named::find_named(&self.connection, self.scope, authority)?;
                 if authority.kind != Kind::Ssh {
                     return Err(StoreError::invalid(format!(
                         "{} is a TLS authority; only an SSH authority's principals hold roles",

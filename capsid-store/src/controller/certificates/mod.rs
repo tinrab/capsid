@@ -11,7 +11,7 @@ use capsid_model::{
         RenewalWindow,
     },
     edge::{LOCAL_DOMAIN, within},
-    time::UnixMillis,
+    time::{RetryPolicy, UnixMillis},
 };
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
@@ -27,17 +27,17 @@ const PUT_ACCOUNT: &str = "
     INSERT INTO acme_account (id, record, envelope) VALUES (1, ?1, ?2)
     ON CONFLICT(id) DO UPDATE SET record = excluded.record, envelope = excluded.envelope";
 
-const REMOVE_ACCOUNT: &str = "DELETE FROM acme_account";
+const DELETE_ACCOUNT: &str = "DELETE FROM acme_account";
 
-const ALL: &str = "SELECT record, envelope FROM edge_certificates ORDER BY host";
+const LIST_CERTIFICATES: &str = "SELECT record, envelope FROM edge_certificates ORDER BY host";
 
-const ONE: &str = "SELECT record, envelope FROM edge_certificates WHERE host = ?1";
+const CERTIFICATE_BY_HOST: &str = "SELECT record, envelope FROM edge_certificates WHERE host = ?1";
 
-const PUT: &str = "
+const PUT_CERTIFICATE: &str = "
     INSERT INTO edge_certificates (host, record, envelope) VALUES (?1, ?2, ?3)
     ON CONFLICT(host) DO UPDATE SET record = excluded.record, envelope = excluded.envelope";
 
-const REMOVE: &str = "DELETE FROM edge_certificates WHERE host = ?1";
+const DELETE_CERTIFICATE: &str = "DELETE FROM edge_certificates WHERE host = ?1";
 
 // A host no route has had for this long loses its certificate. Removing and
 // making a route again doesn't order anew, which counts against the CA's
@@ -47,9 +47,10 @@ const UNUSED_MS: u64 = 7 * DAY_MS;
 // How stale `used_at` may grow before it is written again.
 const USE_GRANULARITY_MS: u64 = HOUR_MS;
 
-const FIRST_BACKOFF_MS: u64 = MINUTE_MS;
-
-const MAX_BACKOFF_MS: u64 = DAY_MS;
+const RETRY: RetryPolicy = RetryPolicy {
+    initial_ms: MINUTE_MS,
+    max_ms: DAY_MS,
+};
 
 // How often renewal information is asked for, whatever the CA says.
 const MIN_CHECK_MS: u64 = HOUR_MS;
@@ -250,30 +251,32 @@ fn decoded<R: DeserializeOwned, T>((record, envelope): Row<T>) -> Result<(R, T)>
     Ok((records::decode(&record)?, envelope))
 }
 
-fn stored(connection: &Connection, host: &str) -> Result<Option<(Stored, Option<Vec<u8>>)>> {
-    records::row(connection, ONE, [host], |row| {
+fn get(connection: &Connection, host: &str) -> Result<Option<(Stored, Option<Vec<u8>>)>> {
+    records::row(connection, CERTIFICATE_BY_HOST, [host], |row| {
         Ok((row.get(0)?, row.get(1)?))
     })?
     .map(decoded)
     .transpose()
 }
 
-fn all(connection: &Connection) -> Result<Vec<(Stored, Option<Vec<u8>>)>> {
+fn list(connection: &Connection) -> Result<Vec<(Stored, Option<Vec<u8>>)>> {
     let rows: Vec<Row<Option<Vec<u8>>>> =
-        records::rows(connection, ALL, [], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        records::rows(connection, LIST_CERTIFICATES, [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
     rows.into_iter().map(decoded).collect()
 }
 
 fn put(connection: &Connection, stored: &Stored, envelope: Option<&[u8]>) -> Result<()> {
     records::execute(
         connection,
-        PUT,
+        PUT_CERTIFICATE,
         params![stored.certificate.host, records::encode(stored)?, envelope],
     )?;
     Ok(())
 }
 
-fn account(connection: &Connection) -> Result<Option<(StoredAccount, Vec<u8>)>> {
+fn get_account(connection: &Connection) -> Result<Option<(StoredAccount, Vec<u8>)>> {
     records::row(connection, ACCOUNT, [], |row| {
         Ok((row.get(0)?, row.get(1)?))
     })?
@@ -289,9 +292,12 @@ fn open_account(
 ) -> Result<AccountSecrets> {
     let opened = root
         .open(Context::acme_account(authority, account.key)?, envelope)
-        .map_err(|_| StoreError::corrupt("the stored ACME account is corrupt"))?;
-    serde_json::from_slice(opened.expose())
-        .map_err(|_| StoreError::corrupt("the stored ACME account is corrupt"))
+        .map_err(|error| {
+            StoreError::corrupt("the stored ACME account is corrupt").with_source(error)
+        })?;
+    serde_json::from_slice(opened.expose()).map_err(|error| {
+        StoreError::corrupt("the stored ACME account is corrupt").with_source(error)
+    })
 }
 
 fn seal_account(
@@ -318,7 +324,7 @@ fn view(account: &StoredAccount) -> AcmeAccount {
 // The digest of each certificate edges may serve, by host.
 pub(crate) fn served(connection: &Connection, now: UnixMillis) -> Result<BTreeMap<String, String>> {
     let mut served = BTreeMap::new();
-    for (stored, _) in all(connection)? {
+    for (stored, _) in list(connection)? {
         if stored.serves(now)
             && let Some(digest) = stored.digest
         {
@@ -326,13 +332,6 @@ pub(crate) fn served(connection: &Connection, now: UnixMillis) -> Result<BTreeMa
         }
     }
     Ok(served)
-}
-
-fn backoff(failures: u32) -> u64 {
-    let doublings = failures.saturating_sub(1).min(u64::BITS - 1);
-    FIRST_BACKOFF_MS
-        .saturating_mul(1 << doublings)
-        .min(MAX_BACKOFF_MS)
 }
 
 // A third of the lifetime left, the point a client without renewal
@@ -363,7 +362,7 @@ fn clamp_ms(duration: Duration, least: u64, most: u64) -> u64 {
 }
 
 impl ControllerStore {
-    pub fn set_acme_account(
+    pub fn put_acme_account(
         &mut self,
         keyring: &Keyring,
         spec: Valid<AcmeSpec>,
@@ -386,7 +385,7 @@ impl ControllerStore {
         };
         let envelope = seal_account(&root, authority, &record, &secrets)?;
         let tx = self.connection.write()?;
-        let moved = account(&tx)?.is_some_and(|(old, _)| old.directory != record.directory);
+        let moved = get_account(&tx)?.is_some_and(|(old, _)| old.directory != record.directory);
         records::execute(
             &tx,
             PUT_ACCOUNT,
@@ -395,7 +394,7 @@ impl ControllerStore {
         // Certificates from the old CA are served until the new one replaces
         // them. Its renewal information and `replaces` know nothing of theirs.
         if moved {
-            for (mut stored, envelope) in all(&tx)? {
+            for (mut stored, envelope) in list(&tx)? {
                 if stored.chain.is_some() {
                     stored.certificate.renew_at = Some(now);
                     stored.certificate.next_try = None;
@@ -412,12 +411,12 @@ impl ControllerStore {
     }
 
     // `edges` are the TLS reports of the edges allowed to serve.
-    pub fn acme_account(
+    pub fn get_acme_account(
         &self,
         keyring: &Keyring,
         edges: &[EdgeTls],
     ) -> Result<Option<AcmeAccount>> {
-        Ok(account(&self.connection)?.map(|(account, _)| {
+        Ok(get_account(&self.connection)?.map(|(account, _)| {
             let mut view = view(&account);
             if keyring.is_sealed() {
                 view.idle = Some("the keyring is sealed".to_owned());
@@ -431,39 +430,39 @@ impl ControllerStore {
     pub fn remove_acme_account(&mut self) -> Result<AcmeAccount> {
         let tx = self.connection.write()?;
         let (removed, _) =
-            account(&tx)?.ok_or_else(|| StoreError::not_found("no ACME account is set"))?;
-        records::execute(&tx, REMOVE_ACCOUNT, [])?;
+            get_account(&tx)?.ok_or_else(|| StoreError::not_found("no ACME account is set"))?;
+        records::execute(&tx, DELETE_ACCOUNT, [])?;
         tx.commit()?;
         Ok(view(&removed))
     }
 
-    pub fn certificates(&self) -> Result<Vec<Certificate>> {
-        Ok(all(&self.connection)?
+    pub fn list_certificates(&self) -> Result<Vec<Certificate>> {
+        Ok(list(&self.connection)?
             .into_iter()
             .map(|(stored, _)| stored.certificate)
             .collect())
     }
 
-    pub fn certificate(&self, host: &str) -> Result<Certificate> {
-        stored(&self.connection, host)?
+    pub fn find_certificate(&self, host: &str) -> Result<Certificate> {
+        get(&self.connection, host)?
             .map(|(stored, _)| stored.certificate)
             .ok_or_else(|| StoreError::missing(Resource::Certificate, host))
     }
 
-    pub fn certificate_state(&self, host: &str) -> Result<Option<CertificateState>> {
-        Ok(stored(&self.connection, host)?.map(|(stored, _)| stored.certificate.state))
+    pub fn get_certificate_state(&self, host: &str) -> Result<Option<CertificateState>> {
+        Ok(get(&self.connection, host)?.map(|(stored, _)| stored.certificate.state))
     }
 
     // Brings the certificates in line with the routes, and says what is due.
     // `edges` are the TLS reports of the edges allowed to serve. Writes only
     // what changed.
-    pub fn acme_plan(
+    pub fn plan_acme(
         &mut self,
         keyring: &Keyring,
         edges: &[EdgeTls],
         now: UnixMillis,
     ) -> Result<Option<AcmePlan>> {
-        let Some((account, envelope)) = account(&self.connection)? else {
+        let Some((account, envelope)) = get_account(&self.connection)? else {
             return Ok(None);
         };
         let root = keyring.root()?;
@@ -475,7 +474,7 @@ impl ControllerStore {
             .collect();
 
         let tx = self.connection.write()?;
-        let mut held: BTreeMap<String, (Stored, Option<Vec<u8>>)> = all(&tx)?
+        let mut held: BTreeMap<String, (Stored, Option<Vec<u8>>)> = list(&tx)?
             .into_iter()
             .map(|entry| (entry.0.certificate.host.clone(), entry))
             .collect();
@@ -500,13 +499,13 @@ impl ControllerStore {
                 >= UNUSED_MS;
             !unused || wanted.contains(host)
         });
-        let removed: Vec<String> = all(&tx)?
+        let removed: Vec<String> = list(&tx)?
             .into_iter()
             .map(|(stored, _)| stored.certificate.host)
             .filter(|host| !held.contains_key(host))
             .collect();
         for host in &removed {
-            records::execute(&tx, REMOVE, [host])?;
+            records::execute(&tx, DELETE_CERTIFICATE, [host])?;
         }
 
         let mut due = Vec::new();
@@ -567,7 +566,7 @@ impl ControllerStore {
         let root = keyring.root()?;
         let authority = self.authority_epoch()?.uuid();
         let tx = self.connection.write()?;
-        let Some((mut account, envelope)) = account(&tx)? else {
+        let Some((mut account, envelope)) = get_account(&tx)? else {
             return Ok(());
         };
         if account.directory != directory {
@@ -583,8 +582,7 @@ impl ControllerStore {
             PUT_ACCOUNT,
             params![records::encode(&account)?, envelope],
         )?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     // Ignored when the account has moved to another directory since the
@@ -600,11 +598,11 @@ impl ControllerStore {
         let root = keyring.root()?;
         let authority = self.authority_epoch()?.uuid();
         let tx = self.connection.write()?;
-        if account(&tx)?.is_none_or(|(account, _)| account.directory != directory) {
+        if get_account(&tx)?.is_none_or(|(account, _)| account.directory != directory) {
             return Ok(());
         }
 
-        let Some((mut stored, envelope)) = stored(&tx, host)? else {
+        let Some((mut stored, envelope)) = get(&tx, host)? else {
             return Ok(());
         };
         let certificate = &mut stored.certificate;
@@ -635,7 +633,7 @@ impl ControllerStore {
             }
             Ordered::Failed(error) => {
                 certificate.failures = certificate.failures.saturating_add(1);
-                certificate.next_try = Some(now.after(backoff(certificate.failures)));
+                certificate.next_try = Some(now.after(RETRY.delay_ms(certificate.failures)));
                 certificate.error = Some(error.to_owned());
                 certificate.state = if stored.chain.is_some() {
                     CertificateState::Renewing
@@ -646,8 +644,7 @@ impl ControllerStore {
             }
         };
         put(&tx, &stored, envelope.as_deref())?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     // Ignored when the certificate is no longer the one `renewal_id` names,
@@ -660,7 +657,7 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<()> {
         let tx = self.connection.write()?;
-        let Some((mut stored, envelope)) = stored(&tx, host)? else {
+        let Some((mut stored, envelope)) = get(&tx, host)? else {
             return Ok(());
         };
         if stored.renewal_id.as_deref() != Some(renewal_id) {
@@ -686,19 +683,18 @@ impl ControllerStore {
         }
 
         put(&tx, &stored, envelope.as_deref())?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     // The certificate and key of `host` for an edge, if its chain is still
     // the one with `digest`.
-    pub fn edge_certificate(
+    pub fn get_edge_certificate(
         &self,
         keyring: &Keyring,
         host: &str,
         digest: &str,
     ) -> Result<Option<IssuedCertificate>> {
-        let Some((stored, Some(envelope))) = stored(&self.connection, host)? else {
+        let Some((stored, Some(envelope))) = get(&self.connection, host)? else {
             return Ok(None);
         };
         let (Some(chain), Some(key)) = (stored.chain, stored.key) else {
@@ -712,7 +708,9 @@ impl ControllerStore {
         let opened = keyring
             .root()?
             .open(Context::tls_key(authority, key)?, &envelope)
-            .map_err(|_| StoreError::corrupt("the stored certificate key is corrupt"))?;
+            .map_err(|error| {
+                StoreError::corrupt("the stored certificate key is corrupt").with_source(error)
+            })?;
         Ok(Some(IssuedCertificate {
             chain,
             key: opened.expose().to_vec(),

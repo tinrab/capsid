@@ -78,7 +78,13 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     );
     cases.hidden(
         &[route::AUTHORITY_ROTATE],
-        dispatch(authorities::Rotate { target: internal() }, &mut world.core),
+        dispatch(
+            authorities::Rotate {
+                target: internal(),
+                request_id: RequestId::new(),
+            },
+            &mut world.core,
+        ),
     );
     cases.hidden(
         &[route::AUTHORITY_BUNDLE],

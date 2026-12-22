@@ -10,7 +10,7 @@ use capsid_client::Client;
 use capsid_core::{files::atomic_write, millis, units::SECOND_MS};
 use capsid_error::Result;
 use capsid_model::{
-    Name,
+    IdempotentRequest, Name, RequestId,
     api::route,
     ca::{Authority, AuthoritySpec, AuthorityUpdate, Bundle, Kind, SignRequest, Signed},
 };
@@ -219,7 +219,12 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             output.describe(&authority)?;
         }
         Command::Rotate { name } => {
-            let authority: Authority = client.post_empty(&route::authority_rotate(&name)).await?;
+            let request = IdempotentRequest {
+                request_id: RequestId::new(),
+            };
+            let authority: Authority = client
+                .post(&route::authority_rotate(&name), &request)
+                .await?;
             output.describe(&authority)?;
         }
         Command::Set {

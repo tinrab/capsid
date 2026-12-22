@@ -292,17 +292,17 @@ fn ca(
     now: UnixMillis,
 ) -> Result<GuestReply> {
     let access = caller.ca(name);
-    let project = caller.instance.project;
+    let scope = Scope::Project(caller.instance.project);
     match operation {
         CaOperation::Bundle if access.is_some() => Ok(GuestReply::Bundle(ca::Bundle {
-            bundle: store.ca_bundle(project, name.as_str(), now)?,
+            bundle: store.ca_bundle(scope, name.as_str(), now)?,
         })),
         CaOperation::Issue(request)
             if access == Some(ca::Access::Issue) || caller.delivers(name, request) =>
         {
             Ok(GuestReply::Issued(store.issue_ca_certificate(
                 keyring,
-                project,
+                scope,
                 name.as_str(),
                 request,
                 now,
@@ -311,7 +311,7 @@ fn ca(
         CaOperation::SignHost(request) if access == Some(ca::Access::Issue) => {
             Ok(GuestReply::Signed(store.sign_ca_ssh_certificate(
                 keyring,
-                project,
+                scope,
                 name.as_str(),
                 CertificateKind::Host,
                 request,
