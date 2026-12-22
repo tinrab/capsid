@@ -58,7 +58,7 @@ pub(crate) fn found(
     project: Option<ProjectId>,
     name: &str,
 ) -> Result<Found> {
-    let (provider, secret) = store.sign_in_provider(keyring, project, name)?;
+    let (provider, secret) = store.find_sign_in_provider(keyring, project, name)?;
     Ok(Found {
         provider,
         secret: secret.map(text).transpose()?,

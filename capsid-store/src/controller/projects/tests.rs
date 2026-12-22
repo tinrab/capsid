@@ -922,11 +922,11 @@ fn test_a_project_with_only_keys_is_not_empty_and_a_purge_removes_what_names_sec
         b"password",
         UnixMillis::from_ms(1),
     )?;
-    store.put_registry_login(&RegistryLogin {
+    store.put_registry_login(&Valid::create(RegistryLogin {
         registry: "registry.example".into(),
         username: "robot".into(),
         secret: "registry".into(),
-    })?;
+    })?)?;
     store.set_scope(Scope::All);
     store.begin_project_removal(project, RequestId::new(), UnixMillis::from_ms(2))?;
     assert_eq!(purge_pass(&mut store, 10)?.len(), 1);

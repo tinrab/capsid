@@ -37,7 +37,7 @@ fn test_a_provider_keeps_its_secret_sealed_and_names_people_and_groups() -> Resu
     );
     assert_eq!(store.find_oidc("okta")?, okta);
     assert_eq!(store.list_oidc()?, slice::from_ref(&okta));
-    let (found, secret) = store.sign_in_provider(&keyring, Some(project), "okta")?;
+    let (found, secret) = store.find_sign_in_provider(&keyring, Some(project), "okta")?;
     assert_eq!(found.id, okta.id);
     assert_eq!(
         secret.map(|secret| secret.expose().to_vec()),
@@ -107,7 +107,7 @@ fn test_a_provider_keeps_its_secret_sealed_and_names_people_and_groups() -> Resu
 fn test_updates_change_settings_and_reseal_the_secret() -> Result {
     let (mut store, keyring, project) = testing::keyed_project()?;
     store.create_oidc(&keyring, &provider(Some(project))?, None)?;
-    let (_, secret) = store.sign_in_provider(&keyring, Some(project), "okta")?;
+    let (_, secret) = store.find_sign_in_provider(&keyring, Some(project), "okta")?;
     assert!(secret.is_none());
     let update = ProviderUpdate {
         client_secret: Some("new".to_owned()),
@@ -118,7 +118,7 @@ fn test_updates_change_settings_and_reseal_the_secret() -> Result {
     let updated = store.update_oidc(&keyring, "okta", &update)?;
     assert_eq!(updated.groups_claim, None);
     assert_eq!(updated.domains, ["acme.example"]);
-    let (_, secret) = store.sign_in_provider(&keyring, Some(project), "okta")?;
+    let (_, secret) = store.find_sign_in_provider(&keyring, Some(project), "okta")?;
     assert_eq!(
         secret.map(|secret| secret.expose().to_vec()),
         Some(b"new".to_vec())

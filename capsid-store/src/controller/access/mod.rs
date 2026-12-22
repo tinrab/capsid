@@ -840,7 +840,11 @@ impl ControllerStore {
                         target.kind, target.kind, target.name
                     ))
                 })?;
-                let provider = oidc::for_subject(&self.connection, self.scope.project(), provider)?;
+                let provider = oidc::find_for_subject(
+                    &self.connection,
+                    self.scope.project(),
+                    &provider.into(),
+                )?;
                 let shown = format!("{}/{name}", provider.name);
                 let name = name.to_owned();
                 let subject = if target.kind == SubjectKind::Person {

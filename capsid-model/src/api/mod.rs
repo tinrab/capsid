@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, Error, Instance, InstanceSpec, NodeId, Operation, ProjectId, RequestId, Result,
-    RunSpec, Runtime, RuntimeMode, SecretReference, Selector, TransferId, bundle, execution,
-    function, job::group, pool, time::UnixMillis, workload,
+    RunSpec, Runtime, RuntimeMode, SECRET_NAME, SecretReference, Selector, TransferId, Validate,
+    bundle, execution, function, job::group, pool, time::UnixMillis, workload,
 };
 
 pub const VERSION: u32 = 1;
@@ -52,6 +52,11 @@ pub const CREDENTIAL_VERSION: &str = "1";
 pub fn valid_credential(bytes: &[u8]) -> bool {
     !bytes.is_empty() && bytes.iter().all(|byte| (33..=126).contains(byte))
 }
+
+// The registry logins a project keeps.
+pub const MAX_REGISTRY_LOGINS: u64 = 64;
+
+const MAX_REGISTRY_USERNAME: usize = 256;
 
 pub const FILES_PROTOCOL: &str = "capsid-files-v1";
 
@@ -485,17 +490,15 @@ pub struct RegistryLogin {
     pub secret: String,
 }
 
-impl RegistryLogin {
-    const MAX_USERNAME: usize = 256;
-
-    pub fn validate(&self) -> Result<()> {
+impl Validate for RegistryLogin {
+    fn validate(&self) -> Result<()> {
         if self.username.is_empty()
-            || self.username.len() > Self::MAX_USERNAME
+            || self.username.len() > MAX_REGISTRY_USERNAME
             || self.username.contains([':', '\0', '\n'])
         {
             return Err(Error::invalid("invalid registry username"));
         }
-        Ok(())
+        SECRET_NAME.validate(&self.secret)
     }
 }
 

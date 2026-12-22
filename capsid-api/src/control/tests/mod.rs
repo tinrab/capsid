@@ -628,11 +628,12 @@ impl World {
             b"private",
             UnixMillis::now(),
         )?;
-        core.store.put_registry_login(&RegistryLogin {
-            registry: "registry.example".into(),
-            username: "operator".into(),
-            secret: "token".into(),
-        })?;
+        core.store
+            .put_registry_login(&Valid::create(RegistryLogin {
+                registry: "registry.example".into(),
+                username: "operator".into(),
+                secret: "token".into(),
+            })?)?;
         core.store.put_hook(
             "policy",
             Valid::create(HookSpec {

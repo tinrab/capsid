@@ -8,10 +8,10 @@ use rusqlite::{Connection, params};
 
 use crate::controller::{
     ControllerStore,
-    projects::{self, owner_column},
+    projects::{self, owner_column, quota},
 };
 
-const BY_NAME: &str = "SELECT record FROM profiles WHERE owner = ?1 AND name = ?2";
+const PROFILE_BY_NAME: &str = "SELECT record FROM profiles WHERE owner = ?1 AND name = ?2";
 
 const LIST_PROFILES: &str = "SELECT record FROM profiles WHERE owner = ?1 ORDER BY name";
 
@@ -21,15 +21,15 @@ const PUT_PROFILE: &str = "
 
 const DELETE_PROFILE: &str = "DELETE FROM profiles WHERE owner = ?1 AND name = ?2";
 
-const DELETE_OWNED: &str = "DELETE FROM profiles WHERE owner = ?1";
+const DELETE_PROFILES_BY_OWNER: &str = "DELETE FROM profiles WHERE owner = ?1";
 
-const COUNT: &str = "SELECT COUNT(*) FROM profiles WHERE owner = ?1";
+const COUNT_PROFILES: &str = "SELECT COUNT(*) FROM profiles WHERE owner = ?1";
 
-const IN_USE: &str = "
+const PROFILE_IN_USE: &str = "
     SELECT EXISTS(SELECT 1 FROM projects
         WHERE parent = ?1 AND json_extract(record, '$.profile') = ?2)";
 
-const USERS: &str = "
+const COUNT_PROFILE_USERS: &str = "
     SELECT json_extract(record, '$.profile'), COUNT(*) FROM projects
     WHERE parent = ?1 AND json_extract(record, '$.profile') IS NOT NULL GROUP BY 1";
 
@@ -44,8 +44,11 @@ pub(crate) fn get(
         return Ok(Some(Profile::unrestricted()));
     }
 
-    let stored: Option<Profile> =
-        records::get(connection, BY_NAME, params![owner_column(owner), name])?;
+    let stored: Option<Profile> = records::get(
+        connection,
+        PROFILE_BY_NAME,
+        params![owner_column(owner), name],
+    )?;
     Ok(stored
         .or_else(|| (owner.is_none() && name == profile::DEFAULT).then(Profile::built_in_default)))
 }
@@ -59,7 +62,11 @@ pub(crate) fn find(
 }
 
 pub(crate) fn remove_owned(connection: &Connection, owner: ProjectId) -> Result<()> {
-    records::execute(connection, DELETE_OWNED, [owner_column(Some(owner))])?;
+    records::execute(
+        connection,
+        DELETE_PROFILES_BY_OWNER,
+        [owner_column(Some(owner))],
+    )?;
     Ok(())
 }
 
@@ -115,7 +122,7 @@ impl ControllerStore {
         }
 
         profiles.sort_by(|first, second| first.name.cmp(&second.name));
-        let projects = records::rows(&tx, USERS, [owner_column(owner)], |row| {
+        let projects = records::rows(&tx, COUNT_PROFILE_USERS, [owner_column(owner)], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?))
         })?;
         Ok(ProfileList {
@@ -142,11 +149,28 @@ impl ControllerStore {
         let mut profile = if let Some(profile) = get(&tx, owner, name)? {
             profile
         } else {
-            records::ensure_capacity(&tx, COUNT, [owner_column(owner)], MAX_PROFILES, || {
-                StoreError::quota_exceeded(format!(
-                    "a project or the cluster holds at most {MAX_PROFILES} profiles"
-                ))
-            })?;
+            match owner {
+                Some(owner) => quota::admit_counted(
+                    &tx,
+                    self.home,
+                    owner,
+                    COUNT_PROFILES,
+                    MAX_PROFILES,
+                    "profiles",
+                )?,
+                None => records::ensure_capacity(
+                    &tx,
+                    COUNT_PROFILES,
+                    [owner_column(None)],
+                    MAX_PROFILES,
+                    || {
+                        StoreError::quota_exceeded(format!(
+                            "the cluster has at most {MAX_PROFILES} profiles"
+                        ))
+                    },
+                )?,
+            }
+
             Profile {
                 owner,
                 ..Profile::named(name)
@@ -179,7 +203,7 @@ impl ControllerStore {
 
         let tx = self.connection.write()?;
         let profile = find(&tx, owner, name)?;
-        if records::exists(&tx, IN_USE, params![owner_column(owner), name])? {
+        if records::exists(&tx, PROFILE_IN_USE, params![owner_column(owner), name])? {
             return Err(StoreError::conflict(format!(
                 "projects still use profile {name}; give them another profile first"
             )));

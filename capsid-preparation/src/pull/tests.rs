@@ -5,7 +5,7 @@ use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
-    PendingReason, Runtime, RuntimeMode,
+    PendingReason, Runtime, RuntimeMode, Valid,
     api::RegistryLogin,
     image::{
         ObjectSpec,
@@ -153,11 +153,11 @@ async fn test_a_private_image_one_project_pulled_is_refused_to_a_project_without
         UnixMillis::now(),
     )?;
     let reference: RegistryReference = format!("{registry}/team/app:latest").parse()?;
-    store.put_registry_login(&RegistryLogin {
+    store.put_registry_login(&Valid::create(RegistryLogin {
         registry: reference.registry().to_owned(),
         username: USERNAME.into(),
         secret: "registry".into(),
-    })?;
+    })?)?;
     let client = RegistryClient::create(registry_options(vec![registry], &[])?)?;
 
     let owner = registry_login(&store, &key, ProjectId::DEFAULT, &reference)?;

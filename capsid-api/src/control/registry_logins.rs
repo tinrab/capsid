@@ -1,7 +1,7 @@
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    RegistryReference, SECRET_NAME,
+    RegistryReference, Valid,
     api::{RegistryLogin, RegistryLogout},
 };
 
@@ -27,9 +27,9 @@ impl Request for Put {
     fn run(self, context: Context<'_>) -> Result<RegistryLogin> {
         let mut login = self.login;
         login.registry = normalize(&login.registry)?;
-        SECRET_NAME.validate(&login.secret)?;
+        let login = Valid::create(login)?;
         context.store.put_registry_login(&login)?;
-        Ok(login)
+        Ok(login.into_inner())
     }
 }
 
