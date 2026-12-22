@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 // A moment on this host's clock, which counts from its boot. Another host
 // can't compare it with its own, so replicated records hold `UnixMillis`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BootTime {
     pub boot_id: BootId,
 

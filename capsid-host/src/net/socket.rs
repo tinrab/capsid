@@ -26,7 +26,7 @@ use crate::error::{Error, Result};
 
 const BACKLOG: i32 = 1024;
 
-const KEEPALIVE_IDLE: Duration = Duration::from_secs(3);
+const KEEPALIVE_DELAY: Duration = Duration::from_secs(3);
 
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -37,7 +37,7 @@ pub fn configure_socket(socket: &TcpStream) -> io::Result<()> {
     options.set_tcp_nodelay(true)?;
     options.set_tcp_keepalive(
         &socket2::TcpKeepalive::new()
-            .with_time(KEEPALIVE_IDLE)
+            .with_time(KEEPALIVE_DELAY)
             .with_interval(KEEPALIVE_INTERVAL)
             .with_retries(3),
     )?;

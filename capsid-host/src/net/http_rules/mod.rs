@@ -1,5 +1,6 @@
 use std::{convert::Infallible, sync::Arc, time::Duration};
 
+use capsid_core::units::{KIB, bytes_usize};
 use capsid_model::private_network::{
     CALLER_HEADER, HttpRequest, HttpRule, Identity, normalize_path,
 };
@@ -30,7 +31,7 @@ use crate::{
 
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 
-const MAX_BUFFER_BYTES: usize = 64 * 1024;
+const MAX_BUFFER_BYTES: usize = bytes_usize(64 * KIB);
 
 // The rules a provided port enforces, and the caller of the connection.
 pub struct Policy {

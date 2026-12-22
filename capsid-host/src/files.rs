@@ -1,14 +1,14 @@
 use std::{
     env,
-    fs::{self, File},
+    fs::{self, File, OpenOptions},
     io::{self, Write},
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{MetadataExt, OpenOptionsExt as _},
     path::{Path, PathBuf},
     str::{self, FromStr},
     time::{Duration, SystemTime},
 };
 
-use capsid_core::{Category, Failure, IgnoreNotFound, files};
+use capsid_core::{IgnoreNotFound, files, units::KIB};
 use capsid_protocol::read_bounded;
 use rustix::{
     fs::{
@@ -20,14 +20,13 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
     conversion::to_usize,
-    copy::create_private,
     error::{Error, Result},
 };
 
 // The unit of `st_blocks`.
 const BLOCK_BYTES: u64 = 512;
 
-const MAX_STATE_FILE_BYTES: u64 = 512 * 1024;
+const MAX_STATE_FILE_BYTES: u64 = 512 * KIB;
 
 // The jailer runs the VMM, and the files it opens, as the unprivileged nobody user.
 pub const NOBODY: u32 = 65534;
@@ -45,6 +44,17 @@ pub enum Entries {
 
     // Other entries, such as staging and temporary files, are passed over.
     Skip,
+}
+
+// Creates a file that did not exist, readable only by its owner; a symlink at
+// the path fails the open.
+pub fn create_private(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(OFlags::NOFOLLOW.bits().cast_signed())
+        .open(path)
 }
 
 pub fn chown_nobody(path: &Path) -> io::Result<()> {
@@ -70,7 +80,9 @@ pub fn read_toml<T: DeserializeOwned>(path: &Path, max_bytes: u64) -> Result<T> 
     let text = str::from_utf8(&bytes).map_err(|error| {
         Error::invalid(format!("{}: not UTF-8", path.display())).with_source(error)
     })?;
-    toml::from_str(text).map_err(|error| Error::invalid(format!("{}: {error}", path.display())))
+    toml::from_str(text).map_err(|error| {
+        Error::invalid(format!("{} does not parse", path.display())).with_source(error)
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,7 +96,7 @@ pub fn require_regular_file(path: &Path) -> Result<()> {
     match file_kind(path)? {
         FileKind::Regular => Ok(()),
         FileKind::Missing => Err(io::Error::from(io::ErrorKind::NotFound).into()),
-        FileKind::Other => Err(Error::internal(format!(
+        FileKind::Other => Err(Error::corrupt(format!(
             "state file is not a regular file: {}",
             path.display()
         ))),
@@ -96,7 +108,10 @@ pub fn sorted_entries(path: &Path) -> Result<Vec<PathBuf>> {
     match fs::symlink_metadata(path).ignore_not_found()? {
         None => return Ok(Vec::new()),
         Some(metadata) if !metadata.is_dir() => {
-            return Err(Error::internal("state directory is not a directory"));
+            return Err(Error::corrupt(format!(
+                "{} is not a directory",
+                path.display()
+            )));
         }
         Some(_) => {}
     }
@@ -218,17 +233,16 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
 pub fn read_json_within<T: DeserializeOwned>(path: &Path, limit: u64) -> io::Result<T> {
     let bytes = read_bounded(File::open(path)?, limit).map_err(|error| {
         if error.kind() == io::ErrorKind::FileTooLarge {
-            // Damaged stored state, as `corrupt` reports it.
-            Failure::new(
-                Category::Internal,
-                format!("{} exceeds {limit} bytes", path.display()),
-            )
-            .into_io()
+            Error::corrupt(format!("{} exceeds {limit} bytes", path.display())).into_io()
         } else {
             error
         }
     })?;
-    Ok(serde_json::from_slice(&bytes)?)
+    serde_json::from_slice(&bytes).map_err(|error| {
+        Error::corrupt(format!("{} does not parse", path.display()))
+            .with_source(error)
+            .into_io()
+    })
 }
 
 pub fn read_json_optional<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
@@ -369,7 +383,7 @@ mod tests {
         os::unix::fs::MetadataExt,
     };
 
-    use capsid_core::testing::Result;
+    use capsid_core::{Category, io_category, testing::Result};
 
     use super::*;
 
@@ -394,6 +408,17 @@ mod tests {
         assert!(target.metadata()?.blocks() * 512 < 16 * 1024 * 1024);
         fs::write(&target_path, b"changed")?;
         assert!(fs::read(&source_path)?.starts_with(b"head"));
+        Ok(())
+    }
+
+    #[test]
+    fn test_a_damaged_state_file_is_named_and_not_the_callers_fault() -> Result {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("state.json");
+        fs::write(&path, b"{")?;
+        let error = read_json::<u32>(&path).err().ok_or("a damaged file read")?;
+        assert_eq!(io_category(&error), Category::Internal);
+        assert!(error.to_string().contains("state.json"));
         Ok(())
     }
 }

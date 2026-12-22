@@ -56,7 +56,7 @@ pub(crate) const ENVELOPE_OVERHEAD: usize = HEADER.len() + NONCE_BYTES + TAG_BYT
 pub(crate) const KEY_BYTES: usize = 32;
 
 // The key of dm-crypt's AES-XTS with AES-256: two keys of 256 bits.
-pub const VOLUME_CIPHER_BYTES: usize = 64;
+const VOLUME_CIPHER_BYTES: usize = 64;
 
 // What sets a volume's cipher key apart from other keys that HKDF could
 // expand from the same data key.
@@ -445,8 +445,7 @@ impl fmt::Debug for SealingKey {
 impl SealingKey {
     pub fn random() -> Result<Self> {
         let mut bytes = Zeroizing::new([0; KEY_BYTES]);
-        // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
-        rand::fill(bytes.as_mut()).map_err(|_| Error::internal("key generation failed"))?;
+        rand::fill(bytes.as_mut())?;
         Ok(Self(bytes))
     }
 
@@ -487,10 +486,9 @@ impl SealingKey {
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        // no-slop-allow: no-discarded-error -- the slice error says only that the length differs, which the message states
         let bytes: [u8; KEY_BYTES] = bytes
             .try_into()
-            .map_err(|_| Error::invalid("a sealing key must be 32 bytes"))?;
+            .map_err(|error| Error::invalid("a sealing key must be 32 bytes").with_source(error))?;
         Ok(Self(Zeroizing::new(bytes)))
     }
 
@@ -501,9 +499,7 @@ impl SealingKey {
     }
 
     fn aead(&self) -> Result<RandomizedNonceKey> {
-        // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
-        RandomizedNonceKey::new(&AES_256_GCM, self.0.as_ref())
-            .map_err(|_| Error::invalid("invalid sealing key"))
+        Ok(RandomizedNonceKey::new(&AES_256_GCM, self.0.as_ref())?)
     }
 
     pub fn seal(&self, context: Context, plaintext: &[u8]) -> Result<Vec<u8>> {
@@ -512,11 +508,9 @@ impl SealingKey {
         }
 
         let mut ciphertext = Zeroizing::new(plaintext.to_vec());
-        // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
         let nonce = self
             .aead()?
-            .seal_in_place_append_tag(Aad::from(context.aad()), &mut *ciphertext)
-            .map_err(|_| Error::internal("secret encryption failed"))?;
+            .seal_in_place_append_tag(Aad::from(context.aad()), &mut *ciphertext)?;
         let mut envelope = Vec::with_capacity(HEADER.len() + NONCE_BYTES + ciphertext.len());
         envelope.extend_from_slice(HEADER);
         envelope.extend_from_slice(nonce.as_ref());
@@ -529,19 +523,18 @@ impl SealingKey {
         if !(overhead..=overhead + MAX_SECRET_BYTES).contains(&envelope.len())
             || &envelope[..HEADER.len()] != HEADER
         {
-            return Err(Error::invalid("invalid secret envelope"));
+            return Err(Error::corrupt("a sealed secret is damaged"));
         }
 
-        // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
         let nonce =
-            Nonce::try_assume_unique_for_key(&envelope[HEADER.len()..HEADER.len() + NONCE_BYTES])
-                .map_err(|_| Error::invalid("invalid secret envelope"))?;
+            Nonce::try_assume_unique_for_key(&envelope[HEADER.len()..HEADER.len() + NONCE_BYTES])?;
         let mut plaintext = Zeroizing::new(envelope[HEADER.len() + NONCE_BYTES..].to_vec());
-        // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
         let length = self
             .aead()?
             .open_in_place(nonce, Aad::from(context.aad()), &mut plaintext)
-            .map_err(|_| Error::invalid("secret authentication failed"))?
+            .map_err(|error| {
+                Error::corrupt("a sealed secret does not open under its key").with_source(error)
+            })?
             .len();
         plaintext.truncate(length);
         Ok(Value::new(plaintext))
@@ -559,22 +552,25 @@ impl SealingKey {
     // The 512-bit key that dm-crypt encrypts a volume with, expanded from
     // this one, the volume's data key, with HKDF-SHA256.
     pub fn volume_cipher_key(&self) -> Result<Zeroizing<[u8; VOLUME_CIPHER_BYTES]>> {
-        let mut key = Zeroizing::new([0; VOLUME_CIPHER_BYTES]);
-        // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
-        Salt::new(HKDF_SHA256, &[])
-            .extract(self.0.as_ref())
-            .expand(&[VOLUME_CIPHER_INFO], CipherLength)
-            .and_then(|okm| okm.fill(key.as_mut()))
-            .map_err(|_| Error::internal("volume key expansion failed"))?;
-        Ok(key)
+        expand(self, VOLUME_CIPHER_INFO)
     }
 }
 
-struct CipherLength;
+// Another key from `key`, set apart from the others by `info`.
+fn expand<const N: usize>(key: &SealingKey, info: &[u8]) -> Result<Zeroizing<[u8; N]>> {
+    let mut expanded = Zeroizing::new([0; N]);
+    Salt::new(HKDF_SHA256, &[])
+        .extract(key.expose())
+        .expand(&[info], KeyBytes(N))?
+        .fill(expanded.as_mut())?;
+    Ok(expanded)
+}
 
-impl KeyType for CipherLength {
+struct KeyBytes(usize);
+
+impl KeyType for KeyBytes {
     fn len(&self) -> usize {
-        VOLUME_CIPHER_BYTES
+        self.0
     }
 }
 

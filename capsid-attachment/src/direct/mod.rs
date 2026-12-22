@@ -13,7 +13,7 @@ use capsid_cluster_protocol::{
 };
 use capsid_core::sync;
 use capsid_error::{Error, Result};
-use capsid_host::net::{SESSION_LIFETIME, read_frame, write_frame};
+use capsid_host::net::{SESSION_TTL, read_frame, write_frame};
 use capsid_identity::{Credentials, Identity, Info, PeerDigest, ScopedGrant, grant_live};
 use capsid_membership::p2p::Origin;
 use capsid_model::{
@@ -260,7 +260,7 @@ fn windows(operation: &Operation) -> (Duration, Duration) {
     match operation {
         Operation::ManagedCopy { .. } => (MANAGED_CLAIM_TTL, copy::DEADLINE),
         Operation::Copy { action, .. } => (CLAIM_TTL, action.deadline()),
-        _ => (CLAIM_TTL, SESSION_LIFETIME),
+        _ => (CLAIM_TTL, SESSION_TTL),
     }
 }
 

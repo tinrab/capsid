@@ -20,7 +20,7 @@ pub use http::{
 };
 pub use http_rules::{Policy, serve_rules_framed};
 pub use relay::{
-    Activity, IDLE_TIMEOUT, RELAY_BUFFER_BYTES, SESSION_LIFETIME, Tracked, copy, relay, relay_held,
+    Activity, IDLE_TIMEOUT, RELAY_BUFFER_BYTES, SESSION_TTL, Tracked, copy, relay, relay_held,
     relay_until_eof, relay_with_drain,
 };
 pub use socket::{

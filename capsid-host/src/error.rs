@@ -1,5 +1,6 @@
-use std::{io, num::TryFromIntError, result};
+use std::{io, result};
 
+use aws_lc_rs::error::Unspecified;
 use capsid_core::{Categorized, Category, Failure, io_category};
 
 pub type Result<T, E = Error> = result::Result<T, E>;
@@ -17,6 +18,9 @@ pub enum Error {
 
     #[error(transparent)]
     Model(#[from] capsid_model::Error),
+
+    #[error("a cryptographic operation failed")]
+    Crypto(#[from] Unspecified),
 }
 
 impl Error {
@@ -28,6 +32,7 @@ impl Error {
             Self::Io(error) => io_category(error),
             Self::Protocol(error) => error.category(),
             Self::Model(error) => error.category(),
+            Self::Crypto(_) => Category::Internal,
         }
     }
 }
@@ -35,12 +40,6 @@ impl Error {
 impl Categorized for Error {
     fn category(&self) -> Category {
         Self::category(self)
-    }
-}
-
-impl From<TryFromIntError> for Error {
-    fn from(error: TryFromIntError) -> Self {
-        Self::internal("integer is out of range").with_source(error)
     }
 }
 

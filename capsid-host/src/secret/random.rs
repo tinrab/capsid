@@ -1,26 +1,19 @@
-use std::fmt::Write;
-
 use aws_lc_rs::rand;
+use capsid_core::encoding::hex;
 use zeroize::Zeroizing;
 
-use crate::error::{Error, Result};
+use crate::error::Result;
 
 // `bytes` random bytes from the system source, as lowercase hex.
 pub fn random_hex(bytes: usize) -> Result<String> {
-    let mut random = Zeroizing::new(vec![0_u8; bytes]);
-    // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
-    rand::fill(&mut random).map_err(|_| Error::internal("random source failed"))?;
-    let mut text = String::with_capacity(bytes * 2);
-    for byte in random.iter() {
-        let _ = write!(text, "{byte:02x}");
-    }
-    Ok(text)
+    let mut random = Zeroizing::new(vec![0; bytes]);
+    rand::fill(&mut random)?;
+    Ok(hex(&random))
 }
 
 // `length` random bytes from the system source.
 pub fn random_bytes(length: usize) -> Result<Vec<u8>> {
-    let mut random = vec![0_u8; length];
-    // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
-    rand::fill(&mut random).map_err(|_| Error::internal("random source failed"))?;
+    let mut random = vec![0; length];
+    rand::fill(&mut random)?;
     Ok(random)
 }

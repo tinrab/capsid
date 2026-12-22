@@ -116,15 +116,16 @@ impl<'a, R: Read> SealedReader<'a, R> {
         self.input.read_exact(&mut flags).map_err(truncated)?;
         let flags = flags[0];
         if flags & !LAST != 0 {
-            return Err(Error::invalid("invalid sealed record"));
+            return Err(Error::corrupt("a sealed record is damaged"));
         }
 
         let sealed = frame::read_prefixed(&mut self.input, MAX_RECORD_BYTES).map_err(truncated)?;
-        // no-slop-allow: no-discarded-error -- a failed open says only that authentication failed, which the message states
         let opened = self
             .key
             .open(self.binding.context(self.index, flags)?, &sealed)
-            .map_err(|_| Error::invalid("a sealed record does not open; the stream is damaged"))?;
+            .map_err(|error| {
+                Error::corrupt("a record of a sealed stream does not open").with_source(error)
+            })?;
         self.index += 1;
         self.done = flags & LAST != 0;
         Ok(Some(opened))
@@ -134,7 +135,7 @@ impl<'a, R: Read> SealedReader<'a, R> {
 fn truncated(error: io::Error) -> Error {
     match error.kind() {
         io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData => {
-            Error::invalid("a sealed stream is truncated or damaged")
+            Error::corrupt("a sealed stream is truncated or damaged").with_source(error)
         }
         _ => error.into(),
     }

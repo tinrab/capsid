@@ -22,7 +22,7 @@ use capsid_core::{IgnoreNotFound, len_u64, sync};
 use capsid_error::{Error, Result};
 use capsid_host::{
     StateRoot,
-    net::{self, Acceptor, ErrorLog, SESSION_LIFETIME},
+    net::{self, Acceptor, ErrorLog, SESSION_TTL},
 };
 use capsid_identity::private_read;
 use capsid_membership::{
@@ -245,7 +245,7 @@ async fn forward<T: Stream + 'static>(socket: T, context: RelayContext) -> Resul
     add(&context.traffic.from_clients, &hello.io.bytes);
     let mut socket = context.traffic.count(hello.io.stream);
     capsid_host::with_deadline(
-        SESSION_LIFETIME,
+        SESSION_TTL,
         "relay session",
         net::copy(&mut socket, &mut upstream),
     )

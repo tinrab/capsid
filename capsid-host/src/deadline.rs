@@ -36,6 +36,7 @@ pub async fn with_deadline<T>(
     what: &str,
     future: impl Future<Output = T>,
 ) -> Result<T> {
+    // no-slop-allow: no-discarded-error -- `Elapsed` says only that the time passed, which the message states
     time::timeout(timeout, future)
         .await
         .map_err(|_| timed_out(what))

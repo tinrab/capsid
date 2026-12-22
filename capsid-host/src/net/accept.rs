@@ -30,6 +30,7 @@ const LOGGED_ERRORS_INTERVAL: Duration = Duration::from_mins(1);
 
 // A permit from a bounded pool, or `busy` when the pool is exhausted.
 pub fn admit(permits: &Arc<Semaphore>, what: &str) -> Result<OwnedSemaphorePermit> {
+    // no-slop-allow: no-discarded-error -- nothing closes a pool, so the permits are gone, which the message states
     Arc::clone(permits)
         .try_acquire_owned()
         .map_err(|_| Error::busy(format!("{what} capacity is unavailable")))

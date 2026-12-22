@@ -1,6 +1,5 @@
 mod boot_time;
 mod conversion;
-mod copy;
 mod deadline;
 mod error;
 mod files;
@@ -21,15 +20,14 @@ pub mod verified;
 
 pub use boot_time::BootTime;
 pub use capsid_core::lock_file::{FileLock, lock_file, try_lock_file, try_lock_file_shared};
-pub use copy::{copy_exact, create_private};
 pub use deadline::{poll_until_async, timed_out, with_deadline};
 pub use error::{Error, Result};
 pub use files::{
     Entries, FileKind, NOBODY, STAGING_GRACE, Versioned, atomic_json, chown_nobody, clone_file,
-    clone_private, cloned_bytes, fchown_nobody, file_kind, find_executable, named_entries,
-    older_than, present, read_json, read_json_optional, read_json_within, read_record,
-    read_record_optional, read_toml, remove_synced, rename_durable, require_regular_file,
-    sorted_entries, sweep_temporaries, sync_directory, sync_parent,
+    clone_private, cloned_bytes, create_private, fchown_nobody, file_kind, find_executable,
+    named_entries, older_than, present, read_json, read_json_optional, read_json_within,
+    read_record, read_record_optional, read_toml, remove_synced, rename_durable,
+    require_regular_file, sorted_entries, sweep_temporaries, sync_directory, sync_parent,
 };
 pub use layout::{
     AttemptDir, BucketsDir, CacheDir, CheckpointDir, ClusterDir, DatasetsDir, DurableShardDir,

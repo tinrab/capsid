@@ -205,11 +205,7 @@ impl ControllerStore {
         };
         let epoch = self.authority_epoch()?.uuid();
         let context = Context::oidc_client_secret(epoch, provider.id.as_uuid())?;
-        let secret = keyring.root()?.open(context, &envelope).map_err(|error| {
-            StoreError::corrupt("an OIDC provider's sealed client secret is corrupt")
-                .with_source(error)
-        })?;
-        Ok((provider, Some(secret)))
+        Ok((provider, Some(keyring.root()?.open(context, &envelope)?)))
     }
 }
 

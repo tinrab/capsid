@@ -18,7 +18,7 @@ use crate::{Error, timed_out, with_deadline};
 // Every hop closes a connection that is silent for this long.
 pub const IDLE_TIMEOUT: Duration = Duration::from_mins(5);
 
-pub const SESSION_LIFETIME: Duration = Duration::from_hours(24);
+pub const SESSION_TTL: Duration = Duration::from_hours(24);
 
 pub const RELAY_BUFFER_BYTES: usize = 8192;
 
@@ -73,7 +73,8 @@ impl Activity {
         transfer: impl Future<Output = Result<T, E>>,
     ) -> Result<T, E> {
         tokio::select! {
-            result = time::timeout(SESSION_LIFETIME, transfer) => {
+            result = time::timeout(SESSION_TTL, transfer) => {
+                // no-slop-allow: no-discarded-error -- `Elapsed` says only that the time passed, which the message states
                 result.map_err(|_| timed_out("relay session lifetime").into_io())?
             }
             () = self.idle() => Err(timed_out("relay idle deadline").into_io().into()),

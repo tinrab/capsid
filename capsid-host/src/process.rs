@@ -30,6 +30,10 @@ const START_TOKEN: [u8; 1] = *b"G";
 // milliseconds, so their exit is checked often.
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 
+// A service under systemd starts with 1024, and each connection it passes on
+// takes two.
+const SERVICE_DESCRIPTORS: u64 = 16_384;
+
 const OWN_NAMESPACES: &str = "/proc/self/ns";
 
 pub fn boot_id() -> io::Result<BootId> {
@@ -167,7 +171,9 @@ pub fn boot_time() -> Result<BootTime> {
     let now = time::clock_gettime(ClockId::Boottime);
     Ok(BootTime {
         boot_id: boot_id()?,
-        ms: millis(Duration::try_from(now)?),
+        ms: millis(Duration::try_from(now).map_err(|error| {
+            Error::internal("the clock of this boot is out of range").with_source(error)
+        })?),
     })
 }
 
@@ -182,10 +188,6 @@ pub fn effective_capabilities() -> Result<u64> {
         Error::internal("process status has an invalid CapEff line").with_source(error)
     })
 }
-
-// A service under systemd starts with 1024, and each connection it passes on
-// takes two.
-const SERVICE_DESCRIPTORS: u64 = 16 * 1024;
 
 // Raises the open files this process may have, as far as the host allows it.
 pub fn raise_descriptor_limit() -> io::Result<()> {
