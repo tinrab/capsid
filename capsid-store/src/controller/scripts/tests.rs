@@ -399,13 +399,15 @@ fn test_a_deploy_binds_only_existing_buckets_which_it_keeps() -> Result {
     assert_eq!(loaded.buckets.get("FILES"), Some(&files));
     assert!(store.script_binds_bucket(store.project(), &files)?);
     assert!(
-        store.remove_bucket("files", RequestId::new()).is_err(),
+        store
+            .remove_bucket("files", RequestId::new(), UnixMillis::from_ms(1))
+            .is_err(),
         "a bucket a script binds was removed"
     );
 
     store.remove_script("hello")?;
     assert!(!store.script_binds_bucket(store.project(), &files)?);
-    store.remove_bucket("files", RequestId::new())?;
+    store.remove_bucket("files", RequestId::new(), UnixMillis::from_ms(1))?;
     Ok(())
 }
 

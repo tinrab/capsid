@@ -68,7 +68,7 @@ impl ControllerStore {
                     .remove_workload(id, RequestId::new(), false, now)
                     .map(drop),
                 Owned::Volume(id) => self.remove_volume(id, RequestId::new()).map(drop),
-                Owned::Bucket(id) => self.remove_bucket(id, RequestId::new()).map(drop),
+                Owned::Bucket(id) => self.remove_bucket(id, RequestId::new(), now).map(drop),
             };
             match removed {
                 Err(error) if error.category() != Category::NotFound => {

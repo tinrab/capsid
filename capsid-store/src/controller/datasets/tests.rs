@@ -74,6 +74,52 @@ fn test_a_mount_keeps_the_version_that_was_newest() -> Result {
 }
 
 #[test]
+fn test_a_retry_that_published_nothing_new_answers_the_same_after_a_newer_version() -> Result {
+    let mut store = testing::store()?;
+    store.set_scope(Scope::Project(ProjectId::DEFAULT));
+    let weights = store.create_dataset(RequestId::new(), &"weights".parse()?, NOW)?;
+    let first = manifest(&[("model", 1)]);
+    let version = store.publish_dataset(RequestId::new(), weights.id, &first, NOW)?;
+    let request = RequestId::new();
+    let unchanged = store.publish_dataset(request, weights.id, &first, NOW)?;
+    assert_eq!(unchanged, version);
+
+    let second = manifest(&[("model", 2)]);
+    store.publish_dataset(RequestId::new(), weights.id, &second, NOW)?;
+    let retried = store.publish_dataset(request, weights.id, &first, NOW)?;
+    assert_eq!(retried, version);
+    assert_eq!(store.find_dataset(weights.id)?.newest, 2);
+    Ok(())
+}
+
+#[test]
+fn test_a_version_that_an_instance_below_mounts_stays() -> Result {
+    let mut store = testing::store()?;
+    let team = testing::project(&mut store, "team")?;
+    let below = testing::project(&mut store, "team/app")?;
+    store.set_scope(Scope::Project(team));
+    let weights = store.create_dataset(RequestId::new(), &"weights".parse()?, NOW)?;
+    store.publish_dataset(RequestId::new(), weights.id, &manifest(&[("a", 1)]), NOW)?;
+    store.publish_dataset(RequestId::new(), weights.id, &manifest(&[("a", 2)]), NOW)?;
+    store.share_dataset(weights.id, true)?;
+
+    let mut spec = testing::spec("reader");
+    spec.datasets = vec![pinned(&store, below, "weights:2=/m")?];
+    store.set_scope(Scope::Project(below));
+    store.create_instance(testing::new_instance(RequestId::new(), spec))?;
+
+    store.set_scope(Scope::Project(team));
+    let error = store
+        .remove_dataset(weights.id, Some(2))
+        .err()
+        .ok_or("expected an error")?;
+    assert!(error.to_string().contains("reader"), "{error}");
+    assert!(store.remove_dataset(weights.id, None).is_err());
+    store.remove_dataset(weights.id, Some(1))?;
+    Ok(())
+}
+
+#[test]
 fn test_projects_below_read_only_what_is_shared() -> Result {
     let mut store = testing::store()?;
     let team = testing::project(&mut store, "team")?;

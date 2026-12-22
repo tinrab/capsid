@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use capsid_core::units::{MIB, mib};
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    DatasetId, Instance, Name, ObservedState, ProjectId, RequestId,
+    DatasetId, Instance, Name, ProjectId, RequestId,
     dataset::{
         Content, Dataset, Inspection, MAX_FILE_BYTES, MAX_VERSIONS, Manifest, Missing, Mount,
         Pinned, Selected, Version,
@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     controller::{
         ControllerStore,
+        bindings::{self, Bound},
         projects::{path_to, quota, terms_for},
     },
     named,
@@ -25,16 +26,14 @@ use crate::{
     scope::{Scope, in_projects, in_scope},
 };
 
-const INSERT: &str = "
+const INSERT_DATASET: &str = "
     INSERT INTO datasets (id, project, name, record) VALUES (?1, ?2, ?3, ?4)";
 
-const UPDATE: &str = "UPDATE datasets SET record = ?2 WHERE id = ?1";
+const UPDATE_DATASET: &str = "UPDATE datasets SET record = ?2 WHERE id = ?1";
 
-const DELETE: &str = "DELETE FROM datasets WHERE id = ?1";
+const DELETE_DATASET: &str = "DELETE FROM datasets WHERE id = ?1";
 
-const NAME_TAKEN: &str = "SELECT EXISTS(SELECT 1 FROM datasets WHERE name = ?1 AND project = ?2)";
-
-const LIST: &str = concat!(
+const LIST_DATASETS: &str = concat!(
     "SELECT record FROM datasets WHERE ",
     in_scope!("?1"),
     " ORDER BY name"
@@ -44,12 +43,13 @@ const INSERT_VERSION: &str = "
     INSERT INTO dataset_versions (dataset, number, project, manifest, record)
     VALUES (?1, ?2, ?3, ?4, ?5)";
 
-const VERSION: &str = "SELECT record FROM dataset_versions WHERE dataset = ?1 AND number = ?2";
+const VERSION_BY_NUMBER: &str =
+    "SELECT record FROM dataset_versions WHERE dataset = ?1 AND number = ?2";
 
-const VERSIONS: &str =
+const LIST_VERSIONS: &str =
     "SELECT record FROM dataset_versions WHERE dataset = ?1 ORDER BY number DESC";
 
-const ALL_VERSIONS: &str = "SELECT record FROM dataset_versions";
+const LIST_EVERY_VERSION: &str = "SELECT record FROM dataset_versions";
 
 const DELETE_VERSION: &str = "DELETE FROM dataset_versions WHERE dataset = ?1 AND number = ?2";
 
@@ -59,7 +59,7 @@ const INSERT_FILE: &str = "
     INSERT INTO dataset_files (dataset, number, project, digest, bytes)
     VALUES (?1, ?2, ?3, ?4, ?5)";
 
-const FILES: &str = "
+const LIST_FILES: &str = "
     SELECT dataset, project, digest, bytes FROM dataset_files ORDER BY dataset, number";
 
 const DELETE_FILES: &str = "DELETE FROM dataset_files WHERE dataset = ?1 AND number = ?2";
@@ -91,11 +91,12 @@ named::named!(Dataset {
 enum Receipt {
     Create {
         name: String,
-        dataset: Dataset,
+        dataset: DatasetId,
     },
     Publish {
+        dataset: DatasetId,
         manifest: ContentDigest,
-        version: Version,
+        number: u32,
     },
 }
 
@@ -113,12 +114,27 @@ fn find_mountable(connection: &Connection, project: ProjectId, name: &str) -> Re
 }
 
 fn find_version(connection: &Connection, dataset: &Dataset, number: u32) -> Result<Version> {
-    records::get(connection, VERSION, params![dataset.id, number])?
-        .ok_or_else(|| StoreError::missing(Resource::Dataset, format!("{}:{number}", dataset.name)))
+    records::find(
+        connection,
+        VERSION_BY_NUMBER,
+        params![dataset.id, number],
+        Resource::Dataset,
+        format!("{}:{number}", dataset.name),
+    )
+}
+
+fn update(connection: &Connection, dataset: &Dataset) -> Result<()> {
+    records::update(
+        connection,
+        UPDATE_DATASET,
+        params![dataset.id, records::encode(dataset)?],
+        Resource::Dataset,
+        &dataset.name,
+    )
 }
 
 fn versions(connection: &Connection, dataset: DatasetId) -> Result<Vec<Version>> {
-    records::list(connection, VERSIONS, [dataset])
+    records::list(connection, LIST_VERSIONS, [dataset])
 }
 
 // Finds what each mount stands for. One that names no version keeps the one that
@@ -187,7 +203,7 @@ pub(crate) fn stored_mib(connection: &Connection, scope: Scope) -> Result<u64> {
 // Every dataset's size, for the meter. A file that several datasets of a project
 // have counts for the first of them.
 pub(crate) fn sizes(connection: &Connection) -> Result<Vec<(Dataset, u64)>> {
-    let rows = records::rows(connection, FILES, [], |row| {
+    let rows = records::rows(connection, LIST_FILES, [], |row| {
         Ok((
             row.get::<_, DatasetId>(0)?,
             (row.get::<_, ProjectId>(1)?, row.get::<_, String>(2)?),
@@ -195,10 +211,11 @@ pub(crate) fn sizes(connection: &Connection) -> Result<Vec<(Dataset, u64)>> {
         ))
     })?;
     let mut counted = BTreeSet::new();
-    let mut sizes: Vec<(Dataset, u64)> = records::list(connection, LIST, [Scope::All.glob()])?
-        .into_iter()
-        .map(|dataset| (dataset, 0))
-        .collect();
+    let mut sizes: Vec<(Dataset, u64)> =
+        records::list(connection, LIST_DATASETS, [Scope::All.glob()])?
+            .into_iter()
+            .map(|dataset| (dataset, 0))
+            .collect();
     for (id, file, bytes) in rows {
         if counted.insert(file)
             && let Some((_, size)) = sizes.iter_mut().find(|(dataset, _)| dataset.id == id)
@@ -209,26 +226,23 @@ pub(crate) fn sizes(connection: &Connection) -> Result<Vec<(Dataset, u64)>> {
     Ok(sizes)
 }
 
-fn mounted(mounts: &[Mount]) -> impl Iterator<Item = (DatasetId, Option<u32>)> {
-    mounts.iter().filter_map(|mount| {
-        let pinned = mount.pinned.as_ref()?;
-        let number = pinned.content.as_ref().map(|content| content.number);
-        Some((pinned.dataset, number))
-    })
-}
-
 fn admit(
     connection: &Connection,
     home: Option<ProjectId>,
     dataset: &Dataset,
     manifest: &Manifest,
 ) -> Result<()> {
-    if records::count(connection, COUNT_VERSIONS, [dataset.id])? >= MAX_VERSIONS {
-        return Err(StoreError::quota_exceeded(format!(
-            "a dataset has at most {MAX_VERSIONS} versions; remove old ones"
-        )));
-    }
-
+    records::ensure_capacity(
+        connection,
+        COUNT_VERSIONS,
+        [dataset.id],
+        MAX_VERSIONS,
+        || {
+            StoreError::quota_exceeded(format!(
+                "a dataset has at most {MAX_VERSIONS} versions; remove old ones"
+            ))
+        },
+    )?;
     terms_for(connection, dataset.project, home)?.check_dataset(manifest.bytes().div_ceil(MIB))?;
     let mut new = 0;
     for (file, bytes) in manifest.objects() {
@@ -244,6 +258,34 @@ fn admit(
     quota::admit(connection, home, dataset.project, &needed)
 }
 
+fn insert_version(connection: &Connection, version: &Version, manifest: &Manifest) -> Result<()> {
+    records::execute(
+        connection,
+        INSERT_VERSION,
+        params![
+            version.dataset,
+            version.number,
+            version.project,
+            version.manifest,
+            records::encode(version)?
+        ],
+    )?;
+    for (file, bytes) in manifest.objects() {
+        records::execute(
+            connection,
+            INSERT_FILE,
+            params![
+                version.dataset,
+                version.number,
+                version.project,
+                file,
+                bytes
+            ],
+        )?;
+    }
+    Ok(())
+}
+
 impl ControllerStore {
     pub fn create_dataset(
         &mut self,
@@ -253,19 +295,20 @@ impl ControllerStore {
     ) -> Result<Dataset> {
         let project = self.project();
         let tx = self.connection.write()?;
-        if let Some(receipt) = receipts::get(&tx, self.scope, RequestKind::Dataset, request)? {
-            return match receipt {
-                Receipt::Create { name: old, dataset } if old == name.as_str() => Ok(dataset),
-                _ => Err(RequestKind::Dataset.reused()),
-            };
+        if let Some(dataset) = receipts::replay(
+            &tx,
+            self.scope,
+            RequestKind::Dataset,
+            request,
+            |old: Receipt| match old {
+                Receipt::Create { name: old, dataset } if old == name.as_str() => Some(dataset),
+                _ => None,
+            },
+        )? {
+            return named::find_id(&tx, &dataset);
         }
 
-        if records::exists(&tx, NAME_TAKEN, params![name, project])? {
-            return Err(StoreError::conflict(format!(
-                "dataset {name} exists already"
-            )));
-        }
-
+        named::ensure_free::<Dataset>(&tx, project, name.as_str())?;
         quota::admit_record(&tx, self.home, project, Limit::Datasets)?;
         let dataset = Dataset {
             id: DatasetId::new(),
@@ -278,12 +321,12 @@ impl ControllerStore {
         };
         records::execute(
             &tx,
-            INSERT,
+            INSERT_DATASET,
             params![dataset.id, project, name, records::encode(&dataset)?],
         )?;
         let receipt = Receipt::Create {
             name: name.to_string(),
-            dataset: dataset.clone(),
+            dataset: dataset.id,
         };
         receipts::insert(
             &tx,
@@ -298,7 +341,7 @@ impl ControllerStore {
     }
 
     pub fn list_datasets(&self) -> Result<Vec<Dataset>> {
-        records::list(&self.connection, LIST, [self.scope.glob()])
+        records::list(&self.connection, LIST_DATASETS, [self.scope.glob()])
     }
 
     pub fn find_dataset(&self, target: impl Into<Target<DatasetId>>) -> Result<Dataset> {
@@ -306,9 +349,10 @@ impl ControllerStore {
     }
 
     pub fn inspect_dataset(&self, target: impl Into<Target<DatasetId>>) -> Result<Inspection> {
-        let dataset = self.find_dataset(target)?;
+        let tx = self.connection.snapshot()?;
+        let dataset: Dataset = named::find_named(&tx, self.scope, target)?;
         Ok(Inspection {
-            versions: versions(&self.connection, dataset.id)?,
+            versions: versions(&tx, dataset.id)?,
             dataset,
         })
     }
@@ -321,7 +365,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let mut dataset: Dataset = named::find_named(&tx, self.scope, target)?;
         dataset.shared = shared;
-        records::execute(&tx, UPDATE, params![dataset.id, records::encode(&dataset)?])?;
+        update(&tx, &dataset)?;
         tx.commit()?;
         Ok(dataset)
     }
@@ -373,66 +417,51 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let mut dataset: Dataset = named::find_named(&tx, self.scope, dataset)?;
         let scope = Scope::Project(dataset.project);
-        if let Some(receipt) = receipts::get(&tx, scope, RequestKind::Dataset, request)? {
-            return match receipt {
-                Receipt::Publish {
-                    manifest: old,
-                    version,
-                } if old == digest && version.dataset == dataset.id => Ok(version),
-                _ => Err(RequestKind::Dataset.reused()),
-            };
-        }
-
-        if let Some(newest) = versions(&tx, dataset.id)?.into_iter().next()
-            && newest.manifest == digest
-        {
-            return Ok(newest);
-        }
-
-        admit(&tx, self.home, &dataset, manifest)?;
-        dataset.newest = dataset
-            .newest
-            .checked_add(1)
-            .ok_or_else(|| StoreError::conflict("the dataset has too many versions"))?;
-        let version = Version {
-            dataset: dataset.id,
-            project: dataset.project,
-            number: dataset.newest,
-            manifest: digest.clone(),
-            files: manifest.files(),
-            bytes: manifest.bytes(),
-            created_at: now,
-            created_by: self.actor.clone(),
-        };
-        records::execute(
+        let replayed = receipts::replay(
             &tx,
-            INSERT_VERSION,
-            params![
-                version.dataset,
-                version.number,
-                version.project,
-                version.manifest,
-                records::encode(&version)?
-            ],
+            scope,
+            RequestKind::Dataset,
+            request,
+            |old: Receipt| match old {
+                Receipt::Publish {
+                    dataset: published,
+                    manifest,
+                    number,
+                } if manifest == digest && published == dataset.id => Some(number),
+                _ => None,
+            },
         )?;
-        for (file, bytes) in manifest.objects() {
-            records::execute(
-                &tx,
-                INSERT_FILE,
-                params![
-                    version.dataset,
-                    version.number,
-                    version.project,
-                    file,
-                    bytes
-                ],
-            )?;
+        if let Some(number) = replayed {
+            return find_version(&tx, &dataset, number);
         }
 
-        records::execute(&tx, UPDATE, params![dataset.id, records::encode(&dataset)?])?;
+        let newest = versions(&tx, dataset.id)?.into_iter().next();
+        let version = if let Some(newest) = newest.filter(|newest| newest.manifest == digest) {
+            newest
+        } else {
+            admit(&tx, self.home, &dataset, manifest)?;
+            dataset.newest = dataset
+                .newest
+                .checked_add(1)
+                .ok_or_else(|| StoreError::conflict("the dataset has too many versions"))?;
+            let version = Version {
+                dataset: dataset.id,
+                project: dataset.project,
+                number: dataset.newest,
+                manifest: digest.clone(),
+                files: manifest.files(),
+                bytes: manifest.bytes(),
+                created_at: now,
+                created_by: self.actor.clone(),
+            };
+            insert_version(&tx, &version, manifest)?;
+            update(&tx, &dataset)?;
+            version
+        };
         let receipt = Receipt::Publish {
+            dataset: dataset.id,
             manifest: digest,
-            version: version.clone(),
+            number: version.number,
         };
         receipts::insert(&tx, scope, RequestKind::Dataset, request, &receipt, now)?;
         tx.commit()?;
@@ -446,28 +475,13 @@ impl ControllerStore {
         target: impl Into<Target<DatasetId>>,
         version: Option<u32>,
     ) -> Result<Dataset> {
-        let dataset = self.find_dataset(target)?;
-        if let Some(number) = version {
-            find_version(&self.connection, &dataset, number)?;
-        }
-
-        // Projects below may mount a shared one.
-        let scope = self.scope;
-        self.set_scope(Scope::All);
-        let users = self.dataset_users();
-        self.set_scope(scope);
-        for (user, mounts) in users? {
-            let uses = mounted(&mounts)
-                .any(|(id, number)| id == dataset.id && (version.is_none() || number == version));
-            if uses {
-                return Err(StoreError::conflict(format!(
-                    "dataset {} is mounted by {user}",
-                    dataset.name
-                )));
-            }
-        }
-
         let tx = self.connection.write()?;
+        let dataset: Dataset = named::find_named(&tx, self.scope, target)?;
+        if let Some(number) = version {
+            find_version(&tx, &dataset, number)?;
+        }
+
+        bindings::ensure_unused(&tx, dataset.project, Bound::Dataset(dataset.id, version))?;
         for old in versions(&tx, dataset.id)? {
             if version.is_none_or(|number| number == old.number) {
                 records::execute(&tx, DELETE_VERSION, params![dataset.id, old.number])?;
@@ -476,56 +490,16 @@ impl ControllerStore {
         }
 
         if version.is_none() {
-            records::execute(&tx, DELETE, [dataset.id])?;
+            records::execute(&tx, DELETE_DATASET, [dataset.id])?;
         }
 
         tx.commit()?;
         Ok(dataset)
     }
 
-    // What mounts datasets, by how a person would name it.
-    fn dataset_users(&self) -> Result<Vec<(String, Vec<Mount>)>> {
-        let mut users = Vec::new();
-        for instance in self.all_instances()? {
-            if instance.observed != ObservedState::Removed {
-                users.push((
-                    format!("instance {}", instance.spec.name),
-                    instance.spec.datasets,
-                ));
-            }
-        }
-
-        for run in self.list_pending_runs()? {
-            users.push((format!("run {}", run.run.name), run.run.launch.datasets));
-        }
-
-        for revision in self.function_revisions()? {
-            users.push((
-                format!("function {}", revision.spec.name),
-                revision.sandbox.datasets,
-            ));
-        }
-
-        for pool in self.list_pools()? {
-            users.push((format!("pool {}", pool.spec.name), pool.sandbox.datasets));
-        }
-
-        for workload in self.list_workloads()? {
-            for revision in self.list_workload_revisions(workload.id)? {
-                users.push((
-                    format!("workload {}", workload.name),
-                    revision.spec.launch.datasets,
-                ));
-            }
-        }
-
-        users.retain(|(_, mounts)| !mounts.is_empty());
-        Ok(users)
-    }
-
     // Every recorded version, whose files each controller keeps.
-    pub fn dataset_versions(&self) -> Result<Vec<Version>> {
-        records::list(&self.connection, ALL_VERSIONS, [])
+    pub fn list_dataset_versions(&self) -> Result<Vec<Version>> {
+        records::list(&self.connection, LIST_EVERY_VERSION, [])
     }
 
     // Whether a file belongs to the version that an instance mounts.

@@ -125,7 +125,7 @@ pub(crate) fn keep(
             object.bucket.as_str(),
         )?;
         let digest = bucket::parse_etag(&object.etag)?;
-        let current = buckets::object(connection, found.id, &object.key)?
+        let current = buckets::get_object(connection, found.id, &object.key)?
             .ok_or_else(|| StoreError::missing(Resource::Object, object.key.clone()))?;
         if current.digest != digest {
             return Err(StoreError::conflict(format!(

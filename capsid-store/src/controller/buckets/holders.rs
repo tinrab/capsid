@@ -19,11 +19,11 @@ use uuid::Uuid;
 
 use crate::controller::{ControllerStore, WorkerContact};
 
-const WORKERS: &str = "SELECT node FROM blob_workers ORDER BY node";
+const LIST_WORKERS: &str = "SELECT node FROM blob_workers ORDER BY node";
 
-const CLEAR_WORKERS: &str = "DELETE FROM blob_workers";
+const DELETE_WORKERS: &str = "DELETE FROM blob_workers";
 
-const PUT_WORKER: &str = "INSERT INTO blob_workers (node) VALUES (?1)";
+const INSERT_WORKER: &str = "INSERT INTO blob_workers (node) VALUES (?1)";
 
 const HELD_BY: &str = "
     SELECT node FROM blob_holders
@@ -52,7 +52,7 @@ const COPIES: &str = "
 const KEEPS: &str = "
     SELECT EXISTS(SELECT 1 FROM blob_holders WHERE project = ?1 AND digest = ?2 AND node = ?3)";
 
-const FORGET_UNNAMED: &str = "
+const DELETE_UNNAMED: &str = "
     DELETE FROM blob_holders
     WHERE NOT EXISTS (
         SELECT 1 FROM bucket_objects o
@@ -73,7 +73,7 @@ const SETTLED: &str = "
         AND SUM(node NOT IN (SELECT value FROM json_each(?1))) > 0
     LIMIT ?3";
 
-const FORGET_GONE: &str = "
+const DELETE_GONE_HOLDERS: &str = "
     DELETE FROM blob_holders
     WHERE project = ?1 AND digest = ?2 AND node NOT IN (SELECT value FROM json_each(?3))";
 
@@ -82,7 +82,7 @@ const FORGET_GONE: &str = "
 const BATCH: u32 = 64;
 
 fn workers(connection: &Connection) -> Result<Vec<NodeId>> {
-    records::values(connection, WORKERS, [])
+    records::values(connection, LIST_WORKERS, [])
 }
 
 // The order in which workers take a new blob: by a hash of each with `seed`,
@@ -202,11 +202,11 @@ impl ControllerStore {
 
         let tx = self.connection.write()?;
         for blob in copied {
+            // The object may have gone while its blob was copied.
             records::execute(&tx, MARK_HELD, params![blob.project, blob.digest, node])?;
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     // Which of the blobs on `node` it keeps; it deletes the others.
@@ -245,17 +245,16 @@ impl ControllerStore {
 
         let tx = self.connection.write()?;
         if workers(&tx)? != candidates {
-            records::execute(&tx, CLEAR_WORKERS, [])?;
+            records::execute(&tx, DELETE_WORKERS, [])?;
             for node in &candidates {
-                records::execute(&tx, PUT_WORKER, [node])?;
+                records::execute(&tx, INSERT_WORKER, [node])?;
             }
         }
 
-        records::execute(&tx, FORGET_UNNAMED, [])?;
+        records::execute(&tx, DELETE_UNNAMED, [])?;
         // With no worker live, nothing is copied and no holder forgotten.
         if live.is_empty() {
-            tx.commit()?;
-            return Ok(());
+            return tx.commit();
         }
 
         let short: Vec<(ProjectId, ContentDigest, u64)> =
@@ -289,10 +288,13 @@ impl ControllerStore {
                 Ok((row.get(0)?, row.get(1)?))
             })?;
         for (project, digest) in settled {
-            records::execute(&tx, FORGET_GONE, params![project, digest, live_json])?;
+            records::execute(
+                &tx,
+                DELETE_GONE_HOLDERS,
+                params![project, digest, live_json],
+            )?;
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 }

@@ -72,7 +72,9 @@ impl Request for Remove {
     }
 
     fn run(self, context: Context<'_>) -> Result<Bucket> {
-        Ok(context.store.remove_bucket(&self.target, self.request_id)?)
+        Ok(context
+            .store
+            .remove_bucket(&self.target, self.request_id, context.wall)?)
     }
 }
 

@@ -12,11 +12,12 @@ use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
 
 use crate::{
-    controller::ControllerStore,
+    controller::{ControllerStore, bindings},
     scope::{Scope, in_scope},
 };
 
-const HELD: &str = "SELECT EXISTS(SELECT 1 FROM bundles WHERE project = ?1 AND id = ?2)";
+const PROJECT_HAS_BUNDLE: &str =
+    "SELECT EXISTS(SELECT 1 FROM bundles WHERE project = ?1 AND id = ?2)";
 
 const INSERT_BUNDLE: &str = "
     INSERT INTO bundles (project, id, record) VALUES (?1, ?2, ?3)
@@ -38,13 +39,13 @@ const LIST_BUNDLES: &str = concat!(
 // between projects, but references are not.
 pub(crate) fn check(connection: &Connection, project: ProjectId, mounts: &[Mount]) -> Result<()> {
     for mount in mounts {
-        held(connection, project, &mount.bundle)?;
+        ensure_held(connection, project, &mount.bundle)?;
     }
     Ok(())
 }
 
-fn held(connection: &Connection, project: ProjectId, id: &ContentDigest) -> Result<()> {
-    if !records::exists(connection, HELD, params![project, id])? {
+fn ensure_held(connection: &Connection, project: ProjectId, id: &ContentDigest) -> Result<()> {
+    if !records::exists(connection, PROJECT_HAS_BUNDLE, params![project, id])? {
         return Err(StoreError::missing(Resource::Bundle, id.to_string()));
     }
     Ok(())
@@ -65,7 +66,7 @@ impl ControllerStore {
     pub fn check_bundle(&self, id: &ContentDigest) -> Result<()> {
         match self.scope {
             Scope::Project(project) | Scope::Subtree(project) => {
-                held(&self.connection, project, id)
+                ensure_held(&self.connection, project, id)
             }
             Scope::All => Ok(()),
         }
@@ -81,8 +82,7 @@ impl ControllerStore {
             INSERT_BUNDLE,
             params![project, bundle.id, encode(bundle)?],
         )?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     // Removes the project's reference and reports whether another project
@@ -104,48 +104,13 @@ impl ControllerStore {
         list(&self.connection, LIST_BUNDLES, [self.scope.glob()])
     }
 
-    // Every bundle a recorded bundle, instance, pending run, or workload
-    // revision names; the bundle sweep keeps these.
+    // Every bundle that is recorded, or that something still mounts; the bundle
+    // sweep keeps these.
     pub fn referenced_bundles(&self) -> Result<BTreeSet<ContentDigest>> {
-        let mut referenced: BTreeSet<_> = self
-            .list_bundles()?
-            .into_iter()
-            .map(|bundle| bundle.id)
-            .collect();
-        for instance in self.all_instances()? {
-            referenced.extend(instance.spec.bundles.into_iter().map(|mount| mount.bundle));
-        }
-
-        for run in self.list_pending_runs()? {
-            referenced.extend(run.run.launch.bundles.into_iter().map(|mount| mount.bundle));
-        }
-
-        for revision in self.function_revisions()? {
-            referenced.extend(
-                revision
-                    .sandbox
-                    .bundles
-                    .into_iter()
-                    .map(|mount| mount.bundle),
-            );
-        }
-
-        for class in self.list_durable_classes()? {
-            referenced.extend(class.spec.bundles.into_iter().map(|mount| mount.bundle));
-        }
-
-        for workload in self.list_workloads()? {
-            for revision in self.list_workload_revisions(workload.id)? {
-                referenced.extend(
-                    revision
-                        .spec
-                        .launch
-                        .bundles
-                        .into_iter()
-                        .map(|mount| mount.bundle),
-                );
-            }
-        }
+        let tx = self.connection.snapshot()?;
+        let recorded: Vec<Bundle> = list(&tx, LIST_BUNDLES, [self.scope.glob()])?;
+        let mut referenced = bindings::bundles(&tx)?;
+        referenced.extend(recorded.into_iter().map(|bundle| bundle.id));
         Ok(referenced)
     }
 }

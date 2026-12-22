@@ -179,7 +179,7 @@ async fn replicate(
                 .filter(|id| !root.bundle(id).is_file())
                 .collect();
             let versions = store
-                .dataset_versions()?
+                .list_dataset_versions()?
                 .into_iter()
                 .map(|version| Key {
                     project: version.project,

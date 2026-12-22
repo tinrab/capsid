@@ -4,6 +4,7 @@ use capsid_core::{Category, testing::Result, units::MINUTE_MS};
 use capsid_model::{
     NodeId, ProjectId, RequestId, Valid,
     bucket::{BLOB_GONE_MS, DEFAULT_CONTENT_TYPE, HOLDERS, HeldBlob, NoneMatch},
+    function,
     ledger::{self, Ledger, LedgerReport, LedgerUse, SnapshotObject, SnapshotRef},
     project::Limit,
     time::UnixMillis,
@@ -67,7 +68,7 @@ fn test_buckets_are_named_once_and_removed_with_their_objects() -> Result {
     assert_eq!(store.inspect_bucket(bucket.id)?.objects, 1);
     let digest = ContentDigest::of(b"one");
     assert_eq!(store.blob_sources(bucket.project, &digest)?, vec![holder]);
-    store.remove_bucket(bucket.id, RequestId::new())?;
+    store.remove_bucket(bucket.id, RequestId::new(), NOW)?;
     assert!(store.find_bucket(bucket.id).is_err());
     // The holders' rows go once nothing names the blob, and then its copy.
     store.place_blobs(&[])?;
@@ -325,8 +326,34 @@ fn test_bindings_pin_the_bucket_and_block_its_removal() -> Result {
     let mut spec = testing::spec("reader");
     spec.buckets = bindings.to_vec();
     store.create_instance(testing::new_instance(RequestId::new(), spec))?;
-    let refused = store.remove_bucket(bucket.id, RequestId::new());
+    let refused = store.remove_bucket(bucket.id, RequestId::new(), NOW);
     assert_eq!(refusal(refused), Some(Category::Conflict));
+    Ok(())
+}
+
+#[test]
+fn test_a_function_blocks_the_removal_of_a_bucket_it_binds() -> Result {
+    let (mut store, bucket) = store_with_bucket("reports")?;
+    let request = function::DeployRequest {
+        spec: serde_json::from_value(serde_json::json!({
+            "name": "square", "image": "python",
+            "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32}
+        }))?,
+        lease_ms: None,
+    };
+    let mut sandbox = testing::small_spec("square");
+    sandbox.buckets = vec!["reports:read".parse()?];
+    let manifest = ContentDigest::of(b"manifest");
+    let function = store.deploy_function(&request, manifest, sandbox, NOW)?;
+
+    let refused = store.remove_bucket(bucket.id, RequestId::new(), NOW);
+    let error = refused.err().ok_or("expected an error")?;
+    assert_eq!(error.category(), Category::Conflict);
+    assert!(error.to_string().contains("square"), "{error}");
+
+    store.remove_function(function.id, NOW)?;
+    store.finish_function_removal(function.id)?;
+    store.remove_bucket(bucket.id, RequestId::new(), NOW)?;
     Ok(())
 }
 
@@ -423,7 +450,7 @@ fn test_objects_a_snapshot_keeps_cannot_change_until_no_snapshot_names_them() ->
     assert_eq!(refusal(overwrite), Some(Category::Conflict));
     let delete = store.delete_object(bucket.id, "page/1", &Conditions::default());
     assert_eq!(refusal(delete), Some(Category::Conflict));
-    let remove = store.remove_bucket(bucket.id, RequestId::new());
+    let remove = store.remove_bucket(bucket.id, RequestId::new(), NOW);
     assert_eq!(refusal(remove), Some(Category::Conflict));
     // Another key, and a new key, stay writable.
     store.put_object(bucket.id, &write("page/2", "new", 3), &[], None, NOW)?;

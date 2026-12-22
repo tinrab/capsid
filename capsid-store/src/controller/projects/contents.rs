@@ -313,10 +313,11 @@ const CONTENTS: &[Content] = &[
             "state <> 'deleted'"
         )),
         purge: |store, purge| {
+            let now = purge.now;
             purge.each(
                 store,
                 ids!("checkpoints", "id", "state NOT IN ('deleting', 'deleted')"),
-                |store, id: CheckpointId, request| store.remove_checkpoint(id, request),
+                |store, id: CheckpointId, request| store.remove_checkpoint(id, request, now),
             )
         },
     },
@@ -409,10 +410,11 @@ const CONTENTS: &[Content] = &[
         held: held!("buckets", "name", "TRUE"),
         record: Some(record!(Bucket, Bucket, "buckets", "TRUE")),
         purge: |store, purge| {
+            let now = purge.now;
             purge.each(
                 store,
                 ids!("buckets", "id", "TRUE"),
-                |store, id: BucketId, request| store.remove_bucket(id, request),
+                |store, id: BucketId, request| store.remove_bucket(id, request, now),
             )
         },
     },
@@ -445,6 +447,7 @@ const CONTENTS: &[Content] = &[
             "name IS NOT NULL"
         )),
         purge: |store, purge| {
+            let now = purge.now;
             purge.each(
                 store,
                 ids!(
@@ -457,7 +460,7 @@ const CONTENTS: &[Content] = &[
                         StoreError::corrupt("a stored egress policy does not parse")
                             .with_source(error)
                     })?;
-                    store.remove_egress(request, reference)
+                    store.remove_egress(request, reference, now)
                 },
             )
         },
