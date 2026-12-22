@@ -159,6 +159,17 @@ class Guest:
             )
         self.identity = identity(self.process.pid)
 
+    def listener(self, port):
+        """A socket that takes what the guest connects to on the host's `port`."""
+        path = self.root / f"vsock.sock_{port}"
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(str(path))
+        if self.jailed:
+            # The jailer gives the VMM this user.
+            os.chown(path, 65534, 65534)
+        listener.listen(8)
+        return listener
+
     def request(self, action, request_id=None, lose_response=False):
         request = {
             "version": PROTOCOL_VERSION,

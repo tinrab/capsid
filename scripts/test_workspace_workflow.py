@@ -15,7 +15,7 @@ from pathlib import Path
 from acceptance_arguments import WORKSPACE_IMAGE, suite_parser
 from acceptance_process import process, resources, terminate_owned, wait_until
 from acceptance_suite import suite
-from cli_session import FAILURE, CliSession
+from cli_session import FAILURE, CliSession, vm_directory
 from guest_images import digest
 from node_observer import NodeObserver
 from workspace_guest import VERSION, constant
@@ -393,10 +393,7 @@ def main():
             peer.settimeout(2)
             peer.connect(
                 str(
-                    root
-                    / "attempts"
-                    / parent_attempt
-                    / "vm"
+                    vm_directory(root, parent_attempt)
                     / f"vsock.sock_{constant('ports.rs', 'WORKSPACE_CLIENT')}"
                 )
             )

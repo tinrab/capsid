@@ -6,7 +6,6 @@ import contextlib
 import json
 import select
 import shutil
-import socket
 import subprocess
 import threading
 
@@ -42,11 +41,7 @@ class ClientRoute:
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.errors = []
-        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.listener.bind(
-            str(client.root / f"vsock.sock_{constant('ports.rs', 'WORKSPACE_CLIENT')}")
-        )
-        self.listener.listen(4)
+        self.listener = client.listener(constant("ports.rs", "WORKSPACE_CLIENT"))
         self.listener.settimeout(0.1)
         self.thread = threading.Thread(target=self.run)
         self.thread.start()

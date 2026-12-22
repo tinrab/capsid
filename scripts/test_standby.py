@@ -22,7 +22,7 @@ import time
 from acceptance_arguments import suite_parser
 from acceptance_process import terminal
 from acceptance_suite import suite
-from cli_session import CliSession, UnixHTTP, vm_directory
+from cli_session import EXIT_CODES, CliSession, UnixHTTP, vm_directory
 from cluster_fixture import Cluster, free_endpoint
 
 IMAGE = "docker.io/library/python:3.13-slim"
@@ -104,16 +104,26 @@ class Saved:
         return self.session.json(*self.scope, "inspect", self.name)
 
     def shell(self, command):
-        return self.session.command(
-            *self.scope,
-            "exec",
-            self.name,
-            "--",
-            "sh",
-            "-c",
-            command,
-            timeout=COMMAND_WAIT,
-        )
+        """Run a command, again while Capsid answers that it is busy: a worker
+        that copies saves on a loaded host may miss a heartbeat."""
+
+        def answered():
+            result = self.session.execute(
+                *self.scope,
+                "exec",
+                self.name,
+                "--",
+                "sh",
+                "-c",
+                command,
+                expected=frozenset([0, EXIT_CODES["busy"]]),
+                timeout=COMMAND_WAIT,
+            )
+            return result if result.returncode == 0 else None
+
+        return self.session.wait(
+            answered, COMMAND_WAIT, 1, description=f"an exec in {self.name}"
+        ).stdout
 
     def identify(self):
         return self.shell("cat /proc/sys/kernel/random/boot_id /etc/machine-id")

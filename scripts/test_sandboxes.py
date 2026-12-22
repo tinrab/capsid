@@ -124,7 +124,7 @@ class Echoed:
     def __init__(self, reader, writer, close):
         self.writer, self.close = writer, close
         self.sent, self.received = hashlib.sha256(), hashlib.sha256()
-        self.lines = 0
+        self.lines = self.arrived = 0
         self.stopping = threading.Event()
         self.threads = [
             threading.Thread(target=self.send, daemon=True),
@@ -148,12 +148,21 @@ class Echoed:
     def receive(self, reader):
         while chunk := reader.read1(1 << 16):
             self.received.update(chunk)
+            self.arrived += len(chunk)
 
     def whole(self):
         self.stopping.set()
         for thread in self.threads:
             thread.join(60)
         return self.lines > 0 and self.sent.digest() == self.received.digest()
+
+    def record(self):
+        """Tells a reader that is behind from a stream that lost something."""
+        return {
+            "lines": self.lines,
+            "missing_bytes": self.lines * 81 - self.arrived,
+            "reader_done": not self.threads[1].is_alive(),
+        }
 
 
 def echoed_by_port(port):
@@ -225,7 +234,7 @@ def connections_live_through_captures(session, cli, image, report):
             )
             saved.remove()
         whole = {name: use.whole() for name, use in uses.items()}
-        report["connections"] = {name: use.lines for name, use in uses.items()}
+        report["connections"] = {name: use.record() for name, use in uses.items()}
         report.check(
             "a port, a forward, and an exec lose no byte over three captures",
             all(whole.values()) and shell.wait(60) == 0,

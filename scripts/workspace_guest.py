@@ -216,9 +216,7 @@ class Route:
         self.storage, self.client, self.port, self.grant = storage, client, port, grant
         self.stop = threading.Event()
         self.error = None
-        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.listener.bind(str(client.root / f"vsock.sock_{port}"))
-        self.listener.listen(1)
+        self.listener = client.listener(port)
         self.listener.settimeout(0.1)
         self.thread = threading.Thread(target=self.run)
         self.thread.start()

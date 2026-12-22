@@ -24,9 +24,7 @@ class Bridge:
     def __init__(self, client, storage, port):
         self.stop = threading.Event()
         self.error = None
-        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.listener.bind(str(client.root / f"vsock.sock_{port}"))
-        self.listener.listen(1)
+        self.listener = client.listener(port)
         self.listener.settimeout(0.1)
         self.storage = storage
         self.port = port
