@@ -8,26 +8,23 @@ import sqlite3
 import threading
 import uuid
 
-from acceptance_arguments import suite_parser
+from acceptance_arguments import IDENTITY_LAYOUT, LAYOUT, suite_parser
 from acceptance_http import fetch_ready as fetch
 from acceptance_http import unused_port
 from acceptance_process import process, remember
-from acceptance_suite import REPO, suite
-from cli_session import FAILURE, CliSession
+from acceptance_suite import suite
+from cli_session import FAILURE, CliSession, fault_injection
 from registry_fixture import RegistryFixture
 from service_programs import SERVER
 
 
 def main():
     parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument("--faults", action="store_true")
     args = parser.parse_args()
-    with suite(args, "capsid-updates-", faults_injected=args.faults) as report:
+    faults = fault_injection(args.capsid)
+    with suite(args, faults_injected=faults) as report:
         root = report.root
-        report["guest_assets"] = json.loads(args.assets.read_bytes())
-        registry = RegistryFixture(
-            REPO / "fixtures/oci/hello", REPO / "fixtures/oci/identity"
-        )
+        registry = RegistryFixture(LAYOUT, IDENTITY_LAYOUT)
         report.defer(registry.close)
         session = CliSession(
             args.capsid,
@@ -53,7 +50,7 @@ def main():
 
         @report.defer
         def remove_workloads():
-            if session.daemon is None or session.daemon.poll() is not None:
+            if not session.running:
                 session.capsid = current
                 session.start()
             remember(root, identities)
@@ -284,7 +281,7 @@ def main():
 
         registry.selected = registry.primary
         session.command("pull", registry.authority + "/test/app:latest")
-        if args.faults:
+        if faults:
             flag = pause("rollout_capacity")
             deploy(definition("web", "capacity", port), "-d")
             capacity = session.wait(lambda: blocked_phase("web"))
@@ -487,7 +484,7 @@ def main():
         report.check(
             "bounded_drain_deadline_terminates_old_execution_and_streams_without_rebinding_service_port"
         )
-        if args.faults:
+        if faults:
             flag = pause("rollout_created")
             deploy(definition("web", "removed-candidate", port), "-d")
             session.wait(lambda: flag.with_suffix(".reached").exists(), timeout=40)
@@ -504,7 +501,7 @@ def main():
             session.start()
             flag.unlink()
         session.command("workload", "rm", first["workload"]["id"])
-        if args.faults:
+        if faults:
             deleted = inspect(first["workload"]["id"])
             assert deleted["instance"]["observed"]["kind"] == "removed"
             assert deleted["candidate"]["observed"]["kind"] == "removed"
@@ -530,7 +527,7 @@ def main():
             ).stderr
         )
         assert fetch(port) == b"one\n"
-        if args.faults:
+        if faults:
             flag = pause("rollout_before_create")
         accepted = deploy(
             definition(
@@ -538,7 +535,7 @@ def main():
             ),
             "-d",
         )
-        if args.faults:
+        if faults:
             session.wait(lambda: flag.with_suffix(".reached").exists(), timeout=30)
             assert inspect("writer").get("candidate") is None
             assert not process(initial_snapshot["supervisor"]) and not process(

@@ -93,12 +93,10 @@ def lab(args):
     } == {"lo"}
     with suite(
         args,
-        "capsid-er-",
         real_internet_tested=False,
         runtime=args.runtime,
     ) as report:
         root = report.root
-        report["guest_assets"] = json.loads(args.assets.read_bytes())
         docker = args.runtime == "docker"
         container = args.runtime != "firecracker"
         runtime = ["--runtime", args.runtime] if container else []
@@ -135,7 +133,7 @@ def lab(args):
 
         @report.defer
         def remove_instances():
-            if session.daemon is not None and session.daemon.poll() is None:
+            if session.running:
                 for instance in session.json("ps"):
                     session.command("stop", instance["id"])
                     session.command("rm", instance["id"])
@@ -223,9 +221,9 @@ def lab(args):
                     "hello",
                     timeout=300,
                 )
-                session.command("image", "import", args.layout, "--name", "hello-vm")
+                session.import_image(args.layout, "hello-vm")
             else:
-                session.command("image", "import", args.layout, "--name", "hello")
+                session.import_image(args.layout, "hello")
             port = unused_port()
             request = str(uuid.uuid4())
             launch = (
@@ -658,7 +656,7 @@ def main():
     parser.add_argument("--docker-socket", type=Path, default="/var/run/docker.sock")
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    args.report_dir = args.report_dir.resolve()
+    args.report_dir = args.report_dir
     if args.runtime == "docker" and os.geteuid() != 0:
         print("BLOCKED: --runtime docker needs real root, as in the test VM")
         return 77
@@ -668,11 +666,11 @@ def main():
             [
                 "--inside",
                 "--capsid",
-                args.capsid.resolve(),
+                args.capsid,
                 "--assets",
-                args.assets.resolve(),
+                args.assets,
                 "--layout",
-                args.layout.resolve(),
+                args.layout,
                 "--report-dir",
                 args.report_dir,
                 "--runtime",
@@ -688,7 +686,7 @@ def main():
 
 if __name__ == "__main__":
     try:
-        raise SystemExit(main())
+        main()
     except (Exception, KeyboardInterrupt):
         traceback.print_exc()
         raise SystemExit(1) from None

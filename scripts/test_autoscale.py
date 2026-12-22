@@ -8,13 +8,12 @@ import signal
 import time
 import uuid
 
-from acceptance_arguments import suite_parser
+from acceptance_arguments import LAYOUT, suite_parser
 from acceptance_http import unused_port
 from acceptance_process import kill, process, terminal, terminate_owned
 from acceptance_suite import REPO, suite
-from cli_session import CliSession
+from cli_session import CliSession, fault_injection
 from guest_images import digest
-from host_prerequisites import jailed
 from node_observer import NodeObserver
 from registry_fixture import RegistryFixture
 from service_programs import PROGRAM
@@ -22,29 +21,22 @@ from service_programs import PROGRAM
 
 def main():
     parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument(
-        "--faults",
-        action="store_true",
-        help="Use a binary built with --features fault-injection to exercise capacity waits.",
-    )
     args = parser.parse_args()
+    faults = fault_injection(args.capsid)
     with suite(
         args,
-        "as",
-        faults=args.faults,
-        native_mode="jailed" if jailed() else "confined",
     ) as report:
         root, output = report.root, report.directory
         report.update(
             run=str(output), root=str(root), assets_sha256=digest(args.assets)
         )
-        registry = RegistryFixture(REPO / "fixtures/oci/hello")
-        faults = args.faults
+        registry = RegistryFixture(LAYOUT)
+        faults = faults
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             root,
             output,
-            args.assets.resolve(),
+            args.assets,
             daemon_args=("--registry-http-loopback", registry.authority),
         )
         observer = NodeObserver(session)
@@ -59,7 +51,7 @@ def main():
             for item in list(clients):
                 close(item)
             (root / "faults/service_capacity_busy").unlink(missing_ok=True)
-            if session.daemon is not None and session.daemon.poll() is None:
+            if session.running:
                 try:
                     session.command("--json", "workload", "rm", "web")
                     session.wait(lambda: terminal(root), timeout=45)
@@ -78,7 +70,6 @@ def main():
             )
             if forced or remaining:
                 report.fail()
-            print(output, flush=True)
 
         port = unused_port()
         program = PROGRAM.replace(

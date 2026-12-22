@@ -21,7 +21,6 @@ def main():
     args = parser.parse_args()
     with suite(
         args,
-        "capsid-health-",
         guest_assets=json.loads(args.assets.read_bytes()),
     ) as report:
         root = report.root
@@ -40,7 +39,7 @@ def main():
 
         @report.defer
         def remove_instances():
-            if session.daemon is not None and session.daemon.poll() is None:
+            if session.running:
                 remember(root, identities, ("attempts",))
                 for workload in session.json("workload", "ls"):
                     session.command("workload", "rm", workload["id"])

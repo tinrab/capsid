@@ -5,24 +5,23 @@ import json
 import os
 import uuid
 
-from acceptance_arguments import suite_parser
+from acceptance_arguments import IDENTITY_LAYOUT, suite_parser
 from acceptance_process import process, wait_until
-from acceptance_suite import REPO, suite
+from acceptance_suite import suite
 from cli_session import FAILURE, CliSession
 
 
 def main():
     parser = suite_parser(__doc__, "capsid", "app", "assets")
     args = parser.parse_args()
-    with suite(args, "capsid-vol-", host_kernel=os.uname().release) as report:
+    with suite(args, host_kernel=os.uname().release) as report:
         root = report.root
-        report["guest_assets"] = json.loads(args.assets.read_bytes())
         session = CliSession(args.capsid, root, report.directory, args.assets)
         report.defer(session.stop_daemon)
 
         @report.defer
         def remove_instances():
-            if session.daemon is not None and session.daemon.poll() is None:
+            if session.running:
                 for instance in session.json("ps"):
                     session.command("stop", instance["id"])
                     session.command("rm", instance["id"])
@@ -294,9 +293,7 @@ def main():
         )
 
         create("owned", "--uid", "1001", "--gid", "1002")
-        session.command(
-            "image", "import", REPO / "fixtures/oci/identity", "--name", "identity"
-        )
+        session.import_image(IDENTITY_LAYOUT, "identity")
         session.command(
             "run",
             "-d",

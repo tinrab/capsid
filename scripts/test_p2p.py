@@ -459,7 +459,6 @@ def main():
     }
     with suite(
         args,
-        "capsid-p2p-",
         requires=None,
         dependencies={
             package["name"]: package["version"]
@@ -482,7 +481,7 @@ def main():
         scope="Local standalone application networking in disposable namespaces. No controller, guest assets, or VMs. No internet NAT or physical-host qualification.",
     ) as report:
         binary = report.root / "capsid"
-        shutil.copy2(args.capsid.resolve(strict=True), binary)
+        shutil.copy2(args.capsid, binary)
         fixture = Fixture(binary, report)
 
         @report.defer

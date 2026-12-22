@@ -19,7 +19,7 @@ import sys
 import time
 from pathlib import Path
 
-from acceptance_arguments import suite_parser
+from acceptance_arguments import CRAWLER_IMAGE, suite_parser
 from acceptance_network import namespaced
 from acceptance_process import kill, wait_until
 from acceptance_suite import REPO, suite
@@ -40,9 +40,7 @@ FROZEN_SECONDS = 12
 
 def main():
     parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument(
-        "--image", type=Path, default=REPO / "fixtures/oci/crawler.oci.tar"
-    )
+    parser.add_argument("--image", type=Path, default=CRAWLER_IMAGE)
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.inside:
@@ -54,13 +52,13 @@ def main():
         [
             "--inside",
             "--capsid",
-            str(args.capsid.resolve()),
+            str(args.capsid),
             "--assets",
-            str(args.assets.resolve()),
+            str(args.assets),
             "--image",
-            str(args.image.resolve()),
+            str(args.image),
             "--report-dir",
-            str(args.report_dir.resolve()),
+            str(args.report_dir),
         ],
         # Real root keeps its user namespace, so only the network is private.
         map_root=not jailed(),
@@ -69,7 +67,7 @@ def main():
 
 
 def swarm(args):
-    with suite(args, "cswarm", requires=None) as report:
+    with suite(args, requires=None) as report:
         report["image_sha256"] = digest(args.image)
         internet = LocalInternet(report.directory / "internet.log")
         report.defer(internet.close)
@@ -90,7 +88,7 @@ def swarm(args):
         for index in range(2):
             cluster.join(index)
             cluster.start(index, **options)
-        session.command("image", "import", "--name", "crawler", args.image, timeout=900)
+        session.import_image(args.image, "crawler", timeout=900)
         crawl(report, session, cluster, options)
         report.succeed()
 
@@ -211,4 +209,4 @@ def crawl(report, session, cluster, options):
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

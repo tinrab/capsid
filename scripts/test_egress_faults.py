@@ -79,9 +79,8 @@ def lab(args):
     cases = args.cases or setup + cleanup
     if unknown := set(cases) - set(setup + cleanup):
         raise RuntimeError(f"no such boundary in this mode: {sorted(unknown)}")
-    with suite(args, "capsid-ef-", cases=[], confined=confined) as report:
+    with suite(args, cases=[], confined=confined) as report:
         root = report.root
-        report["guest_assets"] = json.loads(args.assets.read_bytes())
         session = CliSession(
             args.capsid, root, report.directory, args.assets, default_egress=None
         )
@@ -92,7 +91,7 @@ def lab(args):
 
         @report.defer
         def release():
-            if session.daemon is not None and session.daemon.poll() is None:
+            if session.running:
                 for instance in session.json("ps"):
                     if instance["observed"]["kind"] != "removed":
                         stop_request(session, instance["id"])
@@ -117,7 +116,7 @@ def lab(args):
             input='table inet foreign_keep { comment "fixture sentinel"; counter witness { packets 7 bytes 777; }\n}\n',
         )
         session.start()
-        session.command("image", "import", args.layout, "--name", "hello")
+        session.import_image(args.layout, "hello")
         for index, point in enumerate(cases):
             flag = faults / point
             flag.with_suffix(".reached").unlink(missing_ok=True)
@@ -407,18 +406,18 @@ def main():
     parser.add_argument("--boundaries-only", action="store_true")
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    args.report_dir = args.report_dir.resolve()
+    args.report_dir = args.report_dir
     if not args.inside:
         argv, env = namespaced(
             __file__,
             [
                 "--inside",
                 "--capsid",
-                args.capsid.resolve(),
+                args.capsid,
                 "--assets",
-                args.assets.resolve(),
+                args.assets,
                 "--layout",
-                args.layout.resolve(),
+                args.layout,
                 "--report-dir",
                 args.report_dir,
                 *(["--boundaries-only"] if args.boundaries_only else []),
@@ -432,7 +431,7 @@ def main():
 
 if __name__ == "__main__":
     try:
-        raise SystemExit(main())
+        main()
     except (Exception, KeyboardInterrupt):
         traceback.print_exc()
         raise SystemExit(1) from None

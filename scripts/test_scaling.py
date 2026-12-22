@@ -10,11 +10,11 @@ import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
-from acceptance_arguments import suite_parser
+from acceptance_arguments import IDENTITY_LAYOUT, LAYOUT, suite_parser
 from acceptance_http import fetch_ready as fetch
 from acceptance_http import unused_port
 from acceptance_process import kill, process, remember, wait_until
-from acceptance_suite import REPO, suite
+from acceptance_suite import suite
 from cli_session import FAILURE, CliSession
 from registry_fixture import RegistryFixture
 from service_programs import PROGRAM
@@ -31,12 +31,11 @@ PROGRAM = PROGRAM.replace(
 def main():
     parser = suite_parser(__doc__, "capsid", "assets")
     args = parser.parse_args()
-    with suite(args, "capsid-scaling-") as report:
+    with suite(
+        args,
+    ) as report:
         root = report.root
-        report["guest_assets"] = json.loads(args.assets.read_bytes())
-        registry = RegistryFixture(
-            REPO / "fixtures/oci/hello", REPO / "fixtures/oci/identity"
-        )
+        registry = RegistryFixture(LAYOUT, IDENTITY_LAYOUT)
         report.defer(registry.close)
         session = CliSession(
             args.capsid,
@@ -57,7 +56,7 @@ def main():
 
         @report.defer
         def remove_workloads():
-            if session.daemon is None or session.daemon.poll() is not None:
+            if not session.running:
                 session.start()
             remember(root, identities)
             for workload in session.json("workload", "ls"):

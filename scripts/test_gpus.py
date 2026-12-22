@@ -70,9 +70,7 @@ def main():
             return "this host has no NVIDIA GPU"
         return runsc() if gvisor else None
 
-    with suite(
-        args, "capsid-gpu-", requires=missing, runtime=args.runtime, jailed=jailed()
-    ) as report:
+    with suite(args, requires=missing, runtime=args.runtime, jailed=jailed()) as report:
         root = report.root / "state"
         root.mkdir(mode=0o700)
         session = CliSession(

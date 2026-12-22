@@ -127,9 +127,9 @@ def main():
     parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument("--image", default=DEFAULT_IMAGE)
     args = parser.parse_args()
-    with suite(args, "cts", requires=requires, image=args.image) as report:
+    with suite(args, requires=requires, image=args.image) as report:
         root, output = report.root, report.directory
-        session = CliSession(args.capsid.resolve(), root, output, args.assets.resolve())
+        session = CliSession(args.capsid, root, output, args.assets)
         report.defer(session.stop_daemon)
         session.start()
         session.command("pull", args.image, timeout=900)

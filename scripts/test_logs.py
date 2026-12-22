@@ -113,16 +113,16 @@ def main():
     parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument("--image", default=DEFAULT_IMAGE)
     args = parser.parse_args()
-    with suite(args, "clg", image=args.image) as report:
+    with suite(args, image=args.image) as report:
         root, output = report.root, report.directory
         key = root / "seal.key"
         state = root / "s"
         state.mkdir(mode=0o700)
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             state,
             output,
-            args.assets.resolve(),
+            args.assets,
             daemon_args=("--seal-file", key),
         )
         report.defer(session.stop_daemon)
@@ -130,7 +130,7 @@ def main():
         # Sandboxes have supervisors that outlive the daemon.
         @report.defer
         def remove_instances():
-            if session.daemon is None or session.daemon.poll() is not None:
+            if not session.running:
                 return
             for function in session.json("function", "ls", expected=None) or []:
                 session.execute(

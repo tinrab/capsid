@@ -48,22 +48,22 @@ def publishers():
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
-    with suite(args, "cpub") as report:
+    with suite(
+        args,
+    ) as report:
         report["uid"] = os.geteuid()
         known = set(publishers())
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             report.root,
             report.directory,
-            args.assets.resolve(),
+            args.assets,
         )
         report.defer(session.stop_daemon)
         session.start()
         # The sandbox and the publisher outlive the daemon.
         report.defer(lambda: session.execute("workload", "rm", "web", expected=None))
-        session.command(
-            "image", "import", args.layout.resolve(), "--name", "base", timeout=300
-        )
+        session.import_image(args.layout, "base")
         port = unused_port()
         manifest = report.root / "web.toml"
         manifest.write_text(SERVICE.format(port=port, server=json.dumps(SERVER)))
@@ -95,4 +95,4 @@ def main():
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

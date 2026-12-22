@@ -62,16 +62,16 @@ def main():
     )
     args = parser.parse_args()
     # Short enough for the guest channel sockets below the state directory.
-    with suite(args, "capsid-h-", requires=user_namespaces) as report:
+    with suite(args, requires=user_namespaces) as report:
         root, output = report.root, report.directory
         state = root / "s"
         state.mkdir(mode=0o700)
         # The host runtime needs no jailer, so the daemon runs as this user.
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             state,
             output,
-            args.assets.resolve(),
+            args.assets,
             default_egress="public",
         )
         report.defer(session.stop_daemon)
@@ -305,7 +305,7 @@ def main():
                     "run",
                     "--local",
                     "--guest-assets",
-                    str(args.assets.resolve()),
+                    str(args.assets),
                     *argv,
                 ],
                 capture_output=True,
@@ -320,7 +320,7 @@ def main():
         run = run_local(
             "base",
             "--layout",
-            str(args.layout.resolve()),
+            str(args.layout),
             "--entrypoint",
             "/bin/sh",
             "base",
@@ -344,7 +344,7 @@ def main():
             "--runtime",
             "host",
             "--layout",
-            str(args.python_layout.resolve()),
+            str(args.python_layout),
             "python",
             "--",
             "python3",

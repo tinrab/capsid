@@ -28,15 +28,17 @@ def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
     # Short enough for the guest channel sockets of a jailed attempt.
-    with suite(args, "capsid-e-") as report:
+    with suite(
+        args,
+    ) as report:
         root, output = report.root, report.directory
         state = root / "s"
         state.mkdir(mode=0o700)
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             state,
             report.directory,
-            args.assets.resolve(),
+            args.assets,
         )
         report.defer(session.stop_daemon)
         manifest = root / "web.toml"
@@ -62,7 +64,7 @@ def main():
             return session.json("events", "--kind", "workload", "--name", "web", *extra)
 
         session.start()
-        session.command("image", "import", args.layout, "--name", "base", timeout=300)
+        session.import_image(args.layout, "base")
 
         followed = (output / "follow.jsonl").open("w")
         follower = subprocess.Popen(

@@ -10,9 +10,9 @@ each request, so its shares are only near.
 
 import json
 
-from acceptance_arguments import suite_parser
+from acceptance_arguments import LAYOUT, suite_parser
 from acceptance_http import fetch, fetch_ready, unused_port
-from acceptance_suite import REPO, suite
+from acceptance_suite import suite
 from cli_session import FAILURE, CliSession
 from registry_fixture import RegistryFixture
 
@@ -45,10 +45,12 @@ def details(events, kind):
 def main():
     parser = suite_parser(__doc__, "capsid", "assets")
     args = parser.parse_args()
-    with suite(args, "capsid-ts-") as report:
+    with suite(
+        args,
+    ) as report:
         root = report.root
         edge = unused_port()
-        registry = RegistryFixture(REPO / "fixtures/oci/hello")
+        registry = RegistryFixture(LAYOUT)
         report.defer(registry.close)
         session = CliSession(
             args.capsid,
@@ -65,7 +67,7 @@ def main():
         # Leave no VM behind when a check failed midway.
         @report.defer
         def remove_workloads():
-            if not report.passed and session.daemon and session.daemon.poll() is None:
+            if not report.passed and session.running:
                 for workload in session.json("workload", "ls"):
                     session.command("workload", "rm", workload["id"], timeout=300)
 

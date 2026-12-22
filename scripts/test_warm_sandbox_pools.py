@@ -4,26 +4,21 @@ capacity."""
 
 import concurrent.futures
 import json
-import shutil
 import time
 import uuid
-from pathlib import Path
 
 from acceptance_arguments import PYTHON_LAYOUT, suite_parser
-from acceptance_process import kill, terminal, terminate_owned
-from acceptance_suite import REPO, suite
-from cli_session import FAILURE, CliSession
+from acceptance_process import kill, terminal
+from cli_session import FAILURE, fault_injection
 from committed_image import (
-    WHEEL_SHA256,
-    Fixture,
-    ResourceLimits,
+    PYTHON,
+    RESOURCES,
     commit,
     image_disk,
-    import_python,
+    python_suite,
 )
 from guest_images import digest
-from host_prerequisites import jailed
-from node_observer import NodeObserver
+from manifest import write_manifest
 
 IDLE = """import os, pathlib, sys, time
 sys.path.insert(0, '/work/deps')
@@ -53,113 +48,57 @@ print(json.dumps(result))
 """
 
 
+POOL = {
+    "name": "agents",
+    "image": "python",
+    "ready": 1,
+    "max_total": 2,
+    "lease_ms": 90000,
+    "max_lease_ms": 120000,
+    "egress": "none",
+    "argv": [PYTHON, "/work/project/idle.py"],
+    "resources": RESOURCES,
+    "readiness": {"kind": "file", "path": "/tmp/pool-ready"},
+}
+
+
 def main():
     parser = suite_parser(
-        __doc__,
-        "capsid",
-        "assets",
-        "wheel",
-        python_layout=PYTHON_LAYOUT,
+        __doc__, "capsid", "assets", "wheel", python_layout=PYTHON_LAYOUT
     )
-    parser.add_argument("--faults", action="store_true")
     args = parser.parse_args()
-    assert digest(args.wheel) == WHEEL_SHA256
-    assert shutil.disk_usage(REPO).free >= 20 * 1024**3
-    results, timings = [], []
-    with suite(
-        args,
-        "wp",
-        results=results,
-        timings=timings,
-        faults=args.faults,
-        assets_sha256=digest(args.assets),
-        dependency_sha256=digest(args.wheel),
-        native_mode="jailed" if jailed() else "confined",
-        helper_sha256={
-            name: digest(REPO / "scripts" / name)
-            for name in (
-                "committed_image.py",
-                "cli_session.py",
-                "node_observer.py",
-                "acceptance_process.py",
-            )
-        },
-    ) as report:
-        root, output = report.root, report.directory
-        report["root"] = str(root)
-        report.defer(print, output, flush=True)
-        session = CliSession(
-            args.capsid.resolve(),
-            root,
-            output,
-            args.assets.resolve(),
-        )
-        observer, limits = NodeObserver(session), ResourceLimits(root)
-        lab = Fixture(session)
+    faults = fault_injection(args.capsid)
+    with python_suite(args) as (report, session, lab):
+        root, output = session.root, report.directory
+        report.diagnose(session, {"failed_pool": ["pool", "inspect", "agents"]})
         executor = concurrent.futures.ThreadPoolExecutor(max_workers=3)
-        command_completion = {}
-        (output / "driver.py").write_bytes(Path(__file__).read_bytes())
-        capacity = root / "faults/run_capacity"
-        cleanup = root / "faults/pool_cleanup"
-        unreported = root / "faults/lease_unreported"
+        report.defer(executor.shutdown, cancel_futures=True)
+        flags = root / "faults"
+        flags.mkdir(mode=0o700)
+        capacity = flags / "run_capacity"
+        cleanup = flags / "pool_cleanup"
+        unreported = flags / "lease_unreported"
+        for flag in (capacity, cleanup, unreported):
+            report.defer(flag.unlink, missing_ok=True)
 
-        @report.defer
-        def close():
-            for flag in (capacity, cleanup, unreported):
-                flag.unlink(missing_ok=True)
-            executor.shutdown(wait=True, cancel_futures=True)
-            if session.daemon is not None and session.daemon.poll() is not None:
-                try:
-                    session.start()
-                except (AssertionError, RuntimeError, OSError, TimeoutError) as error:
-                    report["cleanup_error"] = str(error)
-            if session.daemon is not None and session.daemon.poll() is None:
-                try:
-                    for pool in lab.request("GET", "/v1/pools"):
-                        session.command("pool", "rm", pool["id"], "--force")
-                    session.wait(
-                        lambda: all(
-                            pool["state"] == "removed"
-                            for pool in lab.request("GET", "/v1/pools")
-                        ),
-                        timeout=40,
-                    )
-                    for instance in session.json("ps"):
-                        session.command("stop", instance["id"], timeout=40)
-                        session.command("rm", instance["id"], timeout=40)
-                    session.wait(lambda: terminal(root), timeout=40)
-                except (AssertionError, RuntimeError, OSError, TimeoutError) as error:
-                    report["cleanup_error"] = str(error)
-                session.stop_daemon()
-            identities = observer.stop()
-            limits.stop()
-            forced, remaining = terminate_owned(identities)
-            report.update(
-                processes=identities,
-                forced_cleanup=forced,
-                all_processes_terminal=not remaining,
-                peak_vmm_count=limits.peak_vmm_count,
-                minimum_disk_free_bytes=limits.minimum_disk_free_bytes,
-                disk_free_bytes=shutil.disk_usage(REPO).free,
-            )
-            if forced or remaining or "cleanup_error" in report or not limits.valid():
-                report.fail()
+        def inspect(pool="agents"):
+            return session.request("GET", f"/v1/pools/{pool}")
 
-        @report.defer
-        def diagnose():
-            if (
-                report.passed
-                or session.daemon is None
-                or session.daemon.poll() is not None
-            ):
-                return
-            try:
-                report["failed_pool"] = inspect()
-            except (AssertionError, OSError):
-                pass
+        def inspect_claim(claim):
+            return session.request("GET", f"/v1/pool-claims/{claim}")
 
-        def inspect():
-            return lab.request("GET", "/v1/pools/agents")
+        def removed(pool):
+            """Wait until a pool is gone."""
+            session.wait(lambda: inspect(pool)["pool"]["state"] == "removed", 40)
+
+        def ended_claim(claim, timeout):
+            """Wait until a claim's lease has ended, and return the claim."""
+
+            def ended():
+                value = inspect_claim(claim)
+                return value if value["state"]["kind"] == "ended" else None
+
+            return session.wait(ended, timeout)
 
         def settled(ready, leased=0, total=None):
             def selected():
@@ -196,118 +135,40 @@ def main():
             selection = claim["state"]["selection"]
             instance = session.inspect(selection["instance"])
             assert instance["attempt"] == selection["attempt"]
-            value = json.loads(
-                lab.exec(
-                    instance, "/usr/local/bin/python3", "/work/project/task.py", label
-                )
-            )
-            command_completion[claim["id"]] = time.monotonic()
-            copied = output / (claim["id"] + "-" + label + ".json")
+            value = json.loads(lab.python(instance, "/work/project/task.py", label))
+            copied = output / f"{claim['id']}-{label}.json"
             session.command("cp", f"{instance['id']}:/work/result.json", copied)
             assert json.loads(copied.read_text()) == value
-            results.append(
-                {
-                    **value,
-                    "instance": instance["id"],
-                    "attempt": instance["attempt"],
-                    "lease": claim["id"],
-                }
-            )
             return value
 
         def release(claim):
-            selection = claim["state"]["selection"]
+            attempt = claim["state"]["selection"]["attempt"]
             return session.json(
-                "pool",
-                "release",
-                claim["id"],
-                "--expected-attempt",
-                selection["attempt"],
+                "pool", "release", claim["id"], "--expected-attempt", attempt
             )
 
-        def claim_cli(label, seconds=90):
-            started = time.monotonic()
-            value = session.json("pool", "claim", "agents", "--lease", f"{seconds}s")
-            result = task(value, label)
-            timings.append(
-                {
-                    "kind": "ready_claim_to_command",
-                    "label": label,
-                    "seconds": command_completion[value["id"]] - started,
-                    "instance": value["state"]["selection"]["instance"],
-                    "attempt": value["state"]["selection"]["attempt"],
-                }
-            )
-            return value, result
+        def claim_cli(label):
+            value = session.json("pool", "claim", "agents", "--lease", "90s")
+            return value, task(value, label)
 
-        def write_pool(image, path):
-            path.write_text(f"""name = "agents"
-image = {json.dumps(image)}
-ready = 1
-max_total = 2
-lease_ms = 90000
-max_lease_ms = 120000
-egress = "none"
-argv = ["/usr/local/bin/python3", "/work/project/idle.py"]
-[resources]
-vcpus = 1
-memory_mib = 512
-writable_mib = 128
-[readiness]
-kind = "file"
-path = "/tmp/pool-ready"
-""")
-
-        session.start()
-        import_python(session, args.python_layout)
-        project = root / "project"
-        project.mkdir()
-        (project / "idle.py").write_text(IDLE)
-        (project / "task.py").write_text(TASK)
-        source = lab.python_source(project, args.wheel)
+        files = {"idle.py": IDLE, "task.py": TASK}
+        source = lab.python_source(files, args.wheel)
         committed = commit(session, source["id"], "python")
-        report["committed"] = committed
         image = committed["state"]["image"]["id"]
         disk = image_disk(root, image)
         lab.remove(source)
         session.wait(lambda: terminal(root), timeout=40)
-        report["image_disk_before"] = digest(disk)
-        report.check(
-            "the committed image's source is removed before any pool or cold comparison starts"
-        )
+        disk_digest = digest(disk)
 
-        started = time.monotonic()
-        cold_request = str(uuid.uuid4())
-        lab.accept_clone("cold", "python", cold_request)
-        cold = lab.running(lab.created(cold_request)["id"])
-        cold_result = json.loads(
-            lab.exec(cold, "/usr/local/bin/python3", "/work/project/task.py", "cold")
-        )
-        timings.append(
-            {
-                "kind": "cold_clone_to_command",
-                "seconds": time.monotonic() - started,
-                "instance": cold["id"],
-            }
-        )
-        report["cold_result"] = cold_result
-        session.command("stop", cold["id"], timeout=40)
-        session.command("rm", cold["id"], timeout=40)
-        session.wait(lambda: terminal(root), timeout=40)
-
-        definition = root / "pool.toml"
-        write_pool("python", definition)
+        definition = write_manifest(root, POOL)
         create_request = str(uuid.uuid4())
-        if args.faults:
-            capacity.parent.mkdir(exist_ok=True)
+        if faults:
             capacity.touch()
-        started = time.monotonic()
         initial = session.json(
             "pool", "deploy", definition, "--request-id", create_request
         )
-        report["accepted"] = initial
         pool_id = initial["pool"]["id"]
-        if args.faults:
+        if faults:
             blocked = session.wait(
                 lambda: (
                     v if (v := inspect())["counts"]["capacity_waits"] == 1 else None
@@ -318,7 +179,6 @@ path = "/tmp/pool-ready"
             session.crash_daemon()
             session.start()
             recovered = inspect()
-            report["capacity_recovery"] = {"before": blocked, "after": recovered}
             report.check(
                 "capacity waits recover with the same launch and no allocated instance",
                 recovered["members"][0]["member"]["run_request"]
@@ -327,13 +187,6 @@ path = "/tmp/pool-ready"
             )
             capacity.unlink()
         first_ready = settled(1, total=1)
-        report["first_ready"] = first_ready
-        timings.append(
-            {
-                "kind": "pool_creation_to_readiness",
-                "seconds": time.monotonic() - started,
-            }
-        )
         idle_instance = first_ready["members"][0]["instance"]
         session.execute(
             "exec", idle_instance["id"], "--", "/bin/true", expected=FAILURE
@@ -344,14 +197,7 @@ path = "/tmp/pool-ready"
             first["state"]["selection"]["instance"] == idle_instance["id"]
             and first_result["previous"] is None,
         )
-        replenished_at = time.monotonic()
-        report["replenished"] = settled(1, 1, 2)
-        timings.append(
-            {
-                "kind": "replenishment_to_readiness",
-                "seconds": time.monotonic() - replenished_at,
-            }
-        )
+        settled(1, 1, 2)
         second, second_result = claim_cli("second-caller")
         settled(0, 2, 2)
         report.check(
@@ -368,7 +214,7 @@ path = "/tmp/pool-ready"
         )
         session.command("pool", "resize", "agents", "--ready", "1", "--max-total", "2")
 
-        lab.request("POST", "/v1/pools/agents/claim", claim_input(), expected=503)
+        session.request("POST", "/v1/pools/agents/claim", claim_input(), expected=503)
         timeout_claim = claim_http(claim_input(wait_ms=500))
         report.check(
             "exhaustion is explicit and bounded waiting expires without selecting a member",
@@ -381,7 +227,7 @@ path = "/tmp/pool-ready"
         session.wait(lambda: inspect()["counts"]["waiters"] == 1)
         abandoned.close()
         session.wait(lambda: inspect()["counts"]["waiters"] == 0, timeout=8)
-        cancelled = lab.request("GET", f"/v1/pool-claims/{cancellation['request_id']}")
+        cancelled = inspect_claim(cancellation["request_id"])
         report.check(
             "disconnecting an uncommitted waiter removes it without disturbing leases",
             cancelled["state"]["reason"] == "cancelled"
@@ -391,12 +237,12 @@ path = "/tmp/pool-ready"
         pending_request = claim_input(wait_ms=60000)
         pending = executor.submit(claim_http, pending_request)
         session.wait(lambda: inspect()["counts"]["waiters"] == 1)
-        if args.faults:
+        if faults:
             cleanup.touch()
         released = release(first)
         repeated = release(first)
         assert released["id"] == repeated["id"]
-        if args.faults:
+        if faults:
             retiring = session.wait(
                 lambda: v if (v := inspect())["counts"]["retiring"] == 1 else None
             )
@@ -411,16 +257,15 @@ path = "/tmp/pool-ready"
                 pass
             session.start()
             recovered = inspect()
-            report["cleanup_recovery"] = {"before": retiring, "after": recovered}
-            assert next(
-                m["member"]
-                for m in recovered["members"]
-                if m["member"]["state"]["kind"] == "retiring"
-            ) == next(
-                m["member"]
-                for m in retiring["members"]
-                if m["member"]["state"]["kind"] == "retiring"
+            [before], [after] = (
+                [
+                    entry["member"]
+                    for entry in value["members"]
+                    if entry["member"]["state"]["kind"] == "retiring"
+                ]
+                for value in (retiring, recovered)
             )
+            assert before == after
             # The caller asks again and gets the claim that still waits.
             assert recovered["counts"]["waiters"] == 1
             pending = executor.submit(claim_http, pending_request)
@@ -446,7 +291,7 @@ path = "/tmp/pool-ready"
             "stop", second["state"]["selection"]["instance"], expected=FAILURE
         )
         session.command("pool", "pause", "agents")
-        lab.request("POST", "/v1/pools/agents/claim", claim_input(), expected=409)
+        session.request("POST", "/v1/pools/agents/claim", claim_input(), expected=409)
         assert task(second, "still-owned")["previous"] == "second-caller"
         release(second)
         release(third)
@@ -455,12 +300,12 @@ path = "/tmp/pool-ready"
             "pause preserves leased execution and blocks claims and replenishment"
         )
 
-        session.command("--json", "image", "prune", timeout=90)
+        session.command("image", "prune")
         session.command("pool", "resume", "agents")
-        report["retained_source_ready"] = settled(1, total=1)
+        replenished = settled(1, total=1)
         report.check(
             "an empty pool replenishes from its pinned image after cache pruning",
-            report["retained_source_ready"]["pool"]["sandbox"]["image"] == image,
+            replenished["pool"]["sandbox"]["image"] == image,
         )
 
         expiry_request = claim_input(lease_ms=10000)
@@ -483,8 +328,7 @@ path = "/tmp/pool-ready"
         assert not terminal(root)
         session.start()
         settled(0, total=0)
-        expired = lab.request("GET", f"/v1/pool-claims/{expiring['id']}")
-        report["local_expiry"] = {"before": renewed, "after": expired}
+        expired = inspect_claim(expiring["id"])
         report.check(
             "a lease that ended while its worker was down ends when the worker is back",
             expired["state"]["reason"] == "expired"
@@ -504,23 +348,8 @@ path = "/tmp/pool-ready"
             "-c",
             "import pathlib; pathlib.Path('/tmp/exit-requested').touch()",
         )
-        ended = session.wait(
-            lambda: (
-                value
-                if (value := lab.request("GET", f"/v1/pool-claims/{early['id']}"))[
-                    "state"
-                ]["kind"]
-                == "ended"
-                else None
-            ),
-            timeout=30,
-        )
+        ended = ended_claim(early["id"], 30)
         completed = session.inspect(selected["instance"])
-        report["application_exit"] = {
-            "before": early,
-            "after": ended,
-            "instance": completed,
-        }
         report.check(
             "an early application exit retains its outcome and never replaces a lease attempt",
             ended["state"]["reason"] == "exited"
@@ -529,14 +358,12 @@ path = "/tmp/pool-ready"
             == {"kind": "code", "value": 7},
         )
         settled(1, total=1)
-        if args.faults:
+        if faults:
             unreported.touch()
             reserved_input = claim_input()
             lost = session.send("/v1/pools/agents/claim", reserved_input)
             session.wait(unreported.with_suffix(".reached").exists, timeout=20)
-            reserved = lab.request(
-                "GET", f"/v1/pool-claims/{reserved_input['request_id']}"
-            )
+            reserved = inspect_claim(reserved_input["request_id"])
             assert reserved["state"]["kind"] == "reserved", reserved
             selected = reserved["state"]["selection"]
             session.execute(
@@ -547,7 +374,6 @@ path = "/tmp/pool-ready"
             unreported.unlink()
             session.start()
             retried = claim_http(reserved_input)
-            report["reserved_recovery"] = {"before": reserved, "after": retried}
             report.check(
                 "a retry after a lost answer from the worker gets the same sandbox",
                 retried["id"] == reserved["id"]
@@ -559,7 +385,7 @@ path = "/tmp/pool-ready"
             settled(1, total=1)
 
         lost_input = claim_input()
-        if args.faults:
+        if faults:
             uncertain = claim_http(claim_input())
             selected = uncertain["state"]["selection"]
             snapshot = json.loads(
@@ -567,24 +393,7 @@ path = "/tmp/pool-ready"
             )
             supervisor = snapshot["supervisor"]
             assert kill(supervisor), supervisor
-            ended = session.wait(
-                lambda: (
-                    value
-                    if (
-                        value := lab.request(
-                            "GET", f"/v1/pool-claims/{uncertain['id']}"
-                        )
-                    )["state"]["kind"]
-                    == "ended"
-                    else None
-                ),
-                timeout=40,
-            )
-            report["uncertain_failure"] = {
-                "before": uncertain,
-                "after": ended,
-                "snapshot": snapshot,
-            }
+            ended = ended_claim(uncertain["id"], 40)
             report.check(
                 "supervisor loss exposes an uncertain outcome and never moves the lease to another attempt",
                 ended["state"]["reason"] == "uncertain"
@@ -594,12 +403,11 @@ path = "/tmp/pool-ready"
         lost = session.send("/v1/pools/agents/claim", lost_input)
         assert lost.getresponse().status == 200
         lost.close()
-        committed = lab.request("GET", f"/v1/pool-claims/{lost_input['request_id']}")
+        committed = inspect_claim(lost_input["request_id"])
         session.command("pool", "pause", "agents")
         session.crash_daemon()
         session.start()
         recovered = claim_http(lost_input)
-        report["committed_recovery"] = {"before": committed, "after": recovered}
         report.check(
             "a lost response and controller restart preserve the exact committed lease and deadline",
             recovered["id"] == committed["id"]
@@ -607,34 +415,27 @@ path = "/tmp/pool-ready"
         )
         task(recovered, "recovered-caller")
 
-        report["image_disk_after"] = digest(disk)
         report.check(
             "task data never enters the committed image or a later caller sandbox",
-            report["image_disk_before"] == report["image_disk_after"],
+            digest(disk) == disk_digest,
         )
         session.command("pool", "rm", "agents")
-        removing = lab.request("GET", f"/v1/pools/{pool_id}")
+        removing = inspect(pool_id)
         assert (
             removing["pool"]["state"] == "removing"
             and removing["counts"]["leased"] == 1
         )
-        lab.request("POST", "/v1/pools/agents/claim", claim_input(), expected=409)
+        session.request("POST", "/v1/pools/agents/claim", claim_input(), expected=409)
         task(recovered, "graceful-removal-caller")
         report.check(
             "graceful removal fences new claims while preserving an existing lease"
         )
         release(recovered)
-        session.wait(
-            lambda: (
-                lab.request("GET", f"/v1/pools/{pool_id}")["pool"]["state"] == "removed"
-            ),
-            timeout=40,
-        )
+        removed(pool_id)
 
-        write_pool("python", definition)
         replacement = session.json("pool", "deploy", definition)
         replacement_id = replacement["pool"]["id"]
-        old_create = lab.request(
+        old_create = session.request(
             "POST",
             "/v1/pools",
             {"request_id": create_request, "spec": initial["pool"]["spec"]},
@@ -648,29 +449,18 @@ path = "/tmp/pool-ready"
         settled(1, total=1)
         forced_claim = claim_http(claim_input())
         session.command("pool", "rm", "agents", "--force")
-        session.wait(
-            lambda: (
-                lab.request("GET", f"/v1/pools/{replacement_id}")["pool"]["state"]
-                == "removed"
-            ),
-            timeout=40,
-        )
-        assert (
-            lab.request("GET", f"/v1/pool-claims/{forced_claim['id']}")["state"][
-                "reason"
-            ]
-            == "removed"
-        )
+        removed(replacement_id)
+        assert inspect_claim(forced_claim["id"])["state"]["reason"] == "removed"
         report.check(
             "explicit forced removal terminates an existing lease before its deadline"
         )
-        if args.faults:
+        if faults:
             bad_spec = {
                 **replacement["pool"]["spec"],
                 "ready_timeout_ms": 5000,
                 "readiness": {"kind": "file", "path": "/tmp/never-ready"},
             }
-            bad_pool = lab.request(
+            bad_pool = session.request(
                 "POST", "/v1/pools", {"request_id": str(uuid.uuid4()), "spec": bad_spec}
             )
             bad_id = bad_pool["pool"]["id"]
@@ -689,7 +479,6 @@ path = "/tmp/pool-ready"
                 ),
                 timeout=15,
             )
-            report["readiness_failure"] = failed
             report.check(
                 "an unready application reaches its finite deadline and exposes replenishment backoff",
                 failed["counts"]["ready"] == 0
@@ -697,18 +486,11 @@ path = "/tmp/pool-ready"
                 and failed["pool"]["retry_at"] is not None,
             )
             session.command("pool", "rm", "agents", "--force")
-            session.wait(
-                lambda: (
-                    lab.request("GET", f"/v1/pools/{bad_id}")["pool"]["state"]
-                    == "removed"
-                ),
-                timeout=40,
-            )
+            removed(bad_id)
         session.wait(lambda: terminal(root), timeout=40)
         report.check(
             "pool removal collects all VMMs, private disks, waiters, and names"
         )
-        assert limits.valid()
         report.succeed()
 
 

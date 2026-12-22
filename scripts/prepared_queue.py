@@ -3,12 +3,11 @@ and the Python service, run from a committed image, that the queue suites scale.
 
 import base64
 import json
-import shutil
 import time
 import uuid
 
-from acceptance_process import process
-from acceptance_suite import REPO
+from acceptance_process import holds
+from committed_image import PYTHON, RESOURCES
 
 SERVER = """import http.server, json, os, pathlib, sys
 sys.path.insert(0, '/work/deps')
@@ -60,13 +59,13 @@ def definition(port, image="python-v1", *, fail_ready=False):
         "replicas": 1,
         "egress": "none",
         "restart": "never",
-        "argv": ["/usr/local/bin/python3", "/work/project/server.py"],
+        "argv": [PYTHON, "/work/project/server.py"],
         "published_ports": [f"{port}:8080"],
         "environment": {
             "RUNTIME_SETTING": "fresh",
             "FAIL_READY": "yes" if fail_ready else "no",
         },
-        "resources": {"vcpus": 1, "memory_mib": 512, "writable_mib": 128},
+        "resources": RESOURCES,
         "readiness": {"kind": "file", "path": "/tmp/ready"},
         "update": {
             "ready_timeout_ms": 4000 if fail_ready else 60000,
@@ -94,8 +93,8 @@ class Coordinator:
     a task on another attempt or claims exactly-once effects outside its guest.
     """
 
-    def __init__(self, session, root):
-        self.session, self.root = session, root
+    def __init__(self, session):
+        self.session = session
         self.authority = None
         self.sequence = 0
         self.pending, self.completed = [], []
@@ -103,7 +102,6 @@ class Coordinator:
         self.active = {}
         self.auto_ack = False
         self.last_report = None
-        self.peak_vms = 0
 
     def enqueue(self, count=1):
         for _ in range(count):
@@ -112,15 +110,6 @@ class Coordinator:
             self.enqueued_at[identity] = time.monotonic()
 
     def inspect(self):
-        live = sum(
-            value.get("runtime", {}).get("kind") == "running"
-            and process(value["runtime"]["process"])
-            for path in (self.root / "attempts").glob("*/status.json")
-            for value in [json.loads(path.read_text())]
-        )
-        self.peak_vms = max(self.peak_vms, live)
-        assert live <= 3
-        assert shutil.disk_usage(REPO).free >= 20 * 1024**3
         return self.session.json("workload", "inspect", "workers")
 
     @staticmethod
@@ -144,14 +133,14 @@ class Coordinator:
         return operation if operation and operation["phase"]["kind"] == phase else None
 
     def control(self, operation, expected=0):
-        path = self.root / "queue-control.json"
+        path = self.session.root / "queue-control.json"
         path.write_text(
             json.dumps({"request_id": str(uuid.uuid4()), "operation": operation})
         )
         argv = ("workload", "autoscale", "queue", "control", "workers", path)
         if expected == 0:
             return self.session.json(*argv)
-        self.session.command("--json", *argv, expected=expected)
+        self.session.command(*argv, expected=expected)
         return None
 
     def register(self):
@@ -182,7 +171,7 @@ class Coordinator:
         )
 
     def submit(self, report, expected=0):
-        path = self.root / "queue-report.json"
+        path = self.session.root / "queue-report.json"
         path.write_text(json.dumps(report))
         return self.session.command(
             "workload",
@@ -308,12 +297,20 @@ class Coordinator:
             self.acknowledge(operation, "acknowledge_idle")
         return self.inspect()
 
+    def wait(self, predicate, timeout=90, *, reports=True):
+        """Tick until `predicate` holds for the service, and return its value."""
+        try:
+            return self.session.wait(
+                lambda: predicate(self.tick(reports=reports)), timeout
+            )
+        except TimeoutError as error:
+            raise TimeoutError(f"the queue stayed at {self.inspect()}") from error
+
+    def hold(self, seconds, predicate, *, reports=True):
+        """Check that `predicate` holds for the service through `seconds` of ticks."""
+        holds(lambda: predicate(self.tick(reports=reports)), seconds, 0.15)
+
 
 class PreparedQueue(Coordinator):
-    def __init__(self, session, root):
-        super().__init__(session, root)
-        self.dispatched = []
-
     def task_argv(self, identity):
-        self.dispatched.append(identity)
-        return ["/usr/local/bin/python3", "/work/project/task.py", identity]
+        return [PYTHON, "/work/project/task.py", identity]

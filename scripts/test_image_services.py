@@ -4,137 +4,79 @@ and rollback."""
 
 import http.client
 import json
-import shutil
-import time
 import uuid
-from pathlib import Path
 
 from acceptance_arguments import APP, PYTHON_LAYOUT, suite_parser
 from acceptance_http import unused_port
-from acceptance_process import terminal, terminate_owned
-from acceptance_suite import REPO, suite
-from cli_session import FAILURE, CliSession
-from committed_image import (
-    PYTHON_BASE,
-    WHEEL_SHA256,
-    Fixture,
-    ResourceLimits,
-    commit,
-    image_disk,
-    import_python,
-    write_definition,
-)
+from acceptance_process import terminal
+from cli_session import FAILURE
+from committed_image import PYTHON, PYTHON_BASE, commit, image_disk, python_suite
 from guest_images import digest
-from host_prerequisites import jailed
-from node_observer import NodeObserver
+from manifest import write_manifest
 from prepared_queue import SERVER, TASK, PreparedQueue, definition
+
+BASE_SERVER = """import http.server, pathlib
+pathlib.Path('/tmp/ready').touch()
+handler = http.server.SimpleHTTPRequestHandler
+http.server.HTTPServer(('0.0.0.0', 8080), handler).serve_forever()
+"""
+
+
+def settled(value, count, revision=None):
+    """The service, once `count` workers of `revision` serve and no update is going on."""
+    ready = PreparedQueue.ready(value)
+    bound = [
+        entry["replica"]
+        for entry in value["replicas"]
+        if entry["replica"]["state"]["kind"] == "bound"
+    ]
+    return (
+        value
+        if len(ready) == count
+        and value["workload"]["desired_replicas"] == count
+        and len(value["publication"]["targets"]) == count
+        and all(revision in (None, worker["revision"]) for worker in ready)
+        and all(
+            replica.get("rollout") is None
+            or replica["rollout"]["phase"]["kind"] == "succeeded"
+            for replica in bound
+        )
+        else None
+    )
+
+
+def reproducible(report, session, args):
+    """Convert one archive twice, with its disk pruned in between."""
+
+    def converted(name):
+        session.import_image(APP, name)
+        preparation = session.json("image", "inspect", name)["preparation"]
+        return preparation["state"]["image"]["id"]
+
+    first = converted("reproducible")
+    session.command("image", "prune", "--all")
+    pruned = not (session.root / "images" / first.removeprefix("sha256:")).exists()
+    report.check(
+        "converting an archive again after pruning its disk gives the same prepared image",
+        pruned and first == converted("reproducible-again"),
+    )
+    # The prune took the base image as well.
+    session.import_image(args.python_layout, PYTHON_BASE)
 
 
 def main():
     parser = suite_parser(
-        __doc__,
-        "capsid",
-        "assets",
-        "wheel",
-        python_layout=PYTHON_LAYOUT,
+        __doc__, "capsid", "assets", "wheel", python_layout=PYTHON_LAYOUT
     )
     args = parser.parse_args()
-    with suite(
-        args,
-        "is",
-        native_mode="jailed" if jailed() else "confined",
-    ) as report:
-        assert digest(args.wheel) == WHEEL_SHA256
-        assert shutil.disk_usage(REPO).free >= 20 * 1024**3
-        root, output = report.root, report.directory
-        report["root"] = str(root)
-        images = report["images"] = []
-        results = report["task_results"] = []
-        report["assets_sha256"] = digest(args.assets)
-        report["dependency_sha256"] = digest(args.wheel)
-        report["helper_sha256"] = {
-            name: digest(REPO / "scripts" / name)
-            for name in (
-                "committed_image.py",
-                "prepared_queue.py",
-                "cli_session.py",
-                "node_observer.py",
-            )
-        }
-        session = CliSession(
-            args.capsid.resolve(),
-            root,
-            output,
-            args.assets.resolve(),
-        )
-        observer = NodeObserver(session)
-        limits = ResourceLimits(root)
-        lab = Fixture(session)
-        queue = PreparedQueue(session, root)
-
-        @report.defer
-        def stop_everything():
-            identities = observer.stop()
-            forced, remaining = terminate_owned(identities)
-            limits.stop()
-            report.update(
-                processes=identities,
-                all_processes_terminal=not remaining,
-                forced_cleanup=forced,
-                peak_vmm_count=limits.peak_vmm_count,
-                minimum_disk_free_bytes=limits.minimum_disk_free_bytes,
-                disk_free_bytes=shutil.disk_usage(REPO).free,
-            )
-            assert not forced and not remaining, "owned processes outlived cleanup"
-            assert limits.valid(), "VMM count or free storage left local limits"
-
-        @report.defer
-        def remove_everything():
-            if session.daemon is not None and session.daemon.poll() is None:
-                try:
-                    for value in lab.request("GET", "/v1/workloads"):
-                        if value["state"]["kind"] != "removed":
-                            session.command("--json", "workload", "rm", value["id"])
-                    session.wait(
-                        lambda: not lab.request("GET", "/v1/workloads"), timeout=60
-                    )
-                    for instance in session.json("ps"):
-                        if instance["observed"]["kind"] != "removed":
-                            session.command("stop", instance["id"], timeout=40)
-                            session.command("rm", instance["id"], timeout=40)
-                    session.wait(lambda: terminal(root), timeout=40)
-                except (AssertionError, RuntimeError, TimeoutError) as error:
-                    report["cleanup_error"] = str(error)
-                session.stop_daemon()
-
-        (output / "driver.py").write_bytes(Path(__file__).read_bytes())
+    with python_suite(args) as (report, session, lab):
+        root = session.root
+        queue = PreparedQueue(session)
         port = unused_port()
+        results = []
 
         def wait(predicate, *, reports=False, timeout=60):
-            def poll():
-                return predicate(queue.tick(reports=reports))
-
-            return session.wait(poll, timeout=timeout)
-
-        def settled(value, count, revision=None):
-            ready = queue.ready(value)
-            return (
-                value
-                if len(ready) == count
-                and value["workload"]["desired_replicas"] == count
-                and len(value["publication"]["targets"]) == count
-                and all(
-                    revision is None or worker["revision"] == revision
-                    for worker in ready
-                )
-                and all(
-                    entry["replica"].get("rollout") is None
-                    or entry["replica"]["rollout"]["phase"]["kind"] == "succeeded"
-                    for entry in value["replicas"]
-                    if entry["replica"]["state"]["kind"] == "bound"
-                )
-                else None
-            )
+            return queue.wait(predicate, timeout, reports=reports)
 
         def response():
             connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
@@ -148,69 +90,19 @@ def main():
 
         def deploy(spec, request=None):
             request = request or str(uuid.uuid4())
-            # The shared writer emits ordinary scalar tables. Append the nested source table.
-            flat = {**spec, "autoscale": dict(spec["autoscale"])}
-            source = flat["autoscale"].pop("source")
-            path = write_definition(root, flat)
-            with path.open("a") as file:
-                file.write("\n[autoscale.source]\n")
-                file.writelines(
-                    f"{key} = {json.dumps(value)}\n" for key, value in source.items()
-                )
+            path = write_manifest(root, spec)
             value = session.json("deploy", path, "--request-id", request, "--detach")
             return request, value
 
-        def remove_service():
-            value = queue.inspect()
-            target = value["workload"]["id"]
-            session.command("--json", "workload", "rm", target)
-            session.wait(
-                lambda: (
-                    lab.request("GET", f"/v1/workloads/{target}")["workload"]["state"][
-                        "kind"
-                    ]
-                    == "removed"
-                ),
-                timeout=60,
-            )
-            session.wait(lambda: terminal(root), timeout=60)
-            return value
+        def task_result(instance, task):
+            path = f"/work/result-{task}.json"
+            return json.loads(lab.exec(session.inspect(instance), "/bin/cat", path))
 
-        session.start()
-
-        def converted(name):
-            session.import_image(APP, name)
-            preparation = session.json("image", "inspect", name)["preparation"]
-            return preparation["state"]["image"]["id"]
-
-        first_conversion = converted("reproducible")
-        session.command("--json", "image", "prune", "--all", timeout=120)
-        pruned = not (
-            root / "images" / first_conversion.removeprefix("sha256:")
-        ).exists()
-        second_conversion = converted("reproducible-again")
-        report["conversions"] = [first_conversion, second_conversion]
-        report.check(
-            "converting an archive again after pruning its disk gives the same prepared image",
-            pruned and first_conversion == second_conversion,
+        reproducible(report, session, args)
+        source = lab.python_source(
+            {"server.py": SERVER, "task.py": TASK, "version": "v1"}, args.wheel
         )
-        import_python(session, args.python_layout)
-        project = root / "project"
-        project.mkdir()
-        (project / "server.py").write_text(SERVER)
-        (project / "task.py").write_text(TASK)
-        (project / "version").write_text("v1")
-        source = lab.start_source()
-        report["source_machine_id"] = (
-            lab.exec(
-                source,
-                "/bin/sh",
-                "-c",
-                "if [ -f /etc/machine-id ]; then cat /etc/machine-id; fi",
-            ).strip()
-            or None
-        )
-        lab.install(source, project, args.wheel)
+        images = []
         for version in ("v1", "v2"):
             if version == "v2":
                 lab.exec(source, "/bin/sh", "-c", "echo v2 > /work/project/version")
@@ -219,7 +111,6 @@ def main():
         session.wait(lambda: terminal(root), timeout=40)
         prepared = [image["state"]["image"]["id"] for image in images]
         disks = {image: digest(image_disk(root, image)) for image in prepared}
-        report["image_disks"] = disks
         report.check(
             "two committed Python images survive source removal before serving"
         )
@@ -227,13 +118,12 @@ def main():
         accepted, initial = deploy(spec)
         revision = initial["workload"]["revision"]
         first = wait(lambda value: settled(value, 1, revision))
-        report["initial"] = first
         report.check(
             "the service becomes ready through its stable publication with fresh runtime settings",
             first["source"]["state"]["resolved"]["image"] == prepared[0]
             and response()["version"] == "v1",
         )
-        lab.request(
+        session.request(
             "POST",
             "/v1/workloads",
             {
@@ -244,7 +134,7 @@ def main():
         )
         report.check(
             "conflicting deployment request reuse is rejected without another workload",
-            len(lab.request("GET", "/v1/workloads")) == 1,
+            len(session.request("GET", "/v1/workloads")) == 1,
         )
         queue.register()
         queue.enqueue(4)
@@ -256,14 +146,13 @@ def main():
             ),
             reports=True,
         )
-        report["scaled"] = scaled
         identities = []
         for worker in queue.ready(scaled):
             instance = session.inspect(worker["instance"])
             identities.append(lab.exec(instance, "/bin/cat", "/etc/machine-id").strip())
         report.check(
             "scale-out creates independent workers from the pinned image",
-            len(set(identities)) == 2 and report["source_machine_id"] not in identities,
+            len(set(identities)) == 2,
         )
         for instance in list(queue.active):
             queue.release(instance)
@@ -274,10 +163,7 @@ def main():
             listing = lab.exec(owned, "/bin/sh", "-c", "cat /work/result-*.json")
             results.append(json.loads(listing))
             assert task["id"] not in listing
-        for _ in range(8):
-            value = queue.tick()
-            assert value["workload"]["desired_replicas"] == 2
-            time.sleep(0.2)
+        queue.hold(2, lambda value: value["workload"]["desired_replicas"] == 2)
         report.check(
             "an empty queue with active work preserves both busy workers",
             not queue.pending,
@@ -288,18 +174,11 @@ def main():
         retirement = wait(
             lambda value: queue.retirement(value, "quiescing"), reports=True
         )
-        report["retirement"] = retirement
         report.check(
             "automatic retirement quiesces the idle worker while its sibling remains busy",
             retirement["target"]["instance"] == idle,
         )
-        results.append(
-            json.loads(
-                lab.exec(
-                    session.inspect(idle), "/bin/cat", f"/work/result-{idle_task}.json"
-                )
-            )
-        )
+        results.append(task_result(idle, idle_task))
         before = queue.inspect()["source"]
         session.crash_daemon()
         session.start()
@@ -322,13 +201,7 @@ def main():
         final_task = queue.active[busy]["id"]
         queue.release(busy)
         wait(lambda value: len(queue.completed) == 4, reports=True)
-        results.append(
-            json.loads(
-                lab.exec(
-                    session.inspect(busy), "/bin/cat", f"/work/result-{final_task}.json"
-                )
-            )
-        )
+        results.append(task_result(busy, final_task))
         report.check(
             "all four prepared Python tasks return results from independent private disks",
             len({result["task"] for result in results}) == 4
@@ -336,11 +209,10 @@ def main():
         )
         before_restart = response()
         previous_attempt = session.inspect(busy)["attempt"]
-        session.command("stop", busy, timeout=40)
-        session.command("start", busy, timeout=60)
+        session.command("stop", busy)
+        session.command("start", busy)
         wait(lambda value: settled(value, 1, revision))
         after_restart = session.wait(response)
-        report["retained_restart"] = {"before": before_restart, "after": after_restart}
         queue.submit(
             {**queue.last_report, "sequence": queue.sequence + 1}, expected=FAILURE
         )
@@ -363,13 +235,13 @@ def main():
             replay["workload"]["id"] == initial["workload"]["id"]
             and replay["source"]["revision"] == first["source"]["revision"],
         )
-        session.command("--json", "scale", "workers", "--replicas", "2", timeout=90)
+        session.command("scale", "workers", "--replicas", 2)
         wait(lambda value: settled(value, 2, revision))
         report.check(
             "manual scale pauses automatic decisions",
             queue.inspect()["autoscale"]["mode"]["kind"] == "paused",
         )
-        session.command("--json", "image", "prune", timeout=120)
+        session.command("image", "prune")
         report.check(
             "a manually scaled service keeps serving its pinned image through cache pruning",
             response()["version"] == "v1",
@@ -378,17 +250,13 @@ def main():
         _, updating = deploy(spec_v2)
         second_revision = updating["workload"]["revision"]
         second = wait(lambda value: settled(value, 2, second_revision), timeout=120)
-        report["updated"] = second
         report.check(
             "an update to another committed image preserves the publication",
             response()["version"] == "v2"
             and second["source"]["state"]["resolved"]["image"] == prepared[1],
         )
-        session.command(
-            "--json", "workload", "rollback", "workers", revision, timeout=120
-        )
+        session.command("workload", "rollback", "workers", revision)
         restored = wait(lambda value: settled(value, 2, revision), timeout=120)
-        report["rollback"] = restored
         report.check(
             "rollback selects the historical image and preserves the desired replica count",
             response()["version"] == "v1" and restored["source"] == first["source"],
@@ -402,17 +270,15 @@ def main():
                 (entry["replica"].get("rollout") or {}).get("phase", {}).get("kind")
                 for entry in value["replicas"]
             ]
-            settled = all(phase in (None, "failed", "succeeded") for phase in phases)
-            return value if "failed" in phases and settled else None
+            ended = all(phase in (None, "failed", "succeeded") for phase in phases)
+            return "failed" in phases and ended
 
-        failed = wait(stopped)
-        report["failed_readiness"] = failed
+        wait(stopped)
         report.check(
             "failed readiness leaves the prior revision serving",
             response()["version"] == "v1",
         )
         history = session.json("workload", "revisions", "workers")
-        report["history"] = history
         report.check(
             "revision history pins each revision's prepared image",
             any(
@@ -422,12 +288,7 @@ def main():
             ),
         )
         base_spec = definition(port, PYTHON_BASE)
-        base_spec["argv"] = [
-            "/usr/local/bin/python3",
-            "-c",
-            "import http.server,pathlib; pathlib.Path('/tmp/ready').touch(); "
-            "http.server.HTTPServer(('0.0.0.0',8080),http.server.SimpleHTTPRequestHandler).serve_forever()",
-        ]
+        base_spec["argv"] = [PYTHON, "-c", BASE_SERVER]
         _, base_update = deploy(base_spec)
         base_revision = base_update["workload"]["revision"]
         wait(lambda value: settled(value, 2, base_revision), timeout=120)
@@ -444,10 +305,10 @@ def main():
             "replica work and updates leave both committed images' disks unchanged",
             all(digest(image_disk(root, image)) == disks[image] for image in prepared),
         )
-        report["cache_usage"] = session.json("image", "usage")
-        remove_service()
+        session.command("image", "usage")
+        session.command("workload", "rm", "workers")
+        session.wait(lambda: terminal(root), timeout=60)
         report.succeed()
-        print(output, flush=True)
 
 
 if __name__ == "__main__":

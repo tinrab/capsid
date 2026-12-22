@@ -10,8 +10,8 @@ over.
 
 import json
 
-from acceptance_arguments import suite_parser
-from acceptance_suite import REPO, suite
+from acceptance_arguments import LAYOUT, suite_parser
+from acceptance_suite import suite
 from cli_session import FAILURE, CliSession
 from registry_fixture import RegistryFixture
 
@@ -31,9 +31,11 @@ TICKER = (
 def main():
     parser = suite_parser(__doc__, "capsid", "assets")
     args = parser.parse_args()
-    with suite(args, "capsid-l-") as report:
+    with suite(
+        args,
+    ) as report:
         root = report.root
-        registry = RegistryFixture(REPO / "fixtures/oci/hello")
+        registry = RegistryFixture(LAYOUT)
         report.defer(registry.close)
         image = f"{registry.authority}/test/app:latest"
         session = CliSession(

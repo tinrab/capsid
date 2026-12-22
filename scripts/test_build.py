@@ -36,7 +36,9 @@ def main():
     busybox = os.environ.get("CAPSID_GUEST_BUSYBOX")
     if not busybox:
         parser.error("enter nix develop to select the pinned static BusyBox")
-    with suite(args, "capsid-b-") as report:
+    with suite(
+        args,
+    ) as report:
         base = report.root
         root = base / "s"
         root.mkdir(mode=0o700)

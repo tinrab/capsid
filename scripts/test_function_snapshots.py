@@ -148,13 +148,13 @@ def main():
         "--accept-gpu-driver", help="a version that this runsc does not know"
     )
     args = parser.parse_args()
-    with suite(args, "csn", image=args.image, runtime=args.runtime) as report:
+    with suite(args, image=args.image, runtime=args.runtime) as report:
         root, output = report.root, report.directory
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             root,
             output,
-            args.assets.resolve(),
+            args.assets,
             daemon_args=(
                 ["--gpu-headroom", "0", "--accept-gpu-driver", args.accept_gpu_driver]
                 if args.accept_gpu_driver

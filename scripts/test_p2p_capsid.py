@@ -12,10 +12,9 @@ import time
 import tomllib
 import traceback
 import uuid
-from pathlib import Path
 from types import SimpleNamespace
 
-from acceptance_arguments import suite_parser
+from acceptance_arguments import LAYOUT, suite_parser
 from acceptance_http import fetch_ready, unused_port
 from acceptance_network import command, host_namespace, namespaced
 from acceptance_process import process, resources, terminal, terminate_owned
@@ -107,7 +106,6 @@ def main():
     command("ip", "link", "set", "lo", "up")
     with suite(
         args,
-        "pc",
         requires=host_capacity,
         relay_selected=args.relay,
         control_transport="tcp" if args.tcp_control else "libp2p",
@@ -136,7 +134,6 @@ def main():
             assert limits.valid(), "native resource budget exceeded"
 
         report.update(
-            assets_sha256=digest(args.assets),
             source={
                 str(path.relative_to(REPO)): digest(path)
                 for path in [
@@ -159,7 +156,6 @@ def main():
             },
             guest_assets=json.loads(args.assets.read_bytes()),
         )
-        (output / "driver.py").write_bytes(Path(__file__).read_bytes())
         controller, worker, relay = (root / name for name in ("c", "w", "r"))
         proxy, service_proxy = root / "p", root / "s"
         roles = {"controller": controller, "worker": worker}
@@ -176,14 +172,13 @@ def main():
             directory.mkdir(mode=0o700)
         environment = {
             **os.environ,
-            "CAPSID_CONFIG_DIR": str(root / "client"),
             "CAPSID_EGRESS": "none",
         }
         session = CliSession(
-            args.capsid.resolve(strict=True),
+            args.capsid,
             controller,
             output,
-            args.assets.resolve(),
+            args.assets,
             environment=environment,
             worker=False,
         )
@@ -494,14 +489,7 @@ def main():
             ) == args.tcp_control, (
                 "TCP control listener differs from the selected transport"
             )
-        session.command(
-            "image",
-            "import",
-            REPO / "fixtures/oci/hello",
-            "--name",
-            "base",
-            timeout=180,
-        )
+        session.import_image(LAYOUT, "base")
         checked("trusted source prepared before worker application boot")
         grant = root / "enrollment.json"
         session.command("cluster", "token", "--output", grant)
@@ -529,7 +517,7 @@ def main():
                 worker,
                 *worker_ingress["worker"],
                 "--guest-assets",
-                args.assets.resolve(),
+                args.assets,
                 "--label",
                 "pool=peer",
             ],
@@ -570,7 +558,7 @@ def main():
                     roles["client_worker"],
                     *worker_ingress["client_worker"],
                     "--guest-assets",
-                    args.assets.resolve(),
+                    args.assets,
                     "--label",
                     "pool=private-client",
                 ],

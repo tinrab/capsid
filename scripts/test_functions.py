@@ -1049,10 +1049,10 @@ def single(args, report):
     root = report.root
     edge = unused_port()
     session = CliSession(
-        args.capsid.resolve(),
+        args.capsid,
         root,
         report.directory,
-        args.assets.resolve(),
+        args.assets,
         daemon_args=("--edge", f"127.0.0.1:{edge}"),
     )
     # After the daemon, which would start them again.
@@ -1111,10 +1111,10 @@ def start_controllers(args, report):
         state.mkdir(mode=0o700)
         logs.mkdir(mode=0o700)
         controller = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             state,
             logs,
-            args.assets.resolve(),
+            args.assets,
             daemon_args=("--taint", HOST_TAINT),
         )
         controller.address, controller.api = free_endpoint(), free_endpoint()
@@ -1196,7 +1196,7 @@ def cluster(args, report):
             node=node,
             labels=["pool=functions"],
             ingress=False,
-            arguments=["--guest-assets", args.assets.resolve(), "--control-only"],
+            arguments=["--guest-assets", args.assets, "--control-only"],
             expect_online=False,
         )
 
@@ -1308,7 +1308,7 @@ def main():
     parser.add_argument("--runtime", default="firecracker")
     parser.add_argument("--cluster", action="store_true")
     args = parser.parse_args()
-    with suite(args, "cfn", image=args.image) as report:
+    with suite(args, image=args.image) as report:
         if args.cluster:
             cluster(args, report)
         else:

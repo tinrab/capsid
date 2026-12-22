@@ -25,13 +25,15 @@ def path_without(tool, links):
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
-    with suite(args, "capsid-pnc-") as report:
+    with suite(
+        args,
+    ) as report:
         root = report.root
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             root,
             report.directory,
-            args.assets.resolve(),
+            args.assets,
             environment={"PATH": path_without("dnsmasq", root / "programs")},
         )
         report.defer(session.stop_daemon)
@@ -39,9 +41,7 @@ def main():
         assert "private_networks" not in session.json("node", "inspect").get(
             "capabilities", []
         )
-        session.command(
-            "image", "import", args.layout.resolve(), "--name", "base", timeout=300
-        )
+        session.import_image(args.layout, "base")
         network = session.json("network", "create", "app", "--service", "db:5432")
         manifest = root / "unsupported.toml"
         for kind in ("service", "job"):

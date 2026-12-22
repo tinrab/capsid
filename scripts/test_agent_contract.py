@@ -23,8 +23,8 @@ import selectors
 import subprocess
 import time
 
-from acceptance_arguments import suite_parser
-from acceptance_suite import REPO, suite
+from acceptance_arguments import PYTHON_LAYOUT, suite_parser
+from acceptance_suite import suite
 from cli_session import EXIT_CODES, CliSession
 
 
@@ -95,19 +95,21 @@ class Mcp:
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
-    with suite(args, "capsid-ac-") as report:
+    with suite(
+        args,
+    ) as report:
         root = report.root
         state = root / "s"
         state.mkdir(mode=0o700)
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             state,
             report.directory,
-            args.assets.resolve(),
+            args.assets,
         )
         report.defer(session.stop_daemon)
         session.start()
-        session.command("image", "import", args.layout, "--name", "base", timeout=300)
+        session.import_image(args.layout, "base")
 
         missing = session.execute(
             "--json", "inspect", "nowhere", expected=EXIT_CODES["not_found"]
@@ -392,7 +394,7 @@ while True:
 
 
 def exec_from_a_sandbox(session, report):
-    session.import_image(REPO / "fixtures/oci/python", "python")
+    session.import_image(PYTHON_LAYOUT, "python")
     manifest = report.root / "agent.toml"
     manifest.write_text(
         'name = "agent"\nkind = "service"\nimage = "python"\negress = "none"\n'

@@ -41,17 +41,17 @@ def main():
         __file__,
         [
             "--inside",
-            *("--capsid", args.capsid.resolve()),
-            *("--assets", args.assets.resolve()),
-            *("--layout", args.layout.resolve()),
-            *("--report-dir", args.report_dir.resolve()),
+            *("--capsid", args.capsid),
+            *("--assets", args.assets),
+            *("--layout", args.layout),
+            *("--report-dir", args.report_dir),
         ],
     )
     return subprocess.run(argv, env=env, check=False).returncode
 
 
 def claims(args):
-    with suite(args, "cclaim", requires=None) as report:
+    with suite(args, requires=None) as report:
         internet = LocalInternet(report.directory / "internet.log")
         report.defer(internet.close)
         session = CliSession(
@@ -75,7 +75,7 @@ def claims(args):
             )
 
         report.defer(clear)
-        session.command("image", "import", args.layout, "--name", "base", timeout=300)
+        session.import_image(args.layout, "base")
         # The layout's own entrypoint would print the program instead of running it.
         session.command(
             *("run", "-d", "--name", "source", "--memory-mib", "128"),
@@ -139,4 +139,4 @@ def claims(args):
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

@@ -1,16 +1,13 @@
 #!/usr/bin/env python3
 """Run a host-coordinated task queue on two small, unpublished worker VMs."""
 
-import shutil
-import time
 import uuid
 
-from acceptance_arguments import suite_parser
-from acceptance_process import terminal, terminate_owned
-from acceptance_suite import REPO, suite
-from cli_session import FAILURE, CliSession
-from guest_images import digest
-from host_prerequisites import jailed
+from acceptance_arguments import LAYOUT, suite_parser
+from acceptance_process import terminal
+from acceptance_suite import suite
+from cli_session import FAILURE, CliSession, fault_injection
+from manifest import write_manifest
 from node_observer import NodeObserver
 from prepared_queue import Coordinator
 from registry_fixture import RegistryFixture
@@ -18,89 +15,55 @@ from registry_fixture import RegistryFixture
 
 def main():
     parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument("--faults", action="store_true")
     args = parser.parse_args()
-    with suite(
-        args,
-        "qs",
-        faults=args.faults,
-        native_mode="jailed" if jailed() else "confined",
-        assets_sha256=digest(args.assets),
-    ) as report:
-        assert shutil.disk_usage(REPO).free >= 20 * 1024**3
-        root = report.root
-        registry = RegistryFixture(REPO / "fixtures/oci/hello")
+    faults = fault_injection(args.capsid)
+    with suite(args, free_disk_gib=20) as report:
+        registry = RegistryFixture(LAYOUT)
         report.defer(registry.close)
+        root = report.state()
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             root,
             report.directory,
-            args.assets.resolve(),
+            args.assets,
             daemon_args=("--registry-http-loopback", registry.authority),
         )
-        observer = NodeObserver(session)
+        report.defer(NodeObserver(session).close)
+        report.defer(session.stop_daemon)
+        report.defer(session.remove_everything)
         capacity = root / "faults/service_capacity_busy"
-        coordinator = Coordinator(session, root)
-
-        @report.defer
-        def end_owned_processes():
-            identities = observer.stop()
-            forced, remaining = terminate_owned(identities)
-            report.update(
-                peak_observed_application_vms=coordinator.peak_vms,
-                completed_tasks=coordinator.completed,
-                processes=identities,
-                all_processes_terminal=not remaining,
-                forced_cleanup=forced,
-                disk_free_bytes=shutil.disk_usage(REPO).free,
-            )
-            assert not forced and not remaining, "owned processes outlived cleanup"
-
-        @report.defer
-        def stop():
-            capacity.unlink(missing_ok=True)
-            if session.daemon is not None and session.daemon.poll() is None:
-                try:
-                    session.command("--json", "workload", "rm", "workers")
-                    session.wait(lambda: terminal(root), timeout=45)
-                except (AssertionError, RuntimeError, TimeoutError):
-                    pass
-                session.stop_daemon()
-
-        # Each poll ticks the coordinator first, and a timeout names its state.
-        def wait(predicate, timeout=40, reports=True):
-            try:
-                return session.wait(
-                    lambda: predicate(coordinator.tick(reports=reports)),
-                    timeout,
-                    0.15,
-                    description="queue workflow",
-                )
-            except TimeoutError as error:
-                raise TimeoutError(
-                    f"queue workflow timed out: {coordinator.inspect()}"
-                ) from error
-
-        def hold(seconds, predicate, reports=True):
-            deadline = time.monotonic() + seconds
-            while time.monotonic() < deadline:
-                assert predicate(coordinator.tick(reports=reports))
-                time.sleep(0.15)
+        report.defer(capacity.unlink, missing_ok=True)
+        coordinator = Coordinator(session)
+        wait, hold = coordinator.wait, coordinator.hold
 
         session.start()
-        session.command(
-            "--json", "pull", f"{registry.authority}/test/app:latest", timeout=240
-        )
-        definition = root / "workers.toml"
-        definition.write_text(
-            f'name="workers"\nkind="service"\nimage="{registry.authority}/test/app:latest"\n'
-            'replicas=1\nentrypoint="/bin/sh"\nargv=["-c","touch /tmp/ready; while :; do sleep 1; done"]\n'
-            'egress="none"\nrestart="never"\n[resources]\nvcpus=1\nmemory_mib=256\nwritable_mib=64\n'
-            '[readiness]\nkind="file"\npath="/tmp/ready"\n[autoscale]\nmin_replicas=1\nmax_replicas=2\n'
-            "scale_up_window_ms=1000\nscale_down_window_ms=4000\n"
-            '[autoscale.source]\nkind="queue"\ncapacity_per_replica=1\nreport_ttl_ms=3000\nidle_timeout_ms=10000\n'
-        )
-        session.command("--json", "deploy", definition, timeout=150)
+        image = f"{registry.authority}/test/app:latest"
+        session.command("pull", image)
+        spec = {
+            "name": "workers",
+            "kind": "service",
+            "image": image,
+            "replicas": 1,
+            "entrypoint": "/bin/sh",
+            "argv": ["-c", "touch /tmp/ready; while :; do sleep 1; done"],
+            "egress": "none",
+            "restart": "never",
+            "resources": {"vcpus": 1, "memory_mib": 256, "writable_mib": 64},
+            "readiness": {"kind": "file", "path": "/tmp/ready"},
+            "autoscale": {
+                "min_replicas": 1,
+                "max_replicas": 2,
+                "scale_up_window_ms": 1000,
+                "scale_down_window_ms": 4000,
+                "source": {
+                    "kind": "queue",
+                    "capacity_per_replica": 1,
+                    "report_ttl_ms": 3000,
+                    "idle_timeout_ms": 10000,
+                },
+            },
+        }
+        session.command("deploy", write_manifest(root, spec))
         first = wait(
             lambda value: (
                 coordinator.ready(value) if len(coordinator.ready(value)) == 1 else None
@@ -112,7 +75,7 @@ def main():
             "queue policy starts an unpublished local worker",
             not coordinator.inspect()["revision"]["spec"].get("published_ports"),
         )
-        if args.faults:
+        if faults:
             capacity.parent.mkdir(mode=0o700, exist_ok=True)
             capacity.touch()
         coordinator.enqueue(2)
@@ -123,7 +86,7 @@ def main():
                 else None
             )
         )
-        if args.faults:
+        if faults:
             pending = coordinator.inspect()["workload"]["replicas"]
             hold(3, lambda value: value["workload"]["replicas"] == pending)
             report.check(
@@ -241,7 +204,7 @@ def main():
         )
         report.check("reporter replacement fences the previous epoch")
 
-        session.command("--json", "workload", "autoscale", "pause", "workers")
+        session.command("workload", "autoscale", "pause", "workers")
         hold(
             3,
             lambda value: (
@@ -250,21 +213,17 @@ def main():
             ),
             reports=False,
         )
-        session.command("--json", "workload", "autoscale", "resume", "workers")
+        session.command("workload", "autoscale", "resume", "workers")
         coordinator.replace()
         manual = str(uuid.uuid4())
-        session.command(
-            "--json", "scale", "workers", "--replicas", "2", "--request-id", manual
-        )
+        session.command("scale", "workers", "--replicas", "2", "--request-id", manual)
         report.check(
             "manual scale pauses queue autoscaling",
             coordinator.inspect()["autoscale"]["mode"]["kind"] == "paused",
         )
-        session.command("--json", "workload", "autoscale", "resume", "workers")
+        session.command("workload", "autoscale", "resume", "workers")
         coordinator.replace()
-        session.command(
-            "--json", "scale", "workers", "--replicas", "2", "--request-id", manual
-        )
+        session.command("scale", "workers", "--replicas", "2", "--request-id", manual)
         report.check(
             "historical manual scale replay cannot pause a resumed queue policy",
             coordinator.inspect()["autoscale"]["mode"]["kind"] == "active",
@@ -283,7 +242,7 @@ def main():
             "all four dispatched tasks complete before the final idle retirement",
             len(coordinator.completed) == 4,
         )
-        session.command("--json", "workload", "rm", "workers")
+        session.command("workload", "rm", "workers")
         session.wait(lambda: terminal(root), timeout=45)
         report.succeed()
 

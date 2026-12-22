@@ -23,15 +23,17 @@ POST = (
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
-    with suite(args, "cbu") as report:
+    with suite(
+        args,
+    ) as report:
         root = report.root
         registry = RegistryFixture(args.layout)
         report.defer(registry.close)
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             root,
             report.directory,
-            args.assets.resolve(),
+            args.assets,
             daemon_args=["--registry-http-loopback", registry.authority],
         )
         report.defer(session.stop_daemon)
@@ -42,9 +44,7 @@ def main():
             )
 
         session.start()
-        session.command(
-            "image", "import", args.layout.resolve(), "--name", "hello", timeout=300
-        )
+        session.import_image(args.layout, "hello")
         project = root / "project"
         (project / "lib").mkdir(parents=True)
         (project / "lib/data.txt").write_text("first\n")

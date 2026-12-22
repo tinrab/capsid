@@ -21,7 +21,7 @@ import time
 import urllib.request
 
 from acceptance_arguments import suite_parser
-from acceptance_http import unused_port
+from acceptance_http import free_endpoint
 from acceptance_network import stop
 from acceptance_process import terminal
 from acceptance_suite import REPO, suite
@@ -207,14 +207,14 @@ def main():
         help="call a function with pip packages from the endpoint; needs public egress",
     )
     args = parser.parse_args()
-    with suite(args, "cwb", image=args.image) as report:
+    with suite(args, image=args.image) as report:
         root, output = report.root, report.directory
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             root,
             output,
-            args.assets.resolve(),
-            daemon_args=("--edge", f"127.0.0.1:{unused_port()}"),
+            args.assets,
+            daemon_args=("--edge", free_endpoint()),
         )
         report.defer(session.stop_daemon)
         project = root / "project"
@@ -262,7 +262,7 @@ def main():
         session.command("pull", args.image, timeout=900)
         if args.cluster:
             nodes = start_cluster(
-                session, root, output, args.assets.resolve(), workers, ingress=True
+                session, root, output, args.assets, workers, ingress=True
             )
             report["nodes"] = nodes
         project.mkdir()

@@ -593,13 +593,13 @@ def main():
         help="make the daemon a controller with two workers and run and fork sandboxes on them",
     )
     args = parser.parse_args()
-    with suite(args, "csb", image=args.image) as report:
+    with suite(args, image=args.image) as report:
         root, output = report.root, report.directory
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             root,
             output,
-            args.assets.resolve(),
+            args.assets,
         )
         report.defer(session.stop_daemon)
         workers = []
@@ -614,7 +614,7 @@ def main():
         cli = capsid.Cli(binary=str(session.capsid), socket=str(session.socket_path))
         if args.cluster:
             nodes = start_cluster(
-                session, root, output, args.assets.resolve(), workers, ingress=True
+                session, root, output, args.assets, workers, ingress=True
             )
 
             def wait_online(node):

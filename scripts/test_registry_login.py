@@ -5,8 +5,8 @@ import base64
 import subprocess
 from pathlib import Path
 
-from acceptance_arguments import suite_parser
-from acceptance_suite import REPO, suite
+from acceptance_arguments import LAYOUT, suite_parser
+from acceptance_suite import suite
 from cli_session import CliSession
 from registry_fixture import TOKEN, RegistryFixture
 
@@ -19,8 +19,8 @@ def main():
     parser.add_argument("--docker-socket", type=Path, default="/var/run/docker.sock")
     args = parser.parse_args()
     # The suite pulls through the Docker runtime and boots no VM.
-    with suite(args, "capsid-login-", requires=None) as report:
-        registry = RegistryFixture(REPO / "fixtures/oci/hello")
+    with suite(args, requires=None) as report:
+        registry = RegistryFixture(LAYOUT)
         report.defer(registry.close)
         registry.login = f"{USERNAME}:{PASSWORD}"
         base = report.root

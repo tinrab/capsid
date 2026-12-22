@@ -21,7 +21,9 @@ TOLERANCE_SECONDS = 75
 def main():
     parser = suite_parser(__doc__, "capsid", "app", "assets")
     args = parser.parse_args()
-    with suite(args, "capsid-usage-") as report:
+    with suite(
+        args,
+    ) as report:
         root = report.root
         session = CliSession(
             args.capsid,
@@ -33,7 +35,7 @@ def main():
 
         @report.defer
         def remove_instances():
-            if session.daemon is not None and session.daemon.poll() is None:
+            if session.running:
                 for instance in session.json("--all-projects", "ps"):
                     session.command("--all-projects", "stop", instance["id"])
                     session.command("--all-projects", "rm", instance["id"])

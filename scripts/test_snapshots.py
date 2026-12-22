@@ -37,13 +37,13 @@ def main():
     parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument("--image", default=DEFAULT_IMAGE)
     args = parser.parse_args()
-    with suite(args, "csn", image=args.image, runs={}) as report:
+    with suite(args, image=args.image, runs={}) as report:
         root = report.root
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             root,
             report.directory,
-            args.assets.resolve(),
+            args.assets,
         )
         report.defer(session.stop_daemon)
 

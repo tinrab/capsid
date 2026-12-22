@@ -172,9 +172,7 @@ def main():
     gvisor = args.runtime == "gvisor"
     before = set() if gvisor else containers()
     # Docker bind-mounts state below this root, so the daemon must see it.
-    with suite(
-        args, "capsid-ct-", requires=None, runtime=args.runtime, jailed=jailed()
-    ) as report:
+    with suite(args, requires=None, runtime=args.runtime, jailed=jailed()) as report:
         base = report.root
 
         @report.defer

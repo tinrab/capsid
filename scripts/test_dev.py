@@ -73,9 +73,10 @@ MANY = 300
 
 def main():
     args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
-    with suite(args, "capsid-dev-") as report:
+    with suite(
+        args,
+    ) as report:
         root = report.root
-        os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
         state = root / "s"
         state.mkdir(mode=0o700)
         key = root / "seal.key"
@@ -96,12 +97,8 @@ def main():
         )
         session.start()
         # Tokens reach the network API, which a cluster names.
-        session.command("cluster", "init", "--endpoint", free_endpoint())
-        session.command(
-            "image", "import", "--runtime", "firecracker", args.layout.resolve(),
-            "--name", "base",
-            timeout=600,
-        )  # fmt: skip
+        session.initialize_cluster()
+        session.import_image(args.layout, "base", runtime="firecracker")  # fmt: skip
         # The service runs the same image from the instance's project.
         session.command("image", "share", "base", "--with", "subtree")
 

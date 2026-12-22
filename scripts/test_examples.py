@@ -17,7 +17,6 @@ fork of the SQL ledger that a second workload serves.
 import collections
 import http.client
 import json
-import os
 import re
 import subprocess
 import sys
@@ -50,8 +49,7 @@ def main():
     args = parser.parse_args()
     # The chat rooms run in Firecracker, and the other examples under gVisor.
     requires = prerequisites if args.example in ("rooms", "databases") else runsc
-    with suite(args, "cex", requires=requires, example=args.example) as report:
-        os.environ["CAPSID_CONFIG_DIR"] = str(report.root / "client")
+    with suite(args, requires=requires, example=args.example) as report:
         state = report.root / "s"
         state.mkdir(mode=0o700)
         CHECKS[args.example](report, state, args)
@@ -60,10 +58,10 @@ def main():
 
 def create_session(report, state, args, *daemon_args):
     session = CliSession(
-        args.capsid.resolve(),
+        args.capsid,
         state,
         report.directory,
-        args.assets.resolve(),
+        args.assets,
         daemon_args=["--gpu-headroom", "0", *daemon_args],
     )
     report.defer(session.stop_daemon)
@@ -237,7 +235,7 @@ def platform(report, state, args):
     session.start()
     session.command(
         *("cluster", "init", "--endpoint", free_endpoint()),
-        *("--api-listen", f"127.0.0.1:{unused_port()}"),
+        *("--api-listen", free_endpoint()),
     )
     kinds = session.wait(
         lambda: sorted({gpu["kind"] for gpu in session.json("node", "gpus")}),
@@ -282,7 +280,7 @@ def rooms(report, state, args):
     @report.defer
     def remove():
         """Keep the logs of a failed run, and remove what the suite deployed."""
-        if session.daemon is None or session.daemon.poll() is not None:
+        if not session.running:
             return
         if not report.passed:
             for instance in session.json("ps", expected=None) or []:
@@ -488,7 +486,7 @@ def databases(report, state, args):
     @report.defer
     def keep_logs():
         """Keep the replicas' logs and the workloads of a failed run."""
-        if report.passed or session.daemon is None or session.daemon.poll() is not None:
+        if report.passed or not session.running:
             return
         for name in ("kv", "sql", "sql-copy"):
             inspected = session.execute(

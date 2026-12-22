@@ -30,7 +30,9 @@ CHANGES = (
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
-    with suite(args, "capsid-c-") as report:
+    with suite(
+        args,
+    ) as report:
         base = report.root
         root = base / "s"
         root.mkdir(mode=0o700)
@@ -49,7 +51,7 @@ def main():
         # Leave no VM behind when a check failed midway.
         @report.defer
         def remove_sandboxes():
-            if not report.passed and session.daemon and session.daemon.poll() is None:
+            if not report.passed and session.running:
                 for name in sandboxes:
                     remove(name, expected=None)
 
@@ -84,7 +86,7 @@ def main():
             return [line.rsplit(")", 1)[1].split()[0] for line in stats.splitlines()]
 
         session.start()
-        session.command("image", "import", args.layout, "--name", "hello", timeout=300)
+        session.import_image(args.layout, "hello")
         idle("source", "hello", "-e", "LAUNCH_VALUE=only-in-the-source")
         shell("source", CHANGES)
         attempt = session.json("inspect", "source")["attempt"]

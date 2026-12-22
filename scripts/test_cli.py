@@ -26,7 +26,6 @@ def main():
     args = parser.parse_args()
     with suite(
         args,
-        "capsid-cli-",
         host_kernel=os.uname().release,
         app_sha256=digest(args.app),
         observer_sha256=digest(REPO / "scripts/node_observer.py"),
@@ -54,7 +53,7 @@ def main():
 
         @report.defer
         def remove_instances():
-            if session.daemon is None or session.daemon.poll() is not None:
+            if not session.running:
                 raise RuntimeError("the daemon exited before cleanup")
             for instance in session.json("ps"):
                 try:

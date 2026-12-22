@@ -33,7 +33,6 @@ def lab(args):
         raise RuntimeError("private-network acceptance requires a disposable namespace")
     with suite(
         args,
-        "capsid-pn-",
         postgres_manifest=POSTGRES,
         jailed=jailed(),
     ) as report:
@@ -47,7 +46,7 @@ def lab(args):
 
         @report.defer
         def remove_instances():
-            if session.daemon is not None and session.daemon.poll() is None:
+            if session.running:
                 for instance in session.json("ps"):
                     session.command("stop", instance["id"])
                     session.command("rm", instance["id"])
@@ -992,20 +991,20 @@ def main():
     )
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    args.report_dir = args.report_dir.resolve()
+    args.report_dir = args.report_dir
     if not args.inside:
         argv, env = namespaced(
             __file__,
             [
                 "--inside",
                 "--capsid",
-                args.capsid.resolve(),
+                args.capsid,
                 "--assets",
-                args.assets.resolve(),
+                args.assets,
                 "--layout",
-                args.layout.resolve(),
+                args.layout,
                 "--postgres-layout",
-                args.postgres_layout.resolve(),
+                args.postgres_layout,
                 "--report-dir",
                 args.report_dir,
                 *(["--fault-injection"] if args.fault_injection else []),
@@ -1018,4 +1017,4 @@ def main():
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

@@ -27,9 +27,7 @@ def main():
     parser.add_argument("--runtime", choices=["docker", "gvisor"], default="gvisor")
     args = parser.parse_args()
     gvisor = args.runtime == "gvisor"
-    with suite(
-        args, "capsid-gvisor-", requires=None, runtime=args.runtime, jailed=jailed()
-    ) as report:
+    with suite(args, requires=None, runtime=args.runtime, jailed=jailed()) as report:
         root = report.root / "state"
         root.mkdir(mode=0o700)
         session = CliSession(

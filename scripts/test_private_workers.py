@@ -70,13 +70,11 @@ def lab(args):
         raise RuntimeError("worker acceptance requires a disposable namespace")
     with suite(
         args,
-        "capsid-pw-",
         scope="two routed isolated worker namespaces on one kernel; real Firecracker and worker mTLS; confined",
     ) as report:
         root = report.root
         shutil.copyfile(__file__, args.report_dir / "driver.py")
         report["probe_sha256"] = digest(REPO / "guest/private-network.rs")
-        report["guest_assets"] = json.loads(args.assets.read_bytes())
         report["postgres_manifest"] = json.loads(
             (args.postgres_layout / "index.json").read_bytes()
         )["manifests"][0]["digest"]
@@ -120,7 +118,7 @@ def lab(args):
 
         @report.defer
         def remove_instances(diagnose=True):
-            if session.daemon is None or session.daemon.poll() is not None:
+            if not session.running:
                 return
             instances = session.json("ps")
             if diagnose:
@@ -352,10 +350,8 @@ def lab(args):
             "api:8080",
         )
         vip = next(s["address"] for s in network["services"] if s["name"] == "db")
-        session.command("image", "import", args.layout, "--name", "api", timeout=300)
-        session.command(
-            "image", "import", args.postgres_layout, "--name", "postgres", timeout=300
-        )
+        session.import_image(args.layout, "api")
+        session.import_image(args.postgres_layout, "postgres")
         backend = run(
             "db",
             1,
@@ -850,7 +846,7 @@ def main():
 
 if __name__ == "__main__":
     try:
-        raise SystemExit(main())
+        main()
     except (Exception, KeyboardInterrupt):
         traceback.print_exc()
         raise SystemExit(1) from None

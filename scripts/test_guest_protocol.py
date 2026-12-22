@@ -10,7 +10,7 @@ import re
 import shutil
 from pathlib import Path
 
-from acceptance_arguments import suite_parser
+from acceptance_arguments import LEDGER_IMAGE, suite_parser
 from acceptance_process import process, remember
 from acceptance_suite import REPO, suite
 from cli_session import CliSession
@@ -23,9 +23,7 @@ ITEMS = ["https://example.com", "https://example.org", "https://example.net"]
 
 def main():
     parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument(
-        "--image", type=Path, default=REPO / "fixtures/oci/ledger.oci.tar"
-    )
+    parser.add_argument("--image", type=Path, default=LEDGER_IMAGE)
     parser.add_argument("--enrolled", action="store_true")
     parser.add_argument(
         "--runtime", choices=["firecracker", "gvisor", "docker"], default="firecracker"
@@ -38,14 +36,12 @@ def main():
     header = f'runtime = "{args.runtime}"\n'
     with suite(
         args,
-        "capsid-gp-",
         execution="enrolled_tcp" if args.enrolled else "local",
         runtime=args.runtime,
     ) as report:
         root = report.root
         shutil.copyfile(__file__, report.directory / "driver.py")
         report["image_sha256"] = digest(args.image)
-        report["guest_assets"] = json.loads(args.assets.read_bytes())
         session = CliSession(
             args.capsid,
             root,
@@ -75,7 +71,7 @@ def main():
 
         @report.defer
         def remove_workloads():
-            if session.daemon is not None and session.daemon.poll() is None:
+            if session.running:
                 remember(execution, identities, ("attempts",))
                 for workload in session.json("workload", "ls"):
                     session.command("workload", "rm", workload["id"])
