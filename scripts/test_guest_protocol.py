@@ -6,262 +6,218 @@ workers as children, which measure each item, so the scenario needs no egress.
 """
 
 import json
-import re
-import shutil
-from pathlib import Path
+import tomllib
 
 from acceptance_arguments import LEDGER_IMAGE, suite_parser
-from acceptance_process import process, remember
-from acceptance_suite import REPO, suite
-from cli_session import CliSession
-from cluster_fixture import enroll
+from acceptance_suite import suite
+from cli_session import CliSession, details
+from cluster_fixture import Cluster
 from guest_images import digest
+from host_prerequisites import runtime
+from manifest import write_manifest
+from node_observer import NodeObserver
+from repository import REPO
 
 EXAMPLES = REPO / "examples/ledgers"
+IMAGE = "ledger-examples"
 ITEMS = ["https://example.com", "https://example.org", "https://example.net"]
+
+CHATTY = """import sys
+sys.path.insert(0, "/app")
+import capsid
+for _ in range(150):
+    capsid.identity()
+print("done")
+"""
+
+
+class Examples:
+    """The daemon, the image of the examples, and the jobs that run in it."""
+
+    def __init__(self, report, session, runtime):
+        self.report = report
+        self.session = session
+        self.runtime = runtime
+
+    def example(self, name):
+        return tomllib.loads((EXAMPLES / f"{name}.toml").read_text())
+
+    def deploy(self, spec):
+        manifest = write_manifest(self.report.root, {"runtime": self.runtime, **spec})
+        self.session.command("deploy", manifest)
+
+    def finished(self, name):
+        """Wait for the job `name` to succeed, and return what it wrote."""
+        run = self.session.json("workload", "wait", name)
+        workload = self.session.json("workload", "inspect", name)
+        output = self.session.command("logs", workload["instance"]["id"])
+        outcome = run["state"]["result"]["outcome"]
+        assert outcome == {"kind": "code", "value": 0}, (run, output)
+        return output
+
+    def entries(self, ledger):
+        """The data entries of `ledger`, each with its JSON data decoded."""
+        output = self.session.command("--json", "ledger", "read", ledger)
+        lines = [json.loads(line) for line in output.splitlines() if line.strip()]
+        return [
+            dict(entry, data=json.loads(entry["data"]))
+            for entry in lines
+            if entry.get("kind") == "data"
+        ]
+
+
+def resumes_a_session(examples):
+    report, session = examples.report, examples.session
+    examples.deploy(examples.example("session"))
+    first = examples.entries("session")
+    assert [entry["data"]["step"] for entry in first] == [1, 2, 3, 4, 5], first
+    session.command("workload", "retry", "session", "-d")
+    examples.finished("session")
+    resumed = examples.entries("session")
+    steps = [entry["data"]["step"] for entry in resumed]
+    assert steps == list(range(1, 11)), resumed
+    before, after = (
+        {entry["writer"]["attempt"] for entry in half}
+        for half in (resumed[:5], resumed[5:])
+    )
+    report.check(
+        "a session resumes from its ledger in a new attempt",
+        len(before) == len(after) == 1 and before != after,
+    )
+
+
+def calls_the_host_often(examples):
+    # Each connection of the sandbox to its host must end.
+    examples.deploy(
+        {
+            "name": "chatty",
+            "kind": "job",
+            "image": IMAGE,
+            "egress": "none",
+            "argv": ["python", "-c", CHATTY],
+        }
+    )
+    examples.report.check(
+        "a sandbox makes many local socket calls",
+        "done" in examples.finished("chatty"),
+    )
+
+
+def supervises_a_child(examples):
+    """A parent follows a running child's output and runs a command in it, on the
+    child's worker when enrolled."""
+    examples.deploy(
+        {
+            "name": "supervisor",
+            "kind": "job",
+            "image": IMAGE,
+            "egress": "none",
+            "argv": ["python", "/app/supervise.py", IMAGE],
+            "children": {"max": 1, "vcpus": 1, "memory_mib": 256, "images": [IMAGE]},
+        }
+    )
+    output = examples.finished("supervisor")
+    summary = json.loads(
+        next(line for line in output.splitlines() if line.startswith("{"))
+    )
+    result = summary["exec"]
+    assert result["state"] == "exited", summary
+    assert result["outcome"] == {"kind": "code", "value": 3}, summary
+    assert result["stdout"].startswith("hello from ticker-"), summary
+    assert result["stderr"] == "oops\n", summary
+    for repeated in (summary["retried"], summary["status"]):
+        assert repeated["outcome"] == result["outcome"], summary
+        assert repeated["stdout"] == result["stdout"], summary
+    examples.report.check(
+        "a parent follows and runs commands in a running child",
+        summary["followed"] >= 4,
+    )
+
+
+def coordinates_a_swarm(examples):
+    report, session = examples.report, examples.session
+    coordinator = examples.example("swarm-coordinator")
+    # Offline workers measure each item instead of fetching it.
+    coordinator["argv"] = [*coordinator["argv"][:5], *ITEMS]
+    coordinator["egress"] = "none"
+    coordinator["environment"] = {"SWARM_OFFLINE": "1"}
+    examples.deploy(coordinator)
+    tasks = {
+        entry["index"]: entry["data"]["item"] for entry in examples.entries("tasks")
+    }
+    assert sorted(tasks.values()) == sorted(ITEMS), tasks
+    winners = {}
+    for claim in examples.entries("claims"):
+        winners.setdefault(claim["data"]["task"], claim["data"]["worker"])
+    results = examples.entries("results")
+    assert sorted(result["data"]["task"] for result in results) == sorted(tasks)
+    for result in results:
+        task = result["data"]["task"]
+        assert result["data"]["worker"] == winners[task], (result, winners)
+        assert result["data"]["result"] == len(tasks[task]), result
+    # Workers that boot after the tasks are done never claim one.
+    assert winners and all(name.startswith("workers-") for name in winners.values())
+    report.check("a coordinator spawns its workers and completes each task once")
+
+    def workers_gone():
+        return all(
+            not entry["name"].startswith("workers-")
+            or entry["state"]["kind"] == "removed"
+            for entry in session.json("workload", "ls")
+        )
+
+    session.wait(workers_gone, 120, description="the end of the children")
+    report.check("children end with their coordinator")
+    events = session.json("events", "--kind", "workload", "--name", coordinator["name"])
+    report.check(
+        "workload events record the coordinator binding",
+        details(events, "replica_bound"),
+    )
+    examples.deploy(coordinator)
+    report.check(
+        "a coordinator that runs again replays its task appends",
+        len(examples.entries("tasks")) == len(ITEMS)
+        and len(examples.entries("results")) == len(results),
+    )
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument("--image", type=Path, default=LEDGER_IMAGE)
+    parser = suite_parser(
+        __doc__, "capsid", "assets", "runtime", "docker-socket", image=LEDGER_IMAGE
+    )
     parser.add_argument("--enrolled", action="store_true")
-    parser.add_argument(
-        "--runtime", choices=["firecracker", "gvisor", "docker"], default="firecracker"
-    )
-    parser.add_argument("--docker-socket", type=Path, default="/var/run/docker.sock")
     args = parser.parse_args()
-    docker_args = (
-        ["--docker-socket", args.docker_socket] if args.runtime == "docker" else []
-    )
-    header = f'runtime = "{args.runtime}"\n'
+    docker = ["--docker-socket", args.docker_socket] if args.runtime == "docker" else []
     with suite(
         args,
-        execution="enrolled_tcp" if args.enrolled else "local",
+        requires=lambda: runtime(args.runtime, args.docker_socket),
         runtime=args.runtime,
+        image_sha256=digest(args.image),
     ) as report:
-        root = report.root
-        shutil.copyfile(__file__, report.directory / "driver.py")
-        report["image_sha256"] = digest(args.image)
         session = CliSession(
             args.capsid,
-            root,
+            report.state(),
             report.directory,
             args.assets,
-            daemon_args=docker_args,
+            daemon_args=docker,
             worker=not args.enrolled,
         )
-        # Jailed VM sockets live below the state directory; keep it short.
-        execution = root / "w" if args.enrolled else root
-        worker = None
-        identities = {}
-
-        @report.defer
-        def observed_processes_end():
-            report["observed_processes"] = list(identities.values())
-            live = [record for record in identities.values() if process(record)]
-            assert not live, f"observed processes outlive the suite: {live}"
-
-        report.defer(session.stop_daemon)
-
-        @report.defer
-        def stop_worker():
-            if worker is not None:
-                worker.terminate()
-                worker.wait(timeout=30)
-
-        @report.defer
-        def remove_workloads():
-            if session.running:
-                remember(execution, identities, ("attempts",))
-                for workload in session.json("workload", "ls"):
-                    session.command("workload", "rm", workload["id"])
-
-        def definition(source, name):
-            text = header + (EXAMPLES / source).read_text()
-            path = root / name
-            path.write_text(text)
-            return path
-
-        def entries(ledger):
-            """The data entries of `ledger`, each with its JSON data decoded."""
-            output = session.command("--json", "ledger", "read", ledger)
-            lines = [json.loads(line) for line in output.splitlines() if line.strip()]
-            return [
-                dict(entry, data=json.loads(entry["data"]))
-                for entry in lines
-                if entry.get("kind") == "data"
-            ]
-
-        def logs(name):
-            instance = session.json("workload", "inspect", name)
-            return session.command("logs", instance["instance"]["id"])
-
-        def wait(name):
-            return session.json("workload", "wait", name, timeout=300)
-
-        session.start()
         if args.enrolled:
-            worker, _ = enroll(
-                session,
-                root,
-                execution,
-                args.report_dir,
-                worker_args=(
-                    [*docker_args, "--guest-assets", args.assets]
-                    if args.runtime != "firecracker"
-                    else []
-                ),
-            )
-        session.command(
-            "image",
-            "import",
-            "--runtime",
-            args.runtime,
-            "--name",
-            "ledger-examples",
-            args.image,
-            timeout=600,
-        )
+            cluster = Cluster(report, session, 1, cpus=None)
+            cluster.up(arguments=[*docker, "--guest-assets", args.assets])
+        else:
+            report.defer(NodeObserver(session).close)
+            report.defer(session.stop_daemon)
+            session.start()
+        report.defer(session.remove_everything)
+        session.import_image(args.image, IMAGE, runtime=args.runtime)
         for name in ("tasks", "claims", "results", "session"):
             session.command("ledger", "create", name)
-
-        session.command(
-            "deploy", definition("session.toml", "session.toml"), timeout=300
-        )
-        remember(execution, identities, ("attempts",))
-        first = entries("session")
-        assert [entry["data"]["step"] for entry in first] == [1, 2, 3, 4, 5], first
-        session.command("workload", "retry", "session", "-d")
-        run = wait("session")
-        assert run["state"]["result"]["outcome"] == {"kind": "code", "value": 0}, (
-            run,
-            logs("session"),
-        )
-        remember(execution, identities, ("attempts",))
-        resumed = entries("session")
-        assert [entry["data"]["step"] for entry in resumed] == list(range(1, 11)), (
-            resumed
-        )
-        writers = {entry["writer"]["attempt"] for entry in resumed}
-        assert len(writers) == 2, writers
-        assert {entry["writer"]["attempt"] for entry in resumed[:5]} != {
-            entry["writer"]["attempt"] for entry in resumed[5:]
-        }
-        report.check("session resumes from its ledger in a new attempt")
-
-        # A sandbox makes many calls over its lifetime; each connection must end.
-        chatty = root / "chatty.toml"
-        chatty.write_text(
-            header
-            + 'name = "chatty"\nkind = "job"\nimage = "ledger-examples"\negress = "none"\n'
-            'argv = ["python", "-c", "import sys; sys.path.insert(0, \'/app\'); '
-            "import capsid\\nfor _ in range(150): capsid.identity()\\nprint('done')\"]\n"
-        )
-        session.command("deploy", chatty, timeout=300)
-        assert wait("chatty")["state"]["result"]["outcome"] == {
-            "kind": "code",
-            "value": 0,
-        }
-        assert "done" in logs("chatty")
-        report.check("a sandbox makes many local socket calls")
-
-        # A parent follows a running child's output and runs a command in it,
-        # on the child's worker when enrolled.
-        supervisor = root / "supervisor.toml"
-        supervisor.write_text(
-            header
-            + 'name = "supervisor"\nkind = "job"\nimage = "ledger-examples"\negress = "none"\n'
-            'argv = ["python", "/app/supervise.py", "ledger-examples"]\n'
-            'children = { max = 1, vcpus = 1, memory_mib = 256, images = ["ledger-examples"] }\n'
-        )
-        session.command("deploy", supervisor, timeout=300)
-        run = wait("supervisor")
-        output = logs("supervisor")
-        assert run["state"]["result"]["outcome"] == {"kind": "code", "value": 0}, (
-            run,
-            output,
-        )
-        summary = json.loads(
-            next(line for line in output.splitlines() if line.startswith("{"))
-        )
-        assert summary["followed"] >= 4, summary
-        result = summary["exec"]
-        assert result["state"] == "exited", summary
-        assert result["outcome"] == {"kind": "code", "value": 3}, summary
-        assert result["stdout"].startswith("hello from ticker-"), summary
-        assert result["stderr"] == "oops\n", summary
-        for repeated in (summary["retried"], summary["status"]):
-            assert repeated["outcome"] == result["outcome"], summary
-            assert repeated["stdout"] == result["stdout"], summary
-        report.check("a parent follows and runs commands in a running child")
-
-        coordinator = definition("swarm-coordinator.toml", "swarm-coordinator.toml")
-        text = coordinator.read_text()
-        # The example's URLs, however the definition is formatted.
-        text, replaced = re.subn(
-            r'"https://example\.com",\s*"https://example\.org",',
-            ", ".join(json.dumps(item) for item in ITEMS) + ",",
-            text,
-        )
-        assert replaced == 1, "the swarm example's URL list changed"
-        # Offline workers measure each item instead of fetching it.
-        text = text.replace(
-            'egress = "public"',
-            'egress = "none"\nenvironment = { SWARM_OFFLINE = "1" }',
-        )
-        coordinator.write_text(text)
-        run = session.json("deploy", coordinator, timeout=300)
-        remember(execution, identities, ("attempts",))
-        tasks = {entry["index"]: entry["data"]["item"] for entry in entries("tasks")}
-        assert sorted(tasks.values()) == sorted(ITEMS), (tasks, run)
-        winners = {}
-        for claim in entries("claims"):
-            winners.setdefault(claim["data"]["task"], claim["data"]["worker"])
-        results = entries("results")
-        assert sorted(result["data"]["task"] for result in results) == sorted(tasks)
-        for result in results:
-            task = result["data"]["task"]
-            assert result["data"]["worker"] == winners[task], (result, winners)
-            assert result["data"]["result"] == len(tasks[task])
-        claimants = {claim["data"]["worker"] for claim in entries("claims")}
-        # Workers that boot after the tasks are done never claim one.
-        assert claimants and all(name.startswith("workers-") for name in claimants), (
-            claimants
-        )
-        report.check("coordinator spawns its workers and completes each task once")
-
-        def workers_gone():
-            return all(
-                not entry["name"].startswith("workers-")
-                or entry["state"]["kind"] == "removed"
-                for entry in session.json("workload", "ls")
-            )
-
-        session.wait(workers_gone, 120)
-        report.check("children end with their coordinator")
-
-        events = session.json(
-            "events", "--kind", "workload", "--name", "swarm-coordinator"
-        )
-        assert any(
-            detail["kind"] == "replica_bound"
-            for event in events
-            for detail in event.get("details", [])
-        ), events
-        report.check("workload events record the coordinator binding")
-
-        session.command("deploy", coordinator, timeout=60)
-        assert len(entries("tasks")) == len(ITEMS)
-        assert len(entries("results")) == len(results)
-        report.check("rerun coordinator replays its task appends")
-
-        for workload in session.json("workload", "ls"):
-            session.command("workload", "rm", workload["id"])
-        session.wait(lambda: session.json("ps") == [], 60)
-        session.wait(
-            lambda: all(not process(record) for record in identities.values()), 30
-        )
-        report.check("all owned instances and observed processes are removed")
+        examples = Examples(report, session, args.runtime)
+        resumes_a_session(examples)
+        calls_the_host_often(examples)
+        supervises_a_child(examples)
+        coordinates_a_swarm(examples)
         report.succeed()
 
 

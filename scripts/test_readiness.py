@@ -11,8 +11,9 @@ from acceptance_arguments import suite_parser
 from acceptance_http import fetch_ready as fetch
 from acceptance_http import unused_port
 from acceptance_process import process, remember, wait_until
-from acceptance_suite import REPO, suite
+from acceptance_suite import suite
 from cli_session import FAILURE, CliSession
+from repository import REPO
 from service_programs import PROGRAM
 
 

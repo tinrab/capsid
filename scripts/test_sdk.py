@@ -36,7 +36,7 @@ from pathlib import Path
 from unittest import mock
 
 from acceptance_http import unused_port
-from acceptance_suite import REPO
+from repository import REPO
 
 SDK = REPO / "sdk/python"
 sys.path.insert(0, str(SDK))

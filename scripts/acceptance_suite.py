@@ -11,7 +11,6 @@ from pathlib import Path
 import scratch
 from acceptance_report import Report
 from host_prerequisites import prerequisites
-from repository import REPO as REPO
 
 # A suite exits 77 when the host cannot run it; the runner reports it as BLOCKED.
 BLOCKED = 77

@@ -16,9 +16,10 @@ import subprocess
 import sys
 
 from acceptance_arguments import suite_parser
-from acceptance_suite import REPO, suite
+from acceptance_suite import suite
 from cli_session import CliSession
 from host_prerequisites import prerequisites
+from repository import REPO
 
 sys.path.insert(0, str(REPO / "sdk/python"))
 

@@ -7,7 +7,7 @@ import signal
 import subprocess
 from pathlib import Path
 
-from acceptance_http import free_endpoint, listening, unused_port
+from acceptance_http import free_endpoint, listening
 from acceptance_process import kill, process, stop, wait_until
 from acceptance_suite import Blocked
 from cli_session import CliSession, seal_key
@@ -139,89 +139,6 @@ def join_controller(session, controller, timeout=60):
 
     session.wait(joined, timeout, 1, description=f"{controller.root.name} to join")
     controller.start()
-
-
-def enroll(
-    session,
-    root,
-    execution,
-    report_dir,
-    dns_upstream=None,
-    capability=None,
-    worker_args=(),
-    initialize=True,
-):
-    """Run one enrolled worker beside the controller and return it with its node ID.
-
-    With `initialize`, initializes the controller first. The worker keeps its
-    state in `execution` and logs to `worker.log` in `report_dir`. Waits until it
-    is online and, if given, reports `capability`.
-    """
-    execution.mkdir(mode=0o700)
-    if initialize:
-        session.command("cluster", "init", "--endpoint", free_endpoint())
-    enrollment = root / "enrollment.json"
-    session.command("cluster", "token", "--output", enrollment)
-    node = join(session, execution, enrollment)
-    arguments = [*worker_args]
-    if dns_upstream is not None:
-        arguments = ["--dns-upstream", dns_upstream, *arguments]
-    worker = start_worker(
-        session,
-        execution,
-        report_dir / "worker.log",
-        node=node,
-        arguments=arguments,
-        expect_online=False,
-    )
-
-    def ready():
-        return online(session, execution, worker, node) and any(
-            entry["id"] == node
-            and (
-                capability is None
-                or capability in (entry.get("report") or {}).get("capabilities", [])
-            )
-            for entry in session.json("cluster", "nodes")
-        )
-
-    session.wait(ready, 60)
-    return worker, node
-
-
-def start_cluster(session, root, output, assets, workers, ingress=False):
-    """Join two workers; with `ingress`, each serves cluster services on its own loopback address."""
-    session.initialize_cluster(free_endpoint())
-    nodes = []
-    for index in range(2):
-        state = root / f"worker{index}"
-        grant = root / f"worker{index}-grant.json"
-        session.command("cluster", "token", "--output", grant)
-        nodes.append(join(session, state, grant, timeout=120))
-        workers.append(
-            start_worker(
-                session,
-                state,
-                output / f"worker{index}.log",
-                labels=["pool=functions"],
-                ingress=f"127.0.0.{index + 2}:{unused_port()}" if ingress else False,
-                arguments=[
-                    "--guest-assets",
-                    assets,
-                    *([] if ingress else ["--control-only"]),
-                ],
-                expect_online=False,
-            )
-        )
-
-    def all_online():
-        listed = session.json("cluster", "nodes")
-        return sum(
-            node["id"] in nodes and node["availability"] == "online" for node in listed
-        ) == len(nodes)
-
-    session.wait(all_online, 60)
-    return nodes
 
 
 class Worker:

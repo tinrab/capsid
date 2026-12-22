@@ -10,7 +10,7 @@ import time
 import unittest
 import uuid
 
-from acceptance_suite import REPO
+from repository import REPO
 
 sys.path.insert(0, str(REPO / "sdk/python"))
 

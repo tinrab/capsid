@@ -13,11 +13,12 @@ import uuid
 
 from acceptance_arguments import APP_READINESS, suite_parser
 from acceptance_process import process, terminate_owned
-from acceptance_suite import REPO, suite
+from acceptance_suite import suite
 from cli_session import CliSession
 from guest_images import digest
 from host_prerequisites import jailed
 from node_observer import NodeObserver
+from repository import REPO
 
 
 def main():

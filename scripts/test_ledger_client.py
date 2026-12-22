@@ -13,7 +13,7 @@ import urllib.parse
 import uuid
 from pathlib import Path
 
-from acceptance_suite import REPO
+from repository import REPO
 
 sys.path.insert(0, str(REPO / "examples/ledgers"))
 sys.path.insert(0, str(REPO / "sdk/python"))

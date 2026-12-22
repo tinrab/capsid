@@ -18,24 +18,20 @@ import os
 import shutil
 import socket
 import subprocess
-import sys
 import threading
 import time
 from pathlib import Path
 
-import scratch
 from acceptance_arguments import suite_parser
 from acceptance_http import unused_port
-from acceptance_network import stop
-from acceptance_process import terminal, wait_until
-from acceptance_suite import REPO, suite
+from acceptance_process import stop, wait_until
+from acceptance_suite import suite
 from cli_session import CliSession, vm_directory
-from cluster_fixture import start_cluster
+from cluster_fixture import Cluster
 from host_prerequisites import jailed
+from node_observer import NodeObserver
 
-sys.path.insert(0, str(REPO / "sdk/python"))
-
-import capsid  # noqa: E402
+import capsid
 
 MARKER_WRITE = (
     "import os;open('/root/marker', 'w').write(os.urandom(16).hex());os.sync()"
@@ -244,8 +240,7 @@ def connections_live_through_captures(session, cli, image, report):
         )
     finally:
         for process in (forward, shell):
-            process.terminate()
-            process.wait(timeout=30)
+            stop(process)
     followed = wait_until(
         lambda: b"note 2" in (read := box.fs.read("/root/followed")) and read,
         30,
@@ -260,6 +255,26 @@ def connections_live_through_captures(session, cli, image, report):
     report.check("the sandbox is the one it was", before == after)
     box.remove()
     session.command("ledger", "rm", "--yes", "notes")
+
+
+def served(sandbox):
+    """Serve a file in the background and return what a later command reads of it."""
+    sandbox.fs.write("served.txt", "served\n")
+    server = sandbox.spawn("python3", "-m", "http.server", "8000")
+
+    def answer():
+        probe = sandbox.exec("python3", "-c", SERVER_PROBE)
+        return probe.returncode == 0 and probe.text.strip()
+
+    read = wait_until(answer, 60, 0.2, description="an answer of the server")
+    return server, read
+
+
+def tick(sandbox):
+    """Start a process that writes a new time to a file five times a second."""
+    return sandbox.spawn(
+        "sh", "-c", "while :; do date +%s%N > /root/tick; sleep 0.2; done"
+    )
 
 
 def call_db(sandbox):
@@ -348,16 +363,35 @@ def moves_with_a_volume(cli, nodes, image, report):
     cli.output("volume", "rm", "--yes", "work")
 
 
-def cluster(
-    cli, nodes, image, report, *, workers, wait_online, root, output, environment
-):
-    """Run a sandbox on a worker: commands, files, background processes, forks, and its lifetime."""
-    box = capsid.Sandbox.create(
-        image,
-        workdir="/root",
-        node=nodes[0],
-        cli=cli,
+def stops_at_its_lifetime(report, cli, image, **options):
+    short = capsid.Sandbox.create(image, lifetime=5, cli=cli, **options)
+    wait_until(
+        lambda: short.inspect()["observed"]["kind"] != "running",
+        60,
+        0.5,
+        description="a lifetime stopping the sandbox",
     )
+    report.check(
+        "a lifetime stops a forgotten sandbox",
+        short.inspect()["observed"]["kind"] == "stopped",
+    )
+    short.remove()
+
+
+def cluster(report, session, cli, args):
+    """Run a sandbox on a worker: commands, files, background processes, forks, and its lifetime."""
+    image = args.image
+    cluster = Cluster(report, session, 2, cpus=None)
+    report.defer(session.remove_everything)
+    session.start()
+    session.command("pull", image, timeout=900)
+    options = {"arguments": ["--guest-assets", args.assets]}
+    nodes = cluster.up(drain_controller=True, **options)
+    controller, first, second = [
+        session.root,
+        *(worker.root for worker in cluster.workers),
+    ]
+    box = capsid.Sandbox.create(image, workdir="/root", node=nodes[0], cli=cli)
     report.check(
         "a sandbox starts on the worker it names", box.inspect()["worker"] == nodes[0]
     )
@@ -373,15 +407,7 @@ def cluster(
         "standard input reaches a command on a worker",
         box.exec("cat", input="piped\n").text == "piped\n",
     )
-    box.fs.write("served.txt", "served\n")
-    server = box.spawn("python3", "-m", "http.server", "8000")
-    answer = None
-    for _ in range(50):
-        probe = box.exec("python3", "-c", SERVER_PROBE)
-        if probe.returncode == 0:
-            answer = probe.text.strip()
-            break
-        time.sleep(0.2)
+    server, answer = served(box)
     report.check(
         "a background server on a worker answers a later command", answer == "served"
     )
@@ -392,12 +418,8 @@ def cluster(
     )
 
     box.fs.write("before.txt", "written before the fork\n")
-    ticker = box.spawn(
-        "sh", "-c", "while :; do date +%s%N > /root/tick; sleep 0.2; done"
-    )
-    started = time.monotonic()
+    ticker = tick(box)
     forks = box.fork(2)
-    report["cluster_fork_seconds"] = round(time.monotonic() - started, 3)
     report.check(
         "forks of a sandbox kept beside it start on the same worker",
         all(fork.inspect()["worker"] == nodes[0] for fork in forks),
@@ -417,9 +439,7 @@ def cluster(
     # is still arriving when the fork starts there; on a slow host the copy
     # could otherwise finish while the image does.
     capsid.Sandbox.create(image, node=nodes[1], cli=cli).remove()
-    started = time.monotonic()
     [away] = box.fork(1, node=nodes[1])
-    report["cluster_away_fork_seconds"] = round(time.monotonic() - started, 3)
     report.check(
         "a fork starts on the other worker, reading the checkpoint from the worker that holds it",
         away.inspect()["worker"] == nodes[1]
@@ -432,8 +452,7 @@ def cluster(
         report.check(
             "a fork on the other worker starts on a page server, with no plain memory file",
             not (
-                vm_directory(root / "worker1", away.inspect()["attempt"])
-                / "restore-memory"
+                vm_directory(second, away.inspect()["attempt"]) / "restore-memory"
             ).exists(),
         )
     machines = {machine(fork) for fork in [*forks, away]}
@@ -445,9 +464,7 @@ def cluster(
         fork.remove()
 
     identity = (box.inspect()["id"], machine(box))
-    started = time.monotonic()
     box.move(node=nodes[1])
-    report["cluster_move_seconds"] = round(time.monotonic() - started, 3)
     report.check(
         "a moved sandbox runs on the other worker as the same instance and machine, with its files and a running process",
         box.inspect()["worker"] == nodes[1]
@@ -460,14 +477,16 @@ def cluster(
         "a sandbox moves back to the worker a move names",
         box.inspect()["worker"] == nodes[0] and ticking(box),
     )
-    with contextlib.suppress(TimeoutError):
-        wait_until(lambda: cli.json("checkpoint", "ls") == [], 30, 0.5)
+    wait_until(
+        lambda: cli.json("checkpoint", "ls") == [],
+        30,
+        0.5,
+        description="the end of the checkpoints of both moves",
+    )
     moves = cli.json("moves")
     report.check(
         "both moves finished and removed their checkpoints",
-        len(moves) == 2
-        and all(move["state"]["kind"] == "moved" for move in moves)
-        and cli.json("checkpoint", "ls") == [],
+        len(moves) == 2 and all(move["state"]["kind"] == "moved" for move in moves),
     )
     # The command's session lives in the guest, which the moves carried along.
     with contextlib.suppress(capsid.SandboxError, capsid.ExecError, capsid.CapsidError):
@@ -478,12 +497,9 @@ def cluster(
     checkpoint = box.checkpoint()
     report.check(
         "a checkpoint's files on its worker hold no copy of the guest's memory or disk",
-        len(marker) == 32
-        and not holds(root / "worker0" / "checkpoints" / checkpoint.id, marker),
+        len(marker) == 32 and not holds(first / "checkpoints" / checkpoint.id, marker),
     )
-    started = time.monotonic()
     spread = checkpoint.fork(4, spread=True)
-    report["cluster_spread_fork_seconds"] = round(time.monotonic() - started, 3)
     placed = [fork.inspect()["worker"] for fork in spread]
     report["cluster_spread_workers"] = placed
     report.check(
@@ -505,41 +521,31 @@ def cluster(
     )
     report.check(
         "the controllers' copy of a checkpoint holds no copy of the guest's memory or disk",
-        not holds(root / "checkpoints" / checkpoint.id, marker),
+        not holds(controller / "checkpoints" / checkpoint.id, marker),
     )
     holder.kill()
     box.stop()
-    source = workers[0]
-    stop(source)
-    try:
-        [orphan] = checkpoint.fork(1, node=nodes[1])
-        report.check(
-            "an exported checkpoint forks while its source worker is stopped",
-            orphan.inspect()["worker"] == nodes[1]
-            and orphan.fs.read("before.txt") == b"written before the fork\n",
-        )
-        fetched = root / "worker1" / "checkpoints" / checkpoint.id
-        report.check(
-            "a fetched copy of a checkpoint holds no copy of the guest's memory or disk, and the fork has it",
-            fetched.is_dir()
-            and not holds(fetched, marker)
-            and orphan.fs.read("/root/marker").decode() == marker,
-        )
-        orphan.remove()
-    finally:
-        with (output / "worker0-restarted.log").open("wb") as log:
-            workers[0] = subprocess.Popen(
-                source.args, stdout=log, stderr=subprocess.STDOUT, env=environment
-            )
-    wait_online(nodes[0])
+    cluster.stop(0)
+    [orphan] = checkpoint.fork(1, node=nodes[1])
+    report.check(
+        "an exported checkpoint forks while its source worker is stopped",
+        orphan.inspect()["worker"] == nodes[1]
+        and orphan.fs.read("before.txt") == b"written before the fork\n",
+    )
+    fetched = second / "checkpoints" / checkpoint.id
+    report.check(
+        "a fetched copy of a checkpoint holds no copy of the guest's memory or disk, and the fork has it",
+        fetched.is_dir()
+        and not holds(fetched, marker)
+        and orphan.fs.read("/root/marker").decode() == marker,
+    )
+    orphan.remove()
+    cluster.start(0, **options)
     checkpoint.remove()
     box.remove()
-    copy = root / "checkpoints" / checkpoint.id
-    with contextlib.suppress(TimeoutError):
-        wait_until(lambda: not copy.exists(), 30, 0.5)
-    report.check(
-        "removing the checkpoint removes the copy on the controller", not copy.exists()
-    )
+    copy = controller / "checkpoints" / checkpoint.id
+    wait_until(lambda: not copy.exists(), 30, 0.5, description="the copy gone")
+    report.check("removing the checkpoint removes the copy on the controller")
 
     drained = capsid.Sandbox.create(
         image,
@@ -550,9 +556,7 @@ def cluster(
     )
     drained.fs.write("kept.txt", "kept\n")
     left = drained.inspect()["worker"]
-    started = time.monotonic()
     cli.output("cluster", "drain", left, "--timeout", "600s", timeout=660)
-    report["cluster_drain_seconds"] = round(time.monotonic() - started, 3)
     report.check(
         "a drain moves a sandbox to the other worker",
         drained.inspect()["worker"] in set(nodes) - {left}
@@ -561,479 +565,384 @@ def cluster(
     cli.output("cluster", "resume", left)
     drained.remove()
 
-    short = capsid.Sandbox.create(
-        image,
-        memory_mib=256,
-        writable_mib=256,
-        node=nodes[1],
-        lifetime=5,
-        cli=cli,
-    )
-    started = time.monotonic()
-    wait_until(
-        lambda: short.inspect()["observed"]["kind"] != "running",
-        60,
-        0.5,
-        description="a lifetime stopping the sandbox",
-    )
-    report["cluster_lifetime_seconds"] = round(time.monotonic() - started, 3)
+    stops_at_its_lifetime(report, cli, image, node=nodes[1])
+
+
+def runs_commands(report, box):
+    """Use one sandbox the way a session does: commands, streams, files, and processes."""
+    box.exec("sh", "-c", "echo first > note.txt", check=True)
+    second = box.exec("sh", "-c", "pwd; cat note.txt", check=True)
     report.check(
-        "a lifetime stops a sandbox on a worker",
-        short.inspect()["observed"]["kind"] == "stopped",
+        "commands share the working directory and its files",
+        second.text.split() == ["/root", "first"],
     )
-    short.remove()
+
+    mixed = box.exec("sh", "-c", "echo out; echo err >&2; exit 3")
+    report.check(
+        "stdout, stderr, and the exit status stay apart",
+        mixed.stdout == b"out\n" and mixed.stderr == b"err\n" and mixed.returncode == 3,
+    )
+    try:
+        box.exec("false", check=True)
+        raise AssertionError("check=True did not raise")
+    except capsid.ExecError as error:
+        report.check(
+            "check=True raises on a failure status", error.process.returncode == 1
+        )
+
+    echoed = box.exec("cat", input="from the caller\n")
+    report.check(
+        "standard input reaches the command", echoed.text == "from the caller\n"
+    )
+
+    large = box.exec("python3", "-c", "import sys; sys.stdout.write('x' * 1_000_000)")
+    report["large"] = {"bytes": len(large.stdout), "gaps": large.gaps}
+    report.check(
+        "a megabyte of output arrives whole",
+        len(large.stdout) == 1_000_000 and large.gaps == 0,
+    )
+
+    environment = box.exec(
+        "sh",
+        "-c",
+        'echo "$GREETING"; pwd',
+        env={"GREETING": "hello"},
+        workdir="/tmp",
+    )
+    report.check(
+        "a command takes its own environment and directory",
+        environment.text.split() == ["hello", "/tmp"],
+    )
+
+    started = time.monotonic()
+    try:
+        box.exec("sleep", "60", timeout=2)
+        raise AssertionError("timeout did not raise")
+    except TimeoutError:
+        elapsed = time.monotonic() - started
+    report.check("a timeout ends a command", elapsed < 20)
+
+    server, answer = served(box)
+    report.check("a background server answers a later command", answer == "served")
+    server.kill()
+    report.check("a background process can be stopped", server.returncode is not None)
+
+    later = box.spawn("sh", "-c", "sleep 1; echo done")
+    report.check(
+        "a spawned command's output is collected when it is waited for",
+        later.wait(timeout=30) == 0 and later.text == "done\n",
+    )
+
+    box.exec("mkdir", "-p", "/root/data", check=True)
+    box.fs.write("/root/data/blob.bin", bytes(range(256)) * 64)
+    report.check(
+        "files written into a sandbox read back the same",
+        box.fs.read("/root/data/blob.bin") == bytes(range(256)) * 64,
+    )
+    local = report.root / "local"
+    (local / "tree/inner").mkdir(parents=True)
+    (local / "tree/inner/a.txt").write_text("a")
+    (local / "tree/b.txt").write_text("b")
+    box.upload(str(local / "tree"), "/root/tree")
+    listing = box.exec("sh", "-c", "cat tree/inner/a.txt tree/b.txt").text
+    box.download("/root/tree", str(local / "back"))
+    report.check(
+        "directories copy in and out",
+        listing == "ab"
+        and (local / "back/inner/a.txt").read_text() == "a"
+        and (local / "back/b.txt").read_text() == "b",
+    )
+
+    for _ in range(300):
+        box.exec("true", check=True)
+    report.check("a sandbox runs more commands than the guest retains")
+
+    again = capsid.Sandbox.attach("main", workdir="/root", cli=box.cli)
+    report.check(
+        "a sandbox reopens by name",
+        again.exec("cat", "note.txt").text == "first\n",
+    )
+
+
+def seals_checkpoints(report, session, box):
+    """Keep checkpoints sealed on disk, with one opened copy that forks share."""
+    marker, holder = remember_marker(box)
+    attempt = box.inspect()["attempt"]
+    saved = box.checkpoint()
+    report.check(
+        "a capture that keeps the sandbox running leaves its attempt and processes",
+        box.inspect()["attempt"] == attempt
+        and ticking(box)
+        and box.exec("cat", "note.txt").text == "first\n",
+    )
+    report.check(
+        "a checkpoint's files hold no copy of the guest's memory or disk",
+        len(marker) == 32
+        and not holds(session.root / "checkpoints" / saved.id, marker),
+    )
+    copy = session.root / "opened" / saved.id
+    report.check(
+        "a capture keeps its plaintext as the checkpoint's opened copy",
+        (copy / "memory").exists() and (copy / "private.ext4").exists(),
+    )
+    [opened] = saved.fork(1)
+    report.check(
+        "a fork opens the sealed checkpoint with the guest's memory and disk",
+        opened.fs.read("/root/marker").decode() == marker,
+    )
+    report.check(
+        "a fork maps the opened copy of the checkpoint",
+        restore_inode(session.root, opened) == (copy / "memory").stat().st_ino,
+    )
+    # As if the sweep had removed the idle copy: the next fork opens it again.
+    shutil.rmtree(copy)
+    [again] = saved.fork(1)
+    report.check(
+        "a fork with no opened copy opens the sealed checkpoint once more",
+        again.fs.read("/root/marker").decode() == marker
+        and restore_inode(session.root, again) == (copy / "memory").stat().st_ino,
+    )
+    # Without an opened copy, a restore serves its memory from the sealed
+    # file when the host has a userfaultfd, and opens a copy otherwise.
+    holder.kill()
+    box.stop()
+    shutil.rmtree(copy)
+    saved.restore()
+    memory = vm_directory(session.root, box.inspect()["attempt"]) / "restore-memory"
+    restored = box.fs.read("/root/marker").decode() == marker and ticking(box)
+    if userfaultfd():
+        report.check(
+            "a restore with no opened copy serves its memory from the sealed file",
+            restored and not memory.exists() and not copy.exists(),
+        )
+    else:
+        report.check(
+            "a host without a userfaultfd restores from an opened copy",
+            restored and memory.exists() and copy.exists(),
+        )
+    saved.remove()
+    report.check(
+        "removing a checkpoint removes its opened copy, and its forks keep running",
+        not copy.exists()
+        and opened.fs.read("/root/marker").decode() == marker
+        and again.exec("true").returncode == 0,
+    )
+    opened.remove()
+    again.remove()
+
+
+def forks_a_running_one(report, session, box, ticker):
+    """Fork a sandbox four times, and refuse the forks that can't be made."""
+    forks = box.fork(4)
+    report.check(
+        "a process started before the fork runs in every fork",
+        all(ticking(fork) for fork in forks),
+    )
+    report.check(
+        "a file written before the fork is in every fork",
+        all(
+            fork.fs.read("before.txt") == b"written before the fork\n" for fork in forks
+        ),
+    )
+    for fork in forks:
+        fork.fs.write("after.txt", fork.name)
+    box.fs.write("after.txt", "source")
+    report.check(
+        "files written after the fork stay in their own sandbox",
+        [fork.fs.read("after.txt").decode() for fork in forks]
+        == [fork.name for fork in forks]
+        and box.fs.read("after.txt") == b"source",
+    )
+    # The image ships no machine ID; a fork writes its own.
+    machines = {machine(sandbox) for sandbox in forks} | {machine(box) or "source"}
+    randoms = {
+        sandbox.exec("python3", "-c", "import os; print(os.urandom(8).hex())").text
+        for sandbox in [box, *forks]
+    }
+    report["fork_machines"] = sorted(machines)
+    report.check(
+        "each fork has its own machine identity and entropy",
+        len(machines) == 5 and "" not in machines and len(randoms) == 5,
+    )
+    report.check(
+        "the source keeps running after the fork",
+        ticking(box) and box.exec("cat", "note.txt").text == "first\n",
+    )
+    names = {fork.inspect()["spec"]["name"] for fork in forks}
+    report.check(
+        "each fork is its own instance", names == {fork.name for fork in forks}
+    )
+
+    try:
+        box.fork(2, names=["unused", "main"])
+        raise AssertionError("a fork took the name of another sandbox")
+    except capsid.Conflict as error:
+        report["refused_fork"] = str(error)
+    listed = {instance["spec"]["name"] for instance in session.json("ps")}
+    report.check(
+        "a refused fork starts nothing and puts the source back",
+        "unused" not in listed
+        and ticking(box)
+        and session.json("checkpoint", "ls") == [],
+    )
+
+    # Supervisors read the limits for each capture.
+    limits = session.root / "storage.json"
+    configured = limits.read_text()
+    before = box.inspect()["attempt"]
+    limits.write_text(json.dumps({"checkpoint_bytes": 64 * 1024 * 1024}))
+    try:
+        box.checkpoint()
+        raise AssertionError("a checkpoint exceeded its storage")
+    except capsid.CapsidError as error:
+        report["refused_checkpoint"] = str(error)
+    finally:
+        limits.write_text(configured)
+    report.check(
+        "a checkpoint that does not fit says so and leaves the sandbox running",
+        "are free in this host's checkpoint storage" in report["refused_checkpoint"]
+        and box.inspect()["attempt"] == before
+        and ticking(box),
+    )
+    for failed in session.json("checkpoint", "ls"):
+        session.json("checkpoint", "rm", failed["id"])
+
+    ticker.kill()
+    box.remove()
+    report.check(
+        "forks keep working after the source is removed",
+        all(fork.exec("cat", "before.txt").returncode == 0 for fork in forks),
+    )
+    for fork in forks:
+        fork.remove()
+
+
+def forks_with_a_volume(report, session, cli, image):
+    """Fork a sandbox with a volume, a dataset, and a private network.
+
+    A checkpoint takes the sandbox's volumes with it, reads the versions of
+    datasets the sandbox mounts, and keeps its private network: forks call the
+    source's service, and one on a network made like it provides the service
+    there at the same address.
+    """
+    session.command("volume", "create", "work", "--size", "64MiB")
+    session.command("dataset", "create", "inputs")
+    inputs = report.root / "inputs"
+    inputs.mkdir()
+    (inputs / "inputs.txt").write_text("read only\n")
+    session.json("dataset", "put", "inputs", str(inputs))
+    session.json("network", "create", "forked", "--service", "db:7000")
+    stored = capsid.Sandbox.create(
+        image,
+        workdir="/root",
+        cli=cli,
+        name="stored",
+        runtime="firecracker",
+        volumes={"/work": "work"},
+        datasets={"/in": "inputs"},
+        network="forked",
+        provide=["db:7000"],
+        allow=["db:7000"],
+    )
+    stored.exec("sh", "-c", "echo captured > /work/state", check=True)
+    stored.exec("sh", "-c", f"cat > /root/serve.py <<'EOF'\n{SERVE}EOF", check=True)
+    stored.exec(
+        "sh", "-c", "setsid python3 /root/serve.py </dev/null >/dev/null 2>&1 &"
+    )
+    wait_until(
+        lambda: call_db(stored) == "captured\n", 60, 1, description="the service"
+    )
+    saved = stored.checkpoint()
+    copies = saved.fork(2)
+    report.check(
+        "a fork has its source's volume and reads its dataset",
+        all(
+            copy.exec("cat", "/work/state", "/in/inputs.txt").text
+            == "captured\nread only\n"
+            for copy in copies
+        ),
+    )
+    for copy in copies:
+        copy.exec("sh", "-c", f"echo {copy.name} > /work/state", check=True)
+    stored.exec("sh", "-c", "echo source > /work/state", check=True)
+    report.check(
+        "each fork writes its own copy of the volume",
+        [copy.exec("cat", "/work/state").text for copy in copies]
+        == [f"{copy.name}\n" for copy in copies]
+        and stored.exec("cat", "/work/state").text == "source\n",
+    )
+    report.check(
+        "a fork calls its source's private service and provides none",
+        all(call_db(copy) == "source\n" for copy in copies),
+    )
+    session.json("network", "create", "copied", "--like", "forked")
+    networks = {
+        network["name"]: [service["address"] for service in network["services"]]
+        for network in session.json("network", "ls")
+    }
+    (moved,) = saved.fork(network="copied")
+    report.check(
+        "a fork on a network made like its source's provides the service at the same address",
+        networks["copied"] == networks["forked"]
+        and call_db(moved) == "captured\n"
+        and call_db(stored) == "source\n",
+    )
+    moved.remove()
+    names = {volume["spec"]["name"] for volume in session.json("volume", "ls")}
+    report.check(
+        "a fork's copies are volumes named after it",
+        {f"{copy.name}-work" for copy in copies} <= names,
+    )
+    stored.stop()
+    saved.restore()
+    report.check(
+        "a restore rolls the sandbox's volume back to the checkpoint",
+        stored.exec("cat", "/work/state").text == "captured\n",
+    )
+    report.check(
+        "a restored sandbox serves its network again",
+        wait_until(
+            lambda: call_db(copies[0]) == "captured\n",
+            60,
+            1,
+            description="the restored service",
+        ),
+    )
+    for copy in copies:
+        copy.remove()
+        session.command("volume", "rm", "--yes", f"{copy.name}-work")
+    saved.remove()
+    stored.remove()
+    session.command("volume", "rm", "--yes", "work")
+    session.command("dataset", "rm", "--yes", "inputs")
+    session.command("volume", "rm", "--yes", f"{moved.name}-work")
+
+
+def single(report, session, cli, args):
+    image = args.image
+    report.defer(NodeObserver(session).close)
+    report.defer(session.stop_daemon)
+    report.defer(session.remove_everything)
+    session.start()
+    session.command("pull", image, timeout=900)
+    box = capsid.Sandbox.create(image, name="main", workdir="/root", cli=cli)
+    runs_commands(report, box)
+    box.fs.write("before.txt", "written before the fork\n")
+    ticker = tick(box)
+    seals_checkpoints(report, session, box)
+    forks_a_running_one(report, session, box, ticker)
+    forks_with_a_volume(report, session, cli, image)
+    connections_live_through_captures(session, cli, image, report)
+    stops_at_its_lifetime(report, cli, image)
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument("--image", default=capsid.options.DEFAULT_IMAGE)
-    parser.add_argument(
-        "--cluster",
-        action="store_true",
-        help="make the daemon a controller with two workers and run and fork sandboxes on them",
-    )
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets", "image", "cluster").parse_args()
     with suite(args, image=args.image) as report:
-        root, output = report.root, report.directory
-        session = CliSession(
-            args.capsid,
-            root,
-            output,
-            args.assets,
-        )
-        report.defer(session.stop_daemon)
-        workers = []
-
-        @report.defer
-        def stop_workers():
-            for worker in workers:
-                stop(worker)
-
-        session.start()
-        session.command("pull", args.image, timeout=900)
+        session = CliSession(args.capsid, report.state(), report.directory, args.assets)
         cli = capsid.Cli(binary=str(session.capsid), socket=str(session.socket_path))
-        if args.cluster:
-            nodes = start_cluster(
-                session, root, output, args.assets, workers, ingress=True
-            )
-
-            def wait_online(node):
-                session.wait(
-                    lambda: any(
-                        entry["id"] == node and entry["availability"] == "online"
-                        for entry in session.json("cluster", "nodes")
-                    ),
-                    120,
-                )
-
-            cluster(
-                cli,
-                nodes,
-                args.image,
-                report,
-                workers=workers,
-                wait_online=wait_online,
-                root=root,
-                output=output,
-                environment=session.environment,
-            )
-            session.wait(lambda: session.json("ps") == [], 120)
-            session.wait(lambda: terminal(root), 60)
-            report.check("no sandbox outlives the suite")
-            report.succeed()
-            return
-
-        def create(**options):
-            return capsid.Sandbox.create(
-                args.image,
-                workdir="/root",
-                cli=cli,
-                **options,
-            )
-
-        started = time.monotonic()
-        box = create(name="main")
-        report["create_seconds"] = round(time.monotonic() - started, 3)
-        report.check("a sandbox starts and waits for commands")
-
-        box.exec("sh", "-c", "echo first > note.txt", check=True)
-        second = box.exec("sh", "-c", "pwd; cat note.txt", check=True)
-        report.check(
-            "commands share the working directory and its files",
-            second.text.split() == ["/root", "first"],
-        )
-
-        mixed = box.exec("sh", "-c", "echo out; echo err >&2; exit 3")
-        report.check(
-            "stdout, stderr, and the exit status stay apart",
-            mixed.stdout == b"out\n"
-            and mixed.stderr == b"err\n"
-            and mixed.returncode == 3,
-        )
-        try:
-            box.exec("false", check=True)
-            raise AssertionError("check=True did not raise")
-        except capsid.ExecError as error:
-            report.check(
-                "check=True raises on a failure status", error.process.returncode == 1
-            )
-
-        echoed = box.exec("cat", input="from the caller\n")
-        report.check(
-            "standard input reaches the command", echoed.text == "from the caller\n"
-        )
-
-        large = box.exec(
-            "python3", "-c", "import sys; sys.stdout.write('x' * 1_000_000)"
-        )
-        report["large"] = {"bytes": len(large.stdout), "gaps": large.gaps}
-        report.check(
-            "a megabyte of output arrives whole",
-            len(large.stdout) == 1_000_000 and large.gaps == 0,
-        )
-
-        environment = box.exec(
-            "sh",
-            "-c",
-            'echo "$GREETING"; pwd',
-            env={"GREETING": "hello"},
-            workdir="/tmp",
-        )
-        report.check(
-            "a command takes its own environment and directory",
-            environment.text.split() == ["hello", "/tmp"],
-        )
-
-        started = time.monotonic()
-        try:
-            box.exec("sleep", "60", timeout=2)
-            raise AssertionError("timeout did not raise")
-        except TimeoutError:
-            elapsed = time.monotonic() - started
-        report["timeout_seconds"] = round(elapsed, 3)
-        report.check("a timeout ends a command", elapsed < 20)
-
-        box.fs.write("served.txt", "served\n")
-        server = box.spawn("python3", "-m", "http.server", "8000")
-        answer = None
-        for _ in range(50):
-            probe = box.exec("python3", "-c", SERVER_PROBE)
-            if probe.returncode == 0:
-                answer = probe.text.strip()
-                break
-            time.sleep(0.2)
-        report.check("a background server answers a later command", answer == "served")
-        server.kill()
-        report.check(
-            "a background process can be stopped", server.returncode is not None
-        )
-
-        later = box.spawn("sh", "-c", "sleep 1; echo done")
-        report.check(
-            "a spawned command's output is collected when it is waited for",
-            later.wait(timeout=30) == 0 and later.text == "done\n",
-        )
-
-        box.exec("mkdir", "-p", "/root/data", check=True)
-        box.fs.write("/root/data/blob.bin", bytes(range(256)) * 64)
-        report.check(
-            "files written into a sandbox read back the same",
-            box.fs.read("/root/data/blob.bin") == bytes(range(256)) * 64,
-        )
-        with scratch.TemporaryDirectory() as folder:
-            local = Path(folder)
-            (local / "tree/inner").mkdir(parents=True)
-            (local / "tree/inner/a.txt").write_text("a")
-            (local / "tree/b.txt").write_text("b")
-            box.upload(str(local / "tree"), "/root/tree")
-            listing = box.exec("sh", "-c", "cat tree/inner/a.txt tree/b.txt").text
-            box.download("/root/tree", str(local / "back"))
-            report.check(
-                "directories copy in and out",
-                listing == "ab"
-                and (local / "back/inner/a.txt").read_text() == "a"
-                and (local / "back/b.txt").read_text() == "b",
-            )
-
-        started = time.monotonic()
-        for _ in range(300):
-            box.exec("true", check=True)
-        report["many_commands_seconds"] = round(time.monotonic() - started, 3)
-        report.check("a sandbox runs more commands than the guest retains")
-
-        again = capsid.Sandbox.attach("main", workdir="/root", cli=cli)
-        report.check(
-            "a sandbox reopens by name",
-            again.exec("cat", "note.txt").text == "first\n",
-        )
-
-        box.fs.write("before.txt", "written before the fork\n")
-        ticker = box.spawn(
-            "sh", "-c", "while :; do date +%s%N > /root/tick; sleep 0.2; done"
-        )
-
-        marker, holder = remember_marker(box)
-        attempt = box.inspect()["attempt"]
-        saved = box.checkpoint()
-        report.check(
-            "a capture that keeps the sandbox running leaves its attempt and processes",
-            box.inspect()["attempt"] == attempt
-            and ticking(box)
-            and box.exec("cat", "note.txt").text == "first\n",
-        )
-        report.check(
-            "a checkpoint's files hold no copy of the guest's memory or disk",
-            len(marker) == 32 and not holds(root / "checkpoints" / saved.id, marker),
-        )
-        copy = root / "opened" / saved.id
-        report.check(
-            "a capture keeps its plaintext as the checkpoint's opened copy",
-            (copy / "memory").exists() and (copy / "private.ext4").exists(),
-        )
-        [opened] = saved.fork(1)
-        report.check(
-            "a fork opens the sealed checkpoint with the guest's memory and disk",
-            opened.fs.read("/root/marker").decode() == marker,
-        )
-        report.check(
-            "a fork maps the opened copy of the checkpoint",
-            restore_inode(root, opened) == (copy / "memory").stat().st_ino,
-        )
-        # As if the sweep had removed the idle copy: the next fork opens it again.
-        shutil.rmtree(copy)
-        [again] = saved.fork(1)
-        report.check(
-            "a fork with no opened copy opens the sealed checkpoint once more",
-            again.fs.read("/root/marker").decode() == marker
-            and restore_inode(root, again) == (copy / "memory").stat().st_ino,
-        )
-        # Without an opened copy, a restore serves its memory from the sealed
-        # file when the host has a userfaultfd, and opens a copy otherwise.
-        holder.kill()
-        box.stop()
-        shutil.rmtree(copy)
-        saved.restore()
-        memory = vm_directory(root, box.inspect()["attempt"]) / "restore-memory"
-        restored = box.fs.read("/root/marker").decode() == marker and ticking(box)
-        if userfaultfd():
-            report.check(
-                "a restore with no opened copy serves its memory from the sealed file",
-                restored and not memory.exists() and not copy.exists(),
-            )
-        else:
-            report.check(
-                "a host without a userfaultfd restores from an opened copy",
-                restored and memory.exists() and copy.exists(),
-            )
-        saved.remove()
-        report.check(
-            "removing a checkpoint removes its opened copy, and its forks keep running",
-            not copy.exists()
-            and opened.fs.read("/root/marker").decode() == marker
-            and again.exec("true").returncode == 0,
-        )
-        opened.remove()
-        again.remove()
-
-        started = time.monotonic()
-        forks = box.fork(4)
-        report["fork_seconds"] = round(time.monotonic() - started, 3)
-        report.check(
-            "a process started before the fork runs in every fork",
-            all(ticking(fork) for fork in forks),
-        )
-        report.check(
-            "a file written before the fork is in every fork",
-            all(
-                fork.fs.read("before.txt") == b"written before the fork\n"
-                for fork in forks
-            ),
-        )
-        for fork in forks:
-            fork.fs.write("after.txt", fork.name)
-        box.fs.write("after.txt", "source")
-        report.check(
-            "files written after the fork stay in their own sandbox",
-            [fork.fs.read("after.txt").decode() for fork in forks]
-            == [fork.name for fork in forks]
-            and box.fs.read("after.txt") == b"source",
-        )
-        # The image ships no machine ID; a fork writes its own.
-        machines = {machine(sandbox) for sandbox in forks} | {machine(box) or "source"}
-        randoms = {
-            sandbox.exec("python3", "-c", "import os; print(os.urandom(8).hex())").text
-            for sandbox in [box, *forks]
-        }
-        report["fork_machines"] = sorted(machines)
-        report.check(
-            "each fork has its own machine identity and entropy",
-            len(machines) == 5 and "" not in machines and len(randoms) == 5,
-        )
-        report.check(
-            "the source keeps running after the fork",
-            ticking(box) and box.exec("cat", "note.txt").text == "first\n",
-        )
-        names = {fork.inspect()["spec"]["name"] for fork in forks}
-        report.check(
-            "each fork is its own instance", names == {fork.name for fork in forks}
-        )
-
-        try:
-            box.fork(2, names=["unused", "main"])
-            raise AssertionError("a fork took the name of another sandbox")
-        except capsid.Conflict as error:
-            report["refused_fork"] = str(error)
-        listed = {instance["spec"]["name"] for instance in session.json("ps")}
-        report.check(
-            "a refused fork starts nothing and puts the source back",
-            "unused" not in listed
-            and ticking(box)
-            and session.json("checkpoint", "ls") == [],
-        )
-
-        # Supervisors read the limits for each capture.
-        limits = root / "storage.json"
-        configured = limits.read_text()
-        before = box.inspect()["attempt"]
-        limits.write_text(json.dumps({"checkpoint_bytes": 64 * 1024 * 1024}))
-        try:
-            box.checkpoint()
-            raise AssertionError("a checkpoint exceeded its storage")
-        except capsid.CapsidError as error:
-            report["refused_checkpoint"] = str(error)
-        finally:
-            limits.write_text(configured)
-        report.check(
-            "a checkpoint that does not fit says so and leaves the sandbox running",
-            "are free in this host's checkpoint storage" in report["refused_checkpoint"]
-            and box.inspect()["attempt"] == before
-            and ticking(box),
-        )
-        for failed in session.json("checkpoint", "ls"):
-            session.json("checkpoint", "rm", failed["id"])
-
-        ticker.kill()
-        box.remove()
-        report.check(
-            "forks keep working after the source is removed",
-            all(fork.exec("cat", "before.txt").returncode == 0 for fork in forks),
-        )
-        for fork in forks:
-            fork.remove()
-
-        # A checkpoint takes the sandbox's volumes with it, reads the versions
-        # of datasets the sandbox mounts, and keeps its private network: forks
-        # call the source's service, and one on a network made like it
-        # provides the service there at the same address.
-        session.command("volume", "create", "work", "--size", "64MiB", timeout=120)
-        session.command("dataset", "create", "inputs")
-        inputs = output / "inputs"
-        inputs.mkdir()
-        (inputs / "inputs.txt").write_text("read only\n")
-        session.json("dataset", "put", "inputs", str(inputs))
-        session.json("network", "create", "forked", "--service", "db:7000")
-        stored = create(
-            name="stored",
-            runtime="firecracker",
-            volumes={"/work": "work"},
-            datasets={"/in": "inputs"},
-            network="forked",
-            provide=["db:7000"],
-            allow=["db:7000"],
-        )
-        stored.exec("sh", "-c", "echo captured > /work/state", check=True)
-        stored.exec("sh", "-c", f"cat > /root/serve.py <<'EOF'\n{SERVE}EOF", check=True)
-        stored.exec(
-            "sh", "-c", "setsid python3 /root/serve.py </dev/null >/dev/null 2>&1 &"
-        )
-        wait_until(
-            lambda: call_db(stored) == "captured\n", 60, 1, description="the service"
-        )
-        saved = stored.checkpoint()
-        copies = saved.fork(2)
-        report.check(
-            "a fork has its source's volume and reads its dataset",
-            all(
-                copy.exec("cat", "/work/state", "/in/inputs.txt").text
-                == "captured\nread only\n"
-                for copy in copies
-            ),
-        )
-        for copy in copies:
-            copy.exec("sh", "-c", f"echo {copy.name} > /work/state", check=True)
-        stored.exec("sh", "-c", "echo source > /work/state", check=True)
-        report.check(
-            "each fork writes its own copy of the volume",
-            [copy.exec("cat", "/work/state").text for copy in copies]
-            == [f"{copy.name}\n" for copy in copies]
-            and stored.exec("cat", "/work/state").text == "source\n",
-        )
-        report.check(
-            "a fork calls its source's private service and provides none",
-            all(call_db(copy) == "source\n" for copy in copies),
-        )
-        session.json("network", "create", "copied", "--like", "forked")
-        networks = {
-            network["name"]: [service["address"] for service in network["services"]]
-            for network in session.json("network", "ls")
-        }
-        (moved,) = saved.fork(network="copied")
-        report.check(
-            "a fork on a network made like its source's provides the service at the same address",
-            networks["copied"] == networks["forked"]
-            and call_db(moved) == "captured\n"
-            and call_db(stored) == "source\n",
-        )
-        moved.remove()
-        names = {volume["spec"]["name"] for volume in session.json("volume", "ls")}
-        report.check(
-            "a fork's copies are volumes named after it",
-            {f"{copy.name}-work" for copy in copies} <= names,
-        )
-        stored.stop()
-        saved.restore()
-        report.check(
-            "a restore rolls the sandbox's volume back to the checkpoint",
-            stored.exec("cat", "/work/state").text == "captured\n",
-        )
-        report.check(
-            "a restored sandbox serves its network again",
-            wait_until(
-                lambda: call_db(copies[0]) == "captured\n",
-                60,
-                1,
-                description="the restored service",
-            ),
-        )
-        for copy in copies:
-            copy.remove()
-            session.command("volume", "rm", "--yes", f"{copy.name}-work", timeout=120)
-        saved.remove()
-        stored.remove()
-        session.command("volume", "rm", "--yes", "work", timeout=120)
-        session.command("dataset", "rm", "--yes", "inputs")
-        session.command("volume", "rm", "--yes", f"{moved.name}-work", timeout=120)
-
-        connections_live_through_captures(session, cli, args.image, report)
-
-        short = create(name="short", lifetime=5)
-        started = time.monotonic()
-        wait_until(
-            lambda: short.inspect()["observed"]["kind"] != "running",
-            60,
-            0.5,
-            description="a lifetime stopping the sandbox",
-        )
-        report["lifetime_seconds"] = round(time.monotonic() - started, 3)
-        report.check(
-            "a lifetime stops a forgotten sandbox",
-            short.inspect()["observed"]["kind"] == "stopped",
-        )
-        short.remove()
-
-        session.wait(lambda: session.json("ps") == [], 120)
-        session.wait(lambda: terminal(root), 60)
-        report.check("no sandbox outlives the suite")
+        run = cluster if args.cluster else single
+        run(report, session, cli, args)
         report.succeed()
 
 

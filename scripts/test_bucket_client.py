@@ -12,7 +12,7 @@ import unittest
 import urllib.parse
 from pathlib import Path
 
-from acceptance_suite import REPO
+from repository import REPO
 
 sys.path.insert(0, str(REPO / "sdk/python"))
 

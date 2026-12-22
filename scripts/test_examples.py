@@ -24,12 +24,13 @@ import time
 
 from acceptance_arguments import suite_parser
 from acceptance_http import unused_port
-from acceptance_suite import REPO, Blocked, suite
+from acceptance_suite import Blocked, suite
 from acceptance_websocket import Closed, Refused, WebSocket
 from cli_session import CliSession
 from cluster_fixture import free_endpoint, stop_attempts
 from host_prerequisites import prerequisites, runsc
 from pretended_gpus import A100, H100, listing, pretend
+from repository import REPO
 
 sys.path.insert(0, str(REPO / "sdk/python"))
 

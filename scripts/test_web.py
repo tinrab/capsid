@@ -17,20 +17,15 @@ import json
 import os
 import subprocess
 import sys
-import time
 import urllib.request
 
 from acceptance_arguments import suite_parser
 from acceptance_http import free_endpoint
-from acceptance_network import stop
-from acceptance_process import terminal
-from acceptance_suite import REPO, suite
+from acceptance_suite import suite
 from cli_session import CliSession
-from cluster_fixture import start_cluster
-
-sys.path.insert(0, str(REPO / "sdk/python"))
-
-from capsid.options import DEFAULT_IMAGE  # noqa: E402
+from cluster_fixture import Cluster
+from node_observer import NodeObserver
+from repository import REPO
 
 SITE = """
 import http.server
@@ -194,13 +189,7 @@ def get(url):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument("--image", default=DEFAULT_IMAGE)
-    parser.add_argument(
-        "--cluster",
-        action="store_true",
-        help="make the daemon a controller with two workers that serve the endpoint",
-    )
+    parser = suite_parser(__doc__, "capsid", "assets", "image", "cluster")
     parser.add_argument(
         "--packages",
         action="store_true",
@@ -208,22 +197,20 @@ def main():
     )
     args = parser.parse_args()
     with suite(args, image=args.image) as report:
-        root, output = report.root, report.directory
         session = CliSession(
             args.capsid,
-            root,
-            output,
+            report.state(),
+            report.directory,
             args.assets,
             daemon_args=("--edge", free_endpoint()),
         )
-        report.defer(session.stop_daemon)
-        project = root / "project"
-        workers = []
-
-        @report.defer
-        def stop_workers():
-            for worker in workers:
-                stop(worker)
+        if args.cluster:
+            workers = Cluster(report, session, 2, cpus=None)
+        else:
+            report.defer(NodeObserver(session).close)
+            report.defer(session.stop_daemon)
+        report.defer(session.remove_everything)
+        project = report.root / "project"
 
         def write_site(version):
             (project / "site_app.py").write_text(SITE.format(version=version))
@@ -247,7 +234,7 @@ def main():
                 timeout=1200,
                 check=False,
             )
-            (output / f"{name}.log").write_text(result.stdout + result.stderr)
+            (report.directory / f"{name}.log").write_text(result.stdout + result.stderr)
             assert result.returncode == 0, result.stderr[-4000:]
             return json.loads(result.stdout.strip().splitlines()[-1])
 
@@ -261,10 +248,9 @@ def main():
         session.start()
         session.command("pull", args.image, timeout=900)
         if args.cluster:
-            nodes = start_cluster(
-                session, root, output, args.assets, workers, ingress=True
+            nodes = workers.up(
+                labels=["pool=functions"], arguments=["--guest-assets", args.assets]
             )
-            report["nodes"] = nodes
         project.mkdir()
         write_site("v1")
         if args.packages:
@@ -281,14 +267,13 @@ def main():
             report.succeed()
             return
 
-        started = time.monotonic()
         ran = script("run", RUN)
-        report["run"] = {**ran, "seconds": round(time.monotonic() - started, 3)}
+        report["run"] = ran
         report.check("app.run() serves the endpoint at its URL", len(ran["seen"]) >= 1)
         if args.cluster:
             report.check(
                 "the replicas run on the cluster's workers",
-                all(worker in report["nodes"] for worker in ran["workers"]),
+                all(worker in nodes for worker in ran["workers"]),
             )
         squared = ran["squared"]
         report.check(
@@ -327,13 +312,6 @@ def main():
             "a redeploy with changed code serves the new code at the same URL",
             redeployed["serve"] == url and versions == {"v2"},
         )
-
-        session.command("route", "rm", "site-serve")
-        session.command("workload", "rm", "site-serve", timeout=120)
-        session.command("function", "rm", "site-square")
-        session.wait(lambda: session.json("ps") == [], 120)
-        session.wait(lambda: terminal(root), 60)
-        report.check("no endpoint outlives the suite")
         report.succeed()
 
 
