@@ -24,14 +24,14 @@ use capsid_egress::{
 use capsid_error::Error;
 use capsid_host::StateRoot;
 use capsid_model::{
-    EgressGrantId, EgressPolicy, InstanceSpec, NodeId, RequestId, Resources, RuntimeMode, Valid,
-    api::route, time::UnixMillis,
+    EgressPolicy, InstanceSpec, NodeId, RequestId, Resources, RuntimeMode, Valid, api::route,
+    time::UnixMillis,
 };
 use capsid_network::{GuestLink, NetworkLease, NetworkPlan, Uplink};
 use capsid_protocol::network::PROXY_ADDRESS;
 use capsid_store::{ControllerStore, NewInstance};
 use rustix::process::geteuid;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncBufReadExt as _, BufReader, stdin},
     net::{TcpListener, UnixListener},
@@ -98,12 +98,7 @@ fn run_network(path: &OsStr) -> io::Result<()> {
         },
     )
     .map_err(Error::into_io)?;
-    serde_json::to_writer(
-        io::stdout().lock(),
-        &serde_json::json!({"event":"network_ready", "pid":process::id(), "attempt":attempt}),
-    )?;
-    println!();
-    io::stdout().flush()?;
+    print(&serde_json::json!({"event":"network_ready", "pid":process::id(), "attempt":attempt}))?;
     for line in io::stdin().lock().lines() {
         match line?.as_str() {
             "check" => lease.check().map_err(Error::into_io)?,
@@ -113,8 +108,7 @@ fn run_network(path: &OsStr) -> io::Result<()> {
     }
 
     lease.close().map_err(Error::into_io)?;
-    println!("{{\"event\":\"network_stopped\"}}");
-    io::stdout().flush()
+    print(&serde_json::json!({"event":"network_stopped"}))
 }
 
 fn main() -> io::Result<()> {
@@ -187,20 +181,68 @@ impl Fixture {
         }
         Ok(Authorized { sent_at, response })
     }
+
+    fn lose(&self, stage: &'static str) -> io::Result<()> {
+        *lock(&self.loss) = ReplyLoss::Armed(stage);
+        print(&serde_json::json!({"event":"armed","stage":stage}))
+    }
+
+    fn answer(&self, command: &str) -> io::Result<()> {
+        let id = self.handle.grant;
+        let mut store = lock(&self.store);
+        match command {
+            "inspect" => print_grant(
+                "inspect",
+                &store.find_egress_grant(id).map_err(io::Error::other)?,
+            ),
+            "revoke" => print_grant(
+                "revoked",
+                &store
+                    .revoke_egress_grant(RequestId::new(), id, UnixMillis::now())
+                    .map_err(io::Error::other)?,
+            ),
+            "reopen" => {
+                *store = ControllerStore::open(&store.authority()).map_err(io::Error::other)?;
+                print_grant(
+                    "reopened",
+                    &store.find_egress_grant(id).map_err(io::Error::other)?,
+                )
+            }
+            "operations" => print(
+                &store
+                    .egress_operations(id, OperationFilter::All, None)
+                    .map_err(io::Error::other)?,
+            ),
+            "lose-reserve" => self.lose("reserve"),
+            "lose-dispatch" => self.lose("dispatch"),
+            "lose-credit" => self.lose("credit"),
+            "lose-close" => self.lose("close"),
+            "loss" => {
+                let loss = lock(&self.loss);
+                let ReplyLoss::Lost { stage, reservation } = &*loss else {
+                    return Err(io::Error::other("selected reply has not been lost"));
+                };
+                print(&serde_json::json!({"event":"lost","stage":stage,"reservation":reservation}))
+            }
+            _ => Err(io::Error::other("unknown fixture control command")),
+        }
+    }
 }
 
-fn print(grant: &Grant, event: &str) -> io::Result<()> {
-    serde_json::to_writer(
-        io::stdout().lock(),
-        &serde_json::json!({"event":event,"grant":grant}),
-    )?;
-    writeln!(io::stdout())?;
-    io::stdout().flush()
+fn print(value: &impl Serialize) -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    serde_json::to_writer(&mut out, value)?;
+    writeln!(out)?;
+    out.flush()
 }
 
-async fn probe(path: &OsStr) -> io::Result<()> {
-    let config: Config = serde_json::from_slice(&fs::read(path)?)?;
-    let root = StateRoot::new(config.root);
+fn print_grant(event: &str, grant: &Grant) -> io::Result<()> {
+    print(&serde_json::json!({"event":event,"grant":grant}))
+}
+
+// A store with one instance, whose restricted egress has the grant.
+fn grant_egress(root: PathBuf, limits: Limits) -> io::Result<(ControllerStore, Grant)> {
+    let root = StateRoot::new(root);
     fs::create_dir_all(&root)?;
     let replica =
         capsid_authority::Authority::isolated(&root.controller_db()).map_err(io::Error::other)?;
@@ -228,7 +270,7 @@ async fn probe(path: &OsStr) -> io::Result<()> {
             Valid::create(Definition::Policy(Policy {
                 permissions,
                 brokers: Default::default(),
-                limits: config.limits,
+                limits,
             }))
             .map_err(io::Error::other)?,
             UnixMillis::now(),
@@ -257,14 +299,37 @@ async fn probe(path: &OsStr) -> io::Result<()> {
             UnixMillis::now(),
         )
         .map_err(io::Error::other)?;
-    let id: EgressGrantId = grant.id;
-    let handle = Handle {
-        grant: id,
-        scope: grant.scope.clone(),
+    Ok((store, grant))
+}
+
+// Answers the grant's requests on a socket, for a gateway in another process.
+fn account(authority: Arc<Fixture>) -> axum::Router {
+    let answer = |State(authority): State<Arc<Fixture>>,
+                  axum::Json(request): axum::Json<grants::Request>| async move {
+        if request.handle != authority.handle {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        // no-slop-allow: no-discarded-error -- the fixture answers every refusal alike
+        authority
+            .request(request.action)
+            .await
+            .map(|value| axum::Json(value.response))
+            .map_err(|_| StatusCode::FORBIDDEN)
     };
+    axum::Router::new()
+        .route(route::EGRESS_LOCAL, routing::post(answer))
+        .with_state(authority)
+}
+
+async fn probe(path: &OsStr) -> io::Result<()> {
+    let config: Config = serde_json::from_slice(&fs::read(path)?)?;
+    let (store, grant) = grant_egress(config.root, config.limits)?;
     let authority = Arc::new(Fixture {
         store: Mutex::new(store),
-        handle,
+        handle: Handle {
+            grant: grant.id,
+            scope: grant.scope.clone(),
+        },
         loss: Mutex::new(ReplyLoss::Idle),
     });
     let resolver = Resolver::create(
@@ -277,25 +342,7 @@ async fn probe(path: &OsStr) -> io::Result<()> {
     let serving: Pin<Box<dyn Future<Output = io::Result<()>>>> =
         if let Some(socket) = config.authority_socket {
             let listener = UnixListener::bind(socket)?;
-            let app = axum::Router::new()
-                .route(
-                    route::EGRESS_LOCAL,
-                    routing::post(
-                        |State(authority): State<Arc<Fixture>>,
-                         axum::Json(request): axum::Json<grants::Request>| async move {
-                            if request.handle != authority.handle {
-                                return Err(StatusCode::FORBIDDEN);
-                            }
-                            // no-slop-allow: no-discarded-error -- the fixture answers every refusal alike
-                            authority
-                                .request(request.action)
-                                .await
-                                .map(|value| axum::Json(value.response))
-                                .map_err(|_| StatusCode::FORBIDDEN)
-                        },
-                    ),
-                )
-                .with_state(Arc::clone(&authority));
+            let app = account(Arc::clone(&authority));
             let shutdown = stop.clone();
             Box::pin(async move {
                 axum::serve(listener, app)
@@ -315,7 +362,7 @@ async fn probe(path: &OsStr) -> io::Result<()> {
                     .map_err(capsid_egress::Error::into_io)
             })
         };
-    print(&grant, "ready")?;
+    print_grant("ready", &grant)?;
     tokio::pin!(serving);
     let mut lines = BufReader::new(stdin()).lines();
     loop {
@@ -323,41 +370,8 @@ async fn probe(path: &OsStr) -> io::Result<()> {
             result = &mut serving => return result,
             line = lines.next_line() => {
                 match line?.as_deref() {
-                    Some("inspect") => print(&authority.store.lock().map_err(|_| io::Error::other("fixture poisoned"))?.find_egress_grant(id).map_err(io::Error::other)?, "inspect")?,
-                    Some("revoke") => print(&authority.store.lock().map_err(|_| io::Error::other("fixture poisoned"))?.revoke_egress_grant(RequestId::new(), id, UnixMillis::now()).map_err(io::Error::other)?, "revoked")?,
-                    Some(command @ ("lose-reserve" | "lose-dispatch" | "lose-credit" | "lose-close")) => {
-                        let stage = match command {
-                            "lose-reserve" => "reserve",
-                            "lose-dispatch" => "dispatch",
-                            "lose-credit" => "credit",
-                            _ => "close",
-                        };
-                        *authority.loss.lock().map_err(|_| io::Error::other("fixture reply loss poisoned"))? = ReplyLoss::Armed(stage);
-                        println!("{{\"event\":\"armed\",\"stage\":\"{stage}\"}}");
-                        io::stdout().flush()?;
-                    }
-                    Some("loss") => {
-                        let loss = authority.loss.lock().map_err(|_| io::Error::other("fixture reply loss poisoned"))?;
-                        let ReplyLoss::Lost { stage, reservation } = &*loss else {
-                            return Err(io::Error::other("selected reply has not been lost"));
-                        };
-                        serde_json::to_writer(io::stdout().lock(), &serde_json::json!({"event":"lost","stage":stage,"reservation":reservation}))?;
-                        println!();
-                        io::stdout().flush()?;
-                    }
-                    Some("reopen") => {
-                        let mut store = authority.store.lock().map_err(|_| io::Error::other("fixture poisoned"))?;
-                        *store = ControllerStore::open(&store.authority()).map_err(io::Error::other)?;
-                        print(&store.find_egress_grant(id).map_err(io::Error::other)?, "reopened")?;
-                    }
-                    Some("operations") => {
-                        let page = authority.store.lock().map_err(|_| io::Error::other("fixture poisoned"))?.egress_operations(id, OperationFilter::All, None).map_err(io::Error::other)?;
-                        serde_json::to_writer(io::stdout().lock(), &page)?;
-                        println!();
-                        io::stdout().flush()?;
-                    }
                     Some("stop") | None => break,
-                    _ => return Err(io::Error::other("unknown fixture control command")),
+                    Some(command) => authority.answer(command)?,
                 }
             }
         }
@@ -365,10 +379,10 @@ async fn probe(path: &OsStr) -> io::Result<()> {
 
     stop.cancel();
     serving.await?;
-    print(
-        &lock(&authority.store)
-            .find_egress_grant(id)
-            .map_err(io::Error::other)?,
+    print_grant(
         "stopped",
+        &lock(&authority.store)
+            .find_egress_grant(grant.id)
+            .map_err(io::Error::other)?,
     )
 }

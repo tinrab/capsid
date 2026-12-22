@@ -12,6 +12,7 @@ use capsid_controller::Context;
 use capsid_core::{ErrorReport, diagnostic, throttle::Every};
 use capsid_error::Result;
 use capsid_model::certificate::RenewalWindow;
+use capsid_protocol::reason;
 use capsid_store::{AcmePlan, Due, Ordered, Renewal};
 use zeroize::Zeroizing;
 
@@ -60,7 +61,7 @@ impl From<capsid_acme::Error> for Failure {
     fn from(error: capsid_acme::Error) -> Self {
         Self {
             missing_account: error.is_missing_account(),
-            reason: error.report().to_string(),
+            reason: reason::of(&error),
         }
     }
 }
@@ -299,7 +300,7 @@ impl Task {
             .await)
         })
         .map_err(|error| Failure {
-            reason: error.report().to_string(),
+            reason: reason::of(&error),
             missing_account: false,
         })
         .and_then(|ordered| ordered.map_err(Failure::from));

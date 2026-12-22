@@ -92,30 +92,25 @@ impl RuntimeOptions {
             preparation::remember_bundles(&root, &mut assets.guest)?;
         }
 
-        let docker = self
-            .docker_socket
-            .map(|socket| {
-                let assets = loaded
-                    .as_ref()
-                    .ok_or_else(|| Error::invalid("--docker-socket needs a guest asset bundle"))?;
-                Ok::<_, Error>(Docker {
-                    socket,
-                    agent: assets.agent.clone(),
-                })
-            })
-            .transpose()?;
+        let docker = match self.docker_socket {
+            Some(socket) => Some(Docker {
+                socket,
+                agent: assets_for("--docker-socket", loaded.as_ref())?
+                    .agent
+                    .clone(),
+            }),
+            None => None,
+        };
         let gvisor = gvisor(self.runsc, loaded.as_ref(), mode)?;
-        let host_runtime = self
-            .allow_host_runtime
-            .then(|| {
-                let assets = loaded.as_ref().ok_or_else(|| {
-                    Error::invalid("--allow-host-runtime needs a guest asset bundle")
-                })?;
-                Ok::<_, Error>(HostRuntime {
-                    agent: assets.agent.clone(),
-                })
+        let host_runtime = if self.allow_host_runtime {
+            Some(HostRuntime {
+                agent: assets_for("--allow-host-runtime", loaded.as_ref())?
+                    .agent
+                    .clone(),
             })
-            .transpose()?;
+        } else {
+            None
+        };
         Ok(Runtime {
             host: Host {
                 root,
@@ -147,6 +142,10 @@ impl RuntimeOptions {
     }
 }
 
+fn assets_for<'a>(flag: &str, assets: Option<&'a GuestAssets>) -> Result<&'a GuestAssets> {
+    assets.ok_or_else(|| Error::invalid(format!("{flag} needs a guest asset bundle")))
+}
+
 fn gpus(list: Option<&Path>, accepted: Option<Version>, headroom_percent: u8) -> Result<Options> {
     if let Some(version) = &accepted {
         diagnostic::warning!(
@@ -172,13 +171,11 @@ fn gvisor(
     let Some(runsc) = named.or_else(Gvisor::locate) else {
         return Ok(None);
     };
-    let Some(assets) = assets else {
-        return if required {
-            Err(Error::invalid("--runsc needs a guest asset bundle"))
-        } else {
-            Ok(None)
-        };
-    };
+    if assets.is_none() && !required {
+        return Ok(None);
+    }
+
+    let assets = assets_for("--runsc", assets)?;
     match Gvisor::probe(&runsc, mode) {
         Ok(_) => Ok(Some(Gvisor {
             runsc,
