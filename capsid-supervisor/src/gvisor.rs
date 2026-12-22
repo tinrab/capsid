@@ -20,7 +20,7 @@ use capsid_runtime::{
     gvisor::{self, Gvisor, Sandbox, Writable},
     host,
 };
-use capsid_task::{Invocation, Task};
+use capsid_task::{AttemptTask, Invocation};
 
 use crate::{host::read_config, outputs, unpacking::unpack_image};
 
@@ -64,16 +64,15 @@ fn ensure_image(state: &StateRoot, config: &SupervisorConfig) -> Result<()> {
 
     unpack_image(
         state,
-        Task::GvisorUnpack {
-            attempt: config.attempt,
-        },
+        AttemptTask::GvisorUnpack,
+        config.attempt,
         &gvisor::image_staging(state, &config.spec.image),
         &root,
     )
 }
 
 pub(crate) fn command(state: &StateRoot, attempt: AttemptId) -> Command {
-    let mut command = Invocation::new(state, Task::GvisorLaunch { attempt }).reexec();
+    let mut command = Invocation::of_attempt(state, AttemptTask::GvisorLaunch, attempt).reexec();
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -129,8 +128,8 @@ pub fn run_unpack(state: &StateRoot, attempt: AttemptId) -> Result<()> {
 pub fn run_launch(state: &StateRoot, attempt: AttemptId) -> Result<()> {
     let config = read_config(state, attempt)?;
     let sandbox = Sandbox::of(state, &config.launch(), settings(&config)?);
-    let init = Invocation::new(state, Task::GvisorInit { attempt }).reexec();
-    let saver = || Invocation::new(state, Task::GvisorSave { attempt }).reexec();
+    let init = Invocation::of_attempt(state, AttemptTask::GvisorInit, attempt).reexec();
+    let saver = || Invocation::of_attempt(state, AttemptTask::GvisorSave, attempt).reexec();
     let status = gvisor::launch(&sandbox, init, saver, io::stdin(), || {
         keep_datasets(state, &config, &sandbox);
     })?;

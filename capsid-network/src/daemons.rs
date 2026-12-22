@@ -13,7 +13,7 @@ use capsid_error::{Error, Result};
 use capsid_host::{AttemptDir, StateRoot, output};
 use capsid_model::{AttemptId, ProcessIdentity, logs::RetainedLog};
 use capsid_protocol::network;
-use capsid_task::{Invocation, Task};
+use capsid_task::{AttemptTask, Invocation};
 
 use crate::{command::THREAD_NAMESPACE, lease::LeaseRecord};
 
@@ -32,12 +32,12 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
-    fn task(self, attempt: AttemptId) -> Task {
+    fn task(self) -> AttemptTask {
         match self {
-            Self::Dns => Task::NetworkDns { attempt },
-            Self::Gateway => Task::NetworkGateway { attempt },
-            Self::Proxy => Task::NetworkProxy { attempt },
-            Self::Uplink => Task::NetworkUplink { attempt },
+            Self::Dns => AttemptTask::NetworkDns,
+            Self::Gateway => AttemptTask::NetworkGateway,
+            Self::Proxy => AttemptTask::NetworkProxy,
+            Self::Uplink => AttemptTask::NetworkUplink,
         }
     }
 
@@ -107,7 +107,7 @@ impl Daemon {
         } else {
             Stdio::null()
         };
-        let mut child = Invocation::new(root, kind.task(attempt))
+        let mut child = Invocation::of_attempt(root, kind.task(), attempt)
             .reexec()
             .stdin(stdin)
             .stdout(Stdio::piped())

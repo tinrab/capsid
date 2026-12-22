@@ -2,7 +2,7 @@ use std::{
     collections::BTreeMap,
     ffi::{OsStr, OsString},
     fs, io, mem,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::Command,
     str::FromStr,
 };
@@ -46,26 +46,55 @@ const DEVICES: &str = "devices";
 const PROGRAM: &str = "--";
 
 named_enum! {
-    // The name of each task on the command line.
+    // A task that only needs to know its attempt, by its name on the command
+    // line.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum TaskKind {
+    pub enum AttemptTask {
+        Supervise = "supervise",
+        NetworkGateway = "network-gateway",
+        NetworkProxy = "network-proxy",
+        NetworkDns = "network-dns",
+
+        // Waits in the node's namespaces for a confined attempt's, then becomes
+        // the `pasta` that connects them.
+        NetworkUplink = "network-uplink",
+
+        // Unpacks a host-runtime instance's image into its root, inside a user
+        // namespace.
+        HostUnpack = "host-unpack",
+
+        // Creates a host-runtime attempt's namespaces and waits for them.
+        HostLaunch = "host-launch",
+
+        // The first process in those namespaces, which becomes the guest agent.
+        HostInit = "host-init",
+
+        // Unpacks a gVisor instance's image into the root its worker shares.
+        GvisorUnpack = "gvisor-unpack",
+
+        // Creates a gVisor attempt's namespaces and mounts, and waits for its
+        // sandbox.
+        GvisorLaunch = "gvisor-launch",
+
+        // The first process of the sandbox's PID namespace, which becomes
+        // `runsc`.
+        GvisorInit = "gvisor-init",
+
+        // Another process there, which becomes the `runsc` that saves the
+        // sandbox.
+        GvisorSave = "gvisor-save",
+    }
+}
+
+named_enum! {
+    // The names of the other tasks.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    enum TaskKind {
         PrepareImage = "prepare-image",
         PrepareImageWorker = "prepare-image-worker",
         FormatPrivateDisk = "format-private-disk",
         PrepareVolume = "prepare-volume",
         PublishService = "publish-service",
-        Supervise = "supervise",
-        NetworkGateway = "network-gateway",
-        NetworkProxy = "network-proxy",
-        NetworkDns = "network-dns",
-        NetworkUplink = "network-uplink",
-        HostUnpack = "host-unpack",
-        HostLaunch = "host-launch",
-        HostInit = "host-init",
-        GvisorUnpack = "gvisor-unpack",
-        GvisorLaunch = "gvisor-launch",
-        GvisorInit = "gvisor-init",
-        GvisorSave = "gvisor-save",
         Confine = "confine",
         Join = "join",
         EdgeAddress = "edge-address",
@@ -105,62 +134,8 @@ pub enum Task {
         workload: WorkloadId,
     },
 
-    Supervise {
-        attempt: AttemptId,
-    },
-
-    NetworkGateway {
-        attempt: AttemptId,
-    },
-
-    NetworkProxy {
-        attempt: AttemptId,
-    },
-
-    NetworkDns {
-        attempt: AttemptId,
-    },
-
-    // Waits in the node's namespaces for a confined attempt's, then becomes the
-    // `pasta` that connects them.
-    NetworkUplink {
-        attempt: AttemptId,
-    },
-
-    // Unpacks a host-runtime instance's image into its root, inside a user
-    // namespace.
-    HostUnpack {
-        attempt: AttemptId,
-    },
-
-    // Creates a host-runtime attempt's namespaces and waits for them.
-    HostLaunch {
-        attempt: AttemptId,
-    },
-
-    // The first process in those namespaces, which becomes the guest agent.
-    HostInit {
-        attempt: AttemptId,
-    },
-
-    // Unpacks a gVisor instance's image into the root its worker shares.
-    GvisorUnpack {
-        attempt: AttemptId,
-    },
-
-    // Creates a gVisor attempt's namespaces and mounts, and waits for its
-    // sandbox.
-    GvisorLaunch {
-        attempt: AttemptId,
-    },
-
-    // The first process of the sandbox's PID namespace, which becomes `runsc`.
-    GvisorInit {
-        attempt: AttemptId,
-    },
-
-    // Another process there, which becomes the `runsc` that saves the sandbox.
-    GvisorSave {
+    Attempt {
+        kind: AttemptTask,
         attempt: AttemptId,
     },
 
@@ -185,29 +160,19 @@ pub enum Task {
 }
 
 impl Task {
-    pub fn kind(&self) -> TaskKind {
-        match self {
+    pub(crate) fn name(&self) -> &'static str {
+        let kind = match self {
             Self::PrepareImage { .. } => TaskKind::PrepareImage,
             Self::PrepareImageWorker { .. } => TaskKind::PrepareImageWorker,
             Self::FormatPrivateDisk { .. } => TaskKind::FormatPrivateDisk,
             Self::PrepareVolume { .. } => TaskKind::PrepareVolume,
             Self::PublishService { .. } => TaskKind::PublishService,
-            Self::Supervise { .. } => TaskKind::Supervise,
-            Self::NetworkGateway { .. } => TaskKind::NetworkGateway,
-            Self::NetworkProxy { .. } => TaskKind::NetworkProxy,
-            Self::NetworkDns { .. } => TaskKind::NetworkDns,
-            Self::NetworkUplink { .. } => TaskKind::NetworkUplink,
-            Self::HostUnpack { .. } => TaskKind::HostUnpack,
-            Self::HostLaunch { .. } => TaskKind::HostLaunch,
-            Self::HostInit { .. } => TaskKind::HostInit,
-            Self::GvisorUnpack { .. } => TaskKind::GvisorUnpack,
-            Self::GvisorLaunch { .. } => TaskKind::GvisorLaunch,
-            Self::GvisorInit { .. } => TaskKind::GvisorInit,
-            Self::GvisorSave { .. } => TaskKind::GvisorSave,
+            Self::Attempt { kind, .. } => return kind.as_str(),
             Self::Confine { .. } => TaskKind::Confine,
             Self::Join { .. } => TaskKind::Join,
             Self::EdgeAddress => TaskKind::EdgeAddress,
-        }
+        };
+        kind.as_str()
     }
 
     fn flags(&self) -> Vec<(&'static str, OsString)> {
@@ -240,18 +205,7 @@ impl Task {
             }
             Self::PrepareVolume { id } => vec![(ID, id.to_string().into())],
             Self::PublishService { workload } => vec![(WORKLOAD, workload.to_string().into())],
-            Self::Supervise { attempt }
-            | Self::NetworkGateway { attempt }
-            | Self::NetworkProxy { attempt }
-            | Self::NetworkDns { attempt }
-            | Self::NetworkUplink { attempt }
-            | Self::HostUnpack { attempt }
-            | Self::HostLaunch { attempt }
-            | Self::HostInit { attempt }
-            | Self::GvisorUnpack { attempt }
-            | Self::GvisorLaunch { attempt }
-            | Self::GvisorInit { attempt }
-            | Self::GvisorSave { attempt } => vec![(ATTEMPT, attempt.to_string().into())],
+            Self::Attempt { attempt, .. } => vec![(ATTEMPT, attempt.to_string().into())],
             Self::Confine { root, devices, .. } => vec![
                 (ROOT, root.as_os_str().to_owned()),
                 (DEVICES, devices.join(",").into()),
@@ -269,10 +223,16 @@ impl Task {
     }
 
     fn parse(name: &OsStr, flags: &mut Flags) -> Result<Self> {
-        let kind = name.to_str().and_then(TaskKind::from_name).ok_or_else(|| {
-            Error::invalid(format!("unknown internal command \"{}\"", name.display()))
-        })?;
-        Ok(match kind {
+        let unknown = || Error::invalid(format!("unknown internal command \"{}\"", name.display()));
+        let name = name.to_str().ok_or_else(unknown)?;
+        if let Some(kind) = AttemptTask::from_name(name) {
+            return Ok(Self::Attempt {
+                kind,
+                attempt: flags.take(ATTEMPT)?,
+            });
+        }
+
+        Ok(match TaskKind::from_name(name).ok_or_else(unknown)? {
             TaskKind::PrepareImage => Self::PrepareImage {
                 id: flags.take(ID)?,
             },
@@ -292,44 +252,8 @@ impl Task {
             TaskKind::PublishService => Self::PublishService {
                 workload: flags.take(WORKLOAD)?,
             },
-            TaskKind::Supervise => Self::Supervise {
-                attempt: flags.take(ATTEMPT)?,
-            },
-            TaskKind::NetworkGateway => Self::NetworkGateway {
-                attempt: flags.take(ATTEMPT)?,
-            },
-            TaskKind::NetworkProxy => Self::NetworkProxy {
-                attempt: flags.take(ATTEMPT)?,
-            },
-            TaskKind::NetworkDns => Self::NetworkDns {
-                attempt: flags.take(ATTEMPT)?,
-            },
-            TaskKind::NetworkUplink => Self::NetworkUplink {
-                attempt: flags.take(ATTEMPT)?,
-            },
-            TaskKind::HostUnpack => Self::HostUnpack {
-                attempt: flags.take(ATTEMPT)?,
-            },
-            TaskKind::HostLaunch => Self::HostLaunch {
-                attempt: flags.take(ATTEMPT)?,
-            },
-            TaskKind::HostInit => Self::HostInit {
-                attempt: flags.take(ATTEMPT)?,
-            },
-            TaskKind::GvisorUnpack => Self::GvisorUnpack {
-                attempt: flags.take(ATTEMPT)?,
-            },
-            TaskKind::GvisorLaunch => Self::GvisorLaunch {
-                attempt: flags.take(ATTEMPT)?,
-            },
-            TaskKind::GvisorInit => Self::GvisorInit {
-                attempt: flags.take(ATTEMPT)?,
-            },
-            TaskKind::GvisorSave => Self::GvisorSave {
-                attempt: flags.take(ATTEMPT)?,
-            },
             TaskKind::Confine => Self::Confine {
-                root: Path::new(&flags.take_raw(ROOT)?).to_owned(),
+                root: PathBuf::from(flags.take_raw(ROOT)?),
                 devices: flags
                     .take::<String>(DEVICES)?
                     .split(',')
@@ -355,10 +279,14 @@ impl Invocation {
         }
     }
 
+    pub fn of_attempt(state_dir: &StateRoot, kind: AttemptTask, attempt: AttemptId) -> Self {
+        Self::new(state_dir, Task::Attempt { kind, attempt })
+    }
+
     pub fn args(&self) -> Vec<OsString> {
         let mut args = vec![
             OsString::from(SUBCOMMAND),
-            OsString::from(self.task.kind().as_str()),
+            OsString::from(self.task.name()),
             OsString::from(format!("--{STATE_DIR}")),
             self.state_dir.as_os_str().to_owned(),
         ];
@@ -472,106 +400,4 @@ impl Flags {
 }
 
 #[cfg(test)]
-mod tests {
-    use capsid_core::{Category, testing::Result};
-
-    use super::*;
-
-    #[test]
-    fn test_every_task_round_trips_through_its_arguments() -> Result {
-        let owner = ProcessIdentity {
-            pid: 42,
-            start_ticks: 7,
-        };
-        let attempt = AttemptId::new();
-        for task in [
-            Task::PrepareImage {
-                id: PreparationId::new(),
-            },
-            Task::PrepareImageWorker {
-                id: PreparationId::new(),
-                owner: owner.clone(),
-            },
-            Task::FormatPrivateDisk {
-                instance: InstanceId::new(),
-                attempt,
-                staging: DiskStagingId::new(),
-                owner: owner.clone(),
-            },
-            Task::PrepareVolume {
-                id: VolumeId::new(),
-            },
-            Task::PublishService {
-                workload: WorkloadId::new(),
-            },
-            Task::Supervise { attempt },
-            Task::NetworkGateway { attempt },
-            Task::NetworkProxy { attempt },
-            Task::NetworkDns { attempt },
-            Task::NetworkUplink { attempt },
-            Task::HostUnpack { attempt },
-            Task::HostLaunch { attempt },
-            Task::HostInit { attempt },
-            Task::GvisorUnpack { attempt },
-            Task::GvisorLaunch { attempt },
-            Task::GvisorInit { attempt },
-            Task::GvisorSave { attempt },
-            Task::Confine {
-                root: PathBuf::from("/var/lib/capsid/attempts/a/vm"),
-                devices: vec!["kvm".to_owned(), "net/tun".to_owned()],
-                program: vec![
-                    OsString::from("/usr/bin/firecracker"),
-                    OsString::from("--no-api"),
-                ],
-            },
-            Task::Join {
-                owner: owner.clone(),
-                program: vec![
-                    OsString::from("/usr/bin/capsid"),
-                    OsString::from("internal"),
-                ],
-            },
-            Task::EdgeAddress,
-        ] {
-            let invocation = Invocation::new(&StateRoot::new("/var/lib/capsid"), task);
-            let args = invocation.args();
-            assert_eq!(args[0], SUBCOMMAND);
-            assert_eq!(Invocation::parse(args.into_iter().skip(1))?, invocation);
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn test_unknown_and_missing_flags_are_rejected() {
-        let parse = |args: &[&str]| {
-            Invocation::parse(args.iter().map(OsString::from))
-                .err()
-                .map(|error| (error.category(), error.to_string()))
-        };
-        let invalid = |message: &str| Some((Category::InvalidInput, message.to_owned()));
-        assert_eq!(
-            parse(&["supervise", "--state-dir", "/state"]),
-            invalid("internal command flag --attempt is missing")
-        );
-        assert_eq!(
-            parse(&["supervise", "--state-dir", "/state", "--attempt", "x"]),
-            invalid("internal command flag --attempt has an invalid value")
-        );
-        assert_eq!(
-            parse(&["mystery", "--state-dir", "/state"]),
-            invalid("unknown internal command \"mystery\"")
-        );
-        assert_eq!(
-            parse(&[
-                "supervise",
-                "--state-dir",
-                "/state",
-                "--attempt",
-                &AttemptId::new().to_string(),
-                "--extra",
-                "1",
-            ]),
-            invalid("unexpected internal command argument \"--extra\"")
-        );
-    }
-}
+mod tests;

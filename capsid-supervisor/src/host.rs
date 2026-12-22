@@ -11,7 +11,7 @@ use capsid_runtime::{
     DiskSource, LaunchSpec, RuntimeConfig,
     host::{self, Host, Sandbox},
 };
-use capsid_task::{Invocation, Task};
+use capsid_task::{AttemptTask, Invocation};
 
 use crate::unpacking::unpack_image;
 
@@ -34,9 +34,8 @@ pub(crate) fn prepare(
         files::private_directory(&directory)?;
         unpack_image(
             state,
-            Task::HostUnpack {
-                attempt: config.attempt,
-            },
+            AttemptTask::HostUnpack,
+            config.attempt,
             &directory.host_root_staging(),
             &root,
         )?;
@@ -48,7 +47,7 @@ pub(crate) fn prepare(
 // The process that creates the attempt's namespaces; its first process is
 // the guest agent.
 pub(crate) fn command(state: &StateRoot, attempt: AttemptId) -> Command {
-    let mut command = Invocation::new(state, Task::HostLaunch { attempt }).reexec();
+    let mut command = Invocation::of_attempt(state, AttemptTask::HostLaunch, attempt).reexec();
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -69,7 +68,7 @@ pub fn run_unpack(state: &StateRoot, attempt: AttemptId) -> Result<()> {
 }
 
 pub fn run_launch(state: &StateRoot, attempt: AttemptId) -> Result<()> {
-    let mut init = Invocation::new(state, Task::HostInit { attempt }).reexec();
+    let mut init = Invocation::of_attempt(state, AttemptTask::HostInit, attempt).reexec();
     init.stdin(Stdio::null());
     let status = host::launch(init)?;
     if !status.success() {

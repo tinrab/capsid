@@ -23,7 +23,7 @@ use capsid_runtime::{
     Channel, Purpose,
     gpu::{self, Assignment},
 };
-use capsid_task::{Invocation, Placement, Task, spawn_helper};
+use capsid_task::{AttemptTask, Invocation, Placement, spawn_helper};
 use capsid_volume as volume;
 
 use crate::{Worker, admission::reserved_memory_mib};
@@ -266,7 +266,7 @@ impl Worker {
         } else {
             Placement::Child
         };
-        let invocation = Invocation::new(&self.root, Task::Supervise { attempt });
+        let invocation = Invocation::of_attempt(&self.root, AttemptTask::Supervise, attempt);
         self.children.extend(spawn_helper(
             &self.drivers.executable,
             &invocation,
