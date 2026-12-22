@@ -114,7 +114,7 @@ pub trait Holders: Send + Sync {
 }
 
 pub fn unexpected() -> Error {
-    Error::internal("a holder of the blob gave an unexpected reply")
+    Error::unexpected_reply("a holder of the blob")
 }
 
 // The holders that a majority of `chosen` makes.

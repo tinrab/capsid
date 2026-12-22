@@ -8,6 +8,7 @@ use axum::{
     response::Response,
 };
 use capsid_attempt::local_channel;
+use capsid_core::units::{KIB, bytes_usize};
 use capsid_durable_storage::Caller;
 use capsid_error::{Error, Result};
 use capsid_host::net::Framed;
@@ -26,13 +27,16 @@ use tokio_util::io::ReaderStream;
 use crate::{
     durables,
     gateway::{
-        Context,
-        routes::{Parameters, parameters},
+        Context, MAX_DEFINITION_BYTES,
+        request::{Parameters, Reply, json_body, parameters},
     },
+    read_body,
 };
 
+const MAX_COMMIT_BODY_BYTES: usize = bytes_usize(MAX_ENCODED_COMMIT_BYTES);
+
 // As much of an alarm's answer as the worker reads before it lets go.
-const ALARM_BODY_BYTES: usize = 64 * 1024;
+const ALARM_BODY_BYTES: usize = bytes_usize(64 * KIB);
 
 // The attempt behind the request, which must own the shard it names. The
 // worker answers from its own copy and the shard's other replicas, without
@@ -46,17 +50,8 @@ fn caller(context: &Context) -> Caller {
     }
 }
 
-pub(crate) async fn commit(
-    State(context): State<Arc<Context>>,
-    body: Body,
-) -> Result<Json<Acknowledged>> {
-    let limit = usize::try_from(MAX_ENCODED_COMMIT_BYTES)?;
-    let bytes = body::to_bytes(body, limit).await.map_err(|error| {
-        Error::invalid(format!(
-            "a commit holds at most {MAX_ENCODED_COMMIT_BYTES} bytes"
-        ))
-        .with_source(error)
-    })?;
+pub(crate) async fn commit(State(context): State<Arc<Context>>, body: Body) -> Reply<Acknowledged> {
+    let bytes = read_body(body, MAX_COMMIT_BODY_BYTES, "a commit").await?;
     let commit = Commit::decode(&bytes)?;
     let shards = &context.gateway.shards;
     // A durable sandbox commits its own key; a script host, the objects of
@@ -70,7 +65,7 @@ pub(crate) async fn commit(
 
 // The key, class, and shard of the durable sandbox that asks, once its
 // worker knows it as the key's.
-pub(crate) async fn seat(State(context): State<Arc<Context>>) -> Result<Json<SandboxSeat>> {
+pub(crate) async fn seat(State(context): State<Arc<Context>>) -> Reply<SandboxSeat> {
     let seat = context
         .gateway
         .shards
@@ -110,8 +105,9 @@ pub(crate) async fn database(State(context): State<Arc<Context>>) -> Result<Resp
 // the leader, which starts a stopped sandbox for it.
 pub(crate) async fn note_alarm(
     State(context): State<Arc<Context>>,
-    Json(alarm): Json<NotedAlarm>,
+    body: Body,
 ) -> Result<StatusCode> {
+    let alarm: NotedAlarm = json_body(body, MAX_DEFINITION_BYTES, "invalid alarm").await?;
     let seat = sandbox(&context)?;
     context
         .gateway
@@ -198,7 +194,7 @@ pub(crate) async fn object_state(
     State(context): State<Arc<Context>>,
     Path((class, key)): Path<(DurableClassId, String)>,
     query: Parameters<ObjectQuery>,
-) -> Result<Json<Option<StoredState>>> {
+) -> Reply<Option<StoredState>> {
     let query = parameters(query)?;
     let state = context
         .gateway
@@ -213,7 +209,7 @@ pub(crate) async fn object_state(
 pub(crate) async fn alarms(
     State(context): State<Arc<Context>>,
     query: Parameters<AlarmQuery>,
-) -> Result<Json<Vec<StoredAlarm>>> {
+) -> Reply<Vec<StoredAlarm>> {
     let query = parameters(query)?;
     let alarms = context
         .gateway

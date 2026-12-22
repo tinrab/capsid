@@ -388,7 +388,6 @@ fn test_a_deploy_binds_only_existing_buckets_which_it_keeps() -> Result {
 
     let files = "files".parse()?;
     store.create_bucket(RequestId::new(), &files, UnixMillis::from_ms(0))?;
-    assert!(!store.script_binds_bucket(store.project(), &files)?);
     let version = store.deploy_script(
         RequestId::new(),
         Valid::create(bound)?,
@@ -397,7 +396,6 @@ fn test_a_deploy_binds_only_existing_buckets_which_it_keeps() -> Result {
     )?;
     let loaded = store.load_script_version(&Keyring::default(), version.id)?;
     assert_eq!(loaded.buckets.get("FILES"), Some(&files));
-    assert!(store.script_binds_bucket(store.project(), &files)?);
     assert!(
         store
             .remove_bucket("files", RequestId::new(), UnixMillis::from_ms(1))
@@ -406,7 +404,6 @@ fn test_a_deploy_binds_only_existing_buckets_which_it_keeps() -> Result {
     );
 
     store.remove_script("hello")?;
-    assert!(!store.script_binds_bucket(store.project(), &files)?);
     store.remove_bucket("files", RequestId::new(), UnixMillis::from_ms(1))?;
     Ok(())
 }

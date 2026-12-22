@@ -1482,6 +1482,7 @@ dependencies = [
  "capsid-workload",
  "capsid-workspace-host",
  "futures-util",
+ "http-body-util",
  "hyper",
  "hyper-util",
  "percent-encoding",

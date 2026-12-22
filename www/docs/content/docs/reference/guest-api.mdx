@@ -261,6 +261,7 @@ It sends calls to a function by name, and the answer names the function's ID, wh
 
 An `input` has a `format`, which is `json` or `pickle`, and `data` in base64.
 With `json`, the data is an object with `args` and `kwargs`.
+`cancel` and `messages` answer 204.
 
 The sandboxes of a function use these:
 
@@ -273,6 +274,8 @@ The sandboxes of a function use these:
 | `GET /v1/calls/ID/input/N`    | Returns a part of an input that has `parts`                                                                                                                                                                                                         |
 | `POST /v1/calls/setup-failed` | Says in `error` why the program can't take calls                                                                                                                                                                                                    |
 
+The report of a call and `calls/setup-failed` answer 204.
+
 A call that the sandbox runs keeps [steps](/docs/reference/function#steps) under names, which go in the path with percent-encoding:
 
 | Request                           | Does                                                                                                                                                  |
@@ -282,6 +285,7 @@ A call that the sandbox runs keeps [steps](/docs/reference/function#steps) under
 | `POST /v1/calls/ID/sleeps/NAME`   | Starts a sleep of `ms` the first time, and returns its end, `until`, and whether it's `done`                                                          |
 | `POST /v1/calls/ID/messages/NAME` | Waits for the message for up to `timeout_ms` from the first time; returns `{"kind": "message", "value": ...}`, `timed_out`, or `waiting` with `until` |
 
+Recording a step's result answers 204.
 When a sleep isn't `done` or a wait is `waiting`, report the call with the verdict `suspended`: it comes back from `calls/next` once the time is over or the message is there, and runs from the start.
 
 Names have 1 to 256 bytes without control characters, `ms` and `timeout_ms` are at most 30 days, and a call has at most 1,000 steps, sleeps, and waits; the [function reference](/docs/reference/function#steps) has the profile ceilings that lower them.

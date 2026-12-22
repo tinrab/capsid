@@ -8,31 +8,33 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use capsid_cluster_protocol::CHUNK_BYTES;
-use capsid_core::len_u64;
+use capsid_core::{
+    len_u64,
+    units::{KIB, bytes_usize},
+};
 use capsid_error::{Error, Result};
 use capsid_host::net;
 use capsid_model::{
-    Name, NodeId, ProjectId, RequestId, UploadId,
+    Name, NodeId, RequestId, UploadId,
     bucket::{
         self, Access, Bucket, Conditions, CopyRequest, DEFAULT_CONTENT_TYPE, KeyQuery, ListQuery,
-        Listing, METADATA_HEADER_PREFIX, NO_HOLDERS, Object, Range, Read, Write,
+        Listing, METADATA_HEADER_PREFIX, Object, Range, Read, Write,
     },
 };
 use capsid_protocol::{ContentDigest, guest::REQUEST_HEADER};
 use futures_util::StreamExt;
 
 use crate::{
-    BucketOperation, GuestOperation, GuestReply,
+    Admitted, BucketOperation, GuestOperation, GuestReply,
     blobs::{self, BlobReply, BlobStep, HolderRequest},
     gateway::{
-        Context, authority,
-        routes::{Parameters, json_body, parameters},
+        Context, ask,
+        request::{Parameters, Reply, json_body, parameters},
     },
-    reply::unexpected,
 };
 
 // A copy names its source and target in JSON.
-const MAX_COPY_BYTES: usize = 16 * 1024;
+const MAX_COPY_BYTES: usize = bytes_usize(16 * KIB);
 
 // What an object is, apart from its bytes.
 #[derive(Clone)]
@@ -124,13 +126,11 @@ pub(crate) async fn operate<T: TryFrom<GuestReply, Error = Error>>(
         bucket: bucket.clone(),
         operation,
     };
-    authority(context, operation).await?.try_into()
+    ask(context, operation).await
 }
 
 pub(crate) async fn bound(context: &Context) -> Result<Vec<Bucket>> {
-    authority(context, GuestOperation::Buckets)
-        .await?
-        .try_into()
+    ask(context, GuestOperation::Buckets).await
 }
 
 async fn head(context: &Context, bucket: &Name, key: &str) -> Result<Object> {
@@ -140,26 +140,6 @@ async fn head(context: &Context, bucket: &Name, key: &str) -> Result<Object> {
     operate(context, bucket, operation).await
 }
 
-// What the leader admits of a step on an object's bytes: the project, the
-// most one object may hold, and the workers that hold the blob.
-#[derive(Clone)]
-pub(crate) struct Admitted {
-    pub(crate) project: ProjectId,
-
-    pub(crate) most: u64,
-
-    pub(crate) holders: Vec<NodeId>,
-}
-
-impl Admitted {
-    pub(crate) fn first(&self) -> Result<NodeId> {
-        self.holders
-            .first()
-            .copied()
-            .ok_or_else(|| Error::busy(NO_HOLDERS))
-    }
-}
-
 pub(crate) async fn admit(
     context: &Context,
     bucket: &Name,
@@ -167,27 +147,12 @@ pub(crate) async fn admit(
     digest: Option<ContentDigest>,
     bytes: Option<u64>,
 ) -> Result<Admitted> {
-    let operation = GuestOperation::Bucket {
-        bucket: bucket.clone(),
-        operation: BucketOperation::Admit {
-            access,
-            digest,
-            bytes,
-        },
+    let operation = BucketOperation::Admit {
+        access,
+        digest,
+        bytes,
     };
-    let GuestReply::Admitted {
-        project,
-        most,
-        holders,
-    } = authority(context, operation).await?
-    else {
-        return Err(unexpected());
-    };
-    Ok(Admitted {
-        project,
-        most,
-        holders,
-    })
+    operate(context, bucket, operation).await
 }
 
 // A step on a holder of the admitted blob.
@@ -268,7 +233,7 @@ async fn send(
                 data,
             };
             let BlobReply::Held(held) = step(context, admitted, first, append).await? else {
-                return Err(unexpected());
+                return Err(blobs::unexpected());
             };
             offset += length;
             started = true;
@@ -286,7 +251,7 @@ async fn send(
 
     match step(context, admitted, first, BlobStep::Finish { upload }).await? {
         BlobReply::Blob { digest, bytes } => Ok((digest, bytes)),
-        _ => Err(unexpected()),
+        _ => Err(blobs::unexpected()),
     }
 }
 
@@ -416,7 +381,7 @@ pub(crate) async fn read(
     Ok((status, answer, body).into_response())
 }
 
-pub(crate) async fn list_bound(State(context): State<Arc<Context>>) -> Result<Json<Vec<Bucket>>> {
+pub(crate) async fn list_bound(State(context): State<Arc<Context>>) -> Reply<Vec<Bucket>> {
     Ok(Json(bound(&context).await?))
 }
 
@@ -444,7 +409,7 @@ pub(crate) async fn put_object(
     query: Parameters<KeyQuery>,
     headers: HeaderMap,
     body: Body,
-) -> Result<Json<Object>> {
+) -> Reply<Object> {
     let query = parameters(query)?;
     let description = description(&query.key, &headers, METADATA_HEADER_PREFIX)?;
     let request = net::header(&headers, REQUEST_HEADER, "request ID")?;
@@ -459,7 +424,7 @@ pub(crate) async fn delete_object(
     Path(bucket): Path<String>,
     query: Parameters<KeyQuery>,
     headers: HeaderMap,
-) -> Result<Json<Option<Object>>> {
+) -> Reply<Option<Object>> {
     let query = parameters(query)?;
     let mut conditions = conditions(&headers)?;
     if let Some(expected) = &query.if_match {
@@ -477,7 +442,7 @@ pub(crate) async fn head_object(
     State(context): State<Arc<Context>>,
     Path(bucket): Path<String>,
     query: Parameters<KeyQuery>,
-) -> Result<Json<Object>> {
+) -> Reply<Object> {
     let query = parameters(query)?;
     Ok(Json(head(&context, &name(&bucket)?, &query.key).await?))
 }
@@ -486,7 +451,7 @@ pub(crate) async fn copy_object(
     State(context): State<Arc<Context>>,
     Path(bucket): Path<String>,
     body: Body,
-) -> Result<Json<Object>> {
+) -> Reply<Object> {
     let request: CopyRequest = json_body(body, MAX_COPY_BYTES, "invalid copy").await?;
     let operation = BucketOperation::Copy {
         request: request.request_id,
@@ -499,7 +464,7 @@ pub(crate) async fn list_objects(
     State(context): State<Arc<Context>>,
     Path(bucket): Path<String>,
     query: Parameters<ListQuery>,
-) -> Result<Json<Listing>> {
+) -> Reply<Listing> {
     let operation = BucketOperation::List {
         query: parameters(query)?,
     };

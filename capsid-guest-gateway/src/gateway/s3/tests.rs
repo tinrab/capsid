@@ -33,12 +33,12 @@ fn test_xml_text_escapes_and_unescapes() -> Result {
 #[test]
 fn test_continuation_tokens_carry_any_key() -> Result {
     let key = "logs/ä ?&<x>";
-    assert_eq!(untoken(&token(key))?, key);
+    assert_eq!(untoken(&encoding::hex(key.as_bytes()))?, key);
     assert!(untoken("zz").is_err());
     Ok(())
 }
 
-fn multipart(parts: &[(u32, &[u8])]) -> Result<Multipart> {
+fn multipart(owner: &Arc<()>, parts: &[(u32, &[u8])]) -> Result<Multipart> {
     Ok(Multipart {
         attempt: AttemptId::new(),
         bucket: "reports".parse()?,
@@ -60,6 +60,7 @@ fn multipart(parts: &[(u32, &[u8])]) -> Result<Multipart> {
                 (*number, (ContentDigest::of(content), bytes))
             })
             .collect(),
+        owner: Arc::downgrade(owner) as Weak<dyn Any + Send + Sync>,
     })
 }
 
@@ -78,7 +79,7 @@ fn completion(parts: &[(u32, &[u8])]) -> String {
 
 #[test]
 fn test_a_completion_lists_the_sent_parts_in_order() -> Result {
-    let sent = multipart(&[(1, b"one"), (2, b"two"), (3, b"three")])?;
+    let sent = multipart(&Arc::new(()), &[(1, b"one"), (2, b"two"), (3, b"three")])?;
     let parts = listed(&completion(&[(1, b"one"), (3, b"three")]), &sent)?;
     assert_eq!(
         parts,
@@ -109,17 +110,28 @@ fn test_a_delete_request_names_its_keys() -> Result {
 
 #[test]
 fn test_one_attempt_cannot_take_every_multipart_upload() -> Result {
-    let multiparts = Multiparts::default();
+    let (multiparts, owner) = (Multiparts::default(), Arc::new(()));
     let attempt = AttemptId::new();
     for _ in 0..MAX_ATTEMPT_MULTIPARTS {
-        let mut started = multipart(&[])?;
+        let mut started = multipart(&owner, &[])?;
         started.attempt = attempt;
         multiparts.start(UploadId::new(), started)?;
     }
 
-    let mut refused = multipart(&[])?;
+    let mut refused = multipart(&owner, &[])?;
     refused.attempt = attempt;
     assert!(multiparts.start(UploadId::new(), refused).is_err());
-    multiparts.start(UploadId::new(), multipart(&[])?)?;
+    multiparts.start(UploadId::new(), multipart(&owner, &[])?)?;
+    Ok(())
+}
+
+#[test]
+fn test_multipart_uploads_go_with_their_sandbox() -> Result {
+    let multiparts = Multiparts::default();
+    let (gone, kept) = (Arc::new(()), Arc::new(()));
+    multiparts.start(UploadId::new(), multipart(&gone, &[])?)?;
+    drop(gone);
+    multiparts.start(UploadId::new(), multipart(&kept, &[])?)?;
+    assert_eq!(lock(&multiparts.0).len(), 1);
     Ok(())
 }

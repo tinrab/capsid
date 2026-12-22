@@ -1,8 +1,14 @@
 mod api;
 mod buckets;
+mod calls;
+mod children;
 mod durables;
+mod kinds;
+mod ledgers;
+mod request;
 mod routes;
 mod s3;
+mod scripts;
 mod storage;
 
 use std::{
@@ -10,15 +16,17 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{ErrorReport, diagnostic, procfs};
+use capsid_core::{
+    procfs,
+    units::{KIB, bytes_usize},
+};
 use capsid_durable_storage::Shards;
 use capsid_error::{Error, Result};
-use capsid_host::{ServiceTask, StateRoot};
+use capsid_host::{StateRoot, with_deadline};
 use capsid_membership::MemberLink;
 use capsid_model::{Instance, Runtime, RuntimeMode, cluster::WorkerSession};
 use capsid_protocol::{guest, ports};
-use capsid_worker::InstanceFeed;
-use capsid_workspace_host::{Attempt, AttemptGateway, Peer, listen};
+use capsid_workspace_host::{Attempt, AttemptGateway, GatewayService, Peer};
 use hyper::server::conn::http1;
 use hyper_util::{
     rt::{TokioIo, TokioTimer},
@@ -35,18 +43,18 @@ use crate::{
     ledgers::{LedgerCalls, MAX_APPEND_BODY},
 };
 
-const MAX_DEFINITION_BYTES: usize = 64 * 1024;
+const MAX_DEFINITION_BYTES: usize = bytes_usize(64 * KIB);
 
 const ATTACH_INTERVAL: Duration = Duration::from_millis(500);
 
-const MAX_COMMAND_BYTES: usize = 64 * 1024;
+const MAX_COMMAND_BYTES: usize = bytes_usize(64 * KIB);
 
 const AUTHORITY_TIMEOUT: Duration = Duration::from_secs(10);
 
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 
 // One append plus room for the request line and headers around it.
-const MAX_BUFFER_BYTES: usize = MAX_APPEND_BODY + 16 * 1024;
+const MAX_BUFFER_BYTES: usize = MAX_APPEND_BODY + bytes_usize(16 * KIB);
 
 const HOST_CONNECTIONS: usize = 4096;
 
@@ -76,73 +84,52 @@ pub struct Peers {
     pub holders: Arc<dyn Holders>,
 }
 
-pub struct Service {
-    handle: InstanceFeed,
-    session: watch::Sender<Option<WorkerSession>>,
-    task: ServiceTask<Error>,
-}
-
-impl Service {
-    pub fn start(
-        root: StateRoot,
-        mode: RuntimeMode,
-        link: MemberLink,
-        streams: Streams,
-        shards: Shards,
-        peers: Peers,
-    ) -> Self {
-        let Peers {
-            owners,
-            ledgers,
-            holders,
-        } = peers;
-        let (session, current) = watch::channel(None);
-        let gateway = Gateway {
-            root: root.clone(),
-            link,
-            session: current,
-            streams,
-            shards,
-            owners,
-            ledgers,
-            holders,
-            multiparts: Multiparts::default(),
-        };
-        let (handle, task) = listen(root, mode, Arc::new(gateway), HOST_CONNECTIONS);
-        Self {
-            handle,
-            session,
-            task,
-        }
-    }
-
-    pub fn handle(&self) -> InstanceFeed {
-        self.handle.clone()
-    }
-
-    pub fn update(&self, session: Option<WorkerSession>) {
-        self.session.send_replace(session);
-    }
-
-    pub async fn shutdown(self) {
-        if let Err(error) = self.task.shutdown().await {
-            diagnostic::error!("guest gateway: {}", error.report());
-        }
-    }
+pub fn start(
+    root: StateRoot,
+    mode: RuntimeMode,
+    link: MemberLink,
+    streams: Streams,
+    shards: Shards,
+    peers: Peers,
+) -> GatewayService {
+    let Peers {
+        owners,
+        ledgers,
+        holders,
+    } = peers;
+    GatewayService::start(root.clone(), mode, HOST_CONNECTIONS, |session| Gateway {
+        root,
+        link,
+        session,
+        streams,
+        shards,
+        owners,
+        ledgers,
+        holders,
+        multiparts: Multiparts::default(),
+    })
 }
 
 struct Gateway {
     root: StateRoot,
+
     link: MemberLink,
+
     session: watch::Receiver<Option<WorkerSession>>,
+
     streams: Streams,
+
     // The durable shards this worker keeps, which owners commit to and read
     // from here, without a controller in the way.
     shards: Shards,
+
     owners: Arc<dyn Owners>,
+
     ledgers: Arc<dyn LedgerCalls>,
+
     // The workers that hold the bytes of buckets' objects.
     holders: Arc<dyn Holders>,
+
     // The S3 multipart uploads in progress, whose parts are on their holders.
     multiparts: Multiparts,
 }
@@ -151,7 +138,9 @@ struct Gateway {
 // VMM sent it.
 struct Context {
     gateway: Arc<Gateway>,
+
     attempt: Arc<Attempt>,
+
     // The script a script host's request acts for, from `SCRIPT_HEADER`; a
     // connection carries one request.
     script: OnceLock<String>,
@@ -230,7 +219,11 @@ fn owned(attempt: &Attempt, peer: u32) -> bool {
     process == attempt.process.pid
 }
 
-async fn authority(context: &Context, operation: GuestOperation) -> Result<GuestReply> {
+// The guest authority's answer to an operation, as the kind of reply it gives.
+async fn ask<T: TryFrom<GuestReply, Error = Error>>(
+    context: &Context,
+    operation: GuestOperation,
+) -> Result<T> {
     // A ledger read may wait there for an append before it replies.
     let timeout = AUTHORITY_TIMEOUT + operation.wait();
     let (gateway, instance) = (&context.gateway, &context.attempt.instance);
@@ -245,5 +238,6 @@ async fn authority(context: &Context, operation: GuestOperation) -> Result<Guest
             .ok_or_else(|| Error::busy("the worker has no connection to a controller"))?;
         gateway.link.call(&GuestCallRequest { session, call }).await
     };
-    capsid_host::with_deadline(timeout, "guest authority", decided).await?
+    let reply: GuestReply = with_deadline(timeout, "guest authority", decided).await??;
+    reply.try_into()
 }

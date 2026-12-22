@@ -359,7 +359,7 @@ fn fetch(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: 
 }
 
 // A request to a bucket the version binds in `env`, through the guest API,
-// which the gateway checks against the buckets the project's scripts bind.
+// which the gateway checks against the buckets the script binds.
 // `url` is the path under the bucket, such as `/objects?key=a`; the other
 // arguments are those of `fetch`.
 fn bucket(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {

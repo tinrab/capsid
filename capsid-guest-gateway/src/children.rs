@@ -327,9 +327,13 @@ impl Child {
 #[serde(deny_unknown_fields)]
 pub struct ChildLogs {
     pub attempt: AttemptId,
+
     pub offset: u64,
+
     pub next_offset: u64,
+
     pub truncated: bool,
+
     pub text: String,
 }
 
@@ -339,11 +343,16 @@ pub enum ChildCommand {
     Running {
         attempt: AttemptId,
     },
+
     Exited {
         attempt: AttemptId,
+
         outcome: ExitOutcome,
+
         stdout: String,
+
         stderr: String,
+
         truncated: bool,
     },
 }
@@ -370,8 +379,7 @@ fn logs(reply: GuestResult, attempt: AttemptId) -> Result<GuestReply> {
             truncated,
             text: String::from_utf8_lossy(&bytes).into_owned(),
         },
-        GuestResult::Error { category, message } => return Err(Error::failure(category, message)),
-        _ => return Err(Error::internal("unexpected child log reply")),
+        _ => return Err(Error::unexpected_reply("the child's agent")),
     };
     Ok(GuestReply::Logs(logs))
 }
@@ -401,10 +409,7 @@ fn exec(reply: GuestResult, attempt: AttemptId) -> Result<GuestReply> {
         } => {
             return Err(Error::not_found("the child has no record of this command"));
         }
-        GuestResult::Error { category, message } => {
-            return Err(Error::failure(category, message));
-        }
-        _ => return Err(Error::internal("unexpected child command reply")),
+        _ => return Err(Error::unexpected_reply("the child's agent")),
     };
     Ok(GuestReply::Command(command))
 }

@@ -1,13 +1,14 @@
 use capsid_cluster_protocol::{Call, Route};
+use capsid_core::units::{KIB, MIB, bytes_usize};
 use capsid_model::{AttemptId, InstanceId, cluster::WorkerSession};
 use serde::{Deserialize, Serialize};
 
 // The largest request body a sandbox sends to the project API, which is the
 // API's own limit.
-pub const MAX_API_REQUEST_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_API_REQUEST_BYTES: usize = bytes_usize(64 * KIB);
 
 // The largest response body a sandbox reads from the project API.
-pub const MAX_API_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_API_RESPONSE_BYTES: usize = bytes_usize(2 * MIB);
 
 // A sandbox's request to the project API, which the leader serves with the
 // roles granted to the script its script host names, or else to its

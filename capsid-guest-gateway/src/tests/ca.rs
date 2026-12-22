@@ -1,35 +1,17 @@
 use capsid_core::{Category, testing::Result};
-use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{
-    Instance, InstanceSpec, RequestId, Valid,
+    InstanceSpec, RequestId, Valid,
     ca::{Access, AuthoritySpec, Binding, Kind, SignRequest},
     time::UnixMillis,
 };
 use capsid_protocol::identity::{CertificateFile, Delivery, IssueRequest};
-use capsid_store::{
-    ControllerStore,
-    testing::{keyring, new_instance, node, spec, store},
-};
+use capsid_store::testing::{new_instance, spec};
 
-use crate::{CaOperation, GuestCall, GuestOperation, GuestReply, execute};
+use super::World;
+use crate::{CaOperation, GuestOperation, GuestReply};
 
-struct World {
-    _root: tempfile::TempDir,
-
-    root: StateRoot,
-
-    store: ControllerStore,
-
-    keyring: Keyring,
-
-    guest: Instance,
-}
-
-impl World {
-    fn create() -> Result<Self> {
-        let directory = tempfile::tempdir()?;
-        let mut store = store()?;
-        let keyring = keyring(&mut store)?;
+fn world() -> Result<World> {
+    World::create(|store, keyring| {
         for name in ["internal", "partners", "files", "hidden"] {
             let spec = AuthoritySpec {
                 name: name.parse()?,
@@ -39,7 +21,7 @@ impl World {
                 default_lifetime_ms: None,
                 max_lifetime_ms: None,
             };
-            store.create_ca(&keyring, Valid::create(spec)?, UnixMillis::now())?;
+            store.create_ca(keyring, Valid::create(spec)?, UnixMillis::now())?;
         }
         let ca = vec![
             Binding {
@@ -60,51 +42,22 @@ impl World {
             }],
             ..Delivery::default()
         };
-        let guest = store
-            .create_instance(new_instance(
-                RequestId::new(),
-                InstanceSpec {
-                    ca,
-                    identity,
-                    ..spec("agent")
-                },
-            ))?
-            .instance;
-        Ok(Self {
-            root: StateRoot::new(directory.path()),
-            _root: directory,
-            store,
-            keyring,
-            guest,
-        })
-    }
-
-    fn call(&mut self, name: &str, operation: CaOperation) -> capsid_error::Result<GuestReply> {
-        let call = GuestCall {
-            instance: self.guest.id,
-            attempt: self.guest.attempt,
-            script: None,
-            operation: GuestOperation::Ca {
-                name: name.parse()?,
-                operation,
+        Ok(new_instance(
+            RequestId::new(),
+            InstanceSpec {
+                ca,
+                identity,
+                ..spec("agent")
             },
-        };
-        execute(
-            &self.root,
-            &mut self.store,
-            &self.keyring,
-            node(),
-            &call,
-            UnixMillis::now(),
-        )
-    }
+        ))
+    })
+}
 
-    fn refusal(&mut self, name: &str, operation: CaOperation) -> Result<Category> {
-        match self.call(name, operation) {
-            Ok(_) => Err("the call succeeded".into()),
-            Err(error) => Ok(error.category()),
-        }
-    }
+fn on(name: &str, operation: CaOperation) -> Result<GuestOperation> {
+    Ok(GuestOperation::Ca {
+        name: name.parse()?,
+        operation,
+    })
 }
 
 fn issue(names: &[&str]) -> CaOperation {
@@ -116,35 +69,38 @@ fn issue(names: &[&str]) -> CaOperation {
 
 #[test]
 fn test_a_guest_issues_from_the_authorities_its_launch_binds_or_delivers() -> Result {
-    let mut world = World::create()?;
+    let mut world = world()?;
     let GuestReply::Issued(issued) =
-        world.call("internal", issue(&["api.internal.acme.example"]))?
+        world.execute(on("internal", issue(&["api.internal.acme.example"]))?)?
     else {
         return Err("expected a certificate".into());
     };
     assert!(issued.key.is_some());
 
-    let GuestReply::Bundle(bundle) = world.call("partners", CaOperation::Bundle)? else {
+    let GuestReply::Bundle(bundle) = world.execute(on("partners", CaOperation::Bundle)?)? else {
         return Err("expected a bundle".into());
     };
     assert!(bundle.bundle.starts_with("-----BEGIN CERTIFICATE-----"));
     assert_eq!(
-        world.refusal("partners", issue(&["api.partners.acme.example"]))?,
+        world.refusal(on("partners", issue(&["api.partners.acme.example"]))?)?,
         Category::PermissionDenied
     );
     let host = CaOperation::SignHost(SignRequest::default());
-    assert_eq!(world.refusal("partners", host)?, Category::PermissionDenied);
+    assert_eq!(
+        world.refusal(on("partners", host)?)?,
+        Category::PermissionDenied
+    );
 
     assert!(matches!(
-        world.call("files", issue(&["web.files.acme.example"]))?,
+        world.execute(on("files", issue(&["web.files.acme.example"]))?)?,
         GuestReply::Issued(_)
     ));
     assert_eq!(
-        world.refusal("files", issue(&["other.files.acme.example"]))?,
+        world.refusal(on("files", issue(&["other.files.acme.example"]))?)?,
         Category::PermissionDenied
     );
     assert_eq!(
-        world.refusal("hidden", CaOperation::Bundle)?,
+        world.refusal(on("hidden", CaOperation::Bundle)?)?,
         Category::PermissionDenied
     );
     Ok(())

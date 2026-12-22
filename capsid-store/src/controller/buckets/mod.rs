@@ -89,12 +89,6 @@ const LIST_BUCKETS_BY_AGE: &str = "SELECT record FROM buckets ORDER BY rowid";
 const LIST_OBJECT_SIZES: &str =
     "SELECT bucket, project, digest, bytes FROM bucket_objects ORDER BY bucket, object_key";
 
-const SCRIPT_BINDS: &str = "
-    SELECT EXISTS(SELECT 1 FROM script_versions v
-        JOIN scripts s ON s.id = v.script,
-        json_each(v.record, '$.spec.buckets')
-        WHERE s.project = ?1 AND s.removed_at IS NULL AND json_each.value = ?2)";
-
 // The rows a listing reads at a time while it skips the keys under a common
 // prefix.
 const PAGE_ROWS: u32 = 1_000;
@@ -599,12 +593,6 @@ impl ControllerStore {
     // may read it.
     pub fn bucket_has_blob(&self, bucket: BucketId, digest: &ContentDigest) -> Result<bool> {
         records::exists(&self.connection, BUCKET_HAS_BLOB, params![bucket, digest])
-    }
-
-    // Whether a version of one of the project's scripts binds the bucket, which
-    // lets the project's script host use it.
-    pub fn script_binds_bucket(&self, project: ProjectId, name: &Name) -> Result<bool> {
-        records::exists(&self.connection, SCRIPT_BINDS, params![project, name])
     }
 }
 

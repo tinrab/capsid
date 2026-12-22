@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
 use axum::{
-    body::{self, Body, Bytes},
+    body::{Body, Bytes},
     extract::{Path, Request, State},
     http::{HeaderValue, StatusCode, Uri, request::Parts},
     response::{IntoResponse as _, Response},
 };
+use capsid_core::units::bytes_usize;
 use capsid_error::{Error, Result};
 use capsid_model::{
     DURABLE_KEY, DurableClassId, Name,
@@ -16,8 +17,11 @@ use tokio::time::{self, Duration, Instant};
 use crate::{
     GuestOperation, Reach,
     durables::{self, MAX_REQUEST_BYTES, Sender},
-    gateway::{Context, authority},
+    gateway::{Context, ask},
+    read_body,
 };
+
+const MAX_BODY_BYTES: usize = bytes_usize(MAX_REQUEST_BYTES);
 
 // How long a call waits before it tries a moving shard again.
 const RETRY_INTERVAL: Duration = Duration::from_millis(200);
@@ -67,7 +71,7 @@ async fn reach(
             class: name.clone(),
             key: key.clone(),
         };
-        match Reach::try_from(authority(context, operation).await?)? {
+        match ask::<Reach>(context, operation).await? {
             Reach::Script { class } => return forward(context, class, key, request).await,
             Reach::Sandbox { node, call } => {
                 // A sandbox that moved since is reached again at its new
@@ -108,18 +112,13 @@ async fn reach(
 // while the durable is moving.
 struct Prepared {
     parts: Parts,
+
     body: Bytes,
 }
 
 impl Prepared {
     async fn create(mut parts: Parts, body: Body, path: &str) -> Result<Self> {
-        let limit = usize::try_from(MAX_REQUEST_BYTES)?;
-        let body = body::to_bytes(body, limit).await.map_err(|error| {
-            Error::invalid(format!(
-                "a request to a durable holds at most {MAX_REQUEST_BYTES} bytes"
-            ))
-            .with_source(error)
-        })?;
+        let body = read_body(body, MAX_BODY_BYTES, "a request to a durable").await?;
         let target = match parts.uri.query() {
             Some(query) => format!("/{path}?{query}"),
             None => format!("/{path}"),
