@@ -440,7 +440,12 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
         group.id
     );
     assert_eq!(
-        receipts::count(&store.connection, RequestKind::JobGroup, Scope::All)?,
+        receipts::count(
+            &store.connection,
+            RequestKind::JobGroup,
+            Scope::All,
+            UnixMillis::now()
+        )?,
         group::MAX_REQUESTS
     );
     Ok(())

@@ -140,7 +140,9 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-authority`: the controller's SQLite authority replicated over `capsid-raft`, with the controller and registry schemas, leadership, joins, snapshots, commit notifications, and, in the leader's memory, the load that publishers, proxies, and workers report, with when each sandbox that may sleep was last busy.
 - `capsid-image-catalog`: the image, pull, and prune databases.
 - `capsid-worker-journal`: a worker's journal: its membership, the attempts it runs and their history, and the deliveries it received from controllers.
+  Its `testing` feature exposes a journal of an enrolled worker.
 - `capsid-store`: `ControllerStore`, the controller's records over the authority, with request receipts, the queue of what waits for room, and the recovery database.
+  Its `named` module looks records up by ID or name for every record that `named!` declares, and its `controller::bindings` module finds the instances, runs, workloads, pools, functions, and scripts that bind a bucket, a secret, or another record, so that nothing in use is removed.
   Its `edge` module keeps routes and API keys and compiles the edges' table; `edge::passes` keeps the tickets and passes of people who open a route, and `edge::addresses` the addresses that edges share, with their BGP passwords sealed under the keyring's root.
   Its `buckets` module keeps the objects of buckets as rows, with their conditions, listings, and the blobs they name, and in `holders` the three workers that hold each blob, which it picks, repairs, and forgets.
   Its `children` module keeps the sandboxes that a sandbox or a script started, by `Parent`.
