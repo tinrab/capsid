@@ -77,8 +77,7 @@ def crawl(report, session, cluster, options):
         check=True,
         timeout=300,
     )
-    assert session.json("ps") == []
-    report.check("a deployed crawler holds no sandbox")
+    report.check("a deployed crawler holds no sandbox", session.json("ps") == [])
 
     started = time.monotonic()
     call = session.command(

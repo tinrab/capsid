@@ -132,8 +132,10 @@ def main():
             lambda: len(session.json("cluster", "controllers")["voters"]) == 2, 120
         )
         second.wait(second.unsealed, 60)
-        assert {s["name"] for s in second.json("secret", "ls")} == {"kept"}
-        report.check("a controller joins the restored one")
+        report.check(
+            "a controller joins the restored one",
+            {s["name"] for s in second.json("secret", "ls")} == {"kept"},
+        )
 
         # The leader can't record the worker's departure without its peer.
         second.stop_daemon()

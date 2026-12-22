@@ -125,8 +125,10 @@ def main():
         assert registry.tags["committed"] == receipt["manifest"], receipt
         session.command("pull", target)
         idle("pulled", target)
-        assert shell("pulled", "cat /app/new.txt") == "changed\n"
-        report.check("a pushed image pulls back with its changes")
+        report.check(
+            "a pushed image pulls back with its changes",
+            shell("pulled", "cat /app/new.txt") == "changed\n",
+        )
 
         session.command("stop", "stacked")
         session.refused("commit", "stacked", "never", contains="running sandbox")

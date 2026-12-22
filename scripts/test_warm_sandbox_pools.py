@@ -450,9 +450,9 @@ def main():
         forced_claim = claim_http(claim_input())
         session.command("pool", "rm", "agents", "--force")
         removed(replacement_id)
-        assert inspect_claim(forced_claim["id"])["state"]["reason"] == "removed"
         report.check(
-            "explicit forced removal terminates an existing lease before its deadline"
+            "explicit forced removal terminates an existing lease before its deadline",
+            inspect_claim(forced_claim["id"])["state"]["reason"] == "removed",
         )
         if faults:
             bad_spec = {

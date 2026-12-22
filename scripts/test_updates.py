@@ -266,9 +266,9 @@ def main():
             == rolled["instance"]["id"]
         )
         revisions = session.json("workload", "revisions", "web")
-        assert len(revisions) == 3
         report.check(
-            "a rollback runs the revision's own image in a new VM, without the registry, after its tag moved"
+            "a rollback runs the revision's own image in a new VM, without the registry, after its tag moved",
+            len(revisions) == 3,
         )
 
         registry.selected = registry.primary
@@ -290,9 +290,9 @@ def main():
             assert len(session.json("ps")) == 1
             flag.unlink()
             session.wait(lambda: phase("web", "succeeded"), timeout=40)
-            assert fetch(port) == b"capacity\n"
             report.check(
-                "an update without room says so, waits through a crash, and starts one VM once there is room"
+                "an update without room says so, waits through a crash, and starts one VM once there is room",
+                fetch(port) == b"capacity\n",
             )
 
             registry.manifest_gate = threading.Event()
@@ -465,8 +465,10 @@ def main():
         # EOF is required; forced retirement can interrupt application output.
         held[0].read()
         close_stream(held)
-        assert fetch(port) == b"forced-drain\n"
-        report.check("the old VM and its streams end when the time to drain is over")
+        report.check(
+            "the old VM and its streams end when the time to drain is over",
+            fetch(port) == b"forced-drain\n",
+        )
         if faults:
             flag = pause("rollout_created")
             deploy(definition("web", "removed-candidate", port), "-d")

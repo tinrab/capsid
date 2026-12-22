@@ -156,8 +156,10 @@ def coordinates_a_swarm(examples):
         assert result["data"]["worker"] == winners[task], (result, winners)
         assert result["data"]["result"] == len(tasks[task]), result
     # Workers that boot after the tasks are done never claim one.
-    assert winners and all(name.startswith("workers-") for name in winners.values())
-    report.check("a coordinator spawns its workers and completes each task once")
+    report.check(
+        "a coordinator spawns its workers and completes each task once",
+        winners and all(name.startswith("workers-") for name in winners.values()),
+    )
 
     def workers_gone():
         return all(

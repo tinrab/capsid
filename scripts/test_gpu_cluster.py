@@ -110,8 +110,10 @@ def main():
         big, small, plain = cluster.nodes
         session.import_image(args.layout, "base", runtime="gvisor")
         session.wait(lambda: len(gpus()) == 6, timeout=60)
-        assert {gpu["kind"] for gpu in gpus().values()} == {"h100-80gb"}
-        report.check("workers report their gpus")
+        report.check(
+            "workers report their gpus",
+            {gpu["kind"] for gpu in gpus().values()} == {"h100-80gb"},
+        )
 
         assert run("cpu") == plain
         assert run("one", "--gpu", "h100-80gb") == small
@@ -212,8 +214,10 @@ def main():
 
         pretend_on(1, listing(1, [H100]))
         session.wait(lambda: states()["GPU-1-1"] == "unhealthy", timeout=60)
-        assert "no longer" in gpus()["GPU-1-1"]["state"]["reason"]
-        report.check("a gpu that disappears takes no work")
+        report.check(
+            "a gpu that disappears takes no work",
+            "no longer" in gpus()["GPU-1-1"]["state"]["reason"],
+        )
 
         pretend_on(1, listing(1, [H100] * 2))
         session.wait(lambda: states()["GPU-1-1"] == "ready", timeout=60)

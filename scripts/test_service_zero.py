@@ -164,8 +164,9 @@ connections_per_replica = 1
         started = time.monotonic()
         assert get(proxies[0].address, proxies[0].port) == (200, b"web\n")
         report["proxy_wake_seconds"] = time.monotonic() - started
-        assert asleep("raw")
-        report.check("a connection to a proxy wakes a service on another worker")
+        report.check(
+            "a connection to a proxy wakes a service on another worker", asleep("raw")
+        )
 
         started = time.monotonic()
         with socket.create_connection(("127.0.0.1", raw_port), timeout=70) as early:

@@ -152,9 +152,9 @@ def main():
         assert {"kind": "volume", "id": volume["id"]} in group["disks"]
         assert {"kind": "instance", "id": writer["id"]} in group["disks"]
         before_group = group_path.read_bytes()
-        assert info("data")["instances"] == [writer["id"]]
         report.check(
-            "an empty volume is mounted before launch and shares one lease record with the private disk"
+            "an empty volume is mounted before launch and shares one lease record with the private disk",
+            info("data")["instances"] == [writer["id"]],
         )
 
         # The guest formats the volume inside dm-crypt, so the host's file
@@ -173,8 +173,10 @@ def main():
             )
             assert failed["observed"]["kind"] == "failed", failed["observed"]
             session.command("rm", name)
-        assert read("writer", "/data/marker") == "persisted\n"
-        report.check("a second sandbox can't mount the volume, writable or read-only")
+        report.check(
+            "a second sandbox can't mount the volume, writable or read-only",
+            read("writer", "/data/marker") == "persisted\n",
+        )
 
         denied = session.execute("volume", "rm", "--yes", "data", expected=FAILURE)
         assert "referenced" in denied.stderr
@@ -372,11 +374,13 @@ def main():
 
         session.wait(rotated, 60, 0.5, description="the rotation of scheduled backups")
         session.command("volume", "backup", "schedule", "kept", "--off")
-        assert any(
-            item["id"] == backup["id"]
-            for item in session.json("volume", "backup", "ls", "kept")
+        report.check(
+            "scheduled backups rotate and keep manual ones",
+            any(
+                item["id"] == backup["id"]
+                for item in session.json("volume", "backup", "ls", "kept")
+            ),
         )
-        report.check("scheduled backups rotate and keep manual ones")
 
         session.command("volume", "rm", "--yes", "kept")
         for item in session.json("volume", "backup", "ls"):

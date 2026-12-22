@@ -155,8 +155,9 @@ def main():
         assert "under its restriction" in suspension["reason"], suspension
         session.wait(lambda: observed("stopped"), 120, 1)
         sample = 'capsid_project_suspended{project="metered"}'
-        assert session.metrics()[sample] == 1
-        report.check("a budget that stops suspends the project")
+        report.check(
+            "a budget that stops suspends the project", session.metrics()[sample] == 1
+        )
 
         assert suspension["until"] > suspension["at"], suspension
         states = [
@@ -168,8 +169,9 @@ def main():
         session.command("profile", "put", "trial", "--clear-budgets")
         session.command(*metered, "project", "restrict", "--clear-budgets")
         session.wait(lambda: observed("running"), 180, 1)
-        assert not suspended()
-        report.check("a project goes on when its budget has room again")
+        report.check(
+            "a project goes on when its budget has room again", not suspended()
+        )
         report.succeed()
 
 

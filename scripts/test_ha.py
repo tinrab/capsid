@@ -198,9 +198,9 @@ def main():
             return {project["name"] for project in controller.json("project", "ls")}
 
         with_token("project", "create", "before-failover")
-        assert "before-failover" in projects(current)
         report.check(
-            "a change sent to a follower over the network api reaches the leader"
+            "a change sent to a follower over the network api reaches the leader",
+            "before-failover" in projects(current),
         )
 
         # A context made from credentials that name one controller learns
@@ -275,12 +275,14 @@ def main():
         current = leader()
         current.command("deploy", "-d", definition("dispatch", COUNTER + "sleep 5"))
         old, current = fail_over("workload_created")
-        assert current.json("identity", "jwks") == published
-        report.check("the new leader publishes the same identity keys")
-        with_token("project", "create", "after-failover")
-        assert "after-failover" in projects(current)
         report.check(
-            "a token created before the leader died works against the new leader"
+            "the new leader publishes the same identity keys",
+            current.json("identity", "jwks") == published,
+        )
+        with_token("project", "create", "after-failover")
+        report.check(
+            "a token created before the leader died works against the new leader",
+            "after-failover" in projects(current),
         )
         result = current.json("workload", "wait", "dispatch", timeout=300)
         assert result["attempts"] == 1, result
@@ -288,8 +290,10 @@ def main():
         logs = current.command("logs", inspect(current, "dispatch")["instance"]["id"])
         assert "attempt-1" in logs and "attempt-2" not in logs, logs
         rejoin(old, current)
-        assert inspect(current, "dispatch")["job"]["attempts"] == 1
-        report.check("job dispatch survives leader loss with one execution")
+        report.check(
+            "job dispatch survives leader loss with one execution",
+            inspect(current, "dispatch")["job"]["attempts"] == 1,
+        )
         report.check("restarted leader follows without dispatching")
 
         current.command("deploy", definition("service", LOOP, kind="service"))
@@ -319,8 +323,10 @@ def main():
         current.wait(lambda: live_vmms() == 1, 60)
         assert after["instance"]["id"] != before["instance"]["id"]
         rejoin(old, current)
-        assert live_vmms() == 1
-        report.check("rollout survives leader loss with one candidate and old removed")
+        report.check(
+            "rollout survives leader loss with one candidate and old removed",
+            live_vmms() == 1,
+        )
 
         # The candidate has been ready for part of `min_healthy_ms` when its
         # leader dies, and the next leader counts on from there.
@@ -843,8 +849,10 @@ def main():
         rejoin(old, current)
         current.command("deploy", web("two"), timeout=300)
         current.wait(lambda: fetch_ready(public) == b"two\n", 120)
-        assert fetch_ready(port) == b"two\n"
-        report.check("published service keeps serving and proxy follows the new leader")
+        report.check(
+            "published service keeps serving and proxy follows the new leader",
+            fetch_ready(port) == b"two\n",
+        )
 
         # The worker's heartbeats keep a write pending on the leader while the
         # others stand still.
@@ -860,8 +868,10 @@ def main():
         assert exited == TEMPORARY_FAILURE, exited
         current = leader(excluding=old)
         rejoin(old, current)
-        assert fetch_ready(public) == b"two\n"
-        report.check("a leader whose write went unanswered exits and follows again")
+        report.check(
+            "a leader whose write went unanswered exits and follows again",
+            fetch_ready(public) == b"two\n",
+        )
 
         for workload in current.json("workload", "ls"):
             current.command("workload", "rm", workload["id"])

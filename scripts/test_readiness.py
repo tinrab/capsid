@@ -273,9 +273,9 @@ def main():
         session.wait(lambda: ready(name, False))
         start = time.monotonic()
         session.command("workload", "rm", "slow")
-        assert time.monotonic() - start < 8
         report.check(
-            "a deploy ends once its replica is ready, and deploying it again changes nothing"
+            "a deploy ends once its replica is ready, and deploying it again changes nothing",
+            time.monotonic() - start < 8,
         )
         report.succeed()
 

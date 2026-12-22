@@ -113,8 +113,7 @@ def main():
         report.check("rotation reseals keys and values that still open")
 
         session.command("registry", "logout", registry.authority)
-        assert session.json("registry", "ls") == []
-        report.check("logout forgets the login")
+        report.check("logout forgets the login", session.json("registry", "ls") == [])
         report.succeed()
 
 

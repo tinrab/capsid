@@ -145,8 +145,10 @@ def main():
         assert "belongs to a replica" in refused.stderr, refused.stderr
         session.command("--json", "scale", "db", "--replicas", "2")
         live = ready("db", 2)
-        assert read(live[1], "/data/marker") == "kept"
-        report.check("volumes outlive scale down and return with their ordinal")
+        report.check(
+            "volumes outlive scale down and return with their ordinal",
+            read(live[1], "/data/marker") == "kept",
+        )
 
         updated = session.json("deploy", manifest("db", value="two"), timeout=300)
         revision = updated["workload"]["revision"]
@@ -161,8 +163,10 @@ def main():
         ]
         assert preparing and preparing[0] == 1, preparing
         live = ready("db", 2)
-        assert read(live[1], "/data/marker") == "kept"
-        report.check("an update replaces the highest ordinal first and keeps its data")
+        report.check(
+            "an update replaces the highest ordinal first and keeps its data",
+            read(live[1], "/data/marker") == "kept",
+        )
 
         session.command("workload", "rm", "db", timeout=300)
         assert {v["state"]["kind"] for v in volumes().values()} == {"ready"}
@@ -208,8 +212,10 @@ def main():
         for ordinal in (0, 1):
             assert read(live[ordinal], "/data/marker") == "warm"
             assert owned[f"copy-data-{ordinal}"]["owner"]["ordinal"] == ordinal
-        assert replicas("src")[0]["instance"]["id"] == source
-        report.check("a replica checkpoint seeds the replicas of another workload")
+        report.check(
+            "a replica checkpoint seeds the replicas of another workload",
+            replicas("src")[0]["instance"]["id"] == source,
+        )
 
         session.command("workload", "rm", "copy", "--volumes", "--yes", timeout=300)
         session.command("checkpoint", "rm", "warm", timeout=300)

@@ -233,9 +233,9 @@ def main():
             lambda: any(r["replica"].get("blocked") for r in inspect()["replicas"]),
             timeout=90,
         )
-        assert not any(r["instance"] for r in inspect()["replicas"])
         report.check(
-            "published cluster service waits for a worker with direct ingress without binding an application"
+            "published cluster service waits for a worker with direct ingress without binding an application",
+            not any(r["instance"] for r in inspect()["replicas"]),
         )
         cluster.stop(0)
         start_agent(0)
@@ -270,11 +270,9 @@ def main():
                 f"echo {instance['worker']} > /tmp/www/data",
             )
         session.wait(lambda: len(publisher()["targets"]) == 2, timeout=90)
-        assert {fetch(port) for _ in range(8)} == {
-            (node + "\n").encode() for node in ids
-        }
         report.check(
-            "manual scale spreads two remote replicas behind one stable round robin listener"
+            "manual scale spreads two remote replicas behind one stable round robin listener",
+            {fetch(port) for _ in range(8)} == {(node + "\n").encode() for node in ids},
         )
         grant = root / "proxy-grant.json"
         session.command("cluster", "token", "--role", "proxy", "--output", grant)
@@ -309,11 +307,10 @@ def main():
                 return None
 
         session.wait(proxy_response, timeout=90)
-        assert {proxy_response() for _ in range(8)} == {
-            (node + "\n").encode() for node in ids
-        }
         report.check(
-            "enrolled proxy on a distinct loopback address routes to both workers using mtls"
+            "enrolled proxy on a distinct loopback address routes to both workers using mtls",
+            {proxy_response() for _ in range(8)}
+            == {(node + "\n").encode() for node in ids},
         )
         response = new_stream()
         vmms = [snapshot(i)["runtime"]["process"] for i in current]
@@ -424,9 +421,9 @@ def main():
             timeout=120,
         )
         session.wait(lambda: len(publisher()["targets"]) == 1, timeout=120)
-        assert publisher()["process"] == producer
         report.check(
-            "rolling revision replacement advances routes preserves captured old streams and keeps the listener"
+            "rolling revision replacement advances routes preserves captured old streams and keeps the listener",
+            publisher()["process"] == producer,
         )
         session.command("scale", "web", "--replicas", 0, "-d")
         session.wait(lambda: not publisher()["targets"], timeout=90)

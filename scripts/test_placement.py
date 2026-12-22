@@ -188,16 +188,20 @@ def main():
             1,
             '[placement.labels]\npool = "x"\n[placement.tolerate]\npool = "x"',
         )
-        assert session.wait(lambda: running("dedicated", 1), timeout=300) == [nodes[2]]
-        report.check("only tolerating work lands on the tainted worker")
+        report.check(
+            "only tolerating work lands on the tainted worker",
+            session.wait(lambda: running("dedicated", 1), timeout=300) == [nodes[2]],
+        )
 
         deploy(
             "preferred",
             1,
             '[[placement.prefer]]\nweight = 50\n[placement.prefer.labels]\nzone = "b"',
         )
-        assert session.wait(lambda: running("preferred", 1), timeout=300) == [nodes[1]]
-        report.check("a preferred label wins while it has room")
+        report.check(
+            "a preferred label wins while it has room",
+            session.wait(lambda: running("preferred", 1), timeout=300) == [nodes[1]],
+        )
 
         deploy(
             "apart",
@@ -205,8 +209,10 @@ def main():
             'avoid = ["preferred"]\n[[placement.prefer]]\nweight = 100\n'
             '[placement.prefer.labels]\nzone = "b"',
         )
-        assert session.wait(lambda: running("apart", 1), timeout=300) == [nodes[0]]
-        report.check("avoid keeps two workloads apart over a preference")
+        report.check(
+            "avoid keeps two workloads apart over a preference",
+            session.wait(lambda: running("apart", 1), timeout=300) == [nodes[0]],
+        )
 
         # The pool worker has four CPUs: `dedicated` holds one and `batch`
         # the other three, so `urgent` needs a preemption.

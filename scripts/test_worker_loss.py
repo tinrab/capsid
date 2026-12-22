@@ -162,9 +162,9 @@ def main():
             "cluster", "forget", nodes[0], "--yes", "--request-id", lost["request_id"]
         )
         listed = session.json("cluster", "nodes")
-        assert next(node for node in listed if node["id"] == nodes[0])["lost"]
         report.check(
-            "forget records the worker as lost with its executions and volumes"
+            "forget records the worker as lost with its executions and volumes",
+            next(node for node in listed if node["id"] == nodes[0])["lost"],
         )
 
         def held_back():

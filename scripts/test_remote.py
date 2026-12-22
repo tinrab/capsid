@@ -187,9 +187,9 @@ def main():
             "--ssh-config",
             fixture.client_config,
         )
-        assert json.loads(command("--context", "quoted", "--json", "ps").stdout) == []
         report.check(
-            "remote helper executes a literal quoted executable path through the actual login shell"
+            "remote helper executes a literal quoted executable path through the actual login shell",
+            json.loads(command("--context", "quoted", "--json", "ps").stdout) == [],
         )
 
         with ThreadPoolExecutor(max_workers=4) as pool:
@@ -205,11 +205,10 @@ def main():
                     range(8),
                 )
             )
-        assert (
-            len(json.loads(command("--json", "context", "ls").stdout)["contexts"]) == 12
-        )
         report.check(
-            "concurrent cli context updates preserve all entries and private file permissions"
+            "concurrent cli context updates preserve all entries and private file permissions",
+            len(json.loads(command("--json", "context", "ls").stdout)["contexts"])
+            == 12,
         )
 
         assert remote("ssh", "--", "printf host-session").stdout == "host-session"
@@ -311,9 +310,9 @@ def main():
         streamed = remote(
             "exec", "-i", "remote", "--", "/bin/busybox", "cat", input=payload
         )
-        assert streamed.stdout == payload
         report.check(
-            "binary stdin stdout http upgrade preserves backpressure and eof over ssh"
+            "binary stdin stdout http upgrade preserves backpressure and eof over ssh",
+            streamed.stdout == payload,
         )
 
         master, slave = pty.openpty()
@@ -515,12 +514,10 @@ def main():
         )
         node.crash_daemon()
         node.start()
-        assert (
-            json.loads(remote("--json", "inspect", "remote").stdout)["attempt"]
-            == live["attempt"]
-        )
         report.check(
-            "active remote context and explicit local socket remain distinct across controller restart"
+            "active remote context and explicit local socket remain distinct across controller restart",
+            json.loads(remote("--json", "inspect", "remote").stdout)["attempt"]
+            == live["attempt"],
         )
 
         # A new CLI must authenticate again and reject a changed host key.
@@ -529,23 +526,19 @@ def main():
         assert "HOST IDENTIFICATION HAS CHANGED" in rejected.stderr
         assert node.inspect("remote")["attempt"] == live["attempt"]
         fixture.trust_host()
-        assert (
-            json.loads(remote("--json", "inspect", "remote").stdout)["attempt"]
-            == live["attempt"]
-        )
         report.check(
-            "changed host keys fail verification without fallback or workload restart"
+            "changed host keys fail verification without fallback or workload restart",
+            json.loads(remote("--json", "inspect", "remote").stdout)["attempt"]
+            == live["attempt"],
         )
 
         fixture.authorized.write_text("")
         denied = remote("--json", "ps", expected=FAILURE)
         assert "Permission denied" in denied.stderr
         fixture.authorized.write_bytes(fixture.key.with_suffix(".pub").read_bytes())
-        assert (
-            json.loads(remote("--json", "ps").stdout)[0]["attempt"] == live["attempt"]
-        )
         report.check(
-            "failed ssh authentication does not fall back to active or local daemon"
+            "failed ssh authentication does not fall back to active or local daemon",
+            json.loads(remote("--json", "ps").stdout)[0]["attempt"] == live["attempt"],
         )
 
         # The same process identity lacks permission; rootless sshd uses this account.

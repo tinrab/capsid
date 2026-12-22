@@ -109,8 +109,8 @@ class Lab:
     def save(self):
         self.report.save()
 
-    def check(self, name):
-        self.report.check(name, save=True)
+    def check(self, name, condition=True):
+        self.report.check(name, condition, save=True)
 
     def wait(self, predicate, timeout=90, observe=True):
         def observed():
@@ -194,9 +194,9 @@ class Lab:
             assert json.loads(body)["failure"] == "invalid_input", body
         finally:
             rejected.close()
-        assert self.session.json("job-group", "ls") == []
         self.check(
-            "invalid group concurrency is rejected at the api before creating a group"
+            "invalid group concurrency is rejected at the api before creating a group",
+            self.session.json("job-group", "ls") == [],
         )
 
     def online(self):
@@ -441,12 +441,10 @@ def qualify_batch(lab):
         request=replay["request"],
         timeout_ms=replay["timeout_ms"],
     )
-    assert (
-        repeated["workload"]["id"] == replay["workload"]
-        and repeated["job_submission"]["id"] == replay["run"]
-    )
     lab.check(
-        "controller restart preserves queue slots attempts and original submission receipts"
+        "controller restart preserves queue slots attempts and original submission receipts",
+        repeated["workload"]["id"] == replay["workload"]
+        and repeated["job_submission"]["id"] == replay["run"],
     )
     for member in resumed["members"]:
         if member["admitted"]:

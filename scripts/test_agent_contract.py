@@ -181,8 +181,10 @@ def main():
         assert category("rm", "-r", "box", "/") == "invalid_input"
         fs("rm", "box", "-f", "/work/absent")
         fs("rm", "box", "-r", "/work/notes")
-        assert category("stat", "box", "/work/notes") == "not_found"
-        report.check("fs refusals name their category")
+        report.check(
+            "fs refusals name their category",
+            category("stat", "box", "/work/notes") == "not_found",
+        )
 
         session.command(
             "exec", "box", "--", "/bin/busybox", "ln", "-s", "../../../..", "/work/up"
@@ -191,12 +193,16 @@ def main():
         assert link["kind"] == "symlink", link
         assert fs("cat", "box", "/work/up/work/kept.txt").stdout == "short"
         fs("rm", "-r", "box", "/work/up")
-        assert fs("cat", "box", "/work/kept.txt").stdout == "short"
-        report.check("fs resolves symlinks inside the sandbox")
+        report.check(
+            "fs resolves symlinks inside the sandbox",
+            fs("cat", "box", "/work/kept.txt").stdout == "short",
+        )
 
         session.command("stop", "box")
-        assert category("stat", "box", "/") == "conflict"
-        report.check("fs on a stopped sandbox is a conflict")
+        report.check(
+            "fs on a stopped sandbox is a conflict",
+            category("stat", "box", "/") == "conflict",
+        )
 
         with (report.directory / "mcp.log").open("wb") as log:
             mcp = Mcp(session, log)
@@ -302,8 +308,10 @@ def mcp_session(mcp, report):
         read = mcp.answer("fs_read", sandbox=name, path="/work/plan.txt")
         assert read["content"] == "first", (name, read)
         mcp.answer("sandbox_remove", sandbox=name)
-    assert mcp.answer("fs_read", sandbox="agent", path="/work/plan.txt")["end"]
-    report.check("MCP forks a running sandbox and keeps it running")
+    report.check(
+        "MCP forks a running sandbox and keeps it running",
+        mcp.answer("fs_read", sandbox="agent", path="/work/plan.txt")["end"],
+    )
 
     mcp.answer("checkpoint_remove", checkpoint=captured["id"])
     mcp.answer("sandbox_remove", sandbox="agent")

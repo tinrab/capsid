@@ -57,7 +57,9 @@ def recovery_and_cancel(lab):
         for member in current["members"]
         if member["admitted"]
     }
-    lab.check("worker_daemon_restart_preserves_live_vms_attempts_and_group_slots")
+    lab.check(
+        "a worker daemon restart keeps running VMs, their attempts, and the slots of the group"
+    )
 
     with lab.network.worker_partition(0):
         lab.wait(lambda: lab.inspect(group)["progress"] == "unknown", timeout=60)
@@ -105,7 +107,7 @@ def recovery_and_cancel(lab):
             assert current["run"]["attempts"] == 1
             assert process(lab.monitor.seen[member["attempt"]])
         lab.check(
-            "partition_retains_unknown_live_attempts_while_healthy_worker_dispatches_queued_work"
+            "a partitioned worker keeps its unknown attempts while a healthy one starts queued jobs"
         )
         never_started = {
             member["workload"]
@@ -156,7 +158,7 @@ def recovery_and_cancel(lab):
     assert all(not process(lab.monitor.seen[member["attempt"]]) for member in lost)
     lab.session.execute("--json", "job-group", "wait", group, expected=130)
     lab.check(
-        "cancellation_survives_controller_restart_and_waits_for_partitioned_live_vms"
+        "a cancellation survives a controller restart and waits for the VMs of a partitioned worker"
     )
     target = lab.output / "cancelled-result"
     lab.session.command("cp", f"{lost[0]['instance']}:/tmp/result", target)
@@ -189,7 +191,7 @@ def recovery_and_cancel(lab):
         "result": cancelled,
     }
     lab.check(
-        "retained_cancelled_files_and_old_receipts_survive_removal_and_name_reuse"
+        "the files of a cancelled job and old receipts survive a removal and a reused name"
     )
 
 
@@ -256,7 +258,7 @@ def retries_and_timeouts(lab):
     lab.report["retry"] = timed
     remove(lab, group)
     lab.check(
-        "known_failure_retry_explicit_rerun_and_timeout_obey_one_slot_and_original_receipts"
+        "a retry, a rerun, and a timeout keep to one slot and to the original receipts"
     )
 
 
@@ -311,7 +313,7 @@ def restore_unknown(lab):
     lab.report["unknown_recovery"] = result
     remove(lab, group)
     lab.check(
-        "reconnected_unknown_attempt_is_not_retried_and_its_known_exit_releases_the_next_job"
+        "an unknown attempt that reconnects isn't retried, and its exit lets the next job start"
     )
 
 
@@ -352,7 +354,7 @@ def move_off_lost_worker(lab):
     lab.wait(lambda: lab.inspect(group)["progress"] == "succeeded", timeout=120)
     lab.report["moved"] = lab.inspect(group)
     remove(lab, group)
-    lab.check("a_retrying_job_moves_off_a_lost_worker_that_later_stops_the_old_one")
+    lab.check("a retrying job moves off a lost worker, which later stops the old one")
 
 
 def repeated_batches(lab):
@@ -444,7 +446,7 @@ def repeated_batches(lab):
         )
     lab.report["resource_deltas"] = deltas
     lab.check(
-        "competing_groups_complete_repeated_batches_and_release_all_owned_application_processes"
+        "competing groups finish repeated batches and leave no application process behind"
     )
 
 
@@ -520,5 +522,5 @@ def receipt_limits(lab):
         "retained_receipts": count,
     }
     lab.check(
-        "ordinary_member_receipts_remain_bounded_and_saturation_cannot_block_group_cleanup"
+        "the receipts of a member stay bounded, and a full set can't block the cleanup of its group"
     )

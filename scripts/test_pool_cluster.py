@@ -155,8 +155,10 @@ def main():
         settled(2)
         assert min(ready) >= 1, ready
         second = claim()
-        assert shell(second, "echo $REVISION").strip() == "two"
-        report.check("a deploy replaces waiting members one at a time")
+        report.check(
+            "a deploy replaces waiting members one at a time",
+            shell(second, "echo $REVISION").strip() == "two",
+        )
         kept = settled(2, 1)
         session.json(
             *("pool", "deploy", "--recreate"),

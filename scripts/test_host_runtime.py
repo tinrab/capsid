@@ -217,8 +217,10 @@ def main():
         )
         session.command(*dev, "stop", "web")
         session.command(*dev, "start", "web")
-        assert session.wait(lambda: fetch(port) == b"second\n", 30)
-        report.check("logs, exec, cp, stop, and start work and keep the files")
+        report.check(
+            "logs, exec, cp, stop, and start work and keep the files",
+            session.wait(lambda: fetch(port) == b"second\n", 30),
+        )
 
         instance = session.json(*dev, "inspect", "web")["id"]
         session.command(*dev, "stop", "web")

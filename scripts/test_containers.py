@@ -208,8 +208,10 @@ def main():
             server,
         )
         session.wait(lambda: observed(session, "web") == "running", timeout=60)
-        assert session.wait(lambda: fetch(endpoint), timeout=30).strip() == "served"
-        report.check("a published port reaches the container")
+        report.check(
+            "a published port reaches the container",
+            session.wait(lambda: fetch(endpoint), timeout=30).strip() == "served",
+        )
 
         listed = session.command("ps")
         assert any(
@@ -292,19 +294,19 @@ def main():
                     look,
                 )
                 assert result.stdout.split() == ["kept", "only", "gone"], result
-            assert (
+            report.check(
+                "a committed sandbox runs in gVisor and in a VM",
                 session.command("exec", "web", "--", "cat", "/kept.txt").strip()
-                == "kept"
+                == "kept",
             )
-            report.check("a committed sandbox runs in gVisor and in a VM")
 
         session.crash_daemon()
         session.start()
         session.wait(lambda: observed(session, "web") == "running", timeout=60)
-        assert (
-            session.command("exec", "web", "--", "cat", "/kept.txt").strip() == "kept"
+        report.check(
+            "a restarted daemon adopts a running container",
+            session.command("exec", "web", "--", "cat", "/kept.txt").strip() == "kept",
         )
-        report.check("a restarted daemon adopts a running container")
 
         attempt = session.inspect("web")["attempt"]
         status = json.loads(

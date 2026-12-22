@@ -304,8 +304,10 @@ def bring_up(mesh):
     assert reserved["memory_mib"] >= 64, reserved
     mesh.report.check("a worker reports the memory its peer network takes")
     mesh.start_worker(mesh.client, "client")
-    assert listening(f"127.0.0.1:{mesh.worker.port}") != mesh.relayed
-    mesh.report.check("workers enroll and stay online over libp2p")
+    mesh.report.check(
+        "workers enroll and stay online over libp2p",
+        listening(f"127.0.0.1:{mesh.worker.port}") != mesh.relayed,
+    )
 
     for role in (mesh.proxy, mesh.service_proxy):
         mesh.enroll(role)
@@ -538,8 +540,10 @@ def replace_peer(mesh, service):
         raise AssertionError("the old peer still reaches the controller")
     except RuntimeError as error:
         assert refusal in str(error), error
-    assert not role.sockets()
-    mesh.report.check("replacing a peer ends its streams and refuses its connections")
+    mesh.report.check(
+        "replacing a peer ends its streams and refuses its connections",
+        not role.sockets(),
+    )
 
     # The proxies know the new peer without an address, so it dials them.
     config = json.loads(role.config.read_bytes())

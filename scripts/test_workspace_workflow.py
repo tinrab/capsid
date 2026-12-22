@@ -179,9 +179,9 @@ def main():
             )
         )
         reader = attach("parent")
-        assert execute("parent", "cat", "/workspaces/alpha/result") == "first"
         report.check(
-            "a workspace given to `run` is mounted before the application's first write"
+            "a workspace given to `run` is mounted before the application's first write",
+            execute("parent", "cat", "/workspaces/alpha/result") == "first",
         )
         execute(
             "parent",
@@ -311,9 +311,9 @@ def main():
             "/workspaces/replacement/result",
             "replacement",
         )
-        assert execute("parent", "cat", "/workspaces/alpha/result") == "replacement"
         report.check(
-            "a revoked writer that still runs is cut off before another may write"
+            "a revoked writer that still runs is cut off before another may write",
+            execute("parent", "cat", "/workspaces/alpha/result") == "replacement",
         )
         stop("storage")
         session.command("start", "storage")
@@ -327,8 +327,10 @@ def main():
             "/workspaces/replacement/result",
             "retained",
         )
-        assert execute("parent", "cat", "/workspaces/alpha/result") == "retained"
-        report.check("files and mounts come back after the storage sandbox restarts")
+        report.check(
+            "files and mounts come back after the storage sandbox restarts",
+            execute("parent", "cat", "/workspaces/alpha/result") == "retained",
+        )
         stop("parent")
         stop("storage")
         session.command("start", "parent", expected=FAILURE, timeout=90)
@@ -344,9 +346,9 @@ def main():
         session.command("start", "storage")
         session.command("start", "parent")
         reader = wait_mount(reader, fresh=reader["execution"]["id"])
-        assert execute("parent", "cat", "/state/boot-read") == "retained"
         report.check(
-            "a start without storage fails at its deadline before the application runs"
+            "a start without storage fails at its deadline before the application runs",
+            execute("parent", "cat", "/state/boot-read") == "retained",
         )
         stop("child")
         session.command("rm", "child")
@@ -433,12 +435,10 @@ def main():
             replay.close()
         session.command("start", "storage")
         reader = wait_mount(reader, fresh=reader["execution"]["id"])
-        assert (
-            execute("parent", "cat", "/workspaces/alpha/job-result")
-            == "job-first-write"
-        )
         report.check(
-            "a client removed while it waits for its mount never starts, and a replayed creation doesn't bring it back"
+            "a client removed while it waits for its mount never starts, and a replayed creation doesn't bring it back",
+            execute("parent", "cat", "/workspaces/alpha/job-result")
+            == "job-first-write",
         )
         detach(reader)
         stop("parent")

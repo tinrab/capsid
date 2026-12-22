@@ -72,8 +72,10 @@ def checks(storage, parent, child, report):
     execute(child, "/bin/workspace-probe publish /mnt/alpha/result first")
     assert execute(parent, "cat /mnt/alpha/result") == "first"
     execute(child, "/bin/workspace-probe publish /mnt/alpha/result second")
-    assert execute(parent, "cat /mnt/alpha/result") == "second"
-    report.check("a reader sees each file that the writer replaces")
+    report.check(
+        "a reader sees each file that the writer replaces",
+        execute(parent, "cat /mnt/alpha/result") == "second",
+    )
     execute(parent, "echo forbidden > /mnt/alpha/forbidden", success=False)
     execute(
         child,
@@ -187,8 +189,10 @@ def main():
         recovered = grant(storage, workspace, parent, "read_only")
         rpc(storage, {"kind": "grant", "grant": recovered})
         mount(report, parent, storage, 2403, recovered, target="/mnt/recovered")
-        assert execute(parent, "cat /mnt/recovered/result") == "retained"
-        report.check("another storage VM serves the files on the same disk")
+        report.check(
+            "another storage VM serves the files on the same disk",
+            execute(parent, "cat /mnt/recovered/result") == "retained",
+        )
         rpc(storage, {"kind": "revoke", "grant": recovered})
         rpc(storage, {**create, "kind": "delete"}, lose_response=True)
         assert rpc(storage, {**create, "kind": "delete"})["state"] == "removed"

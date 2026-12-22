@@ -199,9 +199,9 @@ class WorkspaceFaults:
             attached["id"],
             grant,
         )
-        assert self.execute("parent", "cat", "/workspaces/alpha/result") == "first"
         self.report.check(
-            "a crash of the controller during a mount keeps the three VMs, and the old grant is refused"
+            "a crash of the controller during a mount keeps the three VMs, and the old grant is refused",
+            self.execute("parent", "cat", "/workspaces/alpha/result") == "first",
         )
 
         grant = attached["execution"]["id"]
@@ -399,12 +399,12 @@ class WorkspaceFaults:
             self.release(flag)
             writer = self.mounted(writer, fresh=grant)
             assert self.execute("parent", "cat", "/workspaces/alpha/result") == "first"
-        assert all(
-            self.session.inspect(name)["attempt"] == attempt
-            for name, attempt in attempts.items()
-        )
         self.report.check(
-            "after its helper is killed, a mount fails without exposing the directory below, and comes back"
+            "after its helper is killed, a mount fails without exposing the directory below, and comes back",
+            all(
+                self.session.inspect(name)["attempt"] == attempt
+                for name, attempt in attempts.items()
+            ),
         )
         return reader, writer
 
@@ -821,9 +821,9 @@ class WorkspaceFaults:
         evidence["reader_reopens"] = len(reads)
         evidence["read_generations"] = sorted(set(reads))
         evidence["parent_attempts"] = [old_parent["attempt"], new_parent["attempt"]]
-        assert self.execute("parent", "cat", "/workspaces/alpha/result") == "first"
         self.report.check(
-            "inspect, detach, revoke, and stop finish while files are being written"
+            "inspect, detach, revoke, and stop finish while files are being written",
+            self.execute("parent", "cat", "/workspaces/alpha/result") == "first",
         )
         return reader, writer
 

@@ -278,8 +278,10 @@ def main():
         if jailed():
             lab.replaced("interface")
             lab.replaced("table")
-        assert table("foreign_keep") == kept
-        report.check("other rules and counters of the host stay as they were")
+        report.check(
+            "other rules and counters of the host stay as they were",
+            table("foreign_keep") == kept,
+        )
         report.succeed()
 
 

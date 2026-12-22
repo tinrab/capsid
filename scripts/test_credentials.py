@@ -196,8 +196,10 @@ def main():
             ),
             60,
         )
-        assert session.json("issuer", "ls") == []
-        report.check("removing the sandbox drops its user and frees the issuer")
+        report.check(
+            "removing the sandbox drops its user and frees the issuer",
+            session.json("issuer", "ls") == [],
+        )
 
         remove("db")
         report.succeed()

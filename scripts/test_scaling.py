@@ -244,9 +244,9 @@ def main():
             connection.close()
         clients.clear()
         session.wait(lambda: settled(0), timeout=20)
-        assert session.json("ps") == []
         report.check(
-            "after a daemon crash, scaling to zero keeps its drain deadline and its publisher, then removes every VM"
+            "after a daemon crash, scaling to zero keeps its drain deadline and its publisher, then removes every VM",
+            session.json("ps") == [],
         )
 
         registry.selected = registry.other
@@ -352,8 +352,9 @@ def main():
 
         session.command("workload", "rm", "web")
         session.wait(lambda: terminal(root, ["attempts", "publishers"]), timeout=20)
-        assert session.json("ps") == []
-        report.check("removing the workload ends every process it had")
+        report.check(
+            "removing the workload ends every process it had", session.json("ps") == []
+        )
         report.succeed()
 
 

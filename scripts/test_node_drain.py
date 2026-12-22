@@ -145,9 +145,9 @@ def main():
             lambda: workload("waiting")["replicas"][0]["replica"].get("blocked"),
             timeout=90,
         )
-        assert workload("waiting")["instance"] is None
         report.check(
-            "drain disables explicit and scheduled admission and exposes retained volume and instance"
+            "drain disables explicit and scheduled admission and exposes retained volume and instance",
+            workload("waiting")["instance"] is None,
         )
 
         session.crash_daemon()

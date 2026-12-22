@@ -188,8 +188,10 @@ def main():
         report.check("a run reads a secret the team shares")
 
         shell("echo result > /work/out/result.txt", "--out", "out/")
-        assert (tree / "out" / "result.txt").read_text() == "result\n"
-        report.check("a run writes an output that downloads into the tree")
+        report.check(
+            "a run writes an output that downloads into the tree",
+            (tree / "out" / "result.txt").read_text() == "result\n",
+        )
 
         fanned = dev(
             "run", *box, "--each", "inputs/*.txt", "--concurrency", "4", "--out", "results/",

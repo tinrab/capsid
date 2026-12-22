@@ -296,12 +296,10 @@ def main():
         }
         assert final_fds <= initial_fds + 2, report["agent_descriptors"]
         stale = {**mount_binding(writer), "grant": identity()}
-        assert (
-            child.request({"kind": "workspace_mount", "binding": stale})["kind"]
-            == "error"
-        )
         report.check(
-            "mounting again and again leaks no descriptor, and an old generation is refused"
+            "mounting again and again leaks no descriptor, and an old generation is refused",
+            child.request({"kind": "workspace_mount", "binding": stale})["kind"]
+            == "error",
         )
         for guest in (storage, parent, child):
             stop_guest(guest)

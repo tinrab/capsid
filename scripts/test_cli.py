@@ -40,8 +40,10 @@ def main():
 
         session.start()
         session.import_image(args.app, "fixture")
-        assert socket_path.stat().st_mode & 0o777 == 0o600
-        report.check("only the daemon's user reaches the API socket")
+        report.check(
+            "only the daemon's user reaches the API socket",
+            socket_path.stat().st_mode & 0o777 == 0o600,
+        )
         command(*running("hello"))
         first = inspect("hello")
         wait(lambda: inspect("hello")["observed"].get("application_ready", False))
@@ -66,10 +68,11 @@ def main():
             assert follower.wait(timeout=5) == 0
         finally:
             stop(follower)
-        assert (
-            command("exec", "hello", "--", "echo", "still-running") == "still-running\n"
+        report.check(
+            "a follower of the logs leaves the sandbox running",
+            command("exec", "hello", "--", "echo", "still-running")
+            == "still-running\n",
         )
-        report.check("a follower of the logs leaves the sandbox running")
 
         # Drop a creation response by killing the CLI once the instance exists,
         # then retry it through the CLI using the same request identity.
@@ -178,8 +181,10 @@ def main():
                 else None
             )
         )
-        assert unknown["attempt"] == crashed["attempt"]
-        report.check("a VMM that is killed leaves an unknown sandbox, not a new one")
+        report.check(
+            "a VMM that is killed leaves an unknown sandbox, not a new one",
+            unknown["attempt"] == crashed["attempt"],
+        )
 
         for name in ("hello", "lost"):
             command("stop", name)

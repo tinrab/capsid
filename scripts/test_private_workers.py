@@ -213,8 +213,10 @@ def outages(lab):
         assert lab.query() == (200, ROW)
     session.start()
     lab.answers()
-    assert not lab.call({**lab.request, "attempt": str(uuid.uuid4())})
-    lab.report.check("private connections open while no controller answers")
+    lab.report.check(
+        "private connections open while no controller answers",
+        not lab.call({**lab.request, "attempt": str(uuid.uuid4())}),
+    )
 
     def same_database():
         lab.answers()
@@ -374,16 +376,19 @@ def wake(lab):
     get("stranger", "data", "-T", "5", expected=1)
     time.sleep(2)
     lab.report.check("a caller without access does not wake a service", asleep())
-    assert get("friend", "data") == "v1\n"
-    lab.report.check("a private call waits for the replica that it wakes")
+    lab.report.check(
+        "a private call waits for the replica that it wakes",
+        get("friend", "data") == "v1\n",
+    )
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
         # It takes longer than the window for scaling down.
         slow = pool.submit(get, "friend", "cgi-bin/slow")
         while not slow.done():
             assert web()["workload"]["desired_replicas"] == 1 or slow.done()
             time.sleep(0.5)
-        assert slow.result() == "slow\n"
-        lab.report.check("an open private call keeps the service up")
+        lab.report.check(
+            "an open private call keeps the service up", slow.result() == "slow\n"
+        )
         slow = pool.submit(get, "friend", "cgi-bin/slow")
         time.sleep(1)
         deploy("v2")
@@ -391,8 +396,9 @@ def wake(lab):
     session.wait(lambda: get("friend", "data") == "v2\n", 90)
     lab.report.check("an update waits for the private calls of the old replica")
     session.wait(asleep, 90)
-    assert get("friend", "data") == "v2\n"
-    lab.report.check("the service returns to zero and wakes again")
+    lab.report.check(
+        "the service returns to zero and wakes again", get("friend", "data") == "v2\n"
+    )
     session.command("workload", "rm", "web")
 
 

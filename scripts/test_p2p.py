@@ -332,8 +332,7 @@ def main():
         direct(peers)
         through_relay(peers)
         peers.run("a", "revoke", peers.ids["b"])
-        assert peers.request("a", "b") is None
-        report.check("a revoked peer gets no answer")
+        report.check("a revoked peer gets no answer", peers.request("a", "b") is None)
         report.succeed()
 
 

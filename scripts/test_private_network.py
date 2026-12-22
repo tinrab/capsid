@@ -143,8 +143,10 @@ def database(lab):
     session, guests = lab.session, lab.guests
     isolated = guests.idle("isolated", network=None)
     machine = vm_directory(lab.root, isolated["attempt"]) / "config.json"
-    assert "network-interfaces" not in json.loads(machine.read_bytes())
-    lab.report.check("a VM without networks has no interface")
+    lab.report.check(
+        "a VM without networks has no interface",
+        "network-interfaces" not in json.loads(machine.read_bytes()),
+    )
     db = guests.database()
     assert db["spec"].get("published_ports", []) == []
     lab.api = guests.program(
@@ -160,8 +162,9 @@ def database(lab):
         *("exec", "db", "--", "psql", "-U", "capsid", "-At"),
         *("-c", "SELECT id FROM records"),
     )
-    assert rows == ROW
-    lab.report.check("a server writes and reads a private database by its name")
+    lab.report.check(
+        "a server writes and reads a private database by its name", rows == ROW
+    )
     guests.set_ready(False)
     guests.refused("api", "query", f"{lab.address}:5432")
     guests.set_ready(True)
@@ -173,8 +176,10 @@ def policy(lab):
     session, guests, address = lab.session, lab.guests, lab.address
     assert guests.probe("api", "query", f"{address}:5432") == ROW
     guests.refused("api", "query", f"{address}:5433")
-    assert lab.accepts(lab.api, 5432) and not lab.accepts(lab.api, 5433)
-    lab.report.check("the address of a service takes only the ports a caller may use")
+    lab.report.check(
+        "the address of a service takes only the ports a caller may use",
+        lab.accepts(lab.api, 5432) and not lab.accepts(lab.api, 5433),
+    )
     guests.idle("outsider")
     guests.refused("outsider", "resolve", "db:5432")
     guests.refused("outsider", "query", f"{address}:5432")
@@ -245,8 +250,10 @@ def spoofing(lab):
 
     for address in ("1.1.1.1:80", "169.254.169.254:80", "10.0.0.1:80", f"{GATEWAY}:22"):
         guests.refused("api", "connect", address)
-    assert "default" not in tool("ip", "route")
-    lab.report.check("a private network leads to no internet, metadata, or host")
+    lab.report.check(
+        "a private network leads to no internet, metadata, or host",
+        "default" not in tool("ip", "route"),
+    )
 
     tool("ip", "link", "set", "eth0", "address", "02:fc:00:00:00:03")
     guests.refused("api", "query", f"{lab.address}:5432")
@@ -285,8 +292,10 @@ def replacement(lab):
     session.command("start", "db")
     db = guests.running("db")
     lab.answers()
-    assert guests.probe("api", "resolve", "db:5432").strip() == lab.address
-    lab.report.check("a restarted backend keeps the address of its service")
+    lab.report.check(
+        "a restarted backend keeps the address of its service",
+        guests.probe("api", "resolve", "db:5432").strip() == lab.address,
+    )
 
     caller, backend = guests.member("app", "api"), guests.member("app", "db")
     assert caller["instance"] == api["id"] and caller["active"], caller

@@ -200,8 +200,9 @@ def recovery(lab, instance, launch, port):
     one."""
     session = lab.session
     lab.busybox("net", "sh", "-c", "echo published > /srv/index.html")
-    assert fetch(port) == b"published\n"
-    lab.report.check("a published port and exec work beside egress")
+    lab.report.check(
+        "a published port and exec work beside egress", fetch(port) == b"published\n"
+    )
     before, lease = lab.record(instance, "status"), lab.record(instance, "network")
     session.crash_daemon()
     assert fetch(port) == b"published\n"

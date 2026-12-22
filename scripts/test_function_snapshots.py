@@ -227,8 +227,10 @@ def main():
             120,
         )
         result(send("snap-fragile"), expected=FAILURE)
-        assert result(send("snap-fragile"))
-        report.check("a snapshot whose copy failed is not used again")
+        report.check(
+            "a snapshot whose copy failed is not used again",
+            result(send("snap-fragile")),
+        )
 
         if args.gpu:
             source = result(send("snap-ongpu"))

@@ -136,8 +136,7 @@ def main():
         session.wait(
             lambda: not any(list(path.glob("*.json")) for path in outputs), timeout=60
         )
-        assert newest("weights") == 2
-        report.check("a sandbox that fails publishes nothing")
+        report.check("a sandbox that fails publishes nothing", newest("weights") == 2)
 
         session.command(
             "run", "-d", "--name", "reader", "--runtime", "gvisor", "--memory-mib", "128",

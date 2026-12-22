@@ -189,8 +189,10 @@ def main():
         calls = policy_calls(request_id)
         assert calls == 1, calls
         deploy(web, "--request-id", request_id)
-        assert policy_calls(request_id) == 1
-        report.check("a retry under the same request id calls no hook")
+        report.check(
+            "a retry under the same request id calls no hook",
+            policy_calls(request_id) == 1,
+        )
 
         session.command("--project", PLATFORM, "stop", host(PLATFORM), timeout=120)
         unreachable = deploy(manifest("late", args.image), expected=FAILURE)
