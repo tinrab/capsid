@@ -40,7 +40,7 @@ pub fn connection_sample(
         .collected_at
         .filter(|at| at.reached_by(now) && now < at.after(SAMPLE_MAX_AGE_MS))
         .map(|collected_at| ConnectionSample {
-            process: snapshot.process,
+            process: snapshot.process.process,
             route_generation: snapshot.generation,
             admission: snapshot.admission,
             waiting: snapshot.waiting,

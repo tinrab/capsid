@@ -306,7 +306,7 @@ impl Broker {
         let mut entries = sync::lock(&self.entries);
         let now = Instant::now();
         let mut tickets = Vec::new();
-        let mut bytes = 2usize;
+        let mut bytes = 2_u64;
         // Control tickets are offered first even while data admission is busy.
         for data in [false, true] {
             for entry in entries.values_mut() {

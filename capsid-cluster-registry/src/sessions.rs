@@ -9,7 +9,7 @@ use capsid_database::records;
 use capsid_error::{Error, Result};
 use capsid_identity::{Identity, MemberInfo, PeerDigest};
 use capsid_model::{
-    AgentTag, AttemptId, NodeId, Validate,
+    AgentTag, AttemptId, NodeId,
     cluster::{Role, WorkerSession},
     time::{BootId, UnixMillis},
     versions,

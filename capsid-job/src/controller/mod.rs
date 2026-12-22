@@ -32,22 +32,21 @@ struct Step<'a> {
 }
 
 impl Step<'_> {
-    fn write(&self, store: &mut ControllerStore, state: State, now: UnixMillis) -> Result<()> {
+    fn write(&self, context: &mut Context<'_>, state: State) -> Result<()> {
         let mut next = self.run.clone();
         next.state = state;
-        store.observe_job(self.run, &next, now)?;
+        context.store.observe_job(self.run, &next, context.wall)?;
         Ok(())
     }
 
-    fn stop(&self, store: &mut ControllerStore, attempt: AttemptId) -> Result<()> {
+    fn stop(&self, context: &mut Context<'_>, attempt: AttemptId) -> Result<()> {
         self.write(
-            store,
+            context,
             State::Stopping {
                 attempt,
                 stop: RequestId::internal(),
                 timed_out: false,
             },
-            context.wall,
         )
     }
 
@@ -103,7 +102,7 @@ impl Step<'_> {
             || context.store.manually_stopped(instance)?
             || instance.desired == DesiredState::Absent
         {
-            return self.write(context.store, State::Finished { result }, context.wall);
+            return self.write(context, State::Finished { result });
         }
 
         let mut next = run.clone();
@@ -123,14 +122,13 @@ impl Step<'_> {
         Ok(())
     }
 
-    fn block(&self, store: &mut ControllerStore, plan: &RetryPlan, blocked: Blocked) -> Result<()> {
+    fn block(&self, context: &mut Context<'_>, plan: &RetryPlan, blocked: Blocked) -> Result<()> {
         self.write(
-            store,
+            context,
             State::Retrying {
                 plan: Box::new(plan.clone()),
                 blocked: Some(blocked),
             },
-            context.wall,
         )
     }
 }
@@ -205,7 +203,7 @@ fn poll_workload(context: &mut Context<'_>, workload: &Workload) -> Result<()> {
             }
 
             let attempt = step.instance.attempt;
-            step.write(context.store, State::Preparing { attempt }, context.wall)
+            step.write(context, State::Preparing { attempt })
         }
         State::Preparing { attempt } => prepare(context, &step, *attempt),
         State::Watching {
@@ -235,7 +233,7 @@ fn prepare(context: &mut Context<'_>, step: &Step<'_>, attempt: AttemptId) -> Re
         "job preparation no longer owns its attempt",
     )?;
     if step.stop_requested(context.store)? {
-        return step.stop(context.store, attempt);
+        return step.stop(context, attempt);
     }
 
     let loss = context.store.worker_unavailable(instance.worker)?;
@@ -312,13 +310,12 @@ fn observe_execution(
 
     if let ObservedState::Unknown { reason } = &instance.observed {
         step.write(
-            context.store,
+            context,
             State::Unknown {
                 attempt,
                 reason: reason.clone(),
                 started_at,
             },
-            context.wall,
         )?;
         return Ok(true);
     }
@@ -338,7 +335,7 @@ fn watch(
         "finite job attempt changed outside its managed retry",
     )?;
     if step.replaced || step.stop_requested(context.store)? {
-        return step.stop(context.store, attempt);
+        return step.stop(context, attempt);
     }
 
     if observe_execution(context, step, attempt, started_at)? {
@@ -348,13 +345,12 @@ fn watch(
     if matches!(instance.observed, ObservedState::Stopped { outcome: None }) {
         let reason = "job execution stopped without an observed result; retry requires explicit acknowledgement";
         return step.write(
-            context.store,
+            context,
             State::Unknown {
                 attempt,
                 reason: reason.into(),
                 started_at,
             },
-            context.wall,
         );
     }
 
@@ -364,13 +360,12 @@ fn watch(
         .job_timeout(step.settings.timeout_ms);
     if timeout.is_some_and(|timeout| started_at.after(timeout).reached_by(context.wall)) {
         return step.write(
-            context.store,
+            context,
             State::Stopping {
                 attempt,
                 stop: RequestId::internal(),
                 timed_out: true,
             },
-            context.wall,
         );
     }
     Ok(())
@@ -393,12 +388,11 @@ fn observe_unknown(
 
     if matches!(step.instance.observed, ObservedState::Running { .. }) {
         step.write(
-            context.store,
+            context,
             State::Watching {
                 attempt,
                 started_at,
             },
-            context.wall,
         )?;
     }
     Ok(())
@@ -434,7 +428,7 @@ fn stop_run(
                 stop,
                 timed_out: false,
             };
-            step.write(context.store, state, context.wall)?;
+            step.write(context, state)?;
         }
         return Ok(());
     }
@@ -473,7 +467,7 @@ fn retry(
             stop: plan.stop,
             timed_out: false,
         };
-        return step.write(context.store, state, context.wall);
+        return step.write(context, state);
     }
 
     if !plan.not_before.reached_by(context.wall)
@@ -487,14 +481,14 @@ fn retry(
             .store
             .stop_job(run, instance.id, plan.stop, context.wall)?;
         return step.block(
-            context.store,
+            context,
             plan,
             Blocked::new("previous execution is being stopped", None),
         );
     }
 
     if let Some(reason) = retry_blocker(context, step, workload, plan)? {
-        return step.block(context.store, plan, Blocked::new(&reason, None));
+        return step.block(context, plan, Blocked::new(&reason, None));
     }
 
     if fault::blocked(context.root, "job_retry_ready", plan.start)? {
@@ -503,7 +497,7 @@ fn retry(
 
     let candidates = match placement_candidates(context.root, context.store) {
         Ok(candidates) => candidates,
-        Err(error) => return step.block(context.store, plan, error.blocked()),
+        Err(error) => return step.block(context, plan, error.blocked()),
     };
     match context
         .store
@@ -511,7 +505,7 @@ fn retry(
     {
         Ok(_) => Ok(()),
         Err(error) if error.is_temporary_refusal() => {
-            step.block(context.store, plan, Error::from(error).blocked())
+            step.block(context, plan, Error::from(error).blocked())
         }
         Err(error) => Err(error.into()),
     }

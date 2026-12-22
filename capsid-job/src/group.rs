@@ -6,7 +6,6 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     Instance, ObservedState, WorkloadId,
     job::group::State,
-    time::UnixMillis,
     workload::{Lifecycle, Workload},
 };
 use capsid_store::{Membership, Observation};
@@ -104,7 +103,7 @@ mod tests {
     use capsid_controller::testing;
     use capsid_core::testing::Result;
     use capsid_host::StateRoot;
-    use capsid_model::{RequestId, Valid, job::group::Spec};
+    use capsid_model::{RequestId, Valid, job::group::Spec, time::UnixMillis};
     use capsid_store::testing::valid_name;
 
     use super::*;
