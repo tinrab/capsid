@@ -2,14 +2,13 @@ use std::time::Duration;
 
 use axum::{
     Json,
-    body::{self, Body},
+    body::Body,
     extract::{Path, Query},
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
 use capsid_cluster_protocol::CHUNK_BYTES;
-use capsid_core::units::MIB;
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::blobs::{self, BlobReply, BlobStep, HolderRequest};
 use capsid_host::net;
@@ -26,8 +25,8 @@ use capsid_model::{
 use crate::{
     ApiState,
     access::{Routes, collection, record},
+    body::read_body,
     control::buckets as control,
-    conversion::to_usize,
     kinds,
 };
 
@@ -83,15 +82,7 @@ async fn receive(
         .copied()
         .ok_or_else(|| Error::busy(NO_HOLDERS))?;
     capsid_host::with_deadline(PIECE_TIMEOUT, "bucket upload", async move {
-        let data = body::to_bytes(body, to_usize(PIECE_BYTES, "bucket piece limit")?)
-            .await
-            .map_err(|error| {
-                Error::quota_exceeded(format!(
-                    "a piece of an object exceeds {} MiB",
-                    PIECE_BYTES / MIB
-                ))
-                .with_source(error)
-            })?;
+        let data = read_body(body, PIECE_BYTES, "a piece of an object").await?;
         let _permit = state.session(&state.uploads, "bucket upload")?;
         let holders = state.cluster.blob_holders();
         let mut held = piece.offset;

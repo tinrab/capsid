@@ -1,7 +1,7 @@
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
-    CustomObjectId, ScriptId,
+    CustomObjectId, RequestId, ScriptId,
     access::{Action, Object, ObjectKind, Verb},
     kind::{ApplyObject, CustomObject, Kind, KindSpec, Owned},
 };
@@ -98,6 +98,10 @@ pub(crate) struct Apply {
 
 impl Request for Apply {
     type Reply = CustomObject;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
 
     fn run(self, context: Context<'_>) -> Result<CustomObject> {
         Ok(context.store.apply_custom_object(

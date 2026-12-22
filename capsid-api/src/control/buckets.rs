@@ -115,6 +115,10 @@ pub(crate) struct Put {
 impl Request for Put {
     type Reply = Object;
 
+    fn request_id(&self) -> Option<RequestId> {
+        self.request_id
+    }
+
     fn run(self, context: Context<'_>) -> Result<Object> {
         Ok(context.store.put_object(
             &self.target,
@@ -136,6 +140,10 @@ pub(crate) struct Duplicate {
 
 impl Request for Duplicate {
     type Reply = Object;
+
+    fn request_id(&self) -> Option<RequestId> {
+        self.request_id
+    }
 
     fn run(self, context: Context<'_>) -> Result<Object> {
         Ok(context

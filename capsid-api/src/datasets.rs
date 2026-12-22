@@ -2,11 +2,11 @@ use std::{sync::Arc, time::Duration};
 
 use axum::{
     Json,
-    body::{self, Body},
-    extract::{Path, Query},
+    body::Body,
+    extract::{DefaultBodyLimit, Path, Query},
+    handler::Handler as _,
     routing::{get, post},
 };
-use capsid_core::units::MIB;
 use capsid_dataset as dataset;
 use capsid_error::{Error, Result};
 use capsid_model::{
@@ -19,20 +19,20 @@ use capsid_model::{
     },
 };
 use capsid_protocol::ContentDigest;
-use serde::de::DeserializeOwned;
 use tokio::task;
 
 use crate::{
     ApiState,
     access::{Routes, collection, record},
+    body::read_body,
     control::datasets as control,
     conversion::to_usize,
 };
 
 const PIECE_TIMEOUT: Duration = Duration::from_secs(120);
 
-// Room for the request around a manifest.
-const REQUEST_OVERHEAD_BYTES: usize = 1024;
+// A manifest, with room for the request around it.
+const MAX_MANIFEST_BODY_BYTES: usize = MAX_MANIFEST_BYTES + 1024;
 
 async fn create(state: ApiState, Json(request): Json<CreateRequest>) -> Result<Json<Dataset>> {
     state.reply(control::Create { request }).await
@@ -72,22 +72,12 @@ async fn remove(
         .await
 }
 
-// A request that holds a manifest is larger than others may be.
-async fn large<T: DeserializeOwned>(body: Body) -> Result<T> {
-    let bytes = body::to_bytes(body, MAX_MANIFEST_BYTES + REQUEST_OVERHEAD_BYTES)
-        .await
-        .map_err(|_| Error::quota_exceeded("the list of a dataset's files is too long"))?;
-    serde_json::from_slice(&bytes)
-        .map_err(|error| Error::invalid("invalid dataset request").with_source(error))
-}
-
 // The files of the new version that were not sent yet.
 async fn missing(
     state: ApiState,
     Path(target): Path<String>,
-    body: Body,
+    Json(manifest): Json<Manifest>,
 ) -> Result<Json<Vec<Missing>>> {
-    let manifest: Manifest = large(body).await?;
     manifest.validate()?;
     let (record, manifest) = state.call(control::Check { target, manifest }).await?;
     let root = Arc::clone(&state.root);
@@ -110,14 +100,7 @@ async fn receive(
         })
         .await?;
     capsid_host::with_deadline(PIECE_TIMEOUT, "dataset upload", async move {
-        let piece = body::to_bytes(body, to_usize(CHUNK_BYTES, "dataset piece limit")?)
-            .await
-            .map_err(|_| {
-                Error::quota_exceeded(format!(
-                    "a piece of a file exceeds {} MiB",
-                    CHUNK_BYTES / MIB
-                ))
-            })?;
+        let piece = read_body(body, CHUNK_BYTES, "a piece of a file").await?;
         let permit = state.session(&state.uploads, "dataset upload")?;
         let root = Arc::clone(&state.root);
         let held = task::spawn_blocking(move || {
@@ -168,8 +151,11 @@ async fn read(
     .await?
 }
 
-async fn publish(state: ApiState, Path(target): Path<String>, body: Body) -> Result<Json<Version>> {
-    let request: PublishRequest = large(body).await?;
+async fn publish(
+    state: ApiState,
+    Path(target): Path<String>,
+    Json(request): Json<PublishRequest>,
+) -> Result<Json<Version>> {
     request.manifest.validate()?;
     let record = state.call(control::Find { target }).await?;
     let root = Arc::clone(&state.root);
@@ -207,7 +193,7 @@ pub(crate) fn routes() -> Routes {
         .route(
             route::DATASET_MISSING,
             record(ObjectKind::Dataset),
-            post(missing),
+            post(missing.layer(DefaultBodyLimit::max(MAX_MANIFEST_BODY_BYTES))),
         )
         .route(
             route::DATASET_FILES,
@@ -217,6 +203,6 @@ pub(crate) fn routes() -> Routes {
         .route(
             route::DATASET_VERSIONS,
             record(ObjectKind::Dataset),
-            post(publish),
+            post(publish.layer(DefaultBodyLimit::max(MAX_MANIFEST_BODY_BYTES))),
         )
 }

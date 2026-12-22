@@ -27,12 +27,14 @@ use tokio::time::{Instant, sleep};
 use crate::{
     ApiState,
     access::{Routes, collection, record},
+    body::read_body,
     control::durables as control,
+    conversion::to_usize,
 };
 
 // How often an activation checks whether its sandbox became ready, and a
 // request to a script durable whether its shard has an owner.
-const READY_POLL: Duration = Duration::from_millis(100);
+const READY_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 // What the headers that clients send the API start with.
 const API_HEADER_PREFIX: &str = "x-capsid-";
@@ -94,7 +96,7 @@ async fn inspect(
 
     let body = script_call(&state, &class, &key, Method::GET, INSPECT_HEADER).await?;
     let object = serde_json::from_slice(&body).map_err(|error| {
-        Error::invalid("the durable's host sent an invalid inspection").with_source(error)
+        Error::internal("the durable's host sent an invalid inspection").with_source(error)
     })?;
     Ok(Json(Inspected::Object(object)))
 }
@@ -118,7 +120,7 @@ async fn activate(
             return Err(not_ready(&inspection));
         }
 
-        sleep(READY_POLL).await;
+        sleep(READY_POLL_INTERVAL).await;
         inspection = state
             .call(control::Get {
                 class: class.clone(),
@@ -142,13 +144,14 @@ fn not_ready(inspection: &Inspection) -> Error {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct FetchQuery {
     // The path and query of the request to the durable.
-    #[serde(default = "root_path")]
+    #[serde(default = "default_path")]
     path: String,
 }
 
-fn root_path() -> String {
+fn default_path() -> String {
     "/".to_owned()
 }
 
@@ -167,13 +170,7 @@ async fn fetch(
     }
 
     let (mut parts, body) = request.into_parts();
-    let limit = usize::try_from(MAX_REQUEST_BYTES)?;
-    let body = body::to_bytes(body, limit).await.map_err(|error| {
-        Error::invalid(format!(
-            "a request to a durable holds at most {MAX_REQUEST_BYTES} bytes"
-        ))
-        .with_source(error)
-    })?;
+    let body = read_body(body, MAX_REQUEST_BYTES, "a request to a durable").await?;
     parts.uri = query
         .path
         .parse()
@@ -282,11 +279,11 @@ async fn script_fetch(
                 }
             }
         };
-        if Instant::now() + READY_POLL > deadline {
+        if Instant::now() + READY_POLL_INTERVAL > deadline {
             return Err(failure);
         }
 
-        sleep(READY_POLL).await;
+        sleep(READY_POLL_INTERVAL).await;
     }
 }
 
@@ -336,7 +333,7 @@ async fn script_call(
         .into_parts();
     let response = script_fetch(state, class, key, parts, Bytes::new(), Some(marker)).await?;
     let status = response.status();
-    let limit = usize::try_from(MAX_REQUEST_BYTES)?;
+    let limit = to_usize(MAX_REQUEST_BYTES, "durable request limit")?;
     let body = body::to_bytes(Body::new(response.into_body()), limit)
         .await
         .map_err(|error| Error::busy("the durable's host broke off").with_source(error))?;

@@ -2,12 +2,11 @@ use std::{fs::File, io::Cursor, sync::Arc, time::Duration};
 
 use axum::{
     Json,
-    body::{self, Body},
+    body::Body,
     extract::Path,
     routing::{get, post, put},
 };
 use capsid_bundle as bundle;
-use capsid_core::units::MIB;
 use capsid_error::{Error, Result};
 use capsid_image::{
     artifact::{ArtifactKind, EMPTY_CONFIG},
@@ -16,7 +15,7 @@ use capsid_image::{
 use capsid_model::{
     access::ObjectKind,
     api::route,
-    bundle::{Bundle, MAX_BYTES, PullRequest, PushRequest},
+    bundle::{Bundle, PullRequest, PushRequest},
     image::PushReceipt,
 };
 use capsid_protocol::ContentDigest;
@@ -25,8 +24,8 @@ use tokio::{fs, task};
 use crate::{
     ApiState,
     access::{Routes, collection},
+    body::read_body,
     control::{bundles as control, registry},
-    conversion::to_usize,
     scratch,
 };
 
@@ -38,18 +37,7 @@ async fn import(
     body: Body,
 ) -> Result<Json<Bundle>> {
     capsid_host::with_deadline(UPLOAD_TIMEOUT, "bundle import", async move {
-        let bytes = body::to_bytes(
-            body,
-            to_usize(bundle::MAX_ARCHIVE_BYTES, "bundle archive limit")?,
-        )
-        .await
-        .map_err(|error| {
-            Error::quota_exceeded(format!(
-                "a bundle holds at most {} MiB; put data in a volume",
-                MAX_BYTES / MIB
-            ))
-            .with_source(error)
-        })?;
+        let bytes = read_body(body, bundle::MAX_ARCHIVE_BYTES, "a bundle").await?;
         let root = Arc::clone(&state.root);
         let bundle =
             task::spawn_blocking(move || bundle::store(&root, &id, &mut Cursor::new(bytes)))

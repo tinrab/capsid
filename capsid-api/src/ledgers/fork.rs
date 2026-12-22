@@ -19,15 +19,15 @@ use tokio::time::{self, Instant};
 use crate::{ApiState, control::ledgers as control, ledgers::Operator};
 
 // How long a copy waits while the fork's sequencer starts or moves.
-const COPY_WAIT: Duration = Duration::from_mins(2);
+const COPY_TIMEOUT: Duration = Duration::from_mins(2);
 
-const COPY_RETRY: Duration = Duration::from_millis(500);
+const COPY_RETRY_INTERVAL: Duration = Duration::from_millis(500);
 
 pub(crate) async fn fork(state: &ApiState, source: Ledger, request: ForkRequest) -> Result<Ledger> {
     let operator = Operator {
         state: state.clone(),
     };
-    let deadline = Instant::now() + COPY_WAIT;
+    let deadline = Instant::now() + COPY_TIMEOUT;
     let tail = retried(deadline, || tail(&operator, source.id, true)).await?;
     let newest = tail.next - 1;
     let at = request.at.unwrap_or(newest);
@@ -67,7 +67,7 @@ pub(crate) async fn fork(state: &ApiState, source: Ledger, request: ForkRequest)
         at,
         base: base.as_ref(),
     };
-    let deadline = Instant::now() + COPY_WAIT;
+    let deadline = Instant::now() + COPY_TIMEOUT;
     retried(deadline, || copy.run()).await?;
     state.call(control::FinishFork { ledger: fork.id }).await
 }
@@ -84,7 +84,7 @@ where
                 if matches!(error.category(), Category::Busy | Category::TimedOut)
                     && Instant::now() < deadline =>
             {
-                time::sleep(COPY_RETRY).await;
+                time::sleep(COPY_RETRY_INTERVAL).await;
             }
             result => return result,
         }

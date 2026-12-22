@@ -1,7 +1,7 @@
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
-    TokenId, Validate,
+    RequestId, TokenId, Validate,
     access::{
         Action, Bearer, CreateTokenRequest, Created, Object, ObjectKind, ObjectTarget, Principal,
         Relationship, Subject, Token, Verb,
@@ -26,6 +26,10 @@ pub(crate) struct Create {
 
 impl Request for Create {
     type Reply = Created;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
 
     fn run(self, context: Context<'_>) -> Result<Created> {
         let Self { caller, request } = self;

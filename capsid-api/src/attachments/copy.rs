@@ -30,7 +30,7 @@ use crate::{
     sessions::Permit,
 };
 
-const STOPPED_WAIT: Duration = Duration::from_secs(5);
+const STOPPED_TIMEOUT: Duration = Duration::from_secs(5);
 const STOPPED_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const FAILURE_REPORT_TIMEOUT: Duration = Duration::from_secs(2);
 const MANAGEMENT_ACCEPT_TIMEOUT: Duration = Duration::from_secs(35);
@@ -44,7 +44,7 @@ pub(crate) async fn open_copy(
     permit: Permit,
 ) -> Result<Response> {
     let mut selected = state.awake(&target).await?.id.to_string();
-    let deadline = time::Instant::now() + STOPPED_WAIT;
+    let deadline = time::Instant::now() + STOPPED_TIMEOUT;
     loop {
         let target = state
             .call_worker(|| CopyEndpoint {

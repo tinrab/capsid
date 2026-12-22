@@ -11,7 +11,10 @@ use axum::{
     routing::any,
 };
 use capsid_client::{Attachment, Client, Connect, Handoff};
-use capsid_core::sync::lock;
+use capsid_core::{
+    sync::lock,
+    units::{KIB, bytes_usize},
+};
 use capsid_error::{Error, Result};
 use capsid_model::api::route;
 use tokio::io;
@@ -24,7 +27,7 @@ use crate::{
 };
 
 // The buffer of each connection that a tool call opens to the API.
-const LOOPBACK_BUFFER_BYTES: usize = 64 * 1024;
+const LOOPBACK_BUFFER_BYTES: usize = bytes_usize(64 * KIB);
 
 // What answers MCP over streamable HTTP: the tools of the `capsid` binary,
 // which find the `Client` that a request acts through in its extensions.

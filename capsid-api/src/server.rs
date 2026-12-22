@@ -17,7 +17,10 @@ use capsid_artifact::ArtifactCache;
 use capsid_authority::{Commits, Leadership};
 use capsid_cluster::Service;
 use capsid_controller::Channel;
-use capsid_core::{ErrorReport, diagnostic, files, sync};
+use capsid_core::{
+    ErrorReport, diagnostic, files, sync,
+    units::{KIB, bytes_usize},
+};
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot, net::bind_unserved_socket, secret::Keyring};
 use capsid_model::{
@@ -40,11 +43,11 @@ use crate::{
     workspaces,
 };
 
-const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024;
+const MAX_REQUEST_BODY_BYTES: usize = bytes_usize(64 * KIB);
 
 // A controller without a stored API address checks again this often, for an
 // address `cluster init` records just after the identity appears.
-const API_ADDRESS_POLL: Duration = Duration::from_secs(1);
+const API_ADDRESS_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 pub struct Config {
     pub root: StateRoot,
@@ -199,7 +202,7 @@ async fn stored_api(state: &ApiState, node: NodeId) -> SocketAddr {
             Err(error) => diagnostic::warning!("network API address: {}", error.report()),
         }
 
-        time::sleep(API_ADDRESS_POLL).await;
+        time::sleep(API_ADDRESS_POLL_INTERVAL).await;
     }
 }
 

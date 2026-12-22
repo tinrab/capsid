@@ -10,7 +10,7 @@ use capsid_model::{TransferId, access::Principal};
 
 // Longer than an upload's cache lease, so a transfer keeps its owner for as
 // long as its objects can be used.
-const RETENTION: Duration = Duration::from_hours(2);
+const OWNER_TTL: Duration = Duration::from_hours(2);
 
 const MAX_TRANSFERS: usize = 4096;
 
@@ -29,7 +29,7 @@ impl Transfers {
 
     fn claim_at(&self, transfer: TransferId, principal: &Principal, now: Instant) -> Result<()> {
         let mut owners = lock(&self.owners);
-        owners.retain(|_, (_, seen)| now.saturating_duration_since(*seen) < RETENTION);
+        owners.retain(|_, (_, seen)| now.saturating_duration_since(*seen) < OWNER_TTL);
         let full = owners.len() >= MAX_TRANSFERS;
         match owners.get_mut(&transfer) {
             Some((owner, seen)) if owner == principal => {
@@ -52,7 +52,7 @@ mod tests {
 
     use capsid_model::{TokenId, TransferId, access::Principal};
 
-    use super::{RETENTION, Transfers};
+    use super::{OWNER_TTL, Transfers};
 
     #[test]
     fn test_a_transfer_belongs_to_the_caller_that_first_used_it() {
@@ -74,7 +74,7 @@ mod tests {
                 .is_ok()
         );
         assert!(transfers.claim_at(transfer, &other, start).is_err());
-        let later = start + RETENTION + Duration::from_secs(1);
+        let later = start + OWNER_TTL + Duration::from_secs(1);
         assert!(transfers.claim_at(transfer, &other, later).is_ok());
     }
 }

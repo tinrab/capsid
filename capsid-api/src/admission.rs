@@ -1,37 +1,36 @@
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
+use axum::body::Body;
 use capsid_attachment::{self as attachment, Broker};
 use capsid_attempt::network;
 use capsid_error::{Error, Result};
+use capsid_host::net::{self, body};
 use capsid_model::{
     HookId, RequestId,
     admission::{
-        Admitted, Decision, Failure, HookAnswer, HookRequest, MAX_ANSWER_BYTES, Mode, Operation,
-        Outcome, Target, bounded_reason, validate_url,
+        Admitted, Decision, Failure, Hook, HookAnswer, HookRequest, MAX_ANSWER_BYTES, Mode,
+        Operation, Outcome, Target, bounded_reason, validate_url,
     },
     script::{CONTROL_PORT, SCRIPT_HEADER},
     workload::changed_paths,
 };
-use capsid_protocol::ContentDigest;
-use http_body_util::{BodyExt, Full, Limited};
+use capsid_protocol::{ContentDigest, reason};
 use hyper::{
     Request, StatusCode,
     body::Bytes,
-    client::conn::http1,
     header::{CONTENT_TYPE, HOST},
 };
-use hyper_util::rt::TokioIo;
 use rustls::pki_types::ServerName;
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::{TcpStream, lookup_host},
-    time,
 };
 use tokio_rustls::TlsConnector;
 
 use crate::{
     ApiState,
+    body::read_body,
     control::hooks::{Planned, Prepare, Prepared, Record},
 };
 
@@ -171,8 +170,9 @@ async fn decide<T: DeserializeOwned>(
             request_id,
             spec: current.clone(),
         };
-        let answer = time::timeout(
+        let answer = capsid_host::with_deadline(
             Duration::from_millis(u64::from(hook.spec.timeout_ms)),
+            "the hook's answer",
             call(
                 &state.cluster.attachments,
                 &hook.spec.target,
@@ -181,36 +181,9 @@ async fn decide<T: DeserializeOwned>(
             ),
         )
         .await
-        .map_err(|_| Error::timed_out("the hook did not answer within its timeout"))
-        .and_then(|answer| answer);
-        let decision = match answer {
-            Ok(HookAnswer {
-                allow: false,
-                reason,
-                ..
-            }) => Decision::Refused {
-                reason: bounded_reason(reason.as_deref().unwrap_or("refused")),
-            },
-            Ok(HookAnswer {
-                spec: Some(changed),
-                ..
-            }) if hook.spec.mode == Mode::Mutate => {
-                let paths = changed_paths(&current, &changed);
-                if paths.is_empty() {
-                    Decision::Allowed
-                } else if let Err(error) = serde_json::from_value::<T>(changed.clone()) {
-                    failed(
-                        hook.spec.failure,
-                        &format!("the hook answered an invalid spec: {error}"),
-                    )
-                } else {
-                    current = changed;
-                    Decision::Changed { paths }
-                }
-            }
-            Ok(_) => Decision::Allowed,
-            Err(error) => failed(hook.spec.failure, &error.to_string()),
-        };
+        .map_err(Error::from)
+        .flatten();
+        let decision = judge::<T>(hook, answer, &mut current);
         let stop = matches!(
             decision,
             Decision::Refused { .. } | Decision::Failed { allowed: false, .. }
@@ -234,6 +207,42 @@ async fn decide<T: DeserializeOwned>(
         outcomes,
         refusal: None,
     })
+}
+
+// What a hook's answer decides, and in `current` the spec it changed. A changed
+// spec that isn't a `T` counts as a failure of the hook.
+fn judge<T: DeserializeOwned>(
+    hook: &Hook,
+    answer: Result<HookAnswer>,
+    current: &mut serde_json::Value,
+) -> Decision {
+    let answer = match answer {
+        Ok(answer) => answer,
+        Err(error) => return failed(hook.spec.failure, &reason::of(&error)),
+    };
+    if !answer.allow {
+        return Decision::Refused {
+            reason: bounded_reason(answer.reason.as_deref().unwrap_or("refused")),
+        };
+    }
+
+    let Some(changed) = answer.spec.filter(|_| hook.spec.mode == Mode::Mutate) else {
+        return Decision::Allowed;
+    };
+    let paths = changed_paths(current, &changed);
+    if paths.is_empty() {
+        return Decision::Allowed;
+    }
+
+    if let Err(error) = serde_json::from_value::<T>(changed.clone()) {
+        return failed(
+            hook.spec.failure,
+            &format!("the hook answered an invalid spec: {}", reason::of(&error)),
+        );
+    }
+
+    *current = changed;
+    Decision::Changed { paths }
 }
 
 fn refused(refusal: Outcome) -> Error {
@@ -317,17 +326,11 @@ async fn exchange<S>(
     path: &str,
     script: Option<&str>,
     body: Vec<u8>,
-) -> Result<Vec<u8>>
+) -> Result<Bytes>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let unanswered = |error| Error::busy("the hook's connection failed").with_source(error);
-    let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
-        .await
-        .map_err(unanswered)?;
-    tokio::spawn(async move {
-        let _ = connection.await;
-    });
+    let mut sender = net::handshake(stream).await?;
     let mut request = Request::post(path)
         .header(HOST, host)
         .header(CONTENT_TYPE, "application/json");
@@ -336,9 +339,12 @@ where
     }
 
     let request = request
-        .body(Full::new(Bytes::from(body)))
+        .body(body::full(body))
         .map_err(|error| Error::invalid("invalid hook request").with_source(error))?;
-    let response = sender.send_request(request).await.map_err(unanswered)?;
+    let response = sender
+        .send_request(request)
+        .await
+        .map_err(|error| Error::busy("the hook's connection failed").with_source(error))?;
     if response.status() != StatusCode::OK {
         return Err(Error::conflict(format!(
             "the hook answered HTTP {}",
@@ -346,9 +352,10 @@ where
         )));
     }
 
-    let body = Limited::new(response.into_body(), MAX_ANSWER_BYTES)
-        .collect()
-        .await
-        .map_err(|_| Error::invalid("the hook's answer is larger than 1 MiB"))?;
-    Ok(body.to_bytes().to_vec())
+    read_body(
+        Body::new(response.into_body()),
+        MAX_ANSWER_BYTES,
+        "a hook's answer",
+    )
+    .await
 }

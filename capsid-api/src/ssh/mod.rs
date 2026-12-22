@@ -34,11 +34,11 @@ const SFTP: &str = "sftp";
 
 // How often a gateway asks again for the host key the leader makes once the
 // keyring is open.
-const HOST_KEY_POLL: Duration = Duration::from_secs(1);
+const HOST_KEY_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 // How long a refused authentication takes, so that a refusal tells nothing
 // by its timing.
-const AUTH_REJECTION_TIME: Duration = Duration::from_secs(1);
+const AUTH_REJECTION_DELAY: Duration = Duration::from_secs(1);
 
 const MAX_CONNECTIONS: usize = 256;
 
@@ -97,7 +97,7 @@ pub(crate) async fn serve(address: SocketAddr, state: ApiState, stop: Cancellati
     let config = Arc::new(Config {
         keys: vec![key],
         methods: MethodSet::from(&[MethodKind::PublicKey][..]),
-        auth_rejection_time: AUTH_REJECTION_TIME,
+        auth_rejection_time: AUTH_REJECTION_DELAY,
         ..Config::default()
     });
     let listener = match TcpListener::bind(address).await {
@@ -144,7 +144,7 @@ async fn host_key(state: &ApiState) -> Result<PrivateKey> {
             return private_key(stored.key.expose());
         }
 
-        time::sleep(HOST_KEY_POLL).await;
+        time::sleep(HOST_KEY_POLL_INTERVAL).await;
     }
 }
 

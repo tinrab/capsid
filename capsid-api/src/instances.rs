@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use axum::{
-    Json, body,
+    Json,
     extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request},
     handler::Handler as _,
     http::HeaderMap,
@@ -14,7 +14,10 @@ use capsid_attachment::{
     selection::{Purpose, Selection},
 };
 use capsid_controller::reject_internal;
-use capsid_core::len_u64;
+use capsid_core::{
+    len_u64,
+    units::{MIB, bytes_usize},
+};
 use capsid_error::{Error, Result};
 use capsid_model::{
     Attempt, AttemptId, Instance, Operation, OperationId, OperationKind, RequestId,
@@ -41,6 +44,7 @@ use crate::{
     access::{Routes, collection, record},
     admission,
     attachments::{self, Client},
+    body::read_body,
     control::instances::{self as control, StartReply},
     octet_stream,
     pages::{Listed, PageQuery},
@@ -54,13 +58,13 @@ const START_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 const COPY_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
 // A write's data, base64 in JSON, and the rest of the request.
-const MAX_FS_BODY_BYTES: usize = 2 * 1024 * 1024;
+const MAX_FS_BODY_BYTES: usize = bytes_usize(2 * MIB);
 
 // A status request with `wait_ms` asks the guest again at this interval until
 // the command exits, so a waiting client sends one request instead of many.
 const STATUS_INTERVAL: Duration = Duration::from_millis(20);
 
-const MAX_STATUS_WAIT: Duration = Duration::from_secs(10);
+const MAX_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 
 async fn create(state: ApiState, Json(mut request): Json<CreateRequest>) -> Result<Json<Creation>> {
     let name = request.spec.name.to_string();
@@ -271,13 +275,16 @@ async fn copy_files(
 ) -> Result<Response> {
     let client = Client::accept(&mut request, &peer, FILES_PROTOCOL, "file copy")?;
     let permit = state.session(&state.copies, "file copy")?;
-    let bytes = time::timeout(
+    let bytes = capsid_host::with_deadline(
         COPY_REQUEST_TIMEOUT,
-        body::to_bytes(request.into_body(), MAX_FRAME_BYTES),
+        "copy request body",
+        read_body(
+            request.into_body(),
+            len_u64(MAX_FRAME_BYTES),
+            "a copy request",
+        ),
     )
-    .await
-    .map_err(|_| Error::timed_out("copy request body timed out"))?
-    .map_err(|error| Error::invalid("invalid copy request body").with_source(error))?;
+    .await??;
     let request: CopyRequest = serde_json::from_slice(&bytes)
         .map_err(|error| Error::invalid("invalid copy request").with_source(error))?;
     request
@@ -405,7 +412,7 @@ pub(crate) async fn exec_outcome(
     let action = GuestAction::ExecStatus {
         exec_id: id.to_string(),
     };
-    let deadline = time::Instant::now() + Duration::from_millis(wait_ms).min(MAX_STATUS_WAIT);
+    let deadline = time::Instant::now() + Duration::from_millis(wait_ms).min(MAX_STATUS_TIMEOUT);
     let target = match state
         .attachment_target(target, attempt, Purpose::Status)
         .await?
@@ -442,6 +449,7 @@ pub(crate) async fn exec_outcome(
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct LogQuery {
     #[serde(default)]
     offset: u64,
@@ -486,6 +494,7 @@ async fn logs(
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ResultQuery {
     attempt: Option<AttemptId>,
 }

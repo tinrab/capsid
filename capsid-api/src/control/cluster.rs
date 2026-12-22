@@ -184,6 +184,10 @@ pub(crate) struct StartDrain {
 impl Request for StartDrain {
     type Reply = Drain;
 
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
     fn run(self, context: Context<'_>) -> Result<Drain> {
         let mut drain = context
             .store
@@ -201,6 +205,10 @@ pub(crate) struct Resume {
 
 impl Request for Resume {
     type Reply = Drain;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
 
     fn run(self, context: Context<'_>) -> Result<Drain> {
         Ok(context

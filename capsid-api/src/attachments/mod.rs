@@ -44,7 +44,7 @@ pub(crate) const UPGRADE_TIMEOUT: Duration = Duration::from_secs(5);
 const WAKE_TIMEOUT: Duration = Duration::from_millis(WAKE_WAIT_MS);
 
 // How often a call looks at the sandbox it woke.
-const WAKE_POLL: Duration = Duration::from_millis(100);
+const WAKE_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 impl ApiState {
     pub(crate) async fn attachment_target(
@@ -90,7 +90,7 @@ impl ApiState {
 
             // Name reuse can't send a later look to another sandbox.
             target = instance.id.to_string();
-            time::sleep(WAKE_POLL).await;
+            time::sleep(WAKE_POLL_INTERVAL).await;
         }
     }
 

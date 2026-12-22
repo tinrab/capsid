@@ -11,6 +11,7 @@ use capsid_model::{
         CreateRequest, Inspection, Project, RemoveRequest, Skipped, Transition, UpdateRequest,
     },
 };
+use capsid_protocol::reason;
 use capsid_store::Scope;
 
 use crate::{
@@ -405,7 +406,7 @@ pub fn resume(context: &mut Context<'_>, project: Project) -> Result<Transition>
             Ok(StartReply::Waiting { .. }) => {
                 "its previous attempt has not stopped yet; start it again".to_owned()
             }
-            Err(error) => error.to_string(),
+            Err(error) => reason::of(&error),
         };
         skipped.push(Skipped {
             instance: name,

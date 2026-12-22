@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, fmt};
 
-use capsid_core::{named_enum, range};
+use capsid_core::{named_enum, range, units::MIB};
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -26,7 +26,7 @@ const MAX_URL_BYTES: usize = 2_048;
 pub const MAX_REASON_BYTES: usize = 512;
 
 // The most a hook may answer.
-pub const MAX_ANSWER_BYTES: usize = 1024 * 1024;
+pub const MAX_ANSWER_BYTES: u64 = MIB;
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

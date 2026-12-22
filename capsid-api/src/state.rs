@@ -149,7 +149,7 @@ pub(crate) struct ApiState {
     pub(crate) caller: Option<Arc<Caller>>,
 }
 
-const RETURN_INTERVAL: Duration = Duration::from_millis(100);
+const RETURN_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 pub(crate) const OCTET_STREAM: &str = "application/octet-stream";
 
@@ -189,7 +189,7 @@ impl ApiState {
         loop {
             match self.call(request()).await {
                 Err(error) if error.is_busy() && self.commits.workers_returning() => {
-                    time::sleep(RETURN_INTERVAL).await;
+                    time::sleep(RETURN_POLL_INTERVAL).await;
                 }
                 answer => return answer,
             }
