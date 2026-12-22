@@ -190,8 +190,8 @@ impl ControllerStore {
             created_at: now,
             rotated_at: now,
         };
-        add_version(&tx, &root, authority, &key, 1)?;
         insert(&tx, &key)?;
+        add_version(&tx, &root, authority, &key, 1)?;
         tx.commit()?;
         Ok(key)
     }

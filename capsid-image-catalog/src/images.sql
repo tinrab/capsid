@@ -3,15 +3,15 @@ CREATE TABLE IF NOT EXISTS preparations (
     cache_key TEXT NOT NULL,
     record TEXT NOT NULL,
     -- When a sweep first found it of no more use.
-    settled INTEGER
+    settled_at INTEGER
 );
-CREATE INDEX IF NOT EXISTS preparation_cache ON preparations(cache_key);
+CREATE INDEX IF NOT EXISTS preparations_cache_key ON preparations(cache_key);
 CREATE TABLE IF NOT EXISTS imports (
     request TEXT PRIMARY KEY,
     spec TEXT NOT NULL,
     preparation TEXT NOT NULL REFERENCES preparations(id),
     -- When a sweep first found its preparation finished.
-    settled INTEGER
+    settled_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS image_names (
     project TEXT NOT NULL,

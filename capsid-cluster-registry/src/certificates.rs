@@ -9,24 +9,24 @@ use rusqlite::{Connection, ToSql, params, types::ToSqlOutput};
 use crate::{Registry, ensure_capacity};
 
 const INSERT_CERTIFICATE: &str =
-    "INSERT INTO certificates (hash, node, role, receipt, csr_hash, expires, record)
+    "INSERT INTO certificates (sha256, node, role, receipt, csr_sha256, expires_at, record)
         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
 
 const LIVE_CERTIFICATE_BY_HASH: &str =
     "SELECT c.record FROM certificates c JOIN nodes n ON n.id = c.node AND n.role = c.role WHERE
-        c.hash = ?1 AND c.expires > ?2 AND n.revoked = 0 AND n.role = ?3";
+        c.sha256 = ?1 AND c.expires_at > ?2 AND n.revoked = 0 AND n.role = ?3";
 
 const FORGOTTEN_BY_HASH: &str =
     "SELECT n.forgotten FROM certificates c JOIN nodes n ON n.id = c.node AND n.role = c.role
-        WHERE c.hash = ?1";
+        WHERE c.sha256 = ?1";
 
 const CERTIFICATE_BY_RECEIPT: &str =
-    "SELECT node, csr_hash, record FROM certificates WHERE receipt = ?1";
+    "SELECT node, csr_sha256, record FROM certificates WHERE receipt = ?1";
 
 pub(crate) const DELETE_MEMBER_CERTIFICATES: &str =
     "DELETE FROM certificates WHERE node = ?1 AND role = ?2";
 
-const DELETE_EXPIRED_CERTIFICATES: &str = "DELETE FROM certificates WHERE expires <= ?1";
+const DELETE_EXPIRED_CERTIFICATES: &str = "DELETE FROM certificates WHERE expires_at <= ?1";
 
 const COUNT_CERTIFICATES_BY_NODE: &str = "SELECT COUNT(*) FROM certificates WHERE node = ?1";
 
@@ -55,7 +55,7 @@ pub(crate) fn insert_certificate(
     certificate: &Certificate,
     node: NodeId,
     receipt: &Receipt,
-    csr_hash: &ContentDigest,
+    csr_sha256: &ContentDigest,
     record: &str,
 ) -> Result<()> {
     records::execute(
@@ -66,7 +66,7 @@ pub(crate) fn insert_certificate(
             node,
             certificate.member.role,
             receipt,
-            csr_hash,
+            csr_sha256,
             certificate.member.expires_at,
             record
         ],
@@ -77,7 +77,7 @@ pub(crate) fn insert_certificate(
 struct AcceptedRenewal {
     node: NodeId,
 
-    csr_hash: ContentDigest,
+    csr_sha256: ContentDigest,
 
     record: String,
 }
@@ -127,17 +127,17 @@ impl Registry {
         let tx = self.connection.write()?;
         let member = authorize(&tx, peer, now, role)?;
         let receipt = Receipt::Renew(request.request_id);
-        let csr_hash = ContentDigest::of(&request.csr);
+        let csr_sha256 = ContentDigest::of(&request.csr);
         let accepted: Option<AcceptedRenewal> =
             records::row(&tx, CERTIFICATE_BY_RECEIPT, [&receipt], |r| {
                 Ok(AcceptedRenewal {
                     node: r.get(0)?,
-                    csr_hash: r.get(1)?,
+                    csr_sha256: r.get(1)?,
                     record: r.get(2)?,
                 })
             })?;
         if let Some(accepted) = accepted {
-            if accepted.node != member.node || accepted.csr_hash != csr_hash {
+            if accepted.node != member.node || accepted.csr_sha256 != csr_sha256 {
                 return Err(Error::conflict(
                     "renewal request identity conflicts with its accepted receipt",
                 ));
@@ -160,7 +160,7 @@ impl Registry {
             &certificate,
             member.node,
             &receipt,
-            &csr_hash,
+            &csr_sha256,
             &records::encode(&certificate)?,
         )?;
         tx.commit()?;

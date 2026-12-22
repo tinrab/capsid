@@ -26,18 +26,18 @@ const PUT_NAME: &str = "
 const NAME_OWNER: &str = "SELECT request FROM registry_names WHERE project = ?1 AND name = ?2";
 
 const SETTLE_PULLS: &str = "
-    UPDATE pulls SET settled = ?1
-    WHERE settled IS NULL
+    UPDATE pulls SET settled_at = ?1
+    WHERE settled_at IS NULL
         AND json_extract(record, '$.state.kind') IN ('ready', 'failed')";
 
 const DELETE_EXPIRED_NAMES: &str = "
     DELETE FROM registry_names WHERE request IN (
         SELECT request FROM pulls
-        WHERE settled < ?1 AND request NOT IN (SELECT value FROM json_each(?2)))";
+        WHERE settled_at < ?1 AND request NOT IN (SELECT value FROM json_each(?2)))";
 
 const DELETE_EXPIRED_PULLS: &str = "
     DELETE FROM pulls
-    WHERE settled < ?1 AND request NOT IN (SELECT value FROM json_each(?2))";
+    WHERE settled_at < ?1 AND request NOT IN (SELECT value FROM json_each(?2))";
 
 pub struct PullJournal {
     connection: Connection,

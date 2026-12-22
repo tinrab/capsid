@@ -38,7 +38,7 @@ const PUT_SETTINGS: &str = "
     ON CONFLICT(id) DO UPDATE SET record = excluded.record";
 
 const LIST_IDENTITY_KEYS: &str = "
-    SELECT id, kind, state, created_at, changed_at, until FROM identity_keys
+    SELECT id, kind, state, created_at, changed_at, expires_at FROM identity_keys
     ORDER BY kind, created_at";
 
 const LIST_PUBLISHED_KEYS: &str =
@@ -52,14 +52,14 @@ const INSERT_IDENTITY_KEY: &str = "
     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)";
 
 const UPDATE_RETIRED_KEY: &str = "
-    UPDATE identity_keys SET state = 'retired', changed_at = ?2, until = ?3
+    UPDATE identity_keys SET state = 'retired', changed_at = ?2, expires_at = ?3
     WHERE kind = ?1 AND state = 'active'";
 
 const UPDATE_ACTIVE_KEY: &str =
     "UPDATE identity_keys SET state = 'active', changed_at = ?2 WHERE id = ?1";
 
 const DELETE_RETIRED_KEYS: &str =
-    "DELETE FROM identity_keys WHERE state = 'retired' AND until <= ?1";
+    "DELETE FROM identity_keys WHERE state = 'retired' AND expires_at <= ?1";
 
 // A key's ID, stored as text.
 fn key_id(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Uuid> {

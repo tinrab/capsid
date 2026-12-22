@@ -39,7 +39,7 @@ const LIST_ATTEMPTS: &str = "SELECT record FROM attempts ORDER BY id";
 const LIST_KEYED_ATTEMPTS: &str = "SELECT id, record FROM attempts";
 
 const PUT_ATTEMPT: &str = "
-    INSERT INTO attempts (id, record, held_from, held_seen) VALUES (?1, ?2, ?3, ?3)
+    INSERT INTO attempts (id, record, taken_at, seen_at) VALUES (?1, ?2, ?3, ?3)
     ON CONFLICT(id) DO UPDATE SET record = excluded.record";
 
 const IS_RETIRED: &str =

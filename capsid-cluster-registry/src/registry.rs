@@ -26,9 +26,9 @@ const CONTROLLER_ADDRESSES: &str =
 
 const CONTROLLER_EPOCH: &str = "SELECT generation FROM controller_epoch WHERE id = 1";
 
-const IDENTITY_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM identity WHERE id = 1)";
+const IDENTITY_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM cluster_identity WHERE id = 1)";
 
-const INSERT_IDENTITY: &str = "INSERT INTO identity (id, cluster, ca) VALUES (1, ?1, ?2)";
+const INSERT_IDENTITY: &str = "INSERT INTO cluster_identity (id, cluster, ca) VALUES (1, ?1, ?2)";
 
 const INSERT_EPOCH: &str = "INSERT OR IGNORE INTO controller_epoch (id, generation) VALUES (1, 0)";
 
@@ -40,11 +40,11 @@ const INSERT_FIRST_CONTROLLER: &str =
 const UPDATE_CONTROLLER_API: &str = "UPDATE controllers SET api = ?2 WHERE node = ?1";
 
 const IDENTITY_TABLE_EXISTS: &str =
-    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'identity')";
+    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'cluster_identity')";
 
-const ANY_IDENTITY: &str = "SELECT EXISTS(SELECT 1 FROM identity)";
+const ANY_IDENTITY: &str = "SELECT EXISTS(SELECT 1 FROM cluster_identity)";
 
-const IDENTITY: &str = "SELECT cluster, ca FROM identity WHERE id = 1";
+const IDENTITY: &str = "SELECT cluster, ca FROM cluster_identity WHERE id = 1";
 
 // A controller leaves through its own removal, which keeps the consensus
 // group's membership.

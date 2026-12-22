@@ -15,13 +15,12 @@ use crate::{
     ensure_capacity,
 };
 
-const TOKEN_BY_HASH: &str =
-    "SELECT role, expires, node, csr_hash, certificate FROM tokens WHERE hash = ?1";
+const TOKEN_BY_SHA256: &str = "SELECT role, expires_at, node, csr_sha256, certificate FROM enrollment_tokens WHERE sha256 = ?1";
 
 const CONTROLLER_BY_TOKEN: &str =
     "SELECT member, node, address FROM controllers WHERE join_token = ?1";
 
-const ACCEPT_CONTROLLER_TOKEN: &str = "UPDATE tokens SET node = ?2 WHERE hash = ?1";
+const ACCEPT_CONTROLLER_TOKEN: &str = "UPDATE enrollment_tokens SET node = ?2 WHERE sha256 = ?1";
 
 const INSERT_NODE: &str = "INSERT INTO nodes (id, role) VALUES (?1, ?2)";
 
@@ -30,14 +29,15 @@ const NEXT_MEMBER: &str = "SELECT COALESCE(MAX(member), 0) + 1 FROM controllers"
 const INSERT_CONTROLLER: &str =
     "INSERT INTO controllers (member, node, address, api, join_token) VALUES (?1, ?2, ?3, ?4, ?5)";
 
-const DELETE_EXPIRED_TOKENS: &str = "DELETE FROM tokens WHERE expires < ?1";
+const DELETE_EXPIRED_TOKENS: &str = "DELETE FROM enrollment_tokens WHERE expires_at < ?1";
 
-const COUNT_TOKENS: &str = "SELECT COUNT(*) FROM tokens";
+const COUNT_TOKENS: &str = "SELECT COUNT(*) FROM enrollment_tokens";
 
-const INSERT_TOKEN: &str = "INSERT INTO tokens (hash, role, expires) VALUES (?1, ?2, ?3)";
+const INSERT_TOKEN: &str =
+    "INSERT INTO enrollment_tokens (sha256, role, expires_at) VALUES (?1, ?2, ?3)";
 
 const ACCEPT_TOKEN: &str =
-    "UPDATE tokens SET node = ?1, csr_hash = ?2, certificate = ?3 WHERE hash = ?4";
+    "UPDATE enrollment_tokens SET node = ?1, csr_sha256 = ?2, certificate = ?3 WHERE sha256 = ?4";
 
 const NODE_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM nodes WHERE id = ?1)";
 
@@ -62,17 +62,17 @@ struct TokenRecord {
 struct Accepted {
     node: NodeId,
 
-    csr_hash: Option<ContentDigest>,
+    csr_sha256: Option<ContentDigest>,
 
     certificate: Option<String>,
 }
 
 fn token_record(tx: &Connection, hash: &ContentDigest) -> Result<Option<TokenRecord>> {
-    Ok(records::row(tx, TOKEN_BY_HASH, [hash], |r| {
+    Ok(records::row(tx, TOKEN_BY_SHA256, [hash], |r| {
         let accepted = match r.get::<_, Option<NodeId>>(2)? {
             Some(node) => Some(Accepted {
                 node,
-                csr_hash: r.get(3)?,
+                csr_sha256: r.get(3)?,
                 certificate: r.get(4)?,
             }),
             None => None,
@@ -245,7 +245,7 @@ fn replay_enrollment(
     csr: &ContentDigest,
     accepted: Accepted,
 ) -> Result<Certificate> {
-    if accepted.node != request.node || accepted.csr_hash.as_ref() != Some(csr) {
+    if accepted.node != request.node || accepted.csr_sha256.as_ref() != Some(csr) {
         return Err(Error::denied(
             "enrollment credential was already consumed by another request",
         ));

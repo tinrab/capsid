@@ -51,17 +51,17 @@ const PATIENCE: Patience = Patience {
 };
 
 const INSERT_SHARD: &str =
-    "INSERT INTO durable_shards (class, idx, generation, record) VALUES (?1, ?2, ?3, ?4)";
+    "INSERT INTO durable_shards (class, number, generation, record) VALUES (?1, ?2, ?3, ?4)";
 
 const UPDATE_SHARD: &str =
-    "UPDATE durable_shards SET generation = ?3, record = ?4 WHERE class = ?1 AND idx = ?2";
+    "UPDATE durable_shards SET generation = ?3, record = ?4 WHERE class = ?1 AND number = ?2";
 
-const LIST_SHARDS: &str = "SELECT record FROM durable_shards WHERE class = ?1 ORDER BY idx";
+const LIST_SHARDS: &str = "SELECT record FROM durable_shards WHERE class = ?1 ORDER BY number";
 
 const SHARDS_OF_ATTEMPT: &str = "
     SELECT record FROM durable_shards
     WHERE class = ?1 AND json_extract(record, '$.owner.attempt') = ?2
-    ORDER BY idx";
+    ORDER BY number";
 
 const DELETE_SHARDS: &str = "DELETE FROM durable_shards WHERE class = ?1";
 
@@ -85,9 +85,9 @@ const SHARDS_ON_NODE: &str = "
     WHERE json_extract(record, '$.owner.node') = ?1
         OR EXISTS (SELECT 1 FROM json_each(record, '$.replicas') WHERE value = ?1)
         OR EXISTS (SELECT 1 FROM json_each(record, '$.previous') WHERE value = ?1)
-    ORDER BY class, idx";
+    ORDER BY class, number";
 
-const LIST_ALL_SHARDS: &str = "SELECT record FROM durable_shards ORDER BY class, idx";
+const LIST_ALL_SHARDS: &str = "SELECT record FROM durable_shards ORDER BY class, number";
 
 // What the shards of the live classes of the projects in a scope hold.
 const STORED_BYTES: &str = concat!(
@@ -98,7 +98,7 @@ const STORED_BYTES: &str = concat!(
     ")"
 );
 
-const SHARD_BY_INDEX: &str = "SELECT record FROM durable_shards WHERE class = ?1 AND idx = ?2";
+const SHARD_BY_NUMBER: &str = "SELECT record FROM durable_shards WHERE class = ?1 AND number = ?2";
 
 const INSTANCE_OWNS: &str = "
     SELECT EXISTS(
@@ -604,7 +604,7 @@ impl ControllerStore {
         DURABLE_KEY.validate(key)?;
         let index = shard_of(key, class.spec.shard_count());
         let shard =
-            records::get(&tx, SHARD_BY_INDEX, params![class.id, index])?.ok_or_else(|| {
+            records::get(&tx, SHARD_BY_NUMBER, params![class.id, index])?.ok_or_else(|| {
                 StoreError::corrupt(format!(
                     "durable class {} lacks shard {index}",
                     class.spec.name
@@ -646,7 +646,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         for report in settled {
             let Some(mut shard) =
-                records::get::<Shard>(&tx, SHARD_BY_INDEX, params![report.class, report.shard])?
+                records::get::<Shard>(&tx, SHARD_BY_NUMBER, params![report.class, report.shard])?
             else {
                 continue;
             };
@@ -714,7 +714,7 @@ impl ControllerStore {
             // Only the worker that keeps the shard says what it holds.
             if let Some(bytes) = used.stored_bytes
                 && let Some(mut shard) =
-                    records::get::<Shard>(&tx, SHARD_BY_INDEX, params![used.class, used.shard])?
+                    records::get::<Shard>(&tx, SHARD_BY_NUMBER, params![used.class, used.shard])?
                 && class.spec.fencing().keeper(shard.owner, &shard.replicas) == Some(node)
                 && shard.stored_bytes != bytes
             {
@@ -784,7 +784,7 @@ pub(crate) fn report_objects(
     // Only the shard's owner says how many sockets its objects hold.
     for open in &report.sockets {
         if let Some(mut shard) =
-            records::get::<Shard>(connection, SHARD_BY_INDEX, params![open.class, open.shard])?
+            records::get::<Shard>(connection, SHARD_BY_NUMBER, params![open.class, open.shard])?
             && shard.owner.is_some_and(|owner| owner.attempt == attempt)
             && shard.sockets != open.open
         {
@@ -903,7 +903,7 @@ pub(crate) fn durable_routes(
             continue;
         };
         if let Some(shard) =
-            records::get::<Shard>(connection, SHARD_BY_INDEX, params![seat.class, index])?
+            records::get::<Shard>(connection, SHARD_BY_NUMBER, params![seat.class, index])?
             && let Some(route) = route(shard, true)
         {
             routes.entry((route.class, route.shard)).or_insert(route);

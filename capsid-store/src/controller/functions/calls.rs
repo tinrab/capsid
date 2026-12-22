@@ -51,13 +51,13 @@ const CALL_BY_ID: &str = concat!(
 
 const INSERT_CALL: &str = "
     INSERT INTO function_calls
-        (id, function, project, revision, position, state, due, input, record, batch, parameters)
+        (id, function, project, revision, position, state, due_at, input, record, batch, parameters)
     VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(position), 0) + 1 FROM function_calls),
         'queued', 0, ?5, ?6, ?7, ?8)";
 
 const UPDATE_CALL: &str = "
     UPDATE function_calls
-    SET state = ?2, due = ?3, runner = ?4, input = ?5, result = ?6, record = ?7
+    SET state = ?2, due_at = ?3, runner = ?4, input = ?5, result = ?6, record = ?7
     WHERE id = ?1";
 
 const COUNT_UNFINISHED_CALLS: &str = "
@@ -66,16 +66,16 @@ const COUNT_UNFINISHED_CALLS: &str = "
 
 const LIST_QUEUED_GROUPS: &str = "
     SELECT revision, parameters, COUNT(*),
-        MIN(MAX(due, json_extract(record, '$.submitted_at')))
+        MIN(MAX(due_at, json_extract(record, '$.submitted_at')))
     FROM function_calls
-    WHERE function = ?1 AND state = 'queued' AND due <= ?2
+    WHERE function = ?1 AND state = 'queued' AND due_at <= ?2
     GROUP BY revision, parameters
     ORDER BY revision, MIN(position)";
 
 const COUNT_AWAITED_CALLS: &str = "
     SELECT COUNT(*) FROM function_calls
     WHERE function = ?1 AND state = 'queued' AND revision = ?2 AND parameters = ?4
-        AND batch = 0 AND due <= ?3";
+        AND batch = 0 AND due_at <= ?3";
 
 const COUNT_RUNNING_CALLS: &str = "
     SELECT COUNT(*) FROM function_calls
@@ -97,7 +97,7 @@ const COUNT_UNFINISHED_CALLS_IN_SCOPE: &str = concat!(
 
 const NEXT_CALL: &str = "
     SELECT record FROM function_calls
-    WHERE function = ?1 AND state = 'queued' AND revision = ?2 AND parameters = ?4 AND due <= ?3
+    WHERE function = ?1 AND state = 'queued' AND revision = ?2 AND parameters = ?4 AND due_at <= ?3
     ORDER BY batch, position LIMIT 1";
 
 const LIST_CALLS_ON_RUNNER: &str =
@@ -116,13 +116,13 @@ const LIST_LATEST_CALLS: &str = "
     SELECT record FROM function_calls WHERE function = ?1 ORDER BY position DESC LIMIT 100";
 
 const LIST_TIMED_OUT_CALLS: &str = "
-    SELECT record FROM function_calls WHERE function = ?1 AND state = 'running' AND due <= ?2";
+    SELECT record FROM function_calls WHERE function = ?1 AND state = 'running' AND due_at <= ?2";
 
 const LIST_EXPIRED_CALLS: &str = "
-    SELECT record FROM function_calls WHERE state = 'finished' AND due <= ?1 LIMIT 500";
+    SELECT record FROM function_calls WHERE state = 'finished' AND due_at <= ?1 LIMIT 500";
 
 const DELETE_EXPIRED_CALLS: &str =
-    "DELETE FROM function_calls WHERE state = 'expired' AND due <= ?1";
+    "DELETE FROM function_calls WHERE state = 'expired' AND due_at <= ?1";
 
 const DELETE_CALL: &str = "DELETE FROM function_calls WHERE id = ?1";
 
@@ -790,8 +790,8 @@ impl ControllerStore {
             if call.is_some_and(|call| {
                 call.function == function && readable.includes(&call) && !call.state.unfinished()
             }) {
-                records::execute(&tx, DELETE_CALL, [id])?;
                 steps::forget(&tx, id)?;
+                records::execute(&tx, DELETE_CALL, [id])?;
             }
         }
         tx.commit()

@@ -45,10 +45,10 @@ const PUT_POLICY: &str = "
     ON CONFLICT(node) DO UPDATE SET record = excluded.record";
 
 const INSTANCES_ON_WORKER: &str = "
-    SELECT record FROM instances WHERE worker = ?1 AND state <> 'removed' ORDER BY rowid";
+    SELECT record FROM instances WHERE node = ?1 AND state <> 'removed' ORDER BY rowid";
 
 const VOLUMES_ON_WORKER: &str = "
-    SELECT record FROM volumes WHERE worker = ?1 AND state <> 'removed' ORDER BY rowid";
+    SELECT record FROM volumes WHERE node = ?1 AND state <> 'removed' ORDER BY rowid";
 
 const LAUNCH_OWNER: &str = "
     SELECT l.workload, l.request FROM workload_launches l

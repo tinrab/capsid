@@ -14,30 +14,30 @@ use crate::WorkerJournal;
 const SEE_INTERVAL_MS: u64 = 15 * SECOND_MS;
 
 const HELD_BY_ATTEMPT: &str =
-    "SELECT held_from, held_to FROM attempts WHERE id = ?1 AND held_from NOT NULL";
+    "SELECT taken_at, released_at FROM attempts WHERE id = ?1 AND taken_at NOT NULL";
 
 // The clock may have been set back since.
 const RELEASE_ATTEMPT: &str = "
-    UPDATE attempts SET held_to = MAX(?2, held_from)
-    WHERE id = ?1 AND held_from NOT NULL AND held_to IS NULL";
+    UPDATE attempts SET released_at = MAX(?2, taken_at)
+    WHERE id = ?1 AND taken_at NOT NULL AND released_at IS NULL";
 
 const RELEASE_WHEN_SEEN: &str = "
-    UPDATE attempts SET held_to = held_seen
-    WHERE id = ?1 AND held_from NOT NULL AND held_to IS NULL";
+    UPDATE attempts SET released_at = seen_at
+    WHERE id = ?1 AND taken_at NOT NULL AND released_at IS NULL";
 
 const HAS_UNSEEN: &str = "
     SELECT EXISTS(SELECT 1 FROM attempts
-        WHERE held_to IS NULL AND held_seen <= ?2
+        WHERE released_at IS NULL AND seen_at <= ?2
             AND json_extract(record, '$.host_boot_id') = ?1)";
 
 const SEE_ATTEMPTS: &str = "
-    UPDATE attempts SET held_seen = ?2
-    WHERE held_to IS NULL AND held_seen < ?2
+    UPDATE attempts SET seen_at = ?2
+    WHERE released_at IS NULL AND seen_at < ?2
         AND json_extract(record, '$.host_boot_id') = ?1";
 
 // The earliest end that no controller has confirmed yet.
 const EARLIEST_UNREPORTED: &str = "
-    SELECT MIN(attempts.held_to) FROM execution_outbox
+    SELECT MIN(attempts.released_at) FROM execution_outbox
     JOIN attempts ON attempts.id = json_extract(execution_outbox.record, '$.instance.attempt')";
 
 pub(crate) fn span(connection: &Connection, attempt: AttemptId) -> Result<Option<Span>> {

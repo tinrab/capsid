@@ -46,8 +46,8 @@ const UPDATE_PREPARATION: &str = "UPDATE preparations SET record = ?2 WHERE id =
 // builder's resources are gone and no name is left on it. It counts from the
 // first sweep that finds it so.
 const SETTLE_PREPARATIONS: &str = "
-    UPDATE preparations SET settled = CASE WHEN settled IS NULL THEN ?1 END
-    WHERE (settled IS NULL) = (
+    UPDATE preparations SET settled_at = CASE WHEN settled_at IS NULL THEN ?1 END
+    WHERE (settled_at IS NULL) = (
         json_extract(record, '$.cleanup') = 'resources_removed'
         AND (json_extract(record, '$.state.kind') = 'failed'
             OR json_extract(record, '$.availability') = 'evicted')
@@ -55,17 +55,17 @@ const SETTLE_PREPARATIONS: &str = "
 
 const LIST_EXPIRED_PREPARATIONS: &str = "
     SELECT id FROM preparations
-    WHERE settled < ?1 AND id NOT IN (SELECT preparation FROM imports)";
+    WHERE settled_at < ?1 AND id NOT IN (SELECT preparation FROM imports)";
 
 const DELETE_PREPARATION: &str = "DELETE FROM preparations WHERE id = ?1";
 
 const SETTLE_IMPORTS: &str = "
-    UPDATE imports SET settled = ?1
-    WHERE settled IS NULL AND preparation IN (
+    UPDATE imports SET settled_at = ?1
+    WHERE settled_at IS NULL AND preparation IN (
         SELECT id FROM preparations
         WHERE json_extract(record, '$.state.kind') IN ('ready', 'failed'))";
 
-const DELETE_EXPIRED_IMPORTS: &str = "DELETE FROM imports WHERE settled < ?1";
+const DELETE_EXPIRED_IMPORTS: &str = "DELETE FROM imports WHERE settled_at < ?1";
 
 const IMPORT_BY_REQUEST: &str = "SELECT spec, preparation FROM imports WHERE request = ?1";
 

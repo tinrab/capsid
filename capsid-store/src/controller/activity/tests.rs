@@ -93,7 +93,7 @@ fn test_activity_drops_entries_past_retention_and_the_row_limit() -> Result {
 
     // A row at the limit's sequence pushes the older rows out by count.
     store.connection.execute_unreplicated(
-        "INSERT INTO activity (sequence, at, principal, record) VALUES (?1, ?2, '{}', ?3)",
+        "INSERT INTO activity (sequence, recorded_at, principal, record) VALUES (?1, ?2, '{}', ?3)",
         rusqlite::params![
             MAX_ENTRIES + 1,
             RETENTION_MS,

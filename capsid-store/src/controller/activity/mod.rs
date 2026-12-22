@@ -17,10 +17,10 @@ use crate::{
 };
 
 const INSERT_ACTIVITY: &str = "
-    INSERT INTO activity (at, project, principal, token, record)
+    INSERT INTO activity (recorded_at, project, principal, token, record)
     VALUES (?1, ?2, ?3, ?4, ?5)";
 
-const PRUNE_ACTIVITY: &str = "DELETE FROM activity WHERE at < ?1 OR sequence <= ?2";
+const PRUNE_ACTIVITY: &str = "DELETE FROM activity WHERE recorded_at < ?1 OR sequence <= ?2";
 
 const LIST_ACTIVITY: &str = concat!(
     "SELECT activity.sequence, activity.record, projects.path FROM activity
@@ -30,7 +30,7 @@ const LIST_ACTIVITY: &str = concat!(
     ")
                 AND (?2 IS NULL OR activity.token = ?2)
                 AND (?3 IS NULL OR activity.principal = ?3)
-                AND (?4 IS NULL OR activity.at >= ?4)
+                AND (?4 IS NULL OR activity.recorded_at >= ?4)
             ORDER BY activity.sequence DESC LIMIT ?5"
 );
 

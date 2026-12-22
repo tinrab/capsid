@@ -751,7 +751,7 @@ fn test_an_expired_receipt_frees_its_request_id_and_its_place_in_the_history() -
 
     // Age every receipt past the window.
     let tx = store.connection.write()?;
-    tx.execute("UPDATE requests SET created = 0", [])?;
+    tx.execute("UPDATE requests SET created_at = 0", [])?;
     tx.commit()?;
     assert_eq!(count(&store, team.id)?, 0);
     let tx = store.connection.write()?;

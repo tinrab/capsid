@@ -31,7 +31,7 @@ const LIST_LEDGERS_BOUND_ON_WORKER: &str = "
     UNION
     SELECT json_extract(json_each.value, '$.ledger')
     FROM instances
-    JOIN scripts s ON s.project = instances.project AND s.removed_at IS NULL
+    JOIN scripts s ON s.project = instances.project AND s.state <> 'removed'
     JOIN script_versions v ON v.script = s.id,
     json_each(v.record, '$.spec.ledgers')
     WHERE instances.state <> 'removed'
@@ -49,7 +49,7 @@ const LIST_WORKERS_BINDING_LEDGER: &str = "
     UNION
     SELECT json_extract(instances.record, '$.worker')
     FROM instances
-    JOIN scripts s ON s.project = instances.project AND s.removed_at IS NULL
+    JOIN scripts s ON s.project = instances.project AND s.state <> 'removed'
     JOIN script_versions v ON v.script = s.id,
     json_each(v.record, '$.spec.ledgers')
     WHERE instances.state <> 'removed'

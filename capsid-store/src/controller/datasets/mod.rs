@@ -484,8 +484,8 @@ impl ControllerStore {
         bindings::ensure_unused(&tx, dataset.project, Bound::Dataset(dataset.id, version))?;
         for old in versions(&tx, dataset.id)? {
             if version.is_none_or(|number| number == old.number) {
-                records::execute(&tx, DELETE_VERSION, params![dataset.id, old.number])?;
                 records::execute(&tx, DELETE_FILES, params![dataset.id, old.number])?;
+                records::execute(&tx, DELETE_VERSION, params![dataset.id, old.number])?;
             }
         }
 

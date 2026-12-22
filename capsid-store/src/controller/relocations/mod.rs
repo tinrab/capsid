@@ -54,7 +54,7 @@ const RELOCATION_EXISTS_BY_CAUSE: &str = "
     )";
 
 const LIST_INSTANCES_BY_WORKER: &str = "
-    SELECT record FROM instances WHERE worker = ?1 AND state <> 'removed' ORDER BY rowid";
+    SELECT record FROM instances WHERE node = ?1 AND state <> 'removed' ORDER BY rowid";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

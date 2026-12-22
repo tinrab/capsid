@@ -27,15 +27,15 @@ const OWNED: &str = "owned";
 const RESET: &str = "reset";
 
 const INSERT_EVENT: &str = "
-    INSERT INTO events (at, project, kind, object, name, record, top)
+    INSERT INTO events (recorded_at, project, kind, object, name, record, top)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
 
 // How many events are written between two looks for those to drop.
 const TRIM_EVERY: u64 = 64;
 
-const LAST_EXPIRED_EVENT: &str = "SELECT MAX(sequence) FROM events WHERE at < ?1";
+const LAST_EXPIRED_EVENT: &str = "SELECT MAX(sequence) FROM events WHERE recorded_at < ?1";
 
-const DELETE_EXPIRED_EVENTS: &str = "DELETE FROM events WHERE at < ?1";
+const DELETE_EXPIRED_EVENTS: &str = "DELETE FROM events WHERE recorded_at < ?1";
 
 // The newest event of a tree that is one too many.
 const EVENT_BEYOND: &str = "

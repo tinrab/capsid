@@ -18,6 +18,7 @@ use capsid_protocol::identity::{IssueRequest, Issued};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::{
     controller::{
@@ -98,16 +99,12 @@ fn update(connection: &Connection, authority: &Authority) -> Result<()> {
     )
 }
 
-// Makes root `number` and seals its key under the project's newest data
-// key, in place of the previous root's key, which never signs again.
-fn add_root(
-    connection: &Connection,
-    sealing: &SealingKey,
-    epoch: Uuid,
+// Makes root `number`, and answers with its private key.
+fn generate_root(
     authority: &Authority,
     number: u32,
     now: UnixMillis,
-) -> Result<Root> {
+) -> Result<(Root, Zeroizing<Vec<u8>>)> {
     let (certificate, key, expires_at) = match authority.kind {
         Kind::Tls => {
             let made = project_ca::generate_root(authority.name.as_str(), &authority.domains, now)?;
@@ -118,6 +115,26 @@ fn add_root(
             (made.public_key, made.key, None)
         }
     };
+    let root = Root {
+        number,
+        certificate,
+        created_at: now,
+        expires_at,
+        trusted_until: None,
+    };
+    Ok((root, key))
+}
+
+// Seals the key of root `number` under the project's newest data key, in
+// place of the previous root's key, which never signs again.
+fn put_root_key(
+    connection: &Connection,
+    sealing: &SealingKey,
+    epoch: Uuid,
+    authority: &Authority,
+    number: u32,
+    key: &[u8],
+) -> Result<()> {
     AUTHORITY_KEYS.delete(connection, authority.id)?;
     AUTHORITY_KEYS.insert(
         connection,
@@ -128,15 +145,8 @@ fn add_root(
             version: u64::from(number),
             project: authority.project,
         },
-        &key,
-    )?;
-    Ok(Root {
-        number,
-        certificate,
-        created_at: now,
-        expires_at,
-        trusted_until: None,
-    })
+        key,
+    )
 }
 
 fn open_key(
@@ -192,9 +202,10 @@ impl ControllerStore {
             created_at: now,
             rotated_at: now,
         };
-        let root = add_root(&tx, &sealing, epoch, &authority, 1, now)?;
+        let (root, key) = generate_root(&authority, 1, now)?;
         authority.roots.push(root);
         insert(&tx, &authority)?;
+        put_root_key(&tx, &sealing, epoch, &authority, 1, &key)?;
         tx.commit()?;
         Ok(authority)
     }
@@ -244,7 +255,8 @@ impl ControllerStore {
             }
         }
 
-        let root = add_root(&tx, &sealing, epoch, &authority, number, now)?;
+        let (root, key) = generate_root(&authority, number, now)?;
+        put_root_key(&tx, &sealing, epoch, &authority, number, &key)?;
         authority.roots.insert(0, root);
         authority.retire(now);
         authority.rotated_at = now;

@@ -3,5 +3,5 @@ CREATE TABLE IF NOT EXISTS prunes (
     record TEXT NOT NULL,
     plan TEXT,
     -- When a sweep first found it finished.
-    settled INTEGER
+    settled_at INTEGER
 );

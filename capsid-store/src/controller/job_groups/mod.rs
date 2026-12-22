@@ -144,7 +144,7 @@ const MEMBER_RETRYING: &str = "
 
 const COUNT_MEMBER_RECEIPTS: &str = "
     SELECT COUNT(*) FROM requests
-    WHERE kind = ?1 AND json_extract(record, '$.workload') = ?2 AND created >= ?3";
+    WHERE kind = ?1 AND json_extract(record, '$.workload') = ?2 AND created_at >= ?3";
 
 const LIST_WORKLOADS_TO_DISPATCH: &str = "
     SELECT w.record FROM workload_records w

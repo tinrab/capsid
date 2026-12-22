@@ -26,7 +26,7 @@ const MEMBER_BY_REQUEST: &str = "SELECT record FROM pool_members WHERE request =
 
 const MEMBER_POOL: &str = "SELECT pool FROM pool_members WHERE request = ?1";
 
-const MEMBER_WORKER: &str = "SELECT worker FROM instances WHERE creation_request = ?1";
+const MEMBER_WORKER: &str = "SELECT node FROM instances WHERE creation_request = ?1";
 
 const UPDATE_MEMBER: &str = "UPDATE pool_members SET record = ?2 WHERE request = ?1";
 

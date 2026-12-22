@@ -141,7 +141,7 @@ fn test_a_reader_sees_only_its_projects_and_kinds_and_moves_past_the_rest() -> R
 fn test_old_events_are_dropped_and_a_reader_behind_them_is_told() -> Result {
     let mut store = testing::store()?;
     store.connection.execute_unreplicated(
-        "INSERT INTO events (sequence, at, project, kind, object, record, top)
+        "INSERT INTO events (sequence, recorded_at, project, kind, object, record, top)
         VALUES (63, 0, ?1, 'workload', 'old', '{}', ?1)",
         rusqlite::params![ProjectId::DEFAULT],
     )?;
@@ -168,7 +168,7 @@ fn test_a_busy_project_drops_its_own_events_first() -> Result {
     let put = |store: &ControllerStore, project: ProjectId, first: u64, count: u64| -> Result {
         store.connection.execute_unreplicated(
             "WITH RECURSIVE n(i) AS (SELECT ?2 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < ?2 + ?3)
-            INSERT INTO events (sequence, at, project, kind, object, record, top)
+            INSERT INTO events (sequence, recorded_at, project, kind, object, record, top)
             SELECT i, ?4, ?1, 'volume', 'x', '{}', ?1 FROM n",
             rusqlite::params![project, first, count, now],
         )?;

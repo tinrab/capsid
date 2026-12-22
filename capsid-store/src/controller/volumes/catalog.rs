@@ -38,10 +38,10 @@ const LIST_VOLUMES: &str = concat!(
 // A fork's copy of a volume is filled by its restore, not formatted.
 const COUNT_PROVISIONING: &str = "
     SELECT COUNT(*) FROM volumes
-    WHERE state = 'creating' AND worker = ?1
+    WHERE state = 'creating' AND node = ?1
         AND COALESCE(json_extract(record, '$.source.kind'), '') <> 'checkpoint'";
 
-const COUNT_ON_WORKER: &str = "SELECT COUNT(*) FROM volumes WHERE worker = ?1";
+const COUNT_ON_WORKER: &str = "SELECT COUNT(*) FROM volumes WHERE node = ?1";
 
 // Every request that changes volumes or backups, with what it did.
 #[derive(Serialize, Deserialize)]

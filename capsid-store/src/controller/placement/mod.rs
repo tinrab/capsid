@@ -53,10 +53,10 @@ const WORKLOAD_ID_BY_NAME: &str = "SELECT id FROM workloads WHERE project = ?1 A
 
 const LIST_LIVE_INSTANCES: &str = "SELECT record FROM instances WHERE state <> 'removed'";
 
-const LIST_WORKER_IMAGES: &str = "SELECT DISTINCT worker, image FROM instances";
+const LIST_WORKER_IMAGES: &str = "SELECT DISTINCT node, image FROM instances";
 
 const LIST_WORKER_DATASETS: &str = "
-    SELECT DISTINCT i.worker, json_extract(d.value, '$.pinned.content.manifest')
+    SELECT DISTINCT i.node, json_extract(d.value, '$.pinned.content.manifest')
     FROM instances i, json_each(i.record, '$.spec.datasets') d
     WHERE json_extract(d.value, '$.pinned.content.manifest') IS NOT NULL";
 

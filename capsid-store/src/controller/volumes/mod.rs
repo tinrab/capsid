@@ -29,10 +29,10 @@ use crate::{
 };
 
 const LIST_PENDING_ON_WORKER: &str =
-    "SELECT record FROM volumes WHERE worker = ?1 AND state IN ('creating', 'deleting')";
+    "SELECT record FROM volumes WHERE node = ?1 AND state IN ('creating', 'deleting')";
 
 const INSERT_VOLUME: &str = "
-    INSERT INTO volumes (id, project, name, worker, state, key, record)
+    INSERT INTO volumes (id, project, name, node, state, key, record)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
 
 const UPDATE_VOLUME: &str = "UPDATE volumes SET name = ?2, state = ?3, record = ?4 WHERE id = ?1";

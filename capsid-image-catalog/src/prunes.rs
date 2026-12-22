@@ -19,10 +19,10 @@ const LIST_RUNNING_PRUNES: &str =
     "SELECT record, plan FROM prunes WHERE json_extract(record, '$.state.kind') = 'running'";
 
 const SETTLE_PRUNES: &str = "
-    UPDATE prunes SET settled = ?1
-    WHERE settled IS NULL AND json_extract(record, '$.state.kind') <> 'running'";
+    UPDATE prunes SET settled_at = ?1
+    WHERE settled_at IS NULL AND json_extract(record, '$.state.kind') <> 'running'";
 
-const DELETE_EXPIRED_PRUNES: &str = "DELETE FROM prunes WHERE settled < ?1";
+const DELETE_EXPIRED_PRUNES: &str = "DELETE FROM prunes WHERE settled_at < ?1";
 
 pub struct PruneJournal {
     connection: Connection,

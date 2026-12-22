@@ -45,7 +45,7 @@ const UPDATE_PROXY_ROUTE: &str = "UPDATE proxy_routes SET record = ?1 WHERE node
 
 const PROXY_CERTIFICATE_BY_HASH: &str =
     "SELECT c.record FROM certificates c JOIN nodes n ON n.id = c.node AND n.role = c.role
-        WHERE c.hash = ?1 AND c.expires > ?2 AND n.role = 'proxy'";
+        WHERE c.sha256 = ?1 AND c.expires_at > ?2 AND n.role = 'proxy'";
 
 pub(crate) const MAX_SERVICE_BYTES: usize = 128;
 

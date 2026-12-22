@@ -18,10 +18,10 @@ const ADDRESS_BY_NAME: &str = "SELECT record FROM shared_addresses WHERE name = 
 const COUNT_ADDRESSES: &str = "SELECT COUNT(*) FROM shared_addresses";
 
 const PUT_ADDRESS: &str = "
-    INSERT INTO shared_addresses (id, name, record, password) VALUES (?1, ?2, ?3, ?4)
-    ON CONFLICT(id) DO UPDATE SET record = excluded.record, password = excluded.password";
+    INSERT INTO shared_addresses (id, name, record, envelope) VALUES (?1, ?2, ?3, ?4)
+    ON CONFLICT(id) DO UPDATE SET record = excluded.record, envelope = excluded.envelope";
 
-const PASSWORD_BY_ID: &str = "SELECT password FROM shared_addresses WHERE id = ?1";
+const PASSWORD_BY_ID: &str = "SELECT envelope FROM shared_addresses WHERE id = ?1";
 
 const DELETE_ADDRESS: &str = "DELETE FROM shared_addresses WHERE id = ?1";
 

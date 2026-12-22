@@ -1,7 +1,7 @@
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
-use capsid_model::{AttemptId, InstanceId, RevisionId};
+use capsid_model::{AttemptId, InstanceId, ProjectId, RevisionId};
 
 use crate::controller::publications::*;
 
@@ -21,6 +21,13 @@ fn test_route_generations_advance_only_on_change_and_continue_after_reopening() 
     let selected = vec![target()];
     let changed = {
         let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
+        let tx = store.connection.write()?;
+        tx.execute(
+            "INSERT INTO workloads (id, project, name, state, revision, record)
+            VALUES (?1, ?2, 'api', 'active', 'v1', '{}')",
+            params![workload, ProjectId::DEFAULT],
+        )?;
+        tx.commit()?;
         let initial = store.publish_route(workload, Vec::new(), None)?;
         assert_eq!(initial.generation, 0);
         let changed = store.publish_route(workload, selected.clone(), None)?;

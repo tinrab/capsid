@@ -261,11 +261,11 @@ const OPERATION_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM operations WHERE req
 
 const COUNT_ACTIVE_ON_WORKER: &str = "
     SELECT COUNT(*) FROM instances
-    WHERE worker = ?1 AND state NOT IN ('stopped', 'failed', 'removed')";
+    WHERE node = ?1 AND state NOT IN ('stopped', 'failed', 'removed')";
 
 const COUNT_KEPT_ON_WORKER: &str = "
     SELECT COUNT(*) FROM instances
-    WHERE worker = ?1 AND state <> 'removed'";
+    WHERE node = ?1 AND state <> 'removed'";
 
 impl ControllerStore {
     pub fn get_run_intent(&self, request: RequestId) -> Result<Option<RunIntent>> {

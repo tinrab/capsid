@@ -7,7 +7,7 @@ use rusqlite::Connection;
 use crate::controller::{management, placement::ended, volumes};
 
 const LIST_WORKER_INSTANCES: &str =
-    "SELECT record FROM instances WHERE worker = ?1 AND state <> 'removed'";
+    "SELECT record FROM instances WHERE node = ?1 AND state <> 'removed'";
 
 // What a worker sets aside for copies into its stopped sandboxes and for the
 // volumes it makes and deletes.

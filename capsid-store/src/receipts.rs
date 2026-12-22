@@ -19,14 +19,14 @@ const RECEIPT_BY_REQUEST: &str =
     "SELECT project, record FROM requests WHERE kind = ?1 AND request = ?2";
 
 const INSERT_RECEIPT: &str =
-    "INSERT INTO requests (kind, request, project, created, record) VALUES (?1, ?2, ?3, ?4, ?5)";
+    "INSERT INTO requests (kind, request, project, created_at, record) VALUES (?1, ?2, ?3, ?4, ?5)";
 
 const COUNT_RECEIPTS: &str =
-    "SELECT COUNT(*) FROM requests WHERE kind = ?1 AND project = ?2 AND created >= ?3";
+    "SELECT COUNT(*) FROM requests WHERE kind = ?1 AND project = ?2 AND created_at >= ?3";
 
 const PRUNE_RECEIPTS: &str = "
     DELETE FROM requests WHERE rowid IN (
-        SELECT rowid FROM requests WHERE created < ?1 ORDER BY created LIMIT ?2)";
+        SELECT rowid FROM requests WHERE created_at < ?1 ORDER BY created_at LIMIT ?2)";
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

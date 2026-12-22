@@ -458,7 +458,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             let count: u32 =
-                connection.query_row("SELECT count(*) FROM tokens", [], |r| r.get(0))?;
+                connection.query_row("SELECT count(*) FROM enrollment_tokens", [], |r| r.get(0))?;
             if count == 1 {
                 break;
             }

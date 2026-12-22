@@ -17,10 +17,10 @@ use crate::controller::{
 const LOST_WORKER_BY_NODE: &str = "SELECT record FROM lost_workers WHERE node = ?1";
 
 const LIST_INSTANCES_ON_WORKER: &str = "
-    SELECT record FROM instances WHERE worker = ?1 AND state <> 'removed' ORDER BY rowid";
+    SELECT record FROM instances WHERE node = ?1 AND state <> 'removed' ORDER BY rowid";
 
 const LIST_VOLUMES_ON_WORKER: &str =
-    "SELECT record FROM volumes WHERE worker = ?1 AND state != 'removed' ORDER BY rowid";
+    "SELECT record FROM volumes WHERE node = ?1 AND state != 'removed' ORDER BY rowid";
 
 const LIST_PENDING_BACKUPS_ON_WORKER: &str = "
     SELECT record FROM volume_backups
@@ -42,7 +42,7 @@ const INSERT_LOST_WORKER: &str = "INSERT INTO lost_workers (node, record) VALUES
 const DELETE_WORKER_LOSS_BY_NODE: &str = "DELETE FROM worker_losses WHERE node = ?1";
 
 const LIST_DELETING_VOLUMES_ON_WORKER: &str =
-    "SELECT record FROM volumes WHERE worker = ?1 AND state = 'deleting'";
+    "SELECT record FROM volumes WHERE node = ?1 AND state = 'deleting'";
 
 const LIST_WORKER_LOSSES: &str = "
     SELECT record FROM worker_losses

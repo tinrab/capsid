@@ -54,7 +54,7 @@ const REFERENCED_IMAGES: &str = "
     UNION
     SELECT image FROM image_names";
 
-const NODE_INSTANCES: &str = "SELECT id FROM instances WHERE worker = ?1 ORDER BY rowid";
+const NODE_INSTANCES: &str = "SELECT id FROM instances WHERE node = ?1 ORDER BY rowid";
 
 const PUT_ASSIGNMENT: &str = "
     INSERT INTO execution_assignments (instance, record) VALUES (?1, ?2)

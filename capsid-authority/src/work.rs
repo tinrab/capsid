@@ -11,7 +11,7 @@ use rusqlite::{
 
 use crate::commits::Commits;
 
-const INSTANCE_WORKER: &str = "SELECT id, worker FROM instances WHERE id = ?1";
+const INSTANCE_WORKER: &str = "SELECT id, node FROM instances WHERE id = ?1";
 
 const ENDED: &str = "
     SELECT EXISTS(
@@ -20,7 +20,7 @@ const ENDED: &str = "
 
 // The tables whose rows belong to a worker, with the worker of one row.
 const HOSTED: [(&str, &str); 2] = [
-    ("volumes", "SELECT worker FROM volumes WHERE id = ?1"),
+    ("volumes", "SELECT node FROM volumes WHERE id = ?1"),
     (
         "gpu_withdrawals",
         "SELECT node FROM gpu_withdrawals WHERE uuid = ?1",
@@ -34,17 +34,17 @@ const OWNED: [(&str, &str); 6] = [
     ("instances", INSTANCE_WORKER),
     (
         "attempt_history",
-        "SELECT id, worker FROM instances
+        "SELECT id, node FROM instances
          WHERE id = (SELECT instance FROM attempt_history WHERE id = ?1)",
     ),
     (
         "remote_management",
-        "SELECT id, worker FROM instances
+        "SELECT id, node FROM instances
          WHERE id = (SELECT instance FROM remote_management WHERE id = ?1)",
     ),
     (
         "checkpoints",
-        "SELECT i.id, i.worker FROM instances i JOIN checkpoints c ON c.instance = i.id
+        "SELECT i.id, i.node FROM instances i JOIN checkpoints c ON c.instance = i.id
          WHERE c.id = ?1
          UNION SELECT instance, json_extract(record, '$.holder') FROM checkpoints WHERE id = ?1",
     ),
@@ -54,7 +54,7 @@ const OWNED: [(&str, &str); 6] = [
     ),
     (
         "pool_claims",
-        "SELECT id, worker FROM instances
+        "SELECT id, node FROM instances
          WHERE id = (
             SELECT json_extract(record, '$.state.selection.instance') FROM pool_claims
             WHERE request = ?1

@@ -68,12 +68,12 @@ const OPERATION_BY_REQUEST: &str = "SELECT record FROM operations WHERE request 
 
 const INSERT_INSTANCE: &str = "
     INSERT INTO instances
-        (id, name, creation_request, worker, attempt, image, state, record, project)
+        (id, name, creation_request, node, attempt, image, state, record, project)
     VALUES (?1, ?2, ?3, ?4, ?5, json_extract(?6, '$.spec.image'),
         json_extract(?6, '$.observed.kind'), ?6, ?7)";
 
 const UPDATE_INSTANCE: &str = "
-    UPDATE instances SET name = ?2, worker = ?3, attempt = ?4,
+    UPDATE instances SET name = ?2, node = ?3, attempt = ?4,
         state = json_extract(?5, '$.observed.kind'), record = ?5
     WHERE id = ?1";
 

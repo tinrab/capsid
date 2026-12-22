@@ -56,9 +56,9 @@ const INSERT_PROVIDER: &str =
 
 const UPDATE_PROVIDER: &str = "UPDATE oidc_providers SET record = ?2 WHERE id = ?1";
 
-const UPDATE_PROVIDER_SECRET: &str = "UPDATE oidc_providers SET secret = ?2 WHERE id = ?1";
+const UPDATE_PROVIDER_SECRET: &str = "UPDATE oidc_providers SET envelope = ?2 WHERE id = ?1";
 
-const PROVIDER_SECRET: &str = "SELECT secret FROM oidc_providers WHERE id = ?1";
+const PROVIDER_SECRET: &str = "SELECT envelope FROM oidc_providers WHERE id = ?1";
 
 const DELETE_PROVIDER: &str = "DELETE FROM oidc_providers WHERE id = ?1";
 

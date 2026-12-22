@@ -40,13 +40,17 @@ const DELETE_EXPIRED_SESSIONS: &str = "DELETE FROM sessions WHERE expires_at <= 
 
 const DELETE_PROVIDER_SESSIONS: &str = "DELETE FROM sessions WHERE provider = ?1";
 
-// The refresh tokens of sessions that are gone.
-const DELETE_ORPHANED_REFRESH_TOKENS: &str =
-    "DELETE FROM oauth_refresh_tokens WHERE session NOT IN (SELECT id FROM sessions)";
+const DELETE_EXPIRED_REFRESH_TOKENS: &str = "
+    DELETE FROM oauth_refresh_tokens
+    WHERE session IN (SELECT id FROM sessions WHERE expires_at <= ?1)";
+
+const DELETE_PROVIDER_REFRESH_TOKENS: &str = "
+    DELETE FROM oauth_refresh_tokens
+    WHERE session IN (SELECT id FROM sessions WHERE provider = ?1)";
 
 pub(crate) fn remove_provider(connection: &Connection, provider: OidcId) -> Result<()> {
+    records::execute(connection, DELETE_PROVIDER_REFRESH_TOKENS, [provider])?;
     records::execute(connection, DELETE_PROVIDER_SESSIONS, [provider])?;
-    records::execute(connection, DELETE_ORPHANED_REFRESH_TOKENS, [])?;
     Ok(())
 }
 
@@ -86,8 +90,8 @@ impl ControllerStore {
     ) -> Result<Vec<Session>> {
         let now = session.created_at;
         let tx = self.connection.write()?;
+        records::execute(&tx, DELETE_EXPIRED_REFRESH_TOKENS, [now])?;
         records::execute(&tx, DELETE_EXPIRED_SESSIONS, [now])?;
-        records::execute(&tx, DELETE_ORPHANED_REFRESH_TOKENS, [])?;
         records::execute(
             &tx,
             INSERT_SESSION,

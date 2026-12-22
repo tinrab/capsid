@@ -33,7 +33,7 @@ const LIST_SAVED: &str = "
 
 const LIST_LEASED: &str = "
     SELECT json_extract(record, '$.attempt') FROM instances
-    WHERE worker = ?1 AND state IN ('pending', 'running')
+    WHERE node = ?1 AND state IN ('pending', 'running')
         AND json_extract(record, '$.spec.standby') = 'always'
     ORDER BY rowid";
 
