@@ -4,7 +4,6 @@ use capsid_core::testing::Result;
 use capsid_model::{
     ProjectId, RequestId,
     dataset::{Entry, Manifest, Mount, Selected},
-    project::{self, Project},
     time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
@@ -27,19 +26,6 @@ fn manifest(files: &[(&str, u64)]) -> Manifest {
         })
         .collect();
     Manifest { entries }
-}
-
-fn project(store: &mut ControllerStore, path: &str) -> Result<Project> {
-    Ok(store.create_project(
-        &project::CreateRequest {
-            request_id: RequestId::new(),
-            path: path.into(),
-            kind: None,
-            profile: None,
-            labels: Default::default(),
-        },
-        NOW,
-    )?)
 }
 
 fn pinned(store: &ControllerStore, project: ProjectId, mount: &str) -> Result<Mount> {
@@ -90,23 +76,23 @@ fn test_a_mount_keeps_the_version_that_was_newest() -> Result {
 #[test]
 fn test_projects_below_read_only_what_is_shared() -> Result {
     let mut store = testing::store()?;
-    let team = project(&mut store, "team")?;
-    let below = project(&mut store, "team/app")?;
-    let other = project(&mut store, "other")?;
-    store.set_scope(Scope::Project(team.id));
+    let team = testing::project(&mut store, "team")?;
+    let below = testing::project(&mut store, "team/app")?;
+    let other = testing::project(&mut store, "other")?;
+    store.set_scope(Scope::Project(team));
     let weights = store.create_dataset(RequestId::new(), &"weights".parse()?, NOW)?;
     store.publish_dataset(RequestId::new(), weights.id, &manifest(&[("a", 1)]), NOW)?;
-    assert!(pinned(&store, below.id, "weights=/m").is_err());
+    assert!(pinned(&store, below, "weights=/m").is_err());
     store.share_dataset(weights.id, true)?;
-    let mount = pinned(&store, below.id, "weights=/m")?;
-    assert_eq!(mount.content().map(|(project, _)| project), Some(team.id));
-    assert!(pinned(&store, below.id, "weights:new=/m").is_err());
-    assert!(pinned(&store, other.id, "weights=/m").is_err());
+    let mount = pinned(&store, below, "weights=/m")?;
+    assert_eq!(mount.content().map(|(project, _)| project), Some(team));
+    assert!(pinned(&store, below, "weights:new=/m").is_err());
+    assert!(pinned(&store, other, "weights=/m").is_err());
     // A mount that claims to be found already is looked at again.
     let mut forged = [mount];
-    assert!(pin(&store.connection, other.id, &mut forged).is_err());
+    assert!(pin(&store.connection, other, &mut forged).is_err());
     store.share_dataset(weights.id, false)?;
-    assert!(pin(&store.connection, below.id, &mut forged).is_err());
+    assert!(pin(&store.connection, below, &mut forged).is_err());
     Ok(())
 }
 

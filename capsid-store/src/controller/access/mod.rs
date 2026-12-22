@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     iter,
+    time::Duration,
 };
 
 use capsid_database::{Resource, Result, StoreError, records};
@@ -33,16 +34,16 @@ const MAX_RELATIONSHIPS: u64 = 16_384;
 // Expired and orphaned relationships one write removes.
 const PRUNE_BATCH: u32 = 64;
 
-const HELD: &str = "
+const LIST_HELD: &str = "
     SELECT record FROM relationships
     WHERE subject_kind = ?1 AND subject_id = ?2 AND (expires_at IS NULL OR expires_at > ?3)";
 
-const ON_OBJECT: &str = "
+const LIST_ON_OBJECT: &str = "
     SELECT record FROM relationships
     WHERE object_kind = ?1 AND object_id = ?2 AND (expires_at IS NULL OR expires_at > ?3)
     ORDER BY role, subject_id";
 
-const IN_PROJECT: &str = concat!(
+const LIST_RELATIONSHIPS: &str = concat!(
     "
     SELECT record FROM relationships
     WHERE (",
@@ -52,7 +53,12 @@ const IN_PROJECT: &str = concat!(
     ORDER BY object_kind, object_id, role, subject_id"
 );
 
-const COUNT: &str = "SELECT COUNT(*) FROM relationships";
+const COUNT_RELATIONSHIPS: &str = "SELECT COUNT(*) FROM relationships";
+
+const RELATIONSHIP_EXISTS: &str = "
+    SELECT EXISTS(SELECT 1 FROM relationships
+        WHERE object_kind = ?1 AND object_id = ?2 AND role = ?3
+            AND subject_kind = ?4 AND subject_id = ?5)";
 
 const PUT_RELATIONSHIP: &str = "
     INSERT INTO relationships
@@ -101,11 +107,11 @@ const PRUNE_SUBJECTS: &str = "
                 SELECT 1 FROM oidc_providers o WHERE r.subject_id LIKE o.id || '/%'))
         LIMIT ?1)";
 
-const ROLES: &str = "SELECT record FROM roles ORDER BY owner, name";
+const LIST_ROLES: &str = "SELECT record FROM roles ORDER BY owner, name";
 
-const ROLE: &str = "SELECT record FROM roles WHERE owner = ?1 AND name = ?2";
+const ROLE_BY_NAME: &str = "SELECT record FROM roles WHERE owner = ?1 AND name = ?2";
 
-const ROLE_COUNT: &str = "SELECT COUNT(*) FROM roles WHERE owner = ?1";
+const COUNT_ROLES: &str = "SELECT COUNT(*) FROM roles WHERE owner = ?1";
 
 const PUT_ROLE: &str = "
     INSERT INTO roles (owner, name, record) VALUES (?1, ?2, ?3)
@@ -229,7 +235,7 @@ struct Roles(BTreeMap<(Option<ProjectId>, String), Role>);
 
 impl Roles {
     fn load(connection: &Connection) -> Result<Self> {
-        let custom: Vec<Role> = records::list(connection, ROLES, [])?;
+        let custom: Vec<Role> = records::list(connection, LIST_ROLES, [])?;
         Ok(Self(
             Role::built_in()
                 .into_iter()
@@ -310,7 +316,7 @@ fn subject_held(
 ) -> Result<Vec<Relationship>> {
     records::list(
         connection,
-        HELD,
+        LIST_HELD,
         params![subject.kind().as_str(), subject.id(), now],
     )
 }
@@ -369,24 +375,51 @@ fn holds(
         .any(|pattern| pattern.matches(action)))
 }
 
+// What the request asked for, as the time it ends moves with the clock.
+fn lifetime(relationship: &Relationship) -> Option<Duration> {
+    relationship
+        .expires_at
+        .map(|end| end.duration_since(relationship.created_at))
+}
+
 pub(crate) fn prune(connection: &Connection, now: UnixMillis) -> Result<()> {
     records::execute(connection, PRUNE_EXPIRED, params![now, PRUNE_BATCH])?;
     records::execute(connection, PRUNE_SUBJECTS, [PRUNE_BATCH])?;
     contents::prune_grants(connection, PRUNE_BATCH)
 }
 
-pub(crate) fn insert(
+pub(crate) fn put(
     connection: &Connection,
     relationship: &Relationship,
     now: UnixMillis,
 ) -> Result<()> {
     prune(connection, now)?;
     find_role(connection, relationship.project, &relationship.role)?;
-    records::ensure_capacity(connection, COUNT, [], MAX_RELATIONSHIPS, || {
-        StoreError::quota_exceeded(format!(
-            "the cluster holds its maximum of {MAX_RELATIONSHIPS} relationships"
-        ))
-    })?;
+    let exists = records::exists(
+        connection,
+        RELATIONSHIP_EXISTS,
+        params![
+            relationship.object.kind.as_str(),
+            relationship.object.id,
+            relationship.role,
+            relationship.subject.kind().as_str(),
+            relationship.subject.id()
+        ],
+    )?;
+    if !exists {
+        records::ensure_capacity(
+            connection,
+            COUNT_RELATIONSHIPS,
+            [],
+            MAX_RELATIONSHIPS,
+            || {
+                StoreError::quota_exceeded(format!(
+                    "the cluster holds its maximum of {MAX_RELATIONSHIPS} relationships"
+                ))
+            },
+        )?;
+    }
+
     records::execute(
         connection,
         PUT_RELATIONSHIP,
@@ -431,6 +464,28 @@ pub(crate) fn remove_project(connection: &Connection, project: ProjectId) -> Res
         [owner_column(Some(project))],
     )?;
     Ok(())
+}
+
+// The projects a holder has any role in, or `None` for every project.
+fn reached(
+    connection: &Connection,
+    holder: Option<Holder<'_>>,
+    now: UnixMillis,
+) -> Result<Option<BTreeSet<ProjectId>>> {
+    let Some(holder) = holder else {
+        return Ok(None);
+    };
+
+    let mut projects = BTreeSet::new();
+    for relationship in held(connection, holder, now)? {
+        match relationship.project {
+            None => return Ok(None),
+            Some(project) => {
+                projects.insert(project);
+            }
+        }
+    }
+    Ok(Some(projects))
 }
 
 impl ControllerStore {
@@ -507,11 +562,12 @@ impl ControllerStore {
         project: ProjectId,
         now: UnixMillis,
     ) -> Result<bool> {
-        let Some(reached) = self.reached_projects(holder, now)? else {
+        let tx = self.connection.snapshot()?;
+        let Some(reached) = reached(&tx, holder, now)? else {
             return Ok(true);
         };
 
-        let path = projects::path_ids(&self.connection, project)?;
+        let path = projects::path_ids(&tx, project)?;
         Ok(path.iter().any(|on| reached.contains(on)))
     }
 
@@ -523,20 +579,7 @@ impl ControllerStore {
         holder: Option<Holder<'_>>,
         now: UnixMillis,
     ) -> Result<Option<BTreeSet<ProjectId>>> {
-        let Some(holder) = holder else {
-            return Ok(None);
-        };
-
-        let mut projects = BTreeSet::new();
-        for relationship in held(&self.connection, holder, now)? {
-            match relationship.project {
-                None => return Ok(None),
-                Some(project) => {
-                    projects.insert(project);
-                }
-            }
-        }
-        Ok(Some(projects))
+        reached(&self.connection, holder, now)
     }
 
     // The object a caller names, looked up within the request's project;
@@ -618,7 +661,7 @@ impl ControllerStore {
         }
     }
 
-    // The pool a claim belongs to: a claim is reached through its pool.
+    // The function a call belongs to: a call is reached through its function.
     pub fn resolve_call(&self, target: &str) -> Result<Resolved> {
         self.resolve_record(ObjectKind::Function, Resource::Call, CALL, target)
     }
@@ -675,6 +718,7 @@ impl ControllerStore {
         )
     }
 
+    // The pool a claim belongs to: a claim is reached through its pool.
     pub fn resolve_claim(&self, target: &str) -> Result<Resolved> {
         self.resolve_record(ObjectKind::Pool, Resource::Pool, CLAIM, target)
     }
@@ -884,15 +928,23 @@ impl ControllerStore {
             |granted: Relationship| {
                 (granted.object == relationship.object
                     && granted.role == relationship.role
-                    && granted.subject == relationship.subject)
-                    .then_some(granted)
+                    && granted.subject == relationship.subject
+                    && lifetime(&granted) == lifetime(relationship))
+                .then_some(granted)
             },
         )? {
             return Ok(granted);
         }
 
-        insert(&tx, relationship, relationship.created_at)?;
-        receipts::insert(&tx, self.scope, RequestKind::Access, request, relationship)?;
+        put(&tx, relationship, relationship.created_at)?;
+        receipts::insert(
+            &tx,
+            self.scope,
+            RequestKind::Access,
+            request,
+            relationship,
+            relationship.created_at,
+        )?;
         tx.commit()?;
         Ok(relationship.clone())
     }
@@ -928,15 +980,19 @@ impl ControllerStore {
         Ok(())
     }
 
-    pub fn relationships_on(&self, object: &Object, now: UnixMillis) -> Result<Vec<Relationship>> {
+    pub fn list_relationships_on(
+        &self,
+        object: &Object,
+        now: UnixMillis,
+    ) -> Result<Vec<Relationship>> {
         records::list(
             &self.connection,
-            ON_OBJECT,
+            LIST_ON_OBJECT,
             params![object.kind.as_str(), object.id, now],
         )
     }
 
-    pub fn relationships_of(
+    pub fn list_relationships_of(
         &self,
         subject: &Subject,
         now: UnixMillis,
@@ -946,12 +1002,16 @@ impl ControllerStore {
 
     // Relationships in the scope's projects, or in every project and on the
     // cluster.
-    pub fn relationships(&self, scope: Scope, now: UnixMillis) -> Result<Vec<Relationship>> {
-        records::list(&self.connection, IN_PROJECT, params![scope.glob(), now])
+    pub fn list_relationships(&self, scope: Scope, now: UnixMillis) -> Result<Vec<Relationship>> {
+        records::list(
+            &self.connection,
+            LIST_RELATIONSHIPS,
+            params![scope.glob(), now],
+        )
     }
 
     // The roles grants in `owner`, or on the cluster, may name.
-    pub fn roles(&self, owner: Option<ProjectId>) -> Result<Vec<Role>> {
+    pub fn list_roles(&self, owner: Option<ProjectId>) -> Result<Vec<Role>> {
         let tx = self.connection.snapshot()?;
         let path = path(&tx, owner)?;
         Ok(Roles::load(&tx)?
@@ -979,9 +1039,9 @@ impl ControllerStore {
         }
 
         let column = owner_column(owner);
-        let exists = records::get::<Role>(&tx, ROLE, params![column, role.name])?.is_some();
+        let exists = records::get::<Role>(&tx, ROLE_BY_NAME, params![column, role.name])?.is_some();
         if !exists {
-            records::ensure_capacity(&tx, ROLE_COUNT, [&column], MAX_ROLES, || {
+            records::ensure_capacity(&tx, COUNT_ROLES, [&column], MAX_ROLES, || {
                 StoreError::quota_exceeded(format!(
                     "a project or the cluster holds at most {MAX_ROLES} custom roles"
                 ))
@@ -1006,8 +1066,13 @@ impl ControllerStore {
         }
 
         let column = owner_column(owner);
-        let role: Role = records::get(&tx, ROLE, params![column, name])?
-            .ok_or_else(|| StoreError::missing(Resource::Role, name))?;
+        let role: Role = records::find(
+            &tx,
+            ROLE_BY_NAME,
+            params![column, name],
+            Resource::Role,
+            name,
+        )?;
         let scope = owner.and_then(|owner| Scope::Subtree(owner).glob());
         if records::exists(&tx, ROLE_IN_USE, params![name, scope])? {
             return Err(StoreError::conflict(format!(

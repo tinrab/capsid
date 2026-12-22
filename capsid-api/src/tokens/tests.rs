@@ -278,7 +278,10 @@ fn test_a_script_acts_with_only_the_roles_granted_to_it_in_its_project_and_below
     );
     store.remove_script("backend")?;
     assert!(store.resolve_subject(&"script/backend".parse()?).is_err());
-    assert_eq!(store.relationships_of(&Subject::Script { id }, NOW)?, []);
+    assert_eq!(
+        store.list_relationships_of(&Subject::Script { id }, NOW)?,
+        []
+    );
     assert!(authenticate_script(&mut store, id, None, NOW).is_err());
     Ok(())
 }
@@ -326,7 +329,10 @@ fn test_a_sandbox_acts_with_its_workloads_roles_until_the_workload_goes() -> Res
     assert!(authenticate_workload(&mut store, id, parent.id, None, NOW).is_err());
 
     store.remove_workload(id, RequestId::new(), false, NOW)?;
-    assert_eq!(store.relationships_of(&Subject::Workload { id }, NOW)?, []);
+    assert_eq!(
+        store.list_relationships_of(&Subject::Workload { id }, NOW)?,
+        []
+    );
     assert!(authenticate_workload(&mut store, id, instance.id, None, NOW).is_err());
     Ok(())
 }

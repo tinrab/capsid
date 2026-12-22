@@ -58,7 +58,7 @@ fn test_manual_scale_replay_cannot_pause_resumed_policy_and_stale_proposal_is_fe
         request_id: RequestId::new(),
         action: Action::Resume,
     };
-    store.put_autoscale("web", &resume)?;
+    store.put_autoscale("web", &resume, UnixMillis::now())?;
     store.scale_workload("web", manual, 1, UnixMillis::now())?;
     assert_eq!(
         store
@@ -78,7 +78,7 @@ fn test_manual_scale_replay_cannot_pause_resumed_policy_and_stale_proposal_is_fe
             .mode,
         Mode::Active
     );
-    store.put_autoscale("web", &resume)?;
+    store.put_autoscale("web", &resume, UnixMillis::now())?;
     assert_eq!(store.find_workload("web")?.revision, original.revision);
     Ok(())
 }
@@ -117,6 +117,28 @@ fn test_automatic_decision_and_deployment_reapply_preserve_count_and_revision() 
 }
 
 #[test]
+fn test_a_project_finds_the_automatic_decisions_of_its_workloads() -> Result {
+    let mut store = testing::store()?;
+    let team = testing::project(&mut store, "team")?;
+    store.set_scope(Scope::Project(team));
+    let original =
+        store.deploy_workload(RequestId::new(), Valid::create(spec()?)?, UnixMillis::now())?;
+    let control = store.get_autoscale(original.id)?.ok_or("missing policy")?;
+
+    // The control actor acts in every project.
+    store.set_scope(Scope::All);
+    assert_eq!(scale(&mut store, &original, &control, 2)?, Scaled::Applied);
+    store.set_scope(Scope::Project(team));
+    let decision = store
+        .get_autoscale(original.id)?
+        .and_then(|control| control.last_decision)
+        .ok_or("missing decision")?;
+    let selection = store.get_workload_selection(decision.request_id)?;
+    assert_eq!(selection.ok_or("missing receipt")?.replicas, 2);
+    Ok(())
+}
+
+#[test]
 fn test_manual_zero_policy_replacement_and_disable_preserve_operator_ownership() -> Result {
     let mut store = testing::store()?;
     let original =
@@ -135,7 +157,8 @@ fn test_manual_zero_policy_replacement_and_disable_preserve_operator_ownership()
                 &Mutation {
                     request_id: RequestId::new(),
                     action: Action::Resume
-                }
+                },
+                UnixMillis::now()
             )
             .is_err()
     );
@@ -175,7 +198,7 @@ fn test_policy_receipts_keep_original_target_after_name_reuse() -> Result {
         request_id: RequestId::new(),
         action: Action::Pause,
     };
-    store.put_autoscale("web", &pause)?;
+    store.put_autoscale("web", &pause, UnixMillis::now())?;
     let deleting = store.remove_workload("web", RequestId::new(), false, UnixMillis::now())?;
     for replica in &deleting.replicas {
         store.observe_replica(
@@ -190,7 +213,10 @@ fn test_policy_receipts_keep_original_target_after_name_reuse() -> Result {
     let next =
         store.deploy_workload(RequestId::new(), Valid::create(spec()?)?, UnixMillis::now())?;
     assert_ne!(next.id, original.id);
-    assert_eq!(store.put_autoscale("web", &pause)?.id, original.id);
+    assert_eq!(
+        store.put_autoscale("web", &pause, UnixMillis::now())?.id,
+        original.id
+    );
     assert_eq!(
         store.get_autoscale(next.id)?.ok_or("missing policy")?.mode,
         Mode::Active
@@ -202,7 +228,8 @@ fn test_policy_receipts_keep_original_target_after_name_reuse() -> Result {
                 &Mutation {
                     action: Action::Resume,
                     ..pause
-                }
+                },
+                UnixMillis::now()
             )
             .is_err()
     );

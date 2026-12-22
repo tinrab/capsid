@@ -26,7 +26,7 @@ pub(crate) fn scale(
     let Source::Queue { report_ttl_ms, .. } = round.control.policy.source else {
         return Err(Error::internal("queue policy no longer selected"));
     };
-    let state = store.autoscale_queue(round.workload.id)?;
+    let state = store.find_autoscale_queue(round.workload.id)?;
     let fresh = state.observation.as_ref().filter(|sample| {
         state.authority.as_ref() == Some(&sample.report.authority)
             && sample.report.authority.policy_generation == round.control.generation

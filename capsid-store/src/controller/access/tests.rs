@@ -11,17 +11,6 @@ use crate::{Holder, scope::Scope, testing};
 
 const NOW: UnixMillis = UnixMillis::from_ms(10);
 
-fn team(store: &mut ControllerStore, name: &str) -> Result<ProjectId> {
-    let request = CreateRequest {
-        request_id: RequestId::new(),
-        path: name.into(),
-        kind: None,
-        profile: None,
-        labels: Default::default(),
-    };
-    Ok(store.create_project(&request, UnixMillis::from_ms(0))?.id)
-}
-
 fn token(store: &mut ControllerStore, name: &str, project: Option<ProjectId>) -> Result<Subject> {
     let token = Token {
         id: TokenId::new(),
@@ -77,8 +66,8 @@ const INSTANCE_WRITE: Action = Action::new(ObjectKind::Instance, Verb::Write);
 #[test]
 fn test_a_role_on_a_project_reaches_its_records_and_no_other_project() -> Result {
     let mut store = testing::store()?;
-    let a = team(&mut store, "team-a")?;
-    let b = team(&mut store, "team-b")?;
+    let a = testing::project(&mut store, "team-a")?;
+    let b = testing::project(&mut store, "team-b")?;
     let member = token(&mut store, "member", Some(a))?;
     grant(&mut store, Object::project(a), Some(a), MEMBER, &member)?;
     let subject = Some(Holder::of(&member));
@@ -181,7 +170,7 @@ fn test_a_role_on_one_record_reaches_only_that_record_until_it_is_gone() -> Resu
     // The next write prunes the relationship on the removed record.
     let outsider = token(&mut store, "outsider", None)?;
     grant(&mut store, Object::cluster(), None, VIEWER, &outsider)?;
-    assert_eq!(store.relationships_of(&viewer, NOW)?, []);
+    assert_eq!(store.list_relationships_of(&viewer, NOW)?, []);
     Ok(())
 }
 
@@ -211,7 +200,7 @@ fn test_a_secret_made_again_under_its_name_inherits_no_grant() -> Result {
 #[test]
 fn test_granting_needs_access_write_and_every_action_of_the_role() -> Result {
     let mut store = testing::store()?;
-    let a = team(&mut store, "team-a")?;
+    let a = testing::project(&mut store, "team-a")?;
     let admin = token(&mut store, "admin", Some(a))?;
     let member = token(&mut store, "member", Some(a))?;
     grant(&mut store, Object::project(a), Some(a), ADMIN, &admin)?;
@@ -243,26 +232,92 @@ fn test_granting_needs_access_write_and_every_action_of_the_role() -> Result {
 #[test]
 fn test_relationships_expire_and_leave_with_their_token_and_project() -> Result {
     let mut store = testing::store()?;
-    let a = team(&mut store, "team-a")?;
+    let a = testing::project(&mut store, "team-a")?;
     let brief = token(&mut store, "brief", Some(a))?;
     let lasting = token(&mut store, "lasting", Some(a))?;
     let mut expiring = relationship(Object::project(a), Some(a), MEMBER, &brief);
     expiring.expires_at = Some(UnixMillis::from_ms(20));
     store.grant(RequestId::new(), &expiring)?;
     grant(&mut store, Object::project(a), Some(a), VIEWER, &lasting)?;
-    assert_eq!(store.relationships_of(&brief, NOW)?.len(), 1);
-    assert_eq!(store.relationships_of(&brief, UnixMillis::from_ms(20))?, []);
+    assert_eq!(store.list_relationships_of(&brief, NOW)?.len(), 1);
+    assert_eq!(
+        store.list_relationships_of(&brief, UnixMillis::from_ms(20))?,
+        []
+    );
 
     let Subject::Token { id } = lasting else {
         unreachable!("the subject is a token");
     };
     store.revoke_token(id, Scope::Project(a), NOW)?;
-    assert_eq!(store.relationships_of(&lasting, NOW)?, []);
+    assert_eq!(store.list_relationships_of(&lasting, NOW)?, []);
 
     let other = token(&mut store, "other", Some(a))?;
     grant(&mut store, Object::project(a), Some(a), VIEWER, &other)?;
     store.remove_project("team-a")?;
-    assert_eq!(store.relationships(Scope::All, NOW)?, []);
+    assert_eq!(store.list_relationships(Scope::All, NOW)?, []);
+    Ok(())
+}
+
+#[test]
+fn test_a_grant_answers_a_repeat_only_with_the_same_lifetime() -> Result {
+    let mut store = testing::store()?;
+    let team = testing::project(&mut store, "team")?;
+    let subject = token(&mut store, "ci", Some(team))?;
+    let request = RequestId::new();
+    let lasting = |created_at: UnixMillis, lifetime_ms| Relationship {
+        created_at,
+        expires_at: Some(created_at.after(lifetime_ms)),
+        ..relationship(Object::project(team), Some(team), MEMBER, &subject)
+    };
+    let granted = store.grant(request, &lasting(NOW, 20))?;
+    assert_eq!(store.grant(request, &lasting(NOW.after(5), 20))?, granted);
+    let error = store
+        .grant(request, &lasting(NOW.after(5), 30))
+        .err()
+        .ok_or("expected an error")?;
+    assert_eq!(error.category(), Category::Conflict, "{error}");
+    Ok(())
+}
+
+#[test]
+fn test_a_full_cluster_still_changes_a_grant_it_has() -> Result {
+    let mut store = testing::store()?;
+    let team = testing::project(&mut store, "team")?;
+    let subject = token(&mut store, "ci", Some(team))?;
+    grant(
+        &mut store,
+        Object::project(team),
+        Some(team),
+        MEMBER,
+        &subject,
+    )?;
+    {
+        let tx = store.connection.write()?;
+        records::execute(
+            &tx,
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+             INSERT INTO relationships
+                (object_kind, object_id, project, role, subject_kind, subject_id, expires_at, record)
+             SELECT 'cluster', '', NULL, 'viewer', 'filler', i, NULL, '{}' FROM n",
+            [MAX_RELATIONSHIPS],
+        )?;
+        tx.commit()?;
+    }
+
+    let mut brief = relationship(Object::project(team), Some(team), MEMBER, &subject);
+    brief.expires_at = Some(NOW.after(20));
+    store.grant(RequestId::new(), &brief)?;
+    assert_eq!(store.list_relationships_of(&subject, NOW)?, [brief]);
+
+    let other = token(&mut store, "other", Some(team))?;
+    let error = store
+        .grant(
+            RequestId::new(),
+            &relationship(Object::project(team), Some(team), MEMBER, &other),
+        )
+        .err()
+        .ok_or("expected an error")?;
+    assert_eq!(error.category(), Category::QuotaExceeded, "{error}");
     Ok(())
 }
 
@@ -307,9 +362,9 @@ fn test_custom_roles_replace_and_leave_only_when_ungranted() -> Result {
 #[test]
 fn test_a_role_on_a_project_reaches_the_projects_below_it() -> Result {
     let mut store = testing::store()?;
-    let x = team(&mut store, "x")?;
-    let acme = team(&mut store, "x/acme")?;
-    let y = team(&mut store, "y")?;
+    let x = testing::project(&mut store, "x")?;
+    let acme = testing::project(&mut store, "x/acme")?;
+    let y = testing::project(&mut store, "y")?;
     let admin = token(&mut store, "admin", Some(x))?;
     grant(&mut store, Object::project(x), Some(x), MEMBER, &admin)?;
     let subject = Some(Holder::of(&admin));
@@ -364,7 +419,7 @@ fn test_a_role_on_a_project_reaches_the_projects_below_it() -> Result {
 #[test]
 fn test_a_project_created_with_act_is_administered_by_its_creator_alone() -> Result {
     let mut store = testing::store()?;
-    let team = team(&mut store, "team")?;
+    let team = testing::project(&mut store, "team")?;
     let developer = token(&mut store, "developer", Some(team))?;
     grant(
         &mut store,
@@ -386,18 +441,7 @@ fn test_a_project_created_with_act_is_administered_by_its_creator_alone() -> Res
     let own = own.id;
     // A repeated request finds the project and writes no second grant.
     store.create_project_by(&request, NOW, &created_by, Some(&developer))?;
-    let sibling = store
-        .create_project(
-            &CreateRequest {
-                request_id: RequestId::new(),
-                path: "team/dev-bo".into(),
-                kind: None,
-                profile: None,
-                labels: Default::default(),
-            },
-            NOW,
-        )?
-        .id;
+    let sibling = testing::project(&mut store, "team/dev-bo")?;
 
     let holder = Some(Holder::of(&developer));
     let project_write = Action::new(ObjectKind::Project, Verb::Write);
@@ -430,7 +474,7 @@ fn test_a_project_created_with_act_is_administered_by_its_creator_alone() -> Res
         Some(sibling),
         NOW
     )?);
-    let granted = store.relationships_on(&Object::project(own), NOW)?;
+    let granted = store.list_relationships_on(&Object::project(own), NOW)?;
     assert_eq!(granted.len(), 1);
     assert_eq!(granted[0].role, ADMIN);
     Ok(())

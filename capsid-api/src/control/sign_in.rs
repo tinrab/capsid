@@ -185,7 +185,7 @@ fn holds_a_role<'a>(
     now: UnixMillis,
 ) -> Result<bool> {
     for subject in subjects {
-        if !store.relationships_of(subject, now)?.is_empty() {
+        if !store.list_relationships_of(subject, now)?.is_empty() {
             return Ok(true);
         }
     }

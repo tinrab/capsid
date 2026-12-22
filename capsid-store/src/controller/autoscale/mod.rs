@@ -14,13 +14,14 @@ use crate::{
     controller::{ControllerStore, autoscale_queue, projects, workloads},
     named,
     receipts::{self, RequestKind},
+    scope::Scope,
 };
 
 const PUT_AUTOSCALE_POLICY: &str = "
     INSERT INTO autoscale_policies (workload, record) VALUES (?1, ?2)
     ON CONFLICT(workload) DO UPDATE SET record = excluded.record";
 
-const ACTIVE_AUTOSCALE_POLICIES: &str = "
+const LIST_ACTIVE_AUTOSCALE_POLICIES: &str = "
     SELECT p.record FROM autoscale_policies p
     JOIN workloads w ON w.id = p.workload
     WHERE w.state = 'active'
@@ -45,10 +46,8 @@ pub(crate) fn put(connection: &Connection, control: &Control) -> Result<()> {
     Ok(())
 }
 
-fn increment(value: u64) -> Result<u64> {
-    value
-        .checked_add(1)
-        .ok_or_else(|| StoreError::conflict("autoscale generation exhausted"))
+fn next_generation(control: &Control) -> Result<u64> {
+    records::next_sequence(control.generation, "autoscale generation")
 }
 
 pub(crate) fn configured_count(
@@ -105,9 +104,7 @@ pub(crate) fn configure(
     let mode = old.as_ref().map_or(Mode::Active, |old| old.mode.clone());
     let control = Control {
         workload: workload.id,
-        generation: old
-            .as_ref()
-            .map_or(Ok(1), |old| increment(old.generation))?,
+        generation: old.as_ref().map_or(Ok(1), next_generation)?,
         policy: policy.clone(),
         mode,
         last_decision: old.and_then(|old| old.last_decision),
@@ -119,7 +116,7 @@ pub(crate) fn configure(
 pub(crate) fn pause(connection: &Connection, id: WorkloadId, reason: &str) -> Result<()> {
     autoscale_queue::supersede(connection, id, reason)?;
     if let Some(mut control) = get(connection, id)? {
-        control.generation = increment(control.generation)?;
+        control.generation = next_generation(&control)?;
         control.mode = Mode::Paused {
             reason: reason.into(),
         };
@@ -134,13 +131,14 @@ impl ControllerStore {
     }
 
     pub fn list_autoscale_controls(&self) -> Result<Vec<Control>> {
-        records::list(&self.connection, ACTIVE_AUTOSCALE_POLICIES, [])
+        records::list(&self.connection, LIST_ACTIVE_AUTOSCALE_POLICIES, [])
     }
 
     pub fn put_autoscale(
         &mut self,
         target: impl Into<Target<WorkloadId>>,
         mutation: &Mutation,
+        now: UnixMillis,
     ) -> Result<Workload> {
         let target = target.into();
         let tx = self.connection.write()?;
@@ -186,7 +184,7 @@ impl ControllerStore {
                     ));
                 }
 
-                control.generation = increment(control.generation)?;
+                control.generation = next_generation(&control)?;
                 control.mode = Mode::Active;
                 put(&tx, &control)?;
             }
@@ -202,6 +200,7 @@ impl ControllerStore {
                 workload: workload.id,
                 action: mutation.action,
             },
+            now,
         )?;
         tx.commit()?;
         Ok(workload)
@@ -216,7 +215,7 @@ impl ControllerStore {
         target: u16,
         measured: Measured,
         busy: &BTreeMap<AttemptId, u32>,
-        wall: UnixMillis,
+        now: UnixMillis,
     ) -> Result<Scaled> {
         let tx = self.connection.write()?;
         let Some(mut current) = get(&tx, read.id)? else {
@@ -249,7 +248,7 @@ impl ControllerStore {
 
         let decision = Decision {
             request_id: RequestId::new(),
-            accepted_at: wall,
+            accepted_at: now,
             policy_generation: current.generation,
             workload_generation: workload.generation,
             previous_replicas: workload.desired_replicas,
@@ -260,10 +259,12 @@ impl ControllerStore {
             autoscale_queue::commit_retirement(&tx, &mut workload, &current, &decision)?;
         }
 
-        workloads::scale_in_transaction(&tx, &mut workload, target, busy, wall)?;
+        workloads::scale_in_transaction(&tx, &mut workload, target, busy, now)?;
+        // The control actor acts outside any project, but the workload's own
+        // project looks its decisions up.
         receipts::insert(
             &tx,
-            self.scope,
+            Scope::Project(workload.project),
             RequestKind::Workload,
             decision.request_id,
             &workloads::Request::AutomaticScale {
@@ -275,7 +276,7 @@ impl ControllerStore {
                     template_generation: workload.template_generation,
                 },
             },
-            wall,
+            now,
         )?;
         current.last_decision = Some(decision);
         put(&tx, &current)?;

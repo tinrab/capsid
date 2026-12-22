@@ -272,8 +272,8 @@ fn test_grants_to_an_ssh_principal_resolve_and_leave_with_the_authority() -> Res
             expires_at: None,
         },
     )?;
-    assert_eq!(store.relationships_of(&subject, NOW)?.len(), 1);
+    assert_eq!(store.list_relationships_of(&subject, NOW)?.len(), 1);
     store.remove_ca("ops")?;
-    assert_eq!(store.relationships_of(&subject, NOW)?, []);
+    assert_eq!(store.list_relationships_of(&subject, NOW)?, []);
     Ok(())
 }

@@ -41,6 +41,18 @@ pub fn new_instance<'a>(request: RequestId, spec: InstanceSpec) -> NewInstance<'
     NewInstance::new(request, spec).on(node())
 }
 
+// The projects above `path` exist already.
+pub fn project(store: &mut ControllerStore, path: &str) -> Result<ProjectId> {
+    let request = CreateRequest {
+        request_id: RequestId::new(),
+        path: path.into(),
+        kind: None,
+        profile: None,
+        labels: Default::default(),
+    };
+    Ok(store.create_project(&request, UnixMillis::from_ms(1))?.id)
+}
+
 // A project under a profile of its own name that sets `limits`.
 pub fn limited_project(
     store: &mut ControllerStore,
@@ -145,14 +157,7 @@ pub fn keyring(store: &mut ControllerStore) -> capsid_database::Result<Keyring> 
 pub fn keyed_project() -> Result<(ControllerStore, Keyring, ProjectId)> {
     let mut store = store()?;
     let keyring = keyring(&mut store)?;
-    let request = CreateRequest {
-        request_id: RequestId::new(),
-        path: "acme".into(),
-        kind: None,
-        profile: None,
-        labels: Default::default(),
-    };
-    let project = store.create_project(&request, UnixMillis::from_ms(1))?.id;
+    let project = project(&mut store, "acme")?;
     store.set_scope(Scope::Project(project));
     Ok((store, keyring, project))
 }

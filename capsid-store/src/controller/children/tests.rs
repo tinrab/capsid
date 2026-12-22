@@ -5,7 +5,7 @@ use capsid_model::{
     ChildBudget, OperationKind, Runtime, bundle,
     ledger::{self, Binding},
     project, script,
-    time::{self, UnixMillis},
+    time::UnixMillis,
     workload::State,
 };
 
@@ -380,17 +380,8 @@ fn test_children_draw_on_their_parents_budget_not_the_project_quota() -> Result 
 #[test]
 fn test_a_child_cannot_widen_its_projects_policy() -> Result {
     let mut store = testing::store()?;
-    let team = store.create_project(
-        &project::CreateRequest {
-            request_id: RequestId::new(),
-            path: "team-a".into(),
-            kind: None,
-            profile: None,
-            labels: Default::default(),
-        },
-        time::UnixMillis::from_ms(1),
-    )?;
-    store.set_scope(Scope::Project(team.id));
+    let team = testing::project(&mut store, "team-a")?;
+    store.set_scope(Scope::Project(team));
     store.create_ledger(
         RequestId::new(),
         Valid::create(ledger::Spec {

@@ -1,9 +1,9 @@
-use capsid_database::{Resource, Result, StoreError, records};
+use capsid_database::{Result, records, target::Target};
 use capsid_model::{
-    HookId, ProjectId, RequestId, Validate,
+    HookId, RequestId, Valid,
     admission::{
         Admitted, Decision, Hook, HookFailure, HookSpec, MAX_HOOKS, Mode, Operation, Outcome,
-        bounded_reason, validate_hook_name,
+        bounded_reason,
     },
     event::Detail,
     time::UnixMillis,
@@ -11,18 +11,19 @@ use capsid_model::{
 use rusqlite::{Connection, params};
 
 use crate::{
-    controller::{ControllerStore, events, projects},
+    controller::{
+        ControllerStore, events,
+        projects::{self, quota},
+    },
+    named,
     receipts::{self, RequestKind},
     scope::{Scope, in_scope},
 };
 
-const BY_NAME: &str = "SELECT record FROM admission_hooks WHERE project = ?1 AND name = ?2";
+const LIST_PROJECT_HOOKS: &str =
+    "SELECT record FROM admission_hooks WHERE project = ?1 ORDER BY name";
 
-const BY_ID: &str = "SELECT record FROM admission_hooks WHERE id = ?1";
-
-const OF_PROJECT: &str = "SELECT record FROM admission_hooks WHERE project = ?1 ORDER BY name";
-
-const LIST_ADMISSION_HOOKS: &str = concat!(
+const LIST_HOOKS: &str = concat!(
     "
     SELECT record FROM admission_hooks
     WHERE ",
@@ -31,17 +32,27 @@ const LIST_ADMISSION_HOOKS: &str = concat!(
     ORDER BY name"
 );
 
-const COUNT: &str = "SELECT COUNT(*) FROM admission_hooks WHERE project = ?1";
+const COUNT_HOOKS: &str = "SELECT COUNT(*) FROM admission_hooks WHERE project = ?1";
 
-const PUT_ADMISSION_HOOK: &str = "
+const PUT_HOOK: &str = "
     INSERT INTO admission_hooks (id, project, name, record) VALUES (?1, ?2, ?3, ?4)
     ON CONFLICT(id) DO UPDATE SET record = excluded.record";
 
-const DELETE_ADMISSION_HOOK: &str = "DELETE FROM admission_hooks WHERE id = ?1";
+const DELETE_HOOK: &str = "DELETE FROM admission_hooks WHERE id = ?1";
 
-fn by_name(connection: &Connection, project: ProjectId, name: &str) -> Result<Hook> {
-    records::get(connection, BY_NAME, params![project, name])?
-        .ok_or_else(|| StoreError::missing(Resource::Hook, name.to_owned()))
+named::named!(Hook {
+    id: HookId,
+    resource: Hook,
+    table: "admission_hooks"
+});
+
+fn put(connection: &Connection, hook: &Hook) -> Result<()> {
+    records::execute(
+        connection,
+        PUT_HOOK,
+        params![hook.id, hook.project, hook.name, records::encode(hook)?],
+    )?;
+    Ok(())
 }
 
 // A hook along a request's path, with the path of the project it belongs to.
@@ -53,16 +64,13 @@ pub struct PathHook {
 }
 
 impl ControllerStore {
-    pub fn put_hook(&mut self, name: &str, spec: HookSpec) -> Result<Hook> {
-        validate_hook_name(name)?;
-        spec.validate()?;
+    pub fn put_hook(&mut self, name: &str, spec: Valid<HookSpec>) -> Result<Hook> {
         let project = self.project();
         let tx = self.connection.write()?;
-        let current: Option<Hook> = records::get(&tx, BY_NAME, params![project, name])?;
+        let current: Option<Hook> =
+            named::get_named(&tx, Scope::Project(project), &Target::Name(name.to_owned()))?;
         if current.is_none() {
-            records::ensure_capacity(&tx, COUNT, [project], MAX_HOOKS, || {
-                StoreError::quota_exceeded(format!("a project has at most {MAX_HOOKS} hooks"))
-            })?;
+            quota::admit_counted(&tx, self.home, project, COUNT_HOOKS, MAX_HOOKS, "hooks")?;
         }
 
         let hook = Hook {
@@ -71,28 +79,22 @@ impl ControllerStore {
                 .map_or_else(HookId::new, |current| current.id),
             project,
             name: name.to_owned(),
-            spec,
+            spec: spec.into_inner(),
             last_failure: current.and_then(|current| current.last_failure),
         };
-        records::execute(
-            &tx,
-            PUT_ADMISSION_HOOK,
-            params![hook.id, project, name, records::encode(&hook)?],
-        )?;
+        put(&tx, &hook)?;
         tx.commit()?;
         Ok(hook)
     }
 
     pub fn list_hooks(&self) -> Result<Vec<Hook>> {
-        records::list(&self.connection, LIST_ADMISSION_HOOKS, [self.scope.glob()])
+        records::list(&self.connection, LIST_HOOKS, [self.scope.glob()])
     }
 
-    pub fn remove_hook(&mut self, name: &str) -> Result<Hook> {
-        validate_hook_name(name)?;
-        let project = self.project();
+    pub fn remove_hook(&mut self, target: impl Into<Target<HookId>>) -> Result<Hook> {
         let tx = self.connection.write()?;
-        let hook = by_name(&tx, project, name)?;
-        records::execute(&tx, DELETE_ADMISSION_HOOK, [hook.id])?;
+        let hook: Hook = named::find_named(&tx, self.scope, target)?;
+        records::execute(&tx, DELETE_HOOK, [hook.id])?;
         tx.commit()?;
         Ok(hook)
     }
@@ -107,7 +109,7 @@ impl ControllerStore {
         path.reverse();
         let mut along = Vec::new();
         for project in path {
-            let hooks: Vec<Hook> = records::list(&tx, OF_PROJECT, [project.id])?;
+            let hooks: Vec<Hook> = records::list(&tx, LIST_PROJECT_HOOKS, [project.id])?;
             along.extend(
                 hooks
                     .into_iter()
@@ -151,7 +153,7 @@ impl ControllerStore {
         name: Option<String>,
         admitted: Option<&Admitted>,
         outcomes: &[(HookId, Outcome)],
-        wall: UnixMillis,
+        now: UnixMillis,
     ) -> Result<()> {
         let project = self.project();
         let tx = self.connection.write()?;
@@ -162,7 +164,7 @@ impl ControllerStore {
                 RequestKind::Admission,
                 request,
                 admitted,
-                wall,
+                now,
             )?;
         }
 
@@ -170,17 +172,12 @@ impl ControllerStore {
             let Decision::Failed { reason, .. } = &outcome.decision else {
                 continue;
             };
-            let current: Option<Hook> = records::get(&tx, BY_ID, [id])?;
-            if let Some(mut hook) = current {
+            if let Some(mut hook) = named::get_id::<Hook>(&tx, id)? {
                 hook.last_failure = Some(HookFailure {
-                    at: wall,
+                    at: now,
                     reason: bounded_reason(reason),
                 });
-                records::execute(
-                    &tx,
-                    PUT_ADMISSION_HOOK,
-                    params![hook.id, hook.project, hook.name, records::encode(&hook)?],
-                )?;
+                put(&tx, &hook)?;
             }
         }
 
@@ -199,11 +196,10 @@ impl ControllerStore {
                 )
             });
             let state = if refused { "refused" } else { "admitted" };
-            events::admission(&tx, project, request, name, state, details, wall)?;
+            events::admission(&tx, project, request, name, state, details, now)?;
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 }
 

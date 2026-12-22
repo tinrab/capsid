@@ -95,7 +95,7 @@ impl ControllerStore {
             ],
         )?;
         if let Some(relationship) = relationship {
-            access::insert(&tx, relationship, token.created_at)?;
+            access::put(&tx, relationship, token.created_at)?;
         }
 
         receipts::insert(&tx, self.scope, RequestKind::Token, request, &token.id)?;

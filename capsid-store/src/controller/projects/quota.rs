@@ -347,6 +347,22 @@ pub(crate) fn admit_record(
     admit_cluster_record(connection, limit)
 }
 
+// Admits one more record of a kind whose limit is the same in every project
+// and not in the quota, such as a hook. `query` counts the project's.
+pub(crate) fn admit_counted(
+    connection: &Connection,
+    home: Option<ProjectId>,
+    project: ProjectId,
+    query: &str,
+    maximum: u64,
+    kind: &str,
+) -> Result<()> {
+    check_open(&path_to(connection, project)?, false, home)?;
+    records::ensure_capacity(connection, query, [project], maximum, || {
+        StoreError::quota_exceeded(format!("a project has at most {maximum} {kind}"))
+    })
+}
+
 pub(crate) fn admit_cluster_record(connection: &Connection, limit: Limit) -> Result<()> {
     if let Some(cap) = limit.cluster_cap()
         && count(connection, Scope::All, limit)? >= cap

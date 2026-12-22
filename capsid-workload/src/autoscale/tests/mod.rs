@@ -242,7 +242,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
     }
     assert!(matches!(
         store
-            .autoscale_queue(workload.id)?
+            .find_autoscale_queue(workload.id)?
             .retirement
             .ok_or("missing retirement")?
             .phase,

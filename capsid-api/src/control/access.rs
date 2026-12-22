@@ -130,7 +130,7 @@ impl Request for List {
             let target: ObjectTarget = target.parse()?;
             let resolved = resolve(store, &caller, &target, now)?;
             caller.require(store, READ, &resolved.object, resolved.project, now)?;
-            return Ok(store.relationships_on(&resolved.object, now)?);
+            return Ok(store.list_relationships_on(&resolved.object, now)?);
         }
 
         if let Some(target) = &query.subject {
@@ -140,7 +140,7 @@ impl Request for List {
                 return Err(caller.denied(READ, &Object::scope(caller.acting())));
             }
 
-            let mut held = store.relationships_of(&subject, now)?;
+            let mut held = store.list_relationships_of(&subject, now)?;
             if caller.subject.as_ref() != Some(&subject) {
                 let mut visible = Vec::with_capacity(held.len());
                 for relationship in held {
@@ -161,7 +161,7 @@ impl Request for List {
         if !caller.holds_here(store, READ, now)? {
             return Err(caller.denied(READ, &Object::scope(caller.acting())));
         }
-        Ok(store.relationships(caller.scope, now)?)
+        Ok(store.list_relationships(caller.scope, now)?)
     }
 }
 
@@ -180,7 +180,7 @@ impl Request for Roles {
 
     fn run(self, context: Context<'_>) -> Result<Vec<Role>> {
         let owner = owner(&context, &self.caller, self.owner.as_deref())?;
-        Ok(context.store.roles(owner)?)
+        Ok(context.store.list_roles(owner)?)
     }
 }
 

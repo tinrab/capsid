@@ -40,18 +40,7 @@ fn test_activity_filters_by_project_token_principal_and_time() -> Result {
         id: TokenId::new(),
         name: "ci".into(),
     };
-    let other = store
-        .create_project(
-            &project::CreateRequest {
-                request_id: capsid_model::RequestId::new(),
-                path: "team-a".into(),
-                kind: None,
-                profile: None,
-                labels: Default::default(),
-            },
-            UnixMillis::from_ms(1),
-        )?
-        .id;
+    let other = testing::project(&mut store, "team-a")?;
     store.record_activity(&entry(10, Principal::Root, Some(ProjectId::DEFAULT)))?;
     store.record_activity(&entry(20, token.clone(), Some(ProjectId::DEFAULT)))?;
     store.record_activity(&entry(30, token.clone(), Some(other)))?;

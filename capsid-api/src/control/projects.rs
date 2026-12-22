@@ -438,7 +438,7 @@ impl Request for Identify {
         } = self.caller;
         let mut roles = Vec::new();
         for subject in subject.iter().chain(&groups) {
-            roles.extend(context.store.relationships_of(subject, context.wall)?);
+            roles.extend(context.store.list_relationships_of(subject, context.wall)?);
         }
         Ok(Whoami {
             principal,

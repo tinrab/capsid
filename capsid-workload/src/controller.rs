@@ -125,7 +125,7 @@ fn inspect_autoscale(
     let status = store.commits().loads().status(workload.id);
     let (queue, queue_lifecycle, http_lifecycle) = match control.policy.source {
         Source::Queue { .. } => {
-            let queue = store.autoscale_queue(workload.id)?;
+            let queue = store.find_autoscale_queue(workload.id)?;
             let instances = store.list_workload_instances(workload.id)?;
             let lifecycle =
                 queue_lifecycle(&control, status.as_ref(), &queue, workload, &instances);

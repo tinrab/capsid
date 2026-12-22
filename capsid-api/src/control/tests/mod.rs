@@ -593,7 +593,7 @@ impl World {
         })?;
         core.store.put_hook(
             "policy",
-            HookSpec {
+            Valid::create(HookSpec {
                 target: HookTarget::Script {
                     script: "policy".into(),
                 },
@@ -601,7 +601,7 @@ impl World {
                 mode: HookMode::Validate,
                 timeout_ms: 1_000,
                 failure: HookFailure::Deny,
-            },
+            })?,
         )?;
         core.store.put_route(
             &"web".parse()?,

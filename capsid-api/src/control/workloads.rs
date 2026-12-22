@@ -404,7 +404,9 @@ impl Request for Autoscale {
     }
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
-        let workload = context.store.put_autoscale(&self.target, &self.mutation)?;
+        let workload = context
+            .store
+            .put_autoscale(&self.target, &self.mutation, context.wall)?;
         inspect(context.root, context.store, workload)
     }
 }
@@ -418,7 +420,7 @@ impl Request for Queue {
 
     fn run(self, context: Context<'_>) -> Result<queue::State> {
         let workload = context.store.find_workload(&self.target)?;
-        Ok(context.store.autoscale_queue(workload.id)?)
+        Ok(context.store.find_autoscale_queue(workload.id)?)
     }
 }
 

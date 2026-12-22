@@ -420,7 +420,7 @@ impl ControllerStore {
         };
         insert(&tx, &project)?;
         if let (Some(subject), Some(created_by)) = (owner, created_by) {
-            access::insert(
+            access::put(
                 &tx,
                 &Relationship {
                     object: Object::project(project.id),

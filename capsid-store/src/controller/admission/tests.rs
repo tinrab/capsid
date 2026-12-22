@@ -2,7 +2,6 @@ use capsid_core::testing::Result;
 use capsid_model::{
     admission::{Failure, Target},
     event::{Kind, MAX_LIMIT},
-    project::CreateRequest,
 };
 use capsid_protocol::ContentDigest;
 use serde_json::json;
@@ -22,39 +21,24 @@ fn hook(mode: Mode) -> HookSpec {
     }
 }
 
-fn project(store: &mut ControllerStore, path: &str) -> Result<ProjectId> {
-    Ok(store
-        .create_project(
-            &CreateRequest {
-                request_id: RequestId::new(),
-                path: path.into(),
-                kind: None,
-                profile: None,
-                labels: Default::default(),
-            },
-            UnixMillis::now(),
-        )?
-        .id)
-}
-
 #[test]
 fn test_hooks_run_from_the_project_up_mutating_first() -> Result {
     let mut store = testing::store()?;
-    let platform = project(&mut store, "platform")?;
-    let team = project(&mut store, "platform/team")?;
+    let platform = testing::project(&mut store, "platform")?;
+    let team = testing::project(&mut store, "platform/team")?;
     store.set_scope(Scope::Project(platform));
-    store.put_hook("policy", hook(Mode::Validate))?;
-    store.put_hook("inject", hook(Mode::Mutate))?;
+    store.put_hook("policy", Valid::create(hook(Mode::Validate))?)?;
+    store.put_hook("inject", Valid::create(hook(Mode::Mutate))?)?;
     store.put_hook(
         "runs-only",
-        HookSpec {
+        Valid::create(HookSpec {
             operations: [Operation::Run].into(),
             ..hook(Mode::Validate)
-        },
+        })?,
     )?;
     store.set_scope(Scope::Project(team));
-    store.put_hook("labels", hook(Mode::Validate))?;
-    store.put_hook("defaults", hook(Mode::Mutate))?;
+    store.put_hook("labels", Valid::create(hook(Mode::Validate))?)?;
+    store.put_hook("defaults", Valid::create(hook(Mode::Mutate))?)?;
 
     let order: Vec<(String, String)> = store
         .admission_hooks(Operation::Deploy)?
@@ -87,9 +71,26 @@ fn test_hooks_run_from_the_project_up_mutating_first() -> Result {
 }
 
 #[test]
+fn test_a_project_being_purged_takes_no_hook() -> Result {
+    let mut store = testing::store()?;
+    let team = testing::project(&mut store, "team")?;
+    store.set_scope(Scope::Project(team));
+    let kept = store.put_hook("kept", Valid::create(hook(Mode::Validate))?)?;
+    store.begin_project_removal(team, RequestId::new(), UnixMillis::from_ms(2))?;
+
+    let error = store
+        .put_hook("late", Valid::create(hook(Mode::Validate))?)
+        .err()
+        .ok_or("expected an error")?;
+    assert!(error.to_string().contains("is being purged"), "{error}");
+    assert_eq!(store.remove_hook(kept.id)?, kept);
+    Ok(())
+}
+
+#[test]
 fn test_an_admission_keeps_its_spec_failures_and_an_event() -> Result {
     let mut store = testing::store()?;
-    let check = store.put_hook("check", hook(Mode::Validate))?;
+    let check = store.put_hook("check", Valid::create(hook(Mode::Validate))?)?;
     let request = RequestId::new();
     assert_eq!(store.find_admitted(request)?, None);
 

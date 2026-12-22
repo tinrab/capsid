@@ -109,7 +109,7 @@ fn lifecycle(store: &ControllerStore) -> Result<ExecutionLifecycle> {
     Ok(queue_lifecycle(
         &store.get_autoscale(workload.id)?.ok_or("missing policy")?,
         store.commits().loads().status(workload.id).as_ref(),
-        &store.autoscale_queue(workload.id)?,
+        &store.find_autoscale_queue(workload.id)?,
         &workload,
         &store.list_workload_instances(workload.id)?,
     ))
@@ -262,7 +262,7 @@ fn test_final_retirement_cancels_for_demand_and_activation_waits_for_cleanup() -
         observe(&mut runtime, &state_root, &mut store, millis)?;
     }
     let retiring = store
-        .autoscale_queue(store.find_workload("workers")?.id)?
+        .find_autoscale_queue(store.find_workload("workers")?.id)?
         .retirement
         .ok_or("missing retirement")?;
     assert_eq!(lifecycle(&store)?, ExecutionLifecycle::Quiescing);
@@ -283,7 +283,7 @@ fn test_final_retirement_cancels_for_demand_and_activation_waits_for_cleanup() -
         observe(&mut runtime, &state_root, &mut store, millis)?;
     }
     let retiring = store
-        .autoscale_queue(store.find_workload("workers")?.id)?
+        .find_autoscale_queue(store.find_workload("workers")?.id)?
         .retirement
         .ok_or("missing retirement")?;
     acknowledge(&mut store, &retiring, true, 5002)?;
@@ -301,7 +301,7 @@ fn test_final_retirement_cancels_for_demand_and_activation_waits_for_cleanup() -
     assert_eq!(store.find_workload("workers")?.desired_replicas, 0);
     assert!(matches!(
         store
-            .autoscale_queue(workload.id)?
+            .find_autoscale_queue(workload.id)?
             .retirement
             .ok_or("missing retirement")?
             .phase,
@@ -358,6 +358,7 @@ fn test_manual_zero_requires_resume_and_new_reporter_before_activation() -> Resu
             request_id: RequestId::new(),
             action: Action::Resume,
         },
+        time(2000),
     )?;
     observe(&mut runtime, &state, &mut store, 2001)?;
     assert!(submit(&mut store, &report(&authority, 2, 1, &[]), 2002).is_err());
@@ -392,6 +393,7 @@ fn test_empty_replica_set_cannot_hide_an_owned_historical_vmm() -> Result {
             request_id: RequestId::new(),
             action: Action::Resume,
         },
+        time(1),
     )?;
     observe(&mut runtime, &state_root, &mut store, 1)?;
     let authority = register(&mut store, Some(authority), 1)?;
