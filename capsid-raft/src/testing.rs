@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io,
+    fs, io,
     ops::Range,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -151,7 +151,15 @@ impl Cluster {
         if let Some(raft) = raft {
             raft.shutdown().await?;
         }
-        Ok(())
+
+        // Raft's tasks drop their connections after the shutdown returns, and a
+        // test that replaces a database SQLite still has open corrupts it.
+        let files = [
+            self.root().join(format!("log-{id}.db")),
+            self.database(MAIN, id),
+            self.database(EXTRA, id),
+        ];
+        wait(|| (!any_open(&files)).then_some(())).await
     }
 
     pub(crate) fn raft(&self, id: MemberId) -> Result<Raft> {
@@ -267,6 +275,16 @@ impl Cluster {
         }
         Ok(())
     }
+}
+
+fn any_open(files: &[PathBuf]) -> bool {
+    fs::read_dir("/proc/self/fd")
+        .into_iter()
+        .flatten()
+        .flatten()
+        // Another thread may close a descriptor while this lists them.
+        .filter_map(|descriptor| fs::read_link(descriptor.path()).ok())
+        .any(|open| files.contains(&open))
 }
 
 pub(crate) async fn wait<T>(mut probe: impl FnMut() -> Option<T>) -> Result<T> {

@@ -282,8 +282,7 @@ fn malformed(name: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, Malformed(name))
 }
 
-// The block device that the filesystem at `path` is on. A mount may name an
-// alias, or have another filesystem's options; the device number can't.
+// A mount may name an alias of its device; the device number can't.
 pub fn block_device(path: &Path) -> io::Result<PathBuf> {
     let device = fs::metadata(path)?.dev();
     let uevent = fs::read_to_string(format!(
