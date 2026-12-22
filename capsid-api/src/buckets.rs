@@ -95,7 +95,7 @@ async fn receive(
                 },
             };
             let BlobReply::Held(now) = holders.step(first, request).await? else {
-                return Err(blobs::unexpected());
+                return Err(Error::unexpected_reply(blobs::HOLDER));
             };
             held = now;
         }

@@ -53,6 +53,9 @@ const MAX_OBJECTS_BODY: usize = bytes_usize(4 * MIB);
 
 const PART_BYTES: usize = bytes_usize(SNAPSHOT_PART_BYTES);
 
+// Who an unexpected reply comes from.
+const SEQUENCER: &str = "the ledger's sequencer";
+
 // A snapshot's body, and the bucket objects it names when its content type
 // says it is a list of them, which the caller keeps before the snapshot goes
 // to the sequencer.
@@ -296,7 +299,7 @@ impl Ledger {
         };
         let (answer, bodies) = self.ask(call, Vec::new()).await?;
         let Answer::Page(header) = answer else {
-            return Err(unexpected());
+            return Err(Error::unexpected_reply(SEQUENCER));
         };
         let next = header.next;
         if follow && header.entries.is_empty() && header.snapshot.is_none() {
@@ -367,7 +370,7 @@ impl Ledger {
                 Answer::Part { offset: taken } if !last && taken == offset + size => {
                     offset = taken;
                 }
-                _ => return Err(unexpected()),
+                _ => return Err(Error::unexpected_reply(SEQUENCER)),
             }
         }
     }
@@ -391,7 +394,7 @@ impl Ledger {
                 (snapshot, bodies.remove(0))
             }
             Ok(_) => {
-                return unexpected().into_response();
+                return Error::unexpected_reply(SEQUENCER).into_response();
             }
             Err(error) => return error.into_response(),
         };
@@ -437,10 +440,6 @@ impl Ledger {
     }
 }
 
-fn unexpected() -> Error {
-    Error::unexpected_reply("the ledger's sequencer")
-}
-
 fn json(answer: &Answer) -> Response {
     match answer {
         Answer::Appended(appended) => Json(appended).into_response(),
@@ -450,7 +449,7 @@ fn json(answer: &Answer) -> Response {
         Answer::Snapshot(snapshot) => Json(snapshot).into_response(),
         Answer::Snapshots { snapshots } => Json(snapshots).into_response(),
         Answer::Page(_) | Answer::Part { .. } | Answer::SnapshotPart { .. } => {
-            unexpected().into_response()
+            Error::unexpected_reply(SEQUENCER).into_response()
         }
     }
 }

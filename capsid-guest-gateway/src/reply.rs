@@ -22,6 +22,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::children;
 
+// Who an unexpected reply comes from.
+const AUTHORITY: &str = "the guest authority";
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum GuestReply {
@@ -155,10 +158,6 @@ impl Admitted {
     }
 }
 
-fn unexpected() -> Error {
-    Error::unexpected_reply("the guest authority")
-}
-
 // Each kind of answer from the reply that carries it; any other reply is an
 // authority error.
 macro_rules! replies {
@@ -170,7 +169,7 @@ macro_rules! replies {
                 fn try_from(reply: GuestReply) -> Result<Self> {
                     match reply {
                         GuestReply::$variant($value) => Ok($unwrap),
-                        _ => Err(unexpected()),
+                        _ => Err(Error::unexpected_reply(AUTHORITY)),
                     }
                 }
             }
@@ -227,7 +226,7 @@ impl TryFrom<GuestReply> for Next {
     fn try_from(reply: GuestReply) -> Result<Self> {
         match reply {
             GuestReply::Next { next, .. } => Ok(next),
-            _ => Err(unexpected()),
+            _ => Err(Error::unexpected_reply(AUTHORITY)),
         }
     }
 }
@@ -238,7 +237,7 @@ impl TryFrom<GuestReply> for () {
     fn try_from(reply: GuestReply) -> Result<Self> {
         match reply {
             GuestReply::Done => Ok(()),
-            _ => Err(unexpected()),
+            _ => Err(Error::unexpected_reply(AUTHORITY)),
         }
     }
 }

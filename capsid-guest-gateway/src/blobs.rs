@@ -20,6 +20,9 @@ use tokio::time::{self, Instant};
 // How long a spread that reached no majority waits to ask again.
 const RETRY_INTERVAL: Duration = Duration::from_millis(500);
 
+// Who an unexpected reply comes from.
+pub const HOLDER: &str = "a holder of the blob";
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HolderRequest {
@@ -113,10 +116,6 @@ pub trait Holders: Send + Sync {
     fn step(&self, holder: NodeId, request: HolderRequest) -> Stepping<'_>;
 }
 
-pub fn unexpected() -> Error {
-    Error::unexpected_reply("a holder of the blob")
-}
-
 // The holders that a majority of `chosen` makes.
 fn majority(chosen: &[NodeId]) -> usize {
     chosen.len() / 2 + 1
@@ -193,7 +192,7 @@ pub async fn read(
         };
         match holders.step(*node, request).await {
             Ok(BlobReply::Data(data)) => return Ok(data),
-            Ok(_) => return Err(unexpected()),
+            Ok(_) => return Err(Error::unexpected_reply(HOLDER)),
             Err(error) => failure = Some(error),
         }
     }

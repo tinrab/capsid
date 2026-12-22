@@ -233,7 +233,7 @@ async fn send(
                 data,
             };
             let BlobReply::Held(held) = step(context, admitted, first, append).await? else {
-                return Err(blobs::unexpected());
+                return Err(Error::unexpected_reply(blobs::HOLDER));
             };
             offset += length;
             started = true;
@@ -251,7 +251,7 @@ async fn send(
 
     match step(context, admitted, first, BlobStep::Finish { upload }).await? {
         BlobReply::Blob { digest, bytes } => Ok((digest, bytes)),
-        _ => Err(blobs::unexpected()),
+        _ => Err(Error::unexpected_reply(blobs::HOLDER)),
     }
 }
 

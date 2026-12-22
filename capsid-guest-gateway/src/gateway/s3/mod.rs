@@ -804,7 +804,7 @@ async fn complete_multipart(
     };
     let BlobReply::Blob { digest, bytes } = buckets::step(context, &admitted, first, join).await?
     else {
-        return Err(blobs::unexpected());
+        return Err(Error::unexpected_reply(blobs::HOLDER));
     };
     let uploaded = Uploaded {
         admitted,
