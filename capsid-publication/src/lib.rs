@@ -10,7 +10,7 @@ mod tcp;
 mod testing;
 
 pub use publisher::serve_publisher;
-pub use record::{ConnectionMetrics, Snapshot};
+pub use record::Snapshot;
 pub use sample::{ConnectionSample, connection_sample};
 pub use state::{PublisherState, create_root, load_route, save_route, withdraw_all};
 pub use tcp::TcpPorts;

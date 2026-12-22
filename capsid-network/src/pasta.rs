@@ -8,7 +8,7 @@ use crate::{
     command::{self, Namespace, Route},
     lease::LeaseRecord,
     preflight::PASTA,
-    uplink::GUEST_LINK,
+    uplink::UPLINK_LINK,
 };
 
 // Runs in the uplink helper, which the supervisor started in the node's
@@ -34,7 +34,7 @@ fn arguments(namespaces: &str) -> Vec<String> {
         "--config-net",
         "--no-map-gw",
         "--ns-ifname",
-        GUEST_LINK,
+        UPLINK_LINK,
         "--tcp-ports",
         "none",
         "--udp-ports",
@@ -62,7 +62,7 @@ pub(crate) fn ready() -> Result<bool> {
         command::ip_json(Namespace::Current, &["-4", "route", "show", "default"])?;
     Ok(routes
         .iter()
-        .any(|route| route.dev.as_deref() == Some(GUEST_LINK)))
+        .any(|route| route.dev.as_deref() == Some(UPLINK_LINK)))
 }
 
 #[cfg(test)]

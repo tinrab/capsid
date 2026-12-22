@@ -199,22 +199,32 @@ impl Worker {
 
         let mut ready = true;
         for mount in &spec.mounts {
-            let sealed = Sealed::Volume(mount.volume);
-            if keys::is_handed_over(&self.root, attempt, sealed)? {
-                continue;
-            }
-
             let request = KeyRequest {
                 instance,
                 attempt: asking,
-                sealed,
+                sealed: Sealed::Volume(mount.volume),
             };
-            match self.keys.lookup(request) {
-                Lookup::Ready(key) => keys::hand_over(&self.root, attempt, sealed, &key)?,
-                Lookup::Waiting | Lookup::Refused(_) => ready = false,
-            }
+            ready &= self.hand_over_key(request, attempt)?;
         }
         Ok(ready)
+    }
+
+    // Returns whether the supervisor of `attempt` has the key. A lookup hands a
+    // key out once, so an attempt that waits for something else keeps the key it
+    // was handed.
+    pub(crate) fn hand_over_key(&self, request: KeyRequest, attempt: AttemptId) -> Result<bool> {
+        let sealed = request.sealed;
+        if keys::is_handed_over(&self.root, attempt, sealed)? {
+            return Ok(true);
+        }
+
+        match self.keys.lookup(request) {
+            Lookup::Ready(key) => {
+                keys::hand_over(&self.root, attempt, sealed, &key)?;
+                Ok(true)
+            }
+            Lookup::Waiting | Lookup::Refused(_) => Ok(false),
+        }
     }
 
     pub fn sleepers(&self) -> &Sleepers {

@@ -16,8 +16,8 @@ use capsid_image::Owners;
 use capsid_model::{AttemptId, RuntimeMode};
 use capsid_network::NetworkLease;
 use capsid_runtime::{
-    DiskSource, LaunchSpec, Launcher, RuntimeConfig,
-    gvisor::{self, Gvisor, Sandbox, Writable},
+    DiskSource, LaunchSpec, Launcher,
+    gvisor::{self, Sandbox, Writable},
     host,
 };
 use capsid_task::{AttemptTask, Invocation};
@@ -49,7 +49,7 @@ pub(crate) fn prepare(
         files::private_directory(&directory)?;
     }
 
-    Ok(gvisor::prepare(state, launch, settings(config)?)?)
+    Ok(gvisor::prepare(state, launch, config.runtime.gvisor()?)?)
 }
 
 // Every instance of an image on this worker shares one unpacked copy. The
@@ -127,7 +127,7 @@ pub fn run_unpack(state: &StateRoot, attempt: AttemptId) -> Result<()> {
 
 pub fn run_launch(state: &StateRoot, attempt: AttemptId) -> Result<()> {
     let config = SupervisorConfig::load(state, attempt)?;
-    let sandbox = Sandbox::of(state, &config.launch(), settings(&config)?);
+    let sandbox = Sandbox::of(state, &config.launch(), config.runtime.gvisor()?);
     let init = Invocation::of_attempt(state, AttemptTask::GvisorInit, attempt).reexec();
     let saver = || Invocation::of_attempt(state, AttemptTask::GvisorSave, attempt).reexec();
     let status = gvisor::launch(&sandbox, init, saver, io::stdin(), || {
@@ -166,19 +166,18 @@ fn keep_datasets(state: &StateRoot, config: &SupervisorConfig, sandbox: &Sandbox
 
 pub fn run_init(state: &StateRoot, attempt: AttemptId) -> Result<()> {
     let config = SupervisorConfig::load(state, attempt)?;
-    match gvisor::init(&Sandbox::of(state, &config.launch(), settings(&config)?))? {}
+    match gvisor::init(&Sandbox::of(
+        state,
+        &config.launch(),
+        config.runtime.gvisor()?,
+    ))? {}
 }
 
 pub fn run_save(state: &StateRoot, attempt: AttemptId) -> Result<()> {
     let config = SupervisorConfig::load(state, attempt)?;
-    match gvisor::save(&Sandbox::of(state, &config.launch(), settings(&config)?))? {}
-}
-
-pub(crate) fn settings(config: &SupervisorConfig) -> Result<&Gvisor> {
-    match &config.runtime {
-        RuntimeConfig::Gvisor(gvisor) => Ok(gvisor),
-        RuntimeConfig::Firecracker(_) | RuntimeConfig::Docker(_) | RuntimeConfig::Host(_) => Err(
-            Error::internal("the attempt does not run in the gvisor runtime"),
-        ),
-    }
+    match gvisor::save(&Sandbox::of(
+        state,
+        &config.launch(),
+        config.runtime.gvisor()?,
+    ))? {}
 }

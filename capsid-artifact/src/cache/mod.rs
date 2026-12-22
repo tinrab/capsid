@@ -727,7 +727,7 @@ impl Writer {
         Ok((guard, lease))
     }
 
-    pub fn publish_manifest(&self, id: &ContentDigest, staging: &Path) -> Result<()> {
+    pub(crate) fn publish_manifest(&self, id: &ContentDigest, staging: &Path) -> Result<()> {
         let directory = self.staging()?;
         let (_guard, lease) = self.live_lease()?;
         if !lease.manifest.as_ref().is_some_and(|manifest| {

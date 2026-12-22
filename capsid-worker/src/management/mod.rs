@@ -56,7 +56,6 @@ struct Boot {
 #[serde(deny_unknown_fields)]
 struct Job {
     schema_version: u32,
-    instance: InstanceId,
     source_attempt: AttemptId,
     request: RequestId,
     config: SupervisorConfig,
@@ -69,9 +68,7 @@ capsid_host::versioned!(Job => versions::STATE_RECORD);
 
 impl Job {
     fn belongs_to(&self, attempt: AttemptId) -> bool {
-        self.config.attempt == attempt
-            && self.instance == self.config.instance
-            && matches!(self.config.purpose, Purpose::Files { .. })
+        self.config.attempt == attempt && matches!(self.config.purpose, Purpose::Files { .. })
     }
 
     fn terminated(&self) -> bool {
@@ -179,7 +176,7 @@ impl Controller {
     pub fn busy(&self, instance: InstanceId) -> bool {
         self.jobs
             .values()
-            .any(|job| job.instance == instance && !job.terminated())
+            .any(|job| job.config.instance == instance && !job.terminated())
     }
 
     pub fn reservations(&self) -> Result<Reservations> {
@@ -275,7 +272,6 @@ impl Controller {
 
         let job = Job {
             schema_version: versions::STATE_RECORD,
-            instance: instance.id,
             source_attempt: instance.attempt,
             request: boot.request,
             config: SupervisorConfig {
@@ -382,7 +378,7 @@ impl Controller {
 
     pub fn matches(&self, intent: &Intent) -> bool {
         self.jobs.get(&intent.id).is_some_and(|job| {
-            job.instance == intent.instance
+            job.config.instance == intent.instance
                 && job.source_attempt == intent.source_attempt
                 && job.request == intent.request
                 && matches!(
@@ -503,7 +499,7 @@ impl Controller {
             }
             ProcessState::Starting => Ok(DiskLease::owner_terminated(
                 &self.root,
-                Disk::Instance(job.instance),
+                Disk::Instance(job.config.instance),
                 job.config.attempt,
             )?),
         }
@@ -513,7 +509,7 @@ impl Controller {
         let id = job.config.attempt;
         if !self.root.attempt(id).launch_intent().try_exists()?
             && !worker.hand_over_volume_keys(
-                job.instance,
+                job.config.instance,
                 job.source_attempt,
                 &job.config.spec,
                 id,

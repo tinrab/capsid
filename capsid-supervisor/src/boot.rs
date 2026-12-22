@@ -140,10 +140,11 @@ fn validate_private_attachment(config: &SupervisorConfig) -> Result<()> {
 
 fn boot_files(state: &StateRoot, config: &SupervisorConfig) -> Result<BootFiles> {
     let image = PreparedImage::open(state, &config.spec.image)?;
-    let RuntimeConfig::Firecracker(firecracker) = &config.runtime else {
-        return Err(Error::internal("a VM boot needs the firecracker runtime"));
-    };
-    firecracker.guest.check(&image.kernel, &image.runtime)?;
+    config
+        .runtime
+        .firecracker()?
+        .guest
+        .check(&image.kernel, &image.runtime)?;
     Ok(BootFiles {
         kernel: image.kernel,
         runtime: image.runtime,

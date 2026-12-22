@@ -3,25 +3,15 @@ use std::{collections::BTreeMap, path::Path};
 use capsid_error::{Error, Result};
 use capsid_host::ProcessOnBoot;
 use capsid_model::{
-    AttemptId, WorkloadId,
-    publication::{PublicationTarget, Route},
-    time::UnixMillis,
-    versions,
+    AttemptId, WorkloadId, publication::PublicationTarget, time::UnixMillis, versions,
 };
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ConnectionMetrics {
-    pub schema_version: u32,
-    pub collected_at: UnixMillis,
-}
-
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Snapshot {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub metrics: Option<ConnectionMetrics>,
+    // When the connections were last counted, while it serves.
+    pub collected_at: Option<UnixMillis>,
     pub schema_version: u32,
     pub workload: WorkloadId,
     pub process: ProcessOnBoot,
@@ -44,14 +34,7 @@ impl Snapshot {
             return Err(Error::corrupt("publisher snapshot names another workload"));
         }
 
-        if !(Route {
-            version: versions::STATE_RECORD,
-            generation: snapshot.generation,
-            targets: snapshot.targets.clone(),
-            split: None,
-        })
-        .valid()
-        {
+        if !PublicationTarget::all_valid(&snapshot.targets) {
             return Err(Error::corrupt("publisher snapshot target set is invalid"));
         }
         Ok(snapshot)

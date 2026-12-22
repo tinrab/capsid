@@ -116,6 +116,19 @@ pub struct PublicationTarget {
     pub attempt: AttemptId,
 }
 
+impl PublicationTarget {
+    // Whether one route can serve them: no more than it takes, and each
+    // instance once.
+    pub fn all_valid(targets: &[Self]) -> bool {
+        let mut attempts = BTreeSet::new();
+        let mut instances = BTreeSet::new();
+        targets.len() <= MAX_ROUTED_ATTEMPTS
+            && targets
+                .iter()
+                .all(|target| attempts.insert(target.attempt) && instances.insert(target.instance))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -223,18 +236,11 @@ pub struct Route {
 
 impl Route {
     pub fn valid(&self) -> bool {
-        if self.version != versions::STATE_RECORD
-            || self.targets.len() > MAX_ROUTED_ATTEMPTS
-            || self.split.is_some_and(|split| !split.valid())
+        if self.version != versions::STATE_RECORD || self.split.is_some_and(|split| !split.valid())
         {
             return false;
         }
-
-        let mut attempts = BTreeSet::new();
-        let mut instances = BTreeSet::new();
-        self.targets
-            .iter()
-            .all(|target| attempts.insert(target.attempt) && instances.insert(target.instance))
+        PublicationTarget::all_valid(&self.targets)
     }
 
     pub fn follows(&self, previous: Option<&Self>) -> bool {

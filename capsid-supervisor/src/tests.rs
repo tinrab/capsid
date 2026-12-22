@@ -2,15 +2,14 @@ use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
 use capsid_core::{files::private_directory, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    AttemptId, InstanceId, InstanceSpec, ObservedState, ProjectId, Runtime, RuntimeMode, Standby,
-    time::UnixMillis,
+    AttemptId, InstanceId, ObservedState, ProjectId, RuntimeMode, time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
 use capsid_runtime::{
     Purpose, RuntimeConfig,
     firecracker::{Firecracker, Guest, GuestBundle},
 };
-use capsid_store::testing::{image_id, valid_name};
+use capsid_store::testing::spec;
 
 use crate::run;
 
@@ -35,44 +34,7 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
         project: ProjectId::DEFAULT,
         instance: InstanceId::new(),
         attempt,
-        spec: InstanceSpec {
-            datasets: Vec::new(),
-            tags: Default::default(),
-            image_mib: 0,
-            lifetime_ms: None,
-            sleep_after_ms: None,
-            standby: Standby::None,
-            standby_every_ms: None,
-            runtime: Runtime::Firecracker,
-            workspaces: Vec::new(),
-            private_network: None,
-            secrets: Default::default(),
-            ledgers: Default::default(),
-            buckets: Default::default(),
-            kms: Default::default(),
-            ca: Default::default(),
-            children: None,
-            restart: Default::default(),
-            auto_remove: false,
-            mounts: Vec::new(),
-            bundles: Vec::new(),
-            egress: Default::default(),
-            published_ports: Vec::new(),
-            exposed_ports: Vec::new(),
-            events: Default::default(),
-            functions: Default::default(),
-            durables: Default::default(),
-            name: valid_name("cancelled"),
-            image: image_id('0'),
-            argv: vec!["/app/hello".to_owned()],
-            environment: Default::default(),
-            process: Default::default(),
-            resources: Default::default(),
-            identity: Default::default(),
-            placement: Default::default(),
-            priority: Default::default(),
-            preemptible: false,
-        },
+        spec: spec("cancelled"),
         lifetime_ends: None,
         mode: RuntimeMode::Confined,
         runtime: RuntimeConfig::Firecracker(Firecracker {

@@ -8,8 +8,8 @@ use capsid_host::StateRoot;
 use capsid_image::Owners;
 use capsid_model::AttemptId;
 use capsid_runtime::{
-    DiskSource, LaunchSpec, RuntimeConfig,
-    host::{self, Host, Sandbox},
+    DiskSource, LaunchSpec,
+    host::{self, Sandbox},
 };
 use capsid_task::{AttemptTask, Invocation};
 
@@ -85,16 +85,7 @@ pub fn run_init(state: &StateRoot, attempt: AttemptId) -> Result<()> {
         state,
         config.instance,
         config.spec.name.as_str(),
-        settings(&config)?,
+        config.runtime.host()?,
     );
     match host::init(&sandbox)? {}
-}
-
-fn settings(config: &SupervisorConfig) -> Result<&Host> {
-    match &config.runtime {
-        RuntimeConfig::Host(host) => Ok(host),
-        RuntimeConfig::Firecracker(_) | RuntimeConfig::Gvisor(_) | RuntimeConfig::Docker(_) => Err(
-            Error::internal("the attempt does not run in the host runtime"),
-        ),
-    }
 }

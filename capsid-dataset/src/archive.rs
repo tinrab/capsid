@@ -23,7 +23,12 @@ use crate::{
 // files, and links are taken, the manifest's checks decide which names and
 // link targets may stand, and the host writes nothing but the files' contents
 // under their digests. The files may have `most` bytes together.
-pub fn read_tree(root: &StateRoot, project: ProjectId, tar: impl Read, most: u64) -> Result<Key> {
+pub(crate) fn read_tree(
+    root: &StateRoot,
+    project: ProjectId,
+    tar: impl Read,
+    most: u64,
+) -> Result<Key> {
     let mut manifest = Manifest::default();
     let mut total: u64 = 0;
     let mut archive = tar::Archive::new(tar);

@@ -12,7 +12,7 @@ use capsid_model::{
     versions,
 };
 use capsid_placement::node::{Ingress, Report};
-use capsid_publication::{ConnectionMetrics, Snapshot};
+use capsid_publication::Snapshot;
 use capsid_store::testing::{candidate, new_instance, node, sleepers, small_spec};
 
 use super::*;
@@ -130,10 +130,7 @@ fn test_a_connection_at_the_publisher_wakes_its_service() -> Result {
     let (mut core, workload, instance) = asleep(&state)?;
     files::private_directory(&state.publisher(workload.id))?;
     let snapshot = Snapshot {
-        metrics: Some(ConnectionMetrics {
-            schema_version: versions::STATE_RECORD,
-            collected_at: UnixMillis::now(),
-        }),
+        collected_at: Some(UnixMillis::now()),
         schema_version: versions::STATE_RECORD,
         workload: workload.id,
         process: ProcessOnBoot::current()?,

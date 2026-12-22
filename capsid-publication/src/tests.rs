@@ -9,7 +9,7 @@ use capsid_model::{
     versions,
 };
 
-use crate::{ConnectionMetrics, PublisherState, Snapshot, connection_sample, load_route};
+use crate::{PublisherState, Snapshot, connection_sample, load_route};
 
 fn target() -> PublicationTarget {
     PublicationTarget {
@@ -43,10 +43,7 @@ fn test_a_sample_comes_from_a_publisher_that_serves_and_counted_lately() -> Resu
     let route = load_route(&state.publisher(id).route())?;
     let now = UnixMillis::from_ms(1_000);
     let snapshot = Snapshot {
-        metrics: Some(ConnectionMetrics {
-            schema_version: versions::STATE_RECORD,
-            collected_at: now,
-        }),
+        collected_at: Some(now),
         schema_version: versions::STATE_RECORD,
         workload: id,
         process: ProcessOnBoot::current()?,
@@ -67,7 +64,7 @@ fn test_a_sample_comes_from_a_publisher_that_serves_and_counted_lately() -> Resu
     let healthy = snapshot.clone();
     for broken in [
         Snapshot {
-            metrics: None,
+            collected_at: None,
             ..healthy.clone()
         },
         Snapshot {

@@ -50,9 +50,9 @@ impl Worker {
         instances.map(|_| ())
     }
 
-    pub fn holds_reservation(&self, instance: &Instance) -> Result<bool> {
+    pub(crate) fn holds_reservation(&self, instance: &Instance) -> Result<bool> {
         if let Some(record) = self.journal.get(instance.attempt)? {
-            if record.instance != instance.id || record.attempt != instance.attempt {
+            if record.instance != instance.id {
                 return Err(Error::corrupt(
                     "resource reservation changed instance owner",
                 ));
@@ -79,12 +79,9 @@ impl Worker {
         Ok(true)
     }
 
-    pub fn reserve_attempt(&mut self, instance: &Instance) -> Result<()> {
+    pub(crate) fn reserve_attempt(&mut self, instance: &Instance) -> Result<()> {
         if let Some(record) = self.journal.get(instance.attempt)? {
-            if record.instance != instance.id
-                || record.attempt != instance.attempt
-                || record.cleanup != CleanupState::Pending
-            {
+            if record.instance != instance.id || record.cleanup != CleanupState::Pending {
                 return Err(Error::internal(
                     "terminated or foreign attempt cannot acquire resources",
                 ));
@@ -142,7 +139,11 @@ impl Worker {
         Ok(resources)
     }
 
-    pub fn reserved_cpus(&self, all: &[Instance], exclude: Option<InstanceId>) -> Result<u64> {
+    pub(crate) fn reserved_cpus(
+        &self,
+        all: &[Instance],
+        exclude: Option<InstanceId>,
+    ) -> Result<u64> {
         let mut cpus = 0u64;
         for instance in self.reserving(all, exclude)? {
             cpus = cpus.saturating_add(u64::from(instance.spec.resources.vcpus));
@@ -150,7 +151,7 @@ impl Worker {
         Ok(cpus)
     }
 
-    pub fn admit_cpus(
+    pub(crate) fn admit_cpus(
         &self,
         resources: &Resources,
         all: &[Instance],
@@ -180,7 +181,7 @@ impl Worker {
         )
     }
 
-    pub fn admit_management(
+    pub(crate) fn admit_management(
         &self,
         spec: &InstanceSpec,
         all: &[Instance],
@@ -189,7 +190,7 @@ impl Worker {
         self.admit_resources(spec, self.reservations(all, None)?, temporary_mib)
     }
 
-    pub fn instance_terminated(&self, instance: &Instance) -> Result<bool> {
+    pub(crate) fn instance_terminated(&self, instance: &Instance) -> Result<bool> {
         Ok(self.journal.get(instance.attempt)?.is_some_and(|record| {
             record.instance == instance.id
                 && record.attempt == instance.attempt
@@ -197,7 +198,7 @@ impl Worker {
         }))
     }
 
-    pub fn admit_resources(
+    pub(crate) fn admit_resources(
         &self,
         spec: &InstanceSpec,
         reserved: Reservations,
@@ -214,7 +215,12 @@ impl Worker {
         )
     }
 
-    pub fn admit_capacity(&self, needed: u64, reserved: Reservations, disk_mib: u64) -> Result<()> {
+    pub(crate) fn admit_capacity(
+        &self,
+        needed: u64,
+        reserved: Reservations,
+        disk_mib: u64,
+    ) -> Result<()> {
         let held = self
             .held(reserved)
             .ok_or_else(|| Error::from(PendingReason::ReservationsUnavailable))?;

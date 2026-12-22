@@ -608,7 +608,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         let state = self.attempt.state;
         keys::discard(state, self.attempt.id())?;
         fs::remove_dir_all(state.checkpoint(intent.id)).ignore_not_found()?;
-        fs::remove_dir_all(self.root.join(CHECKPOINT_STAGE)).ignore_not_found()?;
+        self.discard_stage()?;
         self.record_failure(failure(&intent, &error, true))
     }
 
@@ -616,7 +616,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
     // record, since the VMM never exits.
     fn captured(&self, intent: &CaptureIntent) -> Result<()> {
         let directory = self.attempt.directory;
-        fs::remove_dir_all(self.root.join(CHECKPOINT_STAGE)).ignore_not_found()?;
+        self.discard_stage()?;
         capsid_host::atomic_json(
             &directory.checkpoint_captured(),
             &CaptureDone {
@@ -624,11 +624,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
                 checkpoint: intent.id,
             },
         )?;
-        capsid_host::rename_durable(
-            &directory.checkpoint_intent(),
-            &directory.checkpoint_handled(),
-        )?;
-        Ok(())
+        self.intent_handled()
     }
 
     fn capture_failed(&mut self, intent: &CaptureIntent, error: Error) -> Result<()> {
@@ -647,7 +643,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             return Err(error);
         }
 
-        fs::remove_dir_all(self.root.join(CHECKPOINT_STAGE)).ignore_not_found()?;
+        self.discard_stage()?;
         if !intent.keep_running {
             *self.publications = TcpPorts::bind(config.host_ports())?;
             self.publications
@@ -656,14 +652,23 @@ impl<'a, 'b> Monitor<'a, 'b> {
         Ok(())
     }
 
+    fn discard_stage(&self) -> Result<()> {
+        fs::remove_dir_all(self.root.join(CHECKPOINT_STAGE)).ignore_not_found()?;
+        Ok(())
+    }
+
+    fn intent_handled(&self) -> Result<()> {
+        let directory = self.attempt.directory;
+        Ok(capsid_host::rename_durable(
+            &directory.checkpoint_intent(),
+            &directory.checkpoint_handled(),
+        )?)
+    }
+
     fn record_failure(&self, failure: CaptureFailure) -> Result<()> {
         let directory = self.attempt.directory;
         capsid_host::atomic_json(&directory.checkpoint_failure(), &failure)?;
-        capsid_host::rename_durable(
-            &directory.checkpoint_intent(),
-            &directory.checkpoint_handled(),
-        )?;
-        Ok(())
+        self.intent_handled()
     }
 
     fn runtime_exited(&mut self, status: &Exit) {

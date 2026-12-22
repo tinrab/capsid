@@ -18,7 +18,7 @@ use capsid_model::{
     private_network::Network,
 };
 use capsid_network as network;
-use capsid_protocol::network::PROXY_ADDRESS;
+use capsid_protocol::{GuestAction, GuestRequest, encode_frame, network::PROXY_ADDRESS};
 use capsid_runtime::{
     Channel, Purpose,
     gpu::{self, Assignment},
@@ -41,11 +41,17 @@ pub fn validate_image(root: &StateRoot, spec: &InstanceSpec) -> Result<()> {
     spec.validate()?;
     image::check_prepared(root, &spec.image, spec.runtime)?;
     bundle::check(root, &spec.bundles)?;
-    let request = capsid_protocol::GuestRequest {
+    check_frame_size(spec)
+}
+
+// A guest takes its launch in one frame, so what a spec tells the guest is
+// limited to the size of one. The IDs only take the room that real ones will.
+fn check_frame_size(spec: &InstanceSpec) -> Result<()> {
+    let request = GuestRequest {
         version: capsid_protocol::VERSION,
         attempt_id: AttemptId::new(),
         request_id: "main-launch".to_owned(),
-        action: capsid_protocol::GuestAction::Launch {
+        action: GuestAction::Launch {
             workspaces: Vec::new(),
             argv: spec.argv.clone(),
             env: spec.environment.clone(),
@@ -54,13 +60,12 @@ pub fn validate_image(root: &StateRoot, spec: &InstanceSpec) -> Result<()> {
             secrets: spec.secrets.clone(),
         },
     };
-    let mut frame = Vec::new();
-    capsid_protocol::write_frame(&mut frame, &request)?;
+    encode_frame(&request)?;
     Ok(())
 }
 
 impl Worker {
-    pub fn validate_egress(&self, policy: EgressPolicy, runtime: Runtime) -> Result<()> {
+    fn validate_egress(&self, policy: EgressPolicy, runtime: Runtime) -> Result<()> {
         if policy.policy().is_some() {
             self.egress()?;
         }

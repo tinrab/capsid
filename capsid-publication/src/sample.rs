@@ -32,8 +32,7 @@ pub fn connection_sample(
     }
 
     Ok(snapshot
-        .metrics
-        .map(|metrics| metrics.collected_at)
+        .collected_at
         .filter(|at| at.reached_by(now) && now < at.after(SAMPLE_MAX_AGE_MS))
         .map(|collected_at| ConnectionSample {
             process: snapshot.process,

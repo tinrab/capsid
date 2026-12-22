@@ -152,13 +152,14 @@ impl Assets {
     pub(crate) fn fingerprint(&self) -> String {
         ContentDigest::of(
             format!(
-                "{}:{}:{}:{}:{}:{}:builder-v1:guest-v{}",
+                "{}:{}:{}:{}:{}:{}:builder-v{}:guest-v{}",
                 self.kernel.digest.hex(),
                 self.builder.digest.hex(),
                 self.runtime.digest.hex(),
                 self.agent.digest.hex(),
                 self.script_host.digest.hex(),
                 self.build.digest.hex(),
+                builder::VERSION,
                 capsid_protocol::VERSION,
             )
             .as_bytes(),

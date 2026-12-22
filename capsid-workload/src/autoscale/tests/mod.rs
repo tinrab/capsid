@@ -14,7 +14,7 @@ use capsid_model::{
     versions,
     workload::{Replica, Spec, State},
 };
-use capsid_publication::{ConnectionMetrics, Snapshot};
+use capsid_publication::Snapshot;
 use capsid_store::testing::{self, new_instance};
 
 use super::*;
@@ -60,10 +60,7 @@ fn publish(state: &StateRoot, id: WorkloadId, policy: u64, waiting: u32, millis:
     let directory = state.publisher(id);
     files::private_directory(&directory)?;
     let snapshot = Snapshot {
-        metrics: Some(ConnectionMetrics {
-            schema_version: versions::STATE_RECORD,
-            collected_at: time(millis),
-        }),
+        collected_at: Some(time(millis)),
         schema_version: versions::STATE_RECORD,
         workload: id,
         process: ProcessOnBoot::current()?,

@@ -28,10 +28,7 @@ use capsid_runtime::{
 };
 use rustix::fs::sync;
 
-use crate::{
-    gvisor,
-    snapshot::{Failure, Manifest, Plan},
-};
+use crate::snapshot::{Failure, Manifest, Plan};
 
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -70,7 +67,7 @@ pub(crate) fn claim(
     manifest: &Manifest,
     disk: &Path,
 ) -> Result<()> {
-    let sandbox = Sandbox::of(state, &config.launch(), gvisor::settings(config)?);
+    let sandbox = Sandbox::of(state, &config.launch(), config.runtime.gvisor()?);
     files::private_directory(&sandbox.directory)?;
     if config.mode == RuntimeMode::Jailed {
         opened::clone_disk(
@@ -84,7 +81,7 @@ pub(crate) fn claim(
 }
 
 pub(crate) fn unclaim(state: &StateRoot, config: &SupervisorConfig) -> Result<()> {
-    let sandbox = Sandbox::of(state, &config.launch(), gvisor::settings(config)?);
+    let sandbox = Sandbox::of(state, &config.launch(), config.runtime.gvisor()?);
     fs::remove_file(sandbox.restored()).ignore_not_found()?;
     Ok(())
 }
@@ -143,7 +140,11 @@ pub(crate) fn freeze(
     staging: &Path,
     gate: &Gate,
 ) -> Result<Manifest, Failure> {
-    let sandbox = Sandbox::of(state, &config.launch(), gvisor::settings(config)?);
+    let sandbox = Sandbox::of(
+        state,
+        &config.launch(),
+        config.runtime.gvisor().map_err(Error::from)?,
+    );
     let channel = Channel::of(state, &config.launch());
     let checkpoint = CheckpointId::new();
     fs::remove_file(sandbox.channel.join(RELISTEN_FILE)).ignore_not_found()?;

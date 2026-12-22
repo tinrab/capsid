@@ -6,54 +6,13 @@ use std::{
 use capsid_core::{len_u64, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    AttemptId, CheckpointId, InstanceId, InstanceSpec, ProjectId, Runtime, RuntimeMode, Standby,
+    AttemptId, CheckpointId, InstanceId, ProjectId, RuntimeMode,
     checkpoint::{Artifact, Compatibility, Manifest},
     versions,
 };
 use capsid_protocol::ContentDigest;
-use capsid_store::testing::valid_name;
+use capsid_store::testing::spec;
 use capsid_transfer::{EXTENT_BYTES, MANIFEST};
-
-pub(crate) fn spec() -> InstanceSpec {
-    InstanceSpec {
-        datasets: Vec::new(),
-        tags: Default::default(),
-        image_mib: 0,
-        lifetime_ms: None,
-        sleep_after_ms: None,
-        standby: Standby::None,
-        standby_every_ms: None,
-        runtime: Runtime::Firecracker,
-        workspaces: Vec::new(),
-        private_network: None,
-        secrets: Default::default(),
-        ledgers: Default::default(),
-        buckets: Default::default(),
-        kms: Default::default(),
-        ca: Default::default(),
-        children: None,
-        restart: Default::default(),
-        auto_remove: false,
-        mounts: Vec::new(),
-        bundles: Vec::new(),
-        egress: Default::default(),
-        published_ports: Vec::new(),
-        exposed_ports: Vec::new(),
-        events: Default::default(),
-        functions: Default::default(),
-        durables: Default::default(),
-        name: valid_name("source"),
-        image: ContentDigest::of(b"image"),
-        argv: vec!["/app".to_owned()],
-        environment: Default::default(),
-        process: Default::default(),
-        resources: Default::default(),
-        identity: Default::default(),
-        placement: Default::default(),
-        priority: Default::default(),
-        preemptible: false,
-    }
-}
 
 pub(crate) fn artifact(bytes: &[u8]) -> Artifact {
     Artifact {
@@ -80,7 +39,7 @@ pub(crate) fn captured(root: &StateRoot) -> Result<Manifest> {
         project: ProjectId::DEFAULT,
         instance: InstanceId::new(),
         source_attempt: AttemptId::new(),
-        spec: spec(),
+        spec: spec("source"),
         compatibility: Compatibility {
             uid: 0,
             architecture: "x86_64".into(),

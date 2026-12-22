@@ -34,7 +34,7 @@ fn removable(journal: &WorkerJournal, id: VolumeId) -> Result<bool> {
     }))
 }
 
-pub fn reserves_resources(root: &StateRoot, volume: &Volume) -> Result<bool> {
+pub(crate) fn reserves_resources(root: &StateRoot, volume: &Volume) -> Result<bool> {
     if volume.spec.runtime == Runtime::Docker {
         return Ok(false);
     }

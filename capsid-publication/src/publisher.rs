@@ -19,7 +19,7 @@ use capsid_protocol::reason;
 use capsid_store::OfflineDatabase;
 
 use crate::{
-    record::{ConnectionMetrics, Snapshot},
+    record::Snapshot,
     routing::{Backends, Endpoint, Routing, Upstream, WorkerConnector},
     state::{Config, PublisherState, load_route},
     tcp::TcpPorts,
@@ -54,7 +54,7 @@ pub fn serve_publisher(
     capsid_host::detach_supervisor_session()?;
     fault::point(&root, "publisher_claimed", id)?;
     let snapshot = Snapshot {
-        metrics: None,
+        collected_at: None,
         schema_version: versions::STATE_RECORD,
         workload: id,
         process: ProcessOnBoot::current()?,
@@ -237,16 +237,13 @@ impl Publisher<'_> {
             || connections != self.snapshot.connections
             || admission.generation != self.snapshot.admission
             || self.snapshot.generation != previous.generation
-            || self.snapshot.metrics.is_none()
+            || self.snapshot.collected_at.is_none()
             || self.last_sample.elapsed() >= REFRESH_INTERVAL
         {
             self.snapshot.admission = admission.generation;
             self.snapshot.waiting = waiting;
             self.snapshot.connections = connections;
-            self.snapshot.metrics = Some(ConnectionMetrics {
-                schema_version: versions::STATE_RECORD,
-                collected_at: UnixMillis::now(),
-            });
+            self.snapshot.collected_at = Some(UnixMillis::now());
             self.last_sample = Instant::now();
         }
         Ok(())
@@ -258,7 +255,7 @@ impl Publisher<'_> {
         self.snapshot.targets.clear();
         self.snapshot.waiting = 0;
         self.snapshot.connections.clear();
-        self.snapshot.metrics = None;
+        self.snapshot.collected_at = None;
         self.snapshot.error = None;
         capsid_host::atomic_json(&self.dir.status(), &self.snapshot)?;
         Ok(())

@@ -367,47 +367,7 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
     let root = StateRoot::new(temporary.path().join("owned"));
     let mut worker = testing::worker(&root)?;
     let mut controller = Controller::enroll(&worker)?;
-    let instance = controller.create(
-        &mut worker,
-        InstanceSpec {
-            datasets: Vec::new(),
-            tags: Default::default(),
-            image_mib: 0,
-            lifetime_ms: None,
-            sleep_after_ms: None,
-            standby: Standby::None,
-            standby_every_ms: None,
-            runtime: InstanceRuntime::Firecracker,
-            workspaces: Vec::new(),
-            private_network: None,
-            secrets: Default::default(),
-            ledgers: Default::default(),
-            buckets: Default::default(),
-            kms: Default::default(),
-            ca: Default::default(),
-            children: None,
-            restart: Default::default(),
-            auto_remove: false,
-            mounts: Vec::new(),
-            bundles: Vec::new(),
-            egress: Default::default(),
-            published_ports: Vec::new(),
-            exposed_ports: Vec::new(),
-            events: Default::default(),
-            functions: Default::default(),
-            durables: Default::default(),
-            name: valid_name("cleanup"),
-            image: image_id('0'),
-            argv: vec!["/app/hello".to_owned()],
-            environment: Default::default(),
-            process: Default::default(),
-            resources: Resources::default(),
-            identity: Default::default(),
-            placement: Default::default(),
-            priority: Default::default(),
-            preemptible: false,
-        },
-    )?;
+    let instance = controller.create(&mut worker, spec("cleanup"))?;
     controller.request(&mut worker, instance.id, OperationKind::Stop)?;
     worker.journal.observe_execution(
         instance.id,

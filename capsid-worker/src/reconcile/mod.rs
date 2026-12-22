@@ -6,7 +6,7 @@ use std::{ffi::OsStr, fs, path::PathBuf, thread};
 
 use capsid_attempt::{
     ProcessState, Snapshot,
-    keys::{self, KeyRequest, Lookup, Sealed},
+    keys::{KeyRequest, Sealed},
 };
 use capsid_checkpoint::transfer::{self as checkpoints, lazy};
 use capsid_core::{Category, ErrorReport, IgnoreNotFound, diagnostic};
@@ -250,25 +250,24 @@ impl Worker {
     ) -> Result<bool> {
         // Processes from a previous host boot cannot still execute. Keep
         // this proof even if their supervisor metadata was never published.
-        self.journal.release_when_seen(record.attempt)?;
-        record.cleanup = CleanupState::TerminationConfirmed;
-        self.journal.put(record)?;
-        let observation = ObservedState::Stopped { outcome: None };
-        if instance.desired == DesiredState::Running {
-            self.journal.observe_execution(
-                instance.id,
-                instance.attempt,
-                ObservedState::Unknown {
-                    reason: "host reboot interrupted execution; application outcome is unknown"
-                        .to_owned(),
-                },
-            )?;
-            return Ok(true);
+        if record.cleanup == CleanupState::Pending {
+            self.journal.release_when_seen(record.attempt)?;
+            record.cleanup = CleanupState::TerminationConfirmed;
+            self.journal.put(record)?;
         }
 
+        let should_run = instance.desired == DesiredState::Running;
+        let observation = if should_run {
+            ObservedState::Unknown {
+                reason: "host reboot interrupted execution; application outcome is unknown"
+                    .to_owned(),
+            }
+        } else {
+            ObservedState::Stopped { outcome: None }
+        };
         self.journal
             .observe_execution(instance.id, instance.attempt, observation)?;
-        Ok(false)
+        Ok(should_run)
     }
 
     pub(crate) fn adopt(
@@ -431,35 +430,11 @@ impl Worker {
             return Ok(());
         }
 
-        // The delivery task fetches the image and the bundles.
-        let manifest = self.root.image(&instance.spec.image).manifest();
-        if fs::symlink_metadata(&manifest)
-            .ignore_not_found()?
-            .is_none()
-        {
-            return self.wait(instance, PendingReason::FetchingImage);
+        if let Some(reason) = self.missing(instance)? {
+            return self.wait(instance, reason);
         }
 
-        if instance
-            .spec
-            .bundles
-            .iter()
-            .any(|mount| !self.root.bundle(&mount.bundle).is_file())
-        {
-            return self.wait(instance, PendingReason::FetchingBundle);
-        }
-
-        if instance
-            .spec
-            .datasets
-            .iter()
-            .filter_map(dataset::Key::of)
-            .any(|key| !dataset::holds(&self.root, &key))
-        {
-            return self.wait(instance, PendingReason::FetchingDataset);
-        }
-
-        // And a checkpoint that another worker captured, once it is here or
+        // A checkpoint that another worker captured counts once it is here or
         // a lazy copy has what a restore starts with, and its key, which the
         // supervisor opens it with.
         let restore = self
@@ -472,25 +447,15 @@ impl Worker {
                 return Ok(());
             }
 
-            // A lookup hands a key out once, so one that waits for admission
-            // keeps the key it was handed.
-            let sealed = Sealed::Checkpoint(source.checkpoint);
+            let request = KeyRequest {
+                instance: instance.id,
+                attempt: instance.attempt,
+                sealed: Sealed::Checkpoint(source.checkpoint),
+            };
             if !directory.launch_intent().try_exists()?
-                && !keys::is_handed_over(&self.root, instance.attempt, sealed)?
+                && !self.hand_over_key(request, instance.attempt)?
             {
-                let request = KeyRequest {
-                    instance: instance.id,
-                    attempt: instance.attempt,
-                    sealed,
-                };
-                match self.keys.lookup(request) {
-                    Lookup::Ready(key) => {
-                        keys::hand_over(&self.root, instance.attempt, sealed, &key)?;
-                    }
-                    Lookup::Waiting | Lookup::Refused(_) => {
-                        return self.wait(instance, PendingReason::CheckpointKey);
-                    }
-                }
+                return self.wait(instance, PendingReason::CheckpointKey);
             }
         }
 
@@ -542,6 +507,27 @@ impl Worker {
         Ok(())
     }
 
+    // What the delivery task has yet to fetch for the instance.
+    fn missing(&self, instance: &Instance) -> Result<Option<PendingReason>> {
+        let spec = &instance.spec;
+        if !self.root.image(&spec.image).manifest().try_exists()? {
+            return Ok(Some(PendingReason::FetchingImage));
+        }
+
+        for mount in &spec.bundles {
+            if !self.root.bundle(&mount.bundle).try_exists()? {
+                return Ok(Some(PendingReason::FetchingBundle));
+            }
+        }
+
+        let fetching = spec
+            .datasets
+            .iter()
+            .filter_map(dataset::Key::of)
+            .any(|key| !dataset::holds(&self.root, &key));
+        Ok(fetching.then_some(PendingReason::FetchingDataset))
+    }
+
     // Without a supervisor or files of its own, the attempt later stops and goes
     // like one that never launched.
     fn simulate(&mut self, instance: &Instance) -> Result<()> {
@@ -559,11 +545,21 @@ impl Worker {
     }
 
     fn wait(&mut self, instance: &Instance, reason: PendingReason) -> Result<()> {
+        let stage = match instance.observed {
+            ObservedState::Pending { stage, .. } => stage,
+            _ => StartupStage::Admission,
+        };
+        self.wait_at(instance, stage, reason)
+    }
+
+    fn wait_at(
+        &mut self,
+        instance: &Instance,
+        stage: StartupStage,
+        reason: PendingReason,
+    ) -> Result<()> {
         let pending = ObservedState::Pending {
-            stage: match instance.observed {
-                ObservedState::Pending { stage, .. } => stage,
-                _ => StartupStage::Admission,
-            },
+            stage,
             reason: Some(reason),
         };
         if instance.observed != pending {
@@ -599,19 +595,10 @@ impl Worker {
         error: &Error,
     ) -> Result<()> {
         if error.is_busy() && !directory.launch_intent().try_exists()? {
-            let pending = ObservedState::Pending {
-                stage: StartupStage::Preparation,
-                reason: Some(
-                    error
-                        .pending()
-                        .unwrap_or(PendingReason::PreparationUnavailable),
-                ),
-            };
-            if instance.observed != pending {
-                self.journal
-                    .observe_execution(instance.id, instance.attempt, pending)?;
-            }
-            return Ok(());
+            let reason = error
+                .pending()
+                .unwrap_or(PendingReason::PreparationUnavailable);
+            return self.wait_at(instance, StartupStage::Preparation, reason);
         }
 
         // No launch is replayed after an uncertain external process-creation response.
@@ -685,7 +672,7 @@ impl Worker {
         Ok(true)
     }
 
-    pub fn finish_egress(&self, instance: &Instance) -> Result<()> {
+    pub(crate) fn finish_egress(&self, instance: &Instance) -> Result<()> {
         if instance.spec.egress.policy().is_some() {
             let scope = Scope {
                 cluster: None,

@@ -30,12 +30,6 @@ pub(crate) struct Admitting {
 
 capsid_host::versioned!(Config => versions::STATE_RECORD, Admitting => versions::STATE_RECORD);
 
-#[derive(Serialize)]
-struct Stop {
-    schema_version: u32,
-    workload: WorkloadId,
-}
-
 pub fn load_route(path: &Path) -> Result<Route> {
     let route: Route = capsid_host::read_json(path)?;
     if route.version != versions::STATE_RECORD {
@@ -101,7 +95,7 @@ impl<'a> PublisherState<'a> {
             && alive(&snapshot)?
         {
             return Ok(Publication {
-                sampled_at: snapshot.metrics.map(|metrics| metrics.collected_at),
+                sampled_at: snapshot.collected_at,
                 generation: Some(snapshot.generation),
                 targets: snapshot.targets,
                 bound: snapshot.bound,
@@ -202,13 +196,8 @@ impl<'a> PublisherState<'a> {
     pub fn request_stop(&self) -> Result<()> {
         let path = self.directory.stop();
         if !path.try_exists()? {
-            capsid_host::atomic_json(
-                &path,
-                &Stop {
-                    schema_version: versions::STATE_RECORD,
-                    workload: self.id,
-                },
-            )?;
+            // Only that the file is there counts.
+            files::atomic_write(&path, |_| Ok(()))?;
         }
         Ok(())
     }

@@ -41,7 +41,7 @@ fn test_acknowledgement_requires_current_generation_complete_membership_and_no_e
     desired_route(&state, id, vec![target(), target()])?;
     let route = load_route(&state.publisher(id).route())?;
     let snapshot = Snapshot {
-        metrics: None,
+        collected_at: None,
         schema_version: versions::STATE_RECORD,
         workload: id,
         process: ProcessOnBoot::current()?,
@@ -95,7 +95,7 @@ fn test_withdrawal_can_acknowledge_an_unbound_recovering_publisher() -> Result {
     let route = load_route(&state.publisher(id).route())?;
     let path = state.publisher(id).status();
     let snapshot = Snapshot {
-        metrics: None,
+        collected_at: None,
         schema_version: versions::STATE_RECORD,
         workload: id,
         process: ProcessOnBoot::current()?,

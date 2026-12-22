@@ -102,6 +102,24 @@ impl RuntimeConfig {
             )),
         }
     }
+
+    pub fn gvisor(&self) -> Result<&Gvisor> {
+        match self {
+            Self::Gvisor(gvisor) => Ok(gvisor),
+            Self::Firecracker(_) | Self::Docker(_) | Self::Host(_) => Err(Error::unsupported(
+                "this operation requires a gVisor instance",
+            )),
+        }
+    }
+
+    pub fn host(&self) -> Result<&Host> {
+        match self {
+            Self::Host(host) => Ok(host),
+            Self::Firecracker(_) | Self::Gvisor(_) | Self::Docker(_) => Err(Error::unsupported(
+                "this operation requires an instance of the host runtime",
+            )),
+        }
+    }
 }
 
 pub(crate) fn boot_config(launch: &LaunchSpec<'_>, platform: Platform) -> Result<BootConfig> {
