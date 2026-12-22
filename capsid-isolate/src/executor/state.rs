@@ -4,6 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_core::units::{KIB, bytes_usize};
 use capsid_model::{
     Name,
     script::{Limits, LoadedVersion},
@@ -21,7 +22,7 @@ use crate::{
     executor::{
         body_ops::{Outlet, Source},
         clients::Clients,
-        failure::FetchError,
+        failure::{FetchError, SubrequestLimit},
         objects::Objects,
     },
     invocation::{Answer, Call, DURABLE_FETCH, FETCH, HttpResponse, ObjectName, Outcome},
@@ -32,7 +33,7 @@ use crate::{
 // Lines one invocation keeps, and the length of each.
 const MAX_LOG_LINES: usize = 1024;
 
-const MAX_LOG_LINE_BYTES: usize = 16 * 1024;
+const MAX_LOG_LINE_BYTES: usize = bytes_usize(16 * KIB);
 
 // Timers one isolate may have pending.
 pub(crate) const MAX_TIMERS: usize = 10_000;
@@ -140,6 +141,23 @@ impl State {
         let invocation = self.invocations.remove(&id)?;
         self.release_bodies(id);
         Some(invocation)
+    }
+
+    // Counts a subrequest of `invocation` before it leaves, so a script past
+    // its limit sends nothing.
+    pub(crate) fn count_subrequest(
+        &mut self,
+        invocation: Option<u32>,
+    ) -> Result<(), SubrequestLimit> {
+        let Some(invocation) = invocation.and_then(|id| self.invocations.get_mut(&id)) else {
+            return Ok(());
+        };
+        if invocation.subrequests >= invocation.limits.subrequests {
+            return Err(SubrequestLimit);
+        }
+
+        invocation.subrequests += 1;
+        Ok(())
     }
 
     // Breaks off the answers that the invocations of object `name` still
@@ -368,6 +386,7 @@ pub(crate) enum Signal {
 
     Fail {
         id: u32,
+
         error: String,
     },
 
@@ -425,6 +444,7 @@ pub(crate) enum Settled {
     // The next piece of source `number`, or its end.
     Read {
         number: u32,
+
         data: Option<Bytes>,
     },
 

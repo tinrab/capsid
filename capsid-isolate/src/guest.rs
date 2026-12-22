@@ -1,6 +1,6 @@
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
-use capsid_core::Category;
+use capsid_core::{Category, ErrorReport as _};
 use capsid_model::{
     durable::{FAILURE_HEADER, HEADER_PREFIX as DURABLE_HEADER_PREFIX, SHARD_WAIT},
     script::{MAX_WALL_MS, SCRIPT_HEADER},
@@ -11,7 +11,7 @@ use capsid_protocol::{
     guest::{DURABLES_PATH, HANGUP_HEADER, MAX_CONNECTIONS, PATH_PREFIX, STORAGE_COMMITS_PATH},
 };
 use reqwest::{
-    Method, StatusCode,
+    Method, RequestBuilder, StatusCode,
     header::{CONTENT_TYPE, HOST},
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -20,7 +20,7 @@ use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore},
     time,
 };
-use url::Url;
+use url::{Position, Url};
 
 use crate::{
     body::Body,
@@ -94,24 +94,22 @@ impl Guest {
         })
     }
 
-    pub(crate) async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        let response = self
-            .client
-            .get(format!("{}{path}", self.base))
-            .send()
-            .await?;
-        decode(response).await
+    // A request to `path`, as `script` when it names one, which the gateway
+    // checks the request against.
+    fn request(&self, method: Method, path: &str, script: Option<&str>) -> RequestBuilder {
+        let request = self.client.request(method, format!("{}{path}", self.base));
+        match script {
+            Some(script) => request.header(SCRIPT_HEADER, script),
+            None => request,
+        }
     }
 
-    // A read that acts as `script`, which the gateway checks it against.
+    pub(crate) async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+        decode(self.request(Method::GET, path, None).send().await?).await
+    }
+
     pub(crate) async fn get_as<T: DeserializeOwned>(&self, path: &str, script: &str) -> Result<T> {
-        let response = self
-            .client
-            .get(format!("{}{path}", self.base))
-            .header(SCRIPT_HEADER, script)
-            .send()
-            .await?;
-        decode(response).await
+        decode(self.request(Method::GET, path, Some(script)).send().await?).await
     }
 
     pub(crate) async fn post<B: Serialize, T: DeserializeOwned>(
@@ -119,40 +117,23 @@ impl Guest {
         path: &str,
         body: &B,
     ) -> Result<T> {
-        let response = self
-            .client
-            .post(format!("{}{path}", self.base))
-            .json(body)
-            .send()
-            .await?;
-        decode(response).await
+        let request = self.request(Method::POST, path, None).json(body);
+        decode(request.send().await?).await
     }
 
-    // A request that acts as `script`, which the gateway checks it against.
     pub(crate) async fn post_as<B: Serialize, T: DeserializeOwned>(
         &self,
         path: &str,
         script: &str,
         body: &B,
     ) -> Result<T> {
-        let response = self
-            .client
-            .post(format!("{}{path}", self.base))
-            .header(SCRIPT_HEADER, script)
-            .json(body)
-            .send()
-            .await?;
-        decode(response).await
+        let request = self.request(Method::POST, path, Some(script)).json(body);
+        decode(request.send().await?).await
     }
 
     pub(crate) async fn send<B: Serialize>(&self, path: &str, body: &B) -> Result<()> {
-        let response = self
-            .client
-            .post(format!("{}{path}", self.base))
-            .json(body)
-            .send()
-            .await?;
-        accepted(response).await?;
+        let request = self.request(Method::POST, path, None).json(body);
+        accepted(request.send().await?).await?;
         Ok(())
     }
 
@@ -166,20 +147,24 @@ impl Guest {
         request: HttpRequest,
     ) -> Result<HttpResponse, Failure> {
         let unsent = |reason: String| failure(StatusCode::BAD_GATEWAY, reason);
-        let url = Url::parse(&request.url)
-            .map_err(|error| failure(StatusCode::BAD_REQUEST, format!("invalid URL: {error}")))?;
-        let path = match url.query() {
-            Some(query) => format!("{}?{query}", url.path()),
-            None => url.path().to_owned(),
-        };
+        let url = Url::parse(&request.url).map_err(|error| {
+            failure(
+                StatusCode::BAD_REQUEST,
+                format!("invalid URL: {}", error.report()),
+            )
+        })?;
+        let path = &url[Position::BeforePath..Position::AfterQuery];
         let method = Method::from_bytes(request.method.as_bytes()).map_err(|error| {
-            failure(StatusCode::BAD_REQUEST, format!("invalid method: {error}"))
+            failure(
+                StatusCode::BAD_REQUEST,
+                format!("invalid method: {}", error.report()),
+            )
         })?;
         let body = request
             .body
             .collect()
             .await
-            .map_err(|error| failure(StatusCode::BAD_REQUEST, error.to_string()))?;
+            .map_err(|error| failure(StatusCode::BAD_REQUEST, error.report().to_string()))?;
         let place = place(Arc::clone(&self.places)).await;
         let mut builder = self
             .calls
@@ -196,14 +181,11 @@ impl Guest {
         }
 
         // The object sees the URL its caller wrote, as it would on this host.
-        if let Some(host) = url.host_str() {
-            let authority = match url.port() {
-                Some(port) => format!("{host}:{port}"),
-                None => host.to_owned(),
-            };
-            builder = builder.header(HOST, authority);
+        if url.has_host() {
+            builder = builder.header(HOST, &url[Position::BeforeHost..Position::AfterPort]);
         }
 
+        // no-slop-allow: no-discarded-error -- an elapsed timeout carries nothing but its timeout
         let response = time::timeout(DURABLE_TIMEOUT, builder.send())
             .await
             .map_err(|_| {
@@ -212,7 +194,12 @@ impl Guest {
                     format!("durable {class}/{key} did not respond in time"),
                 )
             })?
-            .map_err(|error| unsent(format!("the worker did not pass the call on: {error}")))?;
+            .map_err(|error| {
+                unsent(format!(
+                    "the worker did not pass the call on: {}",
+                    error.report()
+                ))
+            })?;
         let status = response.status().as_u16();
         let failed = response.headers().contains_key(FAILURE_HEADER);
         let headers = response
@@ -227,10 +214,12 @@ impl Guest {
             })
             .collect();
         if failed {
-            let body = response
-                .bytes()
-                .await
-                .map_err(|error| unsent(format!("the durable's response broke off: {error}")))?;
+            let body = response.bytes().await.map_err(|error| {
+                unsent(format!(
+                    "the durable's response broke off: {}",
+                    error.report()
+                ))
+            })?;
             let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
             return Err(failure(
                 status,

@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use capsid_core::ErrorReport as _;
 use http_body_util::BodyExt as _;
 use hyper::body::Bytes;
 use tokio::{sync::Mutex, task};
@@ -15,7 +16,7 @@ use crate::{
     executor::{
         durable_ops,
         failure::{FetchError, NotBytes},
-        ops::{bytes, current, pending, set, state, throw},
+        ops::{bytes, current, number, pending, set, state, throw},
         state::{Settled, State},
     },
     invocation::Outcome,
@@ -178,10 +179,6 @@ fn owner(scope: &mut v8::PinScope<'_, '_>) -> Option<u32> {
     owner
 }
 
-fn number(scope: &v8::PinScope<'_, '_>, args: &v8::FunctionCallbackArguments) -> u32 {
-    args.get(0).uint32_value(scope).unwrap_or_default()
-}
-
 fn returns(scope: &v8::PinScope<'_, '_>, rv: &mut v8::ReturnValue, number: u32) {
     rv.set(v8::Integer::new_from_unsigned(scope, number).into());
 }
@@ -199,7 +196,7 @@ fn task(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::
 // `read(number)` settles with the next piece of a source, or null at its
 // end.
 fn read(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
-    let number = number(scope, &args);
+    let number = number(scope, &args, 0);
     let source = state(scope).and_then(|state| state.sources.get(&number));
     let cancelled = source.map(|source| source.cancelled.clone());
     let stream = source.and_then(|source| source.stream.clone());
@@ -244,7 +241,7 @@ async fn piece(stream: &mut Stream) -> Result<Option<Bytes>, FetchError> {
 
 // `cancel(number)` ends a request, or stops reading its body.
 fn cancel(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue) {
-    let number = number(scope, &args);
+    let number = number(scope, &args, 0);
     if let Some(state) = state(scope) {
         state.sources.remove(&number);
     }
@@ -276,10 +273,10 @@ fn open(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::
 // `write(number, bytes)` settles once an outlet took the piece, which waits
 // for the one before it and, in an object, for the commits made so far.
 fn write(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
-    let number = number(scope, &args);
+    let number = number(scope, &args, 0);
     let data = match bytes(args.get(1)) {
         Ok(data) => Bytes::from(data.unwrap_or_default()),
-        Err(error) => return throw(scope, &error.to_string()),
+        Err(error) => return throw(scope, &error.report().to_string()),
     };
     let outlet = state(scope)
         .and_then(|state| state.outlets.get(&number))
@@ -305,7 +302,7 @@ fn write(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: 
 // `close(number)` ends an outlet's body, after the pieces and the commits
 // before it.
 fn close(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
-    let number = number(scope, &args);
+    let number = number(scope, &args, 0);
     let outlet = state(scope)
         .and_then(|state| state.outlets.get_mut(&number))
         .map(|outlet| {
@@ -333,7 +330,7 @@ fn close(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: 
 // `abandon(number)` breaks an outlet's body off. Returns whether nobody read
 // it any more, which is then why it wasn't written to its end.
 fn abandon(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
-    let number = number(scope, &args);
+    let number = number(scope, &args, 0);
     let Some(state) = state(scope) else {
         return;
     };

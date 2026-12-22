@@ -212,7 +212,10 @@ fn durable(request: &Request<Incoming>) -> Result<Option<(DurableClassId, String
             let class = class.parse().map_err(|error| {
                 failure(
                     StatusCode::BAD_REQUEST,
-                    format!("{CLASS_HEADER} holds a durable class ID: {error}"),
+                    format!(
+                        "{CLASS_HEADER} holds a durable class ID: {}",
+                        error.report()
+                    ),
                 )
             })?;
             Ok(Some((class, key)))

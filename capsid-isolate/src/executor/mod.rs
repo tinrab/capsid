@@ -53,7 +53,9 @@ use crate::{
         state::{AlarmMark, Completion, Links, Signal, State, Wake},
     },
     guest::Api,
-    invocation::{Address, Answer, Call, Event, Leaving, ObjectEvent, ObjectName, Outcome, Record},
+    invocation::{
+        Address, Answer, Call, Encoded, Event, Leaving, ObjectEvent, ObjectName, Outcome, Record,
+    },
     meters::Meters,
     sockets::Sockets,
     storage::Committer,
@@ -376,10 +378,12 @@ impl Executor {
                 version,
                 event,
                 reply,
-            } => {
-                let (kind, meta, body) = event.encode();
-                self.run(&version, kind, &meta, body, reply, None);
-            }
+            } => match event.encode() {
+                Ok(event) => self.run(&version, event, reply, None),
+                Err(error) => {
+                    let _ = reply.send(Answer::Unavailable(unencoded(&error)));
+                }
+            },
             Job::Durable {
                 version,
                 address,
@@ -536,12 +540,11 @@ impl Executor {
     fn run(
         &mut self,
         version: &LoadedVersion,
-        kind: &'static str,
-        meta: &str,
-        body: Option<Body>,
+        event: Encoded,
         reply: oneshot::Sender<Answer>,
         object: Option<(ObjectName, Option<AlarmMark>)>,
     ) {
+        let Encoded { kind, meta, body } = event;
         let isolate = match self.prepare(version) {
             Ok(isolate) => isolate,
             Err(error) => {
@@ -573,7 +576,7 @@ impl Executor {
             return;
         };
         self.turn(&version.id, Some(id), |isolate| {
-            isolate.dispatch(Some(id), kind, meta, input);
+            isolate.dispatch(Some(id), kind, &meta, input);
         });
     }
 
@@ -622,10 +625,23 @@ impl Executor {
 
     // Tells invocation `id` that nobody waits for its answer any more.
     fn leave(&mut self, version: &ContentDigest, id: u32, leaving: Leaving) {
-        let (kind, meta) = leaving.encode();
-        self.turn(version, Some(id), |isolate| {
-            isolate.dispatch(Some(id), kind, &meta, Input::None);
-        });
+        self.tell(version, Some(id), leaving.encode());
+    }
+
+    // Runs an event that nothing answers, about invocation `id` when it is
+    // about one.
+    fn tell(
+        &mut self,
+        version: &ContentDigest,
+        id: Option<u32>,
+        event: serde_json::Result<Encoded>,
+    ) {
+        match event {
+            Ok(Encoded { kind, meta, .. }) => self.turn(version, id, |isolate| {
+                isolate.dispatch(id, kind, &meta, Input::None);
+            }),
+            Err(error) => diagnostic::warning!("capsid-isolate: {}", unencoded(&error)),
+        }
     }
 
     // Ends a turn of `version`'s isolate: commits or rolls back the
@@ -687,6 +703,10 @@ impl Executor {
 
         self.sweep_objects(now);
     }
+}
+
+fn unencoded(error: &serde_json::Error) -> String {
+    format!("the event could not be encoded: {}", error.report())
 }
 
 // Applies what a turn reported to the invocations waiting on it, and answers

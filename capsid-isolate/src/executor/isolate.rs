@@ -171,7 +171,7 @@ pub(crate) fn create(
         mib(u64::from(version.limits.memory_mib)),
         "isolate memory limit",
     )
-    .map_err(|error| LoadError::Runtime(error.to_string()))?;
+    .map_err(|error| LoadError::Runtime(error.report().to_string()))?;
     let mut isolate = v8::Isolate::new(v8::CreateParams::default().heap_limits(0, memory));
     isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
     isolate.add_near_heap_limit_callback(limits::near_heap_limit, ptr::null_mut());
@@ -181,7 +181,7 @@ pub(crate) fn create(
     // entered on it, as every other one is shared and unlocked between turns.
     // Its slot holds only `State`, which is `Send`, its callbacks are plain
     // functions with no data, and no `Global` of it has been opened.
-    unsafe { isolate.try_into_shared() }.map_err(|_| LoadError::Shared)
+    unsafe { isolate.try_into_shared() }.map_err(|error| LoadError::Shared(error.kind()))
 }
 
 impl ScriptIsolate {

@@ -32,8 +32,8 @@ pub(crate) enum LoadError {
     #[error("the script's env cannot be encoded")]
     Environment(#[from] serde_json::Error),
 
-    #[error("the isolate cannot be shared between turns")]
-    Shared,
+    #[error("the isolate cannot be shared between turns: {0}")]
+    Shared(v8::IntoSharedErrorKind),
 
     #[error("evaluating the modules exceeded the startup CPU limit")]
     StartupCpu,
@@ -108,6 +108,10 @@ impl FetchError {
 #[derive(Debug, thiserror::Error)]
 #[error("expected bytes")]
 pub(crate) struct NotBytes;
+
+#[derive(Debug, thiserror::Error)]
+#[error("the script made more subrequests than its limit")]
+pub(crate) struct SubrequestLimit;
 
 // Why `ctx.storage.sql` refused its parameters; the script receives it as a
 // TypeError.

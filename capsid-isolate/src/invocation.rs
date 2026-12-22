@@ -3,13 +3,13 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{ErrorReport as _, millis};
+use capsid_core::{ErrorReport as _, diagnostic, millis, named_enum};
 use capsid_model::{
     durable::Limits, event, kind::CustomObject, script::LoadedVersion, time::UnixMillis,
 };
 use capsid_protocol::{ContentDigest, DurableClassId};
 use hyper::StatusCode;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
 use crate::{
@@ -219,38 +219,55 @@ struct ScheduledMeta<'a> {
     scheduled_time: u64,
 }
 
+// An event as the runtime layer takes it: its kind, its fields as JSON, and
+// its body.
+pub(crate) struct Encoded {
+    pub(crate) kind: &'static str,
+
+    pub(crate) meta: String,
+
+    pub(crate) body: Option<Body>,
+}
+
+impl Encoded {
+    fn of(
+        kind: &'static str,
+        fields: &impl Serialize,
+        body: Option<Body>,
+    ) -> serde_json::Result<Self> {
+        Ok(Self {
+            kind,
+            meta: serde_json::to_string(fields)?,
+            body,
+        })
+    }
+}
+
 impl Event {
-    // The event's kind, its fields as JSON, and its body, as the runtime
-    // layer takes them.
-    pub(crate) fn encode(self) -> (&'static str, String, Option<Body>) {
+    pub(crate) fn encode(self) -> serde_json::Result<Encoded> {
         match self {
-            Self::Fetch(request) => {
-                let meta = serde_json::to_string(&FetchMeta {
-                    method: &request.method,
-                    url: &request.url,
-                    headers: &request.headers,
-                })
-                .unwrap_or_default();
-                (FETCH, meta, Some(request.body))
+            Self::Fetch(HttpRequest {
+                method,
+                url,
+                headers,
+                body,
+            }) => {
+                let meta = FetchMeta {
+                    method: &method,
+                    url: &url,
+                    headers: &headers,
+                };
+                Encoded::of(FETCH, &meta, Some(body))
             }
             Self::Scheduled { cron, slot } => {
-                let meta = serde_json::to_string(&ScheduledMeta {
+                let meta = ScheduledMeta {
                     cron: &cron,
                     scheduled_time: slot.as_ms(),
-                })
-                .unwrap_or_default();
-                ("scheduled", meta, None)
+                };
+                Encoded::of("scheduled", &meta, None)
             }
-            Self::Delivered(event) => (
-                "event",
-                serde_json::to_string(&event).unwrap_or_default(),
-                None,
-            ),
-            Self::Reconcile(object) => (
-                "reconcile",
-                serde_json::to_string(&object).unwrap_or_default(),
-                None,
-            ),
+            Self::Delivered(event) => Encoded::of("event", &event, None),
+            Self::Reconcile(object) => Encoded::of("reconcile", &object, None),
         }
     }
 }
@@ -333,39 +350,40 @@ struct SocketMeta<'a> {
     error: Option<&'a str>,
 }
 
-// The kind, fields, and body of an event of an object, as the runtime layer
-// takes them.
 pub(crate) fn durable_event(
     address: &Address,
     dispatch: Dispatch,
     incarnation: u64,
-) -> (&'static str, String, Option<Body>) {
+) -> serde_json::Result<Encoded> {
     let (class, key, export) = (&address.name.class, &address.name.key, &address.export);
     match dispatch {
-        Dispatch::Fetch(request) => {
-            let meta = serde_json::to_string(&DurableMeta {
-                method: &request.method,
-                url: &request.url,
-                headers: &request.headers,
+        Dispatch::Fetch(HttpRequest {
+            method,
+            url,
+            headers,
+            body,
+        }) => {
+            let meta = DurableMeta {
+                method: &method,
+                url: &url,
+                headers: &headers,
                 class,
                 key,
                 export,
                 incarnation,
-            })
-            .unwrap_or_default();
-            (DURABLE_FETCH, meta, Some(request.body))
+            };
+            Encoded::of(DURABLE_FETCH, &meta, Some(body))
         }
         Dispatch::Alarm { scheduled, retry } => {
-            let meta = serde_json::to_string(&AlarmMeta {
+            let meta = AlarmMeta {
                 class,
                 key,
                 export,
                 incarnation,
                 scheduled_time: scheduled,
                 retry_count: retry,
-            })
-            .unwrap_or_default();
-            (DURABLE_ALARM, meta, None)
+            };
+            Encoded::of(DURABLE_ALARM, &meta, None)
         }
         Dispatch::Socket { socket, event } => {
             let mut meta = SocketMeta {
@@ -404,22 +422,20 @@ pub(crate) fn durable_event(
                     None
                 }
             };
-            let meta = serde_json::to_string(&meta).unwrap_or_default();
-            (DURABLE_SOCKET, meta, body)
+            Encoded::of(DURABLE_SOCKET, &meta, body)
         }
     }
 }
 
 // The event that drops an object's instance of `incarnation` from the
 // runtime layer.
-pub(crate) fn evict_event(name: &ObjectName, incarnation: u64) -> (&'static str, String) {
-    let meta = serde_json::to_string(&EvictMeta {
+pub(crate) fn evict_event(name: &ObjectName, incarnation: u64) -> serde_json::Result<Encoded> {
+    let meta = EvictMeta {
         class: &name.class,
         key: &name.key,
         incarnation,
-    })
-    .unwrap_or_default();
-    ("durable-evict", meta)
+    };
+    Encoded::of("durable-evict", &meta, None)
 }
 
 // Why nobody waits for a request's answer any more, as the name and the
@@ -447,8 +463,8 @@ impl Leaving {
         message: "the durable moved to another version or host, or was deleted",
     };
 
-    pub(crate) fn encode(self) -> (&'static str, String) {
-        (LEFT, serde_json::to_string(&self).unwrap_or_default())
+    pub(crate) fn encode(self) -> serde_json::Result<Encoded> {
+        Encoded::of(LEFT, &self, None)
     }
 }
 
@@ -518,30 +534,23 @@ impl Answer {
     }
 }
 
-// How an invocation ended, as its record names it.
-#[derive(Debug, Clone, Copy, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Outcome {
-    Ok,
-
-    Exception,
-
-    ExceededCpu,
-
-    ExceededMemory,
-
-    Timeout,
-
-    // The client left before it had the whole answer.
-    Cancelled,
-
-    LoadFailed,
-
-    // A budget on a script meter was used up, so the host refused it.
-    Budget,
-
-    // The object it ran on broke.
-    Reset,
+named_enum! {
+    // How an invocation ended, as its record names it.
+    #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+    pub(crate) enum Outcome {
+        Ok = "ok",
+        Exception = "exception",
+        ExceededCpu = "exceeded_cpu",
+        ExceededMemory = "exceeded_memory",
+        Timeout = "timeout",
+        // The client left before it had the whole answer.
+        Cancelled = "cancelled",
+        LoadFailed = "load_failed",
+        // A budget on a script meter was used up, so the host refused it.
+        Budget = "budget",
+        // The object it ran on broke.
+        Reset = "reset",
+    }
 }
 
 impl From<Breach> for Outcome {
@@ -670,11 +679,20 @@ impl<'a> Record<'a> {
     }
 
     pub(crate) fn print(&self) {
-        if let Ok(line) = serde_json::to_string(self) {
-            let mut stdout = io::stdout().lock();
-            let _ = writeln!(stdout, "{line}");
-            let _ = stdout.flush();
-        }
+        let line = match serde_json::to_string(self) {
+            Ok(line) => line,
+            Err(error) => {
+                diagnostic::warning!(
+                    "capsid-isolate: an invocation of {} could not be recorded: {}",
+                    self.script,
+                    error.report()
+                );
+                return;
+            }
+        };
+        let mut stdout = io::stdout().lock();
+        let _ = writeln!(stdout, "{line}");
+        let _ = stdout.flush();
     }
 }
 

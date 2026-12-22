@@ -11,7 +11,10 @@ use crate::{
         failure::{FetchError, ParameterError},
         limits,
         objects::{Objects, Reset},
-        ops::{Inbound, Outbound, bytes, current, pending, set, state, text, throw, uint8_array},
+        ops::{
+            Inbound, Outbound, bytes, current, number, pending, set, state, text, throw,
+            uint8_array,
+        },
         state::Settled,
     },
     invocation::{Call, HttpRequest, ObjectName},
@@ -200,7 +203,7 @@ fn sql(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8
     let query = text(scope, args.get(0));
     let params = match parameters(scope, args.get(1)) {
         Ok(params) => params,
-        Err(error) => return throw(scope, &error.to_string()),
+        Err(error) => return throw(scope, &error.report().to_string()),
     };
     // V8 can't interrupt a statement, so SQLite watches the turn's CPU time.
     let Some(found) = with_database(scope, |database| {
@@ -276,7 +279,7 @@ fn step_name(scope: &mut v8::PinScope, value: v8::Local<v8::Value>) -> Option<St
     match StepName::create(name.clone()) {
         Ok(_) => Some(name),
         Err(error) => {
-            throw(scope, &error.to_string());
+            throw(scope, &error.report().to_string());
             None
         }
     }
@@ -304,7 +307,10 @@ fn step_put(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8
     };
     let value = text(scope, args.get(1));
     if value.len() > MAX_STEP_BYTES {
-        return throw(scope, "a step's result holds at most 1 MiB of JSON");
+        return throw(
+            scope,
+            &format!("a step's result holds at most {MAX_STEP_BYTES} bytes of JSON"),
+        );
     }
 
     with_database(scope, |database| database.record_step(&name, &value));
@@ -422,7 +428,7 @@ fn socket_accept(
                 rv.set(id.into());
             }
         }
-        Some(Err(error)) => throw_error(scope, &error.to_string()),
+        Some(Err(error)) => throw_error(scope, &error.report().to_string()),
         None => throw_error(scope, "the durable was closed"),
     }
 }
@@ -514,7 +520,10 @@ fn socket_list(
         return;
     };
     let listed = lock(&objects).sockets.list(&name, tag.as_deref());
-    let encoded = serde_json::to_string(&listed).unwrap_or_default();
+    let encoded = match serde_json::to_string(&listed) {
+        Ok(encoded) => encoded,
+        Err(error) => return throw_error(scope, &error.report().to_string()),
+    };
     if let Some(encoded) = v8::String::new(scope, &encoded) {
         rv.set(encoded.into());
     }
@@ -547,7 +556,7 @@ fn socket_attach(
     };
     let result = lock(&objects).sockets.set_attachment(&name, id, attachment);
     if let Err(error) = result {
-        throw_error(scope, &error.to_string());
+        throw_error(scope, &error.report().to_string());
     }
 }
 
@@ -588,7 +597,7 @@ pub(crate) async fn opened(
 // through a binding and settles with the response, as `fetch` does. Its body
 // is bytes, which the host can send again while a shard moves.
 fn call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
-    let number = args.get(0).uint32_value(scope).unwrap_or_default();
+    let number = number(scope, &args, 0);
     let class = text(scope, args.get(1));
     let key = text(scope, args.get(2));
     let meta = text(scope, args.get(3));
@@ -597,18 +606,14 @@ fn call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v
     };
     let body = match bytes(args.get(4)) {
         Ok(body) => body.unwrap_or_default(),
-        Err(error) => return throw(scope, &error.to_string()),
+        Err(error) => return throw(scope, &error.report().to_string()),
     };
     let invocation = current(scope);
     let Some(state) = state(scope) else {
         return;
     };
-    if let Some(invocation) = invocation.and_then(|id| state.invocations.get_mut(&id)) {
-        if invocation.subrequests >= invocation.limits.subrequests {
-            return throw(scope, "the script made more subrequests than its limit");
-        }
-
-        invocation.subrequests += 1;
+    if let Err(error) = state.count_subrequest(invocation) {
+        return throw(scope, &error.report().to_string());
     }
 
     let cancelled = state.cancelled(number);

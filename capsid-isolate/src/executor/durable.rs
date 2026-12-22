@@ -20,11 +20,10 @@ use tokio::{
 use crate::{
     alarms::Note,
     executor::{
-        Breach, Executor, Forgotten, Job, Shard,
-        isolate::Input,
-        kept,
+        Breach, Executor, Forgotten, Job, Shard, kept,
         objects::{EXCLUSIVE_TIMEOUT, MOVE_GRACE, Object, Phase, Queued, Reset, RunningAlarm},
         state::{AlarmMark, EndedAlarm, Wake},
+        unencoded,
     },
     invocation::{
         Answer, Dispatch, HttpResponse, Leaving, ObjectEvent, ObjectName, Outcome, Record,
@@ -658,15 +657,19 @@ impl Executor {
                     continue;
                 }
             };
-            let (kind, meta, body) = durable_event(&address, dispatch, incarnation);
-            self.run(
-                &version,
-                kind,
-                &meta,
-                body,
-                reply,
-                Some((address.name, alarm)),
-            );
+            match durable_event(&address, dispatch, incarnation) {
+                Ok(event) => self.run(&version, event, reply, Some((address.name, alarm))),
+                Err(error) => {
+                    let reason = unencoded(&error);
+                    let mut objects = lock(&self.objects);
+                    if let Some(object) = objects.table.get_mut(name) {
+                        object.failure = Some(reason.clone());
+                    }
+
+                    objects.attention.insert(name.clone());
+                    let _ = reply.send(Answer::Unavailable(reason));
+                }
+            }
         }
     }
 
@@ -993,10 +996,7 @@ impl Executor {
             name,
             incarnation,
         } = forgotten;
-        let (kind, meta) = evict_event(name, *incarnation);
-        self.turn(version, None, |isolate| {
-            isolate.dispatch(None, kind, &meta, Input::None);
-        });
+        self.tell(version, None, evict_event(name, *incarnation));
     }
 
     // Resets objects whose exclusive section ran too long, breaks off the
