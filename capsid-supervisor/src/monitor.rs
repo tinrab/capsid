@@ -438,7 +438,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         };
         let action = GuestAction::Stopping {
             reason: handover.reason.to_string(),
-            deadline_at: handover.deadline,
+            deadline_at: handover.deadline_at,
         };
         self.handover_told = self.request(limit, label::STOPPING, action).is_ok();
         Ok(())

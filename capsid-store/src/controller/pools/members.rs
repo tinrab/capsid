@@ -393,7 +393,7 @@ impl ControllerStore {
     ) -> Result<Member> {
         let mut next = old.clone();
         if next.ready_deadline_at.is_none() {
-            next.ready_deadline_at = Some(deadline_at);
+            next.ready_deadline_at = Some(deadline);
         }
 
         let tx = self.connection.write()?;
