@@ -546,6 +546,42 @@ async fn test_a_snapshot_then_a_trim_then_a_read_from_below_it() -> Result {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_a_retry_of_a_snapshot_waits_for_a_majority_to_hold_it() -> Result {
+    let mut fixture = Fixture::create(3)?;
+    fixture.settle(fixture.route.clone()).await?;
+    fixture.append(Writer::Operator, None, &["1"]).await?;
+    let request = RequestId::new();
+    let put = || Call::PutSnapshot {
+        writer: Writer::Operator,
+        request,
+        epoch: None,
+        index: 1,
+        offset: 0,
+        last: true,
+        objects: false,
+    };
+    let state = || vec![b"state".to_vec()];
+    lock(&fixture.network.down).extend([fixture.nodes[1], fixture.nodes[2]]);
+    for _ in 0..2 {
+        assert_eq!(
+            category(fixture.call(put(), state()).await),
+            Some(Category::Busy)
+        );
+    }
+
+    lock(&fixture.network.down).clear();
+    let (answer, _) = fixture.call(put(), state()).await?;
+    assert!(matches!(answer, Answer::Snapshot(_)));
+    let mut holders = 0;
+    for root in &fixture.roots {
+        let snapshots = root.ledger(fixture.ledger).join("snapshots");
+        holders += fs::read_dir(snapshots)?.count();
+    }
+    assert!(holders >= 2, "{holders} replicas hold the snapshot");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_a_restarted_worker_keeps_its_entries_and_a_removed_ledger_is_deleted() -> Result {
     let mut fixture = Fixture::create(3)?;
     fixture.settle(fixture.route.clone()).await?;

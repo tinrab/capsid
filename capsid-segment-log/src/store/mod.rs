@@ -255,6 +255,16 @@ impl SegmentStore {
             .map(|location| location.generation)
     }
 
+    // Where the entry at `index` is, when this replica can tell; none stands
+    // for the start of the log.
+    pub(crate) fn position_at(&self, index: u64) -> Option<Position> {
+        if index == 0 {
+            return None;
+        }
+        self.generation_at(index)
+            .map(|generation| Position { index, generation })
+    }
+
     pub fn stored_bytes(&self) -> u64 {
         let entries: u64 = self
             .locations

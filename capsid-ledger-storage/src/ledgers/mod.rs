@@ -284,17 +284,9 @@ impl Ledgers {
             inner: Arc::downgrade(&self.0),
             ledger: route.ledger,
         });
-        let (sequencer, end) = Sequencer::start(segment, node, store, peers).await?;
+        let sequencer = Sequencer::start(segment, node, store, peers).await?;
         let current = self.route_of(route.ledger).unwrap_or_else(|| route.clone());
-        match Sequencing::open(
-            route.ledger,
-            sequencer.clone(),
-            end,
-            current,
-            UnixMillis::now(),
-        )
-        .await
-        {
+        match Sequencing::open(route.ledger, sequencer.clone(), current, UnixMillis::now()).await {
             Ok(sequencing) => Ok(sequencing),
             Err(error) => {
                 sequencer.stop();
@@ -393,7 +385,7 @@ impl Ledgers {
             .map(|sequencing| LedgerSettled {
                 ledger: sequencing.ledger,
                 generation: sequencing.generation(),
-                end: sequencing.end,
+                end: sequencing.sequencer.end(),
             })
             .collect()
     }

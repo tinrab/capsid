@@ -238,8 +238,6 @@ fn spawn(world: &Shared, node: NodeId, future: impl Future<Output = ()> + 'stati
     }
 }
 
-// A worker's sequencer for the leader's generation: it waits for its routes,
-// claims, and serves once the leader dropped `previous`.
 // A worker's sequencer for the leader's generation: it waits for its routes
 // and claims, again while the generation is current, as the ledger worker
 // does; it serves once the leader dropped `previous`.
@@ -274,7 +272,8 @@ fn start_sequencer(world: &Shared, route: SegmentRoute) {
                 from: node,
             };
             match Sequencer::start(route.clone(), node, Arc::clone(&store), Arc::new(net)).await {
-                Ok((sequencer, end)) => {
+                Ok(sequencer) => {
+                    let end = sequencer.end();
                     {
                         let held = lock(&store);
                         check_store(
@@ -333,7 +332,7 @@ async fn append_one(world: &Shared, sequencer: &Sequencer) -> bool {
         format!("entry {}", world.written).into_bytes()
     };
     let appended = sequencer.append(|first| Ok((first, vec![data.clone()])));
-    let Ok((first, _, last)) = appended else {
+    let Ok(Placed { first, last, .. }) = appended else {
         return false;
     };
     if sequencer
@@ -819,5 +818,222 @@ fn test_messages_round_trip() -> Result {
     for reply in replies {
         assert_eq!(Reply::decode(&reply.encode()?)?, reply);
     }
+    Ok(())
+}
+
+// What a scripted replica does with a request instead of serving it.
+type Script = Box<dyn Fn(NodeId, &Request) -> Option<Result<Reply, Error>> + Send>;
+
+// The replicas of a log at one generation, without a network: each serves a
+// request at once, unless the script answers it.
+struct Replicas {
+    route: SegmentRoute,
+
+    stores: BTreeMap<NodeId, Arc<Mutex<SegmentStore>>>,
+
+    script: Mutex<Script>,
+
+    _directories: Vec<tempfile::TempDir>,
+}
+
+impl Peers for Replicas {
+    fn send(&self, node: NodeId, request: Request) -> Sending<'_> {
+        let scripted = lock(&self.script)(node, &request);
+        let reply = scripted.unwrap_or_else(|| {
+            replica::serve(
+                &mut lock(&self.stores[&node]),
+                self.route.routed(),
+                self.route.sequencer,
+                &request,
+            )
+        });
+        Box::pin(async move { reply })
+    }
+}
+
+impl Replicas {
+    fn create(generation: u64) -> Result<Self> {
+        let mut stores = BTreeMap::new();
+        let mut directories = Vec::new();
+        for index in 0..3 {
+            let directory = tempfile::tempdir()?;
+            let store = SegmentStore::open(directory.path(), fixed_cipher()?)?;
+            stores.insert(node_id(index), Arc::new(Mutex::new(store)));
+            directories.push(directory);
+        }
+        Ok(Self {
+            route: SegmentRoute {
+                log: LOG.to_owned(),
+                generation,
+                sequencer: node_id(0),
+                replicas: stores.keys().copied().collect(),
+                previous: Vec::new(),
+                keep_snapshots: 1,
+            },
+            stores,
+            script: Mutex::new(Box::new(|_, _| None)),
+            _directories: directories,
+        })
+    }
+
+    fn store(&self, index: u128) -> &Arc<Mutex<SegmentStore>> {
+        &self.stores[&node_id(index)]
+    }
+
+    fn script(
+        &self,
+        script: impl Fn(NodeId, &Request) -> Option<Result<Reply, Error>> + Send + 'static,
+    ) {
+        *lock(&self.script) = Box::new(script);
+    }
+
+    async fn start(self: &Arc<Self>) -> Result<Sequencer> {
+        let peers: Arc<dyn Peers> = Arc::<Self>::clone(self);
+        Ok(Sequencer::start(
+            self.route.clone(),
+            self.route.sequencer,
+            Arc::clone(self.store(0)),
+            peers,
+        )
+        .await?)
+    }
+}
+
+fn down() -> Option<Result<Reply, Error>> {
+    Some(Err(Error::busy("the worker is down")))
+}
+
+fn write_snapshot(
+    store: &Mutex<SegmentStore>,
+    index: u64,
+    generation: u64,
+) -> Result<SnapshotMeta> {
+    let data = b"state";
+    lock(store).write_snapshot_part(0, data)?;
+    Ok(SnapshotMeta {
+        index,
+        generation,
+        size_bytes: len_u64(data.len()),
+        digest: ContentDigest::of(data),
+        meta: serde_json::Value::Null,
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_part_of_an_adopted_log_on_a_majority_is_not_committed() -> Result {
+    let replicas = Arc::new(Replicas::create(2)?);
+    {
+        let mut store = lock(replicas.store(0));
+        store.accept(1)?;
+        let entries: Vec<Entry> = (1..=4)
+            .map(|index| Entry {
+                index,
+                generation: 1,
+                data: b"tail".to_vec(),
+            })
+            .collect();
+        store.append(1, None, &entries, 0, 4)?;
+    }
+    // One replica takes half of the log and fails, the other is down.
+    replicas.script(|node, request| match request {
+        _ if node == node_id(2) => down(),
+        Request::Append { entries, .. } if entries.len() == 4 => {
+            Some(Ok(Reply::Appended { through: 2 }))
+        }
+        Request::Append { .. } => down(),
+        _ => None,
+    });
+    assert!(replicas.start().await.is_err());
+    assert_eq!(lock(replicas.store(0)).state().committed, 0);
+
+    replicas.script(|_, _| None);
+    let sequencer = replicas.start().await?;
+    assert_eq!((sequencer.end(), sequencer.committed()), (4, 4));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_a_waiting_append_fails_once_its_generation_is_refused() -> Result {
+    let replicas = Arc::new(Replicas::create(1)?);
+    let sequencer = replicas.start().await?;
+    replicas.script(|_, request| match request {
+        Request::Confirm { .. } => Some(Ok(Reply::Refused { generation: 2 })),
+        _ => down(),
+    });
+    let placed = sequencer.append(|_| Ok(((), vec![b"entry".to_vec()])))?;
+    let started = Instant::now();
+    let (waited, confirmed) = tokio::join!(
+        sequencer.wait(placed.last, started + Duration::from_secs(30)),
+        sequencer.confirm()
+    );
+    assert!(waited.is_err_and(|error| error.to_string().contains("moved to generation 2")));
+    assert!(confirmed.is_err());
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(
+        sequencer
+            .append(|_| Ok(((), vec![b"entry".to_vec()])))
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_a_seed_that_reached_no_majority_is_finished_by_a_retry() -> Result {
+    let replicas = Arc::new(Replicas::create(1)?);
+    let sequencer = replicas.start().await?;
+    let snapshot = write_snapshot(replicas.store(0), 7, 1)?;
+    replicas.script(|_, _| down());
+    assert!(sequencer.seed(&snapshot).await.is_err());
+    assert_eq!(sequencer.committed(), 0);
+
+    replicas.script(|_, _| None);
+    sequencer.seed(&snapshot).await?;
+    assert_eq!(sequencer.committed(), 7);
+    let held = replicas
+        .stores
+        .values()
+        .filter(|store| lock(store).last_index() == 7)
+        .count();
+    assert!(held >= 2, "{held} replicas hold the snapshot");
+    let placed = sequencer.append(|_| Ok(((), vec![b"next".to_vec()])))?;
+    assert_eq!(placed.first, 8);
+    sequencer
+        .wait(8, Instant::now() + Duration::from_secs(5))
+        .await?;
+
+    let other = SnapshotMeta {
+        index: 9,
+        ..snapshot
+    };
+    assert!(sequencer.seed(&other).await.is_err());
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_a_snapshot_that_reached_no_majority_is_sent_again_by_a_retry() -> Result {
+    let replicas = Arc::new(Replicas::create(1)?);
+    let sequencer = replicas.start().await?;
+    let placed = sequencer.append(|_| Ok(((), vec![b"entry".to_vec()])))?;
+    sequencer
+        .wait(placed.last, Instant::now() + Duration::from_secs(5))
+        .await?;
+    let snapshot = write_snapshot(replicas.store(0), 1, 1)?;
+    replicas.script(|_, request| {
+        if matches!(request, Request::Install { .. }) {
+            down()
+        } else {
+            None
+        }
+    });
+    assert!(sequencer.commit_snapshot(&snapshot).await.is_err());
+
+    replicas.script(|_, _| None);
+    sequencer.commit_snapshot(&snapshot).await?;
+    let held = replicas
+        .stores
+        .values()
+        .filter(|store| lock(store).snapshot() == Some(&snapshot))
+        .count();
+    assert!(held >= 2, "{held} replicas hold the snapshot");
     Ok(())
 }

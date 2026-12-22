@@ -39,7 +39,7 @@ use capsid_model::{
     time::UnixMillis,
 };
 use capsid_protocol::{ContentDigest, Hasher};
-use capsid_segment_log::{SegmentStore, Sequencer, SnapshotMeta};
+use capsid_segment_log::{Placed, SegmentStore, Sequencer, SnapshotMeta};
 use serde::{Deserialize, Serialize};
 use tokio::{
     sync::Mutex as AsyncMutex,
@@ -52,8 +52,8 @@ use crate::entry::{self, Stamp};
 // How long an append waits for a majority of the replicas.
 const MAJORITY_TIMEOUT: Duration = Duration::from_secs(30);
 
-// The window an append rate is counted over.
-const RATE_WINDOW: Duration = Duration::from_secs(1);
+// How long an append rate is counted before it starts over.
+const RATE_INTERVAL: Duration = Duration::from_secs(1);
 
 // Entries read at once while the window of recent writes is rebuilt.
 const REBUILD_PAGE: u64 = 1000;
@@ -82,6 +82,24 @@ impl Claim {
             epoch: note.epoch,
             holder: note.holder,
         }
+    }
+
+    // The claim once `write` is applied, if it may be under this one.
+    fn after_write(&self, write: &Write) -> Result<Self> {
+        if write.kind != EntryKind::Claim {
+            self.admit(write.writer, write.epoch)?;
+        }
+        Ok(match write.kind {
+            EntryKind::Data => *self,
+            EntryKind::Claim => Self {
+                epoch: self.epoch + 1,
+                holder: Some(write.writer),
+            },
+            EntryKind::Release => Self {
+                epoch: self.epoch + 1,
+                holder: None,
+            },
+        })
     }
 
     // Checks that `writer` may write at `epoch` under this claim.
@@ -141,6 +159,28 @@ impl Note {
     // claim.
     fn of(snapshot: &SnapshotMeta) -> Self {
         serde_json::from_value(snapshot.meta.clone()).unwrap_or_default()
+    }
+}
+
+// A batch of entries of one kind on its way in, with what its writer expects
+// of the ledger.
+struct Write {
+    writer: Writer,
+
+    request: RequestId,
+
+    kind: EntryKind,
+
+    entries: Vec<Vec<u8>>,
+
+    epoch: Option<u64>,
+
+    expect_next: Option<u64>,
+}
+
+impl Write {
+    fn key(&self) -> WriteKey {
+        (self.writer.retrying(), self.request)
     }
 }
 
@@ -205,6 +245,15 @@ impl Window {
     }
 }
 
+// Whose snapshot is on its way in: that of one request, or of the copy that
+// fills a fork, of which there is one at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Uploader {
+    Request(RequestId),
+
+    Copy,
+}
+
 struct Rate {
     started: Instant,
 
@@ -213,7 +262,7 @@ struct Rate {
 
 // A snapshot whose parts are arriving.
 struct Upload {
-    request: RequestId,
+    uploader: Uploader,
 
     index: u64,
 
@@ -241,8 +290,6 @@ pub(crate) struct Sequencing {
 
     pub sequencer: Sequencer,
 
-    pub end: u64,
-
     route: Mutex<LedgerRoute>,
 
     claim: Arc<Mutex<Claim>>,
@@ -258,6 +305,18 @@ pub(crate) struct Sequencing {
     append_bytes: AtomicU64,
 }
 
+fn total_bytes(entries: &[Vec<u8>]) -> u64 {
+    entries.iter().map(|entry| len_u64(entry.len())).sum()
+}
+
+// The one body that a part of a snapshot comes with.
+fn part_body(bodies: Vec<Vec<u8>>) -> Result<Vec<u8>> {
+    // no-slop-allow: no-discarded-error -- the error is the bodies themselves, and the message says what was wrong
+    let [data] = <[Vec<u8>; 1]>::try_from(bodies)
+        .map_err(|_| Error::invalid("a snapshot part carries one body"))?;
+    Ok(data)
+}
+
 fn digest(kind: EntryKind, entries: &[Vec<u8>]) -> ContentDigest {
     let mut hasher = Hasher::default();
     hasher.update(kind.as_str().as_bytes());
@@ -269,13 +328,12 @@ fn digest(kind: EntryKind, entries: &[Vec<u8>]) -> ContentDigest {
 }
 
 impl Sequencing {
-    // The ledger's state after a new sequencer started at `end`: the claim
-    // from the last entry, and the window from the entries of the last
+    // The ledger's state after a new sequencer started: the claim from the
+    // last entry, and the window from the entries of the last
     // `DEDUPE_WINDOW_MS`.
     pub(crate) async fn open(
         ledger: LedgerId,
         sequencer: Sequencer,
-        end: u64,
         route: LedgerRoute,
         now: UnixMillis,
     ) -> Result<Self> {
@@ -284,7 +342,6 @@ impl Sequencing {
         Ok(Self {
             ledger,
             sequencer,
-            end,
             route: Mutex::new(route),
             claim: Arc::new(Mutex::new(claim)),
             window: Arc::new(Mutex::new(window)),
@@ -340,7 +397,7 @@ impl Sequencing {
             _ => {}
         }
 
-        match call {
+        let answer = match call {
             Call::ImportSnapshot {
                 index,
                 offset,
@@ -349,114 +406,78 @@ impl Sequencing {
                 holder,
                 objects,
             } => {
-                // no-slop-allow: no-discarded-error -- the error is the bodies themselves, and the message says what was wrong
-                let [data] = <[Vec<u8>; 1]>::try_from(bodies)
-                    .map_err(|_| Error::invalid("a snapshot part carries one body"))?;
                 let part = Part {
                     index,
                     offset,
                     last,
                     objects,
                 };
-                let claim = Claim { epoch, holder };
-                // One copy at a time imports a fork's snapshot, so the
-                // ledger's ID names its upload.
-                let request = RequestId::from_uuid(self.ledger.as_uuid());
-                self.import_snapshot(request, part, claim, data)
-                    .await
-                    .map(|answer| (answer, Vec::new()))
+                self.import_snapshot(part, Claim { epoch, holder }, part_body(bodies)?)
+                    .await?
             }
-            Call::ImportEntries { entries } => self
-                .import_entries(entries, bodies)
-                .await
-                .map(|answer| (answer, Vec::new())),
-            Call::FinishImport { request } => self
-                .finish_import(request, now)
-                .await
-                .map(|answer| (answer, Vec::new())),
+            Call::ImportEntries { entries } => self.import_entries(entries, bodies).await?,
+            Call::FinishImport { request } => self.finish_import(request, now).await?,
             Call::Append {
                 writer,
                 request,
                 epoch,
                 expect_next,
             } => {
-                let written = self
-                    .write(
-                        writer,
-                        request,
-                        EntryKind::Data,
-                        bodies,
-                        epoch,
-                        expect_next,
-                        now,
-                    )
-                    .await?;
-                Ok((
-                    Answer::Appended(Appended {
-                        start: written.first,
-                        end: written.last,
-                        tail: self.sequencer.committed() + 1,
-                        epoch: written.epoch,
-                    }),
-                    Vec::new(),
-                ))
+                let write = Write {
+                    writer,
+                    request,
+                    kind: EntryKind::Data,
+                    entries: bodies,
+                    epoch,
+                    expect_next,
+                };
+                let written = self.write(write, now).await?;
+                Answer::Appended(Appended {
+                    start: written.first,
+                    end: written.last,
+                    tail: self.sequencer.committed() + 1,
+                    epoch: written.epoch,
+                })
             }
             Call::Claim {
                 writer,
                 request,
                 expect_next,
             } => {
-                let written = self
-                    .write(
-                        writer,
-                        request,
-                        EntryKind::Claim,
-                        vec![Vec::new()],
-                        None,
-                        expect_next,
-                        now,
-                    )
-                    .await?;
-                Ok((
-                    Answer::Claimed(Claimed {
-                        epoch: written.epoch,
-                        index: written.last,
-                    }),
-                    Vec::new(),
-                ))
+                let write = Write {
+                    writer,
+                    request,
+                    kind: EntryKind::Claim,
+                    entries: vec![Vec::new()],
+                    epoch: None,
+                    expect_next,
+                };
+                let written = self.write(write, now).await?;
+                Answer::Claimed(Claimed {
+                    epoch: written.epoch,
+                    index: written.last,
+                })
             }
             Call::Release {
                 writer,
                 request,
                 epoch,
             } => {
-                let written = self
-                    .write(
-                        writer,
-                        request,
-                        EntryKind::Release,
-                        vec![Vec::new()],
-                        Some(epoch),
-                        None,
-                        now,
-                    )
-                    .await?;
-                Ok((
-                    Answer::Claimed(Claimed {
-                        epoch: written.epoch,
-                        index: written.last,
-                    }),
-                    Vec::new(),
-                ))
+                let write = Write {
+                    writer,
+                    request,
+                    kind: EntryKind::Release,
+                    entries: vec![Vec::new()],
+                    epoch: Some(epoch),
+                    expect_next: None,
+                };
+                let written = self.write(write, now).await?;
+                Answer::Claimed(Claimed {
+                    epoch: written.epoch,
+                    index: written.last,
+                })
             }
-            Call::Read {
-                from,
-                limit,
-                wait_ms,
-            } => self.read(from, limit, wait_ms).await,
-            Call::Tail { linearizable } => {
-                Ok((Answer::Tail(self.tail(linearizable).await?), Vec::new()))
-            }
+            Call::Tail { linearizable } => Answer::Tail(self.tail(linearizable).await?),
             Call::PutSnapshot {
                 writer,
                 request,
@@ -466,28 +487,22 @@ impl Sequencing {
                 last,
                 objects,
             } => {
-                // no-slop-allow: no-discarded-error -- the error is the bodies themselves, and the message says what was wrong
-                let [data] = <[Vec<u8>; 1]>::try_from(bodies)
-                    .map_err(|_| Error::invalid("a snapshot part carries one body"))?;
                 let part = Part {
                     index,
                     offset,
                     last,
                     objects,
                 };
-                self.put_snapshot(writer, request, epoch, part, data)
-                    .await
-                    .map(|answer| (answer, Vec::new()))
+                self.put_snapshot(writer, request, epoch, part, part_body(bodies)?)
+                    .await?
             }
-            Call::GetSnapshot { index, offset } => self.get_snapshot(index, offset).await,
-            Call::Snapshots => {
-                let snapshots = lock(self.sequencer.store())
+            Call::Snapshots => Answer::Snapshots {
+                snapshots: lock(self.sequencer.store())
                     .snapshots()
                     .iter()
                     .map(reference)
-                    .collect();
-                Ok((Answer::Snapshots { snapshots }, Vec::new()))
-            }
+                    .collect(),
+            },
             Call::Trim {
                 writer,
                 epoch,
@@ -503,35 +518,30 @@ impl Sequencing {
                 }
 
                 let first = self.sequencer.trim(through).await?;
-                Ok((Answer::Trimmed(Trimmed { first }), Vec::new()))
+                Answer::Trimmed(Trimmed { first })
             }
-        }
+            // The two calls that answer with bodies.
+            Call::Read {
+                from,
+                limit,
+                wait_ms,
+            } => return self.read(from, limit, wait_ms).await,
+            Call::GetSnapshot { index, offset } => return self.get_snapshot(index, offset).await,
+        };
+        Ok((answer, Vec::new()))
     }
 
-    // Appends entries of one kind as one batch, or answers a retry from the
+    // Appends a write's entries as one batch, or answers a retry from the
     // window; answers once a majority of the replicas hold the batch.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "every write names its writer, request, kind, entries, and checks"
-    )]
-    async fn write(
-        &self,
-        writer: Writer,
-        request: RequestId,
-        kind: EntryKind,
-        entries: Vec<Vec<u8>>,
-        epoch: Option<u64>,
-        expect_next: Option<u64>,
-        now: UnixMillis,
-    ) -> Result<Written> {
+    async fn write(&self, write: Write, now: UnixMillis) -> Result<Written> {
         let route = self.route();
-        if entries.is_empty() || entries.len() > MAX_BATCH_ENTRIES {
+        if write.entries.is_empty() || write.entries.len() > MAX_BATCH_ENTRIES {
             return Err(Error::invalid(format!(
                 "an append holds 1 to {MAX_BATCH_ENTRIES} entries"
             )));
         }
 
-        let bytes: u64 = entries.iter().map(|entry| len_u64(entry.len())).sum();
+        let bytes = total_bytes(&write.entries);
         if bytes > route.batch_bytes {
             return Err(Error::invalid(format!(
                 "an append holds at most {} bytes of entries",
@@ -539,27 +549,17 @@ impl Sequencing {
             )));
         }
 
-        let digest = digest(kind, &entries);
+        let digest = digest(write.kind, &write.entries);
         let retried = {
             let mut window = lock(&self.window);
             window.expire(now);
-            window.retried(&(writer.retrying(), request), kind, &digest)?
+            window.retried(&write.key(), write.kind, &digest)?
         };
         let written = if let Some(written) = retried {
             written
         } else {
-            self.admit(&route, kind, bytes)?;
-            self.append(
-                writer,
-                request,
-                kind,
-                entries,
-                epoch,
-                expect_next,
-                now,
-                digest,
-            )
-            .await?
+            self.admit(&route, write.kind, bytes)?;
+            self.append(write, digest, now).await?
         };
         self.sequencer
             .wait(written.last, Instant::now() + MAJORITY_TIMEOUT)
@@ -593,7 +593,7 @@ impl Sequencing {
         }
 
         let mut rate = lock(&self.rate);
-        if rate.started.elapsed() >= RATE_WINDOW {
+        if rate.started.elapsed() >= RATE_INTERVAL {
             rate.started = Instant::now();
             rate.count = 0;
         }
@@ -609,38 +609,28 @@ impl Sequencing {
         Ok(())
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the batch, its writer, and the checks that run with its index"
-    )]
     async fn append(
         &self,
-        writer: Writer,
-        request: RequestId,
-        kind: EntryKind,
-        entries: Vec<Vec<u8>>,
-        epoch: Option<u64>,
-        expect_next: Option<u64>,
-        now: UnixMillis,
+        write: Write,
         digest: ContentDigest,
+        now: UnixMillis,
     ) -> Result<Written> {
-        let bytes: u64 = entries.iter().map(|entry| len_u64(entry.len())).sum();
+        let kind = write.kind;
+        let bytes = total_bytes(&write.entries);
         let sequencer = self.sequencer.clone();
         let (window, current) = (Arc::clone(&self.window), Arc::clone(&self.claim));
         // The append writes and fsyncs this worker's replica, so it runs off
         // the async workers; the window's lock orders it with retries.
         let (written, appended) = task::spawn_blocking(move || {
             let mut window = lock(&window);
-            let key = (writer.retrying(), request);
             // A retry that arrived beside the first try waited for this lock.
-            if let Some(written) = window.retried(&key, kind, &digest)? {
+            if let Some(written) = window.retried(&write.key(), kind, &digest)? {
                 return Ok((written, false));
             }
 
             let claim = *lock(&current);
-            let mut after = claim;
-            let (written, first, last) = sequencer.append(|first| {
-                if let Some(expected) = expect_next
+            let placed = sequencer.append(|first| {
+                if let Some(expected) = write.expect_next
                     && expected != first
                 {
                     return Err(Error::conflict(format!(
@@ -648,45 +638,35 @@ impl Sequencing {
                     )));
                 }
 
-                after = match kind {
-                    EntryKind::Data => {
-                        claim.admit(writer, epoch)?;
-                        claim
-                    }
-                    EntryKind::Claim => Claim {
-                        epoch: claim.epoch + 1,
-                        holder: Some(writer),
-                    },
-                    EntryKind::Release => {
-                        claim.admit(writer, epoch)?;
-                        Claim {
-                            epoch: claim.epoch + 1,
-                            holder: None,
-                        }
-                    }
-                };
+                let after = claim.after_write(&write)?;
                 let stamp = Stamp {
                     epoch: after.epoch,
                     kind,
-                    writer,
-                    request,
+                    writer: write.writer,
+                    request: write.request,
                     committed_ms: now.as_ms(),
                 };
-                let batch = entries
+                let batch = write
+                    .entries
                     .iter()
                     .map(|data| entry::encode(&stamp, data))
                     .collect::<Result<Vec<_>>>()?;
-                Ok((after.epoch, batch))
+                Ok((after, batch))
             })?;
+            let Placed {
+                value: after,
+                first,
+                last,
+            } = placed;
             let written = Written {
                 digest,
                 first,
                 last,
-                epoch: written,
+                epoch: after.epoch,
                 kind,
                 at: now,
             };
-            window.writes.insert(key, written.clone());
+            window.writes.insert(write.key(), written.clone());
             *lock(&current) = after;
             Ok::<_, Error>((written, true))
         })
@@ -786,8 +766,12 @@ impl Sequencing {
             .map_or(0, |snapshot| snapshot.index)
     }
 
-    fn snapshot(&self) -> Option<SnapshotRef> {
-        lock(self.sequencer.store()).snapshot().map(reference)
+    // The latest snapshot, if it is at `index`.
+    fn held(&self, index: u64) -> Option<SnapshotMeta> {
+        lock(self.sequencer.store())
+            .snapshot()
+            .filter(|snapshot| snapshot.index == index)
+            .cloned()
     }
 
     async fn put_snapshot(
@@ -799,10 +783,11 @@ impl Sequencing {
         data: Vec<u8>,
     ) -> Result<Answer> {
         let index = part.index;
-        if let Some(latest) = self.snapshot()
-            && latest.index == index
-        {
-            return Ok(Answer::Snapshot(latest));
+        // Held here, but an earlier try may have failed before a majority of
+        // the replicas had it.
+        if let Some(held) = self.held(index) {
+            self.sequencer.commit_snapshot(&held).await?;
+            return Ok(Answer::Snapshot(reference(&held)));
         }
 
         self.claim().admit(writer, epoch)?;
@@ -821,7 +806,7 @@ impl Sequencing {
         }
 
         let part_bytes = len_u64(data.len());
-        let Some(done) = self.receive(request, part, data).await? else {
+        let Some(done) = self.receive(Uploader::Request(request), part, data).await? else {
             return Ok(Answer::Part {
                 offset: part.offset + part_bytes,
             });
@@ -854,7 +839,7 @@ impl Sequencing {
     // last part is in.
     async fn receive(
         &self,
-        request: RequestId,
+        uploader: Uploader,
         part: Part,
         data: Vec<u8>,
     ) -> Result<Option<Upload>> {
@@ -868,7 +853,7 @@ impl Sequencing {
         let mut upload = self.upload.lock().await;
         if offset == 0 {
             *upload = Some(Upload {
-                request,
+                uploader,
                 index,
                 objects,
                 received: 0,
@@ -881,7 +866,7 @@ impl Sequencing {
                 "no snapshot upload is on its way; start at offset 0",
             ));
         };
-        if current.request != request
+        if current.uploader != uploader
             || current.index != index
             || current.objects != objects
             || current.received != offset
@@ -922,17 +907,12 @@ impl Sequencing {
 
     // A part of the snapshot that starts a fork's empty log; the last part
     // seeds the log with it.
-    async fn import_snapshot(
-        &self,
-        request: RequestId,
-        part: Part,
-        claim: Claim,
-        data: Vec<u8>,
-    ) -> Result<Answer> {
-        if let Some(latest) = self.snapshot()
-            && latest.index == part.index
-        {
-            return Ok(Answer::Snapshot(latest));
+    async fn import_snapshot(&self, part: Part, claim: Claim, data: Vec<u8>) -> Result<Answer> {
+        // Held here, but an earlier try may have failed before a majority of
+        // the replicas had it.
+        if let Some(held) = self.held(part.index) {
+            self.sequencer.seed(&held).await?;
+            return Ok(Answer::Snapshot(reference(&held)));
         }
 
         if lock(self.sequencer.store()).last_index() > 0 {
@@ -942,7 +922,7 @@ impl Sequencing {
         }
 
         let part_bytes = len_u64(data.len());
-        let Some(done) = self.receive(request, part, data).await? else {
+        let Some(done) = self.receive(Uploader::Copy, part, data).await? else {
             return Ok(Answer::Part {
                 offset: part.offset + part_bytes,
             });
@@ -953,8 +933,9 @@ impl Sequencing {
             objects: done.objects,
         };
         let meta = done.meta(part.index, self.generation(), note)?;
-        self.sequencer.seed(&meta).await?;
+        // Before the seed, whose retry finds the snapshot held.
         *lock(&self.claim) = claim;
+        self.sequencer.seed(&meta).await?;
         Ok(Answer::Snapshot(reference(&meta)))
     }
 
@@ -983,14 +964,13 @@ impl Sequencing {
             ));
         }
 
-        let bytes: u64 = bodies.iter().map(|data| len_u64(data.len())).sum();
-        self.admit(&self.route(), EntryKind::Data, bytes)?;
+        self.admit(&self.route(), EntryKind::Data, total_bytes(&bodies))?;
         let after = Claim::after(&Stamp::of(newest));
         let first = first.index;
         let stamps: Vec<Stamp> = headers.iter().map(Stamp::of).collect();
         let sequencer = self.sequencer.clone();
         let (window, current) = (Arc::clone(&self.window), Arc::clone(&self.claim));
-        let ((), start, end) = task::spawn_blocking(move || {
+        let placed = task::spawn_blocking(move || {
             // The window's lock orders appends.
             let _window = lock(&window);
             let appended = sequencer.append(|next| {
@@ -1012,11 +992,11 @@ impl Sequencing {
         })
         .await??;
         self.sequencer
-            .wait(end, Instant::now() + MAJORITY_TIMEOUT)
+            .wait(placed.last, Instant::now() + MAJORITY_TIMEOUT)
             .await?;
         Ok(Answer::Appended(Appended {
-            start,
-            end,
+            start: placed.first,
+            end: placed.last,
             tail: self.sequencer.committed() + 1,
             epoch: after.epoch,
         }))
@@ -1027,7 +1007,7 @@ impl Sequencing {
     async fn finish_import(&self, request: RequestId, now: UnixMillis) -> Result<Answer> {
         let sequencer = self.sequencer.clone();
         let (window, current) = (Arc::clone(&self.window), Arc::clone(&self.claim));
-        let (epoch, index, _) = task::spawn_blocking(move || {
+        let released = task::spawn_blocking(move || {
             let _window = lock(&window);
             let mut claim = lock(&current);
             let released = Claim {
@@ -1048,9 +1028,12 @@ impl Sequencing {
         })
         .await??;
         self.sequencer
-            .wait(index, Instant::now() + MAJORITY_TIMEOUT)
+            .wait(released.last, Instant::now() + MAJORITY_TIMEOUT)
             .await?;
-        Ok(Answer::Claimed(Claimed { epoch, index }))
+        Ok(Answer::Claimed(Claimed {
+            epoch: released.value,
+            index: released.last,
+        }))
     }
 
     async fn get_snapshot(
