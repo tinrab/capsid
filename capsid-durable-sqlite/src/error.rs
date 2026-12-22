@@ -31,6 +31,9 @@ pub enum Error {
 
     #[error("the durable's storage is not open")]
     Closed,
+
+    #[error("the statement ran past its time limit")]
+    Stopped,
 }
 
 pub type Result<T, E = Error> = result::Result<T, E>;
@@ -48,6 +51,7 @@ impl Error {
         match self {
             Self::Failure(failure) => failure.category(),
             Self::Sqlite(_) if !self.is_critical() => Category::InvalidInput,
+            Self::Stopped => Category::TimedOut,
             Self::Sqlite(_)
             | Self::Io(_)
             | Self::Closed
@@ -70,6 +74,14 @@ impl Error {
         }
     }
 
+    pub(crate) fn is_interrupted(&self) -> bool {
+        matches!(
+            self,
+            Self::Sqlite(rusqlite::Error::SqliteFailure(failure, _))
+                if failure.code == ErrorCode::OperationInterrupted
+        )
+    }
+
     // Errors after which the object's database can't be trusted: SQLite
     // rolled the transaction back on its own (workerd treats SQLITE_FULL,
     // SQLITE_IOERR, SQLITE_NOMEM, and SQLITE_INTERRUPT so), or the runtime's
@@ -89,7 +101,8 @@ impl Error {
             | Self::TooLarge { .. }
             | Self::PageSize { .. }
             | Self::LogHeader
-            | Self::JournalMode(_) => true,
+            | Self::JournalMode(_)
+            | Self::Stopped => true,
         }
     }
 }

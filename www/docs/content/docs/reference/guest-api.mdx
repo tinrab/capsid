@@ -330,6 +330,7 @@ curl -s http://127.0.0.1:7377/v1/storage/sql -d '{"statements": [
 Each result has `columns` and `rows`.
 A parameter or a value is a JSON null, number, or string, or `{"blob": BASE64}` for a blob; true and false are stored as 1 and 0.
 If a statement fails, the transaction rolls back and the answer is 400.
+The statements of one batch run for at most 30 seconds in all; past that, the transaction rolls back and the answer is 504.
 SQL can't name the tables whose names start with `_capsid_`, attach databases, open its own transactions, or change pragmas.
 A request carries a `content-length` and at most 8 MiB, and a batch 1 to 1,024 statements; one transaction can write at most 32 MiB of pages.
 A key of `/v1/storage/kv` has 1 to 2,048 bytes.

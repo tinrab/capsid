@@ -9,6 +9,7 @@ use crate::{
     executor::{
         body_ops::until,
         failure::{FetchError, ParameterError},
+        limits,
         objects::{Objects, Reset},
         ops::{Inbound, Outbound, bytes, current, pending, set, state, text, throw, uint8_array},
         state::Settled,
@@ -199,7 +200,10 @@ fn sql(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8
         Ok(params) => params,
         Err(error) => return throw(scope, &error.to_string()),
     };
-    let Some(found) = with_database(scope, |database| database.sql(&query, &params)) else {
+    // V8 can't interrupt a statement, so SQLite watches the turn's CPU time.
+    let Some(found) = with_database(scope, |database| {
+        database.sql(&query, &params, limits::is_cpu_spent)
+    }) else {
         return;
     };
     if let Some(array) = rows(scope, found) {

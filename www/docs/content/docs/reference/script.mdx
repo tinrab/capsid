@@ -690,6 +690,7 @@ An object leaves memory only when nothing waits for it and nothing it sent is he
 `get`, `put`, `delete`, and `list` keep their values in a table of the same database, so `sql` and they share one transaction.
 SQL can't name tables that start with `_capsid_`, which hold those values, steps, the alarm, and the commit's sequence, and it can't attach databases, open transactions or savepoints, or change pragmas.
 A string or blob in one value can be at most 2 MiB, a statement at most 100,000 bytes, and the database at most the class's `storage_mib`.
+The time a statement takes counts toward the script's CPU limit, and a statement still running when the limit is reached ends and resets the object.
 
 `ctx.exclusive` nests, and the outermost one holds for at most 30 seconds.
 If its callback throws, or the time runs out, the object resets.

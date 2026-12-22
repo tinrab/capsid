@@ -1,6 +1,7 @@
 use std::{
     io::{Read, Write},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -23,6 +24,10 @@ const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 const MAX_STATEMENTS: usize = 1024;
 
 const MAX_KEY_BYTES: usize = 2048;
+
+// How long the statements of one batch may run; every other request to the
+// storage waits for them.
+const SQL_TIMEOUT: Duration = Duration::from_secs(30);
 
 // Whether the agent answers the request itself: the storage and the alarm
 // of a durable sandbox.
@@ -188,9 +193,10 @@ fn sql(storage: &Storage, batch: &Batch) -> Result<Answer> {
     }
 
     let results = storage.write(|database| {
+        let deadline = Instant::now() + SQL_TIMEOUT;
         let mut results = Vec::with_capacity(statements.len());
         for (sql, params) in &statements {
-            results.push(database.sql(sql, params)?);
+            results.push(database.sql(sql, params, move || Instant::now() >= deadline)?);
         }
         Ok(results)
     })?;

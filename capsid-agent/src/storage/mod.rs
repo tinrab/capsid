@@ -358,6 +358,7 @@ fn stored(error: StorageError) -> Error {
     let failure = match error.category() {
         Category::StorageFull => Error::storage_full("the durable's storage is full"),
         Category::InvalidInput => Error::invalid("SQLite refused the statement"),
+        Category::TimedOut => Error::timed_out("the statement took too long"),
         _ => Error::internal("the durable's storage failed"),
     };
     failure.with_source(error)
