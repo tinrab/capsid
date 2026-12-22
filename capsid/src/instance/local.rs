@@ -72,11 +72,7 @@ pub(crate) async fn run(mut args: RunArgs, output: Output) -> Result<ExitCode> {
         None => Name::create(format!("local-{}", RequestId::new()))?,
     };
     args.name = Some(name.clone());
-    let assets = args.guest_assets.take().ok_or_else(|| {
-        Error::invalid(
-            "--local needs the guest asset bundle: set --guest-assets or CAPSID_GUEST_ASSETS",
-        )
-    })?;
+    let assets = guest_assets(args.guest_assets.take())?;
     let state = state_directory()?;
     files::private_directory(&state)?;
     // The daemon is in a process group of its own, so a Ctrl-C reaches only
@@ -89,6 +85,14 @@ pub(crate) async fn run(mut args: RunArgs, output: Output) -> Result<ExitCode> {
     let code = result?;
     stopped?;
     Ok(code)
+}
+
+pub(crate) fn guest_assets(given: Option<PathBuf>) -> Result<PathBuf> {
+    given.ok_or_else(|| {
+        Error::invalid(
+            "--local needs the guest asset bundle: set --guest-assets or CAPSID_GUEST_ASSETS",
+        )
+    })
 }
 
 // Starts the local daemon, does `work` with a client of its project, and

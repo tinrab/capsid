@@ -146,11 +146,7 @@ pub(crate) async fn run(
     }
 
     if args.local {
-        let assets = args.guest_assets.clone().ok_or_else(|| {
-            Error::invalid(
-                "--local needs the guest asset bundle: set --guest-assets or CAPSID_GUEST_ASSETS",
-            )
-        })?;
+        let assets = local::guest_assets(args.guest_assets.clone())?;
         return local::with_daemon(&assets, async |client| {
             once(client, found, &args, output).await
         })
