@@ -124,7 +124,9 @@ fn versions(mounts: &[dataset::Mount]) -> BTreeMap<ContentDigest, u64> {
 }
 
 impl Demand {
-    fn memory_mib(&self, supervisor_mib: u64, network_mib: u64) -> u64 {
+    // What the instance takes of a worker that spends this much on each
+    // supervisor and on each network of an instance.
+    pub fn memory_mib(&self, supervisor_mib: u64, network_mib: u64) -> u64 {
         if self.dormant {
             return 0;
         }

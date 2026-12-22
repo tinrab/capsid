@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use capsid_core::{len_u64, units::mib};
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    ClusterId, NodeId, ObservedState, ProjectId, versions,
+    ClusterId, NodeId, ProjectId, versions,
     volume::{
         MAX_PROVISIONING_JOBS, Spec,
         remote::{self as protocol, Snapshot},
@@ -16,9 +16,7 @@ use capsid_placement::{
 };
 use capsid_worker_journal::compatible;
 
-use crate::controller::{
-    ControllerStore, management, placement, projects::policy, volumes::reservations,
-};
+use crate::controller::{ControllerStore, placement, projects::policy};
 
 const PENDING_ON_WORKER: &str = "
     SELECT COUNT(*) FROM volumes WHERE worker = ?1 AND state IN ('creating', 'deleting')";
@@ -74,37 +72,7 @@ impl ControllerStore {
             || StoreError::busy("owning worker volume provisioning or deletion capacity is busy"),
         )?;
 
-        let mut resources = reservations(&tx, node)?;
-        let management = management::reservations(&tx, node, report)?;
-        resources.memory_mib = resources.memory_mib.saturating_add(management.memory_mib);
-        resources.disk_bytes = resources.disk_bytes.saturating_add(management.disk_bytes);
-        let overhead = report.scheduling.as_ref().map_or(128, |s| s.overhead_mib);
-        for instance in self
-            .all_instances()?
-            .into_iter()
-            .filter(|i| i.worker == node && i.observed != ObservedState::Removed)
-        {
-            if !placement::ended(&tx, &instance)? {
-                resources.memory_mib = resources.memory_mib.saturating_add(
-                    u64::from(instance.spec.resources.memory_mib)
-                        + overhead
-                        + if instance.spec.egress.public() {
-                            report
-                                .scheduling
-                                .as_ref()
-                                .map_or(128, |s| s.public_egress_mib)
-                        } else {
-                            0
-                        },
-                );
-            }
-
-            resources.disk_bytes = resources
-                .disk_bytes
-                .saturating_add(mib(u64::from(instance.spec.resources.writable_mib)));
-        }
-
-        let reserved = resources;
+        let reserved = placement::committed(&tx, node, report)?;
         let needed = VOLUME_PROVISIONING_MEMORY_MIB;
         if !reserved.fits_memory(report.capacity.memory_total_mib, needed)
             || !Reservations::default().fits_memory(report.capacity.memory_available_mib, needed)

@@ -366,6 +366,19 @@ fn test_old_capability_insufficient_memory_and_disk_refuse_before_upload_binding
 }
 
 #[test]
+fn test_a_copy_into_a_stopped_sandbox_does_not_count_the_sandbox_s_memory() -> Result {
+    let mut f = Fixture::create()?;
+    let request = f.request();
+    // The helper's 256 MiB and its supervisor's 128 MiB, beside the headroom.
+    let mut report = f.report.clone();
+    report.capacity.memory_total_mib = 512 + 256 + 128 - 1;
+    assert!(f.source.begin_management(&request, &report).is_err());
+    report.capacity.memory_total_mib += 1;
+    f.source.begin_management(&request, &report)?;
+    Ok(())
+}
+
+#[test]
 fn test_failed_cleanup_never_becomes_a_successful_cached_upload() -> Result {
     let mut f = Fixture::create()?;
     let (request, lease) = f.grant()?;

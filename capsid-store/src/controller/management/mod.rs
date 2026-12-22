@@ -1,6 +1,5 @@
 use std::{collections::HashSet, num::NonZeroU64};
 
-use capsid_core::units::mib;
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, RequestId, Validate,
@@ -18,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::controller::{
     ControllerStore, dispatch,
     instances::{self, bind_copy_in},
+    placement,
 };
 
 const LEASES: &str = "
@@ -32,10 +32,6 @@ const PUT_LEASE: &str = "
         request = excluded.request,
         state = excluded.state,
         record = excluded.record";
-
-const NODE_INSTANCES: &str = "
-    SELECT record FROM instances
-    WHERE worker = ?1 AND state <> 'removed'";
 
 const EXPIRED_LEASES: &str = "
     SELECT EXISTS(
@@ -186,35 +182,25 @@ pub(crate) fn reservations(
         .into_iter()
         .filter(|lease| lease.node == node)
     {
-        reserved.disk_bytes = reserved.disk_bytes.saturating_add(copy::MAX_BYTES);
-        if !lease.state.terminated() {
-            let parent = instances::find(connection, lease.intent.instance)?;
-            reserved.memory_mib = reserved
-                .memory_mib
-                .saturating_add(memory_delta(&parent, report));
-        }
+        reserved += Reservations {
+            memory_mib: if lease.state.terminated() {
+                0
+            } else {
+                helper_mib(report)
+            },
+            disk_bytes: copy::MAX_BYTES,
+        };
     }
     Ok(reserved)
 }
 
-fn memory_delta(parent: &Instance, report: &Report) -> u64 {
-    let overhead = report.scheduling.as_ref().map_or(128, |s| s.overhead_mib);
-    let helper = u64::from(protocol::MEMORY_MIB).saturating_add(overhead);
-    let application = u64::from(parent.spec.resources.memory_mib)
-        .saturating_add(overhead)
-        .saturating_add(if parent.spec.egress.public() {
-            report
-                .scheduling
-                .as_ref()
-                .map_or(256, |s| s.public_egress_mib)
-        } else {
-            0
-        });
-    helper.saturating_sub(application)
+// The helper that copies into a stopped instance, whose own memory its worker
+// already has back.
+fn helper_mib(report: &Report) -> u64 {
+    u64::from(protocol::MEMORY_MIB).saturating_add(report.overhead_mib())
 }
 
-fn admit(connection: &Connection, parent: &Instance, report: &Report) -> Result<()> {
-    let node = parent.worker;
+fn admit(connection: &Connection, node: NodeId, report: &Report) -> Result<()> {
     if report.id != node
         || !report.has(Capability::Management)
         || !report.has(Capability::Execution)
@@ -224,47 +210,13 @@ fn admit(connection: &Connection, parent: &Instance, report: &Report) -> Result<
         ));
     }
 
-    let Reservations {
-        memory_mib: mut memory,
-        disk_bytes: mut disk,
-    } = reservations(connection, node, report)?;
-    let overhead = report.scheduling.as_ref().map_or(128, |s| s.overhead_mib);
-    let public = report
-        .scheduling
-        .as_ref()
-        .map_or(256, |s| s.public_egress_mib);
-    let instances: Vec<Instance> = records::list(connection, NODE_INSTANCES, [node])?;
-    for instance in instances {
-        memory = memory.saturating_add(
-            u64::from(instance.spec.resources.memory_mib)
-                .saturating_add(overhead)
-                .saturating_add(if instance.spec.egress.public() {
-                    public
-                } else {
-                    0
-                }),
-        );
-        disk = disk.saturating_add(mib(u64::from(instance.spec.resources.writable_mib)));
-    }
-
-    let extra = memory_delta(parent, report);
-    // The helper replaces a stopped application. It needs no additional CPU.
-    // An existing manual overcommit cannot make zero extra memory unavailable.
-    if extra > 0
-        && (extra
-            > report
-                .capacity
-                .memory_total_mib
-                .saturating_sub(512)
-                .saturating_sub(memory)
-            || u64::from(protocol::MEMORY_MIB).saturating_add(overhead)
-                > report.capacity.memory_available_mib.saturating_sub(512))
-        || copy::MAX_BYTES
-            > report
-                .capacity
-                .storage_available_bytes
-                .saturating_sub(mib(512))
-                .saturating_sub(disk)
+    // The helper needs no CPU beside what the stopped application had.
+    let committed = placement::committed(connection, node, report)?;
+    let capacity = &report.capacity;
+    let needed = helper_mib(report);
+    if !committed.fits_memory(capacity.memory_total_mib, needed)
+        || !Reservations::default().fits_memory(capacity.memory_available_mib, needed)
+        || !committed.fits_disk(capacity.storage_available_bytes, copy::MAX_BYTES)
     {
         return Err(StoreError::busy(
             "worker has no unreserved management memory or scratch capacity",
@@ -325,7 +277,7 @@ impl ControllerStore {
             desired: Desired::Open,
         };
         intent.validate()?;
-        admit(&tx, &parent, report)?;
+        admit(&tx, node, report)?;
         if matches!(request.action, copy::Action::Upload { .. }) {
             bind_copy_in(&tx, request.request, parent.id, &request.action)?;
         }

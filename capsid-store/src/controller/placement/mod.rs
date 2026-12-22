@@ -1,3 +1,7 @@
+mod capacity;
+
+pub(crate) use capacity::committed;
+
 use std::collections::{BTreeMap, BTreeSet, btree_map};
 
 use capsid_core::units::MINUTE_MS;
@@ -663,13 +667,10 @@ fn gather<'a>(
         .map(|candidate| {
             let unavailable = failure::unavailable(connection, candidate.node)?.is_some()
                 || drain::draining(connection, candidate.node)?.is_some();
-            let management =
-                management::reservations(connection, candidate.node, &candidate.report)?;
-            let volumes = volumes::reservations(connection, candidate.node)?;
             Ok(Node {
                 candidate,
                 unavailable,
-                reserved: management + volumes,
+                reserved: capacity::set_aside(connection, candidate.node, &candidate.report)?,
             })
         })
         .collect::<Result<Vec<_>>>()?;

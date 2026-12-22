@@ -199,6 +199,24 @@ impl Report {
         self.has(Capability::PrivateNetworks) && self.serves_ingress()
     }
 
+    // What the worker spends on each instance beside its memory. One without a
+    // scheduling budget takes no instances; what it still runs counts at the
+    // least that a budget may say.
+    pub fn overhead_mib(&self) -> u64 {
+        self.scheduling
+            .as_ref()
+            .map_or(MIN_SCHEDULING_OVERHEAD_MIB, |scheduling| {
+                scheduling.overhead_mib
+            })
+    }
+
+    // What the worker spends on the network of an instance that has one.
+    pub fn network_mib(&self) -> u64 {
+        self.scheduling
+            .as_ref()
+            .map_or(0, |scheduling| scheduling.public_egress_mib)
+    }
+
     pub fn egress_authority_memory_mib(&self) -> u64 {
         if self.has(Capability::RestrictedEgress) {
             EGRESS_AUTHORITY_MEMORY_MIB
