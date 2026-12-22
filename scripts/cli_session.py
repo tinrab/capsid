@@ -44,11 +44,15 @@ IMPORT_TIMEOUT = 900
 ENDED = ("stopped", "failed", "removed")
 
 
+def build(capsid):
+    """What the binary says of its build: its version, features, and formats."""
+    return json.loads(subprocess.check_output([capsid, "--json", "version"]))
+
+
 def fault_injection(capsid):
     """Whether the binary was built with the `fault-injection` feature, and so
     whether a suite runs its fault cases."""
-    version = subprocess.check_output([capsid, "--json", "version"], text=True)
-    return json.loads(version)["fault_injection"]
+    return build(capsid)["fault_injection"]
 
 
 def require_fault_injection(capsid):
@@ -394,11 +398,13 @@ class CliSession:
                 self.execute(*scoped, "script", "rm", script["name"], expected=None)
             for durable in self.json(*scoped, "durable", "class", "ls"):
                 name = durable["spec"]["name"]
-                for entry in self.json(*scoped, "durable", "ls", name):
-                    key = f"{name}/{entry['key']}"
-                    self.execute(
-                        *(*scoped, "durable", "rm", key, "--yes"), expected=None
-                    )
+                # The objects of a script's class are no sandboxes.
+                if "script" not in durable["spec"]:
+                    for entry in self.json(*scoped, "durable", "ls", name):
+                        key = f"{name}/{entry['key']}"
+                        self.execute(
+                            *(*scoped, "durable", "rm", key, "--yes"), expected=None
+                        )
                 self.execute(*scoped, "durable", "class", "rm", name, expected=None)
         for workload in every("workload", "ls"):
             attempt("workload", "rm", workload["id"])

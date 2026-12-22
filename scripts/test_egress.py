@@ -81,10 +81,12 @@ class Lab:
         ready(node)
         command(
             *("nft", "-f", "-"),
-            input=f"""table ip fixture_dnat {{ chain prerouting {{
-                type nat hook prerouting priority dstnat; policy accept;
-                iifname "ce*" ip daddr {REWRITTEN} tcp dport {PAGE_PORT} dnat to {PRIVATE}
-            }} }}""",
+            input=f"""table ip fixture_dnat {{
+                chain prerouting {{
+                    type nat hook prerouting priority dstnat; policy accept;
+                    iifname "ce*" ip daddr {REWRITTEN} tcp dport {PAGE_PORT} dnat to {PRIVATE}
+                }}
+            }}""",
         )
         self.root = report.state()
         self.session = session = CliSession(

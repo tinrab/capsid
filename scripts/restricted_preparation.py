@@ -4,7 +4,6 @@ import json
 import subprocess
 
 from acceptance_process import holds, stop
-from cli_session import EXIT_CODES
 
 JOB = "preparation-job"
 WAITING_FOR_GRANT = {
@@ -148,9 +147,7 @@ def refused_grant(lab, *, category):
     try:
         lab.deploy(definition(lab))
         session.wait(flag.with_suffix(".reached").exists, timeout=120)
-        result = session.execute(
-            "--json", "workload", "wait", JOB, expected=EXIT_CODES["internal"]
-        )
+        result = session.execute("--json", "workload", "wait", JOB, expected=125)
         completed = json.loads(result.stdout)
         assert completed["attempts"] == 1, completed
         failure = completed["state"]["result"]

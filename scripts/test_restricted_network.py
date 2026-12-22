@@ -62,9 +62,10 @@ def capacity(report, upstream, args):
     cpus = sorted(os.sched_getaffinity(0))
     if len(cpus) < restricted_capacity.CPUS:
         raise Blocked(f"this case needs {restricted_capacity.CPUS} CPUs")
-    # The daemon offers the CPUs that it may run on.
+    # The daemon offers the CPUs that it may run on, each of them once.
     os.sched_setaffinity(0, cpus[: restricted_capacity.CPUS])
-    workloads(restricted_capacity.run)(report, upstream, args)
+    once = ("--cpu-overcommit", "1")
+    workloads(restricted_capacity.run, daemon_args=once)(report, upstream, args)
 
 
 def agents(report, upstream, _args):
@@ -157,6 +158,7 @@ def main():
     reenter_namespace(*(() if jailed() else ("--mount",)))
     with suite(args, requires=missing, case=args.case) as report:
         case(report, Upstream(report), args)
+        report.succeed()
 
 
 if __name__ == "__main__":

@@ -7,6 +7,9 @@ import uuid
 
 from proxy_fixture import end
 
+# The most that a member's polls and heartbeats hold at a time.
+CONTROL_STREAMS = 3
+
 
 def run(lab):
     session, instance = lab.session, lab.service
@@ -79,8 +82,7 @@ def run(lab):
         )
 
         def drained():
-            # A poll or a heartbeat holds at most one stream for a moment.
-            return all(max(active().values()) <= 1 for _ in range(3))
+            return max(active().values()) <= CONTROL_STREAMS
 
         session.wait(drained, timeout=30)
         lab.report.check("stopping the sandbox frees its streams, though nobody reads")

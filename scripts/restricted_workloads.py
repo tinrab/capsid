@@ -54,11 +54,14 @@ class Workloads(Lab):
     was deployed with, and `grants` the egress grants of every attempt so far.
     """
 
-    def __init__(self, report, upstream, **options):
+    def __init__(self, report, upstream, daemon_args=(), **options):
         self.registry = RegistryFixture(LAYOUT)
         report.defer(self.registry.close)
-        insecure = ("--registry-http-loopback", self.registry.authority)
-        super().__init__(report, upstream, daemon_args=insecure, **options)
+        daemon_args = (
+            *("--registry-http-loopback", self.registry.authority),
+            *daemon_args,
+        )
+        super().__init__(report, upstream, daemon_args=daemon_args, **options)
         self.grants = []
         self.service = self.policy = None
 
@@ -358,7 +361,8 @@ def run(lab, *parts, before=None):
     for part in parts:
         part(lab)
 
-    session.command("egress", "revoke", lab.grants[-1])
+    granted = session.json("egress", "status", lab.service["id"])["grant"]
+    session.command("egress", "revoke", granted["id"])
     assert not lab.reaches_page(lab.service)
     check(
         "a service whose grant is revoked runs on, without egress",

@@ -6,7 +6,7 @@ import subprocess
 import uuid
 
 from acceptance_process import journal, kill, process
-from cli_session import UnixHTTP
+from cli_session import UnixHTTP, build
 from proxy_fixture import command
 
 REFUSED = (403, 404, 409)
@@ -71,7 +71,7 @@ def run(lab, *, victim):
     assert new["id"] != handle["grant"]
     for action in [
         {"kind": "check"},
-        {"kind": "renew", "request_id": str(uuid.uuid4())},
+        {"kind": "renew", "id": str(uuid.uuid4())},
         {"kind": "reserve", "id": str(uuid.uuid4()), "target": operation["target"]},
         {
             "kind": "credit",
@@ -82,10 +82,11 @@ def run(lab, *, victim):
     ]:
         status, _ = act(action)
         assert status in REFUSED, (action, status)
+    protocol = build(session.capsid)["formats"]["cluster_protocol"]
     status, _ = call(
         socket,
         "/v1/egress/credential",
-        {"version": 1, "handle": handle, "operation": operation["id"]},
+        {"version": protocol, "handle": handle, "operation": operation["id"]},
     )
     assert status in REFUSED, status
     replay = subprocess.run(

@@ -1,6 +1,5 @@
 """Queue a job and a sandbox behind a service that holds the rest of a node's CPUs."""
 
-import json
 import subprocess
 import uuid
 
@@ -65,7 +64,7 @@ def run(lab):
         lambda: queued(WAITING)["workload"]["replicas"][0].get("blocked"), timeout=30
     )
     job = queued(WAITING)["job"]["id"]
-    wait_job = ("--json", "workload", "wait", WAITING, "--run", job)
+    wait_job = ("workload", "wait", WAITING, "--run", job)
     waiting = watch("job-wait.log", *wait_job)
     session.wait(
         lambda: reported(waiting, "job-wait.log", "waiting for placement:"), timeout=30
@@ -117,9 +116,9 @@ def run(lab):
     waiting = watch("job-wait.log", *wait_job)
     starting = watch("sandbox-wait.log", *start_sandbox)
     lab.remove(BLOCKER)
-    output, _ = waiting.communicate(timeout=120)
+    waiting.communicate(timeout=120)
     assert waiting.returncode == 0, "see job-wait.log"
-    completed = json.loads(output)
+    completed = lab.inspect(WAITING)["job"]
     assert completed["id"] == job and completed["attempts"] == 1, completed
     result = completed["state"]["result"]
     assert result["outcome"] == {"kind": "code", "value": 0}, completed
