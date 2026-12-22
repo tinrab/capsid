@@ -25,35 +25,35 @@ pub const REPLICAS: usize = 3;
 // otherwise, and the most a spec or a profile may allow.
 pub const DEFAULT_MAX_MIB: u32 = 1024;
 
-pub const MAX_MAX_MIB: u32 = 16 * 1024;
+pub(crate) const MAX_MAX_MIB: u32 = 16 * 1024;
 
 // One append: entries, and bytes of entries.
 pub const MAX_BATCH_ENTRIES: usize = 1000;
 
-pub const DEFAULT_BATCH_KIB: u32 = 1024;
+pub(crate) const DEFAULT_BATCH_KIB: u32 = 1024;
 
 pub const MAX_BATCH_KIB: u32 = 1024;
 
 // Appends a second to one ledger.
 pub const DEFAULT_APPEND_RATE: u32 = 200;
 
-pub const MAX_APPEND_RATE: u32 = 10_000;
+pub(crate) const MAX_APPEND_RATE: u32 = 10_000;
 
 // One snapshot, in MiB.
-pub const DEFAULT_SNAPSHOT_MIB: u32 = 256;
+pub(crate) const DEFAULT_SNAPSHOT_MIB: u32 = 256;
 
-pub const MAX_SNAPSHOT_MIB: u32 = 4096;
+pub(crate) const MAX_SNAPSHOT_MIB: u32 = 4096;
 
 // The snapshots a ledger keeps, with the entries since the oldest of them.
 pub const DEFAULT_KEEP_SNAPSHOTS: u16 = 1;
 
-pub const MAX_KEEP_SNAPSHOTS: u16 = 16;
+const MAX_KEEP_SNAPSHOTS: u16 = 16;
 
 // A snapshot of bucket objects: a JSON list of `SnapshotObject`s that the
 // ledger keeps from being overwritten or deleted while it keeps the snapshot.
 pub const SNAPSHOT_OBJECTS_TYPE: &str = "application/x-capsid-snapshot-objects";
 
-pub const MAX_SNAPSHOT_OBJECTS: usize = 10_000;
+const MAX_SNAPSHOT_OBJECTS: usize = 10_000;
 
 // One page of a read: entries, and bytes of entries.
 pub const MAX_PAGE_ENTRIES: usize = 1000;

@@ -1,6 +1,8 @@
-pub const MAX_BYTES: usize = 4096;
+use capsid_core::units::{KIB, bytes_usize};
 
-pub const MAX_COMPONENT_BYTES: usize = 255;
+pub const MAX_BYTES: usize = bytes_usize(4 * KIB);
+
+pub(crate) const MAX_COMPONENT_BYTES: usize = 255;
 
 // What the kernel and the guest agent keep in every guest.
 const RESERVED: [&str; 4] = ["/dev", "/proc", "/sys", "/run/capsid"];

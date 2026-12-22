@@ -17,7 +17,7 @@ use capsid_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EgressPolicy, Name, PublishedPort, Resources, Runtime, Standby, Validate, VolumeMount,
+    EgressPolicy, Name, PublishedPort, Resources, Runtime, Validate, VolumeMount,
     VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bucket, bundle, ca,
     cluster::Labels,
     dataset,
@@ -29,9 +29,10 @@ use crate::{
     mounts::{Access, validate_disjoint},
     placement::{Priority, Rules},
     private_network::{Attachment, tcp_ports},
-    reference::MAX_REFERENCE_BYTES,
+    registry::MAX_REFERENCE_BYTES,
     restart::Policy,
     runtime::Demand,
+    standby::Standby,
     validate_secrets,
     workload::{REPLICA_ENVIRONMENT, REPLICA_ORDINAL_ENVIRONMENT, WORKLOAD_ENVIRONMENT},
 };
@@ -61,7 +62,7 @@ pub struct ChildBudget {
 }
 
 impl ChildBudget {
-    pub const MAX_CHILDREN: u16 = 256;
+    const MAX_CHILDREN: u16 = 256;
 }
 
 impl Validate for ChildBudget {

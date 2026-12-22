@@ -266,8 +266,8 @@ pub(crate) fn retire(
         drain_timeout_ms,
         phase: RetirementPhase::Withdrawing,
     };
-    for (request, stop, _) in replica.retirement_launches() {
-        if let Some(mut instance) = get_created(tx, request)? {
+    for launch in replica.retirement_launches() {
+        if let Some(mut instance) = get_created(tx, launch.run)? {
             if !instance.spec.restart.is_never() {
                 instance.restart.phase = Phase::Suspended;
                 update_instance(tx, &instance, now)?;
@@ -277,11 +277,11 @@ pub(crate) fn retire(
                 && instance.sleep.is_none()
                 && !matches!(instance.observed, ObservedState::Running { .. })
             {
-                cleanup_request(tx, instance.id, stop, OperationKind::Stop, now)?;
+                cleanup_request(tx, instance.id, launch.stop, OperationKind::Stop, now)?;
             }
         }
 
-        cancel_intent(tx, request, now)?;
+        cancel_intent(tx, launch.run, now)?;
     }
     Ok(())
 }

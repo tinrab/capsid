@@ -12,11 +12,12 @@ use capsid_protocol::{ContentDigest, path::is_guest_target, validate_process_inp
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Error, Name, Result, Runtime, Standby, Validate,
+    Error, Name, Result, Runtime, Validate,
     image::steps::{Step, validate_steps},
     private_network::{Import, MAX_IMPORTS},
     secrets::{SecretBindings, validate_secret_bindings},
     spec::validate_sleep_after,
+    standby::Standby,
     valid::parse_file,
     web_url::{HTTP_OR_HTTPS, web_url},
     workload::Spec,

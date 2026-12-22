@@ -22,7 +22,7 @@ pub const MAX_ROUTED_ATTEMPTS: usize = MAX_REPLICAS as usize;
 pub const SAMPLE_MAX_AGE_MS: u64 = 5 * SECOND_MS;
 
 // The most connections a published service may ask for, and the default for TCP.
-pub const MAX_SERVICE_CONNECTIONS: u32 = 1024;
+const MAX_SERVICE_CONNECTIONS: u32 = 1024;
 
 // Every hop on the way to a replica closes a connection that is silent for longer.
 const MAX_IDLE_MS: u64 = 5 * MINUTE_MS;

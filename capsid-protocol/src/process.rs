@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fmt, num::NonZeroU16, result, str::FromStr};
 
 use capsid_core::{
     is_default, range,
-    units::{MINUTE_MS, SECOND_MS},
+    units::{KIB, MINUTE_MS, SECOND_MS, bytes_usize},
 };
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -14,13 +14,13 @@ use crate::{
 
 pub const MAX_ARGS: usize = 128;
 
-pub const MAX_ARG_BYTES: usize = 4096;
+pub const MAX_ARG_BYTES: usize = bytes_usize(4 * KIB);
 
 pub const MAX_ENVIRONMENT: usize = 128;
 
 pub const MAX_ENVIRONMENT_NAME_BYTES: usize = 128;
 
-pub const MAX_ENVIRONMENT_VALUE_BYTES: usize = 4096;
+pub const MAX_ENVIRONMENT_VALUE_BYTES: usize = bytes_usize(4 * KIB);
 
 pub const MAX_USER_BYTES: usize = 256;
 

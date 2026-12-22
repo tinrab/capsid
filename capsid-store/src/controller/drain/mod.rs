@@ -383,7 +383,7 @@ impl ControllerStore {
             if replica
                 .retirement_launches()
                 .iter()
-                .any(|(request, ..)| *request == launch)
+                .any(|retiring| retiring.run == launch)
             {
                 progressing = true;
                 reason = "waiting for service retirement".into();

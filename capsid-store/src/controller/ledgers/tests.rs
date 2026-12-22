@@ -8,7 +8,7 @@ use capsid_core::{
 use capsid_database::records;
 use capsid_host::secret::Keyring;
 use capsid_model::{
-    InstanceSpec, LedgerId, NodeId, RequestId, Runtime, Standby, Valid,
+    InstanceSpec, LedgerId, NodeId, RequestId, Runtime, Valid,
     drain::{Blocker, DrainRequest},
     event::{Detail, Kind},
     ledger::{
@@ -18,6 +18,7 @@ use capsid_model::{
     private_network::LedgerRoute,
     profile::{Ceiling, LimitsUpdate},
     project::Limit,
+    standby::Standby,
     time::UnixMillis,
     usage::{Meter, Query},
 };

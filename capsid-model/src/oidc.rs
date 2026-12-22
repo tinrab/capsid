@@ -21,7 +21,7 @@ pub const MAX_PROVIDERS: u64 = 16;
 
 pub const DEFAULT_SESSION_TTL_MS: u64 = 12 * HOUR_MS;
 
-pub const MAX_SESSION_TTL_MS: u64 = 7 * DAY_MS;
+const MAX_SESSION_TTL_MS: u64 = 7 * DAY_MS;
 
 const MIN_SESSION_TTL_MS: u64 = 5 * MINUTE_MS;
 

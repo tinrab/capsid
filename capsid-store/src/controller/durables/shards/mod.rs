@@ -282,8 +282,8 @@ fn leaving_hosts(connection: &Connection, project: ProjectId) -> Result<BTreeSet
             leaving.insert(rollout.previous_instance);
         }
 
-        for (request, ..) in replica.retirement_launches() {
-            if let Some(instance) = instances::get_created(connection, request)? {
+        for launch in replica.retirement_launches() {
+            if let Some(instance) = instances::get_created(connection, launch.run)? {
                 leaving.insert(instance.id);
             }
         }

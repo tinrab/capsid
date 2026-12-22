@@ -4,7 +4,8 @@ use capsid_client::Client;
 use capsid_error::Result;
 use capsid_model::{
     SecretName,
-    api::{RegistryLogin, RegistryLogoutRequest, route},
+    api::route,
+    registry::{RegistryLogin, RegistryLogoutRequest},
 };
 use clap::Subcommand;
 

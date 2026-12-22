@@ -41,9 +41,7 @@ use capsid_model::{
         Failure as HookFailure, HookSpec, Mode as HookMode, Operation as HookOperation,
         PutHookRequest, Target as HookTarget,
     },
-    api::{
-        CopyRequest, CreateRequest, Creation, InstanceRequest, RegistryLogin, RunRequest, route,
-    },
+    api::{CopyRequest, CreateRequest, Creation, InstanceRequest, RunRequest, route},
     bucket,
     bundle::{Bundle, Mount},
     ca::{self, AuthoritySpec},
@@ -64,6 +62,7 @@ use capsid_model::{
     private_network::{Network, NetworkSpec},
     profile::{PolicyUpdate, ProfileUpdate},
     project,
+    registry::RegistryLogin,
     relocation::MoveRequest,
     script,
     time::UnixMillis,

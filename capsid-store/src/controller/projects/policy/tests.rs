@@ -7,12 +7,13 @@ use std::{
 use capsid_core::{Category, testing::Result};
 use capsid_database::StoreError;
 use capsid_model::{
-    EgressPolicy, InstanceSpec, NodeId, PublishedPort, RequestId, Runtime, RuntimeMode, Standby,
+    EgressPolicy, InstanceSpec, NodeId, PublishedPort, RequestId, Runtime, RuntimeMode,
     cluster::Labels,
     gpu::Kind,
     placement::Tolerations,
     profile::{Ceiling, LimitsUpdate, PolicyUpdate, ProfileUpdate},
     project::{CreateRequest, EgressMode, PortRange},
+    standby::Standby,
     testing::gpu,
     time::{BootId, UnixMillis},
 };

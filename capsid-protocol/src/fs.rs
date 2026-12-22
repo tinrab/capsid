@@ -1,6 +1,9 @@
 use std::time::Duration;
 
-use capsid_core::{Category, is_default, named_enum, units::MIB};
+use capsid_core::{
+    Category, is_default, named_enum,
+    units::{KIB, MIB, bytes_usize},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -19,7 +22,7 @@ pub const DEADLINE: Duration = Duration::from_secs(60);
 
 // What a page of a listing's entries may take in the reply's frame, which
 // holds 64 KiB.
-pub const MAX_PAGE_BYTES: usize = 48 * 1024;
+pub const MAX_PAGE_BYTES: usize = bytes_usize(48 * KIB);
 
 // An operation on the files of a running sandbox, through the guest's copy
 // service. A write's bytes follow the request, and a read's follow the reply.

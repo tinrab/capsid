@@ -14,11 +14,11 @@ use crate::{
     error::{Error, Result},
 };
 
-pub const MAX_LABELS: usize = 32;
+const MAX_LABELS: usize = 32;
 
-pub const MAX_LABEL_KEY_BYTES: usize = 63;
+const MAX_LABEL_KEY_BYTES: usize = 63;
 
-pub const MAX_LABEL_VALUE_BYTES: usize = 127;
+const MAX_LABEL_VALUE_BYTES: usize = 127;
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -134,7 +134,7 @@ impl Labels {
     }
 
     // The pairs both carry.
-    pub fn intersection(&self, other: &Self) -> Self {
+    pub(crate) fn intersection(&self, other: &Self) -> Self {
         Self(
             self.0
                 .iter()

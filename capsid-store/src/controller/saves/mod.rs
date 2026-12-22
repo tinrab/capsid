@@ -3,9 +3,9 @@ pub(crate) mod takeover;
 use capsid_authority::{Authority, ReplicatedConnection};
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    AttemptId, DesiredState, Instance, InstanceId, NodeId, RequestId, Standby,
+    AttemptId, DesiredState, Instance, InstanceId, NodeId, RequestId,
     checkpoint::{self, CreateRequest, Purpose},
-    standby::{Save, Saves, every_ms},
+    standby::{Save, Saves, Standby, every_ms},
     time::UnixMillis,
 };
 use rusqlite::Connection;

@@ -18,7 +18,7 @@ pub const DIRECTORY: &str = "/run/capsid/credentials";
 // The guest API path that returns the attempt's issued credentials.
 pub const PATH: &str = "/credentials";
 
-pub const MAX_CREDENTIALS: usize = 4;
+const MAX_CREDENTIALS: usize = 4;
 
 named_enum! {
     // What an issuer hands an attempt, each written to a file of this name.

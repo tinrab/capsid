@@ -1,8 +1,11 @@
 use capsid_core::ErrorReport as _;
 use capsid_database::{Result, StoreError};
 use capsid_model::{
-    CheckpointId, Instance, InstanceId, NodeId, RequestId, SleepCopy, Standby, checkpoint,
-    relocation::VolumeMove, standby::STANDBY_AFTER_MS, time::UnixMillis, volume,
+    CheckpointId, Instance, InstanceId, NodeId, RequestId, SleepCopy, checkpoint,
+    relocation::VolumeMove,
+    standby::{STANDBY_AFTER_MS, Standby},
+    time::UnixMillis,
+    volume,
 };
 use rusqlite::Connection;
 

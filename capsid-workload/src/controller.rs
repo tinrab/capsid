@@ -447,8 +447,8 @@ fn poll_replica(context: &mut Context<'_>, workload: &Workload, replica: &Replic
 
 fn remove_launches(context: &mut Context<'_>, replica: &Replica) -> Result<bool> {
     let mut done = true;
-    for (request, stop, remove) in replica.retirement_launches() {
-        done &= updates::remove_launch(context, request, stop, remove)?;
+    for launch in replica.retirement_launches() {
+        done &= updates::remove_launch(context, launch.run, launch.stop, launch.remove)?;
     }
     Ok(done)
 }
@@ -590,8 +590,8 @@ fn retire(context: &mut Context<'_>, workload: &Workload, replica: &Replica) -> 
     }
 
     let mut instances = Vec::new();
-    for (request, ..) in replica.retirement_launches() {
-        let creation = context.store.get_creation(request)?;
+    for launch in replica.retirement_launches() {
+        let creation = context.store.get_creation(launch.run)?;
         instances.extend(creation.map(|creation| creation.instance));
     }
 

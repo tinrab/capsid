@@ -17,13 +17,13 @@ pub const MAX_DURATION_MS: u64 = HOUR_MS;
 
 // The longest wait a delay adds to each piece of a call, or to each send to a
 // replica.
-pub const MAX_DELAY_MS: u32 = 10_000;
+pub(crate) const MAX_DELAY_MS: u32 = 10_000;
 
 // The furthest a guest's clock steps either way.
-pub const MAX_CLOCK_OFFSET_MS: u64 = DAY_MS;
+const MAX_CLOCK_OFFSET_MS: u64 = DAY_MS;
 
 // The most instances one side of a partition or a delay names.
-pub const MAX_TARGETS: usize = 64;
+const MAX_TARGETS: usize = 64;
 
 // The instances a fault names: one instance by name or ID, every replica of
 // a workload (`workload/NAME`), or one replica (`workload/NAME/ORDINAL`).

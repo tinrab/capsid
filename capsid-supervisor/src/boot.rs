@@ -22,8 +22,8 @@ use capsid_host::{
     AttemptDir, FileLock, InstanceDir, ProcessOnBoot, StateRoot, output, secret::LaunchEnvironment,
 };
 use capsid_model::{
-    AttemptId, DiskStagingId, EgressPolicy, ObservedState, RuntimeMode, Standby, StartupStage,
-    logs::LogStream, versions,
+    AttemptId, DiskStagingId, EgressPolicy, ObservedState, RuntimeMode, StartupStage,
+    logs::LogStream, standby::Standby, versions,
 };
 use capsid_network::{GuestLink, NetworkLease, NetworkPlan, Uplink};
 use capsid_protocol::{network::PROXY_ADDRESS, reason};

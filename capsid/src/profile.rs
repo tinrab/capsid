@@ -4,7 +4,7 @@ use capsid_client::{Client, Query};
 use capsid_core::millis;
 use capsid_error::Result;
 use capsid_model::{
-    Name, Runtime, Standby,
+    Name, Runtime,
     api::route,
     cluster::Labels,
     edge::Hosts,
@@ -12,6 +12,7 @@ use capsid_model::{
     placement::Tolerations,
     profile::{self, Ceiling, LimitsUpdate, PolicyUpdate, Profile, ProfileList, ProfileUpdate},
     project::{Budget, EgressMode, Limit, PortRange, parse_mib},
+    standby::Standby,
 };
 use clap::{Args, Subcommand};
 

@@ -2,7 +2,7 @@ use std::{collections::HashMap, future};
 
 use capsid_core::{Category, ErrorReport, units::SECOND_MS};
 use capsid_error::{Error, Result};
-use capsid_model::api::{FsOperation, FsReply};
+use capsid_model::files::{FsOperation, FsReply};
 use capsid_protocol::fs::{Entry, Kind, MAX_DATA_BYTES, MAX_MODE, Times};
 use russh_sftp::{
     protocol::{

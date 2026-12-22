@@ -1,6 +1,6 @@
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
-use capsid_model::{RegistryReference, Valid, api::RegistryLogin};
+use capsid_model::{RegistryReference, Valid, registry::RegistryLogin};
 
 fn normalize(registry: &str) -> Result<String> {
     const INVALID: &str = "invalid registry host";

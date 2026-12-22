@@ -3,8 +3,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{AttemptId, InstanceId, RequestId};
 
-pub const MAX_ACTIONS: usize = 16;
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]

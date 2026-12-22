@@ -3,11 +3,12 @@ use std::collections::BTreeSet;
 use capsid_database::{Result, StoreError};
 use capsid_model::{
     EgressPolicy, InstanceId, InstanceSpec, Launch, NodeId, ProjectId, PublishedPort, Resources,
-    Runtime, Standby,
+    Runtime,
     cluster::Labels,
     gpu::Kinds,
     placement::Priority,
     profile::{self, Ceiling, Terms},
+    standby::Standby,
     workload::Template,
 };
 use capsid_placement::{Candidate, labels_match};

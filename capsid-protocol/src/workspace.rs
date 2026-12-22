@@ -1,6 +1,6 @@
 use capsid_core::{
     Category, named_enum, range,
-    units::{KIB, MIB},
+    units::{KIB, MIB, bytes_usize},
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -23,7 +23,7 @@ pub const GUEST_ROOT: &str = "/workspaces";
 
 pub const MIN_STORAGE_UID: u32 = 1_000_000;
 
-pub const MAX_STORAGE_UID: u32 = i32::MAX.unsigned_abs();
+const MAX_STORAGE_UID: u32 = i32::MAX.unsigned_abs();
 
 const QUOTA_BLOCK_BYTES: u64 = 4 * KIB;
 
@@ -35,7 +35,7 @@ const MIN_QUOTA_INODES: u64 = 16;
 
 const MAX_QUOTA_INODES: u64 = 65_536;
 
-const MAX_TARGET_BYTES: usize = 1024;
+const MAX_TARGET_BYTES: usize = bytes_usize(KIB);
 
 const MAX_TARGET_COMPONENTS: usize = 8;
 

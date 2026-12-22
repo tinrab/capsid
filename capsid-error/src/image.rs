@@ -13,7 +13,7 @@ pub enum ImageError {
     #[error("prepared image artifact path must equal its content identity")]
     Uncached,
 
-    #[error("prepared image manifest exceeds 64 KiB")]
+    #[error("prepared image manifest is too large")]
     TooLarge,
 
     #[error("prepared image manifest content ID does not match")]

@@ -2,10 +2,11 @@ use capsid_cluster_protocol::sessions::{FRESH_MS, LIVE_MS};
 use capsid_core::testing::Result;
 use capsid_model::{
     ClusterId, DesiredState, Instance, InstanceId, InstanceSpec, NodeId, OperationKind, RequestId,
-    SleepCopy, Standby, Valid,
+    SleepCopy, Valid,
     drain::DrainRequest,
     project::Limit,
     relocation::{MoveRequest, State},
+    standby::Standby,
     time::UnixMillis,
     volume,
 };

@@ -21,14 +21,12 @@ use crate::{
     time::UnixMillis,
 };
 
+pub(crate) use self::policy::{MAX_NETWORK_MIB, validate_destinations};
 pub use self::{
-    policy::{
-        ANY_DESTINATION, DEFAULT_NETWORK_MIB, EgressMode, MAX_NETWORK_MIB, PUBLIC_DESTINATION,
-        Policy, PortRange, validate_destinations,
-    },
+    policy::{DEFAULT_NETWORK_MIB, EgressMode, Policy, PortRange},
     quota::{
-        Budget, DEFAULT_SHARE, Limit, MAX_BUDGETS, Measure, Overrun, Period, Quota, Shortfall,
-        Usage, parse_mib, queue_refusal, queue_share,
+        Budget, Limit, Measure, Overrun, Period, Quota, Shortfall, Usage, parse_mib, queue_refusal,
+        queue_share,
     },
 };
 
@@ -41,7 +39,7 @@ pub const MAX_DEPTH: usize = 5;
 
 const MAX_DOMAINS: usize = 64;
 
-pub const PROJECT_NAME: NameRule = NameRule::dns_label("a project name");
+const PROJECT_NAME: NameRule = NameRule::dns_label("a project name");
 
 // The names of a project path, each checked, at most `MAX_DEPTH` of them.
 pub fn path_names(path: &str) -> Result<Vec<&str>> {

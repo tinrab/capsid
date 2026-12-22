@@ -8,12 +8,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{NodeId, ProjectId, RequestId, gpu, time::UnixMillis};
 
-pub use self::rules::{
-    MAX_AVOIDED, MAX_PREFERENCES, MAX_WEIGHT, Preference, Priority, Rules, Tolerations,
-};
+pub use self::rules::{Preference, Priority, Rules, Tolerations};
 
 // How many refusing workers a stored record keeps; the reason covers the rest.
-pub const MAX_LISTED_WORKERS: usize = 16;
+const MAX_LISTED_WORKERS: usize = 16;
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

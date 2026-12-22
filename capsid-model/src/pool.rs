@@ -21,7 +21,7 @@ use crate::{
     time::UnixMillis,
 };
 
-pub const MAX_POOLS: u64 = 32;
+pub(crate) const MAX_POOLS: u64 = 32;
 
 pub const MAX_MEMBERS: u16 = 256;
 
@@ -35,14 +35,14 @@ pub const MAX_WAITERS: u32 = 64;
 pub const MAX_WAIT_MS: u64 = 5 * MINUTE_MS;
 
 // How long a claim waits for a member unless it says.
-pub const DEFAULT_WAIT_MS: u64 = MINUTE_MS;
+const DEFAULT_WAIT_MS: u64 = MINUTE_MS;
 
 // The members of one pool that start at the same time.
 pub const MAX_STARTING: usize = 4;
 
-pub const MAX_BUFFER_PERCENT: u16 = 1000;
+const MAX_BUFFER_PERCENT: u16 = 1000;
 
-pub const MAX_LEASE_MS: u64 = DAY_MS;
+pub(crate) const MAX_LEASE_MS: u64 = DAY_MS;
 
 const MIN_READY_TIMEOUT_MS: u64 = 100;
 

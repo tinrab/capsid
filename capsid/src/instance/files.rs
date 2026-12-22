@@ -8,7 +8,8 @@ use capsid_core::{Category, len_u64};
 use capsid_error::{Error, Result};
 use capsid_model::{
     AttemptId, Instance, Selector,
-    api::{FsOperation, FsReply, FsRequest, route},
+    api::route,
+    files::{FsOperation, FsReply, FsRequest},
 };
 use capsid_protocol::fs::{Entry, MAX_DATA_BYTES};
 use clap::{Args, Subcommand};

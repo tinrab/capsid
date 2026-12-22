@@ -81,10 +81,10 @@ pub enum Ownership {
     Removed,
 }
 
-pub const MIN_SIZE_MIB: u64 = 32;
+const MIN_SIZE_MIB: u64 = 32;
 
 // 1 TiB.
-pub const MAX_SIZE_MIB: u64 = MIB;
+const MAX_SIZE_MIB: u64 = MIB;
 
 const MIN_QUOTA_SIZE_MIB: u64 = 128;
 

@@ -135,7 +135,10 @@ fn test_restriction_budgets_and_rates_add_to_the_profile() -> Result {
     let terms = restricted(profile, restriction);
     let layers: Vec<Layer> = terms.budgets().map(|(_, layer, _)| layer).collect();
     assert_eq!(layers, [Layer::Profile, Layer::Restriction]);
-    assert_eq!(terms.rates(false).collect::<Vec<_>>(), [(0, 100)]);
+    assert_eq!(
+        terms.rates(RequestRate::Project).collect::<Vec<_>>(),
+        [(0, 100)]
+    );
     assert_eq!(
         terms.limit_from(Limit::Vcpus),
         Some(Bound::at(4, Layer::Restriction, 0))
@@ -252,7 +255,10 @@ fn test_every_level_narrows_and_the_lowest_value_wins() -> Result {
     let limits = terms.summary().gpu_limits;
     assert_eq!(limits[&Kind::create("h100-80gb")?].value, 2);
     // Each level that sets a rate keeps a bucket of its own.
-    assert_eq!(terms.rates(false).collect::<Vec<_>>(), [(0, 1000), (1, 50)]);
+    assert_eq!(
+        terms.rates(RequestRate::Project).collect::<Vec<_>>(),
+        [(0, 1000), (1, 50)]
+    );
     let levels: Vec<usize> = terms.budgets().map(|(level, _, _)| level).collect();
     assert_eq!(levels, [1]);
     // The project's own level, with no profile, takes the levels above.

@@ -5,7 +5,8 @@ use axum::{
 use capsid_error::Result;
 use capsid_model::{
     access::ObjectKind,
-    api::{RegistryLogin, RegistryLogoutRequest, route},
+    api::route,
+    registry::{RegistryLogin, RegistryLogoutRequest},
 };
 
 use crate::{

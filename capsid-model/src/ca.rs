@@ -357,8 +357,9 @@ impl Authority {
         });
         if !(MIN_LIFETIME_MS..=self.max_lifetime_ms).contains(&lifetime) {
             return Err(Error::invalid(format!(
-                "a certificate of {} lives from 10 minutes to {} seconds",
+                "a certificate of {} lives from {} to {} seconds",
                 self.name,
+                MIN_LIFETIME_MS / SECOND_MS,
                 self.max_lifetime_ms / SECOND_MS
             )));
         }
@@ -406,7 +407,7 @@ impl Authority {
 }
 
 // The DNS names of the certificate files a launch asks for.
-pub fn validate_delivery(delivery: &Delivery) -> Result<()> {
+pub(crate) fn validate_delivery(delivery: &Delivery) -> Result<()> {
     for file in &delivery.certificates {
         file.ca.parse::<Name>()?;
         for name in &file.names {

@@ -17,7 +17,7 @@ pub const BUDGET_REASON: &str = "disruption budget";
 // answer a stop.
 pub const HANDOVER_REASON: &str = "handover";
 
-pub const MAX_HANDOVER_MS: u64 = 10 * MINUTE_MS;
+const MAX_HANDOVER_MS: u64 = 10 * MINUTE_MS;
 
 // What a workload asks of the voluntary disruptions of its replicas: a budget
 // of how many may be down, a time for each to hand over before it stops, and

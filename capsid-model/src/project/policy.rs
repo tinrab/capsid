@@ -4,13 +4,13 @@ use capsid_core::{is_default, named_enum};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EgressPolicy, Runtime, Standby,
+    EgressPolicy, Runtime,
     cluster::Labels,
     edge::Hosts,
     error::{Error, Result},
     gpu::Kinds,
     placement::Tolerations,
-    standby::MIN_EVERY_MS,
+    standby::{MIN_EVERY_MS, Standby},
 };
 
 named_enum! {
@@ -116,17 +116,17 @@ pub struct Policy {
 
 pub const DEFAULT_NETWORK_MIB: u32 = 8;
 
-pub const MAX_NETWORK_MIB: u32 = 1024;
+pub(crate) const MAX_NETWORK_MIB: u32 = 1024;
 
-pub const ANY_DESTINATION: &str = "any";
+const ANY_DESTINATION: &str = "any";
 
-pub const PUBLIC_DESTINATION: &str = "public";
+const PUBLIC_DESTINATION: &str = "public";
 
 const MAX_DESTINATIONS: usize = 16;
 
 const MAX_HOST_BYTES: usize = 253;
 
-pub fn validate_destinations(destinations: &BTreeSet<String>) -> Result<()> {
+pub(crate) fn validate_destinations(destinations: &BTreeSet<String>) -> Result<()> {
     let valid = |entry: &str| {
         entry == ANY_DESTINATION
             || entry == PUBLIC_DESTINATION

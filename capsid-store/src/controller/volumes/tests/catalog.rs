@@ -3,8 +3,8 @@ use capsid_core::{Category, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
     Launch, NodeId, ObservedState, OperationKind, PreparationId, ProjectId, RequestId, RunSpec,
-    Runtime, Standby, Valid, VolumeMount, VolumeMountRequest, run::RunSource, time::UnixMillis,
-    volume,
+    Runtime, Valid, VolumeMount, VolumeMountRequest, run::RunSource, standby::Standby,
+    time::UnixMillis, volume,
 };
 
 use crate::{

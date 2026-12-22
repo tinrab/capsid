@@ -5,7 +5,7 @@ use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_model::{
     EgressPolicy, Instance, InstanceId, Launch, Name, ObservedState, PublishedPort, PullPolicy,
-    RequestId, Resources, RunSpec, Runtime, Selector, Standby, Validate, VolumeMountRequest,
+    RequestId, Resources, RunSpec, Runtime, Selector, Validate, VolumeMountRequest,
     WorkspaceMountRequest,
     api::{Creation, RunRequest, route},
     bucket, bundle, ca,
@@ -17,6 +17,7 @@ use capsid_model::{
     project::parse_mib,
     restart::Policy,
     run::{self, RunResponse, RunStage},
+    standby::Standby,
 };
 use capsid_protocol::{
     Probe, Signal,

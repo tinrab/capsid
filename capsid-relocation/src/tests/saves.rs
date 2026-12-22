@@ -1,10 +1,10 @@
 use capsid_core::testing::Result;
 use capsid_model::{
     CheckpointId, DesiredState, Instance, InstanceId, InstanceSpec, NodeId, ObservedState,
-    OperationKind, RequestId, Standby,
+    OperationKind, RequestId,
     checkpoint::{Purpose, State as CheckpointState},
     relocation::State,
-    standby::{DEFAULT_EVERY_MS, Save},
+    standby::{DEFAULT_EVERY_MS, Save, Standby},
     time::UnixMillis,
     worker::CleanupState,
 };

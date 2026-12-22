@@ -3,8 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use capsid_protocol::ContentDigest;
 
 use crate::{
-    InstanceSpec, Name, Resources, Runtime, Standby,
+    InstanceSpec, Name, Resources, Runtime,
     gpu::{Gpu, Kind, State, Vendor},
+    standby::Standby,
 };
 
 pub fn valid_name(value: impl Into<String>) -> Name {

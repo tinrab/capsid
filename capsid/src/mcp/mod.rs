@@ -10,8 +10,9 @@ use capsid_core::{ErrorReport as _, len_u64, uuid::Uuid};
 use capsid_error::{Error, Result};
 use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, Name, RequestId, Selector,
-    api::{FailureBody, FsOperation, FsReply, route},
+    api::{FailureBody, route},
     checkpoint::{Checkpoint, CreateRequest, ForkRequest},
+    files::{FsOperation, FsReply},
 };
 use capsid_protocol::fs::{Entry, MAX_DATA_BYTES};
 use clap::Parser;

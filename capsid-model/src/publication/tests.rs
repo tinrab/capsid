@@ -1,4 +1,7 @@
-use capsid_core::testing::Result;
+use capsid_core::{
+    testing::Result,
+    units::{KIB, bytes_usize},
+};
 
 use super::*;
 
@@ -12,7 +15,7 @@ fn target() -> PublicationTarget {
 
 #[test]
 fn test_a_route_to_the_most_replicas_fits_a_state_file() -> Result {
-    const MAX_STATE_FILE_BYTES: usize = 512 * 1024;
+    const MAX_STATE_FILE_BYTES: usize = bytes_usize(512 * KIB);
     let route = Route {
         version: versions::STATE_RECORD,
         generation: u64::MAX,

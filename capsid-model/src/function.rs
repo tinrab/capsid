@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use capsid_core::{
     is_default, named_enum, one, range, string_newtype,
-    units::{DAY_MS, KIB, MINUTE_MS, SECOND_MS, bytes_usize},
+    units::{DAY_MS, KIB, MIB, MINUTE_MS, SECOND_MS, bytes_usize},
 };
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
@@ -19,7 +19,7 @@ use crate::{
     time::UnixMillis,
 };
 
-pub const MAX_FUNCTIONS: u64 = 1024;
+pub(crate) const MAX_FUNCTIONS: u64 = 1024;
 
 pub const MAX_SANDBOXES: u16 = 256;
 
@@ -33,7 +33,7 @@ pub const MAX_UNFINISHED_CALLS: u64 = 100_000;
 pub const MAX_BATCH: usize = 256;
 
 // Larger inputs and results are files beside the store.
-pub const MAX_INLINE_BYTES: usize = 4096;
+pub const MAX_INLINE_BYTES: usize = bytes_usize(4 * KIB);
 
 pub const MAX_PAYLOAD_BYTES: usize = MAX_RESULT_BYTES;
 
@@ -47,11 +47,11 @@ pub const MAX_WAIT_MS: u64 = 30 * SECOND_MS;
 
 pub const MAX_RETRIES: u16 = 10;
 
-pub const MAX_CALLS_PER_SANDBOX: u16 = 64;
+const MAX_CALLS_PER_SANDBOX: u16 = 64;
 
-pub const MIN_TIMEOUT_MS: u64 = 100;
+pub(crate) const MIN_TIMEOUT_MS: u64 = 100;
 
-pub const MAX_TIMEOUT_MS: u64 = DAY_MS;
+pub(crate) const MAX_TIMEOUT_MS: u64 = DAY_MS;
 
 pub const DEFAULT_KEEP_MS: u64 = DAY_MS;
 
@@ -60,13 +60,13 @@ const MAX_KEEP_MS: u64 = 7 * DAY_MS;
 // How long an expired call still says so.
 pub const EXPIRED_RETENTION_MS: u64 = 7 * DAY_MS;
 
-pub const MIN_SETUP_TIMEOUT_MS: u64 = SECOND_MS;
+pub(crate) const MIN_SETUP_TIMEOUT_MS: u64 = SECOND_MS;
 
-pub const MAX_SETUP_TIMEOUT_MS: u64 = 60 * MINUTE_MS;
+pub(crate) const MAX_SETUP_TIMEOUT_MS: u64 = 60 * MINUTE_MS;
 
-pub const MIN_IDLE_MS: u64 = SECOND_MS;
+pub(crate) const MIN_IDLE_MS: u64 = SECOND_MS;
 
-pub const MAX_IDLE_MS: u64 = DAY_MS;
+pub(crate) const MAX_IDLE_MS: u64 = DAY_MS;
 
 const MIN_AGE_MS: u64 = MINUTE_MS;
 
@@ -85,7 +85,7 @@ const MAX_PARAMETER_SETS: u16 = 256;
 pub const MAX_SETUP_ERROR_BYTES: usize = bytes_usize(8 * KIB);
 
 // How much of a stream a worker holds for a reader that is behind.
-pub const MAX_STREAM_BYTES: usize = bytes_usize(1024 * KIB);
+pub const MAX_STREAM_BYTES: usize = bytes_usize(MIB);
 
 // What a sandbox that has parameters finds in its environment, as JSON.
 pub const PARAMETERS_VARIABLE: &str = "CAPSID_PARAMETERS";
@@ -321,9 +321,9 @@ impl Validate for Spec {
         if let Some(schedule) = &self.schedule {
             schedule.slots()?;
             if schedule.input.data.len() > MAX_INLINE_BYTES || !schedule.input.parts.is_empty() {
-                return Err(Error::invalid(
-                    "the input of a schedule holds at most 4 KiB",
-                ));
+                return Err(Error::invalid(format!(
+                    "the input of a schedule holds at most {MAX_INLINE_BYTES} bytes, without parts"
+                )));
             }
         }
         self.run().validate()
@@ -376,9 +376,9 @@ pub struct Payload {
 impl Validate for Payload {
     fn validate(&self) -> Result<()> {
         if self.data.len() > MAX_PAYLOAD_BYTES {
-            return Err(Error::invalid(
-                "the input or result of a call holds at most 1 MiB; send a larger one in parts",
-            ));
+            return Err(Error::invalid(format!(
+                "the input or result of a call holds at most {MAX_PAYLOAD_BYTES} bytes; send a larger one in parts"
+            )));
         }
 
         if (!self.parts.is_empty() && !self.data.is_empty()) || self.parts.len() > MAX_PARTS {
@@ -917,9 +917,9 @@ impl Validate for SubmitRequest {
 
         let bytes: usize = self.calls.iter().map(|call| call.input.data.len()).sum();
         if bytes > MAX_BATCH_BYTES {
-            return Err(Error::invalid(
-                "the calls of one request hold at most 1.25 MiB of input; send them in several",
-            ));
+            return Err(Error::invalid(format!(
+                "the calls of one request hold at most {MAX_BATCH_BYTES} bytes of input; send them in several"
+            )));
         }
         Ok(())
     }
@@ -1094,7 +1094,9 @@ pub struct StreamPart {
 impl Validate for StreamPart {
     fn validate(&self) -> Result<()> {
         if self.data.len() > MAX_STREAM_BYTES {
-            return Err(Error::invalid("a part of a stream has at most 1 MiB"));
+            return Err(Error::invalid(format!(
+                "a part of a stream has at most {MAX_STREAM_BYTES} bytes"
+            )));
         }
         Ok(())
     }
@@ -1286,9 +1288,9 @@ pub enum Recorded<P = Stored> {
 // A step's result, or a message: one value of at most `MAX_STEP_BYTES`.
 pub fn check_step_value(value: &Payload) -> Result<()> {
     if !value.parts.is_empty() || value.data.len() > MAX_STEP_BYTES {
-        return Err(Error::invalid(
-            "a step's result and a message hold at most 1 MiB, without parts",
-        ));
+        return Err(Error::invalid(format!(
+            "a step's result and a message hold at most {MAX_STEP_BYTES} bytes, without parts"
+        )));
     }
     Ok(())
 }

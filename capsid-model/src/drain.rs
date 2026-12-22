@@ -146,7 +146,7 @@ pub enum Blocker {
 }
 
 impl Blocker {
-    pub fn requires_operator(&self) -> bool {
+    fn requires_operator(&self) -> bool {
         matches!(
             self,
             Self::DirectInstance { .. }

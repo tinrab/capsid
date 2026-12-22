@@ -30,7 +30,7 @@ const _: () = assert!(LEASE_MS + LEASE_MARGIN_MS <= GRACE_MS);
 
 pub const DEFAULT_EVERY_MS: u64 = 5 * MINUTE_MS;
 
-pub const MIN_EVERY_MS: u64 = MINUTE_MS;
+pub(crate) const MIN_EVERY_MS: u64 = MINUTE_MS;
 
 const MAX_EVERY_MS: u64 = DAY_MS;
 
@@ -70,7 +70,7 @@ pub fn every_ms(asked: Option<u64>, shortest: u64) -> u64 {
     asked.unwrap_or(DEFAULT_EVERY_MS).max(shortest)
 }
 
-pub fn validate_every(every_ms: u64) -> Result<()> {
+pub(crate) fn validate_every(every_ms: u64) -> Result<()> {
     range::check("standby_every_ms", every_ms, MIN_EVERY_MS..=MAX_EVERY_MS)?;
     Ok(())
 }

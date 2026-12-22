@@ -1,9 +1,12 @@
 use std::io::{self, Read, Write};
 
-use capsid_core::{Category, Failure, frame, len_u64};
+use capsid_core::{
+    Category, Failure, frame, len_u64,
+    units::{KIB, bytes_usize},
+};
 use serde::{Serialize, de::DeserializeOwned};
 
-pub const MAX_FRAME_BYTES: usize = 64 * 1024;
+pub const MAX_FRAME_BYTES: usize = bytes_usize(64 * KIB);
 
 pub fn decode_frame<T: DeserializeOwned>(body: &[u8]) -> io::Result<T> {
     serde_json::from_slice(body).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))

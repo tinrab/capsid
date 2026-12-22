@@ -23,6 +23,7 @@ pub mod event;
 pub mod execution;
 pub mod failure;
 pub mod fault;
+pub mod files;
 pub mod function;
 pub mod gpu;
 pub mod identity;
@@ -51,7 +52,7 @@ pub mod private_network;
 pub mod profile;
 pub mod project;
 pub mod publication;
-mod reference;
+pub mod registry;
 pub mod release;
 pub mod relocation;
 pub mod restart;
@@ -101,7 +102,7 @@ pub use instance::{
 pub use mounts::{VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest};
 pub use operation::{Operation, OperationKind, OperationSource, OperationState};
 pub use ports::PublishedPort;
-pub use reference::RegistryReference;
+pub use registry::RegistryReference;
 pub use runtime::{ARCHITECTURE, OPERATING_SYSTEM, Resources, Runtime, RuntimeMode};
 pub use secrets::{
     MAX_SECRETS, SecretBindings, SecretReference, restarts_on_change, validate_secret_bindings,
@@ -111,7 +112,6 @@ pub use spec::{
     ChildBudget, InstanceSpec, Launch, NamedCreation, PullPolicy, RunSpec, WAKE_WAIT_MS,
     process_defaults,
 };
-pub use standby::Standby;
 pub use valid::{Valid, Validate};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

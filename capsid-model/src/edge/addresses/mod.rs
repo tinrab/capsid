@@ -3,6 +3,7 @@ use std::{
     fmt,
     net::IpAddr,
     num::NonZeroU32,
+    ops::RangeInclusive,
     str::FromStr,
 };
 
@@ -355,14 +356,18 @@ pub struct Floating {
     pub interval_ms: u32,
 }
 
+const DEFAULT_INTERVAL_MS: u32 = 1_000;
+
+const INTERVALS_MS: RangeInclusive<u32> = 100..=10_000;
+
 fn default_interval_ms() -> u32 {
-    1_000
+    DEFAULT_INTERVAL_MS
 }
 
 impl Validate for Floating {
     fn validate(&self) -> Result<()> {
         range::check("router_id", self.router_id, 1..=255)?;
-        range::check("interval_ms", self.interval_ms, 100..=10_000)?;
+        range::check("interval_ms", self.interval_ms, INTERVALS_MS)?;
         // VRRP version 3 counts in hundredths of a second.
         if !self.interval_ms.is_multiple_of(10) {
             return Err(Error::invalid("interval_ms must be a multiple of 10"));

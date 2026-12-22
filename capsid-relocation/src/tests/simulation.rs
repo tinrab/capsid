@@ -4,10 +4,10 @@ use capsid_cluster_protocol::sessions::LIVE_MS;
 use capsid_core::{testing::Result, units::DAY_MS};
 use capsid_model::{
     DesiredState, Instance, InstanceId, InstanceSpec, NodeId, ObservedState, OperationKind,
-    RequestId, SleepReason, Standby,
+    RequestId, SleepReason,
     failure::GRACE_MS,
     relocation::{MoveRequest, State},
-    standby::LEASE_MS,
+    standby::{LEASE_MS, Standby},
     time::UnixMillis,
     volume,
     worker::CleanupState,

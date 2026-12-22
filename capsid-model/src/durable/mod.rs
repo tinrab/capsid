@@ -27,14 +27,14 @@ use crate::{
 };
 
 // The most classes the cluster holds across every project.
-pub const MAX_CLASSES: u64 = 64;
+pub(crate) const MAX_CLASSES: u64 = 64;
 
 // The most sandboxes, removed ones aside, that one class holds.
 pub const MAX_DURABLES_PER_CLASS: u64 = 4096;
 
-pub const DEFAULT_SHARDS: u16 = 64;
+pub(crate) const DEFAULT_SHARDS: u16 = 64;
 
-pub const MAX_SHARDS: u16 = 1024;
+pub(crate) const MAX_SHARDS: u16 = 1024;
 
 pub const DEFAULT_STORAGE_MIB: u32 = 1024;
 
@@ -69,12 +69,12 @@ pub const MAX_WAITING: usize = 128;
 
 // How long one run of an alarm may take, as Cloudflare allows an alarm
 // handler.
-pub const MAX_ALARM_MS: u64 = 15 * MINUTE_MS;
+pub(crate) const MAX_ALARM_MS: u64 = 15 * MINUTE_MS;
 
-pub const MIN_ALARM_MS: u64 = SECOND_MS;
+pub(crate) const MIN_ALARM_MS: u64 = SECOND_MS;
 
 // The most WebSockets one script durable holds.
-pub const MAX_OBJECT_SOCKETS: usize = 32_768;
+pub(crate) const MAX_OBJECT_SOCKETS: usize = 32_768;
 
 // A worker that has not reached its controller for this long refuses the
 // commits and reads of the shards it owns, so an owner cut off from the

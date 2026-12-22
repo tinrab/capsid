@@ -5,7 +5,7 @@ use std::{
 
 use capsid_core::{
     is_default, len_u64, named_enum, range,
-    units::{DAY_MS, KIB, MINUTE_MS, SECOND_MS, bytes_usize},
+    units::{DAY_MS, KIB, MIB, MINUTE_MS, SECOND_MS, bytes_usize},
 };
 use capsid_protocol::{ContentDigest, Probe, TcpProbe, Timing, secrets::OnChange};
 use serde::{Deserialize, Serialize};
@@ -74,7 +74,7 @@ const MAX_HOST_MEMORY_MIB: u32 = 65_536;
 const MAX_HOST_VCPUS: u8 = 64;
 
 // The most scripts the cluster holds across every project.
-pub const MAX_SCRIPTS: u64 = 1024;
+pub(crate) const MAX_SCRIPTS: u64 = 1024;
 
 // The versions a script keeps; deploying past this drops the oldest ones
 // that are not active.
@@ -82,7 +82,7 @@ pub const MAX_VERSIONS: usize = 16;
 
 pub const MAX_MODULES: usize = 256;
 
-pub const MAX_SOURCE_BYTES: usize = bytes_usize(1024 * KIB);
+pub const MAX_SOURCE_BYTES: usize = bytes_usize(MIB);
 
 const MAX_MODULE_NAME_BYTES: usize = 256;
 

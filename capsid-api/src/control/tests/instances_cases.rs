@@ -1,4 +1,4 @@
-use capsid_model::Standby;
+use capsid_model::standby::Standby;
 
 use super::*;
 

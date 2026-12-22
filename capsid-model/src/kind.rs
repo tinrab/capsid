@@ -21,15 +21,15 @@ pub const MAX_KINDS: u64 = 64;
 // Objects of one kind in one project.
 pub const MAX_OBJECTS: u64 = 1_000;
 
-pub const MAX_SCHEMA_BYTES: u64 = 64 * KIB;
+const MAX_SCHEMA_BYTES: u64 = 64 * KIB;
 
-pub const MAX_SPEC_BYTES: u64 = 64 * KIB;
+const MAX_SPEC_BYTES: u64 = 64 * KIB;
 
-pub const MAX_STATUS_BYTES: u64 = 64 * KIB;
+const MAX_STATUS_BYTES: u64 = 64 * KIB;
 
 pub const MAX_FINALIZERS: usize = 16;
 
-pub const DEFAULT_RESYNC_EVERY_MS: u64 = 10 * MINUTE_MS;
+const DEFAULT_RESYNC_EVERY_MS: u64 = 10 * MINUTE_MS;
 
 const MIN_RESYNC_EVERY_MS: u64 = MINUTE_MS;
 
@@ -250,7 +250,7 @@ impl CustomObject {
     }
 }
 
-pub fn object_access_id(kind: KindId, object: CustomObjectId) -> String {
+fn object_access_id(kind: KindId, object: CustomObjectId) -> String {
     format!("{kind}/{object}")
 }
 

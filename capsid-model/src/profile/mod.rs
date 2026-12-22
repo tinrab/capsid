@@ -7,7 +7,7 @@ use capsid_core::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Name, ProjectId, Runtime, Standby, Validate,
+    Name, ProjectId, Runtime, Validate,
     cluster::Labels,
     conversion::{to_u16, to_u32},
     durable,
@@ -22,7 +22,7 @@ use crate::{
         validate_destinations,
     },
     runtime, script,
-    standby::validate_every,
+    standby::{Standby, validate_every},
     workload,
 };
 
@@ -182,7 +182,7 @@ impl Ceiling {
 
     // Refuses a value that no object of the kind may have; `what` names the
     // value in the message.
-    pub fn check_range(self, what: &str, value: u64) -> Result<()> {
+    pub(crate) fn check_range(self, what: &str, value: u64) -> Result<()> {
         let (minimum, maximum) = (self.minimum(), self.maximum());
         if (minimum..=maximum).contains(&value) {
             return Ok(());
@@ -216,7 +216,7 @@ impl Ceiling {
 
     // Whether a spec may leave the value out, so that a profile's default
     // fills it.
-    pub fn has_default(self) -> bool {
+    fn has_default(self) -> bool {
         matches!(
             self,
             Self::JobTimeoutMs
@@ -677,6 +677,13 @@ pub struct Terms {
     pub levels: Vec<Level>,
 }
 
+// Whose API requests a rate counts: all of a project's, or one token's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestRate {
+    Project,
+    Token,
+}
+
 impl Terms {
     fn in_default(&self) -> bool {
         self.levels
@@ -802,13 +809,10 @@ impl Terms {
 
     // The request rate of each level that sets one, which every request in
     // its subtree takes from; `token` selects the rate for each token.
-    pub fn rates(&self, token: bool) -> impl Iterator<Item = (usize, u32)> + '_ {
-        let rate = move |quota: &Quota| {
-            if token {
-                quota.token_requests_per_minute
-            } else {
-                quota.requests_per_minute
-            }
+    pub fn rates(&self, rate: RequestRate) -> impl Iterator<Item = (usize, u32)> + '_ {
+        let rate = move |quota: &Quota| match rate {
+            RequestRate::Project => quota.requests_per_minute,
+            RequestRate::Token => quota.token_requests_per_minute,
         };
         self.levels
             .iter()
@@ -827,13 +831,13 @@ impl Terms {
             })
     }
 
-    fn lowest_rate(&self, token: bool) -> Option<u32> {
-        self.rates(token).map(|(_, rate)| rate).min()
+    pub fn lowest_rate(&self, rate: RequestRate) -> Option<u32> {
+        self.rates(rate).map(|(_, rate)| rate).min()
     }
 
     // The lowest ceiling a level sets, or `None` when only the compiled bound
     // applies.
-    pub fn set_ceiling(&self, ceiling: Ceiling) -> Option<Bound> {
+    fn set_ceiling(&self, ceiling: Ceiling) -> Option<Bound> {
         self.levels
             .iter()
             .enumerate()
@@ -855,7 +859,7 @@ impl Terms {
 
     // Ceilings that levels set are validated against the compiled bound, so
     // one that is set is never above it.
-    pub fn ceiling_from(&self, ceiling: Ceiling) -> Bound {
+    fn ceiling_from(&self, ceiling: Ceiling) -> Bound {
         self.set_ceiling(ceiling).unwrap_or_else(|| Bound {
             value: ceiling.maximum(),
             layer: Layer::BuiltIn,
@@ -985,8 +989,7 @@ impl Terms {
     }
 
     pub fn check_function(&self, spec: &function::Spec) -> Result<()> {
-        self.check(Ceiling::FunctionSandboxes, u64::from(spec.max_sandboxes))?;
-        self.check(Ceiling::FunctionWarm, u64::from(spec.warm))?;
+        self.check_function_scale(spec.warm, spec.max_sandboxes)?;
         self.check(Ceiling::FunctionTimeoutMs, spec.timeout_ms)?;
         self.check(Ceiling::FunctionSetupTimeoutMs, spec.setup_timeout_ms)?;
         self.check(Ceiling::FunctionIdleMs, spec.idle_ms)
@@ -1165,8 +1168,8 @@ impl Terms {
                     project: self.levels.get(level).and_then(|at| at.path.clone()),
                 })
                 .collect(),
-            requests_per_minute: self.lowest_rate(false),
-            token_requests_per_minute: self.lowest_rate(true),
+            requests_per_minute: self.lowest_rate(RequestRate::Project),
+            token_requests_per_minute: self.lowest_rate(RequestRate::Token),
         }
     }
 }

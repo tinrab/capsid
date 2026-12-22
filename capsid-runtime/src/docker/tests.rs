@@ -3,7 +3,9 @@ use std::path::Path;
 use bollard::models::MountType;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
-use capsid_model::{AttemptId, InstanceId, InstanceSpec, Resources, Runtime, RuntimeMode, Standby};
+use capsid_model::{
+    AttemptId, InstanceId, InstanceSpec, Resources, Runtime, RuntimeMode, standby::Standby,
+};
 use capsid_protocol::boot::Network;
 
 use super::{Docker, HOLDER_LABEL, INSTANCE_LABEL, ROOT_LABEL, holder_spec, spec};

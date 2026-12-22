@@ -142,7 +142,7 @@ impl Step {
     }
 }
 
-pub fn validate_steps(steps: &[Step]) -> Result<()> {
+pub(crate) fn validate_steps(steps: &[Step]) -> Result<()> {
     if steps.len() > MAX_STEPS {
         return Err(Error::invalid(format!(
             "an image takes at most {MAX_STEPS} steps"

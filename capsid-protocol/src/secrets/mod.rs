@@ -13,7 +13,7 @@ use uuid::Uuid;
 use zeroize::Zeroize;
 
 pub use self::credentials::{
-    CredentialBinding, CredentialValue, CredentialValues, CredentialsRequest, MAX_CREDENTIALS, Part,
+    CredentialBinding, CredentialValue, CredentialValues, CredentialsRequest, Part,
 };
 use crate::{
     MAX_ENVIRONMENT_VALUE_BYTES, SecretName, Signal,
@@ -30,7 +30,7 @@ pub const PATH: &str = "/secrets";
 
 pub const MAX_SECRET_BYTES: usize = bytes_usize(64 * KIB);
 
-pub const MAX_FILES: usize = 16;
+pub(crate) const MAX_FILES: usize = 16;
 
 // What happens to a running attempt when a secret it follows gets a new
 // revision.

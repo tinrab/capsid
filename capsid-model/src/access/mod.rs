@@ -89,7 +89,7 @@ impl ObjectKind {
     // a project: each has routes that name one record. Routes, hooks, API keys,
     // and egress policies act on a whole project, so their roles are granted
     // on it.
-    pub fn grantable(self) -> bool {
+    fn grantable(self) -> bool {
         matches!(
             self,
             Self::Cluster
@@ -253,7 +253,7 @@ impl FromStr for ActionPattern {
 
 pub const MAX_ROLES: u64 = 64;
 
-pub const MAX_ROLE_ACTIONS: usize = 64;
+const MAX_ROLE_ACTIONS: usize = 64;
 
 // The kinds a project role reaches, each with every verb.
 const PROJECT_KINDS: [ObjectKind; 26] = [

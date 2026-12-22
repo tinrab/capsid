@@ -1,11 +1,10 @@
 use capsid_database::{Result, StoreError};
 use capsid_model::{
-    DesiredState, Instance, InstanceId, ObservedState, OperationKind, RequestId, Standby,
-    StartupStage,
+    DesiredState, Instance, InstanceId, ObservedState, OperationKind, RequestId, StartupStage,
     checkpoint::{self, Checkpoint},
     relocation::{Relocation, State, VolumeMove},
     restart::Origin,
-    standby::Save,
+    standby::{Save, Standby},
     time::UnixMillis,
 };
 use capsid_placement::Candidate;

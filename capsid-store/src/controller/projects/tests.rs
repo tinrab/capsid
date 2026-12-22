@@ -2,13 +2,12 @@ use capsid_core::{Category, testing::Result};
 use capsid_database::records;
 use capsid_model::{
     DesiredState, InstanceSpec, ObservedState, OperationKind, ProjectId, RequestId, RevisionId,
-    RunSpec, Valid, VolumeMount,
-    api::RegistryLogin,
-    checkpoint,
+    RunSpec, Valid, VolumeMount, checkpoint,
     kms::{KeySpec, KeyType},
     ledger, pool, private_network,
     profile::{Ceiling, LimitsUpdate, ProfileUpdate},
     project::{CreateRequest, Limit, Project, Suspension, UpdateRequest},
+    registry::RegistryLogin,
     run::RunSource,
     time::UnixMillis,
     volume, workload,

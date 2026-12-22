@@ -1,5 +1,5 @@
 mod http;
-mod packed;
+mod routes;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -19,19 +19,17 @@ use capsid_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, DesiredState, DurableClassId, Instance, InstanceId, LedgerId, Name, NetworkId,
-    NodeId, ObservedState, ProjectId, PublishedPort, RequestId, ServiceId, StartupStage, Validate,
-    bucket::BlobCopy,
-    durable,
+    AttemptId, DesiredState, Instance, InstanceId, LedgerId, Name, NetworkId, NodeId,
+    ObservedState, ProjectId, PublishedPort, RequestId, ServiceId, StartupStage, Validate,
     error::{Error, Result},
-    fault::{CallFault, ReplicaFault},
-    ledger,
-    load::Wakes,
-    private_network::packed::Packed,
 };
 
-pub use self::http::{
-    CALLER_HEADER, HttpRequest, HttpRule, Identity, MAX_HTTP_RULES, normalize_path,
+pub use self::{
+    http::{CALLER_HEADER, HttpRequest, HttpRule, Identity, normalize_path},
+    routes::{
+        CallRoute, Canary, DurableRoute, Endpoint, Fencing, LedgerRoute, Routes, Seat, ServeRoute,
+        Sleeper,
+    },
 };
 
 // How long a call waits for a replica.
@@ -39,7 +37,9 @@ pub const HOLD_TIMEOUT: Duration = Duration::from_mins(1);
 
 pub const MAX_PORTS: usize = 16;
 
-pub const MAX_CALLERS: usize = 16;
+const MAX_HTTP_RULES: usize = 32;
+
+const MAX_CALLERS: usize = 16;
 
 string_newtype! {
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -222,13 +222,13 @@ impl Validate for Attachment {
     }
 }
 
-pub const MAX_SERVICES: usize = 64;
+pub(crate) const MAX_SERVICES: usize = 64;
 
-pub const MAX_ORDINALS: u16 = 16;
+const MAX_ORDINALS: u16 = 16;
 
-pub const MAX_IMPORTS: usize = 16;
+pub(crate) const MAX_IMPORTS: usize = 16;
 
-pub const MAX_NETWORKS: u64 = 128;
+pub(crate) const MAX_NETWORKS: u64 = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -305,7 +305,7 @@ pub struct ServiceAddresses {
 
 // Service addresses are the first and all but the last host of
 // `PRIVATE_SERVICES`, each number unique within its network.
-pub const SERVICE_ADDRESSES: u32 = 65534;
+const SERVICE_ADDRESSES: u32 = 65534;
 
 pub fn service_address(number: u32) -> Option<Ipv4Addr> {
     let [_, _, high, low] = number.to_be_bytes();
@@ -315,7 +315,7 @@ pub fn service_address(number: u32) -> Option<Ipv4Addr> {
     })
 }
 
-pub fn service_number(address: Ipv4Addr) -> Option<u32> {
+fn service_number(address: Ipv4Addr) -> Option<u32> {
     let [first, second, high, low] = address.octets();
     let number = u32::from(u16::from_be_bytes([high, low]));
     ([first, second] == PRIVATE_SERVICES_PREFIX && (1..=SERVICE_ADDRESSES).contains(&number))
@@ -362,17 +362,12 @@ impl NetworkSpec {
         }
         spec
     }
-}
 
-impl Validate for NetworkSpec {
-    fn validate(&self) -> Result<()> {
-        if self.services.is_empty() && self.imports.is_empty() || self.services.len() > MAX_SERVICES
-        {
-            return Err(Error::invalid(
-                "private network requires between 1 and 64 service ports, or an imported service",
-            ));
-        }
+    fn declares(&self, service: &DnsLabel) -> bool {
+        self.services.iter().any(|port| port.service == *service)
+    }
 
+    fn check_imports(&self) -> Result<()> {
         if self.imports.len() > MAX_IMPORTS {
             return Err(Error::invalid(format!(
                 "a private network imports at most {MAX_IMPORTS} services"
@@ -381,21 +376,20 @@ impl Validate for NetworkSpec {
 
         let mut imported = BTreeSet::new();
         for import in &self.imports {
-            if !imported.insert(&import.service)
-                || self
-                    .services
-                    .iter()
-                    .any(|port| port.service == import.service)
-            {
+            if !imported.insert(&import.service) || self.declares(&import.service) {
                 return Err(Error::invalid(format!(
                     "service {} is declared more than once in the network",
                     import.service
                 )));
             }
         }
+        Ok(())
+    }
 
+    // The ordinal and holder names of declared services.
+    fn check_names(&self) -> Result<()> {
         for (service, count) in &self.ordinals {
-            if !self.services.iter().any(|port| port.service == *service) {
+            if !self.declares(service) {
                 return Err(Error::invalid(
                     "ordinal names need a service the network declares",
                 ));
@@ -404,37 +398,22 @@ impl Validate for NetworkSpec {
             range::check("ordinal name count", *count, 1..=MAX_ORDINALS)?;
         }
 
-        if self
-            .holders
-            .keys()
-            .any(|service| !self.services.iter().any(|port| port.service == *service))
-        {
+        if !self.holders.keys().all(|service| self.declares(service)) {
             return Err(Error::invalid(
                 "a holder name needs a service the network declares",
             ));
         }
+        Ok(())
+    }
 
+    fn check_addresses(&self) -> Result<()> {
         let mut taken = BTreeSet::new();
         for (service, addresses) in &self.addresses {
-            let declared = self.services.iter().any(|port| port.service == *service);
-            if !declared && !imported.contains(service) {
+            if self.declares(service) {
+                self.check_declared(service, addresses)?;
+            } else if !self.imports.iter().any(|import| import.service == *service) {
                 return Err(Error::invalid(
                     "service addresses need a service the network declares or imports",
-                ));
-            }
-
-            // An imported service's ordinal names are its source's, which
-            // the network's creation checks.
-            let count = self.ordinals.get(service).copied().unwrap_or(0);
-            if declared && addresses.ordinals.len() != usize::from(count) {
-                return Err(Error::invalid(
-                    "a service's ordinal addresses must match its ordinal name count",
-                ));
-            }
-
-            if declared && addresses.holder.is_some() != self.holders.contains_key(service) {
-                return Err(Error::invalid(
-                    "a service has a holder address only when it has a holder name",
                 ));
             }
 
@@ -453,7 +432,46 @@ impl Validate for NetworkSpec {
                 }
             }
         }
-        ServicePort::validate_distinct(&self.services)
+        Ok(())
+    }
+
+    // An imported service's ordinal and holder names are its source's, which
+    // the network's creation checks.
+    fn check_declared(&self, service: &DnsLabel, addresses: &ServiceAddresses) -> Result<()> {
+        let count = self.ordinals.get(service).copied().unwrap_or(0);
+        if addresses.ordinals.len() != usize::from(count) {
+            return Err(Error::invalid(
+                "a service's ordinal addresses must match its ordinal name count",
+            ));
+        }
+
+        if addresses.holder.is_some() != self.holders.contains_key(service) {
+            return Err(Error::invalid(
+                "a service has a holder address only when it has a holder name",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Validate for NetworkSpec {
+    fn validate(&self) -> Result<()> {
+        if self.services.is_empty() && self.imports.is_empty() {
+            return Err(Error::invalid(
+                "a private network declares or imports a service",
+            ));
+        }
+
+        if self.services.len() > MAX_SERVICES {
+            return Err(Error::invalid(format!(
+                "a private network declares at most {MAX_SERVICES} service ports"
+            )));
+        }
+
+        ServicePort::validate_distinct(&self.services)?;
+        self.check_imports()?;
+        self.check_names()?;
+        self.check_addresses()
     }
 }
 
@@ -659,6 +677,7 @@ pub struct Network {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Inspection {
     pub network: Network,
 
@@ -667,6 +686,7 @@ pub struct Inspection {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Member {
     pub instance: InstanceId,
 
@@ -710,6 +730,7 @@ named_enum! {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct ConnectionStatus {
     pub destination: ServicePort,
 
@@ -786,9 +807,10 @@ pub fn tcp_ports(
         )
         .collect();
     if ports.len() > forwarding::MAX_PORTS {
-        return Err(Error::invalid(
-            "too many combined private and published TCP ports",
-        ));
+        return Err(Error::invalid(format!(
+            "an instance has at most {} private and published TCP ports together",
+            forwarding::MAX_PORTS
+        )));
     }
     Ok(ports)
 }
@@ -816,347 +838,6 @@ pub struct ConnectRequest {
     pub address: Ipv4Addr,
 
     pub port: NonZeroU16,
-}
-
-// One attempt of an instance on a worker, as a route names it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct Endpoint {
-    pub instance: InstanceId,
-
-    pub attempt: AttemptId,
-
-    pub node: NodeId,
-}
-
-// A caller's way to one service port, with the backends it may use.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CallRoute {
-    pub caller: Endpoint,
-
-    pub address: Ipv4Addr,
-
-    pub port: NonZeroU16,
-
-    pub service: ServiceId,
-
-    pub backends: Vec<Endpoint>,
-
-    pub canary: Option<Canary>,
-
-    // What a call that finds no backend waits for.
-    pub wakes: Option<Wakes>,
-}
-
-// The backends on an update's new revision, and the share of connections
-// they take until the update is promoted.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct Canary {
-    pub percent: u8,
-
-    pub backends: BTreeSet<InstanceId>,
-}
-
-// A backend's service port, with the callers it admits.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ServeRoute {
-    pub backend: Endpoint,
-
-    pub service: ServiceId,
-
-    pub port: NonZeroU16,
-
-    pub callers: Vec<Endpoint>,
-
-    // The port's HTTP rules, and who each caller is, as the rules and the
-    // `capsid-caller` header name it.
-    pub http: Vec<HttpRule>,
-
-    pub identities: BTreeMap<InstanceId, Identity>,
-}
-
-named_enum! {
-    // How the replicas of a shard fence writers that no longer hold what they
-    // write.
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-    pub enum Fencing {
-        // A script class: the shard's owner writes every object of the shard,
-        // and the shard's generation fences an old owner.
-        #[default]
-        Shard = "shard",
-        // An image class: the sandbox of each key writes its own object, and
-        // the key's generation fences an old sandbox of that key. The shard's
-        // generation changes only with its replicas, and its first replica
-        // copies it to new ones.
-        Key = "key",
-    }
-}
-
-// One shard of a durable class with storage that a worker owns, keeps a
-// replica of, or writes to for a sandbox that runs there: who may commit to
-// it and read from it, and at which generation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct DurableRoute {
-    pub class: DurableClassId,
-
-    pub project: ProjectId,
-
-    pub shard: u16,
-
-    // The class's shard count, which picks a key's shard.
-    pub shards: u16,
-
-    pub generation: u64,
-
-    // The host attempt that serves the shard; none while the project has no
-    // script host.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner: Option<Endpoint>,
-
-    // The workers that keep the shard's storage, the owner's first.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub replicas: Vec<NodeId>,
-
-    // The replicas a new owner also claims, until the shard is copied to
-    // `replicas`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub previous: Vec<NodeId>,
-
-    // The most storage one object's database may hold.
-    pub storage_mib: u32,
-
-    // The worker keeps none of the shard's storage, and has the route only
-    // to send its script hosts' calls to the shard's owner, or the commits
-    // of its sandboxes to the replicas.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub call_only: bool,
-
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub fencing: Fencing,
-
-    // The project's durables hold more than its `durable_mib` quota, so a
-    // commit that would grow an object is refused.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub storage_full: bool,
-}
-
-impl Fencing {
-    // The worker that claims a shard at a new generation and copies it to
-    // new replicas: the owner's, or for a key-fenced shard its first replica.
-    pub fn keeper(self, owner: Option<Endpoint>, replicas: &[NodeId]) -> Option<NodeId> {
-        match self {
-            Self::Shard => owner.map(|owner| owner.node),
-            Self::Key => replicas.first().copied(),
-        }
-    }
-}
-
-impl DurableRoute {
-    pub fn keeper(&self) -> Option<NodeId> {
-        self.fencing.keeper(self.owner, &self.replicas)
-    }
-}
-
-// One ledger that a worker sequences, keeps a replica of, or calls for a
-// sandbox that binds it: who sequences it at which generation, and the
-// limits its sequencer checks.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct LedgerRoute {
-    pub ledger: LedgerId,
-
-    pub project: ProjectId,
-
-    pub generation: u64,
-
-    pub sequencer: NodeId,
-
-    // The workers that keep the ledger's entries, the sequencer's first.
-    pub replicas: Vec<NodeId>,
-
-    // The replicas before the newest generation, until its sequencer has
-    // aligned the new ones.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub previous: Vec<NodeId>,
-
-    // The workers with a sandbox that binds the ledger, which the sequencer
-    // takes calls from.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub clients: Vec<NodeId>,
-
-    pub max_bytes: u64,
-
-    pub batch_bytes: u64,
-
-    pub append_rate: u32,
-
-    pub snapshot_bytes: u64,
-
-    pub keep_snapshots: u16,
-
-    // The ledgers of the project, or of a level above it, hold as much as
-    // that level's `ledger_mib` quota, so appends and claims are refused.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub storage_full: bool,
-
-    // Why a budget that appends draw on is used up, so appends and claims
-    // are refused.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub spent: Option<String>,
-
-    // The holder of the ledger's claim, as the controller last saw it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub holder: Option<ledger::Holder>,
-
-    // The controller recorded the segment this generation starts and
-    // dropped `previous`, so the sequencer serves.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub settled: bool,
-
-    // The worker keeps none of the ledger's entries, and has the route only
-    // to send its sandboxes' calls to the sequencer.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub call_only: bool,
-
-    // The ledger is a fork that the API still copies.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub copying: bool,
-
-    // What the sequencer does to sends to some replicas, for faults.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub faults: Vec<ReplicaFault>,
-}
-
-impl LedgerRoute {
-    pub fn keeps(&self, node: NodeId) -> bool {
-        self.replicas.contains(&node) || self.previous.contains(&node)
-    }
-}
-
-// The sandbox of a durable key that runs on the worker, at the key's
-// generation, which its storage and requests check.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct Seat {
-    pub class: DurableClassId,
-
-    pub project: ProjectId,
-
-    pub key: String,
-
-    pub instance: InstanceId,
-
-    pub generation: u64,
-
-    // The key's first generation since it was last removed: what its
-    // storage holds from an older generation belongs to the removed key, and
-    // reads as nothing.
-    pub since: u64,
-
-    // The class port, which requests and alarms reach.
-    pub port: NonZeroU16,
-
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub serial: bool,
-
-    // The key's shard, when its class keeps storage.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shard: Option<u16>,
-
-    // The project's ceilings on one durable.
-    pub limits: durable::Limits,
-}
-
-// One worker's share of the private service policy, which the controller
-// compiles: where its callers may connect, and who may reach its backends.
-// Both ends of a connection decide from their own copy. It also carries the
-// durable shards the worker owns or keeps.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(into = "Packed", try_from = "Packed")]
-pub struct Routes {
-    pub calls: Vec<CallRoute>,
-
-    pub serves: Vec<ServeRoute>,
-
-    pub durables: Vec<DurableRoute>,
-
-    // Durable classes with storage that were removed; a worker deletes their
-    // storage. A route that disappears is not enough, since a worker may miss
-    // routes for a while.
-    pub removed_durables: Vec<DurableClassId>,
-
-    // The durable sandboxes that run on the worker.
-    pub seats: Vec<Seat>,
-
-    pub ledgers: Vec<LedgerRoute>,
-
-    // The ledgers the worker keeps a replica of that have no sequencer, such
-    // as after their sequencer's worker was forgotten. They have no route,
-    // and the worker keeps their entries until they get one.
-    pub held_ledgers: Vec<LedgerId>,
-
-    // The sandboxes on the worker that sleep, whose published ports it holds
-    // until they wake.
-    pub sleepers: Vec<Sleeper>,
-
-    // The faults that partition or delay calls to or from its instances.
-    pub faults: Vec<CallFault>,
-
-    // The blobs of buckets the worker is to copy.
-    pub blob_copies: Vec<BlobCopy>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct Sleeper {
-    pub instance: InstanceId,
-
-    // The ports of one that fell asleep on another worker, of which this
-    // worker knows nothing until it wakes.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub arrived: Vec<PublishedPort>,
-}
-
-impl Routes {
-    pub fn durable(&self, class: DurableClassId, shard: u16) -> Option<&DurableRoute> {
-        self.durables
-            .iter()
-            .find(|route| route.class == class && route.shard == shard)
-    }
-
-    pub fn call(&self, request: &ConnectRequest) -> Option<&CallRoute> {
-        self.calls.iter().find(|route| {
-            route.caller.instance == request.instance
-                && route.caller.attempt == request.attempt
-                && route.address == request.address
-                && route.port == request.port
-        })
-    }
-
-    pub fn serve(
-        &self,
-        backend: InstanceId,
-        attempt: AttemptId,
-        service: ServiceId,
-        port: NonZeroU16,
-    ) -> Option<&ServeRoute> {
-        self.serves.iter().find(|route| {
-            route.backend.instance == backend
-                && route.backend.attempt == attempt
-                && route.service == service
-                && route.port == port
-        })
-    }
 }
 
 #[cfg(test)]

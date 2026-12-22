@@ -1,6 +1,9 @@
 use std::{collections::BTreeMap, fmt};
 
-use capsid_core::{Category, encoding, is_default, len_u64};
+use capsid_core::{
+    Category, encoding, is_default, len_u64,
+    units::{KIB, bytes_usize},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -13,13 +16,13 @@ use crate::{
     volume, workspace,
 };
 
-pub const MAX_EXEC_OUTPUT: usize = 4096;
+pub const MAX_EXEC_OUTPUT: usize = bytes_usize(4 * KIB);
 
-pub const MAX_LOG_CHUNK: usize = 4096;
+pub const MAX_LOG_CHUNK: usize = bytes_usize(4 * KIB);
 
-pub const MAX_RESULT_CHUNK: usize = 32 * 1024;
+pub const MAX_RESULT_CHUNK: usize = bytes_usize(32 * KIB);
 
-pub const LOG_RETENTION_BYTES: usize = 64 * 1024;
+pub const LOG_RETENTION_BYTES: usize = bytes_usize(64 * KIB);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

@@ -6,11 +6,11 @@ use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
     PendingReason, Runtime, RuntimeMode, Valid,
-    api::RegistryLogin,
     image::{
         ObjectSpec,
         pull::{PullRequest, State},
     },
+    registry::RegistryLogin,
     time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;

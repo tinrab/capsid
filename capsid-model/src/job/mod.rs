@@ -25,9 +25,9 @@ const MAX_RETRY_DELAY_MS: u64 = MINUTE_MS;
 
 pub const MAX_ATTEMPTS: u16 = 16;
 
-pub const MIN_TIMEOUT_MS: u64 = 100;
+pub(crate) const MIN_TIMEOUT_MS: u64 = 100;
 
-pub const MAX_TIMEOUT_MS: u64 = DAY_MS;
+pub(crate) const MAX_TIMEOUT_MS: u64 = DAY_MS;
 
 named_enum! {
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

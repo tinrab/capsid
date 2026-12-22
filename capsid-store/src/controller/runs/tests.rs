@@ -4,8 +4,9 @@ use capsid_core::{len_u64, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
     InstanceSpec, Launch, NamedCreation, OperationKind, PreparationId, PullPolicy, RequestId,
-    RunSpec, Standby,
+    RunSpec,
     run::{self, RunSource, RunStage},
+    standby::Standby,
     time::UnixMillis,
 };
 

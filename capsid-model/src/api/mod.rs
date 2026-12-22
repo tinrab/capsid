@@ -2,14 +2,14 @@ pub mod route;
 
 use std::borrow::Cow;
 
-use capsid_core::{Category, encoding, is_default, len_u64};
-use capsid_protocol::{ContentDigest, ExecOverrides, copy, forwarding, fs, session};
+use capsid_core::{Category, is_default};
+use capsid_protocol::{ContentDigest, ExecOverrides, copy, forwarding, session};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, Error, Instance, InstanceSpec, NodeId, Operation, ProjectId, RequestId, Result,
-    RunSpec, Runtime, RuntimeMode, SecretName, SecretReference, Selector, TransferId, Validate,
-    bundle, execution, function, job::group, pool, time::UnixMillis, workload,
+    AttemptId, Instance, InstanceSpec, NodeId, Operation, ProjectId, RequestId, RunSpec, Runtime,
+    RuntimeMode, SecretReference, Selector, TransferId, bundle, execution, function, job::group,
+    pool, time::UnixMillis, workload,
 };
 
 pub const VERSION: u32 = 2;
@@ -52,11 +52,6 @@ pub const CREDENTIAL_VERSION: &str = "1";
 pub fn valid_credential(bytes: &[u8]) -> bool {
     !bytes.is_empty() && bytes.iter().all(|byte| (33..=126).contains(byte))
 }
-
-// The registry logins a project keeps.
-pub const MAX_REGISTRY_LOGINS: u64 = 64;
-
-const MAX_REGISTRY_USERNAME: usize = 256;
 
 pub const FILES_PROTOCOL: &str = "capsid-files-v1";
 
@@ -188,192 +183,6 @@ pub struct CopyRequest {
     pub action: copy::Action,
 }
 
-// One operation on the files of a running sandbox. Each is safe to send again:
-// a write lands the same bytes at the same offset, and `parents` and
-// `missing_ok` accept a directory that is there or a path that is gone.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct FsRequest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expected_attempt: Option<AttemptId>,
-
-    pub operation: FsOperation,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-pub enum FsOperation {
-    Stat {
-        path: String,
-
-        #[serde(default, skip_serializing_if = "is_default")]
-        follow: bool,
-    },
-
-    List {
-        path: String,
-
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        after: Option<String>,
-    },
-
-    Read {
-        path: String,
-
-        offset: u64,
-
-        length: u64,
-    },
-
-    Write {
-        path: String,
-
-        offset: u64,
-
-        #[serde(with = "encoding")]
-        #[cfg_attr(feature = "schema", schemars(with = "String"))]
-        data: Vec<u8>,
-
-        create: bool,
-
-        truncate: bool,
-
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        mode: Option<u32>,
-    },
-
-    Set {
-        path: String,
-
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        mode: Option<u32>,
-
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        size: Option<u64>,
-
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        times: Option<fs::Times>,
-    },
-
-    Mkdir {
-        path: String,
-
-        parents: bool,
-    },
-
-    Remove {
-        path: String,
-
-        recursive: bool,
-
-        missing_ok: bool,
-    },
-
-    Rename {
-        from: String,
-
-        to: String,
-    },
-}
-
-impl FsOperation {
-    // The guest's form of the operation, and the bytes that follow it.
-    pub fn into_guest(self) -> (fs::Operation, Vec<u8>) {
-        match self {
-            Self::Stat { path, follow } => (fs::Operation::Stat { path, follow }, Vec::new()),
-            Self::List { path, after } => (fs::Operation::List { path, after }, Vec::new()),
-            Self::Read {
-                path,
-                offset,
-                length,
-            } => (
-                fs::Operation::Read {
-                    path,
-                    offset,
-                    length,
-                },
-                Vec::new(),
-            ),
-            Self::Write {
-                path,
-                offset,
-                data,
-                create,
-                truncate,
-                mode,
-            } => (
-                fs::Operation::Write {
-                    path,
-                    offset,
-                    length: len_u64(data.len()),
-                    create,
-                    truncate,
-                    mode,
-                },
-                data,
-            ),
-            Self::Set {
-                path,
-                mode,
-                size,
-                times,
-            } => (
-                fs::Operation::Set {
-                    path,
-                    mode,
-                    size,
-                    times,
-                },
-                Vec::new(),
-            ),
-            Self::Mkdir { path, parents } => (fs::Operation::Mkdir { path, parents }, Vec::new()),
-            Self::Remove {
-                path,
-                recursive,
-                missing_ok,
-            } => (
-                fs::Operation::Remove {
-                    path,
-                    recursive,
-                    missing_ok,
-                },
-                Vec::new(),
-            ),
-            Self::Rename { from, to } => (fs::Operation::Rename { from, to }, Vec::new()),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum FsReply {
-    Stat {
-        entry: fs::Entry,
-    },
-
-    // `next` is what to pass as `after` for the next page, if any.
-    Listed {
-        entries: Vec<fs::Entry>,
-
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        next: Option<String>,
-    },
-
-    // `end` says the file ends with `data`.
-    Read {
-        #[serde(with = "encoding")]
-        #[cfg_attr(feature = "schema", schemars(with = "String"))]
-        data: Vec<u8>,
-
-        end: bool,
-    },
-
-    Done,
-}
-
 // Commits a running sandbox's changes as an image under `name`; the reply is
 // the preparation that builds it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -477,36 +286,6 @@ pub struct Dependents {
     pub kind: String,
 
     pub names: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct RegistryLogin {
-    pub registry: String,
-
-    pub username: String,
-
-    pub secret: SecretName,
-}
-
-impl Validate for RegistryLogin {
-    fn validate(&self) -> Result<()> {
-        if self.username.is_empty()
-            || self.username.len() > MAX_REGISTRY_USERNAME
-            || self.username.contains([':', '\0', '\n'])
-        {
-            return Err(Error::invalid("invalid registry username"));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct RegistryLogoutRequest {
-    pub registry: String,
 }
 
 // What a daemon has of an uploaded artifact, and until when the transfer

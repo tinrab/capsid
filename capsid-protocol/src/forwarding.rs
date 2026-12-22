@@ -1,6 +1,9 @@
 use std::{num::NonZeroU16, time::Duration};
 
-use capsid_core::is_default;
+use capsid_core::{
+    is_default,
+    units::{KIB, bytes_usize},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -13,7 +16,7 @@ pub const MAX_PORTS: usize = 16;
 // Forwarded streams into one attempt.
 pub const MAX_CONNECTIONS: usize = 128;
 
-pub const MAX_DATA_BYTES: usize = 16 * 1024;
+pub const MAX_DATA_BYTES: usize = bytes_usize(16 * KIB);
 
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 

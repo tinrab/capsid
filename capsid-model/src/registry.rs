@@ -2,10 +2,19 @@ use std::{fmt, str::FromStr};
 
 use capsid_oci_spec::distribution::{Reference, Registry, Selector, Tag};
 use capsid_protocol::ContentDigest;
+use serde::{Deserialize, Serialize};
 
-use crate::error::{Error, Result};
+use crate::{
+    SecretName, Validate,
+    error::{Error, Result},
+};
 
 pub(crate) const MAX_REFERENCE_BYTES: usize = 512;
+
+// The registry logins a project keeps.
+pub const MAX_REGISTRY_LOGINS: u64 = 64;
+
+const MAX_USERNAME_BYTES: usize = 256;
 
 const DOCKER_HUB: &str = "docker.io";
 
@@ -109,12 +118,44 @@ impl FromStr for RegistryReference {
             Reference::from_parts(Some(registry.parse()?), repository.parse()?, selector);
         let normalized = Self(normalized);
         if normalized.to_string().len() > MAX_REFERENCE_BYTES {
-            return Err(Error::invalid(
-                "normalized registry reference exceeds 512 bytes",
-            ));
+            return Err(Error::invalid(format!(
+                "normalized registry reference exceeds {MAX_REFERENCE_BYTES} bytes"
+            )));
         }
         Ok(normalized)
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct RegistryLogin {
+    pub registry: String,
+
+    pub username: String,
+
+    pub secret: SecretName,
+}
+
+impl Validate for RegistryLogin {
+    fn validate(&self) -> Result<()> {
+        if self.username.is_empty()
+            || self.username.len() > MAX_USERNAME_BYTES
+            || self.username.contains([':', '\0', '\n'])
+        {
+            return Err(Error::invalid(format!(
+                "a registry username is 1 to {MAX_USERNAME_BYTES} bytes, without a colon or a line break"
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct RegistryLogoutRequest {
+    pub registry: String,
 }
 
 #[cfg(test)]

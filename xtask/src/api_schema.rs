@@ -5,7 +5,9 @@ use std::{
 use anyhow::{Context as _, Result, bail};
 use capsid_model::{
     IdempotentRequest, Instance, InstanceSpec, Operation, RunSpec, access, api, bucket, bundle,
-    checkpoint, durable, event, function, kind, ledger, project, run, usage,
+    checkpoint, durable, event,
+    files::{FsReply, FsRequest},
+    function, kind, ledger, project, run, usage,
 };
 use capsid_protocol::{
     GuestResult, MAX_FRAME_BYTES, VERSION, entries, fs as files, guest, session,
@@ -155,8 +157,8 @@ fn roots(generator: &mut SchemaGenerator) {
     root::<api::InstanceRequest>(generator);
     root::<api::ExecRequest>(generator);
     root::<api::ExecSessionRequest>(generator);
-    root::<api::FsRequest>(generator);
-    root::<api::FsReply>(generator);
+    root::<FsRequest>(generator);
+    root::<FsReply>(generator);
     root::<api::Limits>(generator);
     root::<Instance>(generator);
     root::<InstanceSpec>(generator);

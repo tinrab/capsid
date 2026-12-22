@@ -12,7 +12,7 @@ use crate::{
     error::{Error, Result},
 };
 
-pub const MAX_COUNT: u8 = 64;
+pub(crate) const MAX_COUNT: u8 = 64;
 
 const MAX_KINDS: usize = 8;
 

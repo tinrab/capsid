@@ -17,8 +17,9 @@ use capsid_error::{Error, Result};
 use capsid_host::{FileLock, try_lock_file};
 use capsid_model::{
     Instance, InstanceId, RequestId,
-    api::{FsOperation, route},
+    api::route,
     dataset::{Entry, Manifest},
+    files::FsOperation,
 };
 use capsid_protocol::{
     ContentDigest, HashingWriter, MAX_ARGS,

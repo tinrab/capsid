@@ -29,9 +29,9 @@ use crate::{
 };
 
 // Across every project.
-pub const MAX_ROUTES: u64 = 4096;
+pub(crate) const MAX_ROUTES: u64 = 4096;
 
-pub const MAX_API_KEYS: u64 = 16_384;
+pub(crate) const MAX_API_KEYS: u64 = 16_384;
 
 // Sets a key apart from an API token and from an identity token.
 pub const KEY_PREFIX: &str = "csk_";

@@ -25,8 +25,9 @@ use capsid_model::{
     admission::Operation as AdmissionOperation,
     api::{
         CopyRequest, CreateRequest, Creation, EXEC_PROTOCOL, ExecRequest, ExecSessionRequest,
-        FILES_PROTOCOL, FsOperation, FsReply, FsRequest, InstanceRequest, RunRequest, route,
+        FILES_PROTOCOL, InstanceRequest, RunRequest, route,
     },
+    files::{FsOperation, FsReply, FsRequest},
     logs::LogStream,
     placement::Pending,
     run::{MAX_RESULT_BYTES, RunIntent, RunResponse},

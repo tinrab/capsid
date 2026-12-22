@@ -132,7 +132,10 @@ impl FromStr for Change {
             price => Some(price.parse()?),
         };
         if price.is_some_and(|price| price.0 > MAX_PRICE) {
-            return Err(Error::invalid("a price is at most 1000000"));
+            return Err(Error::invalid(format!(
+                "a price is at most {}",
+                Money(MAX_PRICE)
+            )));
         }
         Ok(Self {
             item: item.parse()?,

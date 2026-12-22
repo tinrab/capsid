@@ -17,7 +17,7 @@ use crate::{
 
 // Across the cluster; a project other than `default` gets an eighth unless
 // its quota says otherwise.
-pub const MAX_BUCKETS: u64 = 4_096;
+pub(crate) const MAX_BUCKETS: u64 = 4_096;
 
 // Every object of a project is a row of the controllers' database.
 pub const MAX_OBJECTS: u64 = 1_000_000;

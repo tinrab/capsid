@@ -11,10 +11,9 @@ use capsid_protocol::lifecycle::Command;
 use serde::{Deserialize, Serialize};
 
 pub use self::{
-    action::{ActionRequest, ActionStarted, ActionStatusQuery, MAX_ACTIONS},
+    action::{ActionRequest, ActionStarted, ActionStatusQuery},
     disruption::{
-        Allowance, BUDGET_REASON, Budget, Disruption, HANDOVER_REASON, Handover, MAX_HANDOVER_MS,
-        StopReason,
+        Allowance, BUDGET_REASON, Budget, Disruption, HANDOVER_REASON, Handover, StopReason,
     },
     inspection::{
         Acquisition, AcquisitionState, AcquisitionStateKind, Inspection, ReplicaInspection,
@@ -28,7 +27,7 @@ pub use self::{
 };
 use crate::{
     CheckpointId, InstanceId, JobRunId, Launch, Name, NodeId, ProjectId, ReplicaId, RequestId,
-    RevisionId, RunSpec, Standby, Validate, VolumeMount, WorkloadId, WorkspaceMount,
+    RevisionId, RunSpec, Validate, VolumeMount, WorkloadId, WorkspaceMount,
     access::Principal,
     autoscale,
     error::{Error, Result},
@@ -37,9 +36,12 @@ use crate::{
     placement::Blocked,
     publication::Tcp,
     script::HostSettings,
+    standby::Standby,
     time::UnixMillis,
     volume::{Claim, Owner},
 };
+
+const MAX_ACTIONS: usize = 16;
 
 pub const MAX_WORKLOADS: u64 = 4096;
 
@@ -51,7 +53,7 @@ pub const MAX_OWNED_REPLICAS: usize = 2 * MAX_REPLICAS as usize;
 // The workers one system workload covers.
 pub const MAX_SYSTEM_REPLICAS: u16 = MAX_REPLICAS;
 
-pub const MAX_CLAIMS: usize = 4;
+const MAX_CLAIMS: usize = 4;
 
 // The variables each replica's environment names it with.
 pub const WORKLOAD_ENVIRONMENT: &str = "CAPSID_WORKLOAD";
@@ -391,9 +393,9 @@ impl Template {
         }
 
         if self.volumes.len() > MAX_CLAIMS {
-            return Err(Error::invalid(
-                "a stateful workload declares at most 4 volume claims",
-            ));
+            return Err(Error::invalid(format!(
+                "a stateful workload declares at most {MAX_CLAIMS} volume claims"
+            )));
         }
 
         let mut targets: Vec<&str> = self
@@ -702,6 +704,17 @@ pub struct Replica {
     pub rollout: Option<Rollout>,
 }
 
+// A launch of a replica that retires, with the requests that stop it and
+// remove it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetiringLaunch {
+    pub run: RequestId,
+
+    pub stop: RequestId,
+
+    pub remove: RequestId,
+}
+
 impl Replica {
     // The rollout that still replaces the replica's instance.
     pub fn active_rollout(&self) -> Option<&Rollout> {
@@ -719,27 +732,35 @@ impl Replica {
                 .is_some_and(|rollout| rollout.generation == generation)
     }
 
-    pub fn retirement_launches(&self) -> Vec<(RequestId, RequestId, RequestId)> {
+    pub fn retirement_launches(&self) -> Vec<RetiringLaunch> {
         let (State::Retiring { stop, remove, .. } | State::Deleting { stop, remove }) = self.state
         else {
             return Vec::new();
         };
-        let mut result = vec![(self.run_request, stop, remove)];
+        let mut launches = vec![RetiringLaunch {
+            run: self.run_request,
+            stop,
+            remove,
+        }];
         if let Some(rollout) = &self.rollout {
-            for entry in [
-                (rollout.previous.run_request, rollout.stop, rollout.remove),
-                (
-                    rollout.selection.run_request,
-                    rollout.cancel_stop,
-                    rollout.cancel_remove,
-                ),
+            for launch in [
+                RetiringLaunch {
+                    run: rollout.previous.run_request,
+                    stop: rollout.stop,
+                    remove: rollout.remove,
+                },
+                RetiringLaunch {
+                    run: rollout.selection.run_request,
+                    stop: rollout.cancel_stop,
+                    remove: rollout.cancel_remove,
+                },
             ] {
-                if !result.iter().any(|(request, ..)| *request == entry.0) {
-                    result.push(entry);
+                if !launches.iter().any(|known| known.run == launch.run) {
+                    launches.push(launch);
                 }
             }
         }
-        result
+        launches
     }
 }
 

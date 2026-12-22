@@ -8,11 +8,11 @@ use crate::{
     error::{Error, Result},
 };
 
-pub const MAX_PREFERENCES: usize = 8;
+const MAX_PREFERENCES: usize = 8;
 
-pub const MAX_AVOIDED: usize = 8;
+const MAX_AVOIDED: usize = 8;
 
-pub const MAX_WEIGHT: u8 = 100;
+const MAX_WEIGHT: u8 = 100;
 
 // Where an instance may run and which workers it favors. The node, the labels,
 // and the taints it tolerates decide whether a worker may take it at all; the
@@ -109,7 +109,7 @@ impl Validate for Rules {
 pub struct Priority(u8);
 
 impl Priority {
-    pub const MAXIMUM: u8 = 100;
+    pub(crate) const MAXIMUM: u8 = 100;
 
     const DEFAULT: u8 = 50;
 

@@ -22,7 +22,7 @@ const MIN_TIMEOUT_MS: u32 = 100;
 const MAX_TIMEOUT_MS: u32 = 10_000;
 
 // The most of a hook's reason a caller sees, and of a failure a hook keeps.
-pub const MAX_REASON_BYTES: usize = 512;
+const MAX_REASON_BYTES: usize = 512;
 
 // The most a hook may answer.
 pub const MAX_ANSWER_BYTES: u64 = MIB;

@@ -87,7 +87,7 @@ impl Category {
         }
     }
 
-    pub fn from_io_kind(kind: io::ErrorKind) -> Self {
+    fn from_io_kind(kind: io::ErrorKind) -> Self {
         match kind {
             io::ErrorKind::NotFound => Self::NotFound,
             io::ErrorKind::AlreadyExists => Self::Conflict,

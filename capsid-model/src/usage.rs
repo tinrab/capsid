@@ -73,7 +73,7 @@ impl Meter {
         matches!(self, Self::ScriptInvocations | Self::ScriptCpuMs)
     }
 
-    pub fn is_durable(self) -> bool {
+    pub(crate) fn is_durable(self) -> bool {
         matches!(self, Self::DurableMibSeconds | Self::DurableRequests)
     }
 }

@@ -1,4 +1,7 @@
-use capsid_core::testing::Result;
+use capsid_core::{
+    testing::Result,
+    units::{KIB, bytes_usize},
+};
 use capsid_protocol::ContentDigest;
 
 use super::*;
@@ -19,7 +22,7 @@ fn endpoints(count: u16) -> Vec<Endpoint> {
 
 #[test]
 fn test_replicas_share_their_lists_and_every_route_reads_back() -> Result {
-    const LIST_BYTES: usize = 64 * 1024;
+    const LIST_BYTES: usize = bytes_usize(64 * KIB);
     let port = NonZeroU16::new(8080).ok_or("zero port")?;
     let service = ServiceId::new();
     let (callers, backends) = (endpoints(MAX_REPLICAS), endpoints(MAX_REPLICAS));

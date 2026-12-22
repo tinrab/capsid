@@ -9,9 +9,10 @@ use capsid_error::Error;
 use capsid_host::StateRoot;
 use capsid_model::{
     EgressPolicy, InstanceSpec, Launch, NamedCreation, ObservedState, OperationKind, RequestId,
-    RunSpec, Standby, Valid, access,
+    RunSpec, Valid, access,
     api::{CreateRequest, Creation, RunRequest},
     run::RunResponse,
+    standby::Standby,
     time::UnixMillis,
 };
 use capsid_store::testing::{image_id, new_instance, spec, valid_name};

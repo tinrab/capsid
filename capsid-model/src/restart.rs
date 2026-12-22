@@ -121,9 +121,9 @@ impl Control {
     }
 }
 
-pub const INITIAL_DELAY_MS: u64 = SECOND_MS;
+const INITIAL_DELAY_MS: u64 = SECOND_MS;
 
-pub const MAX_DELAY_MS: u64 = MINUTE_MS;
+pub(crate) const MAX_DELAY_MS: u64 = MINUTE_MS;
 
 pub const RESET_AFTER_MS: u64 = MINUTE_MS;
 

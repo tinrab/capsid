@@ -32,7 +32,7 @@ pub const EGRESS_CREDENTIAL: &str = "/v1/egress/credential";
 // Collection prefixes that clients match paths against; no route mounts them.
 pub const ARTIFACTS: &str = "/v1/artifacts";
 
-pub const IMAGE_ARCHIVES: &str = "/v1/image-archives";
+const IMAGE_ARCHIVES: &str = "/v1/image-archives";
 
 routes! {
     paths {

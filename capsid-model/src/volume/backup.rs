@@ -9,7 +9,7 @@ use crate::{
 // Manual and scheduled backups of one volume together.
 pub const MAX_PER_VOLUME: u64 = 64;
 
-pub const MAX_KEEP: u16 = 32;
+const MAX_KEEP: u16 = 32;
 
 // How long a guest keeps a volume frozen while its worker copies it.
 pub const FREEZE_MS: u64 = 30 * SECOND_MS;

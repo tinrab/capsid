@@ -49,7 +49,7 @@ pub struct Quota {
     pub token_requests_per_minute: Option<u32>,
 }
 
-pub const MAX_BUDGETS: usize = 16;
+const MAX_BUDGETS: usize = 16;
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -335,7 +335,7 @@ named_enum! {
 
 // A project other than `default` that leaves a cluster-wide limit unset gets
 // this fraction of it.
-pub const DEFAULT_SHARE: u64 = 8;
+const DEFAULT_SHARE: u64 = 8;
 
 // A project other than `default` holds at most this fraction of a queue that
 // every project shares, so a queue one project fills still admits others.
@@ -499,7 +499,7 @@ impl Quota {
         Ok(())
     }
 
-    pub fn validate_budgets(&self) -> Result<()> {
+    pub(crate) fn validate_budgets(&self) -> Result<()> {
         if self.budgets.len() > MAX_BUDGETS {
             return Err(Error::invalid(format!(
                 "a profile or a restriction has at most {MAX_BUDGETS} budgets"
@@ -568,6 +568,7 @@ impl Usage {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Shortfall {
     pub limit: Limit,
 
@@ -590,8 +591,8 @@ pub fn parse_mib(value: &str) -> Result<u64> {
         .unwrap_or((value, 1));
     number
         .parse::<u64>()
-        .ok()
-        .and_then(|number| number.checked_mul(multiplier))
+        .map_err(|error| invalid().with_source(error))?
+        .checked_mul(multiplier)
         .ok_or_else(invalid)
 }
 

@@ -12,8 +12,6 @@ use crate::{
     private_network::{Caller, ServicePort},
 };
 
-pub const MAX_HTTP_RULES: usize = 32;
-
 // The longest path a caller may send.
 const MAX_REQUEST_PATH_BYTES: usize = bytes_usize(8 * KIB);
 
@@ -180,9 +178,9 @@ impl Validate for HttpRule {
                     || method == "CONNECT"
             })
         {
-            return Err(Error::invalid(
-                "HTTP rule methods are at most 8 uppercase names other than CONNECT",
-            ));
+            return Err(Error::invalid(format!(
+                "HTTP rule methods are at most {MAX_METHODS} uppercase names other than CONNECT"
+            )));
         }
 
         if self.headers.len() > MAX_HEADERS

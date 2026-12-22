@@ -9,7 +9,7 @@ use crate::{
     error::{Error, Result},
 };
 
-pub const MAX_BUNDLES: usize = 4;
+const MAX_BUNDLES: usize = 4;
 
 // Bundles carry code; data belongs in volumes.
 pub const MAX_BYTES: u64 = 64 * MIB;

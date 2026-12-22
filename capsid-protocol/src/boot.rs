@@ -1,7 +1,10 @@
 use std::path::{Path, PathBuf};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use capsid_core::named_enum;
+use capsid_core::{
+    named_enum,
+    units::{KIB, bytes_usize},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{AttemptId, Error, Result};
@@ -30,7 +33,7 @@ pub const BOOT_FILE: &str = "boot.json";
 // one again once the host put this file there.
 pub const RELISTEN_FILE: &str = "relisten";
 
-const MAX_CONFIG_BYTES: usize = 4096;
+const MAX_CONFIG_BYTES: usize = bytes_usize(4 * KIB);
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

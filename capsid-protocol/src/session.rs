@@ -1,11 +1,14 @@
-use capsid_core::{encoding, named_enum};
+use capsid_core::{
+    encoding, named_enum,
+    units::{KIB, bytes_usize},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{AttemptId, Error, ExitOutcome, Result};
 
-pub const CHUNK: usize = 4096;
+pub const CHUNK: usize = bytes_usize(4 * KIB);
 
-pub const BUFFER_BYTES: usize = 64 * 1024;
+pub const BUFFER_BYTES: usize = bytes_usize(64 * KIB);
 
 pub const MAX_ACTIVE: usize = 16;
 
