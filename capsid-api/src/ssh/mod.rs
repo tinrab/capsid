@@ -8,6 +8,7 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::Result;
+use capsid_host::net;
 use capsid_identity::ssh as keys;
 use russh::{
     MethodKind, MethodSet,
@@ -15,7 +16,10 @@ use russh::{
     server::{self, Config},
 };
 use ssh_key::private::Ed25519Keypair;
-use tokio::{net::TcpListener, time};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    time,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -36,9 +40,7 @@ const HOST_KEY_POLL: Duration = Duration::from_secs(1);
 // by its timing.
 const AUTH_REJECTION_TIME: Duration = Duration::from_secs(1);
 
-// How long the gateway waits before accepting again after the listener
-// failed, such as when the process is out of descriptors.
-const ACCEPT_RETRY: Duration = Duration::from_millis(100);
+const MAX_CONNECTIONS: usize = 256;
 
 // What every connection of one gateway shares.
 pub(crate) struct Gateway {
@@ -107,29 +109,33 @@ pub(crate) async fn serve(address: SocketAddr, state: ApiState, stop: Cancellati
     };
     diagnostic::info!("SSH gateway listening on {address}");
     let gateway = Arc::new(Gateway { state });
-    loop {
-        let accepted = tokio::select! {
-            accepted = listener.accept() => accepted,
-            () = stop.cancelled() => return,
-        };
-        let (socket, peer) = match accepted {
-            Ok(accepted) => accepted,
-            Err(error) => {
-                diagnostic::warning!("SSH gateway accept: {}", error.report());
-                time::sleep(ACCEPT_RETRY).await;
-                continue;
-            }
-        };
-        let handler = Connection::new(Arc::clone(&gateway), peer);
-        let config = Arc::clone(&config);
-        tokio::spawn(async move {
-            // A client that leaves or fails its handshake ends only its own
-            // connection.
-            if let Ok(session) = server::run_stream(config, socket, handler).await {
-                let _ = session.await;
-            }
-        });
+    let served = net::serve_connections(
+        listener,
+        MAX_CONNECTIONS,
+        stop,
+        "SSH gateway connection",
+        |socket| serve_connection(Arc::clone(&gateway), Arc::clone(&config), socket),
+    )
+    .await;
+    if let Err(error) = served {
+        diagnostic::error!("SSH gateway: {}", error.report());
     }
+}
+
+// Runs the session itself instead of in a task of its own, so that the
+// gateway's stop ends it.
+async fn serve_connection(
+    gateway: Arc<Gateway>,
+    config: Arc<Config>,
+    socket: TcpStream,
+) -> Result<()> {
+    let handler = Connection::new(gateway, socket.peer_addr()?);
+    // A client that leaves or fails its handshake ends only its own
+    // connection.
+    if let Ok((_, session)) = server::start_stream(config, socket, handler).await {
+        let _ = session.await;
+    }
+    Ok(())
 }
 
 async fn host_key(state: &ApiState) -> Result<PrivateKey> {

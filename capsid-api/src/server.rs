@@ -84,7 +84,7 @@ pub async fn serve(
         root: Arc::new(config.root),
         controller: config.controller,
         uploads: config.uploads,
-        sessions: Arc::new(Semaphore::new(session::MAX_ACTIVE)),
+        session_permits: Arc::new(Semaphore::new(session::MAX_ACTIVE)),
         copies: Arc::new(Semaphore::new(copy::MAX_ACTIVE)),
         management_attachments: Arc::new(Mutex::new(HashSet::new())),
         mode: config.mode,

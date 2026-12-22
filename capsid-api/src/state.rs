@@ -117,7 +117,7 @@ pub(crate) struct ApiState {
     pub(crate) root: Arc<StateRoot>,
     pub(crate) controller: controller::Channel,
     pub(crate) uploads: Arc<Semaphore>,
-    pub(crate) sessions: Arc<Semaphore>,
+    pub(crate) session_permits: Arc<Semaphore>,
     pub(crate) copies: Arc<Semaphore>,
     pub(crate) management_attachments: Arc<Mutex<HashSet<AttemptId>>>,
     pub(crate) mode: RuntimeMode,

@@ -25,7 +25,7 @@ pub(crate) async fn attach(
         ));
     }
 
-    let permit = state.session(&state.sessions, "streaming attachment")?;
+    let permit = state.session(&state.session_permits, "streaming attachment")?;
     let target = state.awake(&target).await?.id.to_string();
     let target = state.call(TcpAttach { target }).await?;
     let operation = Operation::Tcp { port };

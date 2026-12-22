@@ -24,7 +24,7 @@ pub(crate) async fn data(
     state
         .delegations
         .admit(&state.caller()?.principal, node, peer)?;
-    let permit = state.session(&state.sessions, "streaming attachment")?;
+    let permit = state.session(&state.session_permits, "streaming attachment")?;
     let upgrade = upgrade::on(&mut request);
     state.cluster.peer_data(node, peer, upgrade, permit).await?;
     Ok(net::switching_protocols(PEER_DATA_PROTOCOL))

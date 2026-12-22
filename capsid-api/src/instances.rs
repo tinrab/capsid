@@ -256,7 +256,7 @@ async fn session_attach(
     mut request: Request,
 ) -> Result<Response> {
     let client = Client::accept(&mut request, &peer, EXEC_PROTOCOL, "streaming exec")?;
-    let permit = state.session(&state.sessions, "streaming attachment")?;
+    let permit = state.session(&state.session_permits, "streaming attachment")?;
     let selection = state
         .attachment_target(target, query.attempt, Purpose::Command)
         .await?;

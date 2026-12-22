@@ -85,6 +85,15 @@ impl Sftp {
         }
     }
 
+    // Whether something is at the path; a lookup that fails says neither.
+    async fn exists(&self, path: &str) -> Result<bool> {
+        match self.entry(path, false).await {
+            Ok(_) => Ok(true),
+            Err(error) if error.is_not_found() => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     async fn attrs(&self, id: u32, path: &str, follow: bool) -> Result<Attrs, StatusCode> {
         let entry = self.entry(path, follow).await.map_err(code)?;
         Ok(Attrs {
@@ -226,7 +235,7 @@ impl Handler for Sftp {
     ) -> Result<Handle, StatusCode> {
         let path = normalize(&filename);
         let create = flags.contains(OpenFlags::CREATE);
-        if create && flags.contains(OpenFlags::EXCLUDE) && self.entry(&path, false).await.is_ok() {
+        if create && flags.contains(OpenFlags::EXCLUDE) && self.exists(&path).await.map_err(code)? {
             return Err(StatusCode::Failure);
         }
 
@@ -425,12 +434,16 @@ impl Handler for Sftp {
     // server does; `posix-rename` replaces it.
     async fn rename(&mut self, id: u32, from: String, to: String) -> Result<Status, StatusCode> {
         let to = normalize(&to);
-        if self.entry(&to, false).await.is_ok() {
-            return Ok(status(
-                id,
-                StatusCode::Failure,
-                &format!("{to} exists already"),
-            ));
+        match self.exists(&to).await {
+            Ok(false) => {}
+            Ok(true) => {
+                return Ok(status(
+                    id,
+                    StatusCode::Failure,
+                    &format!("{to} exists already"),
+                ));
+            }
+            Err(error) => return Ok(failed(id, &error)),
         }
 
         let operation = FsOperation::Rename {
