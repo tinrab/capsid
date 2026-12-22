@@ -106,8 +106,8 @@ impl State {
     // script gets of it.
     fn settled(&mut self, settled: Settled) -> Result<Value, FetchError> {
         Ok(match settled {
-            Settled::Slept => {
-                self.timers = self.timers.saturating_sub(1);
+            Settled::Slept { timer } => {
+                self.timers.remove(&timer);
                 Value::Nothing
             }
             Settled::Written => Value::Nothing,

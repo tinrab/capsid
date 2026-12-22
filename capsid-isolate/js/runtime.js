@@ -85,15 +85,25 @@
 
   const report = (error) => console.error(error);
 
+  // Calls a script's callback, whose exception goes to its log.
+  const attempt = (callback, ...args) => {
+    try {
+      callback(...args);
+    } catch (error) {
+      report(error);
+    }
+  };
+
   // A guest API failure, `{"failure": CATEGORY, "reason": ...}`, as an Error
-  // whose `failure` names the category.
+  // whose `failure` names the category. A durable's method that threw answers
+  // `{"error": MESSAGE}`, whichever SDK it is written with.
   const failureOf = async (response, what) => {
     const text = await response.text();
     let body = {};
     try {
       body = JSON.parse(text);
     } catch {}
-    const reason = typeof body?.reason === "string" ? body.reason : text;
+    const reason = [body?.reason, body?.error].find((item) => typeof item === "string") ?? text;
     const error = new Error(reason.trim() || `${what} answered ${response.status}`);
     error.failure = body?.failure ?? "internal";
     return error;
@@ -453,54 +463,40 @@
 
   // Timers
 
+  // Each timer waits in at most one `ops.sleep`, which goes by its ID.
   let nextTimer = 1;
   const timers = new Set();
 
   const setTimeout = (callback, milliseconds = 0, ...args) => {
     const id = nextTimer++;
-    timers.add(id);
-    ops.sleep(Math.max(0, Number(milliseconds) || 0)).then(() => {
-      if (!timers.delete(id)) return;
-      try {
-        callback(...args);
-      } catch (error) {
-        report(error);
-      }
+    ops.sleep(id, Math.max(0, Number(milliseconds) || 0)).then(() => {
+      if (timers.delete(id)) attempt(callback, ...args);
     });
+    timers.add(id);
     return id;
   };
 
   const setInterval = (callback, milliseconds = 0, ...args) => {
     const id = nextTimer++;
-    timers.add(id);
     const delay = Math.max(1, Number(milliseconds) || 0);
     const tick = () => {
-      ops.sleep(delay).then(() => {
+      ops.sleep(id, delay).then(() => {
         if (!timers.has(id)) return;
-        try {
-          callback(...args);
-        } catch (error) {
-          report(error);
-        }
-        tick();
+        attempt(callback, ...args);
+        if (timers.has(id)) attempt(tick);
       });
     };
     tick();
+    timers.add(id);
     return id;
   };
 
   const clearTimeout = (id) => {
-    timers.delete(id);
+    if (timers.delete(id)) ops.wake(id);
   };
 
   const queueMicrotask = (callback) => {
-    Promise.resolve().then(() => {
-      try {
-        callback();
-      } catch (error) {
-        report(error);
-      }
-    });
+    Promise.resolve().then(() => attempt(callback));
   };
 
   // structuredClone
@@ -2361,7 +2357,7 @@
     } finally {
       // What is behind a pipe is cancelled later in this turn, and may start
       // work that the invocation then waits for.
-      if (!whole) await ops.sleep(0);
+      if (!whole) await ops.sleep(nextTimer++, 0);
     }
   };
 

@@ -418,6 +418,18 @@ const COUNTER: &str = r#"
             return await this.env.ROOMS.get(other).add(amount);
         }
 
+        fail() {
+            throw new Error("boom");
+        }
+
+        async blame(other) {
+            try {
+                await this.env.ROOMS.get(other).fail();
+            } catch (error) {
+                return error.message;
+            }
+        }
+
         async charge(order) {
             return await this.ctx.step(`charge-${order}`, async () => ({ charge: ++charges }));
         }
@@ -447,6 +459,20 @@ async fn test_an_object_keeps_its_count_across_requests_and_evictions() -> Resul
     fs::remove_dir_all(host.data.path().join("durables"))?;
     assert_eq!(host.text(&room, "/").await?, "4 4 3");
     assert_eq!(host.memory.loads(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_caller_gets_the_message_of_a_method_that_threw() -> Result {
+    let host = host(COUNTER)?;
+    let message = host
+        .call(
+            &key("room", true)?,
+            "blame",
+            serde_json::json!([key("other", true)?]),
+        )
+        .await?;
+    assert_eq!(message, "boom");
     Ok(())
 }
 

@@ -11,7 +11,10 @@ use capsid_model::{
 use capsid_protocol::ContentDigest;
 use hyper::body::Bytes;
 use serde::Serialize;
-use tokio::sync::{mpsc, oneshot};
+use tokio::{
+    sync::{mpsc, oneshot},
+    task::AbortHandle,
+};
 
 use crate::{
     body::Body,
@@ -86,7 +89,14 @@ pub(crate) struct State {
     // Alarm handlers that finished, for the executor to settle.
     pub(crate) ended: Vec<EndedAlarm>,
 
-    pub(crate) timers: usize,
+    // The timers that wait, by the number the runtime layer gave each.
+    pub(crate) timers: HashMap<u32, Sleeping>,
+}
+
+pub(crate) struct Sleeping {
+    pub(crate) promise: u32,
+
+    pub(crate) task: AbortHandle,
 }
 
 impl State {
@@ -115,7 +125,7 @@ impl State {
             outlets: HashMap::new(),
             signals: Vec::new(),
             ended: Vec::new(),
-            timers: 0,
+            timers: HashMap::new(),
         }
     }
 
@@ -399,7 +409,9 @@ pub(crate) struct Completion {
 }
 
 pub(crate) enum Settled {
-    Slept,
+    Slept {
+        timer: u32,
+    },
 
     // The head of the response to request `number`, and its body.
     Fetched {

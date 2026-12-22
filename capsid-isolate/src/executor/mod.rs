@@ -27,6 +27,8 @@ use capsid_protocol::{ContentDigest, DurableClassId};
 pub(crate) use failure::LoadError;
 pub(crate) use heap::{Heap, host_budget_mib};
 pub(crate) use limits::Breach;
+#[cfg(test)]
+pub(crate) use state::MAX_TIMERS;
 pub(crate) use state::{Invocation, LogLine};
 use tokio::{
     runtime,

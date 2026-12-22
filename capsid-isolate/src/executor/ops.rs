@@ -21,7 +21,7 @@ use crate::{
         clients::Client,
         durable_ops,
         failure::{FetchError, NotBytes},
-        state::{Completion, MAX_TIMERS, Settled, Signal, State, Wake},
+        state::{Completion, MAX_TIMERS, Settled, Signal, Sleeping, State, Wake},
     },
     guest,
     invocation::HttpResponse,
@@ -114,6 +114,7 @@ pub(crate) fn install<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<
     set(scope, ops, "bucket", bucket)?;
     set(scope, ops, "guest", guest_api)?;
     set(scope, ops, "sleep", sleep)?;
+    set(scope, ops, "wake", wake)?;
     set(scope, ops, "encode", encode)?;
     set(scope, ops, "decode", decode)?;
     set(scope, ops, "random", random)?;
@@ -292,13 +293,16 @@ impl Reporter {
     }
 }
 
+// `sleep(timer, milliseconds)` settles when the time passed, unless
+// `wake(timer)` ends it before.
 fn sleep(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+    let timer = args.get(0).uint32_value(scope).unwrap_or_default();
     let milliseconds = args
-        .get(0)
+        .get(1)
         .integer_value(scope)
         .unwrap_or_default()
         .clamp(0, MAX_SLEEP_MS);
-    let full = state(scope).is_some_and(|state| state.timers >= MAX_TIMERS);
+    let full = state(scope).is_some_and(|state| state.timers.len() >= MAX_TIMERS);
     if full {
         return throw(scope, "too many timers are pending");
     }
@@ -306,15 +310,30 @@ fn sleep(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: 
     let Some((promise, reporter)) = pending(scope) else {
         return;
     };
+    let sleeping = Sleeping {
+        promise: reporter.promise,
+        task: task::spawn_local(async move {
+            time::sleep(Duration::from_millis(milliseconds.unsigned_abs())).await;
+            reporter.complete(Ok(Settled::Slept { timer }));
+        })
+        .abort_handle(),
+    };
     if let Some(state) = state(scope) {
-        state.timers += 1;
+        state.timers.insert(timer, sleeping);
     }
 
-    task::spawn_local(async move {
-        time::sleep(Duration::from_millis(milliseconds.unsigned_abs())).await;
-        reporter.complete(Ok(Settled::Slept));
-    });
     rv.set(promise.into());
+}
+
+// `wake(timer)` drops a timer's sleep, whose promise then never settles.
+fn wake(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue) {
+    let timer = args.get(0).uint32_value(scope).unwrap_or_default();
+    if let Some(state) = state(scope)
+        && let Some(sleeping) = state.timers.remove(&timer)
+    {
+        sleeping.task.abort();
+        state.promises.remove(&sleeping.promise);
+    }
 }
 
 // `fetch(number, request, body)` sends request `number` and settles when the

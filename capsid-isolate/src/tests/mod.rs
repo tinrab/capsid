@@ -30,7 +30,7 @@ use tokio::{
 
 use crate::{
     body::Body,
-    executor::{Breach, Durables, Heap, Job, LoadError, Pool},
+    executor::{Breach, Durables, Heap, Job, LoadError, MAX_TIMERS, Pool},
     guest::Api,
     invocation::{Answer, Event, HttpRequest, HttpResponse},
     tests::durables::Memory,
@@ -228,6 +228,30 @@ async fn test_the_runtime_provides_the_web_apis() -> Result {
     )
     .await?;
     assert_eq!(body(&response), "");
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_cleared_timer_frees_its_place() -> Result {
+    let pool = pool()?;
+    let source = format!(
+        r#"export default {{
+            async fetch() {{
+                for (let count = 0; count <= {MAX_TIMERS}; count++)
+                    clearTimeout(setTimeout(() => {{}}, 30_000));
+                let ticks = 0;
+                await new Promise((resolve) => {{
+                    const id = setInterval(() => {{
+                        ticks++;
+                        clearInterval(id);
+                        setTimeout(resolve, 20);
+                    }}, 1);
+                }});
+                return new Response(`${{ticks}}`);
+            }},
+        }};"#
+    );
+    assert_eq!(body(&respond(&pool, &source, "/").await?), "1");
     Ok(())
 }
 
