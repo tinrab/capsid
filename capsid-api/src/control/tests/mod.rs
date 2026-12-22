@@ -668,12 +668,10 @@ impl World {
             runtime: Runtime::Firecracker,
         };
         let preparation = core.images.import(a.id, import.clone())?;
-        // The pull handler sets the request's project from the caller.
         let pull = PullRequest {
             request_id: RequestId::new(),
             reference: "registry.example/app:1".parse()?,
             runtime: Runtime::Firecracker,
-            project: Some(a.id),
         };
         dispatch(
             images::Pull {

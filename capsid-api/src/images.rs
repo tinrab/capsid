@@ -12,7 +12,7 @@ use capsid_artifact::Upload;
 use capsid_error::{Error, Result};
 use capsid_image::{ImageLimits, MAX_SOURCE_BYTES, blob_path, published, unpack_transport};
 use capsid_model::{
-    PreparationId, ProjectId, RequestId, TransferId,
+    PreparationId, RequestId, TransferId,
     access::ObjectKind,
     api::{ARCHIVE_DIGEST_HEADER, ShareRequest, route},
     image::{
@@ -227,10 +227,8 @@ async fn share_image(
 
 async fn pull_image(
     state: ApiState,
-    Json(mut request): Json<PullRequest>,
+    Json(request): Json<PullRequest>,
 ) -> Result<Json<PullOperation>> {
-    // Registry logins belong to a project; a client never names another one.
-    request.project = Some(state.caller()?.acting().unwrap_or(ProjectId::DEFAULT));
     state.reply(control::Pull { request }).await
 }
 

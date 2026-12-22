@@ -779,8 +779,9 @@ fn wait(child: &mut Child, deadline: Instant, what: &str) -> Result<()> {
     .ok_or_else(|| Error::timed_out(format!("{what} timed out")))
 }
 
+// The disks that a builder VM gets, which take all of their size at once.
 #[derive(Debug, PartialEq, Eq)]
-struct Disks {
+pub(crate) struct Disks {
     input_mib: u64,
 
     work_mib: u64,
@@ -796,7 +797,7 @@ impl Disks {
     // so this only bounds the scratch space.
     const EXPANSION: u64 = 8;
 
-    fn for_archive(bytes: u64) -> Self {
+    pub(crate) fn for_archive(bytes: u64) -> Self {
         let archive = bytes.div_ceil(MIB);
         let expanded = archive
             .saturating_mul(Self::EXPANSION)
@@ -806,6 +807,13 @@ impl Disks {
             work_mib: (archive + expanded + expanded / 8 + 256).max(512),
             output_mib: (expanded + expanded / 8 + 64).clamp(512, MAX_OUTPUT_MIB),
         }
+    }
+
+    pub(crate) fn bytes(&self) -> u64 {
+        mib(self
+            .input_mib
+            .saturating_add(self.work_mib)
+            .saturating_add(self.output_mib))
     }
 }
 
@@ -872,6 +880,7 @@ mod tests {
         assert!(browser.input_mib >= 344 + 64);
         assert!(browser.work_mib >= 344 + 4 * 344);
         assert!(browser.output_mib >= 4 * 344);
+        assert!(browser.bytes() > mib(7 * 1024));
         let huge = Disks::for_archive(mib(4096));
         assert_eq!(huge.output_mib, MAX_OUTPUT_MIB);
     }

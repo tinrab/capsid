@@ -16,10 +16,6 @@ pub struct PullRequest {
 
     #[serde(default)]
     pub runtime: Runtime,
-
-    // The daemon sets this from the caller; a client's value is replaced.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project: Option<ProjectId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,6 +61,9 @@ pub struct Pinned {
 #[serde(deny_unknown_fields)]
 pub struct PullOperation {
     pub request: PullRequest,
+
+    // The project that pulls, with whose registry login it does.
+    pub project: ProjectId,
 
     pub state: State,
 

@@ -76,10 +76,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         &[route::IMAGE_PULLS],
         dispatch(
             images::Pull {
-                request: PullRequest {
-                    project: Some(world.b.id),
-                    ..world.pull.clone()
-                },
+                request: world.pull.clone(),
             },
             &mut world.core,
         ),

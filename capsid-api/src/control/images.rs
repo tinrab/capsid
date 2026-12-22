@@ -5,7 +5,7 @@ use capsid_controller::{Context, Request};
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    PreparationId, ProjectId, RegistryReference, RequestId, Runtime, TransferId,
+    PreparationId, RegistryReference, RequestId, Runtime, TransferId,
     access::{Action, Object, ObjectKind, Verb},
     image::{
         AssetImage, CatalogEntry, ImageInspection, ImportRequest, ObjectSpec, Preparation, State,
@@ -34,7 +34,8 @@ impl Request for Pull {
     }
 
     fn run(self, context: Context<'_>) -> Result<PullOperation> {
-        context.pulls.start(self.request, context.images)
+        let project = context.store.project();
+        context.pulls.start(project, self.request, context.images)
     }
 }
 
@@ -49,7 +50,7 @@ impl Request for PullStatus {
         let operation = context.pulls.find(self.request_id)?;
         // Another project's pull reads as missing.
         if let Some(project) = context.store.scope().project()
-            && operation.request.project.unwrap_or(ProjectId::DEFAULT) != project
+            && operation.project != project
         {
             return Err(Error::not_found("registry pull not found"));
         }

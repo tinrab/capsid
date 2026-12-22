@@ -234,7 +234,6 @@ pub(crate) async fn fetch(
         request_id,
         reference,
         runtime,
-        project: None,
     };
     let first = client.post(route::IMAGE_PULLS, &request).await?;
     let path = route::image_pull(request.request_id);

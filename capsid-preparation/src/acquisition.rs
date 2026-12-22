@@ -111,9 +111,8 @@ pub fn preparation(
                 request_id: *pull_request,
                 reference: reference.clone(),
                 runtime,
-                project: Some(project),
             };
-            pulled(&pulls.start(request, images)?)
+            pulled(&pulls.start(project, request, images)?)
         }
     }
 }

@@ -5,14 +5,11 @@ use std::{
 };
 
 use capsid_attempt::ProcessState;
-use capsid_core::{
-    procfs::{self, Meminfo},
-    units::mib,
-};
+use capsid_core::procfs::{self, Meminfo};
 use capsid_error::{Error, Result};
 use capsid_host::{PreparationDir, StateRoot, systemd::UnitLimits};
 use capsid_model::{
-    AttemptId, PreparationId, RuntimeMode,
+    AttemptId, PreparationId, Runtime, RuntimeMode,
     image::{Preparation, Stage, State},
     worker::CleanupState,
 };
@@ -22,7 +19,7 @@ use capsid_task::{Invocation, Placement, Task, spawn_helper};
 
 use crate::{
     Controller,
-    executor::{self, Config, ExecutionState, Snapshot},
+    executor::{self, Config, Disks, ExecutionState, Snapshot},
     guard::{self, Observation, Outcome},
 };
 
@@ -36,13 +33,6 @@ pub(crate) const BUILDER_VCPUS: u64 = 2;
 
 // The guest's memory plus the VMM's own.
 const BUILDER_MEMORY_MIB: u64 = BUILDER_GUEST_MIB + 128;
-
-// Scratch space a builder may fill beyond its input, output, and boot files.
-const BUILDER_SCRATCH_MIB: u64 = 2048;
-
-const INPUT_DISK_SLACK_MIB: u64 = 16;
-
-const MIN_INPUT_DISK_MIB: u64 = 32;
 
 const DEFAULT_BUILDERS: u8 = 2;
 
@@ -345,13 +335,12 @@ fn admitted(
 
 fn disk_reservation(root: &StateRoot, config: &Config) -> Result<u64> {
     let archive = root.artifact(&config.request.archive).metadata()?.len();
-    let input_disk = mib(archive
-        .div_ceil(mib(1))
-        .saturating_add(INPUT_DISK_SLACK_MIB)
-        .max(MIN_INPUT_DISK_MIB));
-    Ok(mib(BUILDER_SCRATCH_MIB)
-        + archive
-        + input_disk
+    if config.request.runtime != Runtime::Firecracker {
+        // The layout it unpacks to check the image, and the copy it publishes.
+        return Ok(2 * archive);
+    }
+    Ok(archive
+        + Disks::for_archive(archive).bytes()
         + 2 * config.assets.kernel.size_bytes
         + config.assets.builder.size_bytes
         + config.assets.runtime.size_bytes)
