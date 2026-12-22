@@ -1,10 +1,9 @@
 """Images that an app builds from steps, each saved as an image of its own."""
 
-import json
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
-from capsid.options import BUILD_TIMEOUT, DEFAULT_IMAGE, PIP_INSTALL
+from capsid.options import BUILD_TIMEOUT, DEFAULT_IMAGE, PIP_INSTALL, _document
 
 if TYPE_CHECKING:
     from capsid.host import Cli
@@ -104,7 +103,7 @@ def build(image: Image, runtime: str, cli: "Cli") -> str:
 
     with tempfile.TemporaryDirectory() as directory:
         steps = Path(directory) / "steps.toml"
-        steps.write_text("".join(_table(step) for step in image.steps))
+        steps.write_text("".join(map(_table, image.steps)), encoding="utf-8")
         built = cli.json(
             "image",
             "build-steps",
@@ -121,18 +120,16 @@ def build(image: Image, runtime: str, cli: "Cli") -> str:
 
 def _table(step: Step) -> str:
     """One `[[steps]]` table of the file `build-steps` reads."""
-    lines = ["[[steps]]", f"run = {_string(step.script)}"]
-    lines += [f"vcpus = {step.cpus}", f"memory_mib = {step.memory_mib}"]
-    lines += [f"writable_mib = {step.writable_mib}", f"egress = {_string(step.egress)}"]
-    lines.append(f"timeout_seconds = {max(1, int(step.timeout))}")
+    table = {
+        "run": step.script,
+        "vcpus": step.cpus,
+        "memory_mib": step.memory_mib,
+        "writable_mib": step.writable_mib,
+        "egress": step.egress,
+        "timeout_seconds": max(1, int(step.timeout)),
+    }
     if step.gpu is not None:
-        lines.append(f"gpu = {_string(step.gpu)}")
+        table["gpu"] = step.gpu
     if step.secrets:
-        pairs = ", ".join(f"{_string(k)} = {_string(v)}" for k, v in step.secrets)
-        lines.append(f"secrets = {{ {pairs} }}")
-    return "\n".join(lines) + "\n\n"
-
-
-def _string(value: str) -> str:
-    """A TOML basic string; JSON's escapes are TOML's, short of surrogate pairs."""
-    return json.dumps(value, ensure_ascii=False)
+        table["secrets"] = dict(step.secrets)
+    return "[[steps]]\n" + _document(table) + "\n"

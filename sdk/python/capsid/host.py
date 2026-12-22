@@ -14,7 +14,7 @@ import os
 import threading
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from capsid.errors import CapsidError, Internal, from_body
+from capsid.errors import CapsidError, Internal, TimedOut, from_body
 
 if TYPE_CHECKING:
     from capsid.guest import Client
@@ -126,20 +126,26 @@ class Cli:
             return None
         return {**os.environ, "CAPSID_CREDENTIALS": self.credentials}
 
+    def _run(self, argv, timeout, **streams):
+        import subprocess
+
+        try:
+            return subprocess.run(
+                self._argv(argv),
+                timeout=timeout,
+                check=False,
+                env=self._env(),
+                **streams,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise TimedOut(f"`capsid {argv[0]}` took over {timeout:g} s") from error
+
     def output(self, *argv: object, timeout: float | None = None) -> bytes:
         """Run a command and return its standard output as bytes.
 
         A failure raises the `CapsidError` of its category.
         """
-        import subprocess
-
-        result = subprocess.run(
-            self._argv(argv),
-            capture_output=True,
-            timeout=timeout,
-            check=False,
-            env=self._env(),
-        )
+        result = self._run(argv, timeout, capture_output=True)
         if result.returncode != 0:
             raise cli_failure(result.stderr.decode(errors="replace"), result.returncode)
         return result.stdout
@@ -162,14 +168,7 @@ class Cli:
         """
         import subprocess
 
-        result = subprocess.run(
-            self._argv(argv),
-            stdout=None,
-            stderr=subprocess.PIPE,
-            timeout=timeout,
-            check=False,
-            env=self._env(),
-        )
+        result = self._run(argv, timeout, stderr=subprocess.PIPE)
         return result.returncode, result.stderr.decode(errors="replace")
 
     def events(

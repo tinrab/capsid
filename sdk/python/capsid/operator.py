@@ -24,7 +24,6 @@ twice as long each time, up to five minutes.
 """
 
 import concurrent.futures
-import http.client
 import sys
 import threading
 import time
@@ -79,6 +78,15 @@ def _run(
     found = {"status": None, "removing_since": None, "finalizers": [], **found}
     ctx = Context()
     again = reconcile(found, ctx)
+    try:
+        _write(client, kind, found, ctx)
+    except NotFound:
+        # The object went while `reconcile` ran.
+        return None
+    return again
+
+
+def _write(client: Client, kind: str, found: dict[str, Any], ctx: Context) -> None:
     path = f"/kinds/{urllib.parse.quote(kind)}/objects/{found['id']}"
     if ctx._set_status and ctx._status != found.get("status"):
         body = {"status": ctx._status, "if_revision": found["revision"]}
@@ -88,7 +96,6 @@ def _run(
     changes += [(name, False) for name in ctx._release if name in held]
     for name, hold in changes:
         client.call("POST", path + "/finalizer", body={"name": name, "held": hold})
-    return again
 
 
 def operator(
@@ -118,9 +125,6 @@ def operator(
                 del busy[key]
                 try:
                     again = future.result()
-                except NotFound:
-                    # The object went while `reconcile` ran.
-                    continue
                 except Exception as error:
                     print(
                         f"capsid: reconciling {kind}/{found['name']} failed: {error}",
@@ -143,7 +147,7 @@ def operator(
                 claim["after"] = after
             try:
                 work = client.call("POST", path, body=claim)
-            except (CapsidError, OSError, http.client.HTTPException) as error:
+            except (CapsidError, OSError) as error:
                 if not stop.is_set():
                     print(
                         f"capsid: asking for the objects of kind {kind} failed: {error}",

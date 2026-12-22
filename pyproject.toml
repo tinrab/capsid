@@ -1,6 +1,6 @@
 [tool.ruff]
 required-version = "==0.17.0"
-target-version = "py311"
+target-version = "py312"
 line-length = 88
 # Python only: Ruff 0.17 also formats Markdown, which oxfmt formats instead.
 include = ["*.py", "**/pyproject.toml"]

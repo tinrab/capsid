@@ -52,6 +52,13 @@ pub(crate) struct ExecArgs {
     #[arg(long, value_name = "REQUEST_ID", conflicts_with_all = ["interactive", "tty", "bundles"])]
     attach: Option<RequestId>,
 
+    #[arg(
+        long,
+        requires = "attach",
+        help = "Send the attached command this signal, such as 15 for SIGTERM"
+    )]
+    signal: Option<i32>,
+
     #[arg(short = 'w', long = "workdir")]
     working_directory: Option<String>,
 
@@ -127,7 +134,9 @@ pub(crate) async fn run(args: ExecArgs, client: &Client, output: Output) -> Resu
             attempt: args.attempt.unwrap_or(instance.attempt),
             request,
         };
-        let terminal = Terminal::prepare(false, false)?.sink(Sink::of(output));
+        let terminal = Terminal::prepare(false, false)?
+            .sink(Sink::of(output))
+            .signal(args.signal);
         return reattach(client, &selected, terminal, args.output_offset).await;
     }
 

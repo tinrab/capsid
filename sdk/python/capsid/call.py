@@ -5,7 +5,6 @@ sandbox through its local Capsid socket.
 """
 
 import base64
-import http.client
 import os
 import time
 import uuid
@@ -76,7 +75,7 @@ class Notices:
     def _reason(self):
         try:
             found = self.client.call("GET", f"/functions/{self.function}")
-        except (CapsidError, OSError, http.client.HTTPException):
+        except (CapsidError, OSError):
             return None
         if not found["counts"]["queued"]:
             return None
@@ -111,7 +110,7 @@ def request(client: guest.Client, method: str, path: str, body: Any = None) -> A
         except CapsidError as error:
             if error.status not in PASSING or time.monotonic() > deadline:
                 raise
-        except (OSError, http.client.HTTPException):
+        except OSError:
             if time.monotonic() > deadline:
                 raise
         time.sleep(RETRY_INTERVAL)

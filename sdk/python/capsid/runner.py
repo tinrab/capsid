@@ -13,7 +13,6 @@ that don't end in time go back to the queue, for another sandbox.
 
 import base64
 import contextvars
-import http.client
 import importlib
 import io
 import json
@@ -31,6 +30,7 @@ from pathlib import Path
 from capsid import cls as classes
 from capsid import guest, remote, steps
 from capsid.errors import CapsidError
+from capsid.loop import Loop
 
 # The script that defined a function is loaded under this name, so its
 # `if __name__ == "__main__":` block, which usually starts the calls, stays off.
@@ -93,7 +93,7 @@ def _request(path, body, seconds, until=lambda: None, method="POST"):
             if error.status < 500:
                 raise
             failure = error
-        except (OSError, http.client.HTTPException) as error:
+        except OSError as error:
             failure = error
         ends = [at for at in (deadline, until()) if at is not None]
         if ends and time.monotonic() > min(ends):
@@ -283,12 +283,6 @@ class _Alarm:
         self.timer.cancel()
 
 
-async def _within(attempt, coroutine):
-    """Run a call's coroutine in the shared loop, where its steps find the call."""
-    steps._attempt.set(attempt)
-    return await coroutine
-
-
 def _wait(future, deadline):
     """Wait for a coroutine. An exception can't reach a thread that waits for a lock."""
     from concurrent import futures
@@ -384,7 +378,7 @@ def _pause():
 class Runner:
     def __init__(self):
         self.grace = float(os.environ.get("CAPSID_STOP_GRACE", "10"))
-        self.loop = None
+        self.loop = Loop()
         self.object = None
         # When a sandbox that stops gives back its calls.
         self.hand_back_at = None
@@ -412,17 +406,7 @@ class Runner:
         for name in classes.members(self.function, role):
             result = getattr(self.object, name)()
             if hasattr(result, "__await__"):
-                self._submit(result).result()
-
-    def _submit(self, coroutine):
-        """Run a coroutine in the event loop that every call of the sandbox shares."""
-        import asyncio
-
-        with self.lock:
-            if self.loop is None:
-                self.loop = asyncio.new_event_loop()
-                threading.Thread(target=self.loop.run_forever, daemon=True).start()
-        return asyncio.run_coroutine_threadsafe(coroutine, self.loop)
+                self.loop.submit(result).result()
 
     def _target(self, method):
         if self.object is None:
@@ -487,7 +471,7 @@ class Runner:
             return await anext(generator)
 
         while True:
-            future = self._submit(following())
+            future = self.loop.submit(following())
             _wait(future, deadline)
             try:
                 yield future.result()
@@ -522,7 +506,7 @@ class Runner:
                 args, kwargs, method = _arguments(format, data, self.script)
                 value = self._target(method)(*args, **kwargs)
                 if hasattr(value, "__await__"):
-                    future = self._submit(_within(attempt, value))
+                    future = self.loop.submit(value)
                     _wait(future, deadline)
                     value = future.result()
                 value = self._drain(work, value, deadline)
@@ -567,7 +551,7 @@ class Runner:
         self.succeeded = verdict == "returned"
         try:
             self.report(call, verdict, payload, REPORT_SECONDS)
-        except (CapsidError, OSError, http.client.HTTPException):
+        except (CapsidError, OSError):
             # A call without a report goes to another sandbox.
             if self.hand_back_at is None:
                 raise
@@ -603,7 +587,7 @@ class Runner:
         for call in left:
             try:
                 self.report(call, "handed_back", None, HAND_BACK_SECONDS / 2)
-            except (CapsidError, OSError, http.client.HTTPException):
+            except (CapsidError, OSError):
                 # It goes back to the queue when the sandbox is gone.
                 break
         self._hooks("exit")
@@ -695,7 +679,7 @@ class _Batches:
             raise _Mixed
         values = self.runner._target(method)(items)
         if hasattr(values, "__await__"):
-            values = self.runner._submit(values).result()
+            values = self.runner.loop.submit(values).result()
         values = list(values)
         if len(values) != len(items):
             raise ValueError(

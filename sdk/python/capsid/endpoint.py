@@ -2,7 +2,6 @@
 
 import contextlib
 import functools
-import json
 import time
 
 from capsid.options import (
@@ -11,6 +10,7 @@ from capsid.options import (
     DEPLOY_TIMEOUT,
     STOP_TIMEOUT,
     _deployed_name,
+    _document,
 )
 
 # Nothing is at the address yet, or the edge knows of no replica yet.
@@ -34,13 +34,13 @@ class Endpoint:
     @property
     def workload(self):
         """The name of the service and of the route."""
-        return _deployed_name(self.app.name, self.__name__)
+        return _deployed_name(self.app.name, self.__name__, self.app._run)
 
     def _deploy(self):
         import tempfile
 
         with tempfile.NamedTemporaryFile(
-            "w", prefix="capsid-endpoint-", suffix=".toml"
+            "w", encoding="utf-8", prefix="capsid-endpoint-", suffix=".toml"
         ) as file:
             file.write(self._definition())
             file.flush()
@@ -118,15 +118,4 @@ class Endpoint:
                     "concurrency_per_replica": serving.concurrency,
                 },
             }
-        return "".join(f"{key} = {_toml(value)}\n" for key, value in launch.items())
-
-
-def _toml(value):
-    """A value in TOML, with tables inline."""
-    if isinstance(value, dict):
-        entries = (f"{json.dumps(key)} = {_toml(item)}" for key, item in value.items())
-        return "{ " + ", ".join(entries) + " }"
-    if isinstance(value, list):
-        return "[" + ", ".join(map(_toml, value)) + "]"
-    # JSON's strings, whole numbers, and booleans read the same in TOML.
-    return json.dumps(value)
+        return _document(launch)

@@ -440,18 +440,32 @@ class App:
     @classmethod
     def lookup(cls, name: str, *, cli: "Cli | None" = None) -> dict[str, str]:
         """The URLs of a deployed app's web endpoints, by function name."""
+        from capsid.errors import NotFound
         from capsid.host import Cli
 
         cli = cli or Cli.default()
         prefix = _deployed_name(name, "") + "-"
         urls = {}
         for route in cli.json("route", "ls"):
+            target = route["spec"]["target"]
             if (
-                route["spec"]["target"]["kind"] == "service"
-                and route["name"].startswith(prefix)
-                and route.get("url")
+                target["kind"] != "service"
+                or not route["name"].startswith(prefix)
+                or not route.get("url")
             ):
-                urls[route["name"][len(prefix) :]] = route["url"]
+                continue
+            # An app `site-admin`, and a temporary app `site`, match the prefix too.
+            try:
+                service = cli.json("workload", "inspect", target["service"])
+            except NotFound:
+                continue
+            environment = service["revision"]["spec"].get("environment", {})
+            if (
+                environment.get("CAPSID_APP") == name
+                and "CAPSID_RUN" not in environment
+            ):
+                _, _, function = environment["CAPSID_FUNCTION"].partition(":")
+                urls[function] = route["url"]
         return urls
 
     @contextlib.contextmanager

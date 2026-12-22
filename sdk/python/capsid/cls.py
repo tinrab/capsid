@@ -220,11 +220,10 @@ class Class:
 
     @property
     def _cli(self) -> "Cli | None":
-        if call.in_sandbox():
-            return None
         if self.app is None:
             return self._found[1]
-        return self.app.cli
+        # The sandbox imports the app's module, whose `Cli` is for the host.
+        return None if call.in_sandbox() else self.app.cli
 
 
 def given() -> dict[str, str]:

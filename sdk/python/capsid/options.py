@@ -1,6 +1,7 @@
 """How an app's functions map onto Capsid: their options, the paths that the host
 and the sandbox share, and the names that the cluster has for them."""
 
+import json
 import re
 import sys
 from typing import Any, NamedTuple
@@ -108,6 +109,23 @@ def _deployed_name(app, function, run=None, limit=MAX_NAME):
     if run is None:
         return stem[:limit].rstrip("-")
     return f"{stem[: limit - 1 - len(run)].rstrip('-')}-{run}"
+
+
+def _toml(value):
+    """A value in TOML, with tables inline."""
+    if isinstance(value, dict):
+        entries = (f"{_toml(key)} = {_toml(item)}" for key, item in value.items())
+        return "{ " + ", ".join(entries) + " }"
+    if isinstance(value, list):
+        return "[" + ", ".join(map(_toml, value)) + "]"
+    # JSON's strings, whole numbers, and booleans read the same in TOML, short
+    # of the surrogate pairs that escape a character past U+FFFF.
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _document(table):
+    """The lines of a TOML table."""
+    return "".join(f"{key} = {_toml(value)}\n" for key, value in table.items())
 
 
 class Serving(NamedTuple):

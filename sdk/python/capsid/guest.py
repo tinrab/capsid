@@ -23,6 +23,7 @@ are needed.
 """
 
 import base64
+import contextlib
 import http.client
 import json
 import math
@@ -51,7 +52,30 @@ def _milliseconds(seconds):
     return round(seconds * 1000)
 
 
-class _UnixConnection(http.client.HTTPConnection):
+@contextlib.contextmanager
+def _unbroken():
+    """A reply that is cut short or isn't HTTP fails as the connection does."""
+    try:
+        yield
+    except http.client.HTTPException as error:
+        raise ConnectionError(f"the reply broke off: {error!r}") from error
+
+
+class _Response(http.client.HTTPResponse):
+    def read(self, amt=None):
+        with _unbroken():
+            data = super().read(amt)
+        # Pieces of a body that ends early read as if it were whole.
+        if amt and not data and self.length:
+            raise ConnectionError(f"the reply broke off {self.length} bytes early")
+        return data
+
+
+class _Connection(http.client.HTTPConnection):
+    response_class = _Response
+
+
+class _UnixConnection(_Connection):
     def __init__(self, path, timeout):
         super().__init__("capsid", timeout=timeout)
         self.path = path
@@ -84,7 +108,7 @@ class Client:
     def _connection(self):
         if not self._fallback or os.path.exists(self.socket_path):
             return _UnixConnection(self.socket_path, self.timeout)
-        return http.client.HTTPConnection(*LOOPBACK, timeout=self.timeout)
+        return _Connection(*LOOPBACK, timeout=self.timeout)
 
     def call(
         self,
@@ -126,8 +150,9 @@ class Client:
             headers.setdefault("content-type", "application/octet-stream")
         connection = self._connection()
         try:
-            connection.request(method, target, body=payload, headers=headers)
-            response = connection.getresponse()
+            with _unbroken():
+                connection.request(method, target, body=payload, headers=headers)
+                response = connection.getresponse()
             data = response.read()
         finally:
             connection.close()
@@ -148,8 +173,9 @@ class Client:
             target += "?" + urllib.parse.urlencode(query)
         connection = self._connection()
         try:
-            connection.request(method, target, headers=dict(headers or {}))
-            response = connection.getresponse()
+            with _unbroken():
+                connection.request(method, target, headers=dict(headers or {}))
+                response = connection.getresponse()
             if not 200 <= response.status < 300:
                 raise (failure or from_body)(response.read(), response.status)
         except BaseException:

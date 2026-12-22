@@ -48,8 +48,8 @@ def _current() -> _Attempt:
     attempt = _attempt.get()
     if attempt is None:
         raise RuntimeError(
-            "steps, sleeps, and messages belong to a call of a function, "
-            "in a function that takes one call at a time and no batches"
+            "steps, sleeps, and messages belong to a call of a function "
+            "that takes no batches"
         )
     return attempt
 

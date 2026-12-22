@@ -5,6 +5,7 @@ description: The functions and classes of the capsid Python package, for running
 
 The `capsid` package does three things: it runs Python functions in sandboxes, it controls single sandboxes, and it talks to the [guest API](/docs/reference/guest-api) from inside one.
 
+It needs Python 3.12 or later, and no other package.
 Outside a sandbox, it uses the `capsid` command, so that has to be installed and able to reach a daemon.
 Calls of functions, objects of kinds, and `Cli().events()` go over the daemon's API, through one `capsid api` process.
 Inside a sandbox, the same code reaches that API through the [guest API](/docs/reference/guest-api#the-project-api) instead, as the sandbox's workload with the [roles granted to it](/docs/reference/roles#workloads); the rest of the host calls still need the `capsid` command.
@@ -100,7 +101,7 @@ The function can then be called in these ways:
 `f.deployed_name` is its name in `capsid function ls`.
 Arguments and results can have up to 100 MiB each.
 
-`Function.lookup(app, name)` finds a function that's deployed.
+`Function.lookup(app, name)` finds a function that's deployed, and takes a [`cli`](#connection-and-errors) for one of another daemon or project.
 It has `remote`, `spawn`, and `map`.
 
 #### Streams
@@ -324,7 +325,7 @@ In the object:
 
 Each storage call is one transaction, answered once a majority of the key's three replicas hold its writes.
 `__init__` gets no arguments and runs when the sandbox starts.
-A method can be `async`.
+A method can be `async`, and what it keeps on `self`, such as a client, works in later calls, since they share one event loop.
 A key has one alarm, and a sandbox that stopped starts for it.
 An `alarm` that raises is tried again after 2 seconds, then 4, and so on, 6 attempts in all.
 
@@ -539,6 +540,7 @@ Pass your own `request_id` to retry from another process, such as a restarted sa
 A wrong `expect_next` or a stale epoch raises `Conflict`, with the ledger's `next` and `epoch` in its `details`.
 
 `Replica(ledger, state, snapshot_every=1000, claim=True, interval=1.0)` follows the ledger into a state, and claims the ledger when no one holds it.
+A failure, such as one that the state raises, is printed on standard error and tried again after `interval` seconds.
 The state is any object with four methods, so the replica knows nothing of how it stores its data:
 
 | Method              | Does                                                                                                                                                        |
@@ -550,14 +552,14 @@ The state is any object with four methods, so the replica knows nothing of how i
 
 `apply` gets claims and releases too, which carry no data; it records their index like any other.
 
-| Method of `Replica`             | Does                                                                                                      |
-| ------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `start()`, `close()`, or `with` | Follows, claims, and answers lifecycle events in threads; `close()` and SIGTERM release the claim         |
-| `propose(*entries)`             | Appends as the holder and returns the last entry's index once the state has applied it                    |
-| `with replica.writing() as w:`  | Holds the replica as its holder, caught up, so `w.append(...)` appends right after the state's last entry |
-| `wait_for(index)`               | Waits until the state has applied `index`, such as one a client got back from a write                     |
-| `barrier()`                     | Waits until the state holds every entry acknowledged before the call                                      |
-| `holding`                       | Whether this replica holds the claim                                                                      |
+| Method of `Replica`             | Does                                                                                                                            |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `start()`, `close()`, or `with` | Follows, claims, and answers lifecycle events in threads; `close()` and SIGTERM release the claim                               |
+| `propose(*entries)`             | Appends as the holder and returns the last entry's index once the state has applied it                                          |
+| `with replica.writing() as w:`  | Holds the replica as its holder, caught up, so each `w.append(...)` goes right after the state's last entry and the block's own |
+| `wait_for(index)`               | Waits until the state has applied `index`, such as one a client got back from a write                                           |
+| `barrier()`                     | Waits until the state holds every entry acknowledged before the call                                                            |
+| `holding`                       | Whether this replica holds the claim                                                                                            |
 
 A write on a replica that doesn't hold the claim raises `NotHolder`, with the ledger's `holder`; a server forwards it to the private network's [holder name](/docs/guides/connect-services#reach-the-replica-that-writes).
 The holder stores a snapshot every `snapshot_every` entries and trims the ledger to the oldest snapshot it keeps.

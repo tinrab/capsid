@@ -9,6 +9,7 @@ import base64
 import json
 import os
 import posixpath
+import signal
 import sys
 import time
 import urllib.parse
@@ -17,7 +18,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any, Self
 
 from capsid.dataset import Dataset
-from capsid.errors import CapsidError, NotFound
+from capsid.errors import CapsidError, NotFound, TimedOut
 from capsid.host import Cli, cli_failure
 
 # The main process waits until it is stopped, with any image's /bin/sh.
@@ -116,7 +117,7 @@ class Files:
         offset = 0
         if append:
             try:
-                offset = self.stat(path)["size"]
+                offset = self.stat(path, follow=True)["size"]
             except NotFound:
                 pass
         start = 0
@@ -202,18 +203,19 @@ class Process:
 
     def wait(self, timeout: float | None = None, stream: bool = False) -> int | None:
         """Wait for a spawned command, collect its output, and return its status."""
-        if self.returncode is None and self.signal is None:
-            self.sandbox._run_exec(
-                self, ["--attach", self.request], None, timeout, stream
-            )
+        if self.returncode is None:
+            self.sandbox._run_exec(self, self._attached(), None, timeout, stream)
         return self.returncode
 
     def kill(self) -> int | None:
         """Send SIGTERM to the command and wait for it to exit."""
-        self.sandbox._run_exec(
-            self, ["--attach", self.request], None, 0, False, terminate=True
-        )
+        if self.returncode is None:
+            arguments = [*self._attached(), "--signal", signal.SIGTERM.value]
+            self.sandbox._run_exec(self, arguments, None, None, False)
         return self.returncode
+
+    def _attached(self):
+        return [self.sandbox.name, "--attach", self.request]
 
     def _record(self, event, stream):
         kind = event["kind"]
@@ -371,8 +373,6 @@ class Sandbox:
         `network`, it provides the `provide` services and calls the `allow`
         ones, each as `SERVICE:PORT`.
         """
-        import subprocess
-
         cli = cli or Cli.default()
         name = name or f"sandbox-{uuid.uuid4().hex[:12]}"
         request = str(uuid.uuid4())
@@ -417,8 +417,8 @@ class Sandbox:
         command += [image, "--", "-c", IDLE]
         try:
             cli.output(*command, timeout=START_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            raise SandboxError(_give_up(cli, name, request)) from None
+        except TimedOut as error:
+            raise SandboxError(_give_up(cli, name, request)) from error
         sandbox = cls(cli, name, workdir)
         sandbox._wait_running()
         return sandbox
@@ -598,7 +598,7 @@ class Sandbox:
     def _observed(self):
         try:
             return self.inspect()["observed"]["kind"]
-        except CapsidError:
+        except NotFound:
             return None
 
     def _wait_running(self, timeout=START_TIMEOUT):
@@ -618,15 +618,14 @@ class Sandbox:
                 )
             time.sleep(POLL_SECONDS)
 
-    def _run_exec(self, process, arguments, input, timeout, stream, terminate=False):
+    def _run_exec(self, process, arguments, input, timeout, stream):
         import subprocess
 
-        if arguments[:1] == ["--attach"]:
-            argv = self.cli._argv(["exec", *arguments, self.name])
-        else:
-            argv = self.cli._argv(["exec", *arguments])
+        # An attached command sends its output from the start again.
+        process.stdout = process.stderr = b""
+        process.gaps = 0
         child = subprocess.Popen(
-            argv,
+            self.cli._argv(["exec", *arguments]),
             stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -642,11 +641,6 @@ class Sandbox:
                     child.stdin.close()
 
             threading.Thread(target=feed, daemon=True).start()
-        if terminate:
-            # Give the CLI a moment to attach before it forwards the signal.
-            time.sleep(0.5)
-            child.terminate()
-
         timer = None
         timed_out = []
         if timeout:

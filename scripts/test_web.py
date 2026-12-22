@@ -251,12 +251,12 @@ def main():
             assert result.returncode == 0, result.stderr[-4000:]
             return json.loads(result.stdout.strip().splitlines()[-1])
 
-        def workloads():
-            return [
-                workload["name"]
+        def served():
+            return any(
+                workload["name"].startswith("site-serve")
                 for workload in session.json("workload", "ls")
                 if workload["state"]["kind"] == "active"
-            ]
+            )
 
         session.start()
         session.command("pull", args.image, timeout=900)
@@ -276,7 +276,7 @@ def main():
                 ran["packaged"]["version"] == "1.17.0"
                 and ran["packaged"]["instance"] not in ran["replicas"],
             )
-            session.wait(lambda: "site-serve" not in workloads(), 120)
+            session.wait(lambda: not served(), 120)
             report.check("the service is gone after app.run() exits")
             report.succeed()
             return
@@ -305,7 +305,7 @@ def main():
             "the endpoint answers after one replica stops",
             all(version == "v1" for version in ran["after"][-10:]),
         )
-        session.wait(lambda: "site-serve" not in workloads(), 120)
+        session.wait(lambda: not served(), 120)
         report.check("the service is gone after app.run() exits")
 
         deployed = script("deploy", DEPLOY)

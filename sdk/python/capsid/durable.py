@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any
 
 from capsid import guest
 from capsid.errors import CapsidError, from_body
+from capsid.loop import Loop
 from capsid.remote import RemoteError
 
 if TYPE_CHECKING:
@@ -277,7 +278,6 @@ class DurableClass:
 
 def _wait_for_storage():
     """The guest agent loads the key's database from its replicas as the sandbox starts."""
-    import http.client
     import time
 
     deadline = time.monotonic() + STORAGE_WAIT_SECONDS
@@ -288,7 +288,7 @@ def _wait_for_storage():
         except CapsidError as error:
             if error.status != 503 or time.monotonic() > deadline:
                 raise
-        except (OSError, http.client.HTTPException):
+        except OSError:
             if time.monotonic() > deadline:
                 raise
         time.sleep(0.2)
@@ -306,13 +306,12 @@ def serve(cls: type) -> None:
     made.storage = storage
     made.__init__()
     turn = threading.Lock()
+    loop = Loop()
 
     def run(method, args):
-        import asyncio
-
         value = getattr(made, method)(*args)
         if hasattr(value, "__await__"):
-            value = asyncio.run(value)
+            value = loop.submit(value).result()
         return value
 
     class Handler(http.server.BaseHTTPRequestHandler):

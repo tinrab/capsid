@@ -89,6 +89,18 @@ class ReplicaTest(unittest.TestCase):
         writer = refused.exception.holder["writer"]
         self.assertEqual(writer["instance"], holder.me["instance"])
 
+    def test_a_writer_appends_several_times_before_the_state_applies_any(self):
+        ledgers = FakeLedgers(["kv"])
+        replica = self.replica(ledgers, "a")
+        wait(lambda: replica.holding)
+        with replica.writing() as writer:
+            first = writer.append(put("x", "1"), put("y", "1"))
+            second = writer.append(put("x", "2"))
+        self.assertEqual(second.start, first.end + 1)
+        self.assertTrue(replica.holding)
+        replica.wait_for(second.end)
+        self.assertEqual(replica.state.items, {"x": "2", "y": "1"})
+
     def test_a_snapshot_trims_the_ledger_and_an_empty_replica_starts_from_it(self):
         ledgers = FakeLedgers(["kv"])
         holder = self.replica(ledgers, "a", snapshot_every=5)
