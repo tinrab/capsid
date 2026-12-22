@@ -219,13 +219,10 @@ fn test_a_release_is_placed_once_under_its_version() -> Result {
     let source = TempDir::new()?;
     let releases = TempDir::new()?;
     let release = unpacked(source.path())?;
-    let placed = release::place(source.path(), &release, releases.path())?;
-    assert_eq!(placed, releases.path().join(VERSION));
-    assert_eq!(release::open(&placed)?, release);
-    assert_eq!(
-        release::place(source.path(), &release, releases.path())?,
-        placed
-    );
+    for _ in 0..2 {
+        release::place(source.path(), &release, releases.path())?;
+        assert_eq!(release::open(&releases.path().join(VERSION))?, release);
+    }
     Ok(())
 }
 
@@ -317,10 +314,6 @@ fn test_a_host_record_reads_back_and_refuses_another_schema() -> Result {
     let record = HostRecord::create(VERSION, &worker(), Some(NodeId::new()));
     let bytes = serde_json::to_vec(&record)?;
     assert_eq!(HostRecord::parse(&bytes)?, record);
-    assert_eq!(
-        record.unit_digest,
-        ContentDigest::of(worker().unit().as_bytes())
-    );
     let mut other = serde_json::to_value(&record)?;
     other["schema_version"] = serde_json::json!(record.schema_version + 1);
     assert!(HostRecord::parse(&serde_json::to_vec(&other)?).is_err());

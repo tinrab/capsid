@@ -20,7 +20,6 @@ use crate::{
     cluster_up::{
         Hosts, SshConfig,
         cluster::{self, Controllers},
-        host::Remote,
     },
     install::{layout::COMMAND_LINK, unit::unit_name},
     output::Output,
@@ -110,13 +109,9 @@ pub(crate) async fn down(args: DownArgs, output: Output) -> Result<ExitCode> {
 async fn stop(hosts: &Hosts, role: HostRole, purge: bool) -> Result<()> {
     try_join_all(
         hosts
-            .file
-            .hosts
-            .iter()
-            .zip(&hosts.remotes)
-            .zip(&hosts.probes)
-            .filter(|((host, _), probe)| host.role == role && probe.current.is_some())
-            .map(|((_, remote), probe)| async move {
+            .each()
+            .filter(|(host, _, probe)| host.role == role && probe.current.is_some())
+            .map(|(_, remote, probe)| async move {
                 if purge {
                     remote.run(&UNINSTALL).await?;
                 } else if probe.unit_digest.is_some() {
@@ -133,32 +128,27 @@ async fn stop(hosts: &Hosts, role: HostRole, purge: bool) -> Result<()> {
 
 // Takes one host out of a cluster that runs on.
 async fn remove(hosts: &Hosts, name: &str, timeout: Duration, output: Output) -> Result<()> {
-    let index = hosts
-        .file
-        .hosts
-        .iter()
-        .position(|host| host.name.as_str() == name)
+    let (host, remote, probe) = hosts
+        .each()
+        .find(|(host, _, _)| host.name.as_str() == name)
         .ok_or_else(|| Error::not_found(format!("the file has no host {name}")))?;
-    let host = &hosts.file.hosts[index];
-    let remote = &hosts.remotes[index];
-    let probe = &hosts.probes[index];
-    let mut controllers = Controllers::default();
-    for ((host, remote), probe) in hosts
-        .file
-        .hosts
-        .iter()
-        .zip(&hosts.remotes)
-        .zip(&hosts.probes)
-    {
-        if host.role == HostRole::Controller && probe.joined == Some(HostRole::Controller) {
-            controllers.add(remote)?;
+    let Some(role) = probe.joined else {
+        // It never joined, or a run before this one took it out.
+        if probe.current.is_some() {
+            remote.run(&UNINSTALL).await?;
         }
+        return Ok(());
+    };
+    if role != host.role {
+        return Err(Error::conflict(format!(
+            "{name} is a {role}, and the file says {}; put its role back in the file first",
+            host.role
+        )));
     }
 
-    match probe.joined {
-        // It never joined, or a run before this one took it out.
-        None => {}
-        Some(HostRole::Worker) => {
+    let mut controllers = hosts.controllers()?;
+    match role {
+        HostRole::Worker => {
             let node = probe
                 .record
                 .as_ref()
@@ -174,10 +164,9 @@ async fn remove(hosts: &Hosts, name: &str, timeout: Duration, output: Output) ->
             drain(&leader, node, timeout).await?;
             remote.run(&UNINSTALL).await?;
             forget(&leader, node).await?;
-            return Ok(());
         }
-        Some(HostRole::Controller) => {
-            let status = controllers.member(name).await?;
+        HostRole::Controller => {
+            let status = controllers.status(name).await?;
             if status.voters == [status.member] {
                 return Err(Error::conflict(format!(
                     "{name} is the cluster's only controller; capsid cluster down FILE --purge --yes removes the cluster"
@@ -191,27 +180,22 @@ async fn remove(hosts: &Hosts, name: &str, timeout: Duration, output: Output) ->
             }
 
             output.progress(format_args!("removing {name} from the controllers"));
-            remove_member(&mut controllers, remote, status.member).await?;
+            remove_member(&mut controllers, name, status.member).await?;
             remote.run(&UNINSTALL).await?;
             if host.worker {
                 forget(&controllers.leader().await?, node).await?;
             }
-            return Ok(());
         }
-    }
-
-    if probe.current.is_some() {
-        remote.run(&UNINSTALL).await?;
     }
     Ok(())
 }
 
 // A leader that removes itself steps down halfway, so the request goes to the
 // next leader once more, which finishes it.
-async fn remove_member(controllers: &mut Controllers, remote: &Remote, member: u64) -> Result<()> {
+async fn remove_member(controllers: &mut Controllers, name: &str, member: u64) -> Result<()> {
     let path = route::cluster_controller_remove(member);
     let first: ClientResult<ControllerStatus> = controllers.leader().await?.post_empty(&path).await;
-    controllers.remove(&remote.name);
+    controllers.remove(name);
     if first.is_err() {
         let _: ControllerStatus = controllers.leader().await?.post_empty(&path).await?;
     }

@@ -7,13 +7,13 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use capsid_core::units::GIB;
+use capsid_core::{IgnoreNotFound as _, units::GIB};
 use capsid_error::{Error, Result};
 use capsid_model::release::{CAPSID, FormatChange, OtherRelease, RELEASE_FILE, Release};
 use capsid_protocol::ContentDigest;
 use rustix::fs::syncfs;
 use ruzstd::decoding::StreamingDecoder;
-use tar::EntryType;
+use tar::{Archive, EntryType};
 use tempfile::{Builder, TempDir};
 
 use crate::install::layout::{COMMAND_LINK, CURRENT, CURRENT_CAPSID, RELEASES};
@@ -102,15 +102,11 @@ fn walk(root: &Path, directory: &Path, found: &mut BTreeSet<String>) -> Result<(
 }
 
 // Copies the release at `source` under `releases`, unless it is there
-// already, and returns where it is.
-pub(crate) fn place(source: &Path, release: &Release, releases: &Path) -> Result<PathBuf> {
+// already.
+pub(crate) fn place(source: &Path, release: &Release, releases: &Path) -> Result<()> {
     let target = releases.join(&release.version);
-    if source == target {
-        return Ok(target);
-    }
-
-    if installed(&target, release)? {
-        return Ok(target);
+    if source == target || installed(&target, release)? {
+        return Ok(());
     }
 
     let staging = staging(releases)?;
@@ -126,17 +122,14 @@ pub(crate) fn place(source: &Path, release: &Release, releases: &Path) -> Result
 
     fs::copy(source.join(RELEASE_FILE), staging.path().join(RELEASE_FILE))?;
     set_mode(&staging.path().join(RELEASE_FILE), false)?;
-    settle(staging, &target, releases)?;
-    Ok(target)
+    settle(staging, &target, releases)
 }
 
 // Unpacks the compressed archive that `cluster up` sends on standard input
 // under `releases`, and checks it before it keeps it.
 pub(crate) fn receive(source: impl Read, releases: &Path) -> Result<Release> {
     let staging = staging(releases)?;
-    let decoder = StreamingDecoder::new(source)
-        .map_err(|error| Error::invalid("the release is not zstd").with_source(error))?;
-    let mut archive = tar::Archive::new(decoder);
+    let mut archive = decompress(source)?;
     let mut total: u64 = 0;
     for (index, entry) in archive.entries()?.enumerate() {
         if index >= MAX_ENTRIES {
@@ -189,9 +182,7 @@ pub(crate) fn receive(source: impl Read, releases: &Path) -> Result<Release> {
 // The release in an archive and its `capsid`, which a host runs to receive
 // the rest.
 pub(crate) fn program(archive: impl Read) -> Result<(Release, Vec<u8>)> {
-    let decoder = StreamingDecoder::new(archive)
-        .map_err(|error| Error::invalid("the release is not zstd").with_source(error))?;
-    let mut archive = tar::Archive::new(decoder);
+    let mut archive = decompress(archive)?;
     let mut release: Option<Release> = None;
     let mut program = Vec::new();
     for entry in archive.entries()? {
@@ -217,6 +208,12 @@ pub(crate) fn program(archive: impl Read) -> Result<(Release, Vec<u8>)> {
         )));
     }
     Ok((release, program))
+}
+
+fn decompress(archive: impl Read) -> Result<Archive<impl Read>> {
+    let decoder = StreamingDecoder::new(archive)
+        .map_err(|error| Error::invalid("the release is not zstd").with_source(error))?;
+    Ok(Archive::new(decoder))
 }
 
 // A path of the archive without its top directory, `capsid-VERSION`, or
@@ -291,11 +288,7 @@ fn replace_link(target: &Path, link: &Path) -> Result<()> {
     }
 
     let partial = link.with_extension("partial");
-    match fs::remove_file(&partial) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
-        _ => {}
-    }
-
+    fs::remove_file(&partial).ignore_not_found()?;
     symlink(target, &partial)?;
     fs::rename(&partial, link)?;
     Ok(())
@@ -356,11 +349,9 @@ fn programs() -> Result<BTreeSet<PathBuf>> {
 
 // The version `/opt/capsid/current` points at.
 pub(crate) fn current() -> Result<Option<String>> {
-    match fs::read_link(CURRENT) {
-        Ok(target) => Ok(target
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
-    }
+    let target = fs::read_link(CURRENT).ignore_not_found()?;
+    Ok(target
+        .as_deref()
+        .and_then(Path::file_name)
+        .map(|name| name.to_string_lossy().into_owned()))
 }

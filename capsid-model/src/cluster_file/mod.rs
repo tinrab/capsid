@@ -220,10 +220,6 @@ impl ClusterFile {
         Ok(file)
     }
 
-    pub fn host(&self, name: &str) -> Option<&Host> {
-        self.hosts.iter().find(|host| host.name.as_str() == name)
-    }
-
     pub fn controllers(&self) -> impl Iterator<Item = &Host> {
         self.hosts
             .iter()

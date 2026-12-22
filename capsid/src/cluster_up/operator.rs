@@ -20,20 +20,19 @@ const CLUSTER: &str = "cluster";
 pub(crate) async fn keep_context(file: &ClusterFile, leader: &Client) -> Result<bool> {
     let name = file.name.as_str();
     let kept = context::credentials_of(name)?;
-    let bearer = kept.as_ref().and_then(|kept| kept.token.clone());
-    let credentials = match bearer {
-        Some(bearer) => {
-            let wanted = credentials(file, leader, bearer).await?;
-            match works(leader, &wanted).await {
-                Ok(true) if kept.as_ref() == Some(&wanted) => return Ok(false),
-                Ok(true) => wanted,
-                Ok(false) => credentials(file, leader, create_token(leader).await?).await?,
-                Err(error) => return Err(error),
+    if let Some(bearer) = kept.as_ref().and_then(|kept| kept.token.clone()) {
+        let wanted = credentials(file, leader, bearer).await?;
+        if works(leader, &wanted).await? {
+            let changed = kept.as_ref() != Some(&wanted);
+            if changed {
+                context::keep(name, &wanted)?;
             }
+            return Ok(changed);
         }
-        None => credentials(file, leader, create_token(leader).await?).await?,
-    };
-    context::keep(name, &credentials)?;
+    }
+
+    let bearer = create_token(leader).await?;
+    context::keep(name, &credentials(file, leader, bearer).await?)?;
     Ok(true)
 }
 
@@ -80,9 +79,7 @@ async fn works(leader: &Client, credentials: &Credentials) -> Result<bool> {
     let answer: ClientResult<Whoami> = Client::https(&direct)?.get(route::WHOAMI).await;
     // The operator's machine may not reach the controllers' addresses, which
     // says nothing about the token.
-    Ok(answer
+    Ok(!answer
         .map_err(Error::from)
-        .err()
-        .map(|error| error.category())
-        != Some(Category::Unauthenticated))
+        .is_err_and(|error| error.category() == Category::Unauthenticated))
 }

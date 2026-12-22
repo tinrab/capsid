@@ -14,6 +14,7 @@ from pathlib import Path
 import scratch
 from guest_images import (
     FIXTURE_PROCESS,
+    PREPARED_IMAGE_VERSION,
     PROTOCOL_VERSION,
     TRUSTED_DISK_CONFIG,
     digest,
@@ -92,7 +93,7 @@ def main():
             }
 
         manifest = {
-            "schema_version": 4,
+            "schema_version": PREPARED_IMAGE_VERSION,
             "architecture": "x86_64",
             "guest_protocol_version": PROTOCOL_VERSION,
             "kernel": artifact("vmlinux"),

@@ -6,6 +6,7 @@ use capsid_model::{
     cluster_file::{ClusterFile, HostRole},
     release::Formats,
 };
+use capsid_protocol::ContentDigest;
 
 use crate::{
     cluster_up::{
@@ -13,7 +14,7 @@ use crate::{
         plan::{Action, plan, setup},
         probe::{Probe, parse},
     },
-    install::record::HostRecord,
+    install::{record::HostRecord, unit::Setup},
     version::{self, VERSION},
 };
 
@@ -44,17 +45,26 @@ fn file(text: &str) -> Result<ClusterFile> {
     Ok(ClusterFile::parse(Path::new("cluster.toml"), text)?)
 }
 
+fn digest(setup: &Setup) -> String {
+    ContentDigest::of(setup.unit().as_bytes()).hex().to_owned()
+}
+
 // A host that a run of `cluster up` with this file left behind.
 fn applied(file: &ClusterFile, name: &str) -> Result<Probe> {
-    let host = file.host(name).ok_or("no such host")?;
-    let record = HostRecord::create(VERSION, &setup(file, host)?, Some(NodeId::new()));
+    let host = file
+        .hosts
+        .iter()
+        .find(|host| host.name.as_str() == name)
+        .ok_or("no such host")?;
+    let setup = setup(file, host)?;
+    let record = HostRecord::create(VERSION, &setup, Some(NodeId::new()));
     Ok(Probe {
         current: Some(VERSION.to_owned()),
         has_release: true,
         joined: Some(host.role),
         has_controller_state: host.role == HostRole::Controller,
         active: true,
-        unit_digest: Some(record.unit_digest.hex().to_owned()),
+        unit_digest: Some(digest(&setup)),
         record: Some(record),
         ..Probe::default()
     })
@@ -155,7 +165,10 @@ fn test_a_role_change_a_foreign_member_and_a_lone_controller_are_refused() -> Re
     let controller = applied(&file, "c1")?;
     let worker = applied(&file, "w1")?;
     let changed = refusal(&file, &[controller.clone(), controller]);
-    assert!(changed.contains("w1: it has another role now"), "{changed}");
+    assert!(
+        changed.contains("w1: it has another role now, controller"),
+        "{changed}"
+    );
     let foreign = refusal(&file, &[Probe::default(), worker]);
     assert!(foreign.contains("w1: it belongs to a cluster"), "{foreign}");
 
@@ -229,15 +242,15 @@ fn test_an_upgrade_is_asked_for_and_needs_equal_formats() -> Result {
 fn test_a_probe_reads_what_a_host_answers() -> Result {
     let file = file(CLUSTER)?;
     let record = applied(&file, "w1")?.record.ok_or("no record")?;
+    let digest = digest(&record.setup);
     let answer = format!(
-        "arch=x86_64\nsystemd=\nkvm=\nos=ID=ubuntu\nos=ID=debian\nmissing=dnsmasq\ncurrent={VERSION}\nrelease=\njoined=worker\nactive=\nunit={}  -\nrecord\n{}\ncurrent-release\n",
-        record.unit_digest.hex(),
+        "arch=x86_64\nsystemd=\nkvm=\nos=ID=ubuntu\nos=ID=debian\nmissing=dnsmasq\ncurrent={VERSION}\nrelease=\njoined=worker\nactive=\nunit={digest}  -\nrecord\n{}\ncurrent-release\n",
         serde_json::to_string_pretty(&record)?
     );
     let probe = parse(answer.as_bytes())?;
     assert!(probe.problems.is_empty(), "{:?}", probe.problems);
     assert_eq!(probe.joined, Some(HostRole::Worker));
-    assert_eq!(probe.unit_digest.as_deref(), Some(record.unit_digest.hex()));
+    assert_eq!(probe.unit_digest, Some(digest));
     assert_eq!(probe.record, Some(record));
     assert!(probe.active && probe.has_release);
 

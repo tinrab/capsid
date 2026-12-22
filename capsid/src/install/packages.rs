@@ -31,7 +31,6 @@ pub(crate) fn check_host() -> Result<()> {
         return Err(Error::unsupported("Capsid runs on x86-64 hosts only"));
     }
 
-    require_root()?;
     if !Path::new(SYSTEMD).is_dir() {
         return Err(Error::unsupported(
             "the host doesn't run systemd, which starts Capsid and its VMs",

@@ -17,7 +17,7 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     NodeId,
     cluster::Role,
-    cluster_file::{ClusterFile, HostRole, MAX_FILE_BYTES},
+    cluster_file::{ClusterFile, Host, HostRole, MAX_FILE_BYTES},
     release::{FIRECRACKER, Release},
 };
 use capsid_protocol::read_bounded;
@@ -130,7 +130,7 @@ pub(crate) async fn up(args: UpArgs, output: Output) -> Result<ExitCode> {
         None
     };
     let stranded = match &archive {
-        Some(archive) if upgrades => hosts.stranded(&plans, &archive.release, output).await?,
+        Some(archive) if upgrades => hosts.stranded(&archive.release, output).await?,
         _ => Stranded::default(),
     };
     if args.plan {
@@ -160,7 +160,7 @@ pub(crate) async fn up(args: UpArgs, output: Output) -> Result<ExitCode> {
         hosts.upgrade(&plans, output).await?;
     }
 
-    let controllers = hosts.controllers(&plans)?;
+    let controllers = hosts.controllers()?;
     if !controllers.is_empty() {
         controllers.check_one_cluster().await?;
     }
@@ -177,12 +177,12 @@ pub(crate) async fn up(args: UpArgs, output: Output) -> Result<ExitCode> {
 
     cluster::configure(&hosts.file, &leader, &nodes.edges(&hosts.file)).await?;
     let unlisted = cluster::unlisted(&members, &nodes.ids);
-    let changed = operator::keep_context(&hosts.file, &leader).await?;
+    let context_changed = operator::keep_context(&hosts.file, &leader).await?;
     report(
         Report {
             applied: true,
             unlisted,
-            context_changed: changed,
+            context_changed,
             stranded,
             ..Report::of(&hosts, &plans)
         },
@@ -261,8 +261,9 @@ impl Archive {
 
         let path = archive.ok_or_else(|| {
             Error::invalid(format!(
-                "{} lack the release; name it with --release capsid-{VERSION}-x86_64-linux.tar.zst",
-                lacking.join(", ")
+                "the release is missing on {}; name its archive with --release {}",
+                lacking.join(", "),
+                Release::archive_name(VERSION)
             ))
         })?;
         let (release, program) = release::program(File::open(path)?)?;
@@ -300,10 +301,7 @@ impl Hosts {
         let file = read_file(path)?;
         let config = ssh.config.map(fs::canonicalize).transpose()?;
         let connections = tempfile::Builder::new().prefix("capsid-up-").tempdir()?;
-        output.progress(format_args!(
-            "asking {} hosts what they have",
-            file.hosts.len()
-        ));
+        output.progress("asking the hosts what they have");
         let answers = join_all(file.hosts.iter().enumerate().map(async |(index, host)| {
             let remote = Remote::connect(host, config.clone(), &connections, index, output).await?;
             let probe = probe::probe(&remote).await?;
@@ -337,18 +335,30 @@ impl Hosts {
         })
     }
 
+    // Every host with its connection and what it answered.
+    fn each(&self) -> impl Iterator<Item = (&Host, &Remote, &Probe)> {
+        self.file
+            .hosts
+            .iter()
+            .zip(&self.remotes)
+            .zip(&self.probes)
+            .map(|((host, remote), probe)| (host, remote, probe))
+    }
+
     // Starts the daemons that are only stopped, all at once: controllers need
     // a majority of each other before any of them answers for the cluster.
     async fn start(&self, plans: &[HostPlan]) -> Result<()> {
         try_join_all(
             plans
                 .iter()
-                .zip(&self.remotes)
-                .zip(&self.probes)
-                .filter(|((_, _), probe)| probe.joined.is_some() && !probe.active)
-                .filter(|((_, _), probe)| probe.unit_digest.is_some())
-                .filter(|((plan, _), _)| !plan.does(Action::Upgrade))
-                .map(|((plan, remote), _)| async {
+                .zip(self.each())
+                .filter(|(plan, (_, _, probe))| {
+                    probe.joined.is_some()
+                        && probe.unit_digest.is_some()
+                        && !probe.active
+                        && !plan.does(Action::Upgrade)
+                })
+                .map(|(plan, (_, remote, _))| async {
                     remote
                         .run(&[
                             "systemctl",
@@ -365,18 +375,10 @@ impl Hosts {
     }
 
     // What the cluster would lose to another Firecracker.
-    async fn stranded(
-        &self,
-        plans: &[HostPlan],
-        release: &Release,
-        output: Output,
-    ) -> Result<Stranded> {
+    async fn stranded(&self, release: &Release, output: Output) -> Result<Stranded> {
         let answers = self
-            .file
-            .hosts
-            .iter()
-            .zip(&self.probes)
-            .all(|(host, probe)| host.role == HostRole::Worker || probe.active);
+            .each()
+            .all(|(host, _, probe)| host.role == HostRole::Worker || probe.active);
         // An upgrade that was cut off stopped them, after it asked.
         if !answers {
             output.progress(
@@ -388,7 +390,7 @@ impl Hosts {
         let Some(firecracker) = release.files.get(FIRECRACKER) else {
             return Ok(Stranded::default());
         };
-        let leader = self.controllers(plans)?.leader().await?;
+        let leader = self.controllers()?.leader().await?;
         cluster::stranded(&leader, &firecracker.digest).await
     }
 
@@ -426,10 +428,10 @@ impl Hosts {
     }
 
     // The controllers that belong to the cluster already.
-    fn controllers(&self, plans: &[HostPlan]) -> Result<Controllers> {
+    fn controllers(&self) -> Result<Controllers> {
         let mut controllers = Controllers::default();
-        for ((plan, remote), probe) in plans.iter().zip(&self.remotes).zip(&self.probes) {
-            if plan.role == HostRole::Controller && probe.joined.is_some() {
+        for (host, remote, probe) in self.each() {
+            if host.role == HostRole::Controller && probe.joined == Some(HostRole::Controller) {
                 controllers.add(remote)?;
             }
         }
@@ -481,26 +483,22 @@ impl Hosts {
             let host = &self.file.hosts[index];
             let remote = &self.remotes[index];
             if plan.installs() {
-                let joins = plan.does(Action::Join);
-                let request = Request {
+                let mut request = Request {
                     setup: plan.setup.clone(),
-                    seal: if joins {
-                        Some(self.seal(plans).await?)
-                    } else {
-                        None
-                    },
-                    join: if joins {
-                        let leader = nodes.controllers.leader().await?;
-                        Some(Join {
-                            grant: cluster::grant(&leader, Role::Controller).await?,
-                            endpoint: Some(host.cluster_endpoint()),
-                            replaces: false,
-                        })
-                    } else {
-                        None
-                    },
+                    seal: None,
+                    join: None,
                     upgrade: false,
                 };
+                if plan.does(Action::Join) {
+                    let leader = nodes.controllers.leader().await?;
+                    request.seal = Some(self.seal(plans).await?);
+                    request.join = Some(Join {
+                        grant: cluster::grant(&leader, Role::Controller).await?,
+                        endpoint: Some(host.cluster_endpoint()),
+                        replaces: false,
+                    });
+                }
+
                 install(remote, &request).await?;
             }
 
@@ -547,20 +545,20 @@ impl Hosts {
                 continue;
             }
 
-            let request = Request {
+            let mut request = Request {
                 setup: plan.setup.clone(),
                 seal: None,
-                join: if plan.does(Action::Join) {
-                    Some(Join {
-                        grant: cluster::grant(leader, Role::Worker).await?,
-                        endpoint: None,
-                        replaces: true,
-                    })
-                } else {
-                    None
-                },
+                join: None,
                 upgrade: false,
             };
+            if plan.does(Action::Join) {
+                request.join = Some(Join {
+                    grant: cluster::grant(leader, Role::Worker).await?,
+                    endpoint: None,
+                    replaces: true,
+                });
+            }
+
             nodes.ids[index] = install(&self.remotes[index], &request).await?.node;
         }
         Ok(())

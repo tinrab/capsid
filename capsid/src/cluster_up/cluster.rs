@@ -57,11 +57,10 @@ impl Controllers {
             LEADER_TIMEOUT,
             async || {
                 for (_, client) in &self.0 {
-                    let status: Result<ControllerStatus> = client
-                        .get(route::CLUSTER_CONTROLLERS)
+                    let leads = status(client)
                         .await
-                        .map_err(Error::from);
-                    if status.is_ok_and(|status| status.leader == Some(status.member)) {
+                        .is_ok_and(|status| status.leader == Some(status.member));
+                    if leads {
                         return Ok(Some(client.clone()));
                     }
                 }
@@ -82,11 +81,7 @@ impl Controllers {
         wait::until(
             LEADER_TIMEOUT,
             async || {
-                let status: Result<ControllerStatus> = client
-                    .get(route::CLUSTER_CONTROLLERS)
-                    .await
-                    .map_err(Error::from);
-                let settled = status.is_ok_and(|status| {
+                let settled = status(client).await.is_ok_and(|status| {
                     status.leader.is_some() && status.voters.contains(&status.member)
                 });
                 if !settled {
@@ -101,9 +96,8 @@ impl Controllers {
         .await
     }
 
-    // The member number of the controller on `name`.
-    pub(crate) async fn member(&self, name: &str) -> Result<ControllerStatus> {
-        Ok(self.client(name)?.get(route::CLUSTER_CONTROLLERS).await?)
+    pub(crate) async fn status(&self, name: &str) -> Result<ControllerStatus> {
+        status(self.client(name)?).await
     }
 
     fn client(&self, name: &str) -> Result<&Client> {
@@ -128,6 +122,10 @@ impl Controllers {
         }
         Ok(())
     }
+}
+
+async fn status(client: &Client) -> Result<ControllerStatus> {
+    Ok(client.get(route::CLUSTER_CONTROLLERS).await?)
 }
 
 // Opens a controller to other hosts, unless a run before this one did.

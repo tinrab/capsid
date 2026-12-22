@@ -14,22 +14,24 @@ from pathlib import Path
 
 import scratch
 
-STATE_RECORD_VERSION = int(
-    re.search(
-        r"pub const STATE_RECORD: u32 = (\d+);",
-        (
-            Path(__file__).resolve().parent.parent / "capsid-model/src/versions.rs"
-        ).read_text(),
-    )[1]
+REPO = Path(__file__).resolve().parent.parent
+
+
+def rust_constant(path, name):
+    """The value of a Rust constant, a number or a string, in a file of the
+    repository."""
+    text = (REPO / path).read_text()
+    return json.loads(re.search(rf"pub const {name}: [^=]+ = ([^;]+);", text)[1])
+
+
+STATE_RECORD_VERSION = rust_constant("capsid-model/src/versions.rs", "STATE_RECORD")
+PREPARED_IMAGE_VERSION = rust_constant("capsid-model/src/versions.rs", "PREPARED_IMAGE")
+PROTOCOL_VERSION = rust_constant("capsid-protocol/src/lib.rs", "VERSION")
+BUILDER_PROTOCOL_VERSION = rust_constant("capsid-protocol/src/builder.rs", "VERSION")
+BUILDER_BUNDLE_SCHEMA = rust_constant(
+    "capsid-protocol/src/builder.rs", "BUNDLE_SCHEMA_VERSION"
 )
-PROTOCOL_VERSION = int(
-    re.search(
-        r"pub const VERSION: u32 = (\d+);",
-        (
-            Path(__file__).resolve().parent.parent / "capsid-protocol/src/lib.rs"
-        ).read_text(),
-    )[1]
-)
+BUILDER_PREPARER = rust_constant("capsid-protocol/src/builder.rs", "PREPARER")
 
 
 def boot_argument(attempt, *, network="isolated", tcp_ports=()):
@@ -45,30 +47,6 @@ def boot_argument(attempt, *, network="isolated", tcp_ports=()):
         json.dumps(config, separators=(",", ":")).encode()
     )
     return "capsid.boot=" + encoded.decode().rstrip("=")
-
-
-BUILDER_PROTOCOL_VERSION = int(
-    re.search(
-        r"pub const VERSION: u32 = (\d+);",
-        (
-            Path(__file__).resolve().parent.parent / "capsid-protocol/src/builder.rs"
-        ).read_text(),
-    )[1]
-)
-BUILDER_BUNDLE_SCHEMA = int(
-    re.search(
-        r"pub const BUNDLE_SCHEMA_VERSION: u32 = (\d+);",
-        (
-            Path(__file__).resolve().parent.parent / "capsid-protocol/src/builder.rs"
-        ).read_text(),
-    )[1]
-)
-BUILDER_PREPARER = re.search(
-    r'pub const PREPARER: &str = "([^"]+)";',
-    (
-        Path(__file__).resolve().parent.parent / "capsid-protocol/src/builder.rs"
-    ).read_text(),
-)[1]
 
 
 FIXTURE_PROCESS = {

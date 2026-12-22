@@ -35,13 +35,14 @@ fn parse(text: &str) -> Result<ClusterFile> {
 #[test]
 fn test_a_cluster_file_fills_in_ports_and_destinations() -> Result {
     let file = parse(CLUSTER)?;
-    let controller = file.host("c1").ok_or("no c1")?;
+    let [controller, worker] = file.hosts.as_slice() else {
+        return Err("not two hosts".into());
+    };
     assert_eq!(controller.ssh(), "ssh://admin@c1.example.com");
     assert_eq!(controller.cluster_endpoint(), "10.0.0.10:7000".parse()?);
     assert_eq!(controller.api_endpoint(), "10.0.0.10:7443".parse()?);
     assert_eq!(controller.edge_listen(), Some("0.0.0.0:443".parse()?));
     assert!(controller.worker);
-    let worker = file.host("w1").ok_or("no w1")?;
     assert_eq!(worker.ssh(), "ssh://root@10.0.0.21");
     assert_eq!(worker.ingress_endpoint(), "10.0.0.21:7101".parse()?);
     assert_eq!(worker.edge_listen(), None);

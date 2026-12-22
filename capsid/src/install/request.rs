@@ -9,11 +9,7 @@ use capsid_cluster_protocol::Grant;
 use capsid_core::{IgnoreNotFound as _, files::atomic_write, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, secret::SealingKey};
-use capsid_model::{
-    NodeId,
-    cluster::Role,
-    cluster_file::HostRole::{self, Controller, Worker},
-};
+use capsid_model::{NodeId, cluster::Role, cluster_file::HostRole};
 use capsid_protocol::read_bounded;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize as _, Zeroizing};
@@ -30,17 +26,17 @@ const MAX_REQUEST_BYTES: u64 = MIB;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Request {
-    pub setup: Setup,
+    pub(crate) setup: Setup,
 
     // The key every controller of a cluster has in its seal file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub seal: Option<Seal>,
+    pub(crate) seal: Option<Seal>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub join: Option<Join>,
+    pub(crate) join: Option<Join>,
 
     // Whether this release may replace another one on the host.
-    pub upgrade: bool,
+    pub(crate) upgrade: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -50,15 +46,15 @@ pub(crate) struct Seal(#[serde(with = "capsid_core::encoding")] Vec<u8>);
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Join {
-    pub grant: Grant,
+    pub(crate) grant: Grant,
 
     // Where the other members reach a joining controller.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub endpoint: Option<SocketAddr>,
+    pub(crate) endpoint: Option<SocketAddr>,
 
     // Whether the grant replaces the one of a worker's join that was cut off,
     // which otherwise resumes with its own.
-    pub replaces: bool,
+    pub(crate) replaces: bool,
 }
 
 impl Request {
@@ -106,24 +102,26 @@ pub(crate) fn joined(role: HostRole) -> bool {
 // The file that a host has once it joined a cluster, or made one.
 pub(crate) fn membership(role: HostRole) -> PathBuf {
     match role {
-        Controller => StateRoot::new(CONTROLLER_STATE).cluster().identity(),
-        Worker => StateRoot::new(WORKER_STATE).membership(),
+        HostRole::Controller => StateRoot::new(CONTROLLER_STATE).cluster().identity(),
+        HostRole::Worker => StateRoot::new(WORKER_STATE).membership(),
     }
 }
 
 // The seal file of a controller: the cluster's key, or a new one for a
 // controller that joins nothing.
 pub(crate) fn seal(request: &Request) -> Result<()> {
-    if request.setup.role == Worker {
+    if request.setup.role == HostRole::Worker {
         return Ok(());
     }
 
     match &request.seal {
         Some(seal) => seal.keep(),
         None if Path::new(SEAL_FILE).exists() => Ok(()),
-        None if request.join.is_some() || joined(Controller) => Err(Error::precondition_failed(
-            format!("{SEAL_FILE} is missing, and this controller needs the cluster's key"),
-        )),
+        None if request.join.is_some() || joined(HostRole::Controller) => {
+            Err(Error::precondition_failed(format!(
+                "{SEAL_FILE} is missing, and this controller needs the cluster's key"
+            )))
+        }
         None => Ok(SealingKey::generate(Path::new(SEAL_FILE))?),
     }
 }
@@ -135,7 +133,7 @@ pub(crate) async fn join(role: HostRole, api: Option<SocketAddr>, join: Join) ->
     }
 
     match role {
-        Controller => {
+        HostRole::Controller => {
             let endpoint = join
                 .endpoint
                 .ok_or_else(|| Error::invalid("a joining controller needs its address"))?;
@@ -147,7 +145,7 @@ pub(crate) async fn join(role: HostRole, api: Option<SocketAddr>, join: Join) ->
             )
             .await?;
         }
-        Worker => {
+        HostRole::Worker => {
             // A worker that never joined has run nothing.
             if join.replaces {
                 fs::remove_dir_all(WORKER_STATE).ignore_not_found()?;

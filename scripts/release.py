@@ -64,8 +64,8 @@ def manifest(root, version, formats):
 
 def change_assets(guest, version):
     """Give the runtime disk another digest, as nearly every release does."""
-    manifest = guest / "builder.json"
-    assets = json.loads(manifest.read_text())
+    bundle = guest / "builder.json"
+    assets = json.loads(bundle.read_text())
     runtime = assets["artifacts"]["runtime.ext4"]
     disk = guest / runtime["path"]
     disk.chmod(0o644)
@@ -74,7 +74,7 @@ def change_assets(guest, version):
     runtime["path"] = f"{changed}-runtime.ext4"
     runtime["digest"] = f"sha256:{changed}"
     disk.rename(guest / runtime["path"])
-    manifest.write_text(json.dumps(assets, indent=2) + "\n")
+    bundle.write_text(json.dumps(assets, indent=2) + "\n")
 
 
 def pack(root, top, destination):
@@ -153,7 +153,7 @@ def main():
         os.replace(partial, output / name)
     sums = [
         f"{digest(archive)}  {archive.name}\n"
-        for archive in sorted(output.glob(f"capsid-*-{ARCHITECTURE}-linux.tar.zst"))
+        for archive in sorted(output.glob(archive_name("*")))
     ]
     (output / "SHA256SUMS").write_text("".join(sums))
     print(output / name)

@@ -17,14 +17,13 @@ import tomllib
 from acceptance_arguments import suite_parser
 from acceptance_suite import REPO, suite
 from compression import zstd
+from release import archive_name
 from ubuntu_hosts import Hosts, missing
 
 COUNT = 3
 IMAGE = "docker.io/library/alpine:3.22"
 CREDENTIALS = "operator.json"
 LEFTOVERS = "/opt/capsid /etc/capsid /var/lib/capsid /var/lib/capsid-worker /usr/local/bin/capsid /etc/systemd/system/capsid.service /etc/systemd/system/capsid-worker.service"
-
-
 CURRENT_RELEASE = "/opt/capsid/current/release.json"
 BOOT_ID = "/proc/sys/kernel/random/boot_id"
 
@@ -32,10 +31,6 @@ BOOT_ID = "/proc/sys/kernel/random/boot_id"
 def workspace_version():
     manifest = tomllib.loads((REPO / "capsid/Cargo.toml").read_text())
     return manifest["package"]["version"]
-
-
-def archive(version):
-    return REPO / f"dist/capsid-{version}-x86_64-linux.tar.zst"
 
 
 def entry(host, name, role, **fields):
@@ -119,7 +114,9 @@ def main():
     version = workspace_version()
     next_version = f"{version}.next"
     parser = suite_parser(
-        __doc__, release=archive(version), next_release=archive(next_version)
+        __doc__,
+        release=REPO / "dist" / archive_name(version),
+        next_release=REPO / "dist" / archive_name(next_version),
     )
     args = parser.parse_args()
 
@@ -224,14 +221,27 @@ def main():
             and settled == pid(first, "capsid"),
         )
 
+        second.ssh(
+            f"sudo capsid install --ingress-endpoint {second.address}:7001 --label zone=d"
+        )
+        w1 = w1.replace('"c"', '"d"')
+        operator.write(c1, w1, head=head)
+        report.check(
+            "capsid install changes a worker's flags without its enrollment file",
+            actions(operator.up("--plan")) == {"c1": [], "w1": []},
+        )
+
         operator.write(
             c1, w1.replace('"worker"', '"controller"'), entry(third, "c3", "controller")
         )
         refused = operator.cluster("up", check=False)
+        kept_role = operator.cluster("down", "--host", "w1", check=False)
         report.check(
             "a changed role is refused before anything changes",
             refused.returncode != 0
-            and "w1: it has another role now" in refused.stderr
+            and "w1: it has another role now, worker" in refused.stderr
+            and kept_role.returncode != 0
+            and "put its role back in the file" in kept_role.stderr
             and third.ssh("ls /opt/capsid", check=False).returncode != 0,
         )
 

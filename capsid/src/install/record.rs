@@ -3,27 +3,24 @@ use std::{fs, io::Write as _, path::Path};
 use capsid_core::{IgnoreNotFound as _, files::atomic_write};
 use capsid_error::{Error, Result};
 use capsid_model::{NodeId, versions};
-use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::install::{layout::HOST_RECORD, unit::Setup};
 
-// What `capsid install` did on a host: the release it made current, and
-// the unit it wrote for what the host runs.
+// What `capsid install` did on a host: the release it made current, and what
+// the unit it wrote runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct HostRecord {
-    pub schema_version: u32,
+    pub(crate) schema_version: u32,
 
-    pub version: String,
+    pub(crate) version: String,
 
-    pub setup: Setup,
-
-    pub unit_digest: ContentDigest,
+    pub(crate) setup: Setup,
 
     // The node a worker is in its cluster; a controller tells its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub node: Option<NodeId>,
+    pub(crate) node: Option<NodeId>,
 }
 
 impl HostRecord {
@@ -32,7 +29,6 @@ impl HostRecord {
             schema_version: versions::HOST_RECORD,
             version: version.to_owned(),
             setup: setup.clone(),
-            unit_digest: ContentDigest::of(setup.unit().as_bytes()),
             node,
         }
     }

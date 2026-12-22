@@ -100,7 +100,7 @@ role = "controller"
 ```
 
 A cluster has 1, 3, or 5 controllers.
-A host can't change its role: remove it first, then add it with the other one.
+A host can't change its role: [remove it](#remove-a-host) while the file still has the old one, then add it with the new one.
 
 If you take a host out of the file, `cluster up` leaves it in the cluster and tells you, since a typo shouldn't remove a host.
 

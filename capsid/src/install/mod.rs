@@ -58,21 +58,25 @@ const EVERY_UNIT: &str = "capsid*.service";
 // The check of `capsid doctor` for free disk space.
 const STORAGE_CHECK: &str = "storage";
 
+// The arguments that say what the host runs.
+const SETUP_FLAGS: [&str; 9] = [
+    "join",
+    "ingress_endpoint",
+    "api_listen",
+    "ssh_listen",
+    "labels",
+    "taints",
+    "edge",
+    "no_worker",
+    "args",
+];
+
 #[derive(Args)]
 pub(crate) struct InstallArgs {
     #[arg(
         long,
-        conflicts_with_all = [
-            "join",
-            "api_listen",
-            "ssh_listen",
-            "labels",
-            "taints",
-            "edge",
-            "no_worker",
-            "args",
-            "upgrade",
-        ],
+        conflicts_with_all = SETUP_FLAGS,
+        conflicts_with = "upgrade",
         help = "Only receive a release: read its archive from standard input, check it, and keep it under /opt/capsid/releases"
     )]
     receive: bool,
@@ -80,34 +84,15 @@ pub(crate) struct InstallArgs {
     #[arg(
         long,
         hide = true,
-        conflicts_with_all = [
-            "receive",
-            "join",
-            "api_listen",
-            "ssh_listen",
-            "labels",
-            "taints",
-            "edge",
-            "no_worker",
-            "args",
-            "upgrade",
-        ],
+        conflicts_with_all = SETUP_FLAGS,
+        conflicts_with_all = ["receive", "upgrade"],
         help = "Read what to install from standard input, as capsid cluster up sends it"
     )]
     request: bool,
 
     #[arg(
         long,
-        conflicts_with_all = [
-            "join",
-            "api_listen",
-            "ssh_listen",
-            "labels",
-            "taints",
-            "edge",
-            "no_worker",
-            "args",
-        ],
+        conflicts_with_all = SETUP_FLAGS,
         help = "Replace the release on this host with this one, and keep the daemon's flags; both must have the same formats"
     )]
     upgrade: bool,
@@ -128,7 +113,6 @@ pub(crate) struct InstallArgs {
 
     #[arg(
         long,
-        requires = "join",
         help = "Where the other hosts reach this worker, such as 10.0.0.11:7001"
     )]
     ingress_endpoint: Option<SocketAddr>,
@@ -182,9 +166,10 @@ pub(crate) struct InstallArgs {
 
 impl InstallArgs {
     fn request(self) -> Result<Request> {
+        let installed = HostRecord::load()?;
         if self.upgrade {
-            let record = HostRecord::load()?
-                .ok_or_else(|| Error::not_found("no Capsid is installed on this host"))?;
+            let record =
+                installed.ok_or_else(|| Error::not_found("no Capsid is installed on this host"))?;
             return Ok(Request {
                 setup: record.setup,
                 seal: None,
@@ -201,16 +186,19 @@ impl InstallArgs {
             }),
             None => None,
         };
+        let role = match join.as_ref().map(|join| join.grant.role) {
+            // A host that joined before keeps its role when its flags change.
+            None => installed.map_or(HostRole::Controller, |record| record.setup.role),
+            Some(Role::Controller) => HostRole::Controller,
+            Some(Role::Worker) => HostRole::Worker,
+            Some(Role::Proxy) => {
+                return Err(Error::invalid(
+                    "the enrollment file is for a proxy, which capsid proxy join takes",
+                ));
+            }
+        };
         let setup = Setup {
-            role: match join.as_ref().map(|join| join.grant.role) {
-                None | Some(Role::Controller) => HostRole::Controller,
-                Some(Role::Worker) => HostRole::Worker,
-                Some(Role::Proxy) => {
-                    return Err(Error::invalid(
-                        "the enrollment file is for a proxy, which capsid proxy join takes",
-                    ));
-                }
-            },
+            role,
             worker: !self.no_worker,
             api_listen: self.api_listen,
             ssh_listen: self.ssh_listen,
@@ -506,9 +494,9 @@ async fn active(unit: &str) -> Result<bool> {
 }
 
 // Runs the installed release's `capsid doctor` with the unit's `PATH`, so it
-// checks the Firecracker and guest assets the daemon will use.
-// A host that runs already may be full, which keeps no change of its service
-// from being made.
+// checks the Firecracker and guest assets the daemon will use. A host that
+// runs already may be full, which keeps no change of its service from being
+// made.
 async fn doctor(installed: bool, output: Output) -> Result<()> {
     let finished = Command::new(CURRENT_CAPSID)
         .args(["--json", "doctor", "--storage-path", STORAGE])
@@ -526,19 +514,19 @@ async fn doctor(installed: bool, output: Output) -> Result<()> {
     let report: DoctorReport = serde_json::from_slice(&finished.stdout).map_err(|error| {
         Error::internal(format!("capsid doctor exited with {}", finished.status)).with_source(error)
     })?;
-    let failed: Vec<String> = report
-        .checks
-        .iter()
-        .filter(|check| check.status == "failed")
-        .filter(|check| {
-            let full = installed && check.name == STORAGE_CHECK;
-            if full {
-                output.progress(format_args!("warning: {}", check.detail));
-            }
-            !full
-        })
-        .map(|check| format!("{}: {}", check.name, check.detail))
-        .collect();
+    let mut failed = Vec::new();
+    for check in report.checks {
+        if check.status != "failed" {
+            continue;
+        }
+
+        if installed && check.name == STORAGE_CHECK {
+            output.progress(format_args!("warning: {}", check.detail));
+        } else {
+            failed.push(format!("{}: {}", check.name, check.detail));
+        }
+    }
+
     if failed.is_empty() {
         return Ok(());
     }

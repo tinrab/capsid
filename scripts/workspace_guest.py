@@ -3,7 +3,6 @@
 import base64
 import json
 import os
-import re
 import select
 import shutil
 import socket
@@ -12,7 +11,7 @@ import threading
 import uuid
 
 from acceptance_process import resources, wait_until
-from acceptance_suite import REPO
+from guest_images import rust_constant
 from guest_vm import Guest, exact, finish, launch
 
 
@@ -30,8 +29,7 @@ def execute(guest, command, *, success=True):
 
 
 def constant(source, name):
-    contract = (REPO / "capsid-protocol/src" / source).read_text()
-    return int(re.search(rf"pub const {name}: u32 = (\d+);", contract)[1])
+    return rust_constant(f"capsid-protocol/src/{source}", name)
 
 
 VERSION = constant("lib.rs", "VERSION")

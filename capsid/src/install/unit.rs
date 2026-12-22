@@ -1,4 +1,4 @@
-use std::{fmt::Write as _, net::SocketAddr};
+use std::net::SocketAddr;
 
 use capsid_error::{Error, Result};
 use capsid_model::{cluster::Labels, cluster_file::HostRole};
@@ -37,35 +37,35 @@ pub(crate) fn unit_name(role: HostRole) -> &'static str {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Edge {
-    pub listen: SocketAddr,
+    pub(crate) listen: SocketAddr,
 
-    pub acme: bool,
+    pub(crate) acme: bool,
 }
 
 // What a host runs, which its unit's command line says.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Setup {
-    pub role: HostRole,
+    pub(crate) role: HostRole,
 
     // A controller that also runs instances.
-    pub worker: bool,
+    pub(crate) worker: bool,
 
-    pub api_listen: Option<SocketAddr>,
+    pub(crate) api_listen: Option<SocketAddr>,
 
-    pub ssh_listen: Option<SocketAddr>,
+    pub(crate) ssh_listen: Option<SocketAddr>,
 
     // Where other hosts reach a worker's ingress.
-    pub ingress: Option<SocketAddr>,
+    pub(crate) ingress: Option<SocketAddr>,
 
-    pub edge: Option<Edge>,
+    pub(crate) edge: Option<Edge>,
 
-    pub labels: Labels,
+    pub(crate) labels: Labels,
 
-    pub taints: Labels,
+    pub(crate) taints: Labels,
 
-    // Flags the cluster file passes through unchanged.
-    pub args: Vec<String>,
+    // Flags for the daemon that pass through unchanged.
+    pub(crate) args: Vec<String>,
 }
 
 impl Setup {
@@ -164,9 +164,7 @@ impl Setup {
             HostRole::Controller => "Capsid",
             HostRole::Worker => "Capsid worker",
         };
-        let mut unit = String::new();
-        let _ = write!(
-            unit,
+        format!(
             "# Written by capsid install; capsid cluster up rewrites it.\n\
              [Unit]\n\
              Description={description}\n\
@@ -181,8 +179,7 @@ impl Setup {
              \n\
              [Install]\n\
              WantedBy=multi-user.target\n"
-        );
-        unit
+        )
     }
 }
 
