@@ -41,7 +41,7 @@ async fn test_delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> R
     let server = capsid_identity::server(&fixture.cluster.identity, UnixMillis::now())?;
     let client = capsid_identity::client(
         &fixture.cluster.identity.info,
-        Some(delegation.credentials()),
+        Some(delegation.issued.credentials()),
     )?;
     let (client_socket, server_socket) = io::duplex(32 * 1024);
     let serving = async {

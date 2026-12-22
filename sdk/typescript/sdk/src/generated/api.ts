@@ -659,6 +659,8 @@ export type EgressAllowance = {
   requests: number;
 };
 
+export type EgressId = string;
+
 export type EgressPolicy = ("none" | "public") | {
   restricted: PolicyReference;
 } | {
@@ -1606,7 +1608,7 @@ export type Plan = {
 };
 
 export type PolicyReference = {
-  id: string;
+  id: EgressId;
   revision: number;
 };
 

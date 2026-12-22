@@ -112,7 +112,7 @@ impl Controller {
             {
                 self.launch(&job)?;
             } else if matches!(job.state, State::Queued) {
-                self.start(&mut job, &directory, shared)?;
+                self.start(&mut job, shared)?;
             }
         }
         Ok(())
@@ -196,12 +196,7 @@ impl Controller {
         self.save(job)
     }
 
-    fn start(
-        &mut self,
-        job: &mut Preparation,
-        directory: &PreparationDir,
-        shared: Reservations,
-    ) -> Result<()> {
+    fn start(&mut self, job: &mut Preparation, shared: Reservations) -> Result<()> {
         let builders = self.reservations()?;
         if builders.memory_mib >= u64::from(self.concurrency.0) * BUILDER_MEMORY_MIB
             || !admitted(

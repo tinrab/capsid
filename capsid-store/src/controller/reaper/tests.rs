@@ -1,7 +1,7 @@
 use capsid_core::testing::Result;
 use capsid_database::records;
 use capsid_model::{
-    Instance, ObservedState, OperationKind, ProjectId, RequestId, Valid, ledger::Spec,
+    EgressId, Instance, ObservedState, OperationKind, ProjectId, RequestId, Valid, ledger::Spec,
 };
 
 use super::*;
@@ -212,7 +212,7 @@ fn test_a_removed_job_group_member_leaves_its_live_group_after_a_day() -> Result
 #[test]
 fn test_a_removed_network_entry_stays_while_a_pool_or_a_policy_names_it() -> Result {
     let mut store = testing::store()?;
-    let [policy, route, idle] = [(); 3].map(|()| Uuid::new_v4().to_string());
+    let [policy, route, idle] = [(); 3].map(|()| EgressId::new().to_string());
     let tx = store.connection.write()?;
     for id in [&policy, &route, &idle] {
         tx.execute(

@@ -3142,6 +3142,10 @@
       ],
       "type": "object"
     },
+    "EgressId": {
+      "format": "uuid",
+      "type": "string"
+    },
     "EgressPolicy": {
       "oneOf": [
         {
@@ -7842,8 +7846,7 @@
       "additionalProperties": false,
       "properties": {
         "id": {
-          "format": "uuid",
-          "type": "string"
+          "$ref": "#/$defs/EgressId"
         },
         "revision": {
           "format": "uint64",
