@@ -1,4 +1,4 @@
-use capsid_database::{Result, StoreError, records};
+use capsid_database::{Resource, Result, StoreError, records};
 use capsid_host::secret::{Keyring, Value};
 use capsid_model::{
     ProjectId, Valid,

@@ -25,7 +25,7 @@ mod wakefulness;
 mod workspaces;
 
 use std::{
-    process::{self, ExitCode},
+    process::{ExitCode, id},
     sync::Arc,
     thread,
 };
@@ -67,7 +67,7 @@ enum Mode {
 }
 
 fn run() -> Result<()> {
-    if process::id() != 1 {
+    if id() != 1 {
         return Err(Error::invalid(
             "capsid-agent must run as PID 1 inside the guest",
         ));

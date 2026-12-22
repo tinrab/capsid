@@ -7,7 +7,6 @@ use capsid_model::{
     },
     placement::Blocked,
     restart::Origin,
-    run,
     time::UnixMillis,
     workload::{Lifecycle, Replica, State as ReplicaState},
 };

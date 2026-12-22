@@ -151,7 +151,7 @@ impl ControllerStore {
             ));
         }
 
-        named::ensure_free::<Workload>(&tx, group.project, &spec.template.name)?;
+        named::ensure_free::<Workload>(&tx, group.project, spec.template.name.as_str())?;
         records::ensure_capacity(
             &tx,
             COUNT_UNFINISHED_MEMBERS,

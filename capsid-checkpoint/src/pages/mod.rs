@@ -12,7 +12,7 @@ use std::{
 };
 
 use capsid_core::{
-    ErrorReport, len_u64,
+    ErrorReport, diagnostic, len_u64,
     thread::JoinExt as _,
     units::{KIB, bytes_usize},
 };

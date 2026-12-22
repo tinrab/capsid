@@ -1,10 +1,16 @@
 use capsid_database::{Result, StoreError};
 use capsid_host::secret::{Context, Keyring, SealingKey};
-use capsid_model::{LedgerId, NodeId, ledger::State};
+use capsid_model::{
+    LedgerId, NodeId,
+    ledger::{Ledger, State},
+};
 
-use crate::controller::{
-    ControllerStore,
-    keyring::{SealedKeys, Slot, sealed_keys},
+use crate::{
+    controller::{
+        ControllerStore,
+        keyring::{SealedKeys, Slot, sealed_keys},
+    },
+    named,
 };
 
 pub(crate) const LEDGER_KEYS: SealedKeys<LedgerId> =
@@ -22,7 +28,7 @@ impl ControllerStore {
         node: NodeId,
         ledger: LedgerId,
     ) -> Result<SealingKey> {
-        let record = super::find(&self.connection, ledger)?;
+        let record: Ledger = named::find_id(&self.connection, &ledger)?;
         if record.state == State::Removed || !record.keeps(node) {
             return Err(StoreError::denied(
                 "the worker keeps no replica of the ledger",

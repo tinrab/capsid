@@ -91,7 +91,7 @@ pub(crate) fn change_over(
 
     spares::swap(tx, instance, &copied, now)?;
     if let Some(workload) = record.workload {
-        moves::remap_mounts(tx, workload, &all, now)?;
+        moves::remap_mounts(tx, workload, &all)?;
     }
     Ok(())
 }

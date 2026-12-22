@@ -25,7 +25,7 @@ use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        ControllerStore, WorkerContact, durables, events, failure,
+        ControllerStore, WorkerContact, durables, events, failure, instances,
         measures::{Counted, Counter},
         metering::{self, Ledger, Owner},
         projects::{self, quota},

@@ -1151,7 +1151,7 @@ impl ControllerStore {
         pass: &Pass<'_>,
     ) -> Result<Option<String>> {
         let Pass {
-            now, candidates, ..
+            now, ..
         } = *pass;
         let Some(current) = instance else {
             durable.state = State::Creating;

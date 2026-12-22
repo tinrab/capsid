@@ -879,7 +879,7 @@ fn start_sidecars(
     }
     Sidecars::start(sidecars, now, |sidecar, context| {
         spawn(
-            &sidecar.argv,
+            &sidecar.command.argv,
             context,
             Some(Sink::named(logs, &sidecar.name)),
         )

@@ -227,7 +227,7 @@ impl ControllerStore {
 }
 
 fn save_every_ms(connection: &Connection, instance: &Instance) -> Result<u64> {
-    let (_, shortest) = policy::standby(connection, instance.project)?;
+    let shortest = policy::standby_every_ms(connection, instance.project)?;
     Ok(every_ms(instance.spec.standby_every_ms, shortest))
 }
 

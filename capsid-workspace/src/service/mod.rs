@@ -4,6 +4,7 @@ mod sessions;
 use std::{
     collections::BTreeMap,
     fs::{self, File},
+    io,
     os::unix::fs::{FileTypeExt as _, MetadataExt as _},
     path::{Path, PathBuf},
     process::Child,

@@ -105,7 +105,7 @@ pub(crate) fn insert_relocation(
         instance: instance.id,
         name: workload
             .as_ref()
-            .map_or_else(|| instance.spec.name.to_string(), |w| w.name.clone()),
+            .map_or_else(|| instance.spec.name.to_string(), |w| w.name.to_string()),
         workload: workload.map(|workload| workload.id),
         from: instance.worker,
         node,

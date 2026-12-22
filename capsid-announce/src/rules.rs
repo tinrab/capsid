@@ -7,6 +7,8 @@ use std::{
 use capsid_error::Result;
 use capsid_network::command::{self, Namespace};
 
+use crate::host::name_part;
+
 const TABLE: &str = "capsid_edge_address";
 
 const FAMILIES: [&str; 2] = ["ip", "ip6"];

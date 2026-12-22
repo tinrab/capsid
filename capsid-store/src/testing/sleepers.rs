@@ -65,7 +65,7 @@ pub fn service(store: &mut ControllerStore, spec: Spec) -> Result<(Workload, Ins
         NOW,
     )?;
     store.reconcile_workload(workload.id, NOW)?;
-    Ok((store.find_workload(name)?, instance))
+    Ok((store.find_workload(&name)?, instance))
 }
 
 // Creates the instance of replica `index` of `workload` and binds it, running

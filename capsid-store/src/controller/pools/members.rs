@@ -232,7 +232,7 @@ pub(crate) fn launch_source(
     connection: &Connection,
     request: RequestId,
 ) -> Result<Option<OwnedLaunch>> {
-    let Some(owner) = pool(connection, request)? else {
+    let Some(owner) = get_member_pool(connection, request)? else {
         return Ok(None);
     };
     let record = find(connection, owner)?;

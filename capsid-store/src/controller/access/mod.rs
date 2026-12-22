@@ -24,6 +24,7 @@ use crate::{
         projects::{self, contents, owner_column},
         workloads,
     },
+    named,
     receipts::{self, RequestKind},
     scope::{Scope, in_scope},
 };

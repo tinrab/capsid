@@ -19,7 +19,7 @@ use capsid_model::{
 use capsid_protocol::ContentDigest;
 use tokio::task;
 
-use crate::{Key, cache::size, scan::Scanned};
+use crate::{Key, scan::Scanned};
 
 const READ_ONLY_EXECUTABLE: u32 = 0o555;
 

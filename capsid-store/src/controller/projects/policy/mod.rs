@@ -245,6 +245,11 @@ pub(crate) fn standby(connection: &Connection, project: ProjectId) -> Result<Sta
     Ok(terms(connection, project)?.policy().standby)
 }
 
+// The shortest time between the saves that a project allows its sandboxes.
+pub(crate) fn standby_every_ms(connection: &Connection, project: ProjectId) -> Result<u64> {
+    Ok(terms(connection, project)?.policy().standby_every_ms)
+}
+
 // The kinds of GPU that a project may use now: those its policy allows, without
 // the ones it has as many of as it may. `restarting` gives its own back first.
 pub(crate) fn gpu_kinds(

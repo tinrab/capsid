@@ -1,4 +1,4 @@
-use capsid_database::{Result, StoreError, records};
+use capsid_database::{Result, StoreError};
 use capsid_host::secret::{Context, Keyring, SealingKey};
 use capsid_model::{
     AttemptId, CheckpointId,

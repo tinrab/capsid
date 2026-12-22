@@ -105,7 +105,7 @@ impl ControllerStore {
 
         for waiting in self.pending(now)? {
             let name = if waiting.kind == Kind::Job
-                && let Some(workload) = workloads::get_launched(&self.connection, waiting.request)?
+                && let Some(workload) = workloads::get_launched(&self.connection, waiting.request_id)?
                 && let Some(member) = job_groups::membership(&self.connection, workload.id)?
             {
                 job_groups::find(&self.connection, member.group)?

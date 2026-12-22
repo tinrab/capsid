@@ -18,7 +18,7 @@ impl Evented for Workload {
     }
 
     fn name(&self) -> Option<String> {
-        Some(self.name.clone())
+        Some(self.name.to_string())
     }
 
     fn state(&self) -> String {

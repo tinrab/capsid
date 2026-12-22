@@ -187,8 +187,8 @@ fn terms_seen(connection: &Connection, project: ProjectId, home: Option<&str>) -
     for level in &path {
         let profile = level
             .profile
-            .as_deref()
-            .map(|name| profiles::find(connection, level.parent, name))
+            .as_ref()
+            .map(|name| profiles::find(connection, level.parent, name.as_str()))
             .transpose()?;
         levels.push(Level {
             project: level.id,
