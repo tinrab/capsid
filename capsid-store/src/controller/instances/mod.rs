@@ -27,7 +27,7 @@ use crate::{
         projects::{self, quota},
         retention, saves, workloads, workspaces,
     },
-    named,
+    named, receipts,
     scope::{Scope, in_projects, in_scope},
 };
 
@@ -353,7 +353,7 @@ pub(crate) fn get_creation(
             CreationLookup::Resolved(_) | CreationLookup::Forked(_) => false,
         };
         if !matches || !visible(intent.project)? {
-            return Err(reused_creation());
+            return Err(receipts::reused());
         }
     }
 
@@ -370,17 +370,13 @@ pub(crate) fn get_creation(
         | (Some(_), CreationLookup::Resolved(_) | CreationLookup::Forked(_)) => false,
     };
     if !matches || !visible(old.project)? {
-        return Err(reused_creation());
+        return Err(receipts::reused());
     }
 
     Ok(Some(Creation {
         instance: old,
         operation: find_operation_for_request(connection, request)?,
     }))
-}
-
-fn reused_creation() -> StoreError {
-    StoreError::conflict("request ID was already used with different creation input")
 }
 
 pub(crate) fn get_intent(connection: &Connection, request: RequestId) -> Result<Option<RunIntent>> {
@@ -515,9 +511,7 @@ impl ControllerStore {
         get_operation_for_request(&self.connection, request)?
             .map(|operation| {
                 if operation.instance != instance || operation.action != action {
-                    return Err(StoreError::conflict(
-                        "request ID was already used for another action or instance",
-                    ));
+                    return Err(receipts::reused());
                 }
 
                 if !operation.source.is_operator() {
@@ -771,9 +765,7 @@ pub(crate) fn request_in_transaction(
     }
 
     if get_intent(connection, request)?.is_some() {
-        return Err(StoreError::conflict(
-            "request ID was already used for a run request",
-        ));
+        return Err(receipts::reused());
     }
 
     if matches!(origin, Origin::Operator) {
@@ -873,9 +865,7 @@ fn replayed_operation(
     if old.instance == id && old.action == action {
         Ok(Some(old))
     } else {
-        Err(StoreError::conflict(
-            "request ID was already used for another action or instance",
-        ))
+        Err(receipts::reused())
     }
 }
 

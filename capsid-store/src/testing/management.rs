@@ -1,22 +1,20 @@
-use std::collections::BTreeSet;
-
 use capsid_authority::Authority;
 use capsid_core::{testing::Result, units::GIB};
 use capsid_host::StateRoot;
 use capsid_model::{
-    InstanceSpec, ObservedState, OperationKind, RequestId, Runtime, RuntimeMode, Valid,
+    InstanceSpec, ObservedState, OperationKind, RequestId, Valid,
     execution::{Command, Delivery},
     management as protocol,
     time::{BootId, UnixMillis},
     worker::{CleanupState, WorkerRecord},
 };
-use capsid_placement::node::{Capability, Capacity, Report, Scheduling};
+use capsid_placement::node::{Capability, Report, Scheduling};
 use capsid_protocol::copy;
 use capsid_worker_journal::WorkerJournal;
 
 use crate::{
     ControllerStore, ManagementLease,
-    testing::{accept_execution, enrolled_journal, new_instance, small_spec},
+    testing::{accept_execution, enrolled_journal, new_instance, reporting, small_spec},
 };
 
 // When the fixture's copies are asked for.
@@ -80,49 +78,25 @@ impl Fixture {
                 outcome: Some(capsid_protocol::ExitOutcome::Code(7)),
             },
         )?;
-        let report = Report {
-            restore: None,
-            peer_network: None,
-            edge: None,
-            edge_tls: None,
-            edge_addresses: None,
-            ingress: None,
-            capabilities: [
-                Capability::Management,
-                Capability::RemoteCopy,
-                Capability::Attachments,
-                Capability::Execution,
-            ]
-            .into(),
-            execution_error: None,
-            id: node,
-            boot_id: BootId::new(),
-            architecture: "x86_64".into(),
-            operating_system: "linux".into(),
-            runtimes: BTreeSet::from([Runtime::Firecracker]),
-            guest_assets: None,
-            mode: RuntimeMode::Confined,
-            settled_at: Default::default(),
-            scheduling: Some(Scheduling {
-                labels: Default::default(),
-                taints: Default::default(),
-                public_egress: false,
-                overhead_mib: 128,
-                public_egress_mib: 256,
-                gpu_headroom_percent: 0,
-            }),
-            capacity: Capacity {
-                storage_total_bytes: 8 * GIB,
-                logical_cpus: 1,
-                vcpus: 1,
-                memory_total_mib: 4096,
-                memory_available_mib: 4096,
-                storage_available_bytes: 8 * GIB,
-                checkpoint_total_bytes: 1 << 40,
-                checkpoint_free_bytes: 1 << 40,
-                gpus: Vec::new(),
-            },
-        };
+        let mut report = reporting(&[
+            Capability::Management,
+            Capability::RemoteCopy,
+            Capability::Attachments,
+            Capability::Execution,
+        ]);
+        report.id = node;
+        report.capacity.memory_total_mib = 4096;
+        report.capacity.memory_available_mib = 4096;
+        report.capacity.storage_total_bytes = 8 * GIB;
+        report.capacity.storage_available_bytes = 8 * GIB;
+        report.scheduling = Some(Scheduling {
+            labels: Default::default(),
+            taints: Default::default(),
+            public_egress: false,
+            overhead_mib: 128,
+            public_egress_mib: 256,
+            gpu_headroom_percent: 0,
+        });
         let mut fixture = Self {
             root,
             source,
