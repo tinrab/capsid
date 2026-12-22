@@ -159,7 +159,7 @@ def main():
             "a budget that stops suspends the project", session.metrics()[sample] == 1
         )
 
-        assert suspension["until"] > suspension["at"], suspension
+        assert suspension["until"] > suspension["suspended_at"], suspension
         states = [
             event["state"]
             for event in session.json(*metered, "events", "--kind", "budget")

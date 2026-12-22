@@ -44,7 +44,7 @@ def main():
     argv = ["sh", "-c", "echo hello from $CAPSID_REPLICA; echo oops >&2; exit 3"]
     result = child.exec(argv, request_id=request)
     retried = child.exec(argv, request_id=request)
-    status = child.command(result["request"], result["attempt"])
+    status = child.command(result["request_id"], result["attempt"])
     print(
         json.dumps(
             {

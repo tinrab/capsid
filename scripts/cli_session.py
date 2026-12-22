@@ -137,6 +137,7 @@ class CliSession:
         self.daemon_args = tuple(daemon_args)
         # Whether the daemon also runs a worker on this host.
         self.worker = worker
+        self.cluster_open = False
         self.credentials = None
         self.daemon = None
         self.daemon_logs = []
@@ -250,10 +251,12 @@ class CliSession:
     def initialize_cluster(self, endpoint=None, api_listen=None):
         """Make the daemon the controller of a new cluster, by default at a free
         loopback endpoint, and with `api_listen` serve the network API there."""
-        return self.json(
+        opened = self.json(
             *("cluster", "init", "--endpoint", endpoint or free_endpoint()),
             *(("--api-listen", api_listen) if api_listen else ()),
         )
+        self.cluster_open = True
+        return opened
 
     def wait(
         self,

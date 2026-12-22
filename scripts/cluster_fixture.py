@@ -205,7 +205,7 @@ class Cluster:
         own worker, which has no ingress that the others reach, takes no work."""
         if not self.session.running:
             self.session.start()
-        if "controller" not in self.session.json("whoami"):
+        if not self.session.cluster_open:
             self.session.initialize_cluster()
         for index in range(len(self.workers)):
             self.join(index)

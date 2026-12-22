@@ -499,7 +499,7 @@ class Child:
     ) -> dict[str, Any]:
         """Run `argv` in a running replica and wait up to `wait` seconds for it.
 
-        Returns `state` (`running` or `exited`), the command's `request` and
+        Returns `state` (`running` or `exited`), the command's `request_id` and
         `attempt`, and once exited its `outcome`, `stdout`, and `stderr`.
         Retrying with the same `request_id` never runs the command twice.
         """
