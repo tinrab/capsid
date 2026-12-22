@@ -154,7 +154,7 @@ fn test_stores_share_one_authority_and_another_owner_is_refused() -> Result {
     let status = Command::new(env::current_exe()?)
         .args([
             "--exact",
-            "controller::tests::authority::test_second_owner_child",
+            "controller::tests::test_second_owner_child",
             "--nocapture",
         ])
         .env("CAPSID_OWNER_TEST_PATH", &path)

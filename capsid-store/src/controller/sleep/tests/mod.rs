@@ -1,3 +1,5 @@
+mod replicas;
+
 use std::{collections::BTreeMap, time::Instant};
 
 use capsid_core::{testing::Result, units::MINUTE_MS};
@@ -13,7 +15,7 @@ use crate::{
     },
 };
 
-pub(crate) fn running(store: &mut ControllerStore, name: &str) -> Result<Instance> {
+fn running(store: &mut ControllerStore, name: &str) -> Result<Instance> {
     let spec = InstanceSpec {
         sleep_after_ms: Some(10 * MINUTE_MS),
         ..spec(name)

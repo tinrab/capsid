@@ -115,6 +115,7 @@ You see instances starting and stopping, updates moving along, and why something
 With `--kind durable_shard`, you see the shards of [durable classes](/docs/reference/durable-class#shards) change owner, and why; `--kind durable` also shows durable sandboxes that start on another worker and script objects that are reset.
 With `--kind ledger`, you see [ledgers](/docs/concepts/ledgers) come and go, and move to other workers, and why.
 With `--kind checkpoint`, you see each checkpoint that you take become ready, restore, or fail, and why; the checkpoints in which Capsid keeps a sleeping, moving, or saved sandbox have no events.
+With `--kind backup`, `--kind workspace`, or `--kind script_version`, you see [backups](/docs/concepts/storage#backups), [shared workspaces](/docs/concepts/storage#workspaces), and versions of [scripts](/docs/reference/script) become ready or fail.
 Capsid keeps events for a day, and at most the last 100,000.
 
 A program in a sandbox can follow the events of its own project, if you allow it with `--events`.

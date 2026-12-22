@@ -18,10 +18,10 @@ use capsid_worker_journal::compatible;
 
 use crate::controller::{ControllerStore, placement, projects::policy};
 
-const PENDING_ON_WORKER: &str = "
+const COUNT_PENDING_ON_WORKER: &str = "
     SELECT COUNT(*) FROM volumes WHERE worker = ?1 AND state IN ('creating', 'deleting')";
 
-const ON_WORKER: &str = "SELECT record FROM volumes WHERE worker = ?1 ORDER BY id";
+const LIST_ON_WORKER: &str = "SELECT record FROM volumes WHERE worker = ?1 ORDER BY id";
 
 impl ControllerStore {
     // The worker for a new volume that names none: of those the project may
@@ -40,7 +40,7 @@ impl ControllerStore {
             let node = candidate.node;
             if Some(node) == except
                 || !candidate.report.stores(spec.runtime)
-                || placement::admit_node(&self.connection, node).is_err()
+                || !placement::admitted(placement::admit_node(&self.connection, node))?
             {
                 continue;
             }
@@ -66,7 +66,7 @@ impl ControllerStore {
         let tx = self.connection.snapshot()?;
         records::ensure_capacity(
             &tx,
-            PENDING_ON_WORKER,
+            COUNT_PENDING_ON_WORKER,
             [node],
             MAX_PROVISIONING_JOBS,
             || StoreError::busy("owning worker volume provisioning or deletion capacity is busy"),
@@ -90,7 +90,7 @@ impl ControllerStore {
     }
 
     pub fn volume_snapshot(&self, cluster: ClusterId, node: NodeId) -> Result<Snapshot> {
-        let volumes = records::list(&self.connection, ON_WORKER, [node])?;
+        let volumes = records::list(&self.connection, LIST_ON_WORKER, [node])?;
         let snapshot = Snapshot {
             protocol: versions::CLUSTER_PROTOCOL,
             cluster,

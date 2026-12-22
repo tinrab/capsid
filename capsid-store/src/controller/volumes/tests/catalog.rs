@@ -1,10 +1,16 @@
-use capsid_core::Category;
-use capsid_model::{Runtime, Valid, time::UnixMillis};
-use capsid_protocol::copy;
+use capsid_authority::Authority;
+use capsid_core::{Category, testing::Result};
+use capsid_host::StateRoot;
+use capsid_model::{
+    Launch, NodeId, ObservedState, OperationKind, PreparationId, ProjectId, RequestId, RunSpec,
+    Runtime, Standby, Valid, VolumeMount, VolumeMountRequest, run::RunSource, time::UnixMillis,
+    volume,
+};
 
 use crate::{
-    controller::tests::*,
-    testing::{new_instance, node},
+    ControllerStore,
+    controller::volumes::validate_placed_mounts,
+    testing::{self, new_instance, node, spec, valid_name},
 };
 
 #[test]
@@ -129,56 +135,6 @@ fn test_mounted_volume_location_must_match_execution_target() -> Result {
         placed(Runtime::Firecracker, wrong),
         Err(ref error) if error.category() == Category::Conflict
     ));
-    Ok(())
-}
-
-#[test]
-fn test_upload_bindings_survive_removal_and_reopen_and_keep_existing_receipts_at_capacity() -> Result
-{
-    let temporary = tempfile::tempdir()?;
-    let path = StateRoot::new(temporary.path()).controller_db();
-    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
-    let original = store
-        .create_instance(new_instance(RequestId::new(), spec("copy")))?
-        .instance;
-    let action = copy::Action::Upload {
-        path: b"/data".to_vec(),
-        identity: capsid_protocol::ContentDigest::of(b"a"),
-        durable: true,
-    };
-    let first = RequestId::new();
-    store.bind_copy(first, original.id, &action)?;
-    for _ in 1..copy::MAX_HISTORY {
-        store.bind_copy(RequestId::new(), original.id, &action)?;
-    }
-    assert!(
-        store
-            .bind_copy(RequestId::new(), original.id, &action)
-            .is_err()
-    );
-    store.bind_copy(first, original.id, &action)?;
-    let changed = copy::Action::Upload {
-        path: b"/another".to_vec(),
-        identity: capsid_protocol::ContentDigest::of(b"a"),
-        durable: true,
-    };
-    assert!(store.bind_copy(first, original.id, &changed).is_err());
-    store.observe_instance(
-        original.id,
-        original.attempt,
-        ObservedState::Stopped { outcome: None },
-    )?;
-    store.request_operation(original.id, RequestId::new(), OperationKind::Remove)?;
-    store.observe_instance(original.id, original.attempt, ObservedState::Removed)?;
-    drop(store);
-    let mut reopened = ControllerStore::open(&Authority::isolated(&path)?)?;
-    let replacement = reopened
-        .create_instance(new_instance(RequestId::new(), spec("copy")))?
-        .instance;
-    assert_ne!(replacement.id, original.id);
-    assert!(reopened.bind_copy(first, replacement.id, &action).is_err());
-    reopened.bind_copy(first, original.id, &action)?;
-    reopened.bind_copy(RequestId::new(), replacement.id, &action)?;
     Ok(())
 }
 
@@ -320,7 +276,14 @@ fn test_pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_referenc
         UnixMillis::now(),
     )?;
     store.observe_volume(volume.id, volume::State::Ready)?;
-    let mut input = named("pending")?.run;
+    let mut input = RunSpec {
+        name: valid_name("pending"),
+        auto_remove: false,
+        sleep_after_ms: None,
+        standby: Standby::None,
+        standby_every_ms: None,
+        launch: Launch::new("local-name".to_owned()),
+    };
     input.launch.mounts = vec![VolumeMountRequest {
         volume: "data".into(),
         target: "/data".into(),

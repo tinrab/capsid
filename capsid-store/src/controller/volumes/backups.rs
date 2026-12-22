@@ -2,7 +2,9 @@ use std::cmp::Reverse;
 
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    BackupId, DesiredState, InstanceId, NAME, NodeId, RequestId, Runtime, Valid, VolumeId,
+    BackupId, DesiredState, InstanceId, NAME, NodeId, ProjectId, RequestId, Runtime, Valid,
+    VolumeId,
+    event::{Detail, Kind as EventKind},
     project::Usage,
     time::UnixMillis,
     volume::{
@@ -15,7 +17,7 @@ use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        ControllerStore, checkpoints, instances,
+        ControllerStore, checkpoints, events, instances,
         projects::quota,
         volumes::{
             self,
@@ -72,6 +74,40 @@ named::named!(Backup {
     table: "volume_backups"
 });
 
+impl events::Evented for Backup {
+    const KIND: EventKind = EventKind::Backup;
+
+    fn project(&self) -> ProjectId {
+        self.project
+    }
+
+    fn object(&self) -> String {
+        self.id.to_string()
+    }
+
+    // A person follows the backups of a volume, and most have no name.
+    fn name(&self) -> Option<String> {
+        Some(self.volume_name.clone())
+    }
+
+    fn state(&self) -> String {
+        self.state.kind().to_string()
+    }
+
+    fn details(before: Option<&Self>, after: &Self) -> Vec<Detail> {
+        match &after.state {
+            backup::State::Failed { reason }
+                if before.is_none_or(|before| before.state != after.state) =>
+            {
+                vec![Detail::Reason {
+                    reason: reason.clone(),
+                }]
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
 fn find(connection: &Connection, id: BackupId) -> Result<Backup> {
     named::find_id::<Backup>(connection, &id)
 }
@@ -99,6 +135,7 @@ pub(crate) fn ensure_covered(runtime: Runtime) -> Result<()> {
 }
 
 fn update_backup(connection: &Connection, backup: &Backup) -> Result<()> {
+    let before = find(connection, backup.id)?;
     records::update(
         connection,
         UPDATE_BACKUP,
@@ -110,7 +147,8 @@ fn update_backup(connection: &Connection, backup: &Backup) -> Result<()> {
         ],
         Resource::Backup,
         backup.id,
-    )
+    )?;
+    events::record(connection, Some(&before), backup, UnixMillis::now())
 }
 
 // Has a volume's worker stop taking `backup`, and answers the volume.
@@ -127,7 +165,7 @@ fn release(connection: &Connection, backup: &Backup) -> Result<Volume> {
 fn delete_backup(connection: &Connection, backup: &Backup) -> Result<()> {
     records::execute(connection, DELETE_BACKUP, [backup.id])?;
     release(connection, backup)?;
-    Ok(())
+    events::removed(connection, backup, UnixMillis::now())
 }
 
 // Why a backup is taken.
@@ -207,6 +245,7 @@ fn insert_backup(
             records::encode(&backup)?
         ],
     )?;
+    events::record(connection, None, &backup, now)?;
     // The worker learns of the backup through its volume catalogue.
     volume.backup = Some(backup.id);
     update_volume(connection, volume)?;

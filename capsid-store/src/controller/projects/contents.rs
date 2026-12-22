@@ -220,7 +220,7 @@ const CONTENTS: &[Content] = &[
             purge.each(
                 store,
                 ids!("scripts", "id", "state <> 'removed'"),
-                |store, id: ScriptId, _| store.remove_script(&id.to_string()),
+                |store, id: ScriptId, _| store.remove_script(id),
             )
         },
     },

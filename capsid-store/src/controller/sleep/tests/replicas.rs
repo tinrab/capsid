@@ -10,10 +10,13 @@ use capsid_model::{
     workload::{Spec, Workload},
 };
 
-use super::{tests::running, *};
-use crate::testing::{
-    self, new_instance, node,
-    sleepers::{self, NOW, captured, checkpoint_of, fall_asleep, observe_running},
+use super::running;
+use crate::{
+    controller::sleep::*,
+    testing::{
+        self, new_instance, node,
+        sleepers::{self, NOW, captured, checkpoint_of, fall_asleep, observe_running},
+    },
 };
 
 fn service(store: &mut ControllerStore) -> Result<(Workload, Instance)> {

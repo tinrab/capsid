@@ -34,7 +34,7 @@ use crate::{
         measures::{self, Counted, Counter},
         metering::{self, Ledger, Owner, prices},
         projects::{self, quota, terms, terms_for},
-        scripts::project_host,
+        scripts::get_project_host,
     },
     named,
     receipts::{self, RequestKind},
@@ -785,7 +785,7 @@ impl ControllerStore {
                     Script::BY_NAME,
                     params![script.as_str(), Scope::Project(route.project).glob()],
                 )?;
-                let host = project_host(&self.connection, route.project)?
+                let host = get_project_host(&self.connection, route.project)?
                     .filter(|workload| workload.state == Lifecycle::Active);
                 let (Some(_), Some(workload)) = (found, host) else {
                     return Ok(Destination::Missing);

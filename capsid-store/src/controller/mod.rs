@@ -100,7 +100,7 @@ pub use reach::WorkerContact;
 pub use relocations::WantedMove;
 pub use runs::{NewInstance, Placement};
 pub use saves::leased;
-pub use scripts::HostChange;
+pub use scripts::{HostChange, ScriptSource};
 pub use sleep::Wake;
 pub use ssh_gateway::GatewayKey;
 pub use volumes::{ClaimedVolume, VolumeInput, VolumeReferences};

@@ -78,6 +78,10 @@ fn test_a_deploy_waits_for_a_script_host_before_it_is_active() -> Result {
     assert_eq!(inspection.script.active, Some(first.id.clone()));
     assert_eq!(inspection.versions[1].state, VersionState::Failed);
     assert_eq!(inspection.versions[1].error.as_deref(), Some("SyntaxError"));
+    assert_eq!(
+        testing::event_states(&store, event::Kind::ScriptVersion)?,
+        ["validating", "ready", "validating", "failed"]
+    );
 
     let loaded = store.load_script_version(&Keyring::default(), first.id.clone())?;
     assert_eq!(loaded.script.as_str(), "hello");

@@ -2,7 +2,7 @@ pub(crate) mod standby;
 
 use std::time::Instant;
 
-use capsid_core::{Category, millis};
+use capsid_core::millis;
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     DesiredState, Instance, InstanceId, NodeId, ObservedState, Operation, OperationKind, RequestId,
@@ -28,7 +28,7 @@ use crate::{
 };
 
 // The sandboxes that may sleep or are asleep.
-const SLEEPERS: &str = "
+const LIST_SLEEPERS: &str = "
     SELECT record FROM instances
     WHERE state <> 'removed' AND (
         json_extract(record, '$.spec.sleep_after_ms') IS NOT NULL
@@ -178,7 +178,7 @@ impl ControllerStore {
         if let Err(error) = self.restore_idle_checkpoint(record.id, request, now) {
             // Another operation of the sandbox ends first; the next call
             // tries again.
-            if error.category() == Category::Busy {
+            if error.is_busy() {
                 return Ok(Wake::Waking(None));
             }
 
@@ -214,13 +214,9 @@ impl ControllerStore {
             return Ok(Some(format!("worker {worker} can't be reached")));
         }
 
-        let admitted = placement::admit_node(&self.connection, worker)
+        let admission = placement::admit_node(&self.connection, worker)
             .and_then(|()| placement::admit_restart(&self.connection, instance, candidates));
-        match admitted {
-            Ok(_) => Ok(None),
-            Err(error) if error.is_infrastructure() => Err(error),
-            Err(error) => Ok(Some(error.to_string())),
-        }
+        Ok(placement::refusal(admission)?.map(|error| error.to_string()))
     }
 
     // Whether the project has quota for the sandbox to run.
@@ -250,7 +246,7 @@ impl ControllerStore {
     }
 
     pub fn list_asleep(&self) -> Result<Vec<Instance>> {
-        let mut sleepers: Vec<Instance> = records::list(&self.connection, SLEEPERS, [])?;
+        let mut sleepers: Vec<Instance> = records::list(&self.connection, LIST_SLEEPERS, [])?;
         sleepers.retain(Instance::asleep);
         Ok(sleepers)
     }
@@ -258,23 +254,25 @@ impl ControllerStore {
     // The sandboxes on `node` whose published ports it holds while they sleep.
     // One that wakes is among them until its restore settles.
     pub(crate) fn sleeping_publishers(&self, node: NodeId) -> Result<Vec<Sleeper>> {
-        Ok(records::list::<Instance>(&self.connection, SLEEPERS, [])?
-            .into_iter()
-            .filter(|instance| {
-                instance.worker == node
-                    && instance.sleep.is_some()
-                    && instance.publisher.is_none()
-                    && !instance.spec.published_ports.is_empty()
-            })
-            .map(|instance| Sleeper {
-                instance: instance.id,
-                arrived: if instance.arrived {
-                    instance.spec.published_ports
-                } else {
-                    Vec::new()
-                },
-            })
-            .collect())
+        Ok(
+            records::list::<Instance>(&self.connection, LIST_SLEEPERS, [])?
+                .into_iter()
+                .filter(|instance| {
+                    instance.worker == node
+                        && instance.sleep.is_some()
+                        && instance.publisher.is_none()
+                        && !instance.spec.published_ports.is_empty()
+                })
+                .map(|instance| Sleeper {
+                    instance: instance.id,
+                    arrived: if instance.arrived {
+                        instance.spec.published_ports
+                    } else {
+                        Vec::new()
+                    },
+                })
+                .collect(),
+        )
     }
 
     // Keeps why a sandbox can't sleep or wake where `inspect` shows it.
@@ -349,14 +347,12 @@ impl ControllerStore {
     // Follows each sleep to its end, and puts to sleep the sandboxes idle for
     // their `sleep_after`, by the busy times their workers reported. A sandbox
     // that fails to sleep keeps the reason and is idle afresh.
-    pub fn advance_sleep(&mut self, wall: UnixMillis, now: Instant) -> Result<()> {
-        let scope = self.scope;
-        let sleepers: Vec<Instance> = records::list(&self.connection, SLEEPERS, [])?;
+    pub fn advance_sleep(&mut self, now: UnixMillis, instant: Instant) -> Result<()> {
+        let sleepers: Vec<Instance> = records::list(&self.connection, LIST_SLEEPERS, [])?;
         for instance in sleepers {
-            self.set_scope(Scope::Project(instance.project));
-            let advanced = self.advance_sleeper(&instance, wall, now);
-            self.set_scope(scope);
-            advanced?;
+            self.in_scope(Scope::Project(instance.project), |store| {
+                store.advance_sleeper(&instance, now, instant)
+            })?;
         }
         Ok(())
     }
@@ -364,11 +360,11 @@ impl ControllerStore {
     fn advance_sleeper(
         &mut self,
         instance: &Instance,
-        wall: UnixMillis,
-        now: Instant,
+        now: UnixMillis,
+        instant: Instant,
     ) -> Result<()> {
         if let Some(sleep) = &instance.sleep {
-            return self.settle_sleep(instance, sleep, wall);
+            return self.settle_sleep(instance, sleep, now);
         }
 
         let Some(after) = instance.spec.sleep_after_ms else {
@@ -378,18 +374,18 @@ impl ControllerStore {
             && matches!(instance.observed, ObservedState::Running { .. });
         let commits = self.commits();
         let loads = commits.loads();
-        let Some(busy) = loads.busy_at(instance.attempt, now).filter(|_| running) else {
+        let Some(busy) = loads.busy_at(instance.attempt, instant).filter(|_| running) else {
             return Ok(());
         };
-        if millis(wall.duration_since(busy)) < after {
+        if millis(now.duration_since(busy)) < after {
             return Ok(());
         }
 
         let request = RequestId::internal();
-        if let Err(error) = self.sleep_instance(instance.id, request, SleepReason::Idle, wall) {
-            loads.touch(instance.attempt, wall);
+        if let Err(error) = self.sleep_instance(instance.id, request, SleepReason::Idle, now) {
+            loads.touch(instance.attempt, now);
             // One that only has to wait for something else isn't failing.
-            if error.category() != Category::Busy {
+            if !error.is_busy() {
                 self.explain_sleep(instance.id, Some(error.to_string()))?;
             }
         }
@@ -402,7 +398,7 @@ impl ControllerStore {
     fn settle_sleep(&mut self, instance: &Instance, sleep: &Sleep, now: UnixMillis) -> Result<()> {
         let record = match self.find_checkpoint(sleep.checkpoint) {
             Ok(record) => record,
-            Err(error) if error.category() == Category::NotFound => {
+            Err(error) if error.is_not_found() => {
                 return self.end_sleep(instance.id, None);
             }
             Err(error) => return Err(error),
@@ -449,6 +445,3 @@ impl ControllerStore {
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod replica_tests;

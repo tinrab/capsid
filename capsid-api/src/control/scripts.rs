@@ -3,10 +3,10 @@ use capsid_error::Result;
 use capsid_model::{
     RequestId, Valid,
     script::{
-        DeployRequest, HostSettings, HostStatus, Inspection, Module, RollbackRequest, Script, Spec,
-        Version,
+        DeployRequest, HostSettings, HostStatus, Inspection, RollbackRequest, Script, Version,
     },
 };
+use capsid_store::ScriptSource;
 
 pub(crate) struct Deploy {
     pub request: DeployRequest,
@@ -127,9 +127,9 @@ pub(crate) struct Source {
 }
 
 impl Request for Source {
-    type Reply = (Spec, Vec<Module>);
+    type Reply = ScriptSource;
 
-    fn run(self, context: Context<'_>) -> Result<(Spec, Vec<Module>)> {
+    fn run(self, context: Context<'_>) -> Result<ScriptSource> {
         Ok(context.store.script_source(&self.target, self.version)?)
     }
 }

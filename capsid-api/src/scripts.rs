@@ -25,6 +25,7 @@ use capsid_model::{
     },
 };
 use capsid_protocol::ContentDigest;
+use capsid_store::ScriptSource;
 use tokio::task;
 
 use crate::{
@@ -57,7 +58,7 @@ async fn push(state: ApiState, Json(request): Json<PushRequest>) -> Result<Json<
     }
 
     let _permit = state.session(&state.uploads, "script push")?;
-    let (spec, modules) = state
+    let ScriptSource { spec, modules } = state
         .call(control::Source {
             target: request.name,
             version: request.version,

@@ -30,7 +30,7 @@ use crate::{
         metering::{self, Ledger, Owner},
         projects::{self, quota},
         reach::{Patience, Reach, Workers, list},
-        scripts::{NODE_HOST_PROJECTS, host_instances, project_host},
+        scripts::{LIST_NODE_HOST_PROJECTS, get_project_host, list_host_instances},
     },
     named,
     scope::{Scope, in_scope},
@@ -251,7 +251,7 @@ fn choose(workers: &Workers, owner: Option<NodeId>, current: &[NodeId]) -> Vec<N
 // attempt: they serve, run on live workers, and are not being replaced.
 fn hosts(connection: &Connection, project: ProjectId, workers: &Workers) -> Result<Vec<Endpoint>> {
     let leaving = leaving_hosts(connection, project)?;
-    let instances = host_instances(connection, project)?;
+    let instances = list_host_instances(connection, project)?;
     Ok(instances
         .into_iter()
         .filter(|instance| {
@@ -270,7 +270,7 @@ fn hosts(connection: &Connection, project: ProjectId, workers: &Workers) -> Resu
 // The host instances that a rollout replaces or a scale-down retires, which
 // hand their shards over before they stop.
 fn leaving_hosts(connection: &Connection, project: ProjectId) -> Result<BTreeSet<InstanceId>> {
-    let Some(workload) = project_host(connection, project)? else {
+    let Some(workload) = get_project_host(connection, project)? else {
         return Ok(BTreeSet::new());
     };
     let mut leaving = BTreeSet::new();
@@ -879,7 +879,8 @@ pub(crate) fn durable_routes(
             .filter_map(|shard| route(shard, false))
             .map(|route| ((route.class, route.shard), route))
             .collect();
-    let mut projects: Vec<ProjectId> = records::values(connection, NODE_HOST_PROJECTS, [node])?;
+    let mut projects: Vec<ProjectId> =
+        records::values(connection, LIST_NODE_HOST_PROJECTS, [node])?;
     projects.extend(records::values::<ProjectId>(
         connection,
         NODE_CALLER_PROJECTS,

@@ -18,7 +18,7 @@ use crate::{
 
 // Projects that have a live script or a live script durable class, and aren't
 // being removed.
-const WANTED: &str = "
+const LIST_PROJECTS_WITH_SCRIPTS: &str = "
     SELECT p.record FROM projects p
     WHERE json_extract(p.record, '$.removal') IS NULL AND (
         EXISTS (SELECT 1 FROM scripts s WHERE s.project = p.id AND s.state <> 'removed')
@@ -28,18 +28,18 @@ const WANTED: &str = "
                 AND json_extract(c.record, '$.spec.script') IS NOT NULL))
     ORDER BY p.path";
 
-const HOSTS: &str = "
+const LIST_HOSTS: &str = "
     SELECT record FROM workload_records
     WHERE state = 'active' AND json_extract(record, '$.script_host') IS NOT NULL
     ORDER BY rowid";
 
-const PROJECT_HOST: &str = "
+const GET_PROJECT_HOST: &str = "
     SELECT record FROM workload_records
     WHERE project = ?1 AND state <> 'removed'
         AND json_extract(record, '$.script_host') IS NOT NULL";
 
 // The instances of a project's script host, in every revision.
-const HOST_INSTANCES: &str = "
+const LIST_HOST_INSTANCES: &str = "
     SELECT i.record FROM instances i
     JOIN workload_launches l ON l.request = i.creation_request
     JOIN workloads w ON w.id = l.workload
@@ -48,7 +48,7 @@ const HOST_INSTANCES: &str = "
     ORDER BY i.id";
 
 // The projects whose script hosts have an instance on a worker.
-pub(crate) const NODE_HOST_PROJECTS: &str = "
+pub(crate) const LIST_NODE_HOST_PROJECTS: &str = "
     SELECT DISTINCT i.project FROM instances i
     JOIN workload_launches l ON l.request = i.creation_request
     JOIN workloads w ON w.id = l.workload
@@ -74,15 +74,18 @@ pub(crate) fn refuse_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn host_instances(connection: &Connection, project: ProjectId) -> Result<Vec<Instance>> {
-    records::list(connection, HOST_INSTANCES, [project])
+pub(crate) fn list_host_instances(
+    connection: &Connection,
+    project: ProjectId,
+) -> Result<Vec<Instance>> {
+    records::list(connection, LIST_HOST_INSTANCES, [project])
 }
 
-pub(crate) fn project_host(
+pub(crate) fn get_project_host(
     connection: &Connection,
     project: ProjectId,
 ) -> Result<Option<Workload>> {
-    records::get(connection, PROJECT_HOST, [project])
+    records::get(connection, GET_PROJECT_HOST, [project])
 }
 
 // What the reconciliation of one project's script host came to.
@@ -97,7 +100,7 @@ impl ControllerStore {
     pub fn script_host(&self) -> Result<HostStatus> {
         let project = self.project();
         let settings = projects::find(&self.connection, project)?.script_host;
-        let workload = project_host(&self.connection, project)?
+        let workload = get_project_host(&self.connection, project)?
             .filter(|workload| workload.state == Lifecycle::Active);
         Ok(HostStatus {
             settings,
@@ -105,7 +108,7 @@ impl ControllerStore {
                 .as_ref()
                 .map_or(0, |workload| workload.desired_replicas),
             workload: workload.map(|workload| workload.id),
-            instances: host_instances(&self.connection, project)?,
+            instances: list_host_instances(&self.connection, project)?,
         })
     }
 
@@ -122,7 +125,7 @@ impl ControllerStore {
 
     // The instances that run the project's scripts.
     pub fn script_host_instances(&self, project: ProjectId) -> Result<Vec<Instance>> {
-        host_instances(&self.connection, project)
+        list_host_instances(&self.connection, project)
     }
 
     // Whether the instance is a replica of its project's script host, which is
@@ -137,10 +140,10 @@ impl ControllerStore {
     // have none. A project that fails is reported, and the others go on.
     pub fn reconcile_script_hosts(
         &mut self,
-        wall: UnixMillis,
+        now: UnixMillis,
     ) -> Result<Vec<(ProjectId, Result<HostChange>)>> {
-        let wanted: Vec<Project> = records::list(&self.connection, WANTED, [])?;
-        let running: Vec<Workload> = records::list(&self.connection, HOSTS, [])?;
+        let wanted: Vec<Project> = records::list(&self.connection, LIST_PROJECTS_WITH_SCRIPTS, [])?;
+        let running: Vec<Workload> = records::list(&self.connection, LIST_HOSTS, [])?;
         let mut changes = Vec::new();
         for project in &wanted {
             let current = running
@@ -149,7 +152,7 @@ impl ControllerStore {
             if current.and_then(|workload| workload.script_host.as_ref())
                 != Some(&project.script_host)
             {
-                let result = self.deploy_script_host(project, wall);
+                let result = self.deploy_script_host(project, now);
                 match result {
                     Ok(false) => {}
                     result => changes.push((project.id, result.map(|_| HostChange::Deployed))),
@@ -161,14 +164,14 @@ impl ControllerStore {
             .iter()
             .filter(|workload| !wanted.iter().any(|project| project.id == workload.project))
         {
-            let result = self.remove_script_host(workload, wall);
+            let result = self.remove_script_host(workload, now);
             changes.push((workload.project, result.map(|()| HostChange::Removed)));
         }
         Ok(changes)
     }
 
     // False while the project's last host is still being removed.
-    fn deploy_script_host(&mut self, project: &Project, wall: UnixMillis) -> Result<bool> {
+    fn deploy_script_host(&mut self, project: &Project, now: UnixMillis) -> Result<bool> {
         let spec = Valid::create(project.script_host.workload())?;
         let tx = self.connection.write()?;
         if let Some(existing) = workloads::existing(&tx, project.id, HOST_WORKLOAD)? {
@@ -190,18 +193,18 @@ impl ControllerStore {
             RequestId::new(),
             spec,
             Owner::ScriptHost,
-            wall,
+            now,
         )?;
         workload.script_host = Some(project.script_host.clone());
-        workloads::update_workload(&tx, &workload, wall)?;
+        workloads::update_workload(&tx, &workload, now)?;
         tx.commit()?;
         Ok(true)
     }
 
-    fn remove_script_host(&mut self, workload: &Workload, wall: UnixMillis) -> Result<()> {
+    fn remove_script_host(&mut self, workload: &Workload, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         let mut workload = workloads::find(&tx, workload.id)?;
-        workloads::begin_removal(&tx, &mut workload, false, wall)?;
+        workloads::begin_removal(&tx, &mut workload, false, now)?;
         tx.commit()
     }
 }

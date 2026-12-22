@@ -1,3 +1,5 @@
+mod catalog;
+
 use std::num::NonZeroU64;
 
 use capsid_authority::Authority;
@@ -7,7 +9,7 @@ use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{
     ClusterId, ProjectId, RequestId, Runtime, Valid,
     cluster::WorkerSession,
-    relocation,
+    event, relocation,
     time::UnixMillis,
     volume::{
         self, Source, Spec, State,
@@ -20,7 +22,7 @@ use capsid_worker_journal::WorkerJournal;
 use crate::{
     ControllerStore,
     controller::{reaper::REMOVED_RETENTION_MS, volumes::*},
-    testing::{enrolled_journal, keyring, new_instance, node, spec, valid_name},
+    testing::{enrolled_journal, event_states, keyring, new_instance, node, spec, valid_name},
 };
 
 struct Fixture {
@@ -362,6 +364,12 @@ fn test_a_failed_backup_clears_the_volume_and_docker_volumes_are_refused() -> Re
         backup::State::Failed { .. }
     ));
     assert_eq!(f.source.find_volume("data")?.backup, None);
+    f.source
+        .remove_backup(created.id, RequestId::new(), UnixMillis::from_ms(2))?;
+    assert_eq!(
+        event_states(&f.source, event::Kind::Backup)?,
+        ["creating", "failed", "removed"]
+    );
 
     let docker = f.source.create_volume(
         RequestId::new(),
@@ -670,7 +678,7 @@ fn test_a_volume_key_is_sealed_once_a_keyring_exists_and_swept_when_nothing_name
         "UPDATE volumes SET key = NULL WHERE id = ?1",
         [volume.id],
     )?;
-    assert_eq!(records::execute(&tx, keys::SWEEP, [])?, 1);
+    assert_eq!(records::execute(&tx, keys::DELETE_UNUSED_KEYS, [])?, 1);
     tx.commit()?;
     Ok(())
 }

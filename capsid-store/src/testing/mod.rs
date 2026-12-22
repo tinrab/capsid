@@ -17,6 +17,7 @@ use capsid_model::{
     ClusterId, InstanceSpec, NodeId, ProjectId, RequestId, Resources, Runtime, RuntimeMode,
     Standby,
     cluster::{Labels, Role, WorkerSession},
+    event,
     profile::{LimitsUpdate, ProfileUpdate},
     project::{CreateRequest, Limit, Project},
     time::UnixMillis,
@@ -29,7 +30,7 @@ use capsid_protocol::ContentDigest;
 use capsid_worker_journal::WorkerJournal;
 use uuid::Uuid;
 
-use crate::{ControllerStore, NewInstance, NewSeal, scope::Scope};
+use crate::{ControllerStore, EventFilter, NewInstance, NewSeal, scope::Scope};
 
 // The worker that has a fixture's instances and volumes, unless a test names
 // another.
@@ -51,6 +52,18 @@ pub fn project(store: &mut ControllerStore, path: &str) -> Result<ProjectId> {
         labels: Default::default(),
     };
     Ok(store.create_project(&request, UnixMillis::from_ms(1))?.id)
+}
+
+// The state in each event of a kind, oldest first.
+pub fn event_states(store: &ControllerStore, kind: event::Kind) -> Result<Vec<String>> {
+    let page = store.list_events(&EventFilter {
+        scope: Scope::All,
+        after: None,
+        kinds: vec![kind],
+        name: None,
+        limit: event::MAX_LIMIT,
+    })?;
+    Ok(page.events.into_iter().map(|event| event.state).collect())
 }
 
 // A project under a profile of its own name that sets `limits`.

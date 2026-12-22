@@ -36,6 +36,8 @@ named_enum! {
         // A checkpoint that an operator took. Those Capsid takes for a sandbox
         // that sleeps, moves, or is saved have none.
         Checkpoint = "checkpoint",
+        Backup = "backup",
+        Workspace = "workspace",
         Durable = "durable",
         // A shard of a durable class with storage got a new owner.
         DurableShard = "durable_shard",
@@ -44,6 +46,7 @@ named_enum! {
         Ledger = "ledger",
         JobGroup = "job_group",
         Function = "function",
+        ScriptVersion = "script_version",
         Pool = "pool",
         Route = "route",
         Gpu = "gpu",
@@ -67,10 +70,13 @@ impl Kind {
             Self::Workload | Self::JobRun => ObjectKind::Workload,
             Self::Volume => ObjectKind::Volume,
             Self::Checkpoint => ObjectKind::Checkpoint,
+            Self::Backup => ObjectKind::Backup,
+            Self::Workspace => ObjectKind::Workspace,
             Self::Durable | Self::DurableShard => ObjectKind::Durable,
             Self::Ledger => ObjectKind::Ledger,
             Self::JobGroup => ObjectKind::JobGroup,
             Self::Function => ObjectKind::Function,
+            Self::ScriptVersion => ObjectKind::Script,
             Self::Pool => ObjectKind::Pool,
             Self::Route => ObjectKind::Route,
             Self::Gpu => ObjectKind::Cluster,

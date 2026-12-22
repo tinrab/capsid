@@ -342,7 +342,7 @@ impl ControllerStore {
         }
 
         reaped += delete(&tx, &EGRESS, &expired_egress(&tx, horizon)?)?;
-        reaped += len_u64(records::execute(&tx, volume_keys::SWEEP, [])?);
+        reaped += len_u64(records::execute(&tx, volume_keys::DELETE_UNUSED_KEYS, [])?);
 
         receipts::prune(&tx, now)?;
         access::prune(&tx, now)?;

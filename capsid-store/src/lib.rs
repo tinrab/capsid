@@ -14,8 +14,8 @@ pub use controller::{
     LedgerMeasures, LogSource, ManagementLease, Measures, Membership, NewInstance, NewSeal,
     OPEN_ROUTE, Observation, OpenSink, Opener, Ordered, Parent, PathHook, PendingSignIn, Placement,
     PoolAccess, ProjectMeasures, Reach, Readable, RecoveryOwnership, Refreshed, Renewal, Resolved,
-    Rotation, RouteMeasures, Scaled, ShardMeasures, SignInKey, SignInStep, Spent, VolumeInput,
-    VolumeReferences, Wake, WorkerContact, WorkerPresence, leased,
+    Rotation, RouteMeasures, Scaled, ScriptSource, ShardMeasures, SignInKey, SignInStep, Spent,
+    VolumeInput, VolumeReferences, Wake, WorkerContact, WorkerPresence, leased,
 };
 pub use recovery::OfflineDatabase;
 pub use scope::{Requester, Scope};
