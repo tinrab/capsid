@@ -151,7 +151,10 @@ impl Authority {
                     move |stream| connection(serving.clone(), stream)
                 },
             );
-            let connections = async move { Ok::<_, Error>(connections.await?) };
+            let connections = async move {
+                connections.await;
+                Ok(())
+            };
             let result = tokio::try_join!(connections, run_jobs(serving, jobs, stop)).map(|_| ());
             if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.ino() == inode) {
                 fs::remove_file(path)?;

@@ -98,14 +98,15 @@ where
     L::Stream: Stream + AsFd,
 {
     ServiceTask::spawn("worker ingress listener", move |stop| async move {
-        Ok(net::serve_connections(
+        net::serve_connections(
             listener,
             MAX_CONNECTIONS,
             stop,
             "worker ingress",
             move |socket| serve(root.clone(), socket, direct.clone(), private.clone(), None),
         )
-        .await?)
+        .await;
+        Ok(())
     })
 }
 

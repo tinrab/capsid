@@ -38,7 +38,7 @@ pub async fn serve_public(
     stop: CancellationToken,
 ) -> Result<()> {
     let resolver = Arc::new(resolver);
-    Ok(net::serve_connections(
+    net::serve_connections(
         listener,
         MAX_CONNECTIONS,
         stop,
@@ -48,7 +48,8 @@ pub async fn serve_public(
             async move { connection(stream, resolver).await }
         },
     )
-    .await?)
+    .await;
+    Ok(())
 }
 
 async fn connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(

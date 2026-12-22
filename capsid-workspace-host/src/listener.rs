@@ -165,7 +165,7 @@ async fn accept<G: AttemptGateway>(
     let id = attempt.instance.attempt;
     let connections = gateway.connections(&attempt.instance);
     let streams = Streams::new(connections);
-    let result = net::serve_with_permits(
+    net::serve_with_permits(
         listener,
         // Each stream may come back on another connection.
         Arc::new(Semaphore::new(2 * connections)),
@@ -184,10 +184,6 @@ async fn accept<G: AttemptGateway>(
         },
     )
     .await;
-    if let Err(error) = result {
-        diagnostic::error!("{} {id}: {}", G::NAME, error.report());
-    }
-
     let _ = fs::remove_file(path);
 }
 

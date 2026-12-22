@@ -245,7 +245,7 @@ impl Gateway {
         let path = root.private_socket();
         let listener = net::bind_owned_socket(&path)?;
         let task = ServiceTask::spawn("private worker gateway", move |stop| async move {
-            let result = net::serve_connections(
+            net::serve_connections(
                 listener,
                 MAX_CONNECTIONS,
                 stop,
@@ -256,8 +256,7 @@ impl Gateway {
                 },
             )
             .await;
-            fs::remove_file(path)?;
-            Ok(result?)
+            Ok(fs::remove_file(path)?)
         });
         Ok(Self { task })
     }

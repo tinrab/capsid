@@ -35,7 +35,7 @@ pub(crate) fn run_gateway(root: &StateRoot, attempt: AttemptId) -> Result<()> {
 async fn serve(context: Context) -> Result<()> {
     let listener = TcpListener::bind(network::PRIVATE_GATEWAY_ADDRESS).await?;
     let context = Arc::new(context);
-    Ok(net::serve_connections(
+    net::serve_connections(
         listener,
         forwarding::MAX_CONNECTIONS,
         CancellationToken::new(),
@@ -45,7 +45,8 @@ async fn serve(context: Context) -> Result<()> {
             async move { forward(&context, stream).await }
         },
     )
-    .await?)
+    .await;
+    Ok(())
 }
 
 async fn forward(context: &Context, mut stream: TcpStream) -> Result<()> {

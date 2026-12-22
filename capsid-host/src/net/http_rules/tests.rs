@@ -1,8 +1,8 @@
 use std::{error, time::Duration};
 
 use capsid_core::testing::Result;
-use http_body_util::{BodyExt as _, Empty};
-use hyper::upgrade;
+use http_body_util::{BodyExt as _, Empty, Full};
+use hyper::{body::Bytes, client::conn::http1 as client, upgrade};
 use tokio::{
     io::{self, AsyncReadExt as _, AsyncWriteExt as _, DuplexStream},
     time,
@@ -25,7 +25,7 @@ fn echo(stream: DuplexStream) {
             let body = format!("{} {} {caller}", request.method(), request.uri());
             Ok::<_, Infallible>(Response::new(Full::new(Bytes::from(body))))
         });
-        server::Builder::new()
+        http1::Builder::new()
             .serve_connection(TokioIo::new(stream), service)
             .await
     });
@@ -142,7 +142,7 @@ fn switching(stream: DuplexStream) {
                 .insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
             Ok::<_, Infallible>(response)
         });
-        server::Builder::new()
+        http1::Builder::new()
             .serve_connection(TokioIo::new(stream), service)
             .with_upgrades()
             .await

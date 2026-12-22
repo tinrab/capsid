@@ -1,6 +1,16 @@
-use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
+use hyper::{
+    Request, Response, StatusCode,
+    body::{Body, Incoming},
+    client::conn::http1::SendRequest,
+    header::{self, HeaderMap, HeaderName, HeaderValue},
+    upgrade::{self, OnUpgrade, Upgraded},
+};
+use hyper_util::rt::TokioIo;
 
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    net,
+};
 
 const MAX_NOMINATED: usize = 64;
 
@@ -79,24 +89,29 @@ pub fn is_hop_by_hop(name: &str) -> bool {
     HOP_BY_HOP.contains(&name)
 }
 
-fn invalid_nomination() -> Error {
-    Error::invalid("invalid Connection header nomination")
-}
-
 // Removes the hop-by-hop fields and every field that `Connection` nominates.
 // A nomination that cannot be parsed or that names a framing field is
 // ambiguous, so the message is rejected rather than forwarded.
 pub fn strip(headers: &mut HeaderMap) -> Result<()> {
     let mut nominated = Vec::new();
     for value in headers.get_all(header::CONNECTION) {
-        for name in value.to_str().map_err(|_| invalid_nomination())?.split(',') {
+        let names = value
+            .to_str()
+            .map_err(|error| Error::invalid("invalid Connection header").with_source(error))?;
+        for name in names.split(',') {
             if nominated.len() >= MAX_NOMINATED {
-                return Err(invalid_nomination());
+                return Err(Error::invalid(
+                    "the Connection header names too many fields",
+                ));
             }
 
-            let name: HeaderName = name.trim().parse().map_err(|_| invalid_nomination())?;
+            let name: HeaderName = name.trim().parse().map_err(|error| {
+                Error::invalid("the Connection header names an invalid field").with_source(error)
+            })?;
             if FRAMING.contains(&name.as_str()) {
-                return Err(invalid_nomination());
+                return Err(Error::invalid(format!(
+                    "the Connection header must not name {name}"
+                )));
             }
 
             nominated.push(name);
@@ -111,6 +126,109 @@ pub fn strip(headers: &mut HeaderMap) -> Result<()> {
         headers.remove(name);
     }
     Ok(())
+}
+
+// A switch of protocols that a request asks for, taken out of its headers, so
+// that `strip` accepts the rest and the next hop can be asked for it.
+pub struct Switch {
+    protocol: HeaderValue,
+    client: OnUpgrade,
+}
+
+impl Switch {
+    pub fn take<B>(request: &mut Request<B>) -> Option<Self> {
+        let protocol = take_upgrade(request.headers_mut())?;
+        Some(Self {
+            protocol,
+            client: upgrade::on(request),
+        })
+    }
+
+    pub fn protocol(&self) -> &HeaderValue {
+        &self.protocol
+    }
+}
+
+// The client's and the server's connection once both agreed to a switch, to be
+// joined after the client has its response.
+pub struct Switched {
+    client: OnUpgrade,
+    server: OnUpgrade,
+}
+
+impl Switched {
+    pub async fn streams(self) -> Result<(TokioIo<Upgraded>, TokioIo<Upgraded>)> {
+        let (client, server) = tokio::try_join!(self.client, self.server)
+            .map_err(|error| Error::internal("HTTP upgrade failed").with_source(error))?;
+        Ok((TokioIo::new(client), TokioIo::new(server)))
+    }
+
+    // Joins the connections as `net::relay` does.
+    pub async fn relay(self) -> Result<()> {
+        let (mut client, mut server) = self.streams().await?;
+        Ok(net::relay(&mut client, &mut server).await?)
+    }
+}
+
+// Sends a request whose headers `strip` cleaned on a connection of
+// `net::handshake`, asking for the switch that was taken from it, and readies
+// the response for the client. A broken request body is invalid input; a
+// server that closes the connection is busy.
+pub async fn forward_upgrade<B>(
+    mut request: Request<B>,
+    switch: Option<Switch>,
+    sender: &mut SendRequest<B>,
+) -> Result<(Response<Incoming>, Option<Switched>)>
+where
+    B: Body + 'static,
+{
+    if let Some(switch) = &switch {
+        announce(request.headers_mut(), &switch.protocol);
+    }
+
+    let mut response = sender.send_request(request).await.map_err(|error| {
+        if error.is_user() {
+            Error::invalid("the request body broke off").with_source(error)
+        } else {
+            Error::busy("the server closed the request").with_source(error)
+        }
+    })?;
+    let switched = switched(&mut response, switch)?;
+    Ok((response, switched))
+}
+
+// Readies a server's response for the client whose request asked for `switch`.
+// A server that switched names the protocol it chose; one that switches
+// without being asked is refused.
+pub fn switched(
+    response: &mut Response<Incoming>,
+    switch: Option<Switch>,
+) -> Result<Option<Switched>> {
+    let invalid = |error: Error| {
+        Error::internal("the server's response has invalid headers").with_source(error)
+    };
+    // A server may advertise a protocol in an ordinary response.
+    let chosen = take_upgrade(response.headers_mut());
+    if response.status() != StatusCode::SWITCHING_PROTOCOLS {
+        strip(response.headers_mut()).map_err(invalid)?;
+        return Ok(None);
+    }
+
+    let Some(Switch { protocol, client }) = switch else {
+        return Err(Error::internal(
+            "the server switched protocols without being asked",
+        ));
+    };
+    let server = upgrade::on(&mut *response);
+    strip(response.headers_mut()).map_err(invalid)?;
+    announce(response.headers_mut(), &chosen.unwrap_or(protocol));
+    Ok(Some(Switched { client, server }))
+}
+
+// The fields belong to one hop, so each hop writes its own.
+fn announce(headers: &mut HeaderMap, protocol: &HeaderValue) {
+    headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
+    headers.insert(header::UPGRADE, protocol.clone());
 }
 
 #[cfg(test)]

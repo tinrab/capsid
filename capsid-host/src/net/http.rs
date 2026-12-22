@@ -3,14 +3,18 @@ use std::str::FromStr;
 use hyper::{
     Request, Response, StatusCode,
     body::{Body, Incoming},
-    client::conn::http1::SendRequest,
+    client::conn::http1::{self, SendRequest},
     header::{AsHeaderName, CONNECTION, HeaderMap, HeaderValue, UPGRADE},
     http::request,
     upgrade::{self, Upgraded},
 };
 use hyper_util::rt::TokioIo;
+use tokio::io::{AsyncRead, AsyncWrite};
 
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    net::body,
+};
 
 // A request header parsed as `T`. A repeated header, or one that is not
 // visible text or does not parse, is invalid.
@@ -33,6 +37,22 @@ pub fn header<T: FromStr>(
         .and_then(|value| value.parse().ok())
         .map(Some)
         .ok_or_else(invalid)
+}
+
+// An HTTP/1 client on `stream`. A task of its own drives the connection, also
+// through an upgrade, and ends once the sender and the last response are gone.
+pub async fn handshake<S>(stream: S) -> Result<SendRequest<body::Body>>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (sender, connection) = http1::handshake(TokioIo::new(stream))
+        .await
+        .map_err(|error| Error::internal("HTTP handshake failed").with_source(error))?;
+    tokio::spawn(async move {
+        // The request that a broken connection interrupts reports it.
+        let _ = connection.with_upgrades().await;
+    });
+    Ok(sender)
 }
 
 pub fn upgrade_request(builder: request::Builder, protocol: &str) -> request::Builder {
@@ -61,8 +81,7 @@ pub enum Upgrade {
     Refused(Response<Incoming>),
 }
 
-// Sends an upgrade request for `protocol` on an HTTP/1 connection, whose
-// driver must run `with_upgrades`.
+// Sends an upgrade request for `protocol` on a connection of `handshake`.
 pub async fn upgrade<B>(
     sender: &mut SendRequest<B>,
     request: Request<B>,

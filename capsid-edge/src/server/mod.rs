@@ -156,8 +156,8 @@ impl Edge {
                     accept(stream, client, tls.clone(), Arc::clone(&context))
                 },
             );
-            let (served, ()) = tokio::join!(serving, refreshing);
-            Ok(served?)
+            tokio::join!(serving, refreshing);
+            Ok(())
         });
         let entrance = if behind_tls {
             Entrance {

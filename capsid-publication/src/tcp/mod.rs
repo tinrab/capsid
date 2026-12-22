@@ -219,7 +219,7 @@ async fn serve_port(
     stop: CancellationToken,
 ) -> Result<()> {
     let mut cursor = 0;
-    Ok(net::serve_with_permits(
+    net::serve_with_permits(
         listener,
         permits,
         stop,
@@ -245,7 +245,8 @@ async fn serve_port(
             }
         },
     )
-    .await?)
+    .await;
+    Ok(())
 }
 
 async fn forward(
