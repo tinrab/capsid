@@ -15,15 +15,16 @@ from acceptance_suite import suite
 from cli_session import FAILURE, CliSession
 from manifest import write_manifest
 from node_observer import NodeObserver
+from patched_text import patched
 from registry_fixture import RegistryFixture
 from service_programs import PROGRAM
 
-PROGRAM = PROGRAM.replace(
-    "echo served > /tmp/www/data",
-    'printf "%s\\n" "$VALUE" > /tmp/www/data; cat /proc/sys/kernel/random/boot_id >> /tmp/www/data',
-)
-PROGRAM = PROGRAM.replace(
-    "while :; do echo tick", "cat /tmp/www/data; while :; do echo tick"
+PROGRAM = patched(
+    PROGRAM,
+    {
+        "echo served > /tmp/www/data": 'printf "%s\\n" "$VALUE" > /tmp/www/data; cat /proc/sys/kernel/random/boot_id >> /tmp/www/data',
+        "while :; do echo tick": "cat /tmp/www/data; while :; do echo tick",
+    },
 )
 
 

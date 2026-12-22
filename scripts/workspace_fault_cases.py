@@ -652,6 +652,13 @@ class WorkspaceFaults:
             assert self.execute("parent", "cat", "/workspaces/cycle/result") == "first"
             self.detach(reader)
             self.session.command("workspace", "attachment", reader["id"])
+        descriptors = before["controller"]["descriptors"] + 2
+        # The host keeps the stream of a client that is gone for 30 s, in case
+        # its guest was only captured.
+        self.session.wait(
+            lambda: resources(self.session.daemon.pid)["descriptors"] <= descriptors,
+            timeout=60,
+        )
         after = self.reuse_snapshot()
         self.report["resource_reuse"] = {
             "cycles": 20,
@@ -668,10 +675,6 @@ class WorkspaceFaults:
         assert after["retained_grants"] == before["retained_grants"] + 20
         assert after["logical_attachments"] == before["logical_attachments"] + 20
         assert after["storage_references"] == before["storage_references"]
-        assert (
-            after["controller"]["descriptors"]
-            <= before["controller"]["descriptors"] + 2
-        )
         assert (
             after["controller"]["rss_kib"]
             <= before["controller"]["rss_kib"] + 64 * 1024

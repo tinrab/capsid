@@ -8,6 +8,7 @@ from acceptance_arguments import IDENTITY_LAYOUT, LAYOUT, suite_parser
 from acceptance_process import kill, process
 from acceptance_suite import suite
 from cli_session import FAILURE, CliSession, fault_injection
+from patched_text import patched
 from registry_fixture import RegistryFixture
 from service_programs import COUNTER, LOOP
 
@@ -217,8 +218,9 @@ def main():
 
         missing = definition("startup", "unused")
         missing.write_text(
-            missing.read_text().replace(
-                'entrypoint = "/bin/sh"', 'entrypoint = "/missing-job-command"'
+            patched(
+                missing.read_text(),
+                {'entrypoint = "/bin/sh"': 'entrypoint = "/missing-job-command"'},
             )
         )
         failed = deploy(missing, expected=125)
@@ -394,35 +396,23 @@ def main():
                 "durable backoff manual stop and capacity wait survive controller loss without spending attempts"
             )
 
-            finished = deploy(definition("storage", COUNTER + "exit 0"))
-            ready = session.pause("job_retry_ready")
-            session.command("workload", "retry", "storage", "-d")
-            session.reached(ready)
-            private = root / "instances" / finished["instance"]["id"] / "private.ext4"
-            saved = private.with_suffix(".saved")
-            private.rename(saved)
-            session.wait(
-                lambda: (
-                    "writable disk is missing"
-                    in (inspect("storage")["job"]["state"].get("blocked") or "")
-                )
-            )
-            ready.unlink()
-            assert (
-                inspect("storage")["instance"]["attempt"]
-                == finished["instance"]["attempt"]
-            )
-            assert not private.exists()
-            control = deploy(definition("control", "exit 0"))
-            assert control["job_submission"]["state"]["result"]["outcome"]["value"] == 0
-            remove("control")
-            saved.rename(private)
-            wait_job("storage")
-            assert "attempt-2" in session.command("logs", finished["instance"]["id"])
-            remove("storage")
-            report.check(
-                "missing retained disk blocks only its job without recreating empty storage or starving other jobs"
-            )
+        finished = deploy(definition("storage", COUNTER + "exit 0"))
+        instance = finished["instance"]["id"]
+        private = root / "instances" / instance / "private.ext4"
+        saved = private.with_suffix(".saved")
+        private.rename(saved)
+        failed = session.json("workload", "retry", "storage", expected=125)
+        assert failed["job_submission"]["state"]["result"]["kind"] == "failed", failed
+        reason = session.inspect(instance)["observed"]["reason"]
+        assert "writable disk is missing" in reason, reason
+        assert not private.exists()
+        saved.rename(private)
+        session.command("workload", "retry", "storage")
+        assert "attempt-2" in session.command("logs", instance)
+        remove("storage")
+        report.check(
+            "a missing retained disk fails the retry, and no empty disk takes its place"
+        )
 
         assert session.json("workload", "ls") == []
         assert session.json("ps") == []

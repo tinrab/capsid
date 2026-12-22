@@ -771,14 +771,20 @@ def main():
         # A host keeps only its recent output, which polling for the alarm
         # filled, so the object gets a request of its own first.
         session.wait(lambda: fetch("/alpha/get"), timeout=60)
-        lines = session.command(
-            "script", "logs", "counter", "--durable", "counters/alpha"
-        )
-        records = [json.loads(line) for line in lines.splitlines() if line.strip()]
+
+        def records():
+            lines = session.command(
+                "script", "logs", "counter", "--durable", "counters/alpha"
+            )
+            return [json.loads(line) for line in lines.splitlines() if line.strip()]
+
+        # The host writes the record of a request after its answer.
         report.check(
             "capsid script logs --durable prints only the records of one object",
-            records
-            and all(record.get("durable") == "counters/alpha" for record in records),
+            all(
+                record.get("durable") == "counters/alpha"
+                for record in session.wait(records, timeout=30)
+            ),
         )
 
         rooms = session.json("route", "put", "rooms", "--durable", "rooms")

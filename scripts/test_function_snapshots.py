@@ -14,7 +14,8 @@ from acceptance_arguments import suite_parser
 from acceptance_suite import suite
 from cli_session import FAILURE, CliSession
 from guest_images import holds_text
-from host_prerequisites import nvidia_driver, runtime
+from host_gpus import add_driver_argument, driver_arguments, nvidia_driver, usable_gpus
+from host_prerequisites import runtime
 from node_observer import NodeObserver
 from sdk_project import SdkProject
 
@@ -124,9 +125,7 @@ def main():
         __doc__, "capsid", "assets", "image", "runtime", "docker-socket"
     )
     parser.add_argument("--gpu", help="also a class that has memory on a GPU")
-    parser.add_argument(
-        "--accept-gpu-driver", help="a version that this runsc does not know"
-    )
+    add_driver_argument(parser)
     args = parser.parse_args()
 
     def missing():
@@ -142,16 +141,14 @@ def main():
             report.state(),
             report.directory,
             args.assets,
-            daemon_args=(
-                ["--gpu-headroom", "0", "--accept-gpu-driver", args.accept_gpu_driver]
-                if args.accept_gpu_driver
-                else []
-            ),
+            daemon_args=["--gpu-headroom", "0", *driver_arguments(args)],
         )
         report.defer(NodeObserver(session).close)
         report.defer(session.stop_daemon)
         report.defer(session.remove_everything)
         session.start()
+        if args.gpu:
+            usable_gpus(session, args.runtime)
         session.command("pull", args.image, timeout=900)
         project = SdkProject(report, session, args.image, {})
 

@@ -87,20 +87,10 @@ def main():
                 and move["state"]["kind"] not in ("moved", "failed")
             ]
 
-        # Moves whose replica is down: a move that is removing its source has a
-        # ready replacement.
+        # A replica runs until its move has found a worker with room.
         def disrupting():
             return [
-                move
-                for move in active_moves()
-                if move["state"]["kind"]
-                in (
-                    "checkpointing",
-                    "stopping",
-                    "moving_volumes",
-                    "starting",
-                    "restoring",
-                )
+                move for move in active_moves() if move["state"]["kind"] != "placing"
             ]
 
         def waiting(inspection):

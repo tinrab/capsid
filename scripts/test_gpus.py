@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """Compute on this host's GPUs in gVisor sandboxes or Docker containers.
 
-Needs a GPU that nothing else uses up. `--accept-driver` runs gVisor on a driver
-that Capsid refuses, such as one with known holes: only for the programs here.
+Needs a GPU that nothing else uses up.
 """
 
 import subprocess
 
 from acceptance_arguments import suite_parser
-from acceptance_suite import Blocked, suite
+from acceptance_suite import suite
 from cli_session import CliSession
-from host_prerequisites import jailed, nvidia_driver, runtime
+from host_gpus import add_driver_argument, driver_arguments, nvidia_driver, usable_gpus
+from host_prerequisites import jailed, runtime
 from node_observer import NodeObserver
 
 IMAGE = "docker.io/library/python:3.13-slim"
@@ -43,13 +43,12 @@ DEVICES = "import glob; print(sorted(glob.glob('/dev/nvidia*')))"
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "docker-socket")
     parser.add_argument("--runtime", choices=["docker", "gvisor"], default="gvisor")
-    parser.add_argument("--accept-driver", action="store_true")
+    add_driver_argument(parser)
     args = parser.parse_args()
     gvisor = args.runtime == "gvisor"
-    version = nvidia_driver()
 
     def missing():
-        if version is None:
+        if nvidia_driver() is None:
             return "this host has no NVIDIA GPU"
         return runtime(args.runtime, args.docker_socket)
 
@@ -61,7 +60,7 @@ def main():
             args.assets,
             daemon_args=[
                 *([] if gvisor else ["--docker-socket", args.docker_socket]),
-                *(["--accept-gpu-driver", version] if args.accept_driver else []),
+                *driver_arguments(args),
             ],
         )
         report.defer(NodeObserver(session).close)
@@ -72,13 +71,8 @@ def main():
         def gpus():
             return session.json("node", "gpus")
 
-        session.wait(lambda: bool(gpus()), timeout=60)
-        listed = gpus()
+        listed = usable_gpus(session, args.runtime)
         report["kinds"] = sorted({gpu["kind"] for gpu in listed})
-        for gpu in listed:
-            assert gpu["state"] == {"kind": "ready"}, gpu
-            if args.runtime not in gpu["runtimes"]:
-                raise Blocked(str(gpu["refusals"]))
         report.check("the worker reports its GPUs")
 
         def run(*argv):

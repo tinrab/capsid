@@ -2,6 +2,7 @@
 """Exercise private TCP services between two workers, each in a network namespace of its own."""
 
 import concurrent.futures
+import contextlib
 import json
 import socket
 import ssl
@@ -20,7 +21,7 @@ from acceptance_network import (
 from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import Cluster
-from guest_channel import connect, forward, receive, send
+from guest_channel import GuestStream, connect, forward, receive, send
 from guest_images import PROTOCOL_VERSION
 from manifest import write_manifest
 from private_fixture import PROBE, ROW, PrivateGuests
@@ -95,14 +96,17 @@ class Lab:
         controller runs."""
         attempt = self.api["attempt"]
         directory = self.workers[0].root / "attempts" / attempt / "vm"
-        with connect(directory, 1026, timeout=10) as stream:
+        with (
+            connect(directory, 1026, timeout=10) as wire,
+            contextlib.closing(GuestStream.open(wire)) as stream,
+        ):
             target = {"version": PROTOCOL_VERSION, "attempt": attempt, "port": 8080}
             send(stream, target)
             assert receive(stream)["accepted"]
             request = b"GET /query HTTP/1.1\r\nHost: api\r\nConnection: close\r\n\r\n"
             response = forward(stream, request)
-            header, body = response.split(b"\r\n\r\n", 1)
-            return int(header.split(b" ")[1]), body.decode()
+        header, body = response.split(b"\r\n\r\n", 1)
+        return int(header.split(b" ")[1]), body.decode()
 
     def answers(self):
         """Wait until `api` reads its row from `db` again."""

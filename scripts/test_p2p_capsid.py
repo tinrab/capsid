@@ -228,10 +228,12 @@ class Mesh:
             # direct SYNs without dropping relay replies to that port.
             command(
                 *("nft", "-f", "-"),
-                input=f"""table inet capsid_peer_native {{ chain output {{
-                    type filter hook output priority 0; policy accept;
-                    ip daddr 127.0.0.1 tcp dport {{ {ports} }} tcp flags & (syn | ack) == syn counter drop
-                }} }}""",
+                input=f"""table inet capsid_peer_native {{
+                    chain output {{
+                        type filter hook output priority 0; policy accept;
+                        ip daddr 127.0.0.1 tcp dport {{ {ports} }} tcp flags & (syn | ack) == syn counter drop
+                    }}
+                }}""",
             )
         relays = [self.relay.address] if self.relayed else []
         for role in roles:
@@ -529,9 +531,9 @@ def replace_peer(mesh, service):
     wait(caller.fenced, "the end of the stream of the old peer", 12)
     assert role.processes(caller.instance) == caller.processes
     refusal = "peer has no current enrollment binding"
-    if role.daemon.poll() is None:
-        role.stop()
-    else:
+    # The refused worker ends by itself, perhaps just before it is told to.
+    assert stop(role.daemon, 25), f"{role.name} ignored SIGTERM"
+    if role.daemon.returncode != 0:
         assert role.daemon.returncode in FAILURE, role.daemon.returncode
         assert refusal in role.logs[-1].read_text()
     assert not role.sockets()

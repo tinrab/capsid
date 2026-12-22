@@ -12,14 +12,18 @@ from acceptance_suite import suite
 from cli_session import CliSession, fault_injection
 from manifest import write_manifest
 from node_observer import NodeObserver
+from patched_text import patched
 from registry_fixture import RegistryFixture
 from service_programs import PROGRAM
 
 # Each replica serves the boot ID of its guest.
-WEB = PROGRAM.replace(
-    "echo served > /tmp/www/data",
-    "cat /proc/sys/kernel/random/boot_id > /tmp/www/data",
-).replace("while :; do echo tick", "cat /tmp/www/data; while :; do echo tick")
+WEB = patched(
+    PROGRAM,
+    {
+        "echo served > /tmp/www/data": "cat /proc/sys/kernel/random/boot_id > /tmp/www/data",
+        "while :; do echo tick": "cat /tmp/www/data; while :; do echo tick",
+    },
+)
 SERVED = {"kind": "file", "path": "/tmp/www/data"}
 SMALL = {"vcpus": 1, "memory_mib": 128, "writable_mib": 32}
 

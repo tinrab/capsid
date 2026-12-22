@@ -59,6 +59,7 @@ from acceptance_process import stop
 from acceptance_suite import suite
 from cli_session import CliSession, seal_key
 from cluster_fixture import Cluster, free_endpoint
+from patched_text import patched
 from registry_fixture import RegistryFixture
 from repository import REPO
 
@@ -217,9 +218,9 @@ def main():
         api_key = session.json("key", "create", "scripts-app")["secret"]
 
         session.json("secret", "put", "script-token", input="secret-value", timeout=30)
-        settings = EXAMPLE.joinpath("script.toml").read_text()
-        settings = settings.replace(
-            "[vars]", '[secrets]\nTOKEN = "script-token"\n\n[vars]'
+        settings = patched(
+            EXAMPLE.joinpath("script.toml").read_text(),
+            {"[vars]": '[secrets]\nTOKEN = "script-token"\n\n[vars]'},
         )
         hello = base / "hello"
         shutil.copytree(EXAMPLE, hello)
@@ -227,18 +228,17 @@ def main():
         (hello / "token.js").write_text(
             "export const token = (env) => env.TOKEN === 'secret-value';\n"
         )
-        index = (hello / "index.js").read_text()
-        (hello / "index.js").write_text(
-            index.replace(
-                'if (url.pathname === "/upstream") {',
-                'if (url.pathname === "/token") {\n'
-                "      return new Response(String(token(env)));\n"
-                "    }\n"
-                '    if (url.pathname === "/upstream") {',
-            ).replace(
-                'import languages from "./languages.json";',
-                'import languages from "./languages.json";\n'
-                'import { token } from "./token.js";',
+        languages = "import languages from './languages.json';"
+        upstream = "if (url.pathname === '/upstream') {"
+        answer = "return new Response(String(token(env)));"
+        index = hello / "index.js"
+        index.write_text(
+            patched(
+                index.read_text(),
+                {
+                    languages: f"{languages}\nimport {{ token }} from './token.js';",
+                    upstream: f"if (url.pathname === '/token') {answer}\n    {upstream}",
+                },
             )
         )
         first = json.loads(deploy(hello).stdout)
@@ -458,7 +458,11 @@ def main():
                 "export default { fetch() { return new Response('second'); } };",
             )
         )
-        session.wait(lambda: fetch("slow").stdout == "second", timeout=30)
+        # Until its host learns of the new version, the old one fails without the
+        # bucket that the new one doesn't bind.
+        session.wait(
+            lambda: fetch("slow", expected=None).stdout == "second", timeout=30
+        )
         stdout, _ = pending.communicate(timeout=60)
         report.check(
             "a request in flight keeps its version after a deploy",

@@ -100,21 +100,6 @@ def runtime(name, docker_socket):
     return runsc() if name == "gvisor" else prerequisites()
 
 
-def nvidia_driver():
-    """The version of the NVIDIA driver, or None on a host without a GPU."""
-    if tools("nvidia-smi"):
-        return None
-    result = subprocess.run(
-        ["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    lines = result.stdout.split()
-    return lines[0] if result.returncode == 0 and lines else None
-
-
 def stop_unit(unit):
     # This exact randomly named unit belongs to this test. Never stop other VMs.
     subprocess.run(

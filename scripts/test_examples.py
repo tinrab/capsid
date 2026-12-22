@@ -28,6 +28,7 @@ from acceptance_http import unused_port
 from acceptance_suite import Blocked, suite
 from acceptance_websocket import Closed, Refused, WebSocket
 from cli_session import CliSession
+from host_gpus import add_driver_argument, driver_arguments, nvidia_driver, usable_gpus
 from host_prerequisites import prerequisites, runsc
 from manifest import write_manifest
 from node_observer import NodeObserver
@@ -41,9 +42,7 @@ FIXTURES = REPO / "fixtures"
 def main():
     parser = suite_parser(__doc__, "capsid", "assets")
     parser.add_argument("example", choices=sorted(CHECKS))
-    parser.add_argument(
-        "--accept-gpu-driver", help="a version that this runsc does not know"
-    )
+    add_driver_argument(parser)
     args = parser.parse_args()
     # The chat rooms run in Firecracker, and the other examples under gVisor.
     requires = prerequisites if args.example in ("rooms", "databases") else runsc
@@ -106,23 +105,19 @@ def python(report, session, program, *arguments, **environment):
 
 def chat(report, state, args):
     edge = unused_port()
-    accepted = args.accept_gpu_driver
     session = create_session(
         report,
         state,
         args,
         *("--edge", f"127.0.0.1:{edge}"),
-        *(["--accept-gpu-driver", accepted] if accepted else []),
+        *driver_arguments(args),
     )
     if not (FIXTURES / "oci/llama").exists():
         raise Blocked("the image of the server is missing; run `just fixtures --large`")
+    if nvidia_driver() is None:
+        raise Blocked("this host has no NVIDIA GPU")
     session.start()
-    try:
-        session.wait(lambda: session.json("node", "gpus"), timeout=30)
-    except (AssertionError, TimeoutError) as error:
-        raise Blocked("this host has no GPU") from error
-    if not any("gvisor" in gpu["runtimes"] for gpu in session.json("node", "gpus")):
-        raise Blocked("no GPU of this host can be used under gVisor")
+    usable_gpus(session, "gvisor")
 
     session.command("dataset", "create", "smollm2")
     session.command("dataset", "put", "smollm2", FIXTURES / "models/smollm2")
@@ -222,7 +217,7 @@ def platform(report, state, args):
     pretend(state, listing("pretended", [H100, A100]))
     session = create_session(report, state, args)
     session.start()
-    session.initialize_cluster()
+    session.initialize_cluster(api_listen=f"127.0.0.1:{unused_port()}")
     kinds = session.wait(
         lambda: sorted({gpu["kind"] for gpu in session.json("node", "gpus")}),
         timeout=60,

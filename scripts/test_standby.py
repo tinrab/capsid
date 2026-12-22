@@ -201,7 +201,8 @@ def killed(session, report, workers, counter):
     """The worker dies with everything on it."""
     old = workers.nodes.index(counter.inspect()["worker"])
     before = counter.count()
-    save = counter.save(counter.save()["taken_at"])
+    # A save on its way to the standby may have been taken before that count.
+    save = counter.save(time.time() * 1000)
     session.wait(
         lambda: counter.count() > before + 100, 60, 0.2, description="counting on"
     )

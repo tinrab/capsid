@@ -19,6 +19,7 @@ from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import Cluster
 from history import Operation, check
+from patched_text import patched
 from repository import REPO
 
 FIXTURES = REPO / "fixtures"
@@ -186,7 +187,7 @@ def main():
         manifest = (REPO / "examples/databases/kv.toml").read_text()
         path = root / "kv.toml"
         path.write_text(
-            manifest.replace(UNSET_NETWORK, network["id"])
+            patched(manifest, {UNSET_NETWORK: network["id"]})
             + '\n[environment]\nKV_SNAPSHOT_EVERY = "20"\n'
         )
         session.command("deploy", path, "-d", timeout=300)

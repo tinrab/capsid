@@ -9,13 +9,12 @@ import threading
 from acceptance_arguments import WORKSPACE, suite_parser
 from acceptance_process import wait_until
 from acceptance_suite import suite
-from guest_channel import connect, receive, send
+from guest_channel import GuestStream, connect, receive, send
 from guest_images import digest
 from guest_vm import Guest, launch, stop_guest
 from workspace_guest import (
     DATA_PORT,
     VERSION,
-    GuestStream,
     constant,
     execute,
     grant,

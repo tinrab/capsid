@@ -21,6 +21,7 @@ import json
 import subprocess
 import sys
 import time
+from collections import Counter
 
 from acceptance_arguments import suite_parser
 from acceptance_http import unused_port
@@ -1023,7 +1024,7 @@ def single(args, report):
             seen["packaged"] == "1.17.0",
         )
         images = [entry["name"] for entry in session.json("image", "ls")]
-        packaged = any(name.startswith("build-") for name in images)
+        packaged = any(name.startswith("step-") for name in images)
         report.check("the package image is kept", packaged)
     else:
         seen = project.json("main.py")
@@ -1083,7 +1084,10 @@ def cluster(args, report):
         return int(progress.read_text()) if progress.exists() else 0
 
     wait_until(lambda: results() >= 150, 300)
-    workers.kill(0)
+    # Placement prefers the worker that has the image, so one may run them all.
+    busiest, _ = Counter(node for node in placed.values() if node).most_common(1)[0]
+    lost = next(i for i, w in enumerate(workers.workers) if w.node == busiest)
+    workers.kill(lost)
     at_loss = results()
     wait_until(lambda: results() >= at_loss + 150, 300)
     at_change = results()
@@ -1107,7 +1111,7 @@ def cluster(args, report):
     used = {placed.get(instance) for _, _, instance in seen["results"]} - {None}
     report.check("the calls ran on both workers", used == nodes)
 
-    workers.start(0, **options)
+    workers.start(lost, **options)
     current = controllers.leader()
     wait_until(lambda: anywhere.json("ps") == [], 300, ignored=UNSETTLED)
     wait_until(lambda: anywhere.json("function", "ls") == [], 60, ignored=UNSETTLED)

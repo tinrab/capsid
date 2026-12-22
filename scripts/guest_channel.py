@@ -4,6 +4,9 @@ vsock of a Firecracker guest as the host reaches it."""
 import json
 import socket
 import struct
+import uuid
+
+from guest_images import PROTOCOL_VERSION
 
 # What the guest agent takes in one message, and in one piece of a forwarded
 # TCP stream.
@@ -69,3 +72,83 @@ def forward(stream, request):
     stream.sendall(b"DONE")
     assert exact(stream, 4) == b"DONE"
     return response
+
+
+class GuestStream:
+    """The host's end of a stream with a guest, as `capsid-protocol`'s `stream`
+    frames it. Its connection is never cut here, so none resumes."""
+
+    DATA, END, TAKEN, STOP, PING, GONE = range(6)
+    WINDOW = 256 * 1024
+    MAX_DATA = 16 * 1024
+
+    @classmethod
+    def accept(cls, wire):
+        opened = receive(wire)
+        assert opened["version"] == PROTOCOL_VERSION, opened
+        if opened["resumes"]:
+            wire.sendall(struct.pack(">BQ", cls.GONE, 0))
+            return None
+        return cls(wire)
+
+    @classmethod
+    def open(cls, wire):
+        stream = {"version": PROTOCOL_VERSION, "stream": str(uuid.uuid4())}
+        send(wire, {**stream, "resumes": False})
+        return cls(wire)
+
+    def __init__(self, wire):
+        self.wire = wire
+        self.buffer = bytearray()
+        self.ended = False
+        self.taken = self.sent = self.acknowledged = 0
+        # Each side says first what it has, and sends data after that.
+        self.put(self.TAKEN, 0)
+        self.frame()
+
+    def fileno(self):
+        return self.wire.fileno()
+
+    def put(self, kind, value, data=b""):
+        self.wire.sendall(struct.pack(">BQ", kind, value) + data)
+
+    def frame(self):
+        kind, value = struct.unpack(">BQ", exact(self.wire, 9))
+        if kind == self.DATA:
+            self.buffer += exact(self.wire, value)
+            self.taken += value
+            self.put(self.TAKEN, self.taken)
+        elif kind == self.END:
+            self.ended = True
+            self.taken += 1
+            self.put(self.TAKEN, self.taken)
+        elif kind == self.TAKEN:
+            self.acknowledged = value
+
+    def recv(self, count):
+        while not self.buffer and not self.ended:
+            self.frame()
+        data = bytes(self.buffer[:count])
+        del self.buffer[:count]
+        return data
+
+    def sendall(self, data):
+        for start in range(0, len(data), self.MAX_DATA):
+            piece = data[start : start + self.MAX_DATA]
+            while self.sent + len(piece) - self.acknowledged > self.WINDOW:
+                self.frame()
+            self.put(self.DATA, len(piece), piece)
+            self.sent += len(piece)
+
+    def end(self):
+        """Say that nothing follows, and wait until the guest has taken all."""
+        self.put(self.END, 0)
+        self.sent += 1
+        while self.acknowledged < self.sent:
+            self.frame()
+
+    def close(self):
+        """End both directions, or the guest keeps the stream for one that resumes."""
+        self.end()
+        while not self.ended:
+            self.frame()

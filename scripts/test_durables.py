@@ -31,6 +31,7 @@ from acceptance_process import terminal
 from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import Cluster
+from patched_text import patched
 from repository import REPO
 
 EXAMPLE = REPO / "examples/durable/counter.toml"
@@ -76,16 +77,18 @@ def kind(value):
 
 def notes(root, image, name, *, serial=False, idle_ms=IDLE_MS, labels=None):
     """The notes example as class `name`, on the suite's image."""
-    text = NOTES.read_text()
-    text = text.replace('name = "notes"', f'name = "{name}"')
-    text = text.replace("idle_ms = 30000", f"idle_ms = {idle_ms}")
-    text = text.replace(
-        'image = "docker.io/library/python:3.13-slim"', f'image = "{image}"'
-    )
     extra = 'ready_timeout_ms = 180000\ndurables = ["greetings"]\n'
     if serial:
         extra += "serial = true\n"
-    text = text.replace('egress = "none"\n', f'egress = "none"\n{extra}')
+    text = patched(
+        NOTES.read_text(),
+        {
+            'name = "notes"': f'name = "{name}"',
+            "idle_ms = 30000": f"idle_ms = {idle_ms}",
+            'image = "docker.io/library/python:3.13-slim"': f'image = "{image}"',
+            'egress = "none"\n': f'egress = "none"\n{extra}',
+        },
+    )
     if labels:
         text += "\n[placement.labels]\n" + "".join(
             f'{key} = "{value}"\n' for key, value in labels.items()
@@ -311,21 +314,19 @@ def main():
         report.defer(pool.shutdown, wait=False, cancel_futures=True)
 
         def definition(name, *, greeting=None, resume=False):
-            text = EXAMPLE.read_text()
-            text = text.replace("idle_ms = 30000", f"idle_ms = {IDLE_MS}")
-            text = text.replace(
-                'image = "docker.io/library/python:3.13-slim"',
-                f'image = "{args.image}"',
-            )
+            replacements = {
+                "idle_ms = 30000": f"idle_ms = {IDLE_MS}",
+                'image = "docker.io/library/python:3.13-slim"': f'image = "{args.image}"',
+            }
             extra = "ready_timeout_ms = 180000\n"
             if greeting:
                 extra += f'environment = {{ GREETING = "{greeting}" }}\n'
             if resume:
-                text = text.replace('name = "counter"', 'name = "resume"')
+                replacements['name = "counter"'] = 'name = "resume"'
                 extra += 'idle = "checkpoint"\n'
-            text = text.replace('egress = "none"\n', f'egress = "none"\n{extra}')
+            replacements['egress = "none"\n'] = f'egress = "none"\n{extra}'
             path = root / name
-            path.write_text(text)
+            path.write_text(patched(EXAMPLE.read_text(), replacements))
             return path
 
         def fetch(key, path="/count", *, class_name="counter"):

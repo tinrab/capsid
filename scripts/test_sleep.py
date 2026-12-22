@@ -429,7 +429,7 @@ def main():
             "--sleep-after",
             "10s",
             args.image,
-            contains="1 minute to 30 days",
+            contains="sleep_after_ms must be between",
         )
         session.refused(
             "run",

@@ -79,20 +79,25 @@ def main():
                 for instance in instances(controller)
             )
 
-        for index in range(SERVICES):
+        def deploy(index):
             definition = root / f"many-{index}.toml"
             definition.write_text(
                 f'name = "many-{index}"\nkind = "service"\nimage = "base"\n'
                 f'replicas = {replicas}\negress = "none"\nargv = ["/bin/true"]\n'
                 "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
             )
-            current.command("deploy", "-d", definition, timeout=ANSWER_TIMEOUT)
+            # Another controller may lead by now, on a host this busy.
+            leader = controllers.leader()
+            leader.command("deploy", "-d", definition, timeout=ANSWER_TIMEOUT)
+            return leader
+
+        for index in range(SERVICES - 1):
+            current = deploy(index)
         # Each look is a request that has to be answered while replicas start.
-        current.wait(lambda: running(current) >= total // 4, settle)
-        started = running(current)
-        assert started < total, "every replica started before the leader was lost"
-        report["running_when_the_leader_was_lost"] = started
-        old = current
+        current.wait(lambda: running(current) >= replicas, settle)
+        # The leader is lost as soon as it took the last service, whose replicas
+        # its successor starts.
+        old = deploy(SERVICES - 1)
         old.crash_daemon()
         current = controllers.leader(excluding=old)
         report.check("requests are answered while replicas start")
