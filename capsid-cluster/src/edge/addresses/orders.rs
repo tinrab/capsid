@@ -5,7 +5,6 @@ use std::{
 
 use capsid_cluster_protocol::sessions::Node;
 use capsid_cluster_registry::{Registry, placement::worker_inventory};
-use capsid_core::Category;
 use capsid_error::Result;
 use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{
@@ -76,7 +75,7 @@ impl Credential {
 
         match store.bgp_password(keyring, address.id) {
             Ok(password) => Ok(password.map_or(Self::None, Self::Password)),
-            Err(error) if error.category() == Category::Busy => Ok(Self::Sealed),
+            Err(error) if error.is_busy() => Ok(Self::Sealed),
             Err(error) => Err(error.into()),
         }
     }

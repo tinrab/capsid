@@ -66,7 +66,7 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 // What a worker serves attachments from besides its attempts.
 #[derive(Clone)]
-pub struct Handles {
+pub(crate) struct Handles {
     pub streams: Streams,
 
     pub shards: Shards,
@@ -74,7 +74,7 @@ pub struct Handles {
     pub ledgers: Ledgers,
 }
 
-pub struct Attachments {
+pub(crate) struct Attachments {
     poller: SessionPoller<WorkerSession>,
 
     link: MemberLink,
@@ -83,7 +83,7 @@ pub struct Attachments {
 }
 
 impl Attachments {
-    pub fn start(
+    pub(crate) fn start(
         root: StateRoot,
         link: MemberLink,
         management: ManagementHandle,
@@ -105,7 +105,7 @@ impl Attachments {
         }
     }
 
-    pub fn direct(&self, management: ManagementHandle) -> direct_worker::Context {
+    pub(crate) fn direct(&self, management: ManagementHandle) -> direct_worker::Context {
         direct_worker::Context {
             current: self.poller.subscribe(),
             management,
@@ -114,15 +114,15 @@ impl Attachments {
         }
     }
 
-    pub fn update(&self, session: Option<WorkerSession>) {
+    pub(crate) fn update(&self, session: Option<WorkerSession>) {
         self.poller.update(session);
     }
 
-    pub fn check(&self) -> Result<()> {
+    pub(crate) fn check(&self) -> Result<()> {
         self.poller.check()
     }
 
-    pub async fn shutdown(self) -> Result<()> {
+    pub(crate) async fn shutdown(self) -> Result<()> {
         self.poller.shutdown().await
     }
 }
@@ -202,7 +202,7 @@ impl SessionWork<WorkerSession> for Tickets {
     }
 }
 
-pub enum Prepared {
+pub(crate) enum Prepared {
     Tcp(UnixStream),
     Managed {
         request: copy::Request,
@@ -228,13 +228,11 @@ pub enum Prepared {
 fn ended(root: &StateRoot, attempt: AttemptId) -> Result<bool> {
     let snapshot = Snapshot::load(root, attempt)?;
     Ok(snapshot.is_some_and(|snapshot| {
-        matches!(
-            snapshot.observed,
-            ObservedState::Stopped { .. }
-                | ObservedState::Failed { .. }
-                | ObservedState::Unknown { .. }
-                | ObservedState::Removed
-        )
+        snapshot.observed.ended()
+            || matches!(
+                snapshot.observed,
+                ObservedState::Unknown { .. } | ObservedState::Removed
+            )
     }))
 }
 
@@ -253,7 +251,11 @@ fn validate_workspace_action(action: &capsid_protocol::GuestAction) -> Result<()
     Ok(())
 }
 
-pub fn prepare(root: &StateRoot, session: WorkerSession, ticket: &Ticket) -> Result<Prepared> {
+pub(crate) fn prepare(
+    root: &StateRoot,
+    session: WorkerSession,
+    ticket: &Ticket,
+) -> Result<Prepared> {
     if let Operation::WorkspaceClient { action, .. } = &ticket.operation {
         validate_workspace_action(action)?;
     }
@@ -569,7 +571,7 @@ async fn enter(shards: &Shards, ticket: &Ticket) -> Result<Option<Turn>> {
     }
 }
 
-pub async fn answer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
+pub(crate) async fn answer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
     root: &StateRoot,
     session: WorkerSession,
     ticket: Ticket,

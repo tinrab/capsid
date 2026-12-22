@@ -9,7 +9,6 @@ use capsid_attachment::{
 use capsid_cluster_protocol::{Call, Route};
 use capsid_cluster_registry::{Moment, Registry, Worker, check_edge};
 use capsid_controller::{Context, Request};
-use capsid_core::Category;
 use capsid_dataset::{Key, Output};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::{self as guest, GuestReply, calls::GuestCallRequest};
@@ -828,7 +827,7 @@ fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
                     sequence: observation.sequence,
                 }),
                 // A controller that can't write says nothing about the observation.
-                Err(error) if error.category() == Category::Busy => return Err(error.into()),
+                Err(error) if error.is_busy() => return Err(error.into()),
                 Err(error) => refused.push(Refusal {
                     instance: observation.instance.id,
                     reason: reason::of(&error),

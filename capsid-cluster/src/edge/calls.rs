@@ -57,13 +57,12 @@ pub(crate) fn decide(
         return Err(Error::not_found("the route leads to another function"));
     }
 
-    let scope = store.scope();
-    store.set_scope(Scope::Project(project));
-    store.set_actor(Some(call.caller.clone()));
-    let decided = take(root, store, function.id, call, now);
-    store.set_actor(None);
-    store.set_scope(scope);
-    decided
+    store.in_scope(Scope::Project(project), |store| {
+        store.set_actor(Some(call.caller.clone()));
+        let decided = take(root, store, function.id, call, now);
+        store.set_actor(None);
+        decided
+    })
 }
 
 fn take(

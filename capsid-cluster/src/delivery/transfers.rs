@@ -619,7 +619,7 @@ impl Leader {
             // The dataset or the instance is gone. Any other refusal may pass, such
             // as that of a stale session, a full project, or a full disk, but not forever.
             Err(error)
-                if error.category() == Category::NotFound
+                if error.is_not_found()
                     || (matches!(
                         error.category(),
                         Category::QuotaExceeded | Category::StorageFull
@@ -728,7 +728,7 @@ impl Leader {
             Ok(()) => {
                 volume_backup::upload(root, volume, backup, |step| self.upload(subject, step)).await
             }
-            Err(error) if error.category() == Category::Busy => Err(error),
+            Err(error) if error.is_busy() => Err(error),
             Err(error) => {
                 let reason = reason::of(&error);
                 self.upload(subject, Step::Fail { reason }).await?;
@@ -762,7 +762,7 @@ impl Leader {
     // Data that isn't there yet is no failure, and is asked for again later.
     async fn unless_busy(&self, result: Result<()>) -> Result<()> {
         match result {
-            Err(error) if error.category() == Category::Busy => {
+            Err(error) if error.is_busy() => {
                 time::sleep(RETRY_INTERVAL).await;
                 Ok(())
             }

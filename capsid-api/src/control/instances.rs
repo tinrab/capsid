@@ -2,7 +2,7 @@ use capsid_attachment::{
     self as attachment, Access, Target,
     selection::{self, Purpose, Selection},
 };
-use capsid_cluster::egress_authority;
+use capsid_cluster::require_egress;
 use capsid_cluster_registry::placement::{
     placement_candidates, require_online_worker, require_private_worker, require_worker,
 };
@@ -489,7 +489,7 @@ pub(crate) fn start(
 fn require_startable(context: &Context<'_>, instance: &Instance) -> Result<()> {
     let (store, root, node) = (&*context.store, context.root, instance.worker);
     require_worker(root, store, node, &[Capability::Execution])?;
-    egress_authority::require(root, store, node, instance.spec.egress)?;
+    require_egress(root, store, node, instance.spec.egress)?;
     if instance.spec.private_network.is_some() {
         require_private_worker(root, store, node)?;
     }

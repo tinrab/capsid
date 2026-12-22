@@ -44,7 +44,7 @@ const MAX_CONNECTIONS: usize = 1024;
 
 // What requests from other workers to this one's replicas need.
 #[derive(Clone)]
-pub struct Serving {
+pub(crate) struct Serving {
     pub(crate) calls: CallCounter,
 
     pub(crate) shares: Shares,
@@ -56,7 +56,7 @@ pub struct Serving {
     pub(crate) holders: BlobHolders,
 }
 
-pub fn server_capable(root: &StateRoot) -> Result<bool> {
+pub(crate) fn server_capable(root: &StateRoot) -> Result<bool> {
     let membership = load_membership(root, Role::Worker)?;
     Ok(capsid_identity::serves_worker_name(
         &membership.certificate.certificate,
@@ -64,7 +64,7 @@ pub fn server_capable(root: &StateRoot) -> Result<bool> {
     )?)
 }
 
-pub async fn listen(
+pub(crate) async fn listen(
     root: StateRoot,
     endpoint: Endpoint,
     direct: Option<direct_worker::Context>,
@@ -88,7 +88,7 @@ pub async fn listen(
 
 // Serves a daemon's worker to its own host, and to the controller beside it,
 // which passes on the connections of other hosts.
-pub fn listen_local(
+pub(crate) fn listen_local(
     root: StateRoot,
     direct: direct_worker::Context,
     private: Serving,
@@ -158,7 +158,7 @@ impl Ends {
     }
 }
 
-pub async fn serve<T>(
+pub(crate) async fn serve<T>(
     root: StateRoot,
     socket: T,
     direct: Option<direct_worker::Context>,

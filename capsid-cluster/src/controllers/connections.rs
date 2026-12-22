@@ -76,7 +76,7 @@ impl ControllerConnections {
         }
     }
 
-    pub async fn raft(&self, address: &str, request: RaftRequest) -> Result<RaftResponse> {
+    pub(crate) async fn raft(&self, address: &str, request: RaftRequest) -> Result<RaftResponse> {
         let address = controller_address(address)?;
         let identity = Identity::load(&self.root)?;
         let bytes = self
@@ -86,11 +86,11 @@ impl ControllerConnections {
     }
 
     #[cfg(test)]
-    pub fn idle(&self) -> usize {
+    pub(crate) fn idle(&self) -> usize {
         sync::lock(&self.idle).len()
     }
 
-    pub async fn request(
+    pub(crate) async fn request(
         &self,
         identity: &Identity,
         address: SocketAddr,

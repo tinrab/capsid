@@ -1,4 +1,11 @@
-use std::{collections::BTreeSet, fs, future, net::TcpListener, sync, time::Duration};
+use std::{
+    collections::BTreeSet,
+    fs, future,
+    net::TcpListener,
+    path::{Path, PathBuf},
+    sync,
+    time::Duration,
+};
 
 use capsid_authority::Authority;
 use capsid_cluster_protocol::{
@@ -62,6 +69,62 @@ fn profile(listen: Multiaddr, peers: Vec<Peer>) -> Config {
             operation_timeout_ms: 10_000,
             ..Limits::default()
         },
+    }
+}
+
+// A controller and a node whose peer profiles know each other, with the
+// identity that is to replace the node's.
+struct Replacement {
+    controller: StateRoot,
+
+    node: StateRoot,
+
+    identity: PathBuf,
+
+    control: PeerId,
+
+    old: PeerId,
+}
+
+impl Replacement {
+    fn create(root: &Path) -> Result<Self> {
+        let controller = StateRoot::new(root.join("controller"));
+        let node = StateRoot::new(root.join("node"));
+        let identity = root.join("replacement");
+        files::private_directory(&controller)?;
+        files::private_directory(&node)?;
+        let old = Identity::create(&node.peer())?.peer_id();
+        let new = Identity::create(&identity)?.peer_id();
+        let listen = address()?;
+        install_peer_profile(
+            &controller,
+            &profile(
+                listen.clone(),
+                vec![permission(old, vec![]), permission(new, vec![])],
+            ),
+        )?;
+        let control = Identity::load(&controller.peer())?.peer_id();
+        let reached = listen
+            .with_p2p(control)
+            .map_err(|_| "conflicting control address")?;
+        install_peer_profile(
+            &node,
+            &profile(address()?, vec![permission(control, vec![reached])]),
+        )?;
+        Ok(Self {
+            controller,
+            node,
+            identity,
+            control,
+            old,
+        })
+    }
+
+    fn service(&self) -> Result<Service> {
+        Ok(Service::new(
+            self.controller.clone(),
+            Authority::isolated(&self.controller.controller_db())?,
+        ))
     }
 }
 
@@ -460,40 +523,15 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
     use capsid_membership::peers::{self, Activation};
     for role in [Role::Worker, Role::Proxy] {
         let temporary = tempfile::tempdir()?;
-        let controller = StateRoot::new(temporary.path().join("controller"));
-        let node = StateRoot::new(temporary.path().join("node"));
-        files::private_directory(&controller)?;
-        files::private_directory(&node)?;
-        let old = Identity::create(&node.peer())?.peer_id();
-        let replacement = temporary.path().join("replacement");
-        let new = Identity::create(&replacement)?.peer_id();
-        let listen = address()?;
-        install_peer_profile(
-            &controller,
-            &profile(
-                listen.clone(),
-                vec![permission(old, vec![]), permission(new, vec![])],
-            ),
-        )?;
-        let control = Identity::load(&controller.peer())?.peer_id();
-        install_peer_profile(
-            &node,
-            &profile(
-                address()?,
-                vec![permission(
-                    control,
-                    vec![
-                        listen
-                            .with_p2p(control)
-                            .map_err(|_| "conflicting control address")?,
-                    ],
-                )],
-            ),
-        )?;
-        let service = Service::new(
-            controller.clone(),
-            Authority::isolated(&controller.controller_db())?,
-        );
+        let pair = Replacement::create(temporary.path())?;
+        let service = pair.service()?;
+        let Replacement {
+            controller,
+            node,
+            identity: replacement,
+            control,
+            old,
+        } = pair;
         let endpoint = free_address()?.try_into()?;
         let info = service
             .initialize(NodeId::new(), endpoint, ControlTransport::Libp2p)
@@ -774,41 +812,15 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
 async fn test_tcp_probe_rejects_retired_peer_binding_without_revoking_its_tls_certificate() -> Result
 {
     let temporary = tempfile::tempdir()?;
-    let controller = StateRoot::new(temporary.path().join("controller"));
-    let node = StateRoot::new(temporary.path().join("worker"));
-    let replacement = temporary.path().join("replacement");
-    files::private_directory(&controller)?;
-    files::private_directory(&node)?;
-    let old = Identity::create(&node.peer())?.peer_id();
-    let new = Identity::create(&replacement)?.peer_id();
-    let listen = address()?;
-    install_peer_profile(
-        &controller,
-        &profile(
-            listen.clone(),
-            vec![permission(old, vec![]), permission(new, vec![])],
-        ),
-    )?;
-    let control = Identity::load(&controller.peer())?.peer_id();
-    install_peer_profile(
-        &node,
-        &profile(
-            address()?,
-            vec![permission(
-                control,
-                vec![
-                    listen
-                        .with_p2p(control)
-                        .map_err(|_| "conflicting controller address")?,
-                ],
-            )],
-        ),
-    )?;
+    let pair = Replacement::create(temporary.path())?;
     let endpoint = free_address()?.try_into()?;
-    let service = Service::new(
-        controller.clone(),
-        Authority::isolated(&controller.controller_db())?,
-    );
+    let service = pair.service()?;
+    let Replacement {
+        node,
+        identity: replacement,
+        old,
+        ..
+    } = pair;
     service
         .initialize(NodeId::new(), endpoint, ControlTransport::Tcp)
         .await?;

@@ -45,7 +45,7 @@ const SWEEP_INTERVAL: Duration = Duration::from_hours(1);
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Fetch {
+pub(crate) enum Fetch {
     Image {
         image: ContentDigest,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -86,7 +86,7 @@ pub enum Fetch {
     },
 }
 
-pub fn serve(root: &StateRoot, fetch: Fetch) -> Result<Vec<u8>> {
+pub(crate) fn serve(root: &StateRoot, fetch: Fetch) -> Result<Vec<u8>> {
     match fetch {
         Fetch::Image {
             image,
@@ -125,7 +125,11 @@ pub fn serve(root: &StateRoot, fetch: Fetch) -> Result<Vec<u8>> {
     }
 }
 
-pub async fn run(root: StateRoot, authority: Authority, connections: Arc<ControllerConnections>) {
+pub(crate) async fn run(
+    root: StateRoot,
+    authority: Authority,
+    connections: Arc<ControllerConnections>,
+) {
     let mut failure = Repeated::at(Level::Error);
     let mut swept = Every::new(SWEEP_INTERVAL);
     loop {

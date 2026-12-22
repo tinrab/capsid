@@ -194,12 +194,12 @@ struct Call {
     attempt: AttemptId,
 }
 
-pub struct Gateway {
+pub(crate) struct Gateway {
     task: ServiceTask<Error>,
 }
 
 impl Gateway {
-    pub fn start(root: StateRoot, calls: CallCounter) -> Result<Self> {
+    pub(crate) fn start(root: StateRoot, calls: CallCounter) -> Result<Self> {
         let path = root.private_socket();
         let listener = net::bind_owned_socket(&path)?;
         let task = ServiceTask::spawn("private worker gateway", move |stop| async move {
@@ -219,11 +219,11 @@ impl Gateway {
         Ok(Self { task })
     }
 
-    pub fn check(&self) -> Result<()> {
+    pub(crate) fn check(&self) -> Result<()> {
         Ok(self.task.check()?)
     }
 
-    pub async fn shutdown(self) -> Result<()> {
+    pub(crate) async fn shutdown(self) -> Result<()> {
         self.task.shutdown().await
     }
 }

@@ -20,7 +20,7 @@ const MAX_WAITING_TOTAL: u32 = 256;
 // The private calls that this worker carries, shared by the gateway of its
 // callers, the ingress to its replicas, and what tells the leader of both.
 #[derive(Clone, Default)]
-pub struct CallCounter(Arc<Shared>);
+pub(crate) struct CallCounter(Arc<Shared>);
 
 #[derive(Default)]
 struct Shared {

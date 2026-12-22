@@ -18,17 +18,17 @@ use tokio::sync::OwnedSemaphorePermit;
 
 // The egress gateway calls served at once, by the Unix API and by the cluster
 // listener alike.
-pub const MAX_CALLS: usize = 16;
+pub(crate) const MAX_CALLS: usize = 16;
 
 // A reply body that erases its bytes and holds its call's permit until the reply is sent.
-pub struct SecretBody {
+pub(crate) struct SecretBody {
     value: Value,
 
     _permit: OwnedSemaphorePermit,
 }
 
 impl SecretBody {
-    pub fn new(value: Value, permit: OwnedSemaphorePermit) -> Self {
+    pub(crate) fn new(value: Value, permit: OwnedSemaphorePermit) -> Self {
         Self {
             value,
             _permit: permit,
@@ -42,7 +42,7 @@ impl AsRef<[u8]> for SecretBody {
     }
 }
 
-pub fn require(
+pub fn require_egress(
     root: &StateRoot,
     store: &ControllerStore,
     node: NodeId,

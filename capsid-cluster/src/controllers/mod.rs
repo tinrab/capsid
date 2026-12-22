@@ -1,6 +1,6 @@
-pub mod artifacts;
+pub(crate) mod artifacts;
 mod connections;
-pub mod keyring;
+pub(crate) mod keyring;
 
 use std::{net::SocketAddr, sync::Arc};
 
@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct JoinRequest {
+pub(crate) struct JoinRequest {
     token: String,
 
     node: NodeId,
@@ -37,7 +37,7 @@ pub struct JoinRequest {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct JoinReply {
+pub(crate) struct JoinReply {
     member: u64,
 
     epoch: String,
@@ -69,12 +69,16 @@ fn peer_info(identity: &Identity, address: SocketAddr) -> Result<Info> {
     Ok(info)
 }
 
-pub fn authorize(identity: &Identity, der: &[u8]) -> Result<NodeId> {
+pub(crate) fn authorize(identity: &Identity, der: &[u8]) -> Result<NodeId> {
     capsid_identity::member_node(identity.info.id, Role::Controller, der)
         .map_err(|error| Error::denied("not a controller of this cluster").with_source(error))
 }
 
-pub fn check_removed(authority: &Authority, identity: &Arc<Identity>, node: NodeId) -> Result<()> {
+pub(crate) fn check_removed(
+    authority: &Authority,
+    identity: &Arc<Identity>,
+    node: NodeId,
+) -> Result<()> {
     // A joining controller serves the leader's raft requests before its
     // registry replicates; nothing can have removed it yet.
     let Some(registry) = Registry::open_existing(authority, Arc::clone(identity))? else {
@@ -86,12 +90,12 @@ pub fn check_removed(authority: &Authority, identity: &Arc<Identity>, node: Node
     Ok(())
 }
 
-pub fn remove(root: &StateRoot, store: &ControllerStore, member: u64) -> Result<()> {
+pub fn remove_controller(root: &StateRoot, store: &ControllerStore, member: u64) -> Result<()> {
     store.remove_controller(member)?;
     Registry::load(root, store)?.remove_controller(member)
 }
 
-pub fn join(
+pub(crate) fn join(
     authority: &Authority,
     identity: &Arc<Identity>,
     request: &JoinRequest,

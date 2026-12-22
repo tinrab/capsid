@@ -40,7 +40,7 @@ fn session_changed() -> Error {
 }
 
 #[derive(Clone)]
-pub struct Context {
+pub(crate) struct Context {
     pub current: watch::Receiver<Option<WorkerSession>>,
 
     pub management: ManagementHandle,
@@ -121,7 +121,7 @@ async fn caller_left(socket: &impl AsFd) -> Result<()> {
     Err(Error::busy("attachment caller disconnected"))
 }
 
-pub async fn serve<T>(
+pub(crate) async fn serve<T>(
     root: StateRoot,
     mut stream: server::TlsStream<T>,
     mut context: Context,

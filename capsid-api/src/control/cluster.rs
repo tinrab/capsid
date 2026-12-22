@@ -1,7 +1,6 @@
 use std::{fs, net::SocketAddr};
 
 use capsid_authority::{Backup, ControllerStatus, ReplicatedConnection, snapshot_id};
-use capsid_cluster::controllers;
 use capsid_cluster_registry::{self as registry, Registry, placement::worker_inventory};
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
@@ -38,7 +37,7 @@ impl Request for RemoveController {
     type Reply = ControllerStatus;
 
     fn run(self, context: Context<'_>) -> Result<ControllerStatus> {
-        controllers::remove(context.root, context.store, self.member)?;
+        capsid_cluster::remove_controller(context.root, context.store, self.member)?;
         Ok(context.store.controllers())
     }
 }

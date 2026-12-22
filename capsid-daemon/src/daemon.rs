@@ -10,9 +10,8 @@ use capsid_api as api;
 use capsid_artifact::ArtifactCache;
 use capsid_authority::Authority;
 use capsid_cluster::{
-    Service,
+    ControllerConnections, RaftPeers, Service,
     agent::{self, HostWorker},
-    controllers::{ControllerConnections, RaftPeers},
 };
 use capsid_controller::{Admission, Channel, Core};
 use capsid_core::{ErrorReport as _, diagnostic, thread::JoinExt as _, throttle::Every};

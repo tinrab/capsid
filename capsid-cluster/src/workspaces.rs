@@ -14,13 +14,13 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct WorkspaceDataRequest {
+pub(crate) struct WorkspaceDataRequest {
     pub session: WorkerSession,
 
     pub source: Source,
 }
 
-pub fn execute(worker: Worker<'_>, request: WorkspaceDataRequest) -> Result<data::Plan> {
+pub(crate) fn execute(worker: Worker<'_>, request: WorkspaceDataRequest) -> Result<data::Plan> {
     let Worker {
         root,
         registry,
@@ -41,7 +41,7 @@ pub fn execute(worker: Worker<'_>, request: WorkspaceDataRequest) -> Result<data
     data::select(root, store, request.source, request.session.node)
 }
 
-pub fn connector(root: StateRoot, link: MemberLink) -> Connector {
+pub(crate) fn connector(root: StateRoot, link: MemberLink) -> Connector {
     Arc::new(move |session, source| {
         let (root, link) = (root.clone(), link.clone());
         Box::pin(async move { connect(&root, &link, session, source).await })

@@ -22,13 +22,13 @@ const UNSEAL_INTERVAL: Duration = Duration::from_secs(2);
 
 // The root key, for a controller of the cluster that asks while this one is
 // unsealed.
-pub fn serve(keyring: &Keyring) -> Result<Vec<u8>> {
+pub(crate) fn serve(keyring: &Keyring) -> Result<Vec<u8>> {
     Ok(keyring.root()?.expose().to_vec())
 }
 
 // While this controller is sealed, asks the others for the root key and keeps
 // the first that opens the keyring.
-pub async fn run(
+pub(crate) async fn run(
     root: StateRoot,
     authority: Authority,
     connections: Arc<ControllerConnections>,

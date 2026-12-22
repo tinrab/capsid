@@ -17,7 +17,7 @@ use capsid_relocation::capture;
 use capsid_volume::{self as volume, Controller as Volumes};
 use capsid_worker::Worker;
 use capsid_worker_journal::WorkerJournal;
-pub use management::Handle as ManagementHandle;
+pub(crate) use management::Handle as ManagementHandle;
 use tokio::sync::watch;
 
 // How often the worker looks at its supervisors, which tell it nothing.
@@ -73,7 +73,7 @@ enum Stop {
     Crash,
 }
 
-pub struct Enrolled {
+pub(crate) struct Enrolled {
     report: Arc<Mutex<Result<Report, Arc<Error>>>>,
 
     stop: mpsc::SyncSender<Stop>,
@@ -84,7 +84,7 @@ pub struct Enrolled {
 }
 
 impl Enrolled {
-    pub fn start(mut worker: Worker) -> Result<Self> {
+    pub(crate) fn start(mut worker: Worker) -> Result<Self> {
         let mut intents = WorkerJournal::open(&worker.root.worker_db())?;
         intents.check_execution_history()?;
         let known = intents.list_worker_volumes()?;
@@ -137,7 +137,7 @@ impl Enrolled {
         })
     }
 
-    pub fn management(&self) -> ManagementHandle {
+    pub(crate) fn management(&self) -> ManagementHandle {
         self.signals.worker.clone()
     }
 
@@ -153,7 +153,7 @@ impl Enrolled {
         }
     }
 
-    pub fn inspect(&self) -> Result<Report> {
+    pub(crate) fn inspect(&self) -> Result<Report> {
         if self
             .task
             .as_ref()
