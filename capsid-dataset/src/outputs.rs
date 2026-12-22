@@ -86,7 +86,7 @@ fn make_room(root: &StateRoot, adding: u64) -> Result<()> {
     }
 
     if waiting > limit(root, None)? / 2 {
-        return Err(Error::quota_exceeded(
+        return Err(Error::storage_full(
             "too many new versions wait on this worker to be published",
         ));
     }
