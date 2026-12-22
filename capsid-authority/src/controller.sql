@@ -215,7 +215,6 @@ CREATE INDEX IF NOT EXISTS checkpoints_instance ON checkpoints(instance, state);
 CREATE INDEX IF NOT EXISTS checkpoints_state ON checkpoints(state);
 CREATE TABLE IF NOT EXISTS relocations (
     id TEXT PRIMARY KEY,
-    request TEXT UNIQUE NOT NULL,
     instance TEXT NOT NULL REFERENCES instances(id),
     state TEXT NOT NULL,
     record TEXT NOT NULL

@@ -541,7 +541,7 @@ fn test_services_on_a_forgotten_worker_come_back_elsewhere_with_restored_volumes
     ));
     let found = store.recovery_moves()?;
     assert_eq!(found.len(), 1);
-    assert_eq!(found[0].1.id, replica.id);
+    assert_eq!(found[0].instance.id, replica.id);
 
     let record = recovered(&mut store, &replica, other)?;
     assert_eq!(record.workload, Some(stateful.id));
@@ -569,7 +569,7 @@ fn recovered(store: &mut ControllerStore, replica: &Instance, node: NodeId) -> R
         node: Some(node),
         force: false,
     };
-    let record = store.create_relocation(replica.id, &request, None)?;
+    let record = store.move_instance(replica.id, &request, UnixMillis::now())?;
     let mut next = Relocation {
         wake: true,
         state: relocation::State::Copying,
@@ -633,7 +633,7 @@ fn test_a_service_keeps_its_replica_when_that_moves_with_its_volume() -> Result 
         node: Some(to),
         force: false,
     };
-    let record = store.create_relocation(replica.id, &request, None)?;
+    let record = store.move_instance(replica.id, &request, UnixMillis::now())?;
     let asleep = store.sleep_instance(
         replica.id,
         RequestId::new(),

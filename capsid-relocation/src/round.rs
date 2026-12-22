@@ -1,6 +1,5 @@
 use capsid_controller::Context;
 use capsid_error::Result;
-use capsid_model::{RequestId, relocation::MoveRequest};
 use capsid_protocol::reason;
 
 use crate::{moves, saves, standby, volumes};
@@ -38,15 +37,10 @@ pub fn sweep(context: &mut Context<'_>) -> Result<()> {
     // A sandbox with volumes on a lost worker comes back through a move that
     // restores its volumes from backups; one try for each loss.
     wanted.extend(context.store.recovery_moves()?);
-    for (cause, instance) in wanted {
-        let request = MoveRequest {
-            request_id: RequestId::new(),
-            node: None,
-            force: false,
-        };
+    for wanted in wanted {
         match context
             .store
-            .create_relocation(instance.id, &request, Some(cause))
+            .create_relocation(wanted.instance.id, Some(wanted.cause))
         {
             Err(error) if error.is_busy() => {}
             result => {

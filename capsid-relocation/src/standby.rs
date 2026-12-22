@@ -26,7 +26,7 @@ pub(crate) fn sweep(context: &mut Context<'_>) -> Result<()> {
 fn prepare(context: &mut Context<'_>, instance: &Instance) -> Result<()> {
     let checkpoint = context
         .store
-        .resumable_checkpoint(instance)?
+        .get_resumable_checkpoint(instance)?
         .ok_or_else(|| Error::busy("the sandbox is not at rest"))?;
     let candidates = moves::copy_candidates(context, &checkpoint)?;
     let node = choose(context, instance, &candidates)?;

@@ -89,14 +89,6 @@ fn check_save_worker(connection: &Connection, node: NodeId) -> Result<()> {
     Ok(())
 }
 
-// Whether a worker takes new work, or an error if nobody can tell.
-fn admitted(admission: Result<()>) -> Result<bool> {
-    match admission {
-        Err(error) if error.is_infrastructure() => Err(error),
-        admission => Ok(admission.is_ok()),
-    }
-}
-
 // Whether the sandbox does what it was doing when its saves were taken, so that
 // it may still go on from one.
 fn goes_on(connection: &Connection, instance: &Instance) -> Result<bool> {
@@ -119,7 +111,7 @@ impl ControllerStore {
                 && instance.observed_ready()
                 && instance.sleep.is_none()
                 && relocations::moving(&self.connection, instance.id)?.is_none()
-                && admitted(placement::admit_node(&self.connection, instance.worker))?
+                && placement::admitted(placement::admit_node(&self.connection, instance.worker))?
                 && policy::standby(&self.connection, instance.project)?.0 == Standby::Always
             {
                 due.push(instance);

@@ -212,7 +212,10 @@ fn step(world: &mut World, rng: &mut Rng, id: InstanceId, nodes: [NodeId; 3]) ->
                 node: Some(node),
                 force: false,
             };
-            let _ = world.core.store.create_relocation(id, &request, None);
+            let _ = world
+                .core
+                .store
+                .move_instance(id, &request, UnixMillis::from_ms(0));
         }
         5 | 6 => call(world, id)?,
         7..=9 if always => {

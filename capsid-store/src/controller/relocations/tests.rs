@@ -113,7 +113,7 @@ impl Cluster {
         wake: bool,
     ) -> Result<Relocation> {
         let request = to(Some(self.to));
-        let record = self.store.create_relocation(id, &request, None)?;
+        let record = self.store.move_instance(id, &request, NOW)?;
         self.depart(&record, checkpoint, wake)
     }
 
@@ -171,16 +171,13 @@ fn test_a_running_sandbox_moves_with_its_memory_and_keeps_its_identity() -> Resu
     let mut c = Cluster::create()?;
     let source = c.running("session", &[])?;
     let request = to(Some(c.to));
-    let record = c.store.create_relocation("session", &request, None)?;
-    assert_eq!(
-        c.store.create_relocation("session", &request, None)?,
-        record
-    );
+    let record = c.store.move_instance("session", &request, NOW)?;
+    assert_eq!(c.store.move_instance("session", &request, NOW)?, record);
     assert_eq!(record.state, State::Placing);
     let other = to(None);
     assert!(
         c.store
-            .create_relocation("session", &other, None)
+            .move_instance("session", &other, NOW)
             .is_err_and(|error| error.is_busy())
     );
     assert_eq!(
@@ -225,7 +222,7 @@ fn test_a_running_sandbox_moves_with_its_memory_and_keeps_its_identity() -> Resu
     assert_eq!(record.state, State::Moved);
     assert_eq!(c.store.find_checkpoint(checkpoint)?.holder, c.to);
     let back = to(Some(c.from));
-    let back = c.store.create_relocation("session", &back, None)?;
+    let back = c.store.move_instance("session", &back, NOW)?;
     let moved = c.store.find_instance("session")?;
     assert!(
         c.store
@@ -465,7 +462,7 @@ fn test_a_sandbox_that_cannot_keep_its_memory_starts_afresh_with_its_volume() ->
     let volume = c.volume("data")?;
     let source = c.running("session", &[volume.id])?;
     let request = to(Some(c.to));
-    let record = c.store.create_relocation("session", &request, None)?;
+    let record = c.store.move_instance("session", &request, NOW)?;
     c.store.stop_for_relocation(&record)?;
     c.workers.run(&mut c.store, c.from)?;
     let record = c.depart(&record, None, true)?;
@@ -503,6 +500,33 @@ fn test_a_whole_copy_survives_the_loss_of_the_worker_it_came_from() -> Result {
 }
 
 #[test]
+fn test_a_used_move_id_answers_only_the_same_move() -> Result {
+    let mut c = Cluster::create()?;
+    let source = c.running("session", &[])?;
+    c.running("other", &[])?;
+    let request = to(Some(c.to));
+    let record = c.store.move_instance("session", &request, NOW)?;
+    assert_eq!(c.store.move_instance(source.id, &request, NOW)?, record);
+
+    let refused = |moved: capsid_database::Result<Relocation>| {
+        moved.is_err_and(|error| error.to_string().contains("already used"))
+    };
+    assert!(refused(c.store.move_instance("other", &request, NOW)));
+    let forced = MoveRequest {
+        force: true,
+        ..request.clone()
+    };
+    assert!(refused(c.store.move_instance("session", &forced, NOW)));
+    let elsewhere = MoveRequest {
+        node: Some(NodeId::new()),
+        ..request.clone()
+    };
+    assert!(refused(c.store.move_instance("session", &elsewhere, NOW)));
+    assert!(refused(c.store.move_workload("session", &request, NOW)));
+    Ok(())
+}
+
+#[test]
 fn test_a_drain_moves_the_running_first_and_each_sandbox_once() -> Result {
     let mut c = Cluster::create()?;
     let sleeper = c.running("sleeper", &[])?;
@@ -519,16 +543,15 @@ fn test_a_drain_moves_the_running_first_and_each_sandbox_once() -> Result {
         NOW,
     )?;
     let moves = c.store.drain_moves()?;
-    let order: Vec<_> = moves.iter().map(|(_, instance)| instance.id).collect();
+    let order: Vec<_> = moves.iter().map(|wanted| wanted.instance.id).collect();
     assert_eq!(order, [awake.id, sleeper.id]);
 
     let mut records = Vec::new();
-    for (cause, instance) in &moves {
-        assert_eq!(*cause, drain);
-        let request = to(None);
+    for wanted in &moves {
+        assert_eq!(wanted.cause, drain);
         records.push(
             c.store
-                .create_relocation(instance.id, &request, Some(drain))?,
+                .create_relocation(wanted.instance.id, Some(wanted.cause))?,
         );
     }
     assert_eq!(c.store.drain_moves()?, []);
@@ -616,7 +639,7 @@ fn test_a_pinned_sandbox_moves_only_to_a_named_worker() -> Result {
 
     let unnamed = to(None);
     assert!(matches!(
-        c.store.create_relocation(source.id, &unnamed, None),
+        c.store.move_instance(source.id, &unnamed, NOW),
         Err(error) if error.to_string().contains("--node")
     ));
     assert_eq!(
@@ -645,9 +668,8 @@ fn test_a_sandbox_with_volumes_on_a_lost_worker_recovers_once_for_each_loss() ->
         .forget_worker(c.from, loss, UnixMillis::from_ms(1))?;
     let found = c.store.recovery_moves()?;
     assert_eq!(found.len(), 1);
-    assert_eq!((found[0].0, found[0].1.id), (loss, source.id));
-    let request = to(None);
-    c.store.create_relocation(source.id, &request, Some(loss))?;
+    assert_eq!((found[0].cause, found[0].instance.id), (loss, source.id));
+    c.store.create_relocation(source.id, Some(loss))?;
     assert_eq!(c.store.recovery_moves()?, []);
     Ok(())
 }
@@ -665,9 +687,7 @@ fn test_a_sandbox_starts_from_a_backup_only_once_it_mounts_what_that_filled() ->
     c.store.finish_backup(backup.id, NOW)?;
     let loss = RequestId::new();
     c.store.forget_worker(c.from, loss, NOW)?;
-    let record = c
-        .store
-        .create_relocation(source.id, &to(None), Some(loss))?;
+    let record = c.store.create_relocation(source.id, Some(loss))?;
     let record = c.depart(&record, None, true)?;
 
     let mut next = record.clone();

@@ -7,7 +7,7 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     DesiredState, Instance, NodeId, ObservedState, RequestId, SleepReason,
     checkpoint::{self, Checkpoint},
-    relocation::{MoveRequest, Relocation, Restored, State, VolumeMove},
+    relocation::{Relocation, Restored, State, VolumeMove},
     volume::{self, Volume, backup::RestoreRequest},
     workload::StopReason,
 };
@@ -75,7 +75,7 @@ fn placing(context: &mut Context<'_>, record: &mut Relocation, instance: &Instan
         return leave_cold(context, record, instance);
     }
 
-    if let Some(checkpoint) = context.store.resumable_checkpoint(instance)? {
+    if let Some(checkpoint) = context.store.get_resumable_checkpoint(instance)? {
         return leave_asleep(context, record, instance, &checkpoint);
     }
 
@@ -148,7 +148,7 @@ pub(crate) fn leave_to_wake(
     instance: &Instance,
     named: Option<NodeId>,
 ) -> Result<()> {
-    if let Some(moving) = context.store.pending_relocation(instance.id)? {
+    if let Some(moving) = context.store.moving(instance.id)? {
         if let Some(blocked) = moving.blocked {
             return Err(Error::busy(blocked));
         }
@@ -165,17 +165,10 @@ pub(crate) fn leave_to_wake(
     // before there is a worker for it.
     let checkpoint = context
         .store
-        .resumable_checkpoint(instance)?
+        .get_resumable_checkpoint(instance)?
         .ok_or_else(|| Error::busy("the sandbox is not at rest"))?;
     copy_target(context, instance, &checkpoint, named, true)?;
-    let request = MoveRequest {
-        request_id: RequestId::new(),
-        node: None,
-        force: false,
-    };
-    let record = context
-        .store
-        .create_relocation(instance.id, &request, None)?;
+    let record = context.store.create_relocation(instance.id, None)?;
     let mut next = Relocation {
         wake: true,
         ..record.clone()

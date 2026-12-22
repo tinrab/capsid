@@ -183,6 +183,14 @@ pub(crate) fn admit_node(connection: &Connection, node: NodeId) -> Result<()> {
     failure::admit(connection, node)
 }
 
+// Whether an admission accepts, or an error if nobody can tell.
+pub(crate) fn admitted<T>(admission: Result<T>) -> Result<bool> {
+    match admission {
+        Err(error) if error.is_infrastructure() => Err(error),
+        admission => Ok(admission.is_ok()),
+    }
+}
+
 // Whether a node gives up what it runs: it drains, or went away.
 pub(crate) fn leaving(connection: &Connection, node: NodeId) -> Result<bool> {
     Ok(drain::draining(connection, node)?.is_some()

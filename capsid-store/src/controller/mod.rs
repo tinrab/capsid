@@ -97,6 +97,7 @@ pub use oauth::{PendingSignIn, Refreshed, Rotation, SignInKey, SignInStep};
 pub use pools::PoolAccess;
 pub use projects::{Enforced, Spent};
 pub use reach::WorkerContact;
+pub use relocations::WantedMove;
 pub use runs::{NewInstance, Placement};
 pub use saves::leased;
 pub use scripts::HostChange;

@@ -131,9 +131,7 @@ fn test_a_drain_leaves_what_sleeps_on_its_worker_asleep() -> Result {
     store.advance_sleep(NOW, Instant::now())?;
     let moves = store.drain_moves()?;
     assert_eq!(moves.len(), 2);
-    for (_, instance) in moves {
-        assert!(instance.asleep());
-    }
+    assert!(moves.iter().all(|wanted| wanted.instance.asleep()));
     Ok(())
 }
 

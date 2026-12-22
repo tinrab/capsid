@@ -263,7 +263,9 @@ impl World {
             node: None,
             force: false,
         };
-        self.core.store.create_relocation(id, &request, None)?;
+        self.core
+            .store
+            .move_instance(id, &request, UnixMillis::now())?;
         Ok(())
     }
 

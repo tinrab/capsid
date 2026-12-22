@@ -409,7 +409,9 @@ fn moved(
         node: Some(to),
         force: false,
     };
-    let record = fixture.store.create_relocation(id, &request, None)?;
+    let record = fixture
+        .store
+        .move_instance(id, &request, UnixMillis::now())?;
     if wake {
         fixture.store.sleep_instance(
             id,
@@ -422,7 +424,7 @@ fn moved(
     let instance = fixture.store.find_instance(id)?;
     let checkpoint = fixture
         .store
-        .resumable_checkpoint(&instance)?
+        .get_resumable_checkpoint(&instance)?
         .ok_or("nothing to resume from")?;
     let next = Relocation {
         node: Some(to),

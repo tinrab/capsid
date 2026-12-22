@@ -3,8 +3,8 @@ use std::slice;
 use capsid_core::Category;
 use capsid_database::{Result, StoreError};
 use capsid_model::{
-    CheckpointId, DesiredState, Instance, InstanceId, NodeId, ObservedState, OperationKind,
-    ProjectId, RequestId, VolumeId,
+    CheckpointId, DesiredState, Instance, InstanceId, NodeId, OperationKind, ProjectId, RequestId,
+    VolumeId,
     checkpoint::{self, Checkpoint},
     drain::Mode,
     relocation::{Relocation, State, VolumeMove},
@@ -54,14 +54,6 @@ fn target(record: &Relocation) -> Result<NodeId> {
     record
         .node
         .ok_or_else(|| StoreError::corrupt("a move past its placement names no worker"))
-}
-
-fn stopped(instance: &Instance) -> bool {
-    instance.desired == DesiredState::Stopped
-        && matches!(
-            instance.observed,
-            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-        )
 }
 
 // The record, if nothing changed it since `expected` was read.
@@ -239,12 +231,12 @@ impl ControllerStore {
     }
 
     // The move that is to take the sandbox away, or takes it already.
-    pub fn pending_relocation(&self, id: InstanceId) -> Result<Option<Relocation>> {
+    pub fn moving(&self, id: InstanceId) -> Result<Option<Relocation>> {
         moving(&self.connection, id)
     }
 
     // The checkpoint that a sandbox at rest goes on from.
-    pub fn resumable_checkpoint(&self, instance: &Instance) -> Result<Option<Checkpoint>> {
+    pub fn get_resumable_checkpoint(&self, instance: &Instance) -> Result<Option<Checkpoint>> {
         if instance.desired != DesiredState::Stopped {
             return Ok(None);
         }
@@ -637,7 +629,10 @@ impl ControllerStore {
             return Ok(None);
         }
 
-        if !stopped(&instance) || (!terminated(&tx, &instance)? && !lapsed(&tx, &instance)?) {
+        if instance.desired != DesiredState::Stopped
+            || !instance.observed.ended()
+            || (!terminated(&tx, &instance)? && !lapsed(&tx, &instance)?)
+        {
             return Ok(None);
         }
 
