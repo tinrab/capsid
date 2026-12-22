@@ -1093,7 +1093,6 @@ dependencies = [
  "capsid-model",
  "capsid-p2p",
  "capsid-placement",
- "capsid-protocol",
  "http-body-util",
  "hyper",
  "hyper-util",
