@@ -54,8 +54,11 @@ const MAX_COPIED_BYTES: u64 = GIB;
 
 struct Sources {
     compatibility: Compatibility,
+
     kernel: Artifact,
+
     runtime: Artifact,
+
     application: Artifact,
 }
 
@@ -131,7 +134,9 @@ fn check_copied(config: &SupervisorConfig, vm: &Path, private: &Path) -> Result<
 // What a capture took from the VM, which needs that no longer to finish.
 pub struct Staged {
     key: SealingKey,
+
     sources: Sources,
+
     stage: PathBuf,
 
     // The files to seal, with their names in the checkpoint.

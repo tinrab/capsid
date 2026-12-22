@@ -27,14 +27,23 @@ static BUDGET: LazyLock<serde_json::Result<Budget>> =
 #[serde(deny_unknown_fields)]
 pub struct Budget {
     pub max_connections: u32,
+
     pub new_connections_per_second: u32,
+
     pub new_connection_burst: u32,
+
     pub packets_per_mib: u32,
+
     pub packet_burst_per_mib: u32,
+
     pub byte_burst_per_mib: u32,
+
     pub dns_tcp_workers: u32,
+
     pub dns_address_space_mib: u32,
+
     pub dns_descriptors: u32,
+
     pub kernel_memory_mib: u32,
 }
 
@@ -92,10 +101,15 @@ fn elements(addresses: &BTreeSet<Ipv4Addr>) -> String {
 
 pub(crate) struct Node<'a> {
     pub table: &'a str,
+
     pub owner: &'a str,
+
     pub interface: &'a str,
+
     pub uplink: &'a str,
+
     pub peer: Ipv4Addr,
+
     pub protected: &'a BTreeSet<Ipv4Addr>,
 }
 
@@ -119,9 +133,13 @@ impl Node<'_> {
 
 pub(crate) struct Instance<'a> {
     pub public: bool,
+
     pub proxy: bool,
+
     pub services: bool,
+
     pub protected: &'a BTreeSet<Ipv4Addr>,
+
     pub mib_per_second: u32,
 }
 

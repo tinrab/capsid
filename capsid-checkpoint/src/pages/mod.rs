@@ -48,8 +48,11 @@ const MAX_HANDSHAKE_BYTES: usize = bytes_usize(64 * KIB);
 #[derive(Debug, Clone, Copy, Deserialize)]
 struct Region {
     base_host_virt_addr: u64,
+
     size: u64,
+
     offset: u64,
+
     page_size: u64,
 }
 
@@ -182,6 +185,7 @@ fn handshake(stream: &UnixStream) -> Result<(Vec<Region>, OwnedFd)> {
 // on `arrivals` before it is read; the answer comes once it has arrived.
 pub struct Pieces {
     sealed: SealedFile,
+
     arrivals: Option<UnixStream>,
 }
 
@@ -212,6 +216,7 @@ impl Pieces {
 #[derive(Debug)]
 struct Placement {
     regions: Vec<Region>,
+
     length: u64,
 }
 
@@ -219,8 +224,11 @@ struct Placement {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Span {
     address: u64,
+
     start: usize,
+
     end: usize,
+
     page: u64,
 }
 

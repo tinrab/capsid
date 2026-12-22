@@ -123,9 +123,13 @@ enum Stdout {
 
 struct Output {
     success: bool,
+
     code: Option<i32>,
+
     status: String,
+
     stdout: Vec<u8>,
+
     error: String,
 }
 

@@ -9,11 +9,17 @@ use crate::snapshot::Use;
 #[serde(deny_unknown_fields)]
 struct Timeline {
     schema_version: u32,
+
     attempt: AttemptId,
+
     preparation_started: BootTime,
+
     files_ready: Option<BootTime>,
+
     runtime_started: Option<BootTime>,
+
     management_ready: Option<BootTime>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     snapshot: Option<Use>,
 }

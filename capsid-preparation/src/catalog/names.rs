@@ -21,7 +21,9 @@ const SYNC_INTERVAL: Duration = Duration::from_millis(250);
 // first takes over what the last leader published.
 pub(crate) struct NameSync {
     due: Every,
+
     led_since: Option<Instant>,
+
     // The names that this lead has seen in both, so one that is missing in the
     // catalog was removed here.
     known: BTreeSet<NameKey>,

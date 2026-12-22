@@ -63,6 +63,7 @@ const IMAGE_STAGING: &str = "image";
 #[derive(Default)]
 struct Reservation {
     bytes: u64,
+
     objects: usize,
 }
 
@@ -139,8 +140,11 @@ enum LeaseState {
 #[serde(deny_unknown_fields)]
 struct CacheLease {
     transfer: TransferId,
+
     objects: Vec<ObjectSpec>,
+
     manifest: Option<ManifestSpec>,
+
     state: LeaseState,
 }
 
@@ -168,6 +172,7 @@ impl CacheLease {
 #[serde(deny_unknown_fields)]
 struct Config {
     schema_version: u32,
+
     limit_bytes: u64,
 }
 
@@ -204,6 +209,7 @@ pub struct ArtifactCache {
 
 pub struct CacheLock {
     cache: ArtifactCache,
+
     _file: FileLock,
 }
 
@@ -634,14 +640,18 @@ fn default_limit(root: &StateRoot) -> Result<u64> {
 // A prepared image, with when an instance last used it and the objects it holds.
 struct CachedImage {
     id: ContentDigest,
+
     path: PathBuf,
+
     used: SystemTime,
+
     objects: Vec<ObjectSpec>,
 }
 
 // An object that is being copied, which a later copy resumes after a failure.
 pub struct Partial {
     path: PathBuf,
+
     _lock: Option<FileLock>,
 }
 
@@ -653,6 +663,7 @@ impl Partial {
 
 pub struct Writer {
     cache: ArtifactCache,
+
     active: Option<PathBuf>,
 }
 

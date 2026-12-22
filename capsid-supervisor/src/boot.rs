@@ -211,6 +211,7 @@ fn format_private_disk(
 
 pub(crate) struct Status {
     path: PathBuf,
+
     pub snapshot: Snapshot,
 }
 
@@ -280,24 +281,37 @@ impl Status {
 
 pub(crate) struct Attempt<'a> {
     pub state: &'a StateRoot,
+
     pub directory: &'a AttemptDir,
+
     pub config: &'a SupervisorConfig,
+
     pub status: Status,
+
     engine: Option<Engine>,
+
     // Of a guest that has booted, and of one whose application is set up.
     pub snapshot: Option<snapshot::Plan>,
+
     pub setup: Option<snapshot::Plan>,
+
     pub clone: Option<snapshot::Restore>,
+
     // Where a restore's memory comes from, from its preparation to its load.
     memory: Option<restore::Memory>,
 }
 
 struct Launched {
     process: Process,
+
     disk: Option<DiskClaims>,
+
     network: Option<NetworkLease>,
+
     publications: TcpPorts,
+
     serial: Option<JoinHandle<capsid_host::Result<()>>>,
+
     pages: Option<PageServer>,
 }
 

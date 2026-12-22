@@ -46,6 +46,7 @@ pub fn staging_path(target: &Path, purpose: StagingPurpose) -> PathBuf {
 // only once each matches its expected size and digest.
 pub struct Staging {
     directory: PathBuf,
+
     files: Vec<(String, Artifact)>,
 }
 

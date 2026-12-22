@@ -23,13 +23,16 @@ use crate::opened;
 #[serde(deny_unknown_fields)]
 struct Promise {
     project: ProjectId,
+
     bytes: u64,
+
     directories: Vec<PathBuf>,
 }
 
 #[derive(Debug)]
 pub struct Reservation {
     path: PathBuf,
+
     _lock: FileLock,
 }
 
@@ -43,6 +46,7 @@ impl Drop for Reservation {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Usage {
     pub stored: u64,
+
     pub promised: u64,
 }
 
@@ -60,7 +64,9 @@ impl Usage {
 #[derive(Default)]
 struct Ledger {
     all: Usage,
+
     projects: BTreeMap<ProjectId, Usage>,
+
     // A file linked into several places counts where it is seen first.
     seen: BTreeSet<(u64, u64)>,
 }
@@ -196,6 +202,7 @@ fn usage(root: &StateRoot) -> Result<Usage> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Room {
     pub total: u64,
+
     pub free: u64,
 }
 

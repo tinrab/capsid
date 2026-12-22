@@ -25,6 +25,7 @@ pub const SWEEP_GRACE: Duration = Duration::from_hours(24);
 // The blobs of one project on a worker, and those on their way in.
 pub struct Blobs {
     directory: BucketsDir,
+
     pieces: Pieces,
 }
 

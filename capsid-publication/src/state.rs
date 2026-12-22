@@ -16,8 +16,11 @@ use crate::record::Snapshot;
 #[serde(deny_unknown_fields)]
 pub(crate) struct Config {
     pub schema_version: u32,
+
     pub workload: WorkloadId,
+
     pub ports: Vec<PublishedPort>,
+
     pub tcp: Tcp,
 }
 
@@ -25,6 +28,7 @@ pub(crate) struct Config {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Admitting {
     pub schema_version: u32,
+
     pub admission: Admission,
 }
 
@@ -72,7 +76,9 @@ pub fn withdraw_all(root: &StateRoot) -> Result<()> {
 // stop request, and the status the publisher reports back.
 pub struct PublisherState<'a> {
     root: &'a StateRoot,
+
     id: WorkloadId,
+
     directory: PublisherDir,
 }
 

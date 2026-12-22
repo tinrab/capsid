@@ -68,15 +68,21 @@ pub(crate) enum Event {
 
 struct Work {
     worker: thread::JoinHandle<Result<()>>,
+
     cancel: oneshot::Sender<()>,
+
     events: Receiver<Event>,
+
     pending: Option<Event>,
 }
 
 pub struct Puller {
     root: StateRoot,
+
     journal: PullJournal,
+
     client: RegistryClient,
+
     work: HashMap<RequestId, Work>,
 }
 

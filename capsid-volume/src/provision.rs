@@ -35,8 +35,11 @@ const FORMAT_TIMEOUT: Duration = Duration::from_mins(3);
 #[serde(deny_unknown_fields)]
 pub(crate) struct Config {
     pub(crate) id: VolumeId,
+
     pub(crate) attempt: AttemptId,
+
     pub(crate) spec: Spec,
+
     pub(crate) mode: RuntimeMode,
 }
 
@@ -44,7 +47,9 @@ pub(crate) struct Config {
 #[serde(deny_unknown_fields)]
 pub(crate) struct WorkerStatus {
     pub(crate) id: VolumeId,
+
     pub(crate) attempt: AttemptId,
+
     pub(crate) process: ProcessOnBoot,
 }
 
@@ -52,9 +57,13 @@ pub(crate) struct WorkerStatus {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Publication {
     pub(crate) id: VolumeId,
+
     pub(crate) attempt: AttemptId,
+
     pub(crate) device: u64,
+
     pub(crate) inode: u64,
+
     pub(crate) bytes: u64,
 }
 

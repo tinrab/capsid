@@ -12,16 +12,26 @@ use serde::{Deserialize, Serialize};
 pub struct Snapshot {
     // When the connections were last counted, while it serves.
     pub collected_at: Option<UnixMillis>,
+
     pub schema_version: u32,
+
     pub workload: WorkloadId,
+
     pub process: ProcessOnBoot,
+
     pub generation: u64,
+
     pub bound: bool,
+
     pub targets: Vec<PublicationTarget>,
+
     // The admission it follows.
     pub admission: u64,
+
     pub waiting: u32,
+
     pub connections: BTreeMap<AttemptId, u32>,
+
     pub error: Option<String>,
 }
 

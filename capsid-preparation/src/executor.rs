@@ -85,12 +85,19 @@ const WORK_BYTES_PER_INODE: u32 = 4096;
 #[serde(deny_unknown_fields)]
 pub(crate) struct Config {
     pub id: PreparationId,
+
     pub attempt: AttemptId,
+
     pub request: ImportRequest,
+
     pub assets: Assets,
+
     pub mode: RuntimeMode,
+
     pub firecracker: Option<Firecracker>,
+
     pub host_boot_id: BootId,
+
     pub storage_version: u32,
 }
 
@@ -98,12 +105,19 @@ pub(crate) struct Config {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Snapshot {
     pub schema_version: u32,
+
     pub id: PreparationId,
+
     pub attempt: AttemptId,
+
     pub supervisor: ProcessOnBoot,
+
     pub runtime: ProcessState,
+
     pub formatter: ProcessState,
+
     pub state: ExecutionState,
+
     pub resolution: Option<ResolvedSource>,
 }
 
@@ -161,22 +175,30 @@ pub(crate) enum ExecutionState {
 
 struct Completed {
     image: PreparedRecord,
+
     cache_hit: bool,
+
     conversion: Option<Conversion>,
+
     publication: Option<Writer>,
 }
 
 struct Build<'a> {
     root: &'a StateRoot,
+
     directory: &'a PreparationDir,
+
     config: &'a Config,
 }
 
 // The source the builder resolved and the conversion claimed for it.
 struct Negotiated {
     key: ConversionKey,
+
     resolution: Resolution,
+
     conversion: Conversion,
+
     cached: Option<PreparedRecord>,
 }
 

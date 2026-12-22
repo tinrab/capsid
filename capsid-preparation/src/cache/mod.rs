@@ -16,6 +16,7 @@ pub(crate) const READY_RECORD: &str = "ready.json";
 
 pub(crate) struct Conversion {
     directory: PathBuf,
+
     _lock: FileLock,
 }
 

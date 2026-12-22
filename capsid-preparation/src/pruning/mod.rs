@@ -38,11 +38,17 @@ use crate::{
 #[serde(deny_unknown_fields)]
 struct Plan {
     images: Vec<ContentDigest>,
+
     artifacts: Vec<ContentDigest>,
+
     conversions: Vec<ConversionKey>,
+
     used_before: u64,
+
     catalog: Vec<PreparationId>,
+
     removed_images: usize,
+
     removed_artifacts: usize,
 }
 
@@ -75,8 +81,10 @@ impl Plan {
 
 struct Prepared {
     guard: CacheLock,
+
     // Retain the lock inodes until conversion records and data have been removed.
     _conversions: Vec<FileLock>,
+
     plan: Plan,
 }
 
@@ -87,12 +95,15 @@ enum Outcome {
 
 struct Work {
     request: PruneRequest,
+
     receiver: Receiver<Result<Outcome>>,
 }
 
 pub struct Pruner {
     root: StateRoot,
+
     journal: PruneJournal,
+
     work: Option<Work>,
 }
 
@@ -370,6 +381,7 @@ fn protect_supervisor_images(root: &StateRoot, roots: &mut Roots) -> Result<()> 
 
 struct Claims {
     locks: Vec<FileLock>,
+
     owned: Vec<Option<PreparedRecord>>,
 }
 

@@ -89,6 +89,7 @@ impl Coverage {
 #[derive(Default)]
 struct Arrivals {
     coverage: Coverage,
+
     asked: VecDeque<(u64, u64)>,
 }
 

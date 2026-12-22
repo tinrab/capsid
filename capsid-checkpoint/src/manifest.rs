@@ -35,8 +35,11 @@ const CPU_FIELDS: [&str; 10] = [
 #[serde(deny_unknown_fields)]
 pub struct CaptureFailure {
     pub schema_version: u32,
+
     pub checkpoint: CheckpointId,
+
     pub source_resumed: bool,
+
     pub error: String,
 
     // The guest was busy again, so an idle capture didn't start.
@@ -47,8 +50,11 @@ pub struct CaptureFailure {
 #[serde(deny_unknown_fields)]
 pub struct CaptureIntent {
     pub schema_version: u32,
+
     pub id: CheckpointId,
+
     pub instance: InstanceId,
+
     pub source_attempt: AttemptId,
 
     pub purpose: checkpoint::Purpose,
@@ -62,6 +68,7 @@ pub struct CaptureIntent {
 #[serde(deny_unknown_fields)]
 pub struct CaptureDone {
     pub schema_version: u32,
+
     pub checkpoint: CheckpointId,
 }
 

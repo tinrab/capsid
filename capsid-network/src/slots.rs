@@ -30,6 +30,7 @@ pub(crate) fn address(slot: u16, suffix: u8) -> Ipv4Addr {
 // supervisor lives.
 pub(crate) struct Slot {
     pub number: u16,
+
     pub reservation: UnixListener,
 }
 

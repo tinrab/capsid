@@ -12,7 +12,9 @@ use crate::record::{
 pub struct DiskLease {
     // The durable record still fences a runtime process that outlives the lock.
     _lock: FileLock,
+
     path: PathBuf,
+
     pub(crate) record: Record,
 }
 

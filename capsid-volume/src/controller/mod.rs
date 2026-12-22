@@ -82,9 +82,13 @@ fn provisioning_memory_mib(volume: &Volume) -> u64 {
 
 pub struct Controller {
     root: StateRoot,
+
     drivers: Drivers,
+
     mode: RuntimeMode,
+
     children: Vec<Child>,
+
     launches: HashMap<VolumeId, Instant>,
 }
 

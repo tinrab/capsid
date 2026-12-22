@@ -35,6 +35,7 @@ pub enum Holder {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Owner {
     pub(crate) attempt: AttemptId,
+
     pub(crate) supervisor: ProcessOnBoot,
 }
 
@@ -69,7 +70,9 @@ impl State {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Record {
     pub(crate) schema_version: u32,
+
     pub(crate) disk: Disk,
+
     pub(crate) state: State,
 }
 
@@ -134,8 +137,11 @@ pub(crate) enum GroupPhase {
 #[serde(deny_unknown_fields)]
 pub(crate) struct GroupRecord {
     pub(crate) schema_version: u32,
+
     pub(crate) owner: Owner,
+
     pub(crate) disks: Vec<Disk>,
+
     pub(crate) phase: GroupPhase,
 }
 

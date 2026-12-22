@@ -94,16 +94,27 @@ pub fn serve_publisher(
 
 struct Publisher<'a> {
     root: StateRoot,
+
     dir: PublisherDir,
+
     config: Config,
+
     workers: &'a dyn WorkerConnector,
+
     snapshot: Snapshot,
+
     routing: Routing,
+
     ports: Option<TcpPorts>,
+
     last_bind: Option<Instant>,
+
     last_sample: Instant,
+
     last_resolution: Instant,
+
     route: Option<Route>,
+
     applied: bool,
 }
 

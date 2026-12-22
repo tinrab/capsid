@@ -23,7 +23,9 @@ const FORMAT_TIMEOUT: Duration = Duration::from_mins(1);
 
 pub struct DiskClaims {
     pub(crate) leases: Vec<DiskLease>,
+
     pub(crate) path: PathBuf,
+
     pub(crate) record: GroupRecord,
 }
 

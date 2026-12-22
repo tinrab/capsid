@@ -75,7 +75,9 @@ pub fn remember_bundles(root: &StateRoot, guest: &mut Guest) -> Result<()> {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Assets {
     pub kernel: Artifact,
+
     pub builder: Artifact,
+
     pub runtime: Artifact,
 
     pub agent: Artifact,
@@ -93,11 +95,17 @@ pub(crate) struct Assets {
 #[serde(deny_unknown_fields)]
 struct Manifest {
     schema_version: u32,
+
     guest_protocol_version: u32,
+
     builder_protocol_version: u32,
+
     preparer: String,
+
     architecture: String,
+
     firecracker_version: String,
+
     artifacts: BTreeMap<String, Artifact>,
 }
 

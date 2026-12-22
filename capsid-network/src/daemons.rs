@@ -82,14 +82,20 @@ impl Kind {
 // Dropping a daemon kills it; a supervisor never detaches its children.
 pub(crate) struct Daemon {
     kind: Kind,
+
     child: Child,
+
     start: Option<ChildStdin>,
+
     // The output of a helper that waits for its start token, captured once it
     // is released: capturing takes threads, and the supervisor must have one
     // to make the attempt's user namespace first.
     output: Option<(ChildStdout, ChildStderr)>,
+
     log: Option<JoinHandle<capsid_host::Result<()>>>,
+
     log_path: PathBuf,
+
     pub identity: ProcessIdentity,
 }
 

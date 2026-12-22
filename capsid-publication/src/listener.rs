@@ -45,12 +45,14 @@ pub(crate) fn bind_all(ports: &[PublishedPort]) -> Result<Vec<(TcpListener, Publ
 #[derive(Clone)]
 pub(crate) struct Listening {
     stop: CancellationToken,
+
     _open: mpsc::Sender<()>,
 }
 
 // Closes listeners without ending the connections they accepted.
 pub(crate) struct Closing {
     stop: CancellationToken,
+
     closed: mpsc::Receiver<()>,
 }
 
@@ -127,7 +129,9 @@ where
 // themselves synchronous, such as a VM supervisor. Dropping it stops the server.
 pub(crate) struct ServerThread {
     name: &'static str,
+
     stop: CancellationToken,
+
     thread: Option<JoinHandle<Result<()>>>,
 }
 

@@ -10,10 +10,15 @@ use crate::state::{alive, read_snapshot};
 
 pub struct ConnectionSample {
     pub process: ProcessIdentity,
+
     pub route_generation: u64,
+
     pub admission: u64,
+
     pub waiting: u32,
+
     pub connections: BTreeMap<AttemptId, u32>,
+
     pub collected_at: UnixMillis,
 }
 

@@ -29,6 +29,7 @@ const UPDATE_TIMEOUT: Duration = Duration::from_secs(5);
 #[serde(deny_unknown_fields)]
 struct Snapshot {
     schema_version: u32,
+
     addresses: BTreeSet<Ipv4Addr>,
 }
 

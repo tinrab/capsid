@@ -77,8 +77,11 @@ const MAX_LOG_PAGES_PER_POLL: usize = 32;
 // The instants that end the waits in `Monitor::poll`.
 struct Deadlines {
     startup: Instant,
+
     lifetime: Option<Instant>,
+
     stop: Option<Instant>,
+
     terminal: Option<Instant>,
 }
 
@@ -101,43 +104,67 @@ impl Deadlines {
 #[derive(Clone, Copy)]
 struct Faulted {
     fault: FaultId,
+
     action: InstanceAction,
 }
 
 // A capture that is sealed while its sandbox goes on.
 struct Sealing {
     intent: CaptureIntent,
+
     thread: JoinHandle<Result<()>>,
 }
 
 pub(crate) struct Monitor<'a, 'b> {
     attempt: &'a mut Attempt<'b>,
+
     root: &'a Path,
+
     child: &'a mut Process,
+
     publications: &'a mut TcpPorts,
+
     network: Option<&'a mut NetworkLease>,
+
     launch_environment: Option<LaunchEnvironment>,
+
     channel: Channel,
+
     persisted_snapshot: Snapshot,
+
     persisted_log_end: Option<u64>,
+
     logs: RetainedLog,
+
     deadlines: Deadlines,
+
     stop_sent: bool,
+
     application_attempted: bool,
+
     // The guest accepted the launch and runs its init steps or sidecars;
     // the startup deadline no longer applies.
     accepted: bool,
+
     launched: bool,
+
     workspace_capable: bool,
+
     // What the guest's launch waits for, and why.
     launch_blocked: Option<(StartupStage, String)>,
+
     channel_checked: Instant,
+
     activity_checked: Instant,
+
     // The guest heard of the stop that waits for its answer.
     handover_told: bool,
+
     // The fault applied to the attempt, which ends when its file goes.
     faulted: Option<Faulted>,
+
     gate: &'a Gate,
+
     sealing: Option<Sealing>,
 }
 

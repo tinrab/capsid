@@ -121,25 +121,38 @@ impl NetworkPlan {
 #[serde(deny_unknown_fields)]
 pub struct LeaseRecord {
     pub(crate) schema_version: u32,
+
     pub(crate) attempt: AttemptId,
+
     pub(crate) parent_namespace: u64,
+
     pub(crate) supervisor: ProcessOnBoot,
+
     // The /30 of the veth to the node; a confined lease has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) slot: Option<u16>,
+
     pub options: NetworkOptions,
+
     pub(crate) mib_per_second: u32,
+
     pub uplink: Uplink,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_context: Option<private_network::Context>,
+
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub node_addresses: Vec<Ipv4Addr>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) dns: Option<ProcessIdentity>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) gateway: Option<ProcessIdentity>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) proxy: Option<ProcessIdentity>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) uplink_helper: Option<ProcessIdentity>,
 }
@@ -242,13 +255,21 @@ impl LeaseRecord {
 
 pub struct NetworkLease {
     root: StateRoot,
+
     directory: AttemptDir,
+
     record: LeaseRecord,
+
     parent: File,
+
     link: GuestLink,
+
     _reservation: Option<UnixListener>,
+
     daemons: Vec<Daemon>,
+
     before_runtime: bool,
+
     closed: bool,
 }
 

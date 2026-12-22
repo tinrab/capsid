@@ -41,12 +41,18 @@ pub(crate) enum Outcome {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Record {
     schema_version: u32,
+
     id: PreparationId,
+
     attempt: AttemptId,
+
     owner: ProcessIdentity,
+
     worker: Option<ProcessIdentity>,
+
     // The boot this record was written in, and when the pipeline must end.
     deadline: BootTime,
+
     outcome: Option<Outcome>,
 }
 
@@ -359,8 +365,11 @@ pub(crate) fn observe(
 
 struct Receipts<'a> {
     root: &'a StateRoot,
+
     directory: PreparationDir,
+
     id: PreparationId,
+
     attempt: AttemptId,
 }
 

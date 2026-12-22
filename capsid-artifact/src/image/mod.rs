@@ -29,13 +29,21 @@ fn io_error(path: &Path) -> impl FnOnce(io::Error) -> ImageError + '_ {
 #[serde(deny_unknown_fields)]
 struct Manifest {
     schema_version: u32,
+
     architecture: String,
+
     guest_protocol_version: u32,
+
     kernel: Artifact,
+
     runtime: Artifact,
+
     application: Artifact,
+
     argv: Vec<String>,
+
     env: BTreeMap<String, String>,
+
     process: ProcessSettings,
 }
 
@@ -128,11 +136,15 @@ impl PreparedImage {
 #[serde(deny_unknown_fields)]
 struct ContainerManifest {
     schema_version: u32,
+
     architecture: String,
+
     // Docker loads the archive as it is; gVisor unpacks it once for each
     // worker, and the host runtime once for each instance.
     runtime: Runtime,
+
     manifest: ContentDigest,
+
     archive: Artifact,
 }
 

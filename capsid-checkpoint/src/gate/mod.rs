@@ -64,6 +64,7 @@ impl Vmm for Firecracker {
 
 struct LeaseFile {
     root: StateRoot,
+
     attempt: AttemptId,
 }
 
@@ -94,8 +95,11 @@ struct State {
 // runs only while none of them holds it.
 pub struct Gate {
     vmm: Box<dyn Vmm>,
+
     lease: Option<Box<dyn Lease>>,
+
     state: Mutex<State>,
+
     changed: Condvar,
 }
 
@@ -275,6 +279,7 @@ impl Gate {
 // still during a capture.
 pub struct LeaseWatch {
     gate: Arc<Gate>,
+
     thread: Option<JoinHandle<Result<()>>>,
 }
 

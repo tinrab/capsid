@@ -43,14 +43,23 @@ const MAX_QUEUED_BUILDS: u64 = 64;
 // The image catalog and the builders that fill it; the builder lifecycle is in `builds`.
 pub struct Controller {
     pub(crate) root: StateRoot,
+
     pub(crate) catalog: ImageCatalog,
+
     pub(crate) assets: Option<Assets>,
+
     pub(crate) drivers: Drivers,
+
     pub(crate) mode: RuntimeMode,
+
     pub(crate) boot: BootId,
+
     pub(crate) children: Vec<Child>,
+
     pub(crate) launches: HashMap<PreparationId, Instant>,
+
     pub(crate) concurrency: BuilderConcurrency,
+
     names: NameSync,
 }
 

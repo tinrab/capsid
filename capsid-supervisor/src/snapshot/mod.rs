@@ -72,16 +72,26 @@ const LOCK: &str = "lock";
 #[derive(Serialize)]
 struct Key<'a> {
     format: u32,
+
     state_record: u32,
+
     mode: RuntimeMode,
+
     // A VM's kernel and agent, or the programs that run a gVisor sandbox.
     programs: Vec<&'a ContentDigest>,
+
     application: &'a ContentDigest,
+
     vcpus: u8,
+
     memory_mib: u32,
+
     writable_mib: u32,
+
     network: Network,
+
     tcp_ports: Vec<u16>,
+
     setup: Option<Setup<'a>>,
 }
 
@@ -90,7 +100,9 @@ struct Key<'a> {
 #[derive(Serialize)]
 struct Setup<'a> {
     project: ProjectId,
+
     spec: &'a InstanceSpec,
+
     environment: &'a BTreeMap<String, String>,
 }
 
@@ -98,24 +110,35 @@ struct Setup<'a> {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Manifest {
     schema_version: u32,
+
     key: ContentDigest,
+
     checkpoint: CheckpointId,
+
     source_attempt: AttemptId,
+
     after_setup: bool,
+
     // Snapshots are a cache that is never synced to disk; a host boot ends them.
     host_boot_id: BootId,
+
     // Of a VM; the key names the programs of a gVisor sandbox.
     compatibility: Option<Compatibility>,
+
     // In the channel directory of a gVisor sandbox.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sockets: Vec<String>,
+
     // The digest of the host key that sealed a VM's snapshot after its setup,
     // which holds what the setup read. A booted guest's holds nothing of its
     // launch and stays plain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     host_key: Option<ContentDigest>,
+
     memory_bytes: u64,
+
     machine_bytes: u64,
+
     disk_bytes: u64,
 }
 
@@ -138,7 +161,9 @@ impl Manifest {
 // The snapshot an attempt may restore from, or capture once it has booted.
 pub(crate) struct Plan {
     key: ContentDigest,
+
     after_setup: bool,
+
     pub(crate) capture: bool,
 }
 
@@ -150,10 +175,15 @@ impl Plan {
 
 pub(crate) struct Restore {
     checkpoint: CheckpointId,
+
     source_attempt: AttemptId,
+
     key: ContentDigest,
+
     pub(crate) after_setup: bool,
+
     pub(crate) sockets: Vec<String>,
+
     // Keeps the files that a gVisor sandbox loads; a VM has links of its own.
     hold: Option<FileLock>,
 }
@@ -184,8 +214,11 @@ pub(crate) enum Use {
 // restored it and the bytes it holds.
 struct Stored {
     path: PathBuf,
+
     used: SystemTime,
+
     bytes: u64,
+
     idle: Duration,
 }
 
@@ -202,6 +235,7 @@ pub(crate) fn plan(config: &SupervisorConfig, files: &BootFiles) -> Result<Optio
 
 pub(crate) struct Programs<'a> {
     run: Vec<&'a ContentDigest>,
+
     application: &'a ContentDigest,
 }
 

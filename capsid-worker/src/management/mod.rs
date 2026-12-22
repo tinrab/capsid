@@ -49,7 +49,9 @@ enum Phase {
 
 struct Boot {
     id: AttemptId,
+
     request: RequestId,
+
     expires_at: UnixMillis,
 }
 
@@ -57,11 +59,17 @@ struct Boot {
 #[serde(deny_unknown_fields)]
 struct Job {
     schema_version: u32,
+
     source_attempt: AttemptId,
+
     request: RequestId,
+
     config: SupervisorConfig,
+
     phase: Phase,
+
     disposal: Disposal,
+
     error: Option<String>,
 }
 
@@ -96,8 +104,11 @@ pub enum State {
 
 pub struct Controller {
     root: StateRoot,
+
     mode: RuntimeMode,
+
     drivers: Drivers,
+
     jobs: HashMap<AttemptId, Job>,
 }
 

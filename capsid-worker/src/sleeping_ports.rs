@@ -25,6 +25,7 @@ pub struct Sleepers {
     // With the ports of those that this worker has no command for, since they
     // fell asleep on another one.
     asleep: watch::Sender<BTreeMap<InstanceId, Vec<PublishedPort>>>,
+
     waiting: watch::Sender<BTreeMap<InstanceId, u32>>,
 }
 
@@ -50,12 +51,15 @@ impl Sleepers {
 #[derive(Default)]
 pub(crate) struct SleepingPorts {
     sleepers: Sleepers,
+
     held: BTreeMap<InstanceId, Held>,
+
     failure: Repeated,
 }
 
 struct Held {
     ports: TcpPorts,
+
     routing: Routing,
 
     // The attempt that its connections go to.

@@ -149,32 +149,57 @@ impl WorkerConfig {
 
 pub struct Worker {
     workspace_gateway: Option<InstanceFeed>,
+
     guest_gateway: Option<InstanceFeed>,
+
     private_socket: Option<PathBuf>,
+
     egress: Option<Source>,
+
     budget: HostBudget,
+
     keys: Arc<dyn Keys>,
+
     pub root: StateRoot,
+
     pub mode: RuntimeMode,
+
     pub drivers: Drivers,
+
     journal: WorkerJournal,
+
     boot: BootId,
+
     children: Vec<Child>,
+
     supervisor_launches: HashMap<AttemptId, Instant>,
+
     containers_due: Every,
+
     images_due: Every,
+
     container_failures: Repeated,
+
     image_failures: Repeated,
+
     instance_failures: RepeatedBy<InstanceId>,
+
     history_failures: RepeatedBy<AttemptId>,
+
     history_cursor: Option<InstanceId>,
+
     admission: Admission,
+
     network: NetworkOptions,
+
     // Hashing the Firecracker binary on every node report would cost a read of
     // it per poll.
     compatibility: OnceLock<Option<Compatibility>>,
+
     cpu_overcommit: NonZeroU8,
+
     gpus: Monitor,
+
     sleeping_ports: SleepingPorts,
 }
 

@@ -253,7 +253,9 @@ fn acknowledge(guest: &mut DeadlineStream, receipt: &Receipt) -> Result<()> {
 
 struct DeadlineIo<T> {
     inner: T,
+
     deadline: Pin<Box<Sleep>>,
+
     cancel: Pin<Box<WaitForCancellationFutureOwned>>,
 }
 

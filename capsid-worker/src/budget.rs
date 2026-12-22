@@ -30,7 +30,9 @@ pub enum Share {
 // one's admissions back too.
 struct Shares {
     worker: Option<Reservations>,
+
     controller: Option<Reservations>,
+
     peer_network: Option<MemoryReservation>,
 }
 
@@ -64,7 +66,9 @@ impl Shares {
 #[derive(Clone)]
 pub struct HostBudget {
     root: StateRoot,
+
     shares: Arc<Mutex<Shares>>,
+
     uploads: UploadBudget,
 }
 
@@ -192,7 +196,9 @@ impl UploadBudget {
 
 pub struct UploadAllocation {
     pending: Arc<AtomicU64>,
+
     bytes: u64,
+
     reserved: u64,
 }
 

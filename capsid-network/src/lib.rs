@@ -25,6 +25,7 @@ pub use preflight::{preflight, preflight_private};
 #[derive(Clone, Copy)]
 struct FaultPoint<'a> {
     root: &'a StateRoot,
+
     attempt: AttemptId,
 }
 
