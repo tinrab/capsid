@@ -176,7 +176,7 @@ fn test_nested_project_commands_parse() -> Result {
             "role",
             "--owner",
             "x",
-            "create",
+            "put",
             "reader",
             "--action",
             "instance.read",

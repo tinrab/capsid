@@ -275,7 +275,10 @@ mod tests {
         assert!(value.validate().is_ok());
         assert_eq!(
             value.helper(),
-            "exec 'capsid' --socket '/tmp/a'\\''; touch /tmp/injected; echo '\\''' transport --protocol 1"
+            format!(
+                "exec 'capsid' --socket '/tmp/a'\\''; touch /tmp/injected; echo '\\''' transport --protocol {}",
+                api::VERSION
+            )
         );
     }
 }
