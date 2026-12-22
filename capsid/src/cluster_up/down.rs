@@ -16,7 +16,7 @@ use futures_util::future::try_join_all;
 use serde::Serialize;
 
 use crate::{
-    cli::parse,
+    cli::{ConfirmArgs, parse},
     cluster_up::{
         Hosts, SshConfig,
         cluster::{self, Controllers},
@@ -43,13 +43,12 @@ pub(crate) struct DownArgs {
 
     #[arg(
         long,
-        requires = "yes",
         help = "Also stop every sandbox, and remove Capsid and its state from every host"
     )]
     purge: bool,
 
-    #[arg(long, help = "Confirm --purge, which can't be undone")]
-    yes: bool,
+    #[command(flatten)]
+    confirm: ConfirmArgs,
 
     #[arg(
         long,
@@ -70,6 +69,14 @@ struct Removed<'a> {
 }
 
 pub(crate) async fn down(args: DownArgs, output: Output) -> Result<ExitCode> {
+    if let Some(name) = &args.host {
+        args.confirm
+            .require(&format!("Capsid with its state on {name}"))?;
+    } else if args.purge {
+        args.confirm
+            .require("every sandbox and volume of the cluster")?;
+    }
+
     let hosts = Hosts::reach(&args.file, args.ssh, output).await?;
     let purged = args.purge || args.host.is_some();
     let names = if let Some(name) = &args.host {

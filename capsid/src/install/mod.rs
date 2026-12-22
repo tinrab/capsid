@@ -16,6 +16,7 @@ use std::{
 
 use capsid_client::DEFAULT_SOCKET;
 use capsid_core::{IgnoreNotFound as _, files::atomic_write_at};
+use capsid_daemon::doctor::{CheckStatus, DoctorReport, STORAGE_CHECK};
 use capsid_error::{Error, Result};
 use capsid_identity::private_read;
 use capsid_model::{
@@ -25,11 +26,11 @@ use capsid_model::{
 };
 use clap::Args;
 use rustix::fs::{CWD, Mode, OFlags, openat};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tokio::process::Command;
 
 use crate::{
-    cli::parse,
+    cli::{ConfirmArgs, parse},
     install::{
         layout::{
             COMMAND_LINK, CONTROLLER_STATE, CONTROLLER_UNIT, CURRENT_BIN, CURRENT_CAPSID,
@@ -54,9 +55,6 @@ const ATTEMPT_UNITS: &str = "capsid-vm-*.service";
 const PUBLISHER_UNITS: &str = "capsid-publisher-*.service";
 
 const EVERY_UNIT: &str = "capsid*.service";
-
-// The check of `capsid doctor` for free disk space.
-const STORAGE_CHECK: &str = "storage";
 
 // The arguments that say what the host runs.
 const SETUP_FLAGS: [&str; 9] = [
@@ -170,12 +168,7 @@ impl InstallArgs {
         if self.upgrade {
             let record =
                 installed.ok_or_else(|| Error::not_found("no Capsid is installed on this host"))?;
-            return Ok(Request {
-                setup: record.setup,
-                seal: None,
-                join: None,
-                upgrade: true,
-            });
+            return Ok(Request::upgrade(record.setup));
         }
 
         let join = match &self.join {
@@ -212,10 +205,8 @@ impl InstallArgs {
             args: self.args,
         };
         Ok(Request {
-            setup,
-            seal: None,
             join,
-            upgrade: false,
+            ..Request::new(setup)
         })
     }
 }
@@ -224,13 +215,12 @@ impl InstallArgs {
 pub(crate) struct UninstallArgs {
     #[arg(
         long,
-        requires = "yes",
         help = "Also stop every sandbox, and remove the state, the seal file, and the releases"
     )]
     purge: bool,
 
-    #[arg(long, help = "Confirm --purge, which can't be undone")]
-    yes: bool,
+    #[command(flatten)]
+    confirm: ConfirmArgs,
 }
 
 #[derive(Serialize)]
@@ -255,28 +245,15 @@ struct Uninstalled {
     purged: bool,
 }
 
-// What `capsid doctor` reports, as far as install reads it.
-#[derive(Deserialize)]
-struct DoctorReport {
-    checks: Vec<DoctorCheck>,
-}
-
-#[derive(Deserialize)]
-struct DoctorCheck {
-    name: String,
-    status: String,
-    detail: String,
-}
-
 pub(crate) async fn install(args: InstallArgs, output: Output) -> Result<ExitCode> {
     packages::require_root()?;
     if args.receive {
         let release = release::receive(io::stdin().lock(), Path::new(RELEASES))?;
-        output.show(
+        output.line(
             &Received {
                 version: &release.version,
             },
-            |out| writeln!(out, "received Capsid {}", release.version),
+            format_args!("received Capsid {}", release.version),
         )?;
         return Ok(ExitCode::SUCCESS);
     }
@@ -287,13 +264,10 @@ pub(crate) async fn install(args: InstallArgs, output: Output) -> Result<ExitCod
         args.request()?
     };
     let installed = apply(request, output).await?;
-    output.show(&installed, |out| {
-        writeln!(
-            out,
-            "Capsid {} runs as {}",
-            installed.version, installed.unit
-        )
-    })?;
+    output.line(
+        &installed,
+        format_args!("Capsid {} runs as {}", installed.version, installed.unit),
+    )?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -382,11 +356,16 @@ async fn apply(request: Request, output: Output) -> Result<Installed> {
 }
 
 pub(crate) async fn uninstall(args: UninstallArgs, output: Output) -> Result<ExitCode> {
+    if args.purge {
+        args.confirm
+            .require("every sandbox and volume on this host, and its keys")?;
+    }
+
     packages::require_root()?;
     let mut units = Vec::new();
     for unit in [CONTROLLER_UNIT, WORKER_UNIT] {
         let path = Path::new(UNITS).join(unit);
-        if !path.exists() {
+        if !path.try_exists()? {
             continue;
         }
 
@@ -412,16 +391,14 @@ pub(crate) async fn uninstall(args: UninstallArgs, output: Output) -> Result<Exi
         units,
         purged: args.purge,
     };
-    output.show(&uninstalled, |out| {
+    output.line(
+        &uninstalled,
         if uninstalled.purged {
-            writeln!(out, "removed Capsid and its state from this host")
+            "removed Capsid and its state from this host"
         } else {
-            writeln!(
-                out,
-                "stopped Capsid; its state, seal file, and releases stay until capsid uninstall --purge --yes"
-            )
-        }
-    })?;
+            "stopped Capsid; its state, seal file, and releases stay until capsid uninstall --purge --yes"
+        },
+    )?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -516,7 +493,7 @@ async fn doctor(installed: bool, output: Output) -> Result<()> {
     })?;
     let mut failed = Vec::new();
     for check in report.checks {
-        if check.status != "failed" {
+        if check.status == CheckStatus::Passed {
             continue;
         }
 

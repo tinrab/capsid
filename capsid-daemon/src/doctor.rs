@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     env::consts::{ARCH, OS},
     error::Error,
     fs,
@@ -23,7 +24,7 @@ use rustix::{
     fs::{Access, StatVfsMountFlags, access, statvfs},
     process,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 #[derive(Debug)]
@@ -51,6 +52,9 @@ enum ProbeError {
         source: Box<dyn Error + Send + Sync>,
     },
 }
+
+// Whether the storage directory is writable and has enough free space.
+pub const STORAGE_CHECK: &str = "storage";
 
 const DOCKER_REMEDY: &str =
     "Run Docker Engine 25 or newer with cgroup v2, and give the worker access to its socket.";
@@ -86,7 +90,7 @@ fn failed<E: Into<Box<dyn Error + Send + Sync>>>(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckStatus {
     Passed,
@@ -94,16 +98,17 @@ pub enum CheckStatus {
     Failed,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Check {
-    pub name: &'static str,
+    pub name: Cow<'static, str>,
 
     pub status: CheckStatus,
 
     pub detail: String,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub remedy: Option<&'static str>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remedy: Option<Cow<'static, str>>,
 }
 
 impl Check {
@@ -114,22 +119,23 @@ impl Check {
     ) -> Self {
         match result {
             Ok(detail) => Self {
-                name,
+                name: name.into(),
                 status: CheckStatus::Passed,
                 detail,
                 remedy: None,
             },
             Err(error) => Self {
-                name,
+                name: name.into(),
                 status: CheckStatus::Failed,
                 detail: error.report().to_string(),
-                remedy: Some(remedy),
+                remedy: Some(remedy.into()),
             },
         }
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DoctorReport {
     pub schema_version: u32,
 
@@ -179,7 +185,7 @@ fn inspect_host(options: &DoctorOptions, report: &mut DoctorReport) {
 
     let mode = capsid_host::runtime_mode().unwrap_or(RuntimeMode::Confined);
     report.checks.push(Check {
-        name: "runtime_mode",
+        name: "runtime_mode".into(),
         status: CheckStatus::Passed,
         detail: match mode {
             RuntimeMode::Jailed => "jailed: Firecracker's jailer contains each VM".to_owned(),
@@ -231,7 +237,7 @@ fn inspect_host(options: &DoctorOptions, report: &mut DoctorReport) {
     }
 
     report.checks.push(Check::from_result(
-        "storage",
+        STORAGE_CHECK,
         storage(options),
         "Select an existing writable storage directory with sufficient free space using --storage-path.",
     ));

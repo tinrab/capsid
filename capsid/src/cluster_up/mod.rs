@@ -410,13 +410,7 @@ impl Hosts {
 
         for role in [HostRole::Controller, HostRole::Worker] {
             try_join_all(of(role).map(|(plan, remote)| async move {
-                let request = Request {
-                    setup: plan.setup.clone(),
-                    seal: None,
-                    join: None,
-                    upgrade: true,
-                };
-                install(remote, &request).await
+                install(remote, &Request::upgrade(plan.setup.clone())).await
             }))
             .await?;
         }
@@ -479,12 +473,7 @@ impl Hosts {
             let host = &self.file.hosts[index];
             let remote = &self.remotes[index];
             if plan.installs() {
-                let mut request = Request {
-                    setup: plan.setup.clone(),
-                    seal: None,
-                    join: None,
-                    upgrade: false,
-                };
+                let mut request = Request::new(plan.setup.clone());
                 if plan.does(Action::Join) {
                     let leader = nodes.controllers.leader().await?;
                     request.seal = Some(self.seal(plans).await?);
@@ -541,12 +530,7 @@ impl Hosts {
                 continue;
             }
 
-            let mut request = Request {
-                setup: plan.setup.clone(),
-                seal: None,
-                join: None,
-                upgrade: false,
-            };
+            let mut request = Request::new(plan.setup.clone());
             if plan.does(Action::Join) {
                 request.join = Some(Join {
                     grant: cluster::grant(leader, Role::Worker).await?,

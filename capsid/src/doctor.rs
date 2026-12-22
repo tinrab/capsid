@@ -57,7 +57,7 @@ pub(crate) fn run(args: DoctorArgs, output: Output) -> Result<ExitCode> {
                 CheckStatus::Failed => "FAIL",
             };
             writeln!(out, "{label} {}: {}", check.name, check.detail)?;
-            if let Some(remedy) = check.remedy {
+            if let Some(remedy) = &check.remedy {
                 writeln!(out, "  {remedy}")?;
             }
         }

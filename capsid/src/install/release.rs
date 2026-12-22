@@ -236,7 +236,7 @@ pub(crate) fn inside(name: &Path) -> Result<Option<PathBuf>> {
 }
 
 fn installed(target: &Path, release: &Release) -> Result<bool> {
-    if !target.exists() {
+    if !target.try_exists()? {
         return Ok(false);
     }
 
