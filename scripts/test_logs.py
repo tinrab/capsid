@@ -9,20 +9,14 @@ A project whose profile names no destination sends nothing until it gets one.
 
 import http.server
 import json
-import os
-import subprocess
-import sys
 import threading
-import time
 
 from acceptance_arguments import suite_parser
+from acceptance_process import holds
 from acceptance_suite import suite
-from cli_session import FAILURE, CliSession
-from repository import REPO
-
-sys.path.insert(0, str(REPO / "sdk/python"))
-
-from capsid.options import DEFAULT_IMAGE  # noqa: E402
+from cli_session import FAILURE, CliSession, seal_key
+from node_observer import NodeObserver
+from sdk_project import SdkProject
 
 APP = """
 import os
@@ -111,48 +105,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument("--image", default=DEFAULT_IMAGE)
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets", "image").parse_args()
     with suite(args, image=args.image) as report:
-        root, output = report.root, report.directory
-        key = root / "seal.key"
-        state = root / "s"
-        state.mkdir(mode=0o700)
         session = CliSession(
             args.capsid,
-            state,
-            output,
+            report.state(),
+            report.directory,
             args.assets,
-            daemon_args=("--seal-file", key),
+            daemon_args=(
+                "--seal-file",
+                seal_key(args.capsid, report.root / "seal.key"),
+            ),
         )
+        report.defer(NodeObserver(session).close)
         report.defer(session.stop_daemon)
+        report.defer(session.remove_everything)
 
-        # Sandboxes have supervisors that outlive the daemon.
-        @report.defer
-        def remove_instances():
-            if not session.running:
-                return
-            for function in session.json("function", "ls", expected=None) or []:
-                session.execute(
-                    "function",
-                    "rm",
-                    function["name"],
-                    expected=None,
-                    timeout=300,
-                )
-            for instance in session.json("--all-projects", "ps", expected=None) or []:
-                session.execute(
-                    "--all-projects", "stop", instance["id"], expected=None, timeout=120
-                )
-                session.execute("--all-projects", "rm", instance["id"], expected=None)
-
-        subprocess.run(
-            [session.capsid, "keyring", "keygen", "--output", key],
-            capture_output=True,
-            check=True,
-            timeout=10,
-        )
         sink = Sink()
         report.defer(sink.shutdown)
         threading.Thread(target=sink.serve_forever, daemon=True).start()
@@ -166,26 +134,7 @@ def main():
         session.execute("secret", "rm", "otel", expected=FAILURE)
         report.check("a log sink keeps the secret that it uses")
 
-        project = root / "project"
-        project.mkdir()
-        (project / "app.py").write_text(APP)
-        deployed = subprocess.run(
-            [sys.executable, "app.py"],
-            cwd=project,
-            env={
-                **os.environ,
-                "CAPSID": str(session.capsid),
-                "PYTHONPATH": str(REPO / "sdk/python"),
-                "TEST_CAPSID_SOCKET": str(session.socket_path),
-                "TEST_IMAGE": args.image,
-            },
-            capture_output=True,
-            text=True,
-            timeout=600,
-            check=False,
-        )
-        assert deployed.returncode == 0, deployed.stderr[-4000:]
-
+        SdkProject(report, session, args.image, {"app.py": APP}).run("app.py")
         calls = [
             session.command(
                 "function", "call", "logs-together", "--detach", number
@@ -193,7 +142,7 @@ def main():
             for number in range(3)
         ]
         for number, call in enumerate(calls):
-            result = session.command("function", "result", call, timeout=180)
+            result = session.command("function", "result", call)
             assert result.strip() == str(number), result
 
         def lines(number):
@@ -222,7 +171,6 @@ def main():
 
         session.command(
             "run", "--name", "brief", args.image, "--", "echo", "last words",
-            timeout=180,
         )  # fmt: skip
         session.wait(lambda: sink.bodies(capsid_instance="brief"), 60)
         assert sink.bodies(capsid_instance="brief") == ["last words"], sink.records
@@ -233,13 +181,11 @@ def main():
         session.command("project", "create", "acme", "--profile", "customer")
         session.command(*acme, "pull", args.image, timeout=900)
         session.command(*acme, "log-sink", "put", f"http://{address}/acme")
-        created = session.json(
+        session.command(
             *acme, "run", "-d", "--name", "box", args.image, "--",
-            "sh", "-c", "while true; do echo alive; sleep 1; done", timeout=180,
+            "sh", "-c", "while true; do echo alive; sleep 1; done",
         )  # fmt: skip
-        assert created, created
-        time.sleep(20)
-        assert not sink.bodies("/acme")
+        assert holds(lambda: not sink.bodies("/acme"), 20), sink.records
         session.command("profile", "put", "customer", "--destination", address)
         session.wait(lambda: sink.bodies("/acme", capsid_project="acme"), 120)
         report.check("a project sends logs only where its profile allows")

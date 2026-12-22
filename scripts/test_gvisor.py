@@ -9,12 +9,12 @@ left out.
 """
 
 import json
-from pathlib import Path
 
 from acceptance_arguments import suite_parser
 from acceptance_suite import suite
 from cli_session import CliSession
-from host_prerequisites import jailed
+from host_prerequisites import jailed, runtime
+from node_observer import NodeObserver
 from repository import REPO
 
 IMAGE = "docker.io/library/python:3.13-alpine"
@@ -23,22 +23,26 @@ UNBOUNDED = 42
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument("--docker-socket", type=Path, default="/var/run/docker.sock")
+    parser = suite_parser(__doc__, "capsid", "assets", "docker-socket")
     parser.add_argument("--runtime", choices=["docker", "gvisor"], default="gvisor")
     args = parser.parse_args()
     gvisor = args.runtime == "gvisor"
-    with suite(args, requires=None, runtime=args.runtime, jailed=jailed()) as report:
-        root = report.root / "state"
-        root.mkdir(mode=0o700)
+    with suite(
+        args,
+        requires=lambda: runtime(args.runtime, args.docker_socket),
+        runtime=args.runtime,
+        jailed=jailed(),
+    ) as report:
         session = CliSession(
             args.capsid,
-            root,
+            report.state(),
             report.directory,
-            guest_assets=args.assets,
+            args.assets,
             daemon_args=[] if gvisor else ["--docker-socket", args.docker_socket],
         )
+        report.defer(NodeObserver(session).close)
         report.defer(session.stop_daemon)
+        report.defer(session.remove_everything)
         program = CHECKS.read_text()
         # Each entry records one containment check and whether it held.
         results = report.checks
@@ -90,7 +94,7 @@ def main():
                 }
             )
         serving = session.execute(
-            "exec", "canary", "--", "echo", "alive", expected=None, timeout=60
+            "exec", "canary", "--", "echo", "alive", expected=None
         )
         results.append(
             {
@@ -99,8 +103,6 @@ def main():
                 "detail": serving.stdout.strip() or serving.stderr.strip(),
             }
         )
-        session.command("stop", "canary", timeout=120)
-        session.command("rm", "canary", timeout=120)
         failed = [result["check"] for result in results if not result["ok"]]
         if gvisor and failed:
             raise AssertionError(f"containment failed: {', '.join(failed)}")

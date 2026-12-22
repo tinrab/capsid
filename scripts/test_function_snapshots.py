@@ -9,18 +9,13 @@ no copy of the token that its memory and disk had.
 """
 
 import json
-import os
-import subprocess
-import sys
 
 from acceptance_arguments import suite_parser
 from acceptance_suite import suite
 from cli_session import FAILURE, CliSession
-from repository import REPO
-
-sys.path.insert(0, str(REPO / "sdk/python"))
-
-from capsid.options import DEFAULT_IMAGE  # noqa: E402
+from host_prerequisites import nvidia_driver, runtime
+from node_observer import NodeObserver
+from sdk_project import SdkProject
 
 APP = """
 import os
@@ -141,20 +136,27 @@ def holds(directory, needle):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument("--image", default=DEFAULT_IMAGE)
-    parser.add_argument("--runtime", default="firecracker")
+    parser = suite_parser(
+        __doc__, "capsid", "assets", "image", "runtime", "docker-socket"
+    )
     parser.add_argument("--gpu", help="also a class that has memory on a GPU")
     parser.add_argument(
         "--accept-gpu-driver", help="a version that this runsc does not know"
     )
     args = parser.parse_args()
-    with suite(args, image=args.image, runtime=args.runtime) as report:
-        root, output = report.root, report.directory
+
+    def missing():
+        if args.gpu and nvidia_driver() is None:
+            return "this host has no NVIDIA GPU"
+        return runtime(args.runtime, args.docker_socket)
+
+    with suite(
+        args, requires=missing, image=args.image, runtime=args.runtime
+    ) as report:
         session = CliSession(
             args.capsid,
-            root,
-            output,
+            report.state(),
+            report.directory,
             args.assets,
             daemon_args=(
                 ["--gpu-headroom", "0", "--accept-gpu-driver", args.accept_gpu_driver]
@@ -162,32 +164,17 @@ def main():
                 else []
             ),
         )
+        report.defer(NodeObserver(session).close)
         report.defer(session.stop_daemon)
+        report.defer(session.remove_everything)
         session.start()
         session.command("pull", args.image, timeout=900)
-        project = root / "project"
-        project.mkdir()
+        project = SdkProject(report, session, args.image, {})
 
         def deploy(version):
-            (project / "app.py").write_text(
-                APP.format(version=version, runtime=args.runtime, gpu=repr(args.gpu))
-            )
-            result = subprocess.run(
-                [sys.executable, "app.py"],
-                cwd=project,
-                env={
-                    **os.environ,
-                    "CAPSID": str(session.capsid),
-                    "PYTHONPATH": str(REPO / "sdk/python"),
-                    "TEST_CAPSID_SOCKET": str(session.socket_path),
-                    "TEST_IMAGE": args.image,
-                },
-                capture_output=True,
-                text=True,
-                timeout=600,
-                check=False,
-            )
-            assert result.returncode == 0, result.stderr[-4000:]
+            app = APP.format(version=version, runtime=args.runtime, gpu=repr(args.gpu))
+            project.write("app.py", app)
+            project.run("app.py")
 
         def send(function, *arguments):
             return session.command(
@@ -204,7 +191,7 @@ def main():
             """How each attempt used snapshots."""
             return [
                 json.loads(path.read_bytes()).get("snapshot") or {}
-                for path in (root / "attempts").glob("*/startup.json")
+                for path in (session.root / "attempts").glob("*/startup.json")
             ]
 
         deploy("a")
@@ -215,7 +202,7 @@ def main():
 
         calls = [send("snap-model", 20) for _ in range(3)]
         copies = [result(call) for call in calls]
-        (output / "function.log").write_text(
+        (report.directory / "function.log").write_text(
             session.command("logs", "function/snap-model")
             + session.command("function", "inspect", "snap-model")
             + session.command("events", "--kind", "instance")
@@ -228,12 +215,16 @@ def main():
 
         if args.runtime == "firecracker":
             token = first["token"].encode()
-            assert any((root / "snapshots").iterdir()), "no snapshot is stored"
-            assert not holds(root / "snapshots", token), "a snapshot holds the token"
-            report.check("a snapshot after a setup holds no copy of what it read")
-            opened = list((root / "snapshots").glob("*/opened/memory"))
-            assert len(opened) == 1, opened
-            report.check("the copies share one opened copy of the snapshot")
+            snapshots = session.root / "snapshots"
+            assert any(snapshots.iterdir()), "no snapshot is stored"
+            report.check(
+                "a snapshot after a setup holds no copy of what it read",
+                not holds(snapshots, token),
+            )
+            opened = list(snapshots.glob("*/opened/memory"))
+            report.check(
+                "the copies share one opened copy of the snapshot", len(opened) == 1
+            )
 
         everyone = [first, *copies]
         assert all(one["instance"] == one["asked"] for one in everyone), everyone
@@ -266,15 +257,12 @@ def main():
             )
             copy = result(send("snap-ongpu"))
             assert copy["right"] and copy["instance"] != source["instance"], copy
-            (output / "gpu.log").write_text(
+            (report.directory / "gpu.log").write_text(
                 session.command("logs", "function/snap-ongpu") + json.dumps(uses())
             )
             assert copy["token"] == source["token"], (source, copy)
-            report.check("a copy has what was on the gpu")
+            report.check("a copy has what was on the GPU")
 
-        for function in session.json("function", "ls"):
-            session.command("function", "rm", function["name"])
-        session.wait(lambda: not session.json("ps"), 120)
         report.succeed()
 
 

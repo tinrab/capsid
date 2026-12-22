@@ -14,9 +14,6 @@ egress, so run it in the test VM.
 """
 
 import json
-import os
-import subprocess
-import sys
 import urllib.request
 
 from acceptance_arguments import suite_parser
@@ -25,7 +22,7 @@ from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import Cluster
 from node_observer import NodeObserver
-from repository import REPO
+from sdk_project import SdkProject
 
 SITE = """
 import http.server
@@ -210,33 +207,20 @@ def main():
             report.defer(NodeObserver(session).close)
             report.defer(session.stop_daemon)
         report.defer(session.remove_everything)
-        project = report.root / "project"
-
-        def write_site(version):
-            (project / "site_app.py").write_text(SITE.format(version=version))
-
-        def script(name, source):
-            (project / f"{name}.py").write_text(source)
-            environment = {
-                **os.environ,
-                "CAPSID": str(session.capsid),
-                "PYTHONPATH": str(REPO / "sdk/python"),
-                "TEST_CAPSID_SOCKET": str(session.socket_path),
-                "TEST_IMAGE": args.image,
-                **({"TEST_CLUSTER": "1"} if args.cluster else {}),
-            }
-            result = subprocess.run(
-                [sys.executable, f"{name}.py"],
-                cwd=project,
-                env=environment,
-                capture_output=True,
-                text=True,
-                timeout=1200,
-                check=False,
-            )
-            (report.directory / f"{name}.log").write_text(result.stdout + result.stderr)
-            assert result.returncode == 0, result.stderr[-4000:]
-            return json.loads(result.stdout.strip().splitlines()[-1])
+        project = SdkProject(
+            report,
+            session,
+            args.image,
+            {
+                "site_app.py": SITE.format(version="v1"),
+                "run.py": RUN,
+                "packaged.py": PACKAGED,
+                "deploy.py": DEPLOY,
+                "lookup.py": LOOKUP,
+            },
+        )
+        if args.cluster:
+            project.environment["TEST_CLUSTER"] = "1"
 
         def served():
             return any(
@@ -251,11 +235,9 @@ def main():
             nodes = workers.up(
                 labels=["pool=functions"], arguments=["--guest-assets", args.assets]
             )
-        project.mkdir()
-        write_site("v1")
         if args.packages:
-            (project / "packages.flag").write_text("")
-            ran = script("packaged", PACKAGED)
+            project.write("packages.flag", "")
+            ran = project.json("packaged.py")
             report["packaged"] = ran
             report.check(
                 "an endpoint calls a function with packages, which starts from their image",
@@ -267,7 +249,7 @@ def main():
             report.succeed()
             return
 
-        ran = script("run", RUN)
+        ran = project.json("run.py")
         report["run"] = ran
         report.check("app.run() serves the endpoint at its URL", len(ran["seen"]) >= 1)
         if args.cluster:
@@ -293,7 +275,7 @@ def main():
         session.wait(lambda: not served(), 120)
         report.check("the service is gone after app.run() exits")
 
-        deployed = script("deploy", DEPLOY)
+        deployed = project.json("deploy.py")
         url = deployed["serve"]
         report.check(
             "app.deploy() leaves the endpoint serving after the script exits",
@@ -301,11 +283,11 @@ def main():
         )
         report.check(
             "App.lookup finds the URL from another process",
-            script("lookup", LOOKUP) == {"serve": url},
+            project.json("lookup.py") == {"serve": url},
         )
 
-        write_site("v2")
-        redeployed = script("deploy", DEPLOY)
+        project.write("site_app.py", SITE.format(version="v2"))
+        redeployed = project.json("deploy.py")
         versions = {get(url)["version"] for _ in range(10)}
         report["redeploy"] = {"url": redeployed["serve"], "versions": sorted(versions)}
         report.check(

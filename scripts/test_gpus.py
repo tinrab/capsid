@@ -5,14 +5,13 @@ Needs a GPU that nothing else uses up. `--accept-driver` runs gVisor on a driver
 that Capsid refuses, such as one with known holes: only for the programs here.
 """
 
-import shutil
 import subprocess
-from pathlib import Path
 
 from acceptance_arguments import suite_parser
 from acceptance_suite import Blocked, suite
 from cli_session import CliSession
-from host_prerequisites import jailed, runsc
+from host_prerequisites import jailed, nvidia_driver, runtime
+from node_observer import NodeObserver
 
 IMAGE = "docker.io/library/python:3.13-slim"
 
@@ -41,49 +40,33 @@ print(count.value, read[0], os.environ["NVIDIA_VISIBLE_DEVICES"])
 DEVICES = "import glob; print(sorted(glob.glob('/dev/nvidia*')))"
 
 
-def driver():
-    """The version of the NVIDIA driver, or None without a GPU."""
-    if shutil.which("nvidia-smi") is None:
-        return None
-    result = subprocess.run(
-        ["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    lines = result.stdout.split()
-    return lines[0] if result.returncode == 0 and lines else None
-
-
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument("--docker-socket", type=Path, default="/var/run/docker.sock")
+    parser = suite_parser(__doc__, "capsid", "assets", "docker-socket")
     parser.add_argument("--runtime", choices=["docker", "gvisor"], default="gvisor")
     parser.add_argument("--accept-driver", action="store_true")
     args = parser.parse_args()
     gvisor = args.runtime == "gvisor"
-    version = driver()
+    version = nvidia_driver()
 
     def missing():
         if version is None:
             return "this host has no NVIDIA GPU"
-        return runsc() if gvisor else None
+        return runtime(args.runtime, args.docker_socket)
 
     with suite(args, requires=missing, runtime=args.runtime, jailed=jailed()) as report:
-        root = report.root / "state"
-        root.mkdir(mode=0o700)
         session = CliSession(
             args.capsid,
-            root,
+            report.state(),
             report.directory,
-            guest_assets=args.assets,
+            args.assets,
             daemon_args=[
                 *([] if gvisor else ["--docker-socket", args.docker_socket]),
                 *(["--accept-gpu-driver", version] if args.accept_driver else []),
             ],
         )
+        report.defer(NodeObserver(session).close)
         report.defer(session.stop_daemon)
+        report.defer(session.remove_everything)
         session.start()
 
         def gpus():
@@ -96,7 +79,7 @@ def main():
             assert gpu["state"] == {"kind": "ready"}, gpu
             if args.runtime not in gpu["runtimes"]:
                 raise Blocked(str(gpu["refusals"]))
-        report.check("the worker reports its gpus")
+        report.check("the worker reports its GPUs")
 
         def run(*argv):
             return session.command(
@@ -119,11 +102,11 @@ def main():
         assert (count, value) == ("1", "7"), (count, value)
         assert visible in {gpu["uuid"] for gpu in listed}, "another GPU is visible"
         compute("--gpu", listed[0]["kind"], "--gpu-memory", "1GiB")
-        report.check("a program computes on a gpu")
+        report.check("a program computes on a GPU")
 
         plain = run("--rm", IMAGE, "--", "python3", "-c", DEVICES)
         assert plain.strip() == "[]", plain
-        report.check("an instance without a request sees no gpu")
+        report.check("an instance without a request sees no GPU")
 
         def held():
             return [gpu for gpu in gpus() if gpu.get("holder")]
@@ -158,12 +141,12 @@ def main():
             return False
 
         assert waits(), "two instances got one GPU"
-        session.command("stop", "holder-0", timeout=120)
+        session.command("stop", "holder-0")
         if not gvisor:
             assert waits(), "a stopped container gave up its GPU"
-            session.command("rm", "holder-0", timeout=120)
+            session.command("rm", "holder-0")
         assert waiter.wait(timeout=120) == 0, waiter.communicate()
-        report.check("one instance at a time holds a gpu")
+        report.check("one instance at a time holds a GPU")
 
         # A daemon that starts again finds who holds what.
         names = [f"holder-{index}" for index in range(1, len(listed))] + ["waiter"]
@@ -175,13 +158,13 @@ def main():
         report.check("a restarted daemon keeps assignments")
 
         for name in names:
-            session.command("stop", name, timeout=120)
-            session.command("rm", name, timeout=120)
+            session.command("stop", name)
+            session.command("rm", name)
         if gvisor:
-            session.command("rm", "holder-0", timeout=120)
+            session.command("rm", "holder-0")
         session.wait(lambda: not held(), timeout=60)
         compute("--gpu", "any")
-        report.check("a gpu comes back clean")
+        report.check("a GPU comes back clean")
 
         uuids = [gpu["uuid"] for gpu in listed]
         for uuid in uuids:
@@ -197,7 +180,7 @@ def main():
             timeout=60,
         )
         compute("--gpu", "any")
-        report.check("an operator withdraws and returns a gpu")
+        report.check("an operator withdraws and returns a GPU")
         report.succeed()
 
 

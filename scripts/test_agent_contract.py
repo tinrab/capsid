@@ -26,11 +26,27 @@ import time
 from acceptance_arguments import PYTHON_LAYOUT, suite_parser
 from acceptance_suite import suite
 from cli_session import EXIT_CODES, CliSession
+from manifest import write_manifest
+from node_observer import NodeObserver
 
 
 def failure(result):
     """The failure line a `--json` command ended stderr with."""
     return json.loads(result.stderr.strip().splitlines()[-1])
+
+
+def idle(session, name):
+    """Run a sandbox that waits for commands."""
+    session.command(
+        *("run", "-d", "--name", name, "--memory-mib", 128, "--writable-mib", 64),
+        *("--user", "0:0", "--entrypoint", "/bin/sh"),
+        *("base", "--", "-c", "exec sleep 3600"),
+    )
+    session.wait(
+        lambda: session.json("inspect", name)["observed"]["kind"] == "running",
+        120,
+        description=f"{name} to run",
+    )
 
 
 class Mcp:
@@ -93,21 +109,12 @@ class Mcp:
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout")
-    args = parser.parse_args()
-    with suite(
-        args,
-    ) as report:
-        root = report.root
-        state = root / "s"
-        state.mkdir(mode=0o700)
-        session = CliSession(
-            args.capsid,
-            state,
-            report.directory,
-            args.assets,
-        )
+    args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
+    with suite(args) as report:
+        session = CliSession(args.capsid, report.state(), report.directory, args.assets)
+        report.defer(NodeObserver(session).close)
         report.defer(session.stop_daemon)
+        report.defer(session.remove_everything)
         session.start()
         session.import_image(args.layout, "base")
 
@@ -119,7 +126,7 @@ def main():
         assert missing.stdout == "", missing.stdout
         plain = session.execute("inspect", "nowhere", expected=EXIT_CODES["not_found"])
         assert plain.stderr.startswith("capsid: "), plain.stderr
-        report.check("a failure is a json line on stderr and exits with its category")
+        report.check("a failure is a JSON line on stderr and exits with its category")
 
         refused = session.execute(
             "--json", "inspect", "--no-such-flag", expected=EXIT_CODES["invalid_input"]
@@ -135,18 +142,9 @@ def main():
         )
         assert set(reply) == {"failure", "reason"}, reply
         assert reply["failure"] == "not_found", reply
-        report.check("the api answers with the same failure body")
+        report.check("the API answers with the same failure body")
 
-        session.command(
-            *("run", "-d", "--name", "box", "--memory-mib", "128"),
-            *("--writable-mib", "64", "--user", "0:0", "--entrypoint", "/bin/sh"),
-            *("base", "--", "-c", "exec sleep 3600"),
-            timeout=300,
-        )
-        session.wait(
-            lambda: session.json("inspect", "box")["observed"]["kind"] == "running",
-            120,
-        )
+        idle(session, "box")
 
         def fs(*argv, expected=0, input=None):
             return session.execute("fs", *argv, expected=expected, input=input)
@@ -168,7 +166,7 @@ def main():
         assert [entry["name"] for entry in listed] == ["kept.txt", "notes"], listed
         exec_cat = session.command("exec", "box", "--", "cat", "/work/kept.txt")
         assert exec_cat == "short", exec_cat
-        report.check("fs writes reads lists and renames files in a running sandbox")
+        report.check("fs writes, reads, lists, and renames files in a running sandbox")
 
         def category(*argv):
             result = session.execute("--json", "fs", *argv, expected=None)
@@ -196,16 +194,15 @@ def main():
         assert fs("cat", "box", "/work/kept.txt").stdout == "short"
         report.check("fs resolves symlinks inside the sandbox")
 
-        session.command("stop", "box", timeout=120)
+        session.command("stop", "box")
         assert category("stat", "box", "/") == "conflict"
         report.check("fs on a stopped sandbox is a conflict")
-        session.command("rm", "box", timeout=120)
 
-        with open(report.directory / "mcp.log", "wb") as log:
+        with (report.directory / "mcp.log").open("wb") as log:
             mcp = Mcp(session, log)
-            report.defer(mcp.process.kill)
-            mcp_session(mcp, report)
-            mcp.close()
+        report.defer(mcp.process.kill)
+        mcp_session(mcp, report)
+        mcp.close()
         exec_from_a_sandbox(session, report)
         report.succeed()
 
@@ -229,34 +226,24 @@ def mcp_session(mcp, report):
         "path",
         "content",
     ]
-    report.check("mcp lists its tools with their schemas")
+    report.check("MCP lists its tools with their schemas")
 
-    started = mcp.answer(
-        "sandbox_run",
-        image="base",
-        name="agent",
-        entrypoint="/bin/sh",
-        command=["-c", "exec sleep 3600"],
-        user="0:0",
-        memory_mib=128,
-        writable_mib=64,
-    )
+    wanted = {
+        "image": "base",
+        "name": "agent",
+        "entrypoint": "/bin/sh",
+        "command": ["-c", "exec sleep 3600"],
+        "user": "0:0",
+        "memory_mib": 128,
+        "writable_mib": 64,
+    }
+    started = mcp.answer("sandbox_run", **wanted)
     assert started["name"] == "agent", started
-    again = mcp.answer(
-        "sandbox_run",
-        image="base",
-        name="agent",
-        entrypoint="/bin/sh",
-        command=["-c", "exec sleep 3600"],
-        user="0:0",
-        memory_mib=128,
-        writable_mib=64,
-        request_id=started["request_id"],
-    )
+    again = mcp.answer("sandbox_run", **wanted, request_id=started["request_id"])
     assert again["id"] == started["id"], (started, again)
     listed = mcp.answer("sandbox_list")
     assert started["id"] in [sandbox["id"] for sandbox in listed], listed
-    report.check("mcp runs a sandbox once for a request id")
+    report.check("MCP runs a sandbox once for a request ID")
 
     echoed = mcp.answer(
         "sandbox_exec", sandbox="agent", command=["/bin/busybox", "echo", "hi"]
@@ -278,7 +265,7 @@ def mcp_session(mcp, report):
         timeout_seconds=1,
     )
     assert slow["timed_out"], slow
-    report.check("mcp exec keeps the tail of its output and stops at its timeout")
+    report.check("MCP exec keeps the tail of its output and stops at its timeout")
 
     mcp.answer("fs_mkdir", sandbox="agent", path="/work", parents=True)
     mcp.answer("fs_write", sandbox="agent", path="/work/plan.txt", content="first")
@@ -300,14 +287,14 @@ def mcp_session(mcp, report):
     assert names == ["data.bin", "plan.txt"], names
     missing, failed = mcp.call("fs_read", sandbox="agent", path="/work/absent")
     assert failed and missing["failure"] == "not_found", missing
-    report.check("mcp reads and writes files as text or base64")
+    report.check("MCP reads and writes files as text or base64")
 
     captured = mcp.answer("checkpoint_create", sandbox="agent", name="before")
     mcp.answer("fs_write", sandbox="agent", path="/work/plan.txt", content="second")
     mcp.answer("checkpoint_restore", checkpoint=captured["id"])
     read = mcp.answer("fs_read", sandbox="agent", path="/work/plan.txt")
     assert read["content"] == "first", read
-    report.check("mcp restores a sandbox to its checkpoint")
+    report.check("MCP restores a sandbox to its checkpoint")
 
     forked = mcp.answer("sandbox_fork", sandbox="agent", count=2)
     assert len(forked["names"]) == 2, forked
@@ -316,13 +303,13 @@ def mcp_session(mcp, report):
         assert read["content"] == "first", (name, read)
         mcp.answer("sandbox_remove", sandbox=name)
     assert mcp.answer("fs_read", sandbox="agent", path="/work/plan.txt")["end"]
-    report.check("mcp forks a running sandbox and keeps it running")
+    report.check("MCP forks a running sandbox and keeps it running")
 
     mcp.answer("checkpoint_remove", checkpoint=captured["id"])
     mcp.answer("sandbox_remove", sandbox="agent")
     gone = mcp.answer("sandbox_inspect", sandbox=started["id"])
     assert gone["observed"]["kind"] == "removed", gone["observed"]
-    report.check("mcp removes what it started")
+    report.check("MCP removes what it started")
 
 
 # Runs a command in the sandbox named by its argument through the guest API,
@@ -395,45 +382,37 @@ while True:
 
 def exec_from_a_sandbox(session, report):
     session.import_image(PYTHON_LAYOUT, "python")
-    manifest = report.root / "agent.toml"
-    manifest.write_text(
-        'name = "agent"\nkind = "service"\nimage = "python"\negress = "none"\n'
-        'argv = ["python3", "-c", "import time; time.sleep(3600)"]\n'
-        "[resources]\nvcpus = 1\nmemory_mib = 256\nwritable_mib = 64\n"
+    manifest = write_manifest(
+        report.root,
+        {
+            "name": "agent",
+            "kind": "service",
+            "image": "python",
+            "egress": "none",
+            "argv": ["python3", "-c", "import time; time.sleep(3600)"],
+            "resources": {"vcpus": 1, "memory_mib": 256, "writable_mib": 64},
+        },
     )
-    session.command("deploy", manifest, timeout=300)
+    session.command("deploy", manifest)
     session.command("access", "grant", "member", "--to", "workload/agent")
-    session.command(
-        *("run", "-d", "--name", "child", "--memory-mib", "128"),
-        *("--writable-mib", "64", "--user", "0:0", "--entrypoint", "/bin/sh"),
-        *("base", "--", "-c", "exec sleep 3600"),
-        timeout=300,
-    )
+    idle(session, "child")
 
     def running():
         replicas = session.json("workload", "inspect", "agent")["replicas"]
         instance = (replicas[0].get("instance") or {}) if replicas else {}
-        if instance.get("observed", {}).get("kind") != "running":
-            return None
-        child = session.json("inspect", "child")["observed"]["kind"]
-        return instance["id"] if child == "running" else None
+        observed = instance.get("observed", {}).get("kind")
+        return instance["id"] if observed == "running" else None
 
     agent = session.wait(running, 300)
-    ran = session.command(
-        "exec", agent, "--", "python3", "-c", GUEST_EXEC, "child", timeout=120
-    )
+    ran = session.command("exec", agent, "--", "python3", "-c", GUEST_EXEC, "child")
     answer = json.loads(ran.strip().splitlines()[-1])
     written = session.command("fs", "cat", "child", "/tmp/parent.txt")
     report["exec_from_a_sandbox"] = answer
-    assert answer["stdout"] == "from the parent\n", answer
-    assert answer["exit"] == {"kind": "code", "value": 0}, answer
-    assert written == "from the parent\n", written
     report.check(
-        "a sandbox execs in another through the guest api with its workloads roles"
+        "a sandbox execs in another through the guest API with its workload's roles",
+        answer == {"stdout": "from the parent\n", "exit": {"kind": "code", "value": 0}}
+        and written == "from the parent\n",
     )
-    session.command("workload", "rm", "agent", timeout=300)
-    session.command("stop", "child", timeout=120)
-    session.command("rm", "child", timeout=120)
 
 
 if __name__ == "__main__":

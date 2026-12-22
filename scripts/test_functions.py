@@ -18,7 +18,6 @@ function calls it.
 import contextlib
 import http.client
 import json
-import os
 import subprocess
 import sys
 import time
@@ -32,7 +31,7 @@ from cluster_fixture import UNSETTLED, Cluster, Controllers
 from committed_image import commit
 from manifest import write_manifest
 from node_observer import NodeObserver
-from repository import REPO
+from sdk_project import SdkProject
 from terminal_session import interactive
 
 HOST_TAINT = "host=controller"
@@ -571,10 +570,10 @@ if __name__ == "__main__":
 """
 
 
-def check_durables(report, session, args):
+def check_durables(report, session, project):
     """A durable class of an app: a count per key that outlives its sandbox."""
-    (report.root / "project" / "keeper.py").write_text(KEEPER)
-    seen = run(report, session, args, "keeper.py", "deploy")
+    project.write("keeper.py", KEEPER)
+    seen = project.json("keeper.py", "deploy")
     report["durables"] = seen
     report.check(
         "a durable class keeps a count per key in its storage",
@@ -594,7 +593,7 @@ def check_durables(report, session, args):
         ),
         timeout=120,
     )
-    again = run(report, session, args, "keeper.py")
+    again = project.json("keeper.py")
     report.check(
         "the count survives its sandbox stopping",
         again["count"] == 4 and again["attempt"] != seen["a"][0]["attempt"],
@@ -610,35 +609,6 @@ def check_durables(report, session, args):
     )
     session.command("function", "rm", "keeper-visit")
     session.wait(lambda: session.json("function", "ls") == [], 120)
-
-
-def environment(session, args, **extra):
-    return {
-        **os.environ,
-        "CAPSID": str(session.capsid),
-        "PYTHONPATH": str(REPO / "sdk/python"),
-        "TEST_CAPSID_SOCKET": str(session.socket_path),
-        "TEST_IMAGE": args.image,
-        **extra,
-    }
-
-
-def run(report, session, args, script, *argv, **extra):
-    """Run a script of the project, and return the JSON in the last line of its output."""
-    result = subprocess.run(
-        [sys.executable, script, *argv],
-        cwd=report.root / "project",
-        env=environment(session, args, **extra),
-        capture_output=True,
-        text=True,
-        timeout=1200,
-        check=False,
-    )
-    log = report.directory / f"{script}.log"
-    with log.open("a") as output:
-        output.write(result.stdout + result.stderr)
-    assert result.returncode == 0, result.stderr[-4000:]
-    return json.loads(result.stdout.strip().splitlines()[-1])
 
 
 def check_calls(report, seen):
@@ -699,13 +669,12 @@ def check_calls(report, seen):
     )
 
 
-def check_deployed(report, session, args):
+def check_deployed(report, session, project, args):
     """An app that stays, called by name from the CLI and from another program."""
-    project = report.root / "project"
 
     def deploy(version):
-        (project / "kept.py").write_text(KEPT.format(version=version))
-        run(report, session, args, "kept.py")
+        project.write("kept.py", KEPT.format(version=version))
+        project.run("kept.py")
 
     deploy("v1")
     running = session.json("function", "call", "kept-version", "15", "--detach")["call"]
@@ -721,10 +690,10 @@ def check_deployed(report, session, args):
         "a running call keeps the code that it was sent to",
         session.command("function", "result", running).strip() == "v1",
     )
-    (project / "lookup.py").write_text(LOOKUP)
+    project.write("lookup.py", LOOKUP)
     report.check(
         "another program calls a deployed function by name",
-        run(report, session, args, "lookup.py") == "v2!",
+        project.json("lookup.py") == "v2!",
     )
     called = session.json("function", "call", "kept-version", "--arg", 'suffix="?"')
     report.check("the CLI calls it with JSON", called == "v2?")
@@ -894,11 +863,10 @@ def check_route(report, session, edge):
         session.command("key", "rm", name)
 
 
-def check_models(report, session, args, edge):
+def check_models(report, session, project, args, edge):
     """Classes that hold state between calls."""
-    project = report.root / "project"
-    (project / "model.py").write_text(MODEL)
-    seen = run(report, session, args, "model.py", TEST_RUNTIME=args.runtime)
+    project.write("model.py", MODEL)
+    seen = project.json("model.py", TEST_RUNTIME=args.runtime)
     report["models"] = seen
     sandbox = seen["first"][0][1]
     report.check(
@@ -1003,8 +971,8 @@ def check_models(report, session, args, edge):
         (scaled["revision"], scaled["warm"], scaled["max_sandboxes"]) == (1, 1, 2),
     )
     before = session.json("function", "inspect", name)["revision"]["spec"]["timeout_ms"]
-    (project / "model.py").write_text(MODEL.replace("timeout=6", "timeout=7"))
-    run(report, session, args, "model.py", TEST_RUNTIME=args.runtime)
+    project.write("model.py", MODEL.replace("timeout=6", "timeout=7"))
+    project.run("model.py", TEST_RUNTIME=args.runtime)
     session.json("function", "rollback", name)
     after = session.json("function", "inspect", name)["revision"]["spec"]["timeout_ms"]
     report.check("an earlier revision is deployed again", before == after == 6000)
@@ -1046,13 +1014,10 @@ def single(args, report):
     session.start()
     for runtime in {"firecracker", args.runtime}:
         session.command("pull", "--runtime", runtime, args.image, timeout=900)
-    project = report.root / "project"
-    project.mkdir()
-    (project / "tasks.py").write_text(TASKS)
-    (project / "main.py").write_text(MAIN)
-    (project / "data.txt").write_text("one")
+    files = {"tasks.py": TASKS, "main.py": MAIN, "data.txt": "one"}
+    project = SdkProject(report, session, args.image, files)
     if args.packages:
-        seen = run(report, session, args, "main.py", TEST_PACKAGES="1")
+        seen = project.json("main.py", TEST_PACKAGES="1")
         report.check(
             "pip packages are installed into a reusable committed image",
             seen["packaged"] == "1.17.0",
@@ -1061,14 +1026,14 @@ def single(args, report):
         packaged = any(name.startswith("build-") for name in images)
         report.check("the package image is kept", packaged)
     else:
-        seen = run(report, session, args, "main.py")
+        seen = project.json("main.py")
         report["seen"] = seen
         check_calls(report, seen)
         session.wait(lambda: session.json("function", "ls") == [], 120)
         report.check("the functions go when app.run() ends")
-        check_deployed(report, session, args)
-        check_models(report, session, args, edge)
-        check_durables(report, session, args)
+        check_deployed(report, session, project, args)
+        check_models(report, session, project, args, edge)
+        check_durables(report, session, project)
     session.wait(lambda: session.json("ps") == [], 120)
     session.wait(lambda: terminal(session.root), 60)
     report.check("no sandbox outlives its function")
@@ -1092,17 +1057,17 @@ def cluster(args, report):
     anywhere = first.with_credentials(credentials)
     anywhere.command("pull", args.image, timeout=900)
 
-    project = report.root / "project"
-    project.mkdir()
-    (project / "main.py").write_text(CLUSTER)
+    project = SdkProject(report, first, args.image, {"main.py": CLUSTER})
     log = report.directory / "map.log"
     with log.open("w") as errors:
         mapping = subprocess.Popen(
             [sys.executable, "main.py"],
-            cwd=project,
-            env=environment(
-                first, args, TEST_CREDENTIALS=str(credentials), TEST_INPUTS=str(INPUTS)
-            ),
+            cwd=project.root,
+            env={
+                **project.environment,
+                "TEST_CREDENTIALS": str(credentials),
+                "TEST_INPUTS": str(INPUTS),
+            },
             stdout=subprocess.PIPE,
             stderr=errors,
             text=True,
@@ -1114,7 +1079,7 @@ def cluster(args, report):
         assert mapping.poll() in (None, 0), log.read_text()
         for instance in anywhere.json("ps"):
             placed[instance["id"]] = instance.get("worker")
-        progress = project / "progress"
+        progress = project.root / "progress"
         return int(progress.read_text()) if progress.exists() else 0
 
     wait_until(lambda: results() >= 150, 300)

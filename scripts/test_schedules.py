@@ -9,15 +9,11 @@ runs, an endless one with `replace` is stopped at each slot, and a redeploy
 keeps the schedule and runs the new code.
 """
 
-import os
-import subprocess
-import sys
-
 from acceptance_arguments import suite_parser
 from acceptance_process import terminal
 from acceptance_suite import suite
 from cli_session import CliSession
-from repository import REPO
+from sdk_project import SdkProject
 
 JOBS = """
 import os
@@ -73,31 +69,11 @@ def main():
         )
         report.defer(session.stop_daemon)
         report.defer(session.remove_everything)
-        project = report.root / "project"
-        project.mkdir()
+        project = SdkProject(report, session, args.image, {"deploy.py": DEPLOY})
 
         def deploy(version):
-            (project / "jobs.py").write_text(JOBS.format(version=version))
-            (project / "deploy.py").write_text(DEPLOY)
-            environment = {
-                **os.environ,
-                "CAPSID": str(session.capsid),
-                "PYTHONPATH": str(REPO / "sdk/python"),
-                "TEST_CAPSID_SOCKET": str(session.socket_path),
-                "TEST_IMAGE": args.image,
-            }
-            result = subprocess.run(
-                [sys.executable, "deploy.py"],
-                cwd=project,
-                env=environment,
-                capture_output=True,
-                text=True,
-                timeout=600,
-                check=False,
-            )
-            log = report.directory / f"deploy-{version}.log"
-            log.write_text(result.stdout + result.stderr)
-            assert result.returncode == 0, result.stderr[-4000:]
+            project.write("jobs.py", JOBS.format(version=version))
+            project.run("deploy.py")
 
         def inspect(name):
             return session.json("function", "inspect", name)
