@@ -6,9 +6,9 @@ use std::{
     task::{Context, Poll, ready},
 };
 
-use capsid_core::len_u64;
+use capsid_core::{len_u64, units::KIB};
 use capsid_host::net::Activity;
-use capsid_model::{EgressGrantId, RequestId};
+use capsid_model::{EgressGrantId, RequestId, time::UnixMillis};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     time::Instant,
@@ -21,7 +21,7 @@ use crate::{
     grants::{Action, OperationState, Reply, Reservation},
 };
 
-const CREDIT_CHUNK: u64 = 4096;
+const CREDIT_CHUNK_BYTES: u64 = 4 * KIB;
 
 type Pending = Pin<Box<dyn Future<Output = Result<Authorized>> + Send>>;
 
@@ -31,7 +31,7 @@ pub(crate) struct Metered<S, A> {
     operation: RequestId,
     grant: EgressGrantId,
     deadline: Instant,
-    deadline_ms: i64,
+    expires_at: UnixMillis,
     reserved: u64,
     used: u64,
     pending: Option<Pending>,
@@ -57,7 +57,7 @@ impl<S, A: Authority> Metered<S, A> {
             operation: reservation.id,
             grant: reservation.grant,
             deadline,
-            deadline_ms: reservation.deadline_ms,
+            expires_at: reservation.expires_at,
             reserved: 0,
             used: 0,
             pending: None,
@@ -81,7 +81,7 @@ impl<S, A: Authority> Metered<S, A> {
             let id = self.operation;
             let through_bytes = self
                 .reserved
-                .checked_add(CREDIT_CHUNK)
+                .checked_add(CREDIT_CHUNK_BYTES)
                 .ok_or_else(|| Error::internal("gateway byte credit overflow"))?;
             self.pending = Some(Box::pin(async move {
                 authority
@@ -97,16 +97,16 @@ impl<S, A: Authority> Metered<S, A> {
         let result = ready!(pending.as_mut().poll(cx));
         self.pending = None;
         let authorized = result?;
-        self.deadline = self.deadline.min(authorized.deadline(self.deadline_ms)?);
+        self.deadline = self.deadline.min(authorized.deadline(self.expires_at)?);
         let Reply::Reservation(reservation) = authorized.response.reply else {
             return Poll::Ready(Err(Error::internal("invalid gateway credit response")));
         };
         if reservation.id != self.operation
             || reservation.grant != self.grant
-            || reservation.deadline_ms != self.deadline_ms
+            || reservation.expires_at != self.expires_at
             || reservation.state != OperationState::Dispatched
             || reservation.bytes < self.reserved
-            || reservation.bytes - self.reserved > CREDIT_CHUNK
+            || reservation.bytes - self.reserved > CREDIT_CHUNK_BYTES
         {
             return Poll::Ready(Err(Error::internal("invalid gateway byte credit binding")));
         }

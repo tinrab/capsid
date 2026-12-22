@@ -252,7 +252,7 @@ def exercise(report_dir, report):
                 for key in (
                     "id",
                     "grant",
-                    "deadline_ms",
+                    "expires_at",
                     "target",
                 ):
                     assert operation[key] == lost["reservation"][key]

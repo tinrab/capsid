@@ -2,7 +2,8 @@ mod inspection;
 mod lifecycle;
 mod operations;
 
-use capsid_core::units::SECOND_MS;
+use std::time::Duration;
+
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_egress::{
     access::{Definition, Limits, Policy},
@@ -16,7 +17,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{ControllerStore, egress::resolve_any, instances},
-    conversion::to_i64,
     receipts::{self, RequestKind},
     scope::Scope as StoreScope,
 };
@@ -166,13 +166,8 @@ fn scope(grant: &Grant, handle: &Handle) -> Result<()> {
     Ok(())
 }
 
-// The grant record keeps signed milliseconds, as the egress wire messages do.
-fn millis(now: UnixMillis) -> Result<i64> {
-    to_i64(now.as_ms(), "network grant clock")
-}
-
-fn clock(grant: &Grant, now_ms: i64) -> Result<()> {
-    if now_ms < grant.observed_ms {
+fn clock(grant: &Grant, now: UnixMillis) -> Result<()> {
+    if now < grant.observed_at {
         return Err(StoreError::conflict(
             "network authority clock moved backwards",
         ));
@@ -184,12 +179,14 @@ fn current(
     connection: &Connection,
     grant: &Grant,
     handle: &Handle,
-    now_ms: i64,
+    now: UnixMillis,
     expiry: Expiry,
 ) -> Result<()> {
     scope(grant, handle)?;
-    clock(grant, now_ms)?;
-    if grant.state != State::Active || (expiry == Expiry::Enforced && now_ms >= grant.deadline_ms) {
+    clock(grant, now)?;
+    if grant.state != State::Active
+        || (expiry == Expiry::Enforced && grant.expires_at.reached_by(now))
+    {
         return Err(StoreError::conflict("network grant is revoked or expired"));
     }
 
@@ -201,7 +198,7 @@ fn current(
     Ok(())
 }
 
-fn deadline(connection: &Connection, now_ms: i64, policy: &Policy) -> Result<i64> {
+fn deadline(connection: &Connection, now: UnixMillis, policy: &Policy) -> Result<UnixMillis> {
     let mut lifetime = policy.limits.lifetime_seconds;
     for reference in policy.brokers.values() {
         let Definition::Broker(route) = resolve_any(connection, *reference)?.definition else {
@@ -209,9 +206,7 @@ fn deadline(connection: &Connection, now_ms: i64, policy: &Policy) -> Result<i64
         };
         lifetime = lifetime.min(route.limits.lifetime_seconds);
     }
-    now_ms
-        .checked_add(i64::from(lifetime) * SECOND_MS.cast_signed())
-        .ok_or_else(|| StoreError::conflict("network grant deadline overflow"))
+    Ok(now + Duration::from_secs(lifetime.into()))
 }
 
 fn broker<'a>(target: &'a Target, policy: &Policy) -> Result<Option<&'a str>> {
@@ -331,7 +326,6 @@ impl ControllerStore {
         action: Action,
         now: UnixMillis,
     ) -> Result<Response> {
-        let now_ms = millis(now)?;
         let reply = match action {
             Action::Check => Reply::Grant(self.authorize_egress_grant(handle, now)?),
             Action::Snapshot => {
@@ -354,7 +348,10 @@ impl ControllerStore {
             }
             Action::Renew { id } => Reply::Grant(self.renew_egress_grant(id, handle, now)?),
         };
-        Ok(Response { now_ms, reply })
+        Ok(Response {
+            answered_at: now,
+            reply,
+        })
     }
 }
 

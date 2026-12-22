@@ -16,6 +16,7 @@ include.workspace = true
 capsid-core.workspace = true
 capsid-client.workspace = true
 capsid-host.workspace = true
+capsid-identity.workspace = true
 capsid-model.workspace = true
 capsid-protocol.workspace = true
 futures-util.workspace = true
@@ -25,7 +26,6 @@ hyper = { workspace = true, features = ["client", "server", "http1"] }
 hyper-util = { workspace = true, features = ["service", "tokio"] }
 ipnet.workspace = true
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
-rustls-native-certs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

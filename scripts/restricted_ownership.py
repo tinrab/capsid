@@ -132,7 +132,7 @@ def run(session, root, report, instance, execution_state, failure, replace):
         "operations"
     ]
     closed = next(value for value in retained if value["id"] == operation["id"])
-    assert closed["deadline_ms"] == operation["deadline_ms"]
+    assert closed["expires_at"] == operation["expires_at"]
     assert old["grant"]["usage"]["requests"] == before["grant"]["usage"]["requests"]
     assert old["grant"]["usage"]["bytes"] >= before["grant"]["usage"]["bytes"]
     assert count() == before_count + 2

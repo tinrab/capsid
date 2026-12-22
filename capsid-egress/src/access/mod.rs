@@ -7,6 +7,7 @@ use std::{
 use capsid_core::{Failure, string_newtype};
 use capsid_host::net::hop;
 use capsid_model::{NAME, PolicyReference, RequestId, SecretReference, Validate};
+use hyper::{Uri, header::HeaderValue};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -92,9 +93,9 @@ impl Destination {
     pub fn authority(value: &str, default: Option<NonZeroU16>) -> Result<Self> {
         let (host, port) = match value.split_once(':') {
             Some((host, port)) => {
-                let parsed = port
-                    .parse::<NonZeroU16>()
-                    .map_err(|_| Error::invalid("invalid destination port"))?;
+                let parsed = port.parse::<NonZeroU16>().map_err(|error| {
+                    Error::invalid("invalid destination port").with_source(error)
+                })?;
                 if parsed.to_string() != port {
                     return Err(Error::invalid("destination port must be canonical decimal"));
                 }
@@ -111,10 +112,10 @@ impl Destination {
         })
     }
 
-    pub fn http_target(target: &str, host: &str) -> Result<Self> {
-        let uri: hyper::Uri = target
+    pub(crate) fn http_target(target: &str, host: &str) -> Result<Self> {
+        let uri: Uri = target
             .parse()
-            .map_err(|_| Error::invalid("invalid HTTP target"))?;
+            .map_err(|error| Error::invalid("invalid HTTP target").with_source(error))?;
         if uri.scheme_str() != Some("http") || target.contains('#') {
             return Err(Error::invalid(
                 "forward proxy requires an absolute HTTP target",
@@ -132,6 +133,13 @@ impl Destination {
             return Err(Error::invalid("conflicting HTTP authorities"));
         }
         Ok(destination)
+    }
+
+    // What the `Host` header of a request to it says.
+    pub(crate) fn host_header(&self) -> Result<HeaderValue> {
+        HeaderValue::from_str(&format!("{}:{}", self.host, self.port)).map_err(|error| {
+            Error::internal("a destination does not fit a Host header").with_source(error)
+        })
     }
 }
 

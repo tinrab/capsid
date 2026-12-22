@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use capsid_model::{
     AttemptId, ClusterId, EgressGrantId, InstanceId, NodeId, PolicyReference, RequestId,
+    time::UnixMillis,
 };
 pub use inspection::{
     Allowance, Authorization, BrokerInspection, Inspection, OperationFilter, OperationPage,
@@ -81,7 +82,7 @@ pub enum Reply {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Response {
-    pub now_ms: i64,
+    pub answered_at: UnixMillis,
 
     pub reply: Reply,
 }
@@ -119,7 +120,7 @@ pub struct Handle {
 pub enum State {
     Active,
 
-    Revoked { at_ms: i64 },
+    Revoked { at: UnixMillis },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,11 +144,11 @@ pub struct Grant {
 
     pub policy: PolicyReference,
 
-    pub issued_ms: i64,
+    pub issued_at: UnixMillis,
 
-    pub observed_ms: i64,
+    pub observed_at: UnixMillis,
 
-    pub deadline_ms: i64,
+    pub expires_at: UnixMillis,
 
     pub state: State,
 
@@ -203,7 +204,7 @@ pub struct Reservation {
 
     pub target: Target,
 
-    pub deadline_ms: i64,
+    pub expires_at: UnixMillis,
 
     pub idle_seconds: u32,
 

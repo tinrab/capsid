@@ -18,8 +18,8 @@ use crate::{
         egress::{
             grants::{
                 Change, Expiry, MAX_PENDING_OPERATIONS, PENDING_OPERATIONS, Receipt, attempt_grant,
-                clock, current, deadline, execution, load, millis, owned_operation, policy,
-                previous, put_grant, put_grant_operation, release, target_limits,
+                clock, current, deadline, execution, load, owned_operation, policy, previous,
+                put_grant, put_grant_operation, release, target_limits,
             },
             resolve_any, validate_selection,
         },
@@ -44,13 +44,7 @@ impl ControllerStore {
                 grant: grant.id,
                 scope,
             };
-            current(
-                &self.connection,
-                &grant,
-                &handle,
-                millis(now)?,
-                Expiry::Ignored,
-            )?;
+            current(&self.connection, &grant, &handle, now, Expiry::Ignored)?;
             Ok(grant)
         } else {
             self.issue_egress_grant(
@@ -64,16 +58,14 @@ impl ControllerStore {
     }
 
     pub fn authorize_egress_grant(&self, handle: &Handle, now: UnixMillis) -> Result<Grant> {
-        let now_ms = millis(now)?;
         let grant = load(&self.connection, handle.grant)?;
-        current(&self.connection, &grant, handle, now_ms, Expiry::Enforced)?;
+        current(&self.connection, &grant, handle, now, Expiry::Enforced)?;
         Ok(grant)
     }
 
     pub fn authorized_egress_snapshot(&self, handle: &Handle, now: UnixMillis) -> Result<Snapshot> {
-        let now_ms = millis(now)?;
         let grant = load(&self.connection, handle.grant)?;
-        current(&self.connection, &grant, handle, now_ms, Expiry::Enforced)?;
+        current(&self.connection, &grant, handle, now, Expiry::Enforced)?;
         let policy = policy(&self.connection, &grant)?;
         let mut brokers = BTreeMap::new();
         for (name, reference) in &policy.brokers {
@@ -91,7 +83,6 @@ impl ControllerStore {
     }
 
     pub fn issue_egress_grant(&mut self, request: Issue, now: UnixMillis) -> Result<Grant> {
-        let now_ms = millis(now)?;
         let authority = self.authority_epoch()?.uuid();
         let change = Change::Issue {
             scope: request.scope.clone(),
@@ -122,9 +113,9 @@ impl ControllerStore {
             authority,
             scope: request.scope,
             policy: reference,
-            issued_ms: now_ms,
-            observed_ms: now_ms,
-            deadline_ms: deadline(&tx, now_ms, &policy)?,
+            issued_at: now,
+            observed_at: now,
+            expires_at: deadline(&tx, now, &policy)?,
             state: State::Active,
             usage: Usage::default(),
             brokers: policy
@@ -156,7 +147,6 @@ impl ControllerStore {
         handle: &Handle,
         now: UnixMillis,
     ) -> Result<Grant> {
-        let now_ms = millis(now)?;
         let change = Change::Renew {
             handle: handle.clone(),
         };
@@ -166,9 +156,9 @@ impl ControllerStore {
         }
 
         let mut grant = load(&tx, handle.grant)?;
-        current(&tx, &grant, handle, now_ms, Expiry::Ignored)?;
-        grant.deadline_ms = deadline(&tx, now_ms, &policy(&tx, &grant)?)?;
-        grant.observed_ms = now_ms;
+        current(&tx, &grant, handle, now, Expiry::Ignored)?;
+        grant.expires_at = deadline(&tx, now, &policy(&tx, &grant)?)?;
+        grant.observed_at = now;
         put_grant(&tx, &grant)?;
         let receipt = Receipt {
             change,
@@ -192,7 +182,6 @@ impl ControllerStore {
         id: EgressGrantId,
         now: UnixMillis,
     ) -> Result<Grant> {
-        let now_ms = millis(now)?;
         let change = Change::Revoke { grant: id };
         let tx = self.connection.write()?;
         if let Some(grant) = previous(&tx, self.scope, request, &change)? {
@@ -200,12 +189,12 @@ impl ControllerStore {
         }
 
         let mut grant = load(&tx, id)?;
-        clock(&grant, now_ms)?;
+        clock(&grant, now)?;
         if grant.state == State::Active {
-            grant.state = State::Revoked { at_ms: now_ms };
+            grant.state = State::Revoked { at: now };
         }
 
-        grant.observed_ms = now_ms;
+        grant.observed_at = now;
         put_grant(&tx, &grant)?;
         let receipt = Receipt { change, grant: id };
         receipts::insert(
@@ -227,11 +216,10 @@ impl ControllerStore {
         keyring: &Keyring,
         now: UnixMillis,
     ) -> Result<Value> {
-        let now_ms = millis(now)?;
         let grant = load(&self.connection, handle.grant)?;
-        current(&self.connection, &grant, handle, now_ms, Expiry::Enforced)?;
+        current(&self.connection, &grant, handle, now, Expiry::Enforced)?;
         let operation = owned_operation(&self.connection, id, handle)?;
-        if operation.state != OperationState::Admitted || now_ms >= operation.deadline_ms {
+        if operation.state != OperationState::Admitted || operation.expires_at.reached_by(now) {
             return Err(StoreError::conflict(
                 "broker credential requires an active undispatched operation",
             ));
@@ -262,7 +250,6 @@ impl ControllerStore {
     }
 
     pub fn confirm_egress_termination(&mut self, owner: &Scope, now: UnixMillis) -> Result<()> {
-        let now_ms = millis(now)?;
         let tx = self.connection.write()?;
         let id = attempt_grant(&tx, owner.attempt)?;
         let old: Option<Scope> = records::get(&tx, TERMINATED_SCOPE, [owner.attempt])?;
@@ -283,7 +270,7 @@ impl ControllerStore {
             params![owner.attempt, owner.instance, records::encode(owner)?],
         )?;
         if let Some(id) = id {
-            revoke_terminated(&tx, id, owner, now_ms)?;
+            revoke_terminated(&tx, id, owner, now)?;
         }
 
         tx.commit()?;
@@ -313,12 +300,12 @@ fn revoke_terminated(
     connection: &Connection,
     id: EgressGrantId,
     owner: &Scope,
-    now_ms: i64,
+    now: UnixMillis,
 ) -> Result<()> {
     let mut grant = owned_grant(connection, id, owner)?;
     if grant.state == State::Active {
         grant.state = State::Revoked {
-            at_ms: now_ms.max(grant.observed_ms),
+            at: now.max(grant.observed_at),
         };
     }
 

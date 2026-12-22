@@ -10,8 +10,8 @@ use crate::{
     controller::{
         ControllerStore,
         egress::grants::{
-            Expiry, admit, broker, broker_usage, charge, current, load, millis, operation,
-            owned_operation, policy, put_grant, put_grant_operation, release, scope, target_limits,
+            Expiry, admit, broker, broker_usage, charge, current, load, operation, owned_operation,
+            policy, put_grant, put_grant_operation, release, scope, target_limits,
         },
     },
     receipts::RequestKind,
@@ -31,16 +31,15 @@ impl ControllerStore {
         target: Target,
         now: UnixMillis,
     ) -> Result<Reservation> {
-        let now_ms = millis(now)?;
         let tx = self.connection.write()?;
         let mut grant = load(&tx, handle.grant)?;
-        current(&tx, &grant, handle, now_ms, Expiry::Enforced)?;
+        current(&tx, &grant, handle, now, Expiry::Enforced)?;
         if let Some(old) = operation(&tx, id)? {
             if old.grant != handle.grant || old.target != target {
                 return Err(RequestKind::EgressGrant.reused());
             }
 
-            if now_ms >= old.deadline_ms {
+            if old.expires_at.reached_by(now) {
                 return Err(StoreError::conflict("network operation deadline expired"));
             }
             return Ok(old);
@@ -61,12 +60,12 @@ impl ControllerStore {
             )?;
         }
 
-        grant.observed_ms = now_ms;
+        grant.observed_at = now;
         let reservation = Reservation {
             id,
             grant: grant.id,
             target,
-            deadline_ms: grant.deadline_ms,
+            expires_at: grant.expires_at,
             idle_seconds,
             bytes: 0,
             state: OperationState::Admitted,
@@ -105,11 +104,10 @@ impl ControllerStore {
         now: UnixMillis,
         credit: Credit,
     ) -> Result<Reservation> {
-        let now_ms = millis(now)?;
         let tx = self.connection.write()?;
         let mut grant = load(&tx, handle.grant)?;
-        current(&tx, &grant, handle, now_ms, Expiry::Enforced)?;
-        let mut reservation = open_operation(&tx, id, handle, now_ms)?;
+        current(&tx, &grant, handle, now, Expiry::Enforced)?;
+        let mut reservation = open_operation(&tx, id, handle, now)?;
 
         let mut additional = through_bytes
             .checked_sub(reservation.bytes)
@@ -131,7 +129,7 @@ impl ControllerStore {
             charge(broker_usage(&mut grant, name)?, &limits, additional)?;
         }
 
-        grant.observed_ms = now_ms;
+        grant.observed_at = now;
         reservation.bytes = reservation
             .bytes
             .checked_add(additional)
@@ -148,14 +146,13 @@ impl ControllerStore {
         handle: &Handle,
         now: UnixMillis,
     ) -> Result<Reservation> {
-        let now_ms = millis(now)?;
         let tx = self.connection.write()?;
         let mut grant = load(&tx, handle.grant)?;
-        current(&tx, &grant, handle, now_ms, Expiry::Enforced)?;
-        let mut reservation = open_operation(&tx, id, handle, now_ms)?;
+        current(&tx, &grant, handle, now, Expiry::Enforced)?;
+        let mut reservation = open_operation(&tx, id, handle, now)?;
 
         reservation.state = OperationState::Dispatched;
-        grant.observed_ms = now_ms;
+        grant.observed_at = now;
         put_grant(&tx, &grant)?;
         put_grant_operation(&tx, &reservation)?;
         tx.commit()?;
@@ -227,7 +224,7 @@ impl ControllerStore {
             id,
             grant: grant.id,
             target,
-            deadline_ms: grant.deadline_ms,
+            expires_at: grant.expires_at,
             idle_seconds: policy.limits.idle_seconds,
             bytes: 0,
             state: OperationState::Closed {
@@ -263,10 +260,10 @@ fn open_operation(
     connection: &Connection,
     id: RequestId,
     handle: &Handle,
-    now_ms: i64,
+    now: UnixMillis,
 ) -> Result<Reservation> {
     let reservation = owned_operation(connection, id, handle)?;
-    if now_ms >= reservation.deadline_ms {
+    if reservation.expires_at.reached_by(now) {
         return Err(StoreError::conflict("network operation deadline expired"));
     }
 

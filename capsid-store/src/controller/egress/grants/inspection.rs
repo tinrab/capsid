@@ -15,7 +15,7 @@ use rusqlite::{Connection, params};
 use crate::controller::{
     ControllerStore,
     egress::{
-        grants::{execution, load, millis, operation, policy},
+        grants::{execution, load, operation, policy},
         resolve_any,
     },
 };
@@ -94,16 +94,14 @@ pub(crate) fn operation_query(filter: OperationFilter) -> &'static str {
 
 impl ControllerStore {
     pub fn inspect_egress_grant(&self, id: EgressGrantId, now: UnixMillis) -> Result<Inspection> {
-        let now_ms = millis(now)?;
-
         let tx = self.connection.snapshot()?;
         let grant = load(&tx, id)?;
         let policy = policy(&tx, &grant)?;
         let authorization = if matches!(grant.state, State::Revoked { .. }) {
             Authorization::Revoked
-        } else if now_ms < grant.observed_ms {
+        } else if now < grant.observed_at {
             Authorization::ClockInvalid
-        } else if now_ms >= grant.deadline_ms {
+        } else if grant.expires_at.reached_by(now) {
             Authorization::Expired
         } else {
             match execution(&tx, &grant.scope) {
@@ -149,7 +147,7 @@ impl ControllerStore {
 
         Ok(Inspection {
             grant,
-            inspected_ms: now_ms,
+            inspected_at: now,
             authorization,
             policy,
             remaining,

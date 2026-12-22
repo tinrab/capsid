@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use capsid_core::named_enum;
-use capsid_model::{PolicyReference, RequestId};
+use capsid_model::{PolicyReference, RequestId, time::UnixMillis};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -50,7 +50,7 @@ pub struct BrokerInspection {
 pub struct Inspection {
     pub grant: Grant,
 
-    pub inspected_ms: i64,
+    pub inspected_at: UnixMillis,
 
     pub authorization: Authorization,
 

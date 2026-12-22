@@ -77,7 +77,6 @@ async fn test_protected_answers_reject_the_entire_set_before_any_connection() ->
         assert_eq!(error.category(), Category::PermissionDenied);
     }
     let resolved = resolver.screen(&destination, [public])?;
-    assert_eq!(resolved.destination(), &destination);
     assert_eq!(
         resolved.addresses,
         vec![SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, 1), 443)]

@@ -1,7 +1,9 @@
 use std::{future, num::NonZeroU64, sync::atomic::AtomicUsize};
 
 use capsid_core::testing;
-use capsid_model::{AttemptId, EgressGrantId, InstanceId, NodeId, PolicyReference};
+use capsid_model::{
+    AttemptId, EgressGrantId, InstanceId, NodeId, PolicyReference, time::UnixMillis,
+};
 use tokio::{sync::Notify, time};
 use uuid::Uuid;
 
@@ -46,7 +48,7 @@ impl Revoked {
                 Ok(Authorized {
                     sent_at: Instant::now(),
                     response: Response {
-                        now_ms: 1000,
+                        answered_at: UnixMillis::from_ms(1000),
                         reply: Reply::Reservation(Reservation {
                             id,
                             target: self.target.clone(),
@@ -55,7 +57,7 @@ impl Revoked {
                             state: OperationState::Closed {
                                 outcome: Outcome::Cancelled,
                             },
-                            deadline_ms: 31_000,
+                            expires_at: UnixMillis::from_ms(31_000),
                             idle_seconds: 5,
                         }),
                     },
@@ -92,9 +94,9 @@ fn fixture() -> Result<Fixture> {
             id: Uuid::new_v4(),
             revision: NonZeroU64::MIN,
         },
-        issued_ms: 1000,
-        observed_ms: 1000,
-        deadline_ms: 61_000,
+        issued_at: UnixMillis::from_ms(1000),
+        observed_at: UnixMillis::from_ms(1000),
+        expires_at: UnixMillis::from_ms(61_000),
         state: State::Active,
         usage: Usage::default(),
         brokers: Default::default(),

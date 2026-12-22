@@ -186,7 +186,7 @@ fn test_connect_requires_an_exact_matching_authority_without_a_request_body() ->
     let mut headers = HeaderMap::new();
     headers.insert(header::HOST, HeaderValue::from_static("example.com"));
     let prepared = prepare(&Method::CONNECT, &"example.com:443".parse()?, &headers)?;
-    assert!(prepared.tunnel);
+    assert_eq!(prepared.handling, Handling::Tunnel);
     assert_eq!(
         prepared.destination,
         Destination::authority("example.com:443", None)?

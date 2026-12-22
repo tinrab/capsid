@@ -67,7 +67,7 @@ impl Authority for LocalAuthority {
             }
             Reply::Reservation(reservation) => reservation.grant == self.handle.grant,
         };
-        if !valid || response.now_ms < 0 {
+        if !valid {
             return Err(Error::denied("gateway authority binding mismatch"));
         }
         Ok(Authorized { sent_at, response })
