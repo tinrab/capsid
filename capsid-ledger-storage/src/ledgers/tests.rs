@@ -14,7 +14,7 @@ use tokio::time::Instant;
 use super::*;
 use crate::keys::{Asking, LedgerKeys};
 
-const WAIT: Duration = Duration::from_secs(10);
+const SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
 
 // Workers that reach each other's `Ledgers` directly, through the encoded
 // messages, unless a test took one down.
@@ -168,7 +168,7 @@ impl Fixture {
         self.route.settled = false;
         self.publish(&self.route.clone())?;
         let sequencer = self.ledgers(self.route.sequencer)?;
-        let deadline = Instant::now() + WAIT;
+        let deadline = Instant::now() + SETTLE_TIMEOUT;
         let end = loop {
             if let Some(settled) = sequencer
                 .settled()

@@ -45,10 +45,10 @@ const SHARDS: u16 = 4;
 // The shard this host does not own.
 const FOREIGN_SHARD: u16 = 3;
 
-const IDLE: Duration = Duration::from_millis(200);
+const IDLE_TIMEOUT: Duration = Duration::from_millis(200);
 
-// Long enough for a sweep to find an object past `IDLE`.
-const EVICTED: Duration = Duration::from_millis(700);
+// Long enough for a sweep to find an object past `IDLE_TIMEOUT`.
+const EVICTION_DELAY: Duration = Duration::from_millis(700);
 
 // A worker's copy of each object: its database file, last sequence, and the
 // alarm its last commit carried.
@@ -301,7 +301,7 @@ impl Host {
                 export: "Room".to_owned(),
                 shards: SHARDS,
                 storage_mib: 16,
-                idle_ms: u64::try_from(IDLE.as_millis())?,
+                idle_ms: u64::try_from(IDLE_TIMEOUT.as_millis())?,
                 limits: self.limits,
                 owned: (0..SHARDS)
                     .filter(|index| *index != FOREIGN_SHARD)
@@ -450,12 +450,12 @@ async fn test_an_object_keeps_its_count_across_requests_and_evictions() -> Resul
     assert_eq!(host.text(&room, "/").await?, "2 2 1");
 
     // Evicted, it opens again from its local file with a new instance.
-    time::sleep(EVICTED).await;
+    time::sleep(EVICTION_DELAY).await;
     assert_eq!(host.text(&room, "/").await?, "3 3 2");
     assert_eq!(host.memory.loads(), 1);
 
     // Without a local file, it opens from the worker's copy.
-    time::sleep(EVICTED).await;
+    time::sleep(EVICTION_DELAY).await;
     fs::remove_dir_all(host.data.path().join("durables"))?;
     assert_eq!(host.text(&room, "/").await?, "4 4 3");
     assert_eq!(host.memory.loads(), 2);
@@ -630,7 +630,7 @@ async fn test_a_step_runs_once_per_name_until_it_is_deleted() -> Result {
     );
 
     // The result is in storage, so a new instance finds it.
-    time::sleep(EVICTED).await;
+    time::sleep(EVICTION_DELAY).await;
     assert_eq!(
         host.call(&room, "charge", charge("a")).await?,
         serde_json::json!({"charge": 1})
@@ -834,7 +834,7 @@ async fn test_an_evicted_object_wakes_for_its_alarm() -> Result {
     let host = host(ALARMS)?;
     let room = key("room", true)?;
     host.text(&room, "/?in=900").await?;
-    time::sleep(EVICTED).await;
+    time::sleep(EVICTION_DELAY).await;
     let ran = runs(&host, &room, 1, Duration::from_secs(5)).await?;
     // A new instance ran the handler.
     assert_eq!(ran[0]["constructed"], 2);
@@ -904,7 +904,7 @@ async fn test_deleting_a_key_starts_its_storage_and_alarm_again() -> Result {
     assert_eq!(state, serde_json::json!([]));
 
     // The worker's copy is the empty database the deletion committed, whole.
-    time::sleep(EVICTED).await;
+    time::sleep(EVICTION_DELAY).await;
     fs::remove_dir_all(host.data.path().join("durables"))?;
     assert_eq!(
         host.call(&room, "at", serde_json::json!([])).await?,
@@ -1058,7 +1058,7 @@ async fn test_an_object_that_streams_serves_others_and_stays_awake() -> Result {
     let mut stream = host.stream(&room, "/ticks").await?;
     assert_eq!(piece(&mut stream).await?.as_deref(), Some("t"));
     assert_eq!(host.text(&room, "/").await?, "0 1 0");
-    let until = time::Instant::now() + EVICTED;
+    let until = time::Instant::now() + EVICTION_DELAY;
     while time::Instant::now() < until {
         assert_eq!(piece(&mut stream).await?.as_deref(), Some("t"));
     }

@@ -10,7 +10,7 @@ pub mod workspace;
 use std::{collections::BTreeSet, num::NonZeroU64, path::Path};
 
 use capsid_authority::Authority;
-use capsid_core::testing::Result;
+use capsid_core::{testing::Result, units::GIB};
 use capsid_host::secret::{Keyring, SealingKey};
 pub use capsid_model::testing::{image_id, valid_name};
 use capsid_model::{
@@ -215,10 +215,10 @@ pub fn candidate(node: NodeId) -> Candidate {
     report.capacity = Capacity {
         logical_cpus: 8,
         vcpus: 8,
-        memory_total_mib: 16 * 1024,
-        memory_available_mib: 16 * 1024,
-        storage_total_bytes: 64 << 30,
-        storage_available_bytes: 64 << 30,
+        memory_total_mib: 16_384,
+        memory_available_mib: 16_384,
+        storage_total_bytes: 64 * GIB,
+        storage_available_bytes: 64 * GIB,
         checkpoint_total_bytes: 1 << 40,
         checkpoint_free_bytes: 1 << 40,
         gpus: Vec::new(),

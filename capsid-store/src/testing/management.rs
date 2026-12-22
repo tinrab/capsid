@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use capsid_authority::Authority;
-use capsid_core::testing::Result;
+use capsid_core::{testing::Result, units::GIB};
 use capsid_host::StateRoot;
 use capsid_model::{
     InstanceSpec, ObservedState, OperationKind, RequestId, Runtime, RuntimeMode,
@@ -97,12 +97,12 @@ impl Fixture {
                 gpu_headroom_percent: 0,
             }),
             capacity: Capacity {
-                storage_total_bytes: 8 * 1024 * 1024 * 1024,
+                storage_total_bytes: 8 * GIB,
                 logical_cpus: 1,
                 vcpus: 1,
                 memory_total_mib: 4096,
                 memory_available_mib: 4096,
-                storage_available_bytes: 8 * 1024 * 1024 * 1024,
+                storage_available_bytes: 8 * GIB,
                 checkpoint_total_bytes: 1 << 40,
                 checkpoint_free_bytes: 1 << 40,
                 gpus: Vec::new(),

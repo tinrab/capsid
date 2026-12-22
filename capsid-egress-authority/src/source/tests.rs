@@ -5,7 +5,7 @@ use capsid_model::{AgentId, AgentTag, NodeId, ObservedState, PendingReason, work
 
 use super::*;
 
-const PENDING_DEADLINE: Duration = Duration::from_secs(3);
+const PENDING_TIMEOUT: Duration = Duration::from_secs(3);
 
 fn pending_reason(error: &Error) -> Option<PendingReason> {
     error.pending()
@@ -78,7 +78,7 @@ impl Fixture {
         sync::lock(&self.source.shared).pending.insert(
             work.key(),
             Pending {
-                deadline: Instant::now() + PENDING_DEADLINE,
+                deadline: Instant::now() + PENDING_TIMEOUT,
                 reply,
                 stop: CancellationToken::new(),
             },

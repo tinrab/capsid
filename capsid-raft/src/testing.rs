@@ -29,7 +29,7 @@ pub(crate) const EXTRA: &str = "extra";
 
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS items(id INTEGER PRIMARY KEY, name TEXT NOT NULL)";
 
-const POLL: Duration = Duration::from_millis(50);
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 const POLLS: u32 = 200;
 
@@ -292,7 +292,7 @@ pub(crate) async fn wait<T>(mut probe: impl FnMut() -> Option<T>) -> Result<T> {
         if let Some(value) = probe() {
             return Ok(value);
         }
-        time::sleep(POLL).await;
+        time::sleep(POLL_INTERVAL).await;
     }
     Err("condition was not reached within 10 seconds".into())
 }

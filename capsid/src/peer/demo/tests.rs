@@ -6,7 +6,7 @@ use tokio::{task, time};
 
 use super::*;
 
-const WAIT: Duration = Duration::from_secs(5);
+const STEP_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn config(peers: Vec<Peer>) -> Result<Config> {
     Ok(Config {
@@ -20,7 +20,7 @@ fn config(peers: Vec<Peer>) -> Result<Config> {
         relays: vec![],
         relay_server: None,
         limits: Limits {
-            operation_timeout_ms: millis(WAIT),
+            operation_timeout_ms: millis(STEP_TIMEOUT),
             ..Limits::default()
         },
     })
@@ -36,7 +36,7 @@ fn peer(id: PeerId, addresses: Vec<Multiaddr>) -> Peer {
 }
 
 async fn listening(runtime: &Runtime) -> Result<Multiaddr> {
-    let status = time::timeout(WAIT, async {
+    let status = time::timeout(STEP_TIMEOUT, async {
         loop {
             let status = runtime.handle().status();
             if !status.listen.is_empty() {
@@ -50,7 +50,7 @@ async fn listening(runtime: &Runtime) -> Result<Multiaddr> {
 }
 
 async fn until(mut condition: impl FnMut() -> bool) -> Result {
-    time::timeout(WAIT, async {
+    time::timeout(STEP_TIMEOUT, async {
         while !condition() {
             task::yield_now().await;
         }

@@ -276,6 +276,7 @@ async fn probe(path: &OsStr) -> io::Result<()> {
                             if request.handle != authority.handle {
                                 return Err(StatusCode::FORBIDDEN);
                             }
+                            // no-slop-allow: no-discarded-error -- the fixture answers every refusal alike
                             authority
                                 .request(request.action)
                                 .await

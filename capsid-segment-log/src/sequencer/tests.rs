@@ -43,9 +43,9 @@ const SEEDS: u64 = 40;
 const MUTATION_SEEDS: u64 = 400;
 
 // How long each seed runs with faults, then without.
-const FAULTY: Duration = Duration::from_secs(20);
+const FAULTS_TIMEOUT: Duration = Duration::from_secs(20);
 
-const CALM: Duration = Duration::from_secs(10);
+const RECOVERY_TIMEOUT: Duration = Duration::from_secs(10);
 
 struct Rng(u64);
 
@@ -613,7 +613,7 @@ async fn run_seed(seed: u64) -> Result<Stats> {
     }));
 
     move_log(&world);
-    let until = Instant::now() + FAULTY;
+    let until = Instant::now() + FAULTS_TIMEOUT;
     let clients = [
         task::spawn_local(client_loop(Arc::clone(&world), until)),
         task::spawn_local(client_loop(Arc::clone(&world), until)),
@@ -632,7 +632,7 @@ async fn run_seed(seed: u64) -> Result<Stats> {
         bring_up(&world, *node)?;
     }
     move_log(&world);
-    let calm = Instant::now() + CALM;
+    let calm = Instant::now() + RECOVERY_TIMEOUT;
     let mut completed = 0;
     while Instant::now() < calm && completed < 5 {
         time::sleep(Duration::from_millis(50)).await;

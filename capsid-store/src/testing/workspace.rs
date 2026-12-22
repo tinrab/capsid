@@ -1,5 +1,5 @@
 use capsid_authority::Authority;
-use capsid_core::testing::Result;
+use capsid_core::{testing::Result, units::KIB};
 use capsid_host::StateRoot;
 use capsid_model::{
     Instance, RequestId, Valid, VolumeMount,
@@ -58,7 +58,7 @@ impl Fixture {
             name: valid_name("shared"),
             storage: storage.id.to_string(),
             quota: Quota {
-                bytes: 64 * 1024,
+                bytes: 64 * KIB,
                 inodes: 32,
             },
         })?;
