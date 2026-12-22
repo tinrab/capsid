@@ -60,8 +60,7 @@ impl ControllerStore {
             )?;
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     pub fn start_restart(

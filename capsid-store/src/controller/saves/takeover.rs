@@ -231,7 +231,7 @@ impl ControllerStore {
         cancel_pending(&tx, &mut instance)?;
         write_off(&tx, &mut instance)?;
         let volumes = spares_of(&tx, &instance, &checkpoint, save)?;
-        let mut record = relocations::insert(
+        let mut record = relocations::insert_relocation(
             &tx,
             &instance,
             RequestId::internal(),

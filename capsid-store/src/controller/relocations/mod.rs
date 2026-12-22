@@ -91,7 +91,7 @@ fn find(connection: &Connection, id: RelocationId) -> Result<Relocation> {
     records::find(connection, RELOCATION_BY_ID, [id], Resource::Relocation, id)
 }
 
-pub(crate) fn insert(
+pub(crate) fn insert_relocation(
     tx: &Connection,
     instance: &Instance,
     request_id: RequestId,
@@ -176,7 +176,7 @@ pub(crate) fn fail_over(tx: &Connection, instance: &Instance) -> Result<()> {
 
     let record = match pending {
         Some(record) => record,
-        None => insert(tx, instance, RequestId::new(), None, None)?,
+        None => insert_relocation(tx, instance, RequestId::new(), None, None)?,
     };
     update_relocation(
         tx,
@@ -300,7 +300,7 @@ fn accept(
         budget::admit(tx, &workload, instance)?;
     }
 
-    insert(tx, instance, request.request_id, request.node, cause)
+    insert_relocation(tx, instance, request.request_id, request.node, cause)
 }
 
 // The replica of a service that moves when a person asks to move the service.

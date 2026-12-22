@@ -15,14 +15,14 @@ const PUT_LOGS: &str = "
     ON CONFLICT(attempt) DO UPDATE SET
         application = excluded.application, serial = excluded.serial, bytes = excluded.bytes";
 
-const APPLICATION_LOG: &str =
+const APPLICATION_LOG_BY_ATTEMPT: &str =
     "SELECT application FROM remote_attempt_logs WHERE instance = ?1 AND attempt = ?2";
 
-const SERIAL_LOG: &str =
+const SERIAL_LOG_BY_ATTEMPT: &str =
     "SELECT serial FROM remote_attempt_logs WHERE instance = ?1 AND attempt = ?2";
 
 impl ControllerStore {
-    pub fn retain_remote_completion(
+    pub(crate) fn retain_remote_completion(
         &mut self,
         instance: InstanceId,
         attempt: AttemptId,
@@ -47,8 +47,7 @@ impl ControllerStore {
             ],
         )?;
         kept_logs::trim(&tx, project)?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     pub fn get_remote_completion_log(
@@ -58,8 +57,8 @@ impl ControllerStore {
         stream: LogStream,
     ) -> Result<Option<RetainedLog>> {
         let query = match stream {
-            LogStream::Application => APPLICATION_LOG,
-            LogStream::Serial => SERIAL_LOG,
+            LogStream::Application => APPLICATION_LOG_BY_ATTEMPT,
+            LogStream::Serial => SERIAL_LOG_BY_ATTEMPT,
         };
         let log: Option<RetainedLog> =
             records::get(&self.connection, query, params![instance, attempt])?;

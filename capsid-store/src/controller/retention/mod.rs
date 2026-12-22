@@ -3,7 +3,7 @@ use capsid_model::{
     Attempt, AttemptId, Instance, InstanceId, Operation,
     execution::{COLLECTION_BATCH, HISTORY_CAPACITY},
 };
-use rusqlite::params;
+use rusqlite::{Connection, params};
 
 use crate::controller::{
     ControllerStore,
@@ -11,7 +11,7 @@ use crate::controller::{
     workspaces,
 };
 
-const REMOTE_CANDIDATES: &str = "
+const LIST_PRUNABLE_ATTEMPTS: &str = "
     SELECT h.id FROM attempt_history h
     WHERE h.instance = ?1
         AND h.id <> ?2
@@ -20,7 +20,7 @@ const REMOTE_CANDIDATES: &str = "
             SELECT 1 FROM workspace_attachments w
             WHERE (
                 json_extract(w.record, '$.execution.attempt') = h.id
-                    AND json_extract(w.record, '$.execution.mount.kind') != 'detached'
+                    AND json_extract(w.record, '$.execution.mount.kind') <> 'detached'
             )
                 OR json_extract(w.record, '$.execution.grant.storage_attempt') = h.id
         )
@@ -31,30 +31,29 @@ const REMOTE_CANDIDATES: &str = "
     ORDER BY h.rowid
     LIMIT ?5";
 
-const PRUNABLE_OPERATIONS: &str = "
+const LIST_PRUNABLE_OPERATIONS: &str = "
     SELECT record FROM operations
     WHERE instance = ?1
         AND json_extract(record, '$.attempt') = ?2
         AND json_extract(record, '$.source') IN ('restart', 'job')";
 
-const COUNT_ATTEMPT_HISTORY_BY_INSTANCE: &str =
-    "SELECT COUNT(*) FROM attempt_history WHERE instance = ?1";
+const COUNT_ATTEMPT_HISTORY: &str = "SELECT COUNT(*) FROM attempt_history WHERE instance = ?1";
 
 const DELETE_ATTEMPT_HISTORY: &str = "DELETE FROM attempt_history WHERE id = ?1 AND instance = ?2";
 
 const DELETE_OPERATION: &str = "DELETE FROM operations WHERE id = ?1";
 
-pub(crate) fn history_count(connection: &rusqlite::Connection, id: InstanceId) -> Result<u64> {
-    records::count(connection, COUNT_ATTEMPT_HISTORY_BY_INSTANCE, [id])
+pub(crate) fn history_count(connection: &Connection, id: InstanceId) -> Result<u64> {
+    records::count(connection, COUNT_ATTEMPT_HISTORY, [id])
 }
 
 pub(crate) fn remote_candidates(
-    connection: &rusqlite::Connection,
+    connection: &Connection,
     instance: &Instance,
 ) -> Result<Vec<AttemptId>> {
     records::values(
         connection,
-        REMOTE_CANDIDATES,
+        LIST_PRUNABLE_ATTEMPTS,
         params![
             instance.id,
             instance.attempt,
@@ -75,7 +74,7 @@ impl ControllerStore {
         Ok(history_count(&self.connection, id)? < HISTORY_CAPACITY)
     }
 
-    pub fn prune_attempt(&mut self, attempt: &Attempt) -> Result<()> {
+    pub(crate) fn prune_attempt(&mut self, attempt: &Attempt) -> Result<()> {
         let tx = self.connection.write()?;
         let mut instance = instances::find(&tx, attempt.instance)?;
         if instance.attempt == attempt.id || instance.previous_attempt == Some(attempt.id) {
@@ -98,7 +97,7 @@ impl ControllerStore {
         if removed != 0 {
             let operations: Vec<Operation> = records::list(
                 &tx,
-                PRUNABLE_OPERATIONS,
+                LIST_PRUNABLE_OPERATIONS,
                 params![attempt.instance, attempt.id],
             )?;
             for operation in operations {
@@ -113,8 +112,7 @@ impl ControllerStore {
             update_instance(&tx, &instance)?;
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 }
 
