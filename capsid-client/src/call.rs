@@ -25,7 +25,9 @@ const COMMIT_TIMEOUT: Duration = copy::LAYER_DEADLINE.saturating_add(Duration::f
 #[derive(Debug, Clone)]
 pub(crate) struct Call<'a> {
     pub(crate) method: Method,
+
     pub(crate) path: &'a str,
+
     pub(crate) headers: HeaderMap,
 
     // How long the daemon may take to answer.

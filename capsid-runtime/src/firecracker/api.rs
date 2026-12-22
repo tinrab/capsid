@@ -5,7 +5,10 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::units::{KIB, bytes_usize};
+use capsid_core::{
+    named_enum,
+    units::{KIB, bytes_usize},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -17,11 +20,12 @@ const MAX_RESPONSE_BYTES: u64 = 64 * KIB;
 const MAX_RESPONSE_BODY_BYTES: usize = bytes_usize(32 * KIB);
 
 // Firecracker spells its states in PascalCase.
-#[derive(Debug, Clone, Copy, Serialize)]
-pub enum VmState {
-    Paused,
-
-    Resumed,
+named_enum! {
+    #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+    pub enum VmState {
+        Paused = "Paused",
+        Resumed = "Resumed",
+    }
 }
 
 #[derive(Serialize)]
@@ -29,22 +33,28 @@ struct VmStateBody {
     state: VmState,
 }
 
-#[derive(Serialize)]
-enum SnapshotType {
-    Full,
+named_enum! {
+    #[derive(Clone, Copy, Serialize, Deserialize)]
+    enum SnapshotType {
+        Full = "Full",
+    }
 }
 
 #[derive(Serialize)]
 struct SnapshotCreate<'a> {
     snapshot_type: SnapshotType,
+
     snapshot_path: &'a str,
+
     mem_file_path: &'a str,
 }
 
-#[derive(Serialize)]
-enum BackendType {
-    File,
-    Uffd,
+named_enum! {
+    #[derive(Clone, Copy, Serialize, Deserialize)]
+    enum BackendType {
+        File = "File",
+        Uffd = "Uffd",
+    }
 }
 
 // Where a restored VM's memory comes from: a file it maps, or a page server
@@ -58,6 +68,7 @@ pub enum MemorySource<'a> {
 #[derive(Serialize)]
 struct MemoryBackend<'a> {
     backend_type: BackendType,
+
     backend_path: &'a str,
 }
 
@@ -69,12 +80,15 @@ struct VsockOverride<'a> {
 #[derive(Serialize)]
 struct SnapshotLoad<'a> {
     snapshot_path: &'a str,
+
     mem_backend: MemoryBackend<'a>,
+
     resume_vm: bool,
+
     vsock_override: VsockOverride<'a>,
 }
 
-// Firecracker's own document, which may gain fields.
+// no-slop-allow: require-deny-unknown-fields -- Firecracker's own document, which may gain fields
 #[derive(Deserialize)]
 struct Fault {
     fault_message: String,

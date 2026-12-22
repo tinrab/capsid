@@ -9,6 +9,11 @@ use zeroize::Zeroizing;
 
 use crate::{Error, Result};
 
+const END_SESSIONS: &str =
+    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1";
+
+const ROLE_BY_NAME: &str = "SELECT 1 FROM pg_roles WHERE rolname = $1";
+
 // The role an issuer acts as, at an address the controller already checked.
 pub struct Admin {
     pub address: SocketAddr,
@@ -102,12 +107,7 @@ async fn run(client: &Client, operation: &Operation) -> Result<()> {
             .await?;
             // Ending sessions and dropping owned objects need more than
             // CREATEROLE on some servers; the role is dropped either way.
-            let _ = client
-                .execute(
-                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1",
-                    &[username],
-                )
-                .await;
+            let _ = client.execute(END_SESSIONS, &[username]).await;
             let _ = batch(client, &format!("DROP OWNED BY {}", quote_ident(username))).await;
             batch(
                 client,
@@ -120,7 +120,7 @@ async fn run(client: &Client, operation: &Operation) -> Result<()> {
 
 async fn exists(client: &Client, username: &str) -> Result<bool> {
     let rows = client
-        .query("SELECT 1 FROM pg_roles WHERE rolname = $1", &[&username])
+        .query(ROLE_BY_NAME, &[&username])
         .await
         .map_err(Error::Postgres)?;
     Ok(!rows.is_empty())

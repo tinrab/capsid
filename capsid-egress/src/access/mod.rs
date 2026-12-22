@@ -4,7 +4,7 @@ use std::{
     num::NonZeroU16,
 };
 
-use capsid_core::{Failure, string_newtype};
+use capsid_core::{Failure, named_enum, string_newtype};
 use capsid_host::net::hop;
 use capsid_model::{NAME, PolicyReference, RequestId, SecretReference, Validate};
 use hyper::{Uri, header::HeaderValue};
@@ -198,12 +198,12 @@ pub struct Entry {
     pub definition: Definition,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Operation {
-    Http,
-
-    Connect,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    pub enum Operation {
+        Http = "http",
+        Connect = "connect",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

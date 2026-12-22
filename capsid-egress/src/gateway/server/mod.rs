@@ -69,7 +69,9 @@ const ERROR_HEADER: &str = "x-capsid-egress-error";
 
 struct Upstreams {
     resolver: Resolver,
+
     brokers: BTreeMap<String, BrokerRoute>,
+
     tls: Option<tokio_rustls::TlsConnector>,
 
     proxy: String,
@@ -92,7 +94,9 @@ impl net::Accept for Listener {
 #[derive(Clone)]
 struct Pending {
     id: RequestId,
+
     target: Target,
+
     complete: bool,
 }
 
@@ -222,11 +226,17 @@ pub async fn serve<A: Authority>(
 // authority to acknowledge.
 struct Connections<A> {
     upstreams: Arc<Upstreams>,
+
     authority: Arc<A>,
+
     alive: watch::Receiver<bool>,
+
     ending: CancellationToken,
+
     pending: Arc<Mutex<Vec<Pending>>>,
+
     errors: ErrorLog,
+
     tasks: JoinSet<Result<()>>,
 }
 
@@ -395,23 +405,33 @@ async fn collect_cleanup<A: Authority>(
 #[derive(Clone, Copy)]
 struct Bound {
     deadline: Instant,
+
     idle: Duration,
 }
 
 struct Tunnel<A> {
     upgrade: OnUpgrade,
+
     upstream: Metered<TcpStream, A>,
 }
 
 struct Owner<A> {
     authority: Arc<A>,
+
     upstreams: Arc<Upstreams>,
+
     alive: watch::Receiver<bool>,
+
     operation: Mutex<Option<Pending>>,
+
     drivers: Mutex<JoinSet<Result<()>>>,
+
     tunnel: Mutex<Option<Tunnel<A>>>,
+
     bound: watch::Sender<Option<Bound>>,
+
     activity: Activity,
+
     complete: Arc<AtomicBool>,
 }
 

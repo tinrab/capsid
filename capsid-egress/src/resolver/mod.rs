@@ -54,6 +54,7 @@ impl fmt::Debug for LiveProtection {
 #[derive(Debug)]
 pub struct Resolved {
     addresses: Vec<SocketAddrV4>,
+
     protection: Option<LiveProtection>,
 }
 
@@ -100,9 +101,13 @@ impl Resolved {
 
 pub struct Resolver {
     resolver: TokioResolver,
+
     slots: Arc<Semaphore>,
+
     blocked: Vec<Ipv4Net>,
+
     protected: BTreeSet<Ipv4Addr>,
+
     protection: Option<LiveProtection>,
 }
 

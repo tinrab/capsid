@@ -38,6 +38,7 @@ const BODY_STALL_TIMEOUT: Duration = Duration::from_secs(60);
 // reply, or the call that holds it, drops the connection.
 pub(crate) struct Reply {
     pub(crate) response: Response<Incoming>,
+
     _driver: Driver,
 }
 

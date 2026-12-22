@@ -287,6 +287,7 @@ pub(crate) fn arguments(sandbox: &Sandbox) -> Vec<OsString> {
 #[derive(Default)]
 struct Mounted {
     targets: Vec<PathBuf>,
+
     disks: Vec<PathBuf>,
 }
 

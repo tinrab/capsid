@@ -155,6 +155,7 @@ pub fn quote(value: &str) -> String {
 
 pub(crate) struct Transport {
     endpoint: Endpoint,
+
     // A private per-CLI control path prevents another context sharing its connection.
     directory: tempfile::TempDir,
 }
@@ -196,6 +197,7 @@ impl Transport {
 
 pub(crate) struct Stream {
     inner: Framed<ChildStdout, ChildStdin>,
+
     _child: Child,
 }
 

@@ -119,6 +119,7 @@ fn holder_name(instance: InstanceId) -> String {
 #[derive(Clone)]
 pub struct Engine {
     client: Client,
+
     runtime: Arc<ClientRuntime>,
 }
 
@@ -669,8 +670,11 @@ fn volume_name(id: VolumeId) -> String {
 
 pub struct Container {
     engine: Engine,
+
     name: String,
+
     holder: Option<String>,
+
     pid: u32,
 }
 
@@ -719,7 +723,9 @@ impl fmt::Debug for Container {
 
 struct State {
     running: bool,
+
     pid: u32,
+
     exit_code: Option<i32>,
 }
 

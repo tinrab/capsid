@@ -2,6 +2,10 @@ mod inspection;
 
 use std::collections::BTreeMap;
 
+use capsid_core::{
+    named_enum,
+    units::{KIB, bytes_usize},
+};
 use capsid_model::{
     AttemptId, ClusterId, EgressGrantId, InstanceId, NodeId, PolicyReference, RequestId,
     time::UnixMillis,
@@ -14,7 +18,7 @@ use uuid::Uuid;
 
 use crate::access::{BrokerRoute, Destination, Operation, Policy};
 
-pub const MAX_CREDENTIAL_BYTES: usize = 4096;
+pub const MAX_CREDENTIAL_BYTES: usize = bytes_usize(4 * KIB);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -175,14 +179,13 @@ pub enum Target {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Outcome {
-    Completed,
-
-    Cancelled,
-
-    Uncertain,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Outcome {
+        Completed = "completed",
+        Cancelled = "cancelled",
+        Uncertain = "uncertain",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

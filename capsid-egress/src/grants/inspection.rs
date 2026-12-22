@@ -9,18 +9,15 @@ use crate::{
     grants::{Grant, Reservation, Usage},
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Authorization {
-    Active,
-
-    Expired,
-
-    Revoked,
-
-    ExecutionChanged,
-
-    ClockInvalid,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Authorization {
+        Active = "active",
+        Expired = "expired",
+        Revoked = "revoked",
+        ExecutionChanged = "execution_changed",
+        ClockInvalid = "clock_invalid",
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

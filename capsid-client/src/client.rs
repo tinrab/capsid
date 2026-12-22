@@ -110,9 +110,13 @@ impl Endpoint {
 #[derive(Clone)]
 pub struct Client {
     pub(crate) endpoint: Endpoint,
+
     transfer: TransferId,
+
     leader: LeaderNotice,
+
     pub(crate) delegate: Option<Arc<dyn Delegate>>,
+
     pub(crate) project: Option<String>,
 }
 

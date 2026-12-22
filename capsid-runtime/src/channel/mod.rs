@@ -318,6 +318,7 @@ impl Acknowledgement {
 
 pub struct DeadlineStream {
     stream: UnixStream,
+
     deadline: Instant,
 }
 

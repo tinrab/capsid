@@ -80,6 +80,7 @@ impl Process {
 #[derive(Debug)]
 pub struct Launcher {
     child: Child,
+
     lifeline: Option<ChildStdin>,
 }
 
@@ -125,6 +126,7 @@ impl Drop for Launcher {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Exit {
     code: Option<i32>,
+
     description: String,
 }
 

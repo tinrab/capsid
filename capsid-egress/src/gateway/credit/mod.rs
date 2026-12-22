@@ -27,14 +27,23 @@ type Pending = Pin<Box<dyn Future<Output = Result<Authorized>> + Send>>;
 
 pub(crate) struct Metered<S, A> {
     inner: S,
+
     authority: Arc<A>,
+
     operation: RequestId,
+
     grant: EgressGrantId,
+
     deadline: Instant,
+
     expires_at: UnixMillis,
+
     reserved: u64,
+
     used: u64,
+
     pending: Option<Pending>,
+
     activity: Activity,
 }
 

@@ -34,9 +34,13 @@ const PROXY_ONLY: [&str; 7] = [
 
 pub(crate) struct Prepared {
     pub(crate) target: Target,
+
     pub(crate) destination: Destination,
+
     pub(crate) headers: HeaderMap,
+
     pub(crate) origin: Uri,
+
     pub(crate) handling: Handling,
 }
 

@@ -230,7 +230,9 @@ impl Credentials {
 #[derive(Debug, PartialEq, Eq)]
 struct Edge {
     host: String,
+
     port: u16,
+
     // The host, with the port unless it's 443, as the edge names the API's
     // origin by it.
     authority: String,
@@ -268,9 +270,13 @@ impl Edge {
 // The network API of a cluster: its controllers, or the route to it.
 pub(crate) struct Https {
     edge: Option<Edge>,
+
     servers: Vec<Server>,
+
     config: Arc<ClientConfig>,
+
     token: Option<Zeroizing<String>>,
+
     current: AtomicUsize,
 }
 

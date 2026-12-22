@@ -27,6 +27,7 @@ const FORWARDED: [HeaderName; 2] = [CONTENT_TYPE, HeaderName::from_static(METHOD
 // on connections that it uses again, and gives each response as it arrives.
 pub struct Forwarder {
     client: Client,
+
     // Connections that are ready for another request, or will be once the
     // response they carry was read.
     kept: Mutex<Vec<SendRequest<Full<Bytes>>>>,

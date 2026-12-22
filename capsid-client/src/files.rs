@@ -242,6 +242,7 @@ enum CopyResponse {
 
 struct SenderFailure {
     stop: CancellationToken,
+
     complete: bool,
 }
 
@@ -255,6 +256,7 @@ impl Drop for SenderFailure {
 
 struct CopyStream<W> {
     inner: W,
+
     cancelled: Pin<Box<WaitForCancellationFutureOwned>>,
 }
 

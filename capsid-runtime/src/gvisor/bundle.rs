@@ -25,7 +25,7 @@ const GPU_ENVIRONMENT: [&str; 1] = ["NVIDIA_DRIVER_CAPABILITIES=compute,utility"
 
 const DEVICE_MODE: u32 = 0o666;
 
-const OPEN_FILES: u64 = 1024 * 1024;
+const OPEN_FILES: u64 = 1_048_576;
 
 // What Docker gives a container, without NET_RAW, and SYS_ADMIN, with which
 // the agent mounts writable datasets and drops before it starts a process.
