@@ -4,12 +4,12 @@ import json
 import os
 import shutil
 import socket
-import struct
 import subprocess
 import uuid
 from pathlib import Path
 
 from acceptance_process import wait_until
+from guest_channel import connect, receive, send
 from guest_images import (
     FIXTURE_PROCESS,
     PROTOCOL_VERSION,
@@ -172,24 +172,11 @@ class Guest:
             "request_id": request_id or uuid.uuid4().hex,
             "action": action,
         }
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
-            stream.settimeout(3)
-            stream.connect(str(self.root / "vsock.sock"))
-            stream.sendall(b"CONNECT 1024\n")
-            reply = b""
-            while not reply.endswith(b"\n"):
-                byte = stream.recv(1)
-                if not byte or len(reply) > 64:
-                    raise ConnectionError("invalid Firecracker vsock acknowledgement")
-                reply += byte
-            assert reply.startswith(b"OK "), reply
-            payload = json.dumps(request).encode()
-            stream.sendall(struct.pack(">I", len(payload)) + payload)
+        with connect(self.root, 1024) as stream:
+            send(stream, request)
             if lose_response:
                 return None
-            length = struct.unpack(">I", exact(stream, 4))[0]
-            assert 0 < length <= 65536
-            response = json.loads(exact(stream, length))
+            response = receive(stream)
             assert (
                 response["version"] == PROTOCOL_VERSION
                 and response["attempt_id"] == self.id
@@ -237,16 +224,6 @@ class Guest:
                 self.process.wait(timeout=10)
         for name, checksum in self.before.items():
             assert digest(self.root / name) == checksum, f"{name} was modified"
-
-
-def exact(stream, length):
-    chunks = bytearray()
-    while len(chunks) < length:
-        chunk = stream.recv(length - len(chunks))
-        if not chunk:
-            raise ConnectionError("truncated guest response")
-        chunks.extend(chunk)
-    return chunks
 
 
 def launch(guest, marker, argv=None):

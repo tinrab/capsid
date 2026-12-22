@@ -13,10 +13,11 @@ from concurrent.futures import ThreadPoolExecutor
 
 from acceptance_arguments import POSTGRES_LAYOUT, PRIVATE_LAYOUT, suite_parser
 from acceptance_http import unused_port
-from acceptance_network import command, frame, links, receive, reenter_namespace
+from acceptance_network import command, links, reenter_namespace
 from acceptance_process import kill, process
 from acceptance_suite import suite
 from cli_session import FAILURE, CliSession, fault_injection, vm_directory
+from guest_channel import receive, send
 from host_prerequisites import jailed
 from manifest import write_manifest
 from node_observer import NodeObserver
@@ -94,7 +95,7 @@ class Lab:
                 "address": self.address,
                 "port": port,
             }
-            frame(stream, source)
+            send(stream, source)
             try:
                 return receive(stream)["accepted"]
             except ConnectionError:

@@ -2,13 +2,13 @@
 """Verify application and guest-protocol behavior with real microVMs."""
 
 import base64
-import socket
 import struct
 
 from acceptance_arguments import HELLO, suite_parser
 from acceptance_suite import suite
+from guest_channel import connect
 from guest_images import FIXTURE_PROCESS, digest
-from guest_vm import Guest, exact, finish, launch, stop_guest
+from guest_vm import Guest, finish, launch, stop_guest
 
 
 def main():
@@ -74,14 +74,7 @@ def main():
         assert logs["next_offset"] >= logs["offset"]
         report.check("the guest agent returns the application's log")
         # Malformed framing must terminate only that request, not the guest agent.
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
-            stream.settimeout(3)
-            stream.connect(str(first.root / "vsock.sock"))
-            stream.sendall(b"CONNECT 1024\n")
-            reply = bytearray()
-            while not reply.endswith(b"\n"):
-                reply.extend(exact(stream, 1))
-                assert len(reply) <= 64, "oversized vsock acknowledgement"
+        with connect(first.root, 1024) as stream:
             stream.sendall(struct.pack(">I", 65537))
         report.check(
             "a malformed frame ends only its own connection",

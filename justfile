@@ -612,7 +612,7 @@ test-egress *args:
 test-egress-faults *args:
     {{ python }} scripts/test_egress_faults.py "$@"
 
-# Exercise private DNS, TCP authorization, PostgreSQL, and cleanup; --fault-injection needs a fault-injection build.
+# Exercise private DNS, TCP authorization, PostgreSQL, and cleanup.
 [positional-arguments]
 test-private-network *args:
     {{ python }} scripts/test_private_network.py "$@"

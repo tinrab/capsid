@@ -1,1362 +1,680 @@
 #!/usr/bin/env python3
-"""Run an enrolled Capsid service over explicit direct or relayed peer routes."""
+"""Run a cluster whose control and data go over libp2p, directly or through a relay.
+
+A controller, two workers, an attachment proxy, and a service proxy each have a
+peer identity. A service and a private caller keep running while every one of
+them restarts and while the caller's worker gets another peer identity. With
+`--relay`, a firewall drops the direct connections between them.
+"""
 
 import json
-import os
-import shutil
-import signal
-import socket
 import subprocess
-import sys
-import time
-import tomllib
-import traceback
 import uuid
-from types import SimpleNamespace
 
 from acceptance_arguments import LAYOUT, suite_parser
-from acceptance_http import fetch_ready, unused_port
-from acceptance_network import command, host_namespace, namespaced
-from acceptance_process import process, resources, terminal, terminate_owned
-from acceptance_suite import REPO, suite
+from acceptance_http import fetch_ready, listening, unused_port
+from acceptance_network import command, reenter_namespace
+from acceptance_process import stop, terminal
+from acceptance_suite import suite
 from cli_session import FAILURE, CliSession, UnixHTTP
-from committed_image import ResourceLimits
 from guest_images import digest
-from host_prerequisites import prerequisites
+from manifest import write_manifest
 from node_observer import NodeObserver
-from p2p_operations import PeerCopy, PrivateService, stopped_copy, wait
+from p2p_operations import PeerCopy, PrivateCaller, copy_stopped, wait
 from service_programs import PROGRAM
 
-# The native workflow keeps several guest images, checkpoints, and transfers on disk.
-FREE_DISK_BYTES = 20 * 1024**3
+MANAGEMENT = ("capsid-control-v1", "capsid-bulk-v1", "capsid-data-v1")
+RESOURCES = {"vcpus": 1, "memory_mib": 512, "writable_mib": 128}
 
 
-def host_capacity():
-    if reason := prerequisites():
-        return reason
-    if shutil.disk_usage(REPO).free < FREE_DISK_BYTES:
-        return f"the native workflow needs {FREE_DISK_BYTES} free bytes beside the checkout"
-    return None
+class Role:
+    """A node with a peer identity, and its process, if it runs."""
+
+    def __init__(self, mesh, name, root):
+        self.mesh = mesh
+        self.name = name
+        self.root = root
+        self.daemon = None
+        self.argv = ()
+        self.node = None
+        self.logs = []
+        self.port = unused_port()
+        self.peer = mesh.run("peer", "init", "--state-dir", self.root / "peer")["peer"]
+        self.config = mesh.report.root / f"{name}.json"
+
+    @property
+    def works(self):
+        return self.name in ("worker", "client-worker")
+
+    @property
+    def address(self):
+        return f"/ip4/127.0.0.1/tcp/{self.port}/p2p/{self.peer}"
+
+    def configure(self, peers, relays=(), relay_server=None):
+        listen = f"/ip4/127.0.0.1/tcp/{self.port}"
+        value = {
+            "network": "capsid-native",
+            "listen": [listen],
+            "advertise": [listen] if relay_server is not None else [],
+            "peers": peers,
+            "protocols": [],
+            "topics": [],
+            "relays": list(relays),
+            "relay_server": relay_server,
+            "limits": {"operation_timeout_ms": 600_000},
+        }
+        self.config.write_text(json.dumps(value))
+
+    def reconfigure(self):
+        self.on("node", "configure-peer", "--config", self.config)
+
+    def on(self, *argv):
+        """Run a command that acts on this node's state directory."""
+        return self.mesh.run(*argv, "--state-dir", self.root)
+
+    def start(self, *argv):
+        self.argv = argv
+        log = self.mesh.report.directory / f"{self.name}-{len(self.logs)}.log"
+        self.logs.append(log)
+        with log.open("wb") as output:
+            self.daemon = subprocess.Popen(
+                [str(self.mesh.session.capsid), *map(str, argv)],
+                stdin=subprocess.DEVNULL,
+                stdout=output,
+                stderr=output,
+                env=self.mesh.session.environment,
+            )
+
+    def sockets(self):
+        return list((self.root / "peer").glob("*.sock"))
+
+    def stop(self, timeout=25):
+        if self.daemon is None or self.daemon.poll() is not None:
+            return
+        assert stop(self.daemon, timeout), f"{self.name} ignored SIGTERM"
+        assert self.daemon.returncode == 0, f"{self.name}: {self.daemon.returncode}"
+        assert not self.sockets(), self.sockets()
+
+    def restart(self):
+        self.stop()
+        self.start(*self.argv)
+
+    def inspect(self):
+        """Its libp2p runtime, as the process itself tells it."""
+        return self.mesh.run("peer", "inspect", "--state-dir", self.root / "peer")
+
+    def status(self):
+        return self.inspect()["status"]
+
+    def processes(self, instance):
+        """The supervisor and the VM of an instance on this worker."""
+        path = self.root / "attempts" / instance["attempt"] / "status.json"
+        status = json.loads(path.read_bytes())
+        return status["supervisor"], status["runtime"]
+
+    def online(self):
+        """The controller's record of this worker, which must be online."""
+        assert self.daemon.poll() is None, f"{self.name} exited"
+        for node in self.mesh.session.json("cluster", "nodes"):
+            if node["id"] == self.node and node["availability"] == "online":
+                assert node["report"]["ingress"]["kind"] == "libp2p", node
+                return node
+        raise AssertionError(f"{self.name} is offline")
+
+
+class Mesh:
+    def __init__(self, args, report):
+        self.report = report
+        self.relayed = args.relay
+        self.session = session = CliSession(
+            args.capsid, report.state("c"), report.directory, args.assets, worker=False
+        )
+        report.defer(NodeObserver(session).close)
+        report.defer(session.stop_daemon)
+        self.controller = Role(self, "controller", session.root)
+        # It stops last, because the others need it to say goodbye.
+        self.relay = self.role("relay", "r")
+        self.worker = self.role("worker", "w")
+        self.client = self.role("client-worker", "v")
+        self.proxy = self.role("proxy", "p")
+        self.service_proxy = self.role("service-proxy", "s")
+        self.nodes = [self.worker, self.client, self.proxy, self.service_proxy]
+        # The peer identity that the client worker gets in the middle.
+        self.replacement = Role(self, "replacement", report.state("k"))
+        report.defer(session.remove_everything)
+
+        @report.defer
+        def save_status():
+            if report.passed:
+                return
+            report["peers"] = statuses = {}
+            for role in (self.controller, self.relay, *self.nodes):
+                if role.sockets():
+                    statuses[role.name] = role.status()
+
+        self.guest_assets = ("--guest-assets", args.assets)
+
+    def role(self, name, directory):
+        role = Role(self, name, self.report.state(directory))
+        self.report.defer(NodeObserver(role).close)
+        self.report.defer(role.stop)
+        return role
+
+    def run(self, *argv):
+        return json.loads(self.local("--json", *argv))
+
+    def local(self, *argv):
+        """A command that acts on a state directory of this host."""
+        result = subprocess.run(
+            [str(self.session.capsid), *map(str, argv)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+            env=self.session.environment,
+        )
+        if result.returncode:
+            raise RuntimeError(result.stderr)
+        return result.stdout
+
+    def path(self, role):
+        """The address at which another role dials `role`."""
+        if self.relayed:
+            return f"{self.relay.address}/p2p-circuit/p2p/{role.peer}"
+        return role.address
+
+    def permission(self, role, address=None, protocols=MANAGEMENT):
+        return {
+            "id": role.peer,
+            "addresses": [address] if address else [],
+            "protocols": list(protocols),
+            "gossip": False,
+        }
+
+    def peers(self, role):
+        """Whom `role` talks to. The proxies talk only to the controller and the
+        workers, and one side of each pair dials, also through the relay."""
+        peers = []
+        for other in (self.controller, *self.nodes):
+            if other is role or not any(
+                end is self.controller or end.works for end in (role, other)
+            ):
+                continue
+            dials = role is not self.controller and (
+                other is self.controller
+                or not role.works
+                or (role is self.client and other is self.worker)
+            )
+            peers.append(self.permission(other, self.path(other) if dials else None))
+        if role is not self.client:
+            peers.append(self.permission(self.replacement))
+        if self.relayed:
+            peers.append(self.permission(self.relay, self.relay.address, ()))
+        return peers
+
+    def configure(self):
+        roles = [self.controller, *self.nodes]
+        if self.relayed:
+            known = [*roles, self.replacement]
+            peers = [self.permission(role, protocols=()) for role in known]
+            self.relay.configure(peers, relay_server={})
+            config = ("--config", self.relay.config)
+            self.relay.start(
+                "peer", "run", "--state-dir", self.relay.root / "peer", *config
+            )
+            wait(self.relay.status, "the relay")
+            ports = ", ".join(str(role.port) for role in roles)
+            # Dialed connections may reuse a peer listener's source port. Block
+            # direct SYNs without dropping relay replies to that port.
+            command(
+                *("nft", "-f", "-"),
+                input=f"""table inet capsid_peer_native {{ chain output {{
+                    type filter hook output priority 0; policy accept;
+                    ip daddr 127.0.0.1 tcp dport {{ {ports} }} tcp flags & (syn | ack) == syn counter drop
+                }} }}""",
+            )
+        relays = [self.relay.address] if self.relayed else []
+        for role in roles:
+            role.configure(self.peers(role), relays)
+
+    def enroll(self, role):
+        """Join a worker or a proxy with a token of its own."""
+        grant = self.report.root / f"{role.name}-grant.json"
+        kind = "node" if role.works else "proxy"
+        token = ("cluster", "token", "--output", grant)
+        self.session.command(*token, *(() if role.works else ("--role", "proxy")))
+        joined = role.on(
+            *(kind, "join", "--enrollment-file", grant, "--peer-config", role.config)
+        )
+        role.node = joined["node"]
+
+    def start_worker(self, role, pool):
+        self.enroll(role)
+        role.start(
+            *("worker", "--state-dir", role.root, "--libp2p-ingress"),
+            *(*self.guest_assets, "--label", f"pool={pool}"),
+        )
+        return wait(role.online, f"{role.name} online")
+
+    def replica(self):
+        """The instance of the service once it runs."""
+        value = self.session.json("workload", "inspect", "peer-web")
+        for replica in value["replicas"]:
+            instance = replica["instance"]
+            if instance and instance["observed"]["kind"] == "running":
+                return instance
+        return None
+
+    def proxy_registered(self):
+        return next(
+            (
+                relay
+                for relay in self.session.json("cluster", "relays")
+                if relay["node"] == self.proxy.node
+                and relay["online"]
+                and relay["acknowledged_workers"] == 2
+            ),
+            None,
+        )
+
+
+def bring_up(mesh):
+    """The controller, both workers, and the attachment proxy."""
+    session = mesh.session
+    session.start()
+    endpoint = f"127.0.0.1:{unused_port()}"
+    config = ("--peer-config", mesh.controller.config)
+    cluster = session.json("cluster", "init", "--endpoint", endpoint, *config)
+    assert cluster["control_transport"] == "libp2p", cluster
+    assert cluster["libp2p"] == mesh.controller.peer, cluster
+    networking = session.json("cluster", "networking")
+    assert networking["role"] == "controller", networking
+    assert networking["cluster"] == cluster["id"], networking
+    assert networking["control_transport"] == "libp2p", networking
+    assert not listening(endpoint)
+    mesh.report.check("a controller with a peer identity has no TCP control listener")
+
+    session.import_image(LAYOUT, "base")
+    online = mesh.start_worker(mesh.worker, "peer")
+    networking = mesh.worker.on("node", "networking")
+    assert networking["node"] == mesh.worker.node, networking
+    assert networking["controller_peer"] == mesh.controller.peer, networking
+    reserved = online["report"]["peer_network"]
+    assert reserved == mesh.worker.status()["memory_reservation"], reserved
+    assert reserved["memory_mib"] >= 64, reserved
+    mesh.report.check("a worker reports the memory its peer network takes")
+    mesh.start_worker(mesh.client, "client")
+    assert listening(f"127.0.0.1:{mesh.worker.port}") != mesh.relayed
+    mesh.report.check("workers enroll and stay online over libp2p")
+
+    for role in (mesh.proxy, mesh.service_proxy):
+        mesh.enroll(role)
+    mesh.proxy.start(
+        *("proxy", "relay", "--state-dir", mesh.proxy.root, "--libp2p-ingress")
+    )
+    registered = wait(mesh.proxy_registered, "the attachment proxy")
+    destination = {"kind": "libp2p", "peer": mesh.proxy.peer}
+    assert registered["destination"] == destination, registered
+    connection = UnixHTTP(session.socket_path)
+    try:
+        connection.request(
+            "GET",
+            f"/v1/peer-data/{mesh.worker.node}/{mesh.proxy.peer}",
+            headers={"connection": "upgrade", "upgrade": "capsid-peer-data-v1"},
+        )
+        response = connection.getresponse()
+        assert response.status == 403, response.read()
+    finally:
+        connection.close()
+    mesh.report.check("a peer gets no data route that names another node")
+
+
+def job(mesh):
+    session = mesh.session
+    spec = {
+        "name": "peer-job",
+        "kind": "job",
+        "image": "base",
+        "user": "0:0",
+        "egress": "none",
+        "entrypoint": "/bin/sh",
+        "argv": ["-c", "echo peer-job-complete; exit 0"],
+        "resources": RESOURCES,
+        "placement": {"labels": {"pool": "peer"}},
+    }
+    manifest = write_manifest(mesh.report.root, spec)
+    deploy = ("deploy", manifest, "--request-id", uuid.uuid4())
+    job = session.json(*deploy)
+    assert job["instance"]["worker"] == mesh.worker.node
+    submission = job["job_submission"]
+    assert submission["attempts"] == 1, submission
+    assert submission["state"]["result"]["outcome"]["value"] == 0, submission
+    assert "peer-job-complete" in session.command("logs", job["instance"]["id"])
+    assert session.json(*deploy)["job_submission"] == submission
+    session.command("workload", "rm", "peer-job")
+    wait(lambda: terminal(mesh.worker.root), "the end of the job's VM", 60)
+    mesh.report.check(
+        "a job over libp2p keeps its result, its logs, and its request ID"
+    )
+
+
+class Service:
+    """`peer-web` on one worker, with everything that must keep reaching it."""
+
+    def __init__(self, mesh):
+        self.mesh = mesh
+        self.session = session = mesh.session
+        self.port = unused_port()
+        network = session.json(
+            *("network", "create", "peer-private"),
+            *("--service", "web:8080", "--service", "hidden:8080"),
+        )
+        spec = {
+            "name": "peer-web",
+            "kind": "service",
+            "image": "base",
+            "user": "0:0",
+            "egress": "none",
+            "entrypoint": "/bin/sh",
+            "argv": ["-c", "echo peer-boot; " + PROGRAM],
+            "published_ports": [f"127.0.0.1:{self.port}:8080"],
+            "resources": RESOURCES,
+            "readiness": {
+                "kind": "http",
+                "port": 8080,
+                "path": "/data",
+                "interval_ms": 200,
+                "timeout_ms": 100,
+                "success_threshold": 1,
+                "failure_threshold": 3,
+            },
+            "placement": {"labels": {"pool": "peer"}},
+            "private_network": {
+                "network": network["id"],
+                "provide": ["web:8080", "hidden:8080"],
+            },
+        }
+        session.command("deploy", write_manifest(mesh.report.root, spec), "-d")
+        self.instance = wait(mesh.replica, "the service", 120)
+        assert self.instance["worker"] == mesh.worker.node
+        self.processes = mesh.worker.processes(self.instance)
+        wait(lambda: fetch_ready(self.port) == b"served\n", "the published port", 60)
+        workload = session.json("workload", "inspect", "peer-web")["workload"]["id"]
+        ingress = session.root / "publishers" / workload / "ingress"
+        route = json.loads((ingress / f"{self.instance['attempt']}.json").read_bytes())
+        assert route["ingress"]["kind"] == "libp2p", route
+        assert route["ingress"]["peer"] == mesh.worker.peer, route
+        echoed = session.command("exec", self.instance["id"], "--", "/bin/echo", "hi")
+        assert echoed == "hi\n"
+        assert "peer-boot" in session.command("logs", self.instance["id"])
+        mesh.report.check("a service over libp2p answers, runs commands, and has logs")
+
+        self.copy = PeerCopy(session, mesh.report.root, self.instance)
+        mesh.report.check("a repeated copy over libp2p writes the file once")
+        self.caller = PrivateCaller(session, mesh.client, self.instance)
+        self.caller.lose_readiness()
+        mesh.report.check("a private call crosses workers if its service allows it")
+        self.publish()
+
+    def publish(self):
+        """Serve it also at a service proxy's port."""
+        mesh, self.public = self.mesh, unused_port()
+
+        def carried():
+            seen = mesh.proxy.on("proxy", "relay-status")
+            return seen["bytes_from_clients"] > 0 and seen["bytes_from_workers"] > 0
+
+        wait(carried, "bytes through the attachment proxy")
+        mesh.service_proxy.start(
+            *("proxy", "serve", "--state-dir", mesh.service_proxy.root),
+            *("--service", "peer-web", "--publish", f"127.0.0.1:{self.public}:8080"),
+        )
+        wait(lambda: fetch_ready(self.public) == b"served\n", "the service proxy", 60)
+        mesh.report.check("both proxies carry connections to the worker over libp2p")
+
+    def once(self, name):
+        """A command that leaves a line in the guest at its first run only."""
+        file = f"/tmp/{name}-restart"
+        return (
+            *("exec", self.instance["id"], "--request-id", uuid.uuid4()),
+            *("--", "/bin/sh", "-c", f"echo once >> {file}; cat {file}"),
+        )
+
+    def survives(self, name, restart):
+        """Everything goes on after `restart`, and the peer keeps its identity."""
+        execution = self.once(name)
+        assert self.session.command(*execution) == "once\n"
+        restart()
+        self.verify(execution, name)
+        self.mesh.report.check(
+            f"the service and its callers outlive a restart of the {name}"
+        )
+
+    def verify(self, execution, name):
+        after = f"after the restart of the {name}"
+        wait(
+            lambda: self.session.command(*execution) == "once\n",
+            f"the command's receipt {after}",
+            90,
+        )
+        for port in (self.port, self.public):
+            wait(
+                lambda port=port: fetch_ready(port) == b"served\n",
+                f"{port} {after}",
+                90,
+            )
+        current = wait(self.mesh.replica, f"the service {after}")
+        assert current["id"] == self.instance["id"]
+        assert current["attempt"] == self.instance["attempt"]
+        assert self.mesh.worker.processes(self.instance) == self.processes
+        self.copy.verify()
+        self.caller.verify()
+
+
+def restart_controller(mesh):
+    previous = mesh.controller.status()
+    epoch = mesh.worker.online()["controller_epoch"]
+    mesh.session.stop_daemon()
+    mesh.controller.reconfigure()
+    mesh.session.start()
+    online = wait(mesh.worker.online, "the worker with the restarted controller")
+    assert online["controller_epoch"] > epoch
+    same_peer(previous, mesh.controller.status())
+
+
+def restart(mesh, role):
+    previous = role.status()
+    agent = role.online()["agent"] if role.works else None
+    if role is mesh.relay:
+        role.restart()
+    else:
+        role.stop()
+        role.reconfigure()
+        role.start(*role.argv)
+
+    def renewed():
+        current = role.status()
+        return current if current["generation"] != previous["generation"] else None
+
+    same_peer(previous, wait(renewed, f"the peer runtime of the {role.name}"))
+    if role.works:
+        wait(lambda: role.online()["agent"] != agent, f"the {role.name}")
+    if role is mesh.proxy:
+        wait(mesh.proxy_registered, "the attachment proxy")
+
+
+def same_peer(before, after):
+    assert before["peer"] == after["peer"]
+    assert before["memory_reservation"] == after["memory_reservation"]
+
+
+def replace_peer(mesh, service):
+    """The caller's worker gets another peer identity while its guest reads a
+    stream; the node, its certificate, and the guest stay."""
+    session, role, caller = mesh.session, mesh.client, service.caller
+    old, new = role.peer, mesh.replacement.peer
+    membership = digest(role.root / "membership.json")
+    agent = role.online()["agent"]
+    keys = ("--peer-state-dir", mesh.replacement.root / "peer")
+    caller.open_stream()
+    proof = mesh.report.root / "replacement-proof.json"
+    proof.touch(mode=0o600)
+    proof.write_text(json.dumps(role.on("node", "peer-proof", *keys)))
+    binding = session.json(
+        "cluster", "replace-peer", "--expected", old, "--proof", proof
+    )
+    assert (binding["peer"], binding["node"]) == (new, role.node), binding
+    wait(caller.fenced, "the end of the stream of the old peer", 12)
+    assert role.processes(caller.instance) == caller.processes
+    refusal = "peer has no current enrollment binding"
+    if role.daemon.poll() is None:
+        role.stop()
+    else:
+        assert role.daemon.returncode in FAILURE, role.daemon.returncode
+        assert refusal in role.logs[-1].read_text()
+    assert not role.sockets()
+    try:
+        role.on("node", "probe")
+        raise AssertionError("the old peer still reaches the controller")
+    except RuntimeError as error:
+        assert refusal in str(error), error
+    assert not role.sockets()
+    mesh.report.check("replacing a peer ends its streams and refuses its connections")
+
+    # The proxies know the new peer without an address, so it dials them.
+    config = json.loads(role.config.read_bytes())
+    for proxy in (mesh.proxy, mesh.service_proxy):
+        entry = next(peer for peer in config["peers"] if peer["id"] == proxy.peer)
+        entry["addresses"] = [mesh.path(proxy)]
+    role.config.write_text(json.dumps(config))
+    reservation = role.on("node", "configure-peer", "--config", role.config)
+    activate = ("node", "activate-peer", *keys, "--expected", old)
+    assert role.on(*activate) == role.on(*activate)
+    bound = role.on("node", "bind-peer")
+    assert bound["peer"] == new, bound
+    assert bound["generation"] == binding["generation"], bound
+    assert digest(role.root / "membership.json") == membership
+    renewed = role.on("node", "renew")
+    assert renewed["certificate_sha256"] != bound["certificate_sha256"], renewed
+    rebound = role.on("node", "bind-peer")
+    recovered = recover(mesh, role)
+    assert recovered["certificate_sha256"] != renewed["certificate_sha256"], recovered
+    last = role.on("node", "bind-peer")
+    assert bound["generation"] < rebound["generation"] < last["generation"]
+    assert rebound["peer"] == last["peer"] == new
+    assert renewed["node"] == recovered["node"] == role.node
+    mesh.report.check(
+        "renewal and recovery of the certificate keep the node and its peer"
+    )
+
+    role.peer = new
+    role.start(*role.argv)
+
+    def online():
+        current = role.online()
+        return current if current["agent"] != agent else None
+
+    current = wait(online, "the worker with its new peer identity")
+    assert current["report"]["ingress"]["peer"] == new, current
+    assert current["report"]["peer_network"] == reservation, current
+    caller.verify()
+    service.copy.verify()
+    mesh.report.check("private calls go on over the new peer from the same guest")
+
+
+def recover(mesh, role):
+    """What an operator does for a node whose certificate expired."""
+    request, certificate = (
+        mesh.report.root / f"recovery-{name}.json"
+        for name in ("request", "certificate")
+    )
+    mesh.local(
+        *("node", "recovery-request", "--state-dir", role.root), "--output", request
+    )
+    mesh.session.command(
+        *("cluster", "recover", role.node),
+        *("--request", request, "--output", certificate),
+    )
+    recovery = ("node", "recover", "--certificate", certificate)
+    recovered = role.on(*recovery)
+    assert role.on(*recovery) == recovered
+    return recovered
+
+
+def paths(mesh):
+    """Every node is connected as its configuration says."""
+    for role in (mesh.controller, *mesh.nodes):
+        status = role.status()
+        if role is mesh.controller:
+            networking = mesh.session.json("cluster", "networking")
+        else:
+            kind = "worker" if role.works else "proxy"
+            networking = role.on("node", "networking", "--role", kind)
+        assert networking["local_peer"] == status["peer"] == role.peer, networking
+        assert networking["runtime"]["status"]["peer"] == role.peer, networking
+        targets = [mesh.controller] if role.works else [mesh.worker]
+        if role is mesh.client:
+            targets.append(mesh.worker)
+        for target in targets:
+            found = [c for c in status["connections"] if c["peer"] == target.peer]
+            assert found, f"the {role.name} has no connection to the {target.name}"
+            assert all(path["relayed"] == mesh.relayed for path in found), found
+    mesh.report.check("each connection takes the direct or relayed path it was given")
+    if mesh.relayed:
+        server = mesh.relay.status()["relay_server"]
+        expected = {role.peer for role in (mesh.controller, *mesh.nodes)}
+        assert set(server["reservations"]) == expected, server
+        assert server["limits"]["bytes_per_second"] == 64 * 1024 * 1024, server
+        assert server["limits"]["idle_timeout_ms"] == 60_000, server
+        assert server["active_circuits"] > 0, server
+        assert server["traffic"]["bytes_read"] > 0, server
+        assert server["traffic"]["bytes_written"] > 0, server
+        mesh.report.check("the relay reports its limits, reservations, and traffic")
+
+
+def wind_down(mesh, service):
+    session, caller = mesh.session, service.caller.instance
+    session.command("stop", caller["id"])
+    wait(lambda: terminal(mesh.client.root), "the end of the caller's VM", 60)
+    copy_stopped(session, mesh.report.root, caller)
+    wait(lambda: terminal(mesh.client.root), "the end of the copy's VM", 60)
+    mesh.report.check("a file reaches a stopped guest over libp2p, which stays stopped")
+    session.command("rm", caller["id"])
+    session.command("workload", "rm", "peer-web")
+    wait(lambda: terminal(mesh.worker.root), "the end of the service's VM", 60)
+    mesh.report.check("removing the service ends its VM")
+    if mesh.relayed:
+        mesh.relay.stop()
+        wait(
+            lambda: mesh.proxy.inspect()["active_streams"] > 0,
+            "a control request that waits for the lost relay",
+            12,
+        )
+        mesh.proxy.stop(timeout=4)
+        mesh.report.check("a proxy that lost its relay stops at once")
 
 
 def main():
     parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument("--relay", action="store_true")
     parser.add_argument(
-        "--tcp-control",
-        action="store_true",
-        help="Use TCP control while retaining peer data routes",
-    )
-    parser.add_argument(
-        "--tcp-data",
-        action="store_true",
-        help="Use TCP worker and proxy data ingress independently of control",
-    )
-    parser.add_argument(
-        "--replace-peer",
-        action="store_true",
-        help="replace the private caller worker's peer key during its guest-owned stream",
-    )
-    parser.add_argument(
-        "--files",
-        action="store_true",
-        help="exercise binary guest copy and retained upload receipts",
-    )
-    parser.add_argument(
-        "--private-services",
-        action="store_true",
-        help="exercise private services across two peer-connected workers",
-    )
-    parser.add_argument(
-        "--restart-controller",
-        action="store_true",
-        help="restart the controller during a live service and verify retained identity and execution",
-    )
-    parser.add_argument(
-        "--restart-peers",
-        action="store_true",
-        help="restart the worker, selected proxies, and selected relay during a live service",
-    )
-    parser.add_argument(
-        "--proxy",
-        action="store_true",
-        help="exercise peer attachment and public service proxy roles",
-    )
-    parser.add_argument(
-        "--tcp-proxy",
-        action="store_true",
-        help="exercise explicit TCP attachment ingress with peer control and worker data",
+        "--relay", action="store_true", help="connect the nodes only through a relay"
     )
     args = parser.parse_args()
-    if args.replace_peer and not args.private_services:
-        parser.error("--replace-peer requires --private-services")
-    if args.replace_peer and args.tcp_data:
-        parser.error(
-            "--replace-peer requires peer data to qualify active peer-stream fencing"
-        )
-    if args.tcp_proxy and (not args.proxy or args.relay):
-        parser.error(
-            "--tcp-proxy requires --proxy and cannot combine with blocked direct peer listeners"
-        )
-    original = host_namespace()
-    if not original:
-        argv, env = namespaced(__file__, sys.argv[1:])
-        os.execvpe(argv[0], argv, env)
-    assert original != os.readlink("/proc/self/ns/net")
-    command("ip", "link", "set", "lo", "up")
-    with suite(
-        args,
-        requires=host_capacity,
-        relay_selected=args.relay,
-        control_transport="tcp" if args.tcp_control else "libp2p",
-        data_transport="tcp" if args.tcp_data else "libp2p",
-        proxy_selected=args.proxy,
-        tcp_proxy_selected=args.tcp_proxy or args.tcp_data,
-        controller_restart_selected=args.restart_controller,
-        peer_restarts_selected=args.restart_peers,
-        files_selected=args.files,
-        private_services_selected=args.private_services,
-        peer_replacement_selected=args.replace_peer,
-        scope="One kernel, disposable user and network namespace, confined application evidence. No physical-host containment or internet NAT qualification.",
-    ) as report:
-        root, output = report.root, report.directory
-        started = time.monotonic()
-        limits = ResourceLimits(root)
-
-        @report.defer
-        def resources_used():
-            report["seconds"] = time.monotonic() - started
-            limits.stop()
-            report["resources"] = {
-                "peak_vmm_count": limits.peak_vmm_count,
-                "minimum_disk_free_bytes": limits.minimum_disk_free_bytes,
-            }
-            assert limits.valid(), "native resource budget exceeded"
-
-        report.update(
-            source={
-                str(path.relative_to(REPO)): digest(path)
-                for path in [
-                    REPO / "Cargo.toml",
-                    REPO / "Cargo.lock",
-                    REPO / "justfile",
-                    *sorted(REPO.glob("capsid*/Cargo.toml")),
-                    *sorted(REPO.glob("capsid*/src/**/*.rs")),
-                    *sorted(REPO.glob("capsid*/tests/**/*.rs")),
-                    *sorted(REPO.glob("scripts/*.py")),
-                ]
-            },
-            dependencies={
-                package["name"]: package["version"]
-                for package in tomllib.loads((REPO / "Cargo.lock").read_text())[
-                    "package"
-                ]
-                if package["name"].startswith("libp2p")
-                or package["name"] in ("yamux", "multiaddr", "tokio")
-            },
-            guest_assets=json.loads(args.assets.read_bytes()),
-        )
-        controller, worker, relay = (root / name for name in ("c", "w", "r"))
-        proxy, service_proxy = root / "p", root / "s"
-        roles = {"controller": controller, "worker": worker}
-        worker_roles = {"worker"}
-        if args.private_services:
-            roles["client_worker"] = root / "v"
-            worker_roles.add("client_worker")
-        if args.proxy:
-            roles.update(proxy=proxy, service_proxy=service_proxy)
-        directories = {**roles, "relay": relay}
-        if args.replace_peer:
-            directories["replacement"] = root / "k"
-        for directory in directories.values():
-            directory.mkdir(mode=0o700)
-        environment = {
-            **os.environ,
-            "CAPSID_EGRESS": "none",
-        }
-        session = CliSession(
-            args.capsid,
-            controller,
-            output,
-            args.assets,
-            environment=environment,
-            worker=False,
-        )
-        binary = session.capsid
-        worker_session = SimpleNamespace(root=worker, daemon=None)
-        role_sessions = {"worker": worker_session}
-        observers = [NodeObserver(session), NodeObserver(worker_session)]
-        if args.private_services:
-            role_sessions["client_worker"] = SimpleNamespace(
-                root=roles["client_worker"], daemon=None
-            )
-            observers.append(NodeObserver(role_sessions["client_worker"]))
-        role_nodes = {}
-        files = private = None
-        children = []
-        expected_child_exits = {}
-
-        @report.defer
-        def collect_owned():
-            identities, errors = [], []
-            for observer in observers:
-                try:
-                    identities.extend(observer.stop())
-                except Exception:
-                    identities.extend(list(observer.identities.values()))
-                    errors.append(traceback.format_exc())
-            if errors:
-                report["observer_error"] = "\n".join(errors)
-            forced, live = terminate_owned(identities)
-            sockets = [
-                str(path)
-                for directory in directories.values()
-                for path in (directory / "peer").glob("*.sock")
-            ]
-            report["cleanup"] = {
-                "forced": forced,
-                "live": live,
-                "peer_sockets": sockets,
-                "observed_processes": len(identities),
-                "children": [
-                    {
-                        "pid": child.pid,
-                        "exit_code": child.poll(),
-                        "expected_exit_code": expected_child_exits.get(child, 0),
-                    }
-                    for child in children
-                ],
-            }
-            assert (
-                not errors
-                and not forced
-                and not live
-                and not sockets
-                and all(not process(record) for record in identities)
-                and all(
-                    child.poll() == expected_child_exits.get(child, 0)
-                    for child in children
-                )
-            ), report["cleanup"]
-
-        report.defer(session.stop_daemon)
-
-        @report.defer
-        def stop_children():
-            killed = []
-            for child in reversed(children):
-                if child.poll() is None:
-                    child.send_signal(signal.SIGTERM)
-                    try:
-                        child.wait(timeout=20)
-                    except subprocess.TimeoutExpired:
-                        child.kill()
-                        child.wait(timeout=10)
-                        killed.append(child.pid)
-            assert not killed, f"children ignored SIGTERM: {killed}"
-
-        allocated_ports = set()
-
-        def allocate_port():
-            while True:
-                port = unused_port()
-                if port not in allocated_ports:
-                    allocated_ports.add(port)
-                    return port
-
-        def local(*argv, timeout=60):
-            result = subprocess.run(
-                [str(binary), *map(str, argv)],
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                env=environment,
-            )
-            if result.returncode:
-                raise RuntimeError(result.stderr)
-            return result.stdout
-
-        def run(*argv, timeout=60):
-            return json.loads(local("--json", *argv, timeout=timeout))
-
-        def checked(label):
-            assert limits.valid(), "native resource budget exceeded"
-            report.check(label)
-
-        def start(label, argv):
-            with (output / f"{label}.log").open("wb") as log:
-                child = subprocess.Popen(
-                    [str(binary), *map(str, argv)],
-                    stdin=subprocess.DEVNULL,
-                    stdout=log,
-                    stderr=log,
-                    env=environment,
-                )
-            children.append(child)
-            child.capsid_log = output / f"{label}.log"
-            return child
-
-        def profile(name, peers, port, relays=(), relay_server=None):
-            value = {
-                "network": "capsid-native",
-                "listen": [f"/ip4/127.0.0.1/tcp/{port}"],
-                "advertise": [f"/ip4/127.0.0.1/tcp/{port}"]
-                if relay_server is not None
-                else [],
-                "peers": peers,
-                "protocols": [],
-                "topics": [],
-                "relays": list(relays),
-                "relay_server": relay_server,
-                "limits": {"operation_timeout_ms": 600_000},
-            }
-            path = root / f"{name}.json"
-            path.write_text(json.dumps(value))
-            (output / path.name).write_text(json.dumps(value, indent=2) + "\n")
-            return path
-
-        def permission(peer, addresses=(), management=True):
-            return {
-                "id": peer,
-                "addresses": list(addresses),
-                "protocols": ["capsid-control-v1", "capsid-bulk-v1", "capsid-data-v1"]
-                if management
-                else [],
-                "gossip": False,
-            }
-
-        def online(node, role="worker"):
-            if role_sessions[role].daemon.poll() is not None:
-                raise RuntimeError("worker exited")
-            nodes = session.json("cluster", "nodes")
-            return next(
-                (
-                    item
-                    for item in nodes
-                    if item["id"] == node
-                    and item["availability"] == "online"
-                    and item.get("report", {}).get("ingress", {}).get("kind")
-                    == ("direct" if args.tcp_data else "libp2p")
-                ),
-                None,
-            )
-
-        def running():
-            value = session.json("workload", "inspect", "peer-web")
-            return next(
-                (
-                    item["instance"]
-                    for item in value["replicas"]
-                    if item["instance"]
-                    and item["instance"]["observed"]["kind"] == "running"
-                ),
-                None,
-            )
-
-        @report.defer
-        def failure_peers():
-            if report.passed:
-                return
-            report["failure_peers"] = {}
-            for name, directory in directories.items():
-                if (directory / "peer/peer.sock").exists():
-                    try:
-                        report["failure_peers"][name] = run(
-                            "peer",
-                            "inspect",
-                            "--state-dir",
-                            directory / "peer",
-                            timeout=3,
-                        )
-                    except Exception as error:
-                        report["failure_peers"][name] = {"error": str(error)}
-
-        identities = {
-            name: run("peer", "init", "--state-dir", directory / "peer")["peer"]
-            for name, directory in directories.items()
-        }
-        ports = {name: allocate_port() for name in identities}
-        data_ports = {name: allocate_port() for name in worker_roles}
-        worker_ingress = {
-            name: ["--ingress-endpoint", f"127.0.0.1:{data_ports[name]}"]
-            if args.tcp_data
-            else ["--libp2p-ingress"]
-            for name in worker_roles
-        }
-        addresses = {
-            name: f"/ip4/127.0.0.1/tcp/{ports[name]}/p2p/{peer}"
-            for name, peer in identities.items()
-        }
-        relays = [addresses["relay"]] if args.relay else []
-        profiles = {}
-        if args.relay:
-            blocked_ports = ", ".join(str(ports[name]) for name in roles)
-            relay_names = [*roles, *(["replacement"] if args.replace_peer else [])]
-            relay_profile = profile(
-                "relay",
-                [
-                    permission(identities[name], management=False)
-                    for name in relay_names
-                ],
-                ports["relay"],
-                relay_server={},
-            )
-            relay_child = start(
-                "relay",
-                [
-                    "peer",
-                    "run",
-                    "--state-dir",
-                    relay / "peer",
-                    "--config",
-                    relay_profile,
-                ],
-            )
-            role_sessions["relay"] = SimpleNamespace(root=relay, daemon=relay_child)
-            wait(
-                lambda: run("peer", "inspect", "--state-dir", relay / "peer"),
-                "relay API",
-            )
-            command(
-                "nft",
-                "-f",
-                "-",
-                # Dialed connections may reuse a peer listener's source port.
-                # Block direct SYNs without dropping relay replies to that port.
-                input=f"table inet capsid_peer_native {{\nchain output {{\ntype filter hook output priority 0; policy accept;\nip daddr 127.0.0.1 tcp dport {{ {blocked_ports} }} tcp flags & (syn | ack) == syn counter drop;\n}}\n}}\n",
-            )
-        for name in roles:
-            others = [
-                other
-                for other in roles
-                if other != name
-                and (
-                    name == "controller"
-                    or name in worker_roles
-                    or other == "controller"
-                    or other in worker_roles
-                )
-            ]
-            peers = []
-            for other in others:
-                address = (
-                    f"{addresses['relay']}/p2p-circuit/p2p/{identities[other]}"
-                    if args.relay
-                    else addresses[other]
-                )
-                # One side initiates each pair, including behind the relay.
-                dial = name != "controller" and (
-                    other == "controller"
-                    or name not in worker_roles
-                    or (name == "client_worker" and other == "worker")
-                )
-                peers.append(permission(identities[other], [address] if dial else []))
-            if args.replace_peer and name != "client_worker":
-                peers.append(permission(identities["replacement"], []))
-            if args.relay:
-                peers.append(
-                    permission(
-                        identities["relay"], [addresses["relay"]], management=False
-                    )
-                )
-            profiles[name] = profile(name, peers, ports[name], relays)
-        session.start()
-        endpoint = allocate_port()
-        initialized = session.json(
-            "cluster",
-            "init",
-            "--endpoint",
-            f"127.0.0.1:{endpoint}",
-            "--peer-config",
-            profiles["controller"],
-            "--control-transport",
-            report["control_transport"],
-        )
-        assert initialized["control_transport"] == report["control_transport"]
-        assert initialized["libp2p"] == identities["controller"]
-        report["cluster"] = initialized
-        networking = session.json("cluster", "networking")
-        assert networking["role"] == "controller"
-        assert networking["cluster"] == initialized["id"]
-        assert networking["control_transport"] == report["control_transport"]
-        assert networking["local_peer"] == identities["controller"]
-        assert networking["runtime"]["status"]["peer"] == identities["controller"]
-        report["controller_networking"] = networking
-        with socket.socket() as probe:
-            probe.settimeout(1)
-            assert (
-                probe.connect_ex(("127.0.0.1", endpoint)) == 0
-            ) == args.tcp_control, (
-                "TCP control listener differs from the selected transport"
-            )
-        session.import_image(LAYOUT, "base")
-        checked("trusted source prepared before worker application boot")
-        grant = root / "enrollment.json"
-        session.command("cluster", "token", "--output", grant)
-        node = run(
-            "node",
-            "join",
-            "--state-dir",
-            worker,
-            "--enrollment-file",
-            grant,
-            "--peer-config",
-            profiles["worker"],
-        )["node"]
-        role_nodes["worker"] = node
-        networking = run("node", "networking", "--state-dir", worker)
-        assert networking["node"] == node
-        assert networking["local_peer"] == identities["worker"]
-        assert networking["controller_peer"] == identities["controller"]
-        report["enrolled_worker_networking"] = networking
-        worker_session.daemon = start(
-            "worker",
-            [
-                "worker",
-                "--state-dir",
-                worker,
-                *worker_ingress["worker"],
-                "--guest-assets",
-                args.assets,
-                "--label",
-                "pool=peer",
-            ],
-        )
-        report["worker_report"] = wait(
-            lambda: online(node), "enrolled peer worker online"
-        )
-        reservation = report["worker_report"]["report"]["peer_network"]
-        runtime_reservation = run("peer", "inspect", "--state-dir", worker / "peer")[
-            "status"
-        ]["memory_reservation"]
-        assert reservation == runtime_reservation
-        assert reservation["version"] == 2 and reservation["memory_mib"] >= 64
-        checked("peer networking memory is reserved in the worker capacity report")
-        controller_reservation = run(
-            "peer", "inspect", "--state-dir", controller / "peer"
-        )["status"]["memory_reservation"]
-        report["controller_memory_reservation"] = controller_reservation
-        if args.private_services:
-            grant = root / "client-enrollment.json"
-            session.command("cluster", "token", "--output", grant)
-            client_node = run(
-                "node",
-                "join",
-                "--state-dir",
-                roles["client_worker"],
-                "--enrollment-file",
-                grant,
-                "--peer-config",
-                profiles["client_worker"],
-            )["node"]
-            role_nodes["client_worker"] = client_node
-            role_sessions["client_worker"].daemon = start(
-                "client-worker",
-                [
-                    "worker",
-                    "--state-dir",
-                    roles["client_worker"],
-                    *worker_ingress["client_worker"],
-                    "--guest-assets",
-                    args.assets,
-                    "--label",
-                    "pool=private-client",
-                ],
-            )
-            report["client_worker_report"] = wait(
-                lambda: online(client_node, "client_worker"),
-                "private caller worker online",
-            )
-            private_network = session.json(
-                "network",
-                "create",
-                "peer-private",
-                "--service",
-                "web:8080",
-                "--service",
-                "hidden:8080",
-            )
-            checked(
-                "second peer-connected worker and private service catalogue are ready"
-            )
-        assert not (worker / "outbound-status.json").exists()
-        with socket.socket() as probe:
-            probe.settimeout(1)
-            report["direct_peer_probe_errno"] = probe.connect_ex(
-                ("127.0.0.1", ports["worker"])
-            )
-        assert (report["direct_peer_probe_errno"] != 0) == args.relay
-        checked(
-            f"enrolled {report['control_transport']} control and {report['data_transport']} worker data use their selected routes without outbound relay"
-        )
-        proxy_nodes = {}
-        if args.proxy:
-            for name in ("proxy", "service_proxy"):
-                grant = root / f"{name}-grant.json"
-                session.command(
-                    "cluster", "token", "--role", "proxy", "--output", grant
-                )
-                proxy_nodes[name] = run(
-                    "proxy",
-                    "join",
-                    "--state-dir",
-                    roles[name],
-                    "--enrollment-file",
-                    grant,
-                    "--peer-config",
-                    profiles[name],
-                )["node"]
-            if args.tcp_proxy or args.tcp_data:
-                raw_port = allocate_port()
-                ingress = [
-                    "--listen",
-                    f"127.0.0.1:{raw_port}",
-                    "--advertise",
-                    f"127.0.0.1:{raw_port}",
-                ]
-            else:
-                ingress = ["--libp2p-ingress"]
-            child = start("proxy", ["proxy", "relay", "--state-dir", proxy, *ingress])
-            role_sessions["proxy"] = SimpleNamespace(root=proxy, daemon=child)
-            observers.append(NodeObserver(role_sessions["proxy"]))
-
-            def proxy_ready():
-                if role_sessions["proxy"].daemon.poll() is not None:
-                    raise RuntimeError("peer attachment proxy exited")
-                entries = session.json("cluster", "relays")
-                return next(
-                    (
-                        entry
-                        for entry in entries
-                        if entry["node"] == proxy_nodes["proxy"]
-                        and entry["online"]
-                        and entry["acknowledged_workers"] == len(worker_roles)
-                    ),
-                    None,
-                )
-
-            report["proxy_registration"] = wait(
-                proxy_ready, "peer attachment proxy registration"
-            )
-            if args.tcp_proxy or args.tcp_data:
-                assert report["proxy_registration"]["destination"] == {
-                    "kind": "tcp",
-                    "endpoint": f"127.0.0.1:{raw_port}",
-                }
-            else:
-                assert report["proxy_registration"]["destination"] == {
-                    "kind": "libp2p",
-                    "peer": identities["proxy"],
-                }
-            connection = UnixHTTP(session.socket_path)
-            try:
-                connection.request(
-                    "GET",
-                    f"/v1/peer-data/{node}/{identities['proxy']}",
-                    headers={"connection": "upgrade", "upgrade": "capsid-peer-data-v1"},
-                )
-                response = connection.getresponse()
-                assert response.status == 403, response.read()
-            finally:
-                connection.close()
-            checked(
-                "peer proxy registration and rejection of a different destination NodeId"
-            )
-        job_definition = root / "job.toml"
-        job_definition.write_text(
-            'name = "peer-job"\nkind = "job"\nimage = "base"\n'
-            'user = "0:0"\negress = "none"\nentrypoint = "/bin/sh"\n'
-            'argv = ["-c", "echo peer-job-complete; exit 0"]\n'
-            "[resources]\nvcpus = 1\nmemory_mib = 512\nwritable_mib = 128\n"
-            '[placement.labels]\npool = "peer"\n'
-        )
-        job_request = str(uuid.uuid4())
-        job = session.json(
-            "deploy",
-            job_definition,
-            "--request-id",
-            job_request,
-            timeout=180,
-        )
-        assert job["instance"]["worker"] == node
-        assert job["job_submission"]["attempts"] == 1
-        assert job["job_submission"]["state"]["result"]["outcome"]["value"] == 0
-        assert "peer-job-complete" in session.command("logs", job["instance"]["id"])
-        replayed = session.json("deploy", job_definition, "--request-id", job_request)
-        assert replayed["job_submission"] == job["job_submission"]
-        session.command("workload", "rm", "peer-job")
-        wait(
-            lambda: terminal(worker),
-            "finite peer job termination and collection",
-            timeout=60,
-        )
-        report["finite_job"] = job
-        checked(
-            "finite job preserves exit status, logs, and replay identity over the selected transport"
-        )
-        port = allocate_port()
-        definition = root / "service.toml"
-        definition.write_text(
-            f'name = "peer-web"\nkind = "service"\nimage = "base"\nreplicas = 1\nuser = "0:0"\negress = "none"\nentrypoint = "/bin/sh"\nargv = ["-c", {json.dumps("echo peer-boot; " + PROGRAM)}]\npublished_ports = ["127.0.0.1:{port}:8080"]\n[resources]\nvcpus = 1\nmemory_mib = 512\nwritable_mib = 128\n[readiness]\nkind = "http"\nport = 8080\npath = "/data"\ninterval_ms = 200\ntimeout_ms = 100\nsuccess_threshold = 1\nfailure_threshold = 3\n[placement.labels]\npool = "peer"\n'
-        )
-        if args.private_services:
-            with definition.open("a") as declaration:
-                declaration.write(
-                    f'\n[private_network]\nnetwork = "{private_network["id"]}"\nprovide = ["web:8080", "hidden:8080"]\n'
-                )
-        session.command("deploy", definition, "-d")
-        instance = wait(
-            running, "worker source download and service readiness", timeout=120
-        )
-        assert instance["worker"] == node
-        wait(
-            lambda: fetch_ready(port) == b"served\n",
-            "forwarded peer service response",
-            timeout=60,
-        )
-        checked(
-            "source download, readiness, and guest service forwarding over the selected peer route"
-        )
-        workload = session.json("workload", "inspect", "peer-web")["workload"]["id"]
-        route = json.loads(
-            (
-                controller
-                / "publishers"
-                / workload
-                / "ingress"
-                / f"{instance['attempt']}.json"
-            ).read_bytes()
-        )
-        if args.tcp_data:
-            assert route["ingress"]["kind"] == "direct"
-            assert route["ingress"]["endpoint"] == f"127.0.0.1:{data_ports['worker']}"
-        else:
-            assert route["ingress"]["kind"] == "libp2p"
-            assert route["ingress"]["peer"] == identities["worker"]
-        report["captured_data_route"] = {
-            key: route[key]
-            for key in ("ingress", "node", "workload", "target", "expires_at")
-        }
-        assert "peer-exec" in session.command(
-            "exec", instance["id"], "--", "/bin/echo", "peer-exec"
-        )
-        assert "peer-boot" in session.command("logs", instance["id"])
-        checked("authorized exec and logs over the enrolled peer transport")
-        if args.files:
-            files = PeerCopy(session, root, instance)
-            report["files"] = files.start()
-            checked(
-                "binary peer upload and download preserve receipts, guest edits, and attempt authorization"
-            )
-        if args.private_services:
-            private = PrivateService(
-                session, roles["client_worker"], client_node, private_network, instance
-            )
-            report["private_services"] = private.start()
-            report["private_services"]["readiness"] = private.readiness()
-            checked(
-                "cross-worker private peers enforce service permissions and readiness withdrawal"
-            )
-        if args.proxy:
-
-            def proxy_transferred():
-                value = run("proxy", "relay-status", "--state-dir", proxy)
-                return (
-                    value
-                    if value["bytes_from_clients"] > 0
-                    and value["bytes_from_workers"] > 0
-                    else None
-                )
-
-            report["proxy_traffic"] = wait(
-                proxy_transferred, "delegated peer proxy transfer"
-            )
-            public = allocate_port()
-            child = start(
-                "service-proxy",
-                [
-                    "proxy",
-                    "serve",
-                    "--state-dir",
-                    service_proxy,
-                    "--service",
-                    "peer-web",
-                    "--publish",
-                    f"127.0.0.1:{public}:8080",
-                ],
-            )
-            role_sessions["service_proxy"] = SimpleNamespace(
-                root=service_proxy, daemon=child
-            )
-            observers.append(NodeObserver(role_sessions["service_proxy"]))
-            wait(
-                lambda: fetch_ready(public) == b"served\n",
-                "public service proxy over peer backend",
-                timeout=60,
-            )
-            checked(
-                "delegated peer attachments and public proxy forwarding use enrolled worker peer routes"
-            )
-        if args.restart_controller:
-            snapshot_path = worker / "attempts" / instance["attempt"] / "status.json"
-            before = json.loads(snapshot_path.read_bytes())
-            assert before["runtime"]["kind"] == "running"
-            request = str(uuid.uuid4())
-            execution = [
-                "exec",
-                instance["id"],
-                "--request-id",
-                request,
-                "--",
-                "/bin/sh",
-                "-c",
-                "echo once >> /tmp/peer-controller-restart; cat /tmp/peer-controller-restart",
-            ]
-            assert session.command(*execution).strip() == "once"
-            previous_epoch = online(node)["controller_epoch"]
-            session.stop_daemon()
-            if args.replace_peer:
-                run(
-                    "node",
-                    "configure-peer",
-                    "--state-dir",
-                    controller,
-                    "--config",
-                    profiles["controller"],
-                )
-            session.start()
-            reconnected = wait(
-                lambda: online(node), "worker reconnect after controller restart"
-            )
-            assert reconnected["controller_epoch"] > previous_epoch
-            peer = run("peer", "inspect", "--state-dir", controller / "peer")["status"]
-            assert peer["peer"] == identities["controller"]
-            assert peer["memory_reservation"] == controller_reservation
-            recovered = wait(
-                running, "retained worker service after controller restart"
-            )
-            assert (
-                recovered["id"] == instance["id"]
-                and recovered["attempt"] == instance["attempt"]
-            )
-            after = json.loads(snapshot_path.read_bytes())
-            assert (
-                after["runtime"] == before["runtime"]
-                and after["supervisor"] == before["supervisor"]
-            )
-
-            def replay_execution():
-                try:
-                    return session.command(*execution).strip() == "once"
-                except AssertionError as error:
-                    # Retry the same explicit operation identity while proxy
-                    # routes reacquire their leases in the new controller epoch.
-                    raise RuntimeError(str(error)) from error
-
-            wait(
-                replay_execution, "retained execution receipt after controller restart"
-            )
-            assert (
-                session.command(
-                    "exec", instance["id"], "--", "cat", "/tmp/peer-controller-restart"
-                ).strip()
-                == "once"
-            )
-            if args.proxy:
-                wait(
-                    lambda: fetch_ready(public) == b"served\n",
-                    "proxy route recovery after controller restart",
-                    timeout=60,
-                )
-            report["controller_restart"] = {
-                "previous_epoch": previous_epoch,
-                "current_epoch": reconnected["controller_epoch"],
-                "peer": identities["controller"],
-                "reservation": controller_reservation,
-                "attempt": instance["attempt"],
-                "vmm": after["runtime"],
-                "deduplicated_exec_request": request,
-            }
-            checked(
-                "controller restart preserves peer identity, networking reservation, VM ownership, and execution receipts"
-            )
-            if files:
-                files.verify()
-                checked(
-                    "controller restart preserves the original guest upload receipt and edited bytes"
-                )
-            if private:
-                private.verify()
-                checked(
-                    "controller restart restores cross-worker private routes without replacing either guest"
-                )
-        if args.restart_peers:
-            snapshot_path = worker / "attempts" / instance["attempt"] / "status.json"
-            before = json.loads(snapshot_path.read_bytes())
-            request = str(uuid.uuid4())
-            execution = [
-                "exec",
-                instance["id"],
-                "--request-id",
-                request,
-                "--",
-                "/bin/sh",
-                "-c",
-                "echo once >> /tmp/peer-role-restart; cat /tmp/peer-role-restart",
-            ]
-            assert session.command(*execution).strip() == "once"
-            report["peer_restarts"] = {}
-            names = ["worker"]
-            if args.private_services:
-                names.append("client_worker")
-            if args.proxy:
-                names.extend(["proxy", "service_proxy"])
-            if args.relay:
-                names.append("relay")
-            for name in names:
-                role = role_sessions[name]
-                previous = run("peer", "inspect", "--state-dir", role.root / "peer")[
-                    "status"
-                ]
-                prior_agent = (
-                    online(role_nodes[name], name)["agent"]
-                    if name in worker_roles
-                    else None
-                )
-                child = role.daemon
-                child.send_signal(signal.SIGTERM)
-                assert child.wait(timeout=25) == 0, f"{name} failed graceful shutdown"
-                assert not list((role.root / "peer").glob("*.sock"))
-                if args.replace_peer and name != "relay":
-                    run(
-                        "node",
-                        "configure-peer",
-                        "--state-dir",
-                        role.root,
-                        "--config",
-                        profiles[name],
-                    )
-                role.daemon = start(f"{name}-restart", child.args[1:])
-
-                def new_runtime(role=role, previous=previous):
-                    current = run("peer", "inspect", "--state-dir", role.root / "peer")[
-                        "status"
-                    ]
-                    return (
-                        current
-                        if current["generation"] != previous["generation"]
-                        else None
-                    )
-
-                current = wait(new_runtime, f"{name} peer runtime restart")
-                assert current["peer"] == previous["peer"] == identities[name]
-                assert current["memory_reservation"] == previous["memory_reservation"]
-                if name in worker_roles:
-
-                    def new_agent():
-                        current = online(role_nodes[name], name)
-                        return (
-                            current
-                            if current and current["agent"] != prior_agent
-                            else None
-                        )
-
-                    wait(new_agent, "new worker agent observation after restart")
-                if name == "proxy":
-                    wait(proxy_ready, "attachment proxy registration after restart")
-
-                def replay_execution():
-                    try:
-                        return session.command(*execution).strip() == "once"
-                    except AssertionError as error:
-                        # Only an explicit retry of the same operation identity
-                        # is allowed while the new role reacquires route leases.
-                        raise RuntimeError(str(error)) from error
-
-                wait(
-                    replay_execution,
-                    f"execution receipt after {name} restart",
-                    timeout=90,
-                )
-                wait(
-                    lambda: fetch_ready(port) == b"served\n",
-                    f"service route after {name} restart",
-                    timeout=90,
-                )
-                if args.proxy:
-                    wait(
-                        lambda: fetch_ready(public) == b"served\n",
-                        f"public proxy after {name} restart",
-                        timeout=90,
-                    )
-                recovered = running()
-                assert (
-                    recovered
-                    and recovered["id"] == instance["id"]
-                    and recovered["attempt"] == instance["attempt"]
-                )
-                after = json.loads(snapshot_path.read_bytes())
-                assert (
-                    after["runtime"] == before["runtime"]
-                    and after["supervisor"] == before["supervisor"]
-                )
-                if files:
-                    files.verify()
-                if private:
-                    private.verify()
-                report["peer_restarts"][name] = {
-                    "previous_generation": previous["generation"],
-                    "current_generation": current["generation"],
-                    "peer": current["peer"],
-                    "reservation": current["memory_reservation"],
-                    "attempt": recovered["attempt"],
-                    "vmm": after["runtime"],
-                    "deduplicated_exec_request": request,
-                }
-                checked(
-                    f"{name} restart preserves peer identity, VM ownership, routes, and execution receipt"
-                )
-            assert (
-                session.command(
-                    "exec", instance["id"], "--", "cat", "/tmp/peer-role-restart"
-                ).strip()
-                == "once"
-            )
-        if args.replace_peer:
-            role = role_sessions["client_worker"]
-            old_peer = identities["client_worker"]
-            new_peer = identities["replacement"]
-            membership_sha256 = digest(role.root / "membership.json")
-            prior_agent = online(client_node, "client_worker")["agent"]
-            private.arm_stream()
-            proof = root / "replacement-proof.json"
-            proof.write_text(
-                json.dumps(
-                    run(
-                        "node",
-                        "peer-proof",
-                        "--state-dir",
-                        role.root,
-                        "--peer-state-dir",
-                        directories["replacement"] / "peer",
-                    )
-                )
-            )
-            proof.chmod(0o600)
-            binding = session.json(
-                "cluster", "replace-peer", "--expected", old_peer, "--proof", proof
-            )
-            assert binding["peer"] == new_peer and binding["node"] == client_node
-            changed = time.monotonic()
-            wait(
-                private.stream_fenced,
-                "binding replacement closes the guest-owned private stream and denies another call",
-                timeout=12,
-            )
-            assert private.snapshot()["runtime"] == private.original["runtime"]
-            fenced_seconds = time.monotonic() - changed
-            child = role.daemon
-            if child.poll() is None:
-                fencing_mode = "worker_alive_at_observation"
-                child.send_signal(signal.SIGTERM)
-                assert child.wait(timeout=25) == 0
-            else:
-                fencing_mode = "worker_exit_observed"
-                exited = child.wait(timeout=10)
-                assert exited in FAILURE, exited
-                rejection = (
-                    "capsid: peer has no current enrollment binding"
-                    if args.tcp_control
-                    else "capsid: management peer binding is not authorized"
-                )
-                assert rejection in child.capsid_log.read_text()
-                expected_child_exits[child] = exited
-            assert not list((role.root / "peer").glob("*.sock"))
-            rejected = subprocess.run(
-                [str(binary), "node", "probe", "--state-dir", str(role.root)],
-                capture_output=True,
-                text=True,
-                timeout=20,
-                env=environment,
-            )
-            probe_rejection = (
-                "peer has no enrolled authority"
-                if args.tcp_control
-                else "management peer binding is not authorized"
-            )
-            assert (
-                rejected.returncode in FAILURE
-                and probe_rejection in rejected.stderr.lower()
-            ), rejected.stderr
-            assert not list((role.root / "peer").glob("*.sock"))
-            checked(
-                "binding replacement fences the guest-owned stream and a fresh connection using the retired peer is denied"
-            )
-            replacement_profile = json.loads(profiles["client_worker"].read_bytes())
-            for name in ("proxy", "service_proxy") if args.proxy else ():
-                for entry in replacement_profile["peers"]:
-                    if entry["id"] == identities[name]:
-                        entry["addresses"] = [
-                            f"{addresses['relay']}/p2p-circuit/p2p/{identities[name]}"
-                            if args.relay
-                            else addresses[name]
-                        ]
-            profiles["client_worker"].write_text(json.dumps(replacement_profile))
-            reservation = run(
-                "node",
-                "configure-peer",
-                "--state-dir",
-                role.root,
-                "--config",
-                profiles["client_worker"],
-            )
-            activation_args = [
-                "node",
-                "activate-peer",
-                "--state-dir",
-                role.root,
-                "--peer-state-dir",
-                directories["replacement"] / "peer",
-                "--expected",
-                old_peer,
-            ]
-            activation = run(*activation_args)
-            assert run(*activation_args) == activation
-            bound = run("node", "bind-peer", "--state-dir", role.root)
-            assert (
-                bound["peer"] == new_peer
-                and bound["generation"] == binding["generation"]
-            )
-            assert digest(role.root / "membership.json") == membership_sha256
-            renewed = run("node", "renew", "--state-dir", role.root)
-            assert (
-                renewed["node"] == client_node
-                and renewed["certificate_sha256"] != bound["certificate_sha256"]
-            )
-            renewal_binding = run("node", "bind-peer", "--state-dir", role.root)
-            assert (
-                renewal_binding["peer"] == new_peer
-                and renewal_binding["generation"] > bound["generation"]
-            )
-            recovery_request = root / "replacement-recovery-request.json"
-            recovery_certificate = root / "replacement-recovery-certificate.json"
-            local(
-                "node",
-                "recovery-request",
-                "--state-dir",
-                role.root,
-                "--output",
-                recovery_request,
-            )
-            session.command(
-                "cluster",
-                "recover",
-                client_node,
-                "--request",
-                recovery_request,
-                "--output",
-                recovery_certificate,
-            )
-            recovery_args = [
-                "node",
-                "recover",
-                "--state-dir",
-                role.root,
-                "--certificate",
-                recovery_certificate,
-            ]
-            recovered = run(*recovery_args)
-            assert run(*recovery_args) == recovered
-            assert (
-                recovered["node"] == client_node
-                and recovered["certificate_sha256"] != renewed["certificate_sha256"]
-            )
-            recovered_binding = run("node", "bind-peer", "--state-dir", role.root)
-            assert (
-                recovered_binding["peer"] == new_peer
-                and recovered_binding["generation"] > renewal_binding["generation"]
-            )
-            checked(
-                "ordinary renewal and repeatable operator credential recovery preserve the activated PeerId and node"
-            )
-            identities["client_worker"] = new_peer
-            role.daemon = start("client-worker-replacement", child.args[1:])
-
-            def replacement_online():
-                value = online(client_node, "client_worker")
-                return (
-                    value
-                    if value
-                    and value["agent"] != prior_agent
-                    and value["report"]["ingress"]["peer"] == new_peer
-                    else None
-                )
-
-            current = wait(
-                replacement_online,
-                "replacement worker reconnects with the retained node and new peer",
-            )
-            assert current["report"]["peer_network"] == reservation
-            private.verify()
-            if files:
-                files.verify()
-            report["peer_replacement"] = {
-                "node": client_node,
-                "old_peer": old_peer,
-                "new_peer": new_peer,
-                "activation": activation,
-                "binding": bound,
-                "renewal_binding": renewal_binding,
-                "recovered_binding": recovered_binding,
-                "fenced_before_activation": True,
-                "fencing_mode": fencing_mode,
-                "retired_identity_probe": rejected.stderr.strip()[:512],
-                "fenced_seconds": fenced_seconds,
-                "guest_log": private.stream_log().decode(errors="replace")[-512:],
-                "attempt": private.instance["attempt"],
-                "vmm": private.snapshot()["runtime"],
-                "membership_sha256": membership_sha256,
-                "reservation": reservation,
-            }
-            checked(
-                "peer activation, renewal, and credential recovery restore private calls on the same node and VM"
-            )
-        for name, directory in roles.items():
-            status = run("peer", "inspect", "--state-dir", directory / "peer")
-            report[f"{name}_peer"] = status
-            if name == "controller":
-                networking = session.json("cluster", "networking")
-            else:
-                networking = run(
-                    "node",
-                    "networking",
-                    "--state-dir",
-                    directory,
-                    "--role",
-                    "worker" if name in worker_roles else "proxy",
-                )
-            assert networking["local_peer"] == status["status"]["peer"]
-            assert networking["runtime"]["status"]["peer"] == status["status"]["peer"]
-            report[f"{name}_networking"] = networking
-            target = (
-                "worker"
-                if name == "controller"
-                or name in ("proxy", "service_proxy")
-                and not args.tcp_data
-                else "controller"
-            )
-            paths = [
-                item
-                for item in status["status"]["connections"]
-                if item["peer"] == identities[target]
-            ]
-            if not (args.tcp_control and args.tcp_data):
-                assert paths, f"missing selected peer path for {name}"
-            assert all(item["relayed"] == args.relay for item in paths)
-        if private:
-            status = report["client_worker_peer"]["status"]
-            paths = [
-                item
-                for item in status["connections"]
-                if item["peer"] == identities["worker"]
-            ]
-            if not args.tcp_data:
-                assert paths and all(item["relayed"] == args.relay for item in paths)
-                report["private_services"]["connections"] = paths
-            report["private_services"]["data_transport"] = report["data_transport"]
-        if args.relay:
-            relay_status = run("peer", "inspect", "--state-dir", relay / "peer")
-            server = relay_status["status"]["relay_server"]
-            assert server is not None
-            assert server["limits"]["bytes_per_second"] == 64 * 1024 * 1024
-            assert server["limits"]["idle_timeout_ms"] == 60_000
-            assert set(server["reservations"]) == {identities[name] for name in roles}
-            assert server["active_circuits"] > 0 and server["accepted_circuits"] > 0
-            assert (
-                server["traffic"]["bytes_read"] > 0
-                and server["traffic"]["bytes_written"] > 0
-            )
-            report["relay_server_peer"] = relay_status
-            checked(
-                "relay transit budgets and current reservations are inspectable after role recovery"
-            )
-            report["firewall"] = json.loads(
-                command("nft", "-j", "list", "table", "inet", "capsid_peer_native")
-            )
-        report["worker_resources"] = resources(worker_session.daemon.pid)
-        if private:
-            private.stop()
-            wait(
-                lambda: terminal(roles["client_worker"]),
-                "private caller VM termination and collection",
-                timeout=60,
-            )
-            checked(
-                "private caller and cross-worker routes terminate without guest replacement"
-            )
-            if files:
-                report["stopped_files"] = stopped_copy(session, root, private.instance)
-                wait(
-                    lambda: terminal(roles["client_worker"]),
-                    "stopped-copy helper termination",
-                    timeout=60,
-                )
-                checked(
-                    "stopped peer upload and download use a collected helper and preserve stopped intent"
-                )
-            private.remove()
-        session.command("workload", "rm", "peer-web")
-        wait(
-            lambda: terminal(worker), "worker VM termination and collection", timeout=60
-        )
-        checked("service withdrawal and actual worker termination")
-        if args.relay and args.proxy and args.replace_peer:
-            relay_child = role_sessions["relay"].daemon
-            relay_child.send_signal(signal.SIGTERM)
-            assert relay_child.wait(timeout=10) == 0
-
-            def pending_proxy_control():
-                value = run("peer", "inspect", "--state-dir", proxy / "peer")
-                return value if value["active_streams"] > 0 else None
-
-            control_probe = {}
-            if args.tcp_control:
-                probing = time.monotonic()
-                member = run("proxy", "probe", "--state-dir", proxy)
-                control_probe = {
-                    "node": member["node"],
-                    "seconds": time.monotonic() - probing,
-                }
-                assert control_probe["node"] == proxy_nodes["proxy"]
-                assert control_probe["seconds"] < 4
-                pending_control = run("peer", "inspect", "--state-dir", proxy / "peer")
-            else:
-                pending_control = wait(
-                    pending_proxy_control,
-                    "proxy control request pending after relay loss",
-                    timeout=12,
-                )
-            proxy_child = role_sessions["proxy"].daemon
-            stopping = time.monotonic()
-            proxy_child.send_signal(signal.SIGTERM)
-            assert proxy_child.wait(timeout=4) == 0
-            assert not list((proxy / "peer").glob("*.sock"))
-            report["proxy_shutdown_after_relay_loss"] = {
-                "seconds": time.monotonic() - stopping,
-                "pending": pending_control["active_streams"],
-                "peer_sockets_removed": True,
-                "control_transport": report["control_transport"],
-                "control_probe": control_probe,
-            }
-            checked(
-                "TCP control remains usable after relay loss and proxy shutdown collects private sockets"
-                if args.tcp_control
-                else "attachment proxy cancellation collects a pending control request and private sockets after relay loss"
-            )
-        assert all(
-            digest(REPO / name) == expected
-            for name, expected in report["source"].items()
-        ), "source changed during the workflow"
+    reenter_namespace()
+    # It keeps several guest images and the transfers of them.
+    with suite(args, free_disk_gib=20, relayed=args.relay) as report:
+        command("ip", "link", "set", "lo", "up")
+        mesh = Mesh(args, report)
+        mesh.configure()
+        bring_up(mesh)
+        job(mesh)
+        service = Service(mesh)
+        service.survives("controller", lambda: restart_controller(mesh))
+        for role in (*mesh.nodes, *([mesh.relay] if mesh.relayed else [])):
+            service.survives(role.name, lambda role=role: restart(mesh, role))
+        replace_peer(mesh, service)
+        paths(mesh)
+        wind_down(mesh, service)
         report.succeed()
 
 

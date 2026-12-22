@@ -98,7 +98,7 @@ HOST = [
     ("ha", "cluster", "test_ha.py", []),
     ("scale", "cluster", "test_scale.py", []),
     ("p2p-network", "cluster", "test_p2p.py", []),
-    ("p2p-capsid-proxy", "cluster", "test_p2p_capsid.py", ["--proxy", "--files"]),
+    ("p2p-capsid", "cluster", "test_p2p_capsid.py", []),
     ("p2p-capsid-relay", "cluster", "test_p2p_capsid.py", ["--relay"]),
     ("autoscale", "cluster", "test_autoscale.py", []),
     ("edge", "cluster", "test_edge.py", []),

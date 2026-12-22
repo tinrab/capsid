@@ -9,21 +9,19 @@ import threading
 from acceptance_arguments import WORKSPACE, suite_parser
 from acceptance_process import wait_until
 from acceptance_suite import suite
+from guest_channel import connect, receive, send
 from guest_images import digest
 from guest_vm import Guest, launch, stop_guest
 from workspace_guest import (
     DATA_PORT,
     VERSION,
     GuestStream,
-    connect,
     constant,
     execute,
     grant,
     identity,
     quota_disk,
-    receive,
     rpc,
-    send,
     storage_guest,
 )
 
@@ -68,7 +66,7 @@ class ClientRoute:
                         "attachment": value["attachment"],
                     }, request
                     assert value["attempt"] == self.client.id
-                    with connect(self.storage, DATA_PORT) as server:
+                    with connect(self.storage.root, DATA_PORT) as server:
                         send(
                             server,
                             {

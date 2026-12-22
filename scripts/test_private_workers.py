@@ -5,7 +5,6 @@ import concurrent.futures
 import json
 import socket
 import ssl
-import struct
 import time
 import uuid
 
@@ -15,15 +14,13 @@ from acceptance_http import unused_port
 from acceptance_network import (
     Namespace,
     command,
-    exact,
-    frame,
     links,
-    receive,
     reenter_namespace,
 )
 from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import Cluster
+from guest_channel import connect, forward, receive, send
 from guest_images import PROTOCOL_VERSION
 from manifest import write_manifest
 from private_fixture import PROBE, ROW, PrivateGuests
@@ -97,28 +94,13 @@ class Lab:
         The request goes over the guest's vsock, so it arrives also while no
         controller runs."""
         attempt = self.api["attempt"]
-        path = self.workers[0].root / "attempts" / attempt / "vm/vsock.sock"
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
-            stream.settimeout(10)
-            stream.connect(str(path))
-            stream.sendall(b"CONNECT 1026\n")
-            line = bytearray()
-            while not line.endswith(b"\n"):
-                line.extend(exact(stream, 1))
-            assert line.startswith(b"OK "), line
+        directory = self.workers[0].root / "attempts" / attempt / "vm"
+        with connect(directory, 1026, timeout=10) as stream:
             target = {"version": PROTOCOL_VERSION, "attempt": attempt, "port": 8080}
-            frame(stream, target)
+            send(stream, target)
             assert receive(stream)["accepted"]
             request = b"GET /query HTTP/1.1\r\nHost: api\r\nConnection: close\r\n\r\n"
-            stream.sendall(
-                struct.pack("!I", len(request)) + request + struct.pack("!I", 0)
-            )
-            response = bytearray()
-            while size := struct.unpack("!I", exact(stream, 4))[0]:
-                assert size <= 16384
-                response.extend(exact(stream, size))
-            stream.sendall(b"DONE")
-            assert exact(stream, 4) == b"DONE"
+            response = forward(stream, request)
             header, body = response.split(b"\r\n\r\n", 1)
             return int(header.split(b" ")[1]), body.decode()
 
@@ -145,7 +127,7 @@ class Lab:
                 socket.create_connection((ADDRESSES[1], self.ingress), 5) as raw,
                 self.contexts[index].wrap_socket(raw, server_hostname=name) as stream,
             ):
-                frame(stream, body)
+                send(stream, body)
                 return receive(stream)["accepted"]
         except OSError:
             return False

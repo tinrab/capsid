@@ -6,7 +6,6 @@ import http.client
 import json
 import socket
 import ssl
-import struct
 import subprocess
 import time
 import uuid
@@ -21,6 +20,7 @@ from acceptance_suite import suite
 from certificate_fixture import openssl
 from cli_session import CliSession
 from cluster_fixture import Cluster
+from guest_channel import forward, receive_data, send_data
 from service_programs import SERVER
 
 
@@ -135,15 +135,6 @@ def main():
                 server_hostname=f"worker-{config['node']}.capsid.invalid",
             )
 
-        def exact(stream, count):
-            chunks = bytearray()
-            while len(chunks) < count:
-                part = stream.recv(count - len(chunks))
-                if not part:
-                    raise EOFError("framed ingress stream ended")
-                chunks.extend(part)
-            return bytes(chunks)
-
         def is_open(stream):
             # A session ticket makes the socket readable too, so only a read
             # through TLS tells whether the peer closed it.
@@ -157,36 +148,20 @@ def main():
             finally:
                 stream.settimeout(3)
 
-        def send_data(stream, data):
-            assert len(data) <= 16384
-            stream.sendall(struct.pack(">I", len(data)) + data)
-
-        def read_data(stream):
-            count = struct.unpack(">I", exact(stream, 4))[0]
-            assert count <= 16384, "oversized guest TCP data frame"
-            return exact(stream, count) if count else b""
-
         def direct_request(config):
             stream = direct(config, config["ports"]["8080"])
             try:
-                send_data(
+                return forward(
                     stream,
                     b"GET /data HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
                 )
-                send_data(stream, b"")
-                response = bytearray()
-                while data := read_data(stream):
-                    response.extend(data)
-                stream.sendall(b"DONE")
-                assert exact(stream, 4) == b"DONE"
-                return bytes(response)
             finally:
                 stream.close()
 
         def direct_ready(config):
             try:
                 return b"200" in direct_request(config)[:64]
-            except (ssl.SSLError, ConnectionError, EOFError):
+            except (ssl.SSLError, ConnectionError):
                 return False
 
         def reject(config, credential):
@@ -197,10 +172,10 @@ def main():
                     stream,
                     b"GET /data HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
                 )
-                assert read_data(stream) == b"", (
+                assert receive_data(stream) == b"", (
                     "unauthorized ingress returned application data"
                 )
-            except (ssl.SSLError, ConnectionError, EOFError):
+            except (ssl.SSLError, ConnectionError):
                 pass
             finally:
                 if stream is not None:
@@ -410,7 +385,7 @@ def main():
             held[-1],
             b"GET /data HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
         )
-        assert b"200" in read_data(held[-1])[:64]
+        assert b"200" in receive_data(held[-1])[:64]
         close_all(streams)
         session.wait(lambda: direct_ready(config), timeout=10)
         report.check(
@@ -426,12 +401,12 @@ def main():
         received = bytearray()
         deadline = time.monotonic() + 7
         while time.monotonic() < deadline:
-            data = read_data(stream)
+            data = receive_data(stream)
             assert data, "admitted stream ended during certificate refresh window"
             received.extend(data)
         assert b"tick\n" in received, bytes(received[:512])
         reject(config, short)
-        assert b"tick\n" in read_data(stream)
+        assert b"tick\n" in receive_data(stream)
         close_all(streams)
         report.check(
             "an admitted stream survives its admission certificate expiry while new channels are rejected"

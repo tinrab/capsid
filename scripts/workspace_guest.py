@@ -1,17 +1,16 @@
 """The guest storage service over vsock: protocol constants, RPCs, routes, and the storage guest."""
 
 import base64
-import json
 import select
-import socket
 import struct
 import subprocess
 import threading
 import uuid
 
 from acceptance_process import wait_until
+from guest_channel import connect, exact, receive, send
 from guest_images import make_disk, rust_constant
-from guest_vm import Guest, exact, launch
+from guest_vm import Guest, launch
 
 
 def execute(guest, command, *, success=True):
@@ -38,34 +37,6 @@ DATA_PORT = constant("ports.rs", "WORKSPACE_DATA")
 
 def identity():
     return str(uuid.uuid4())
-
-
-def connect(guest, port):
-    stream = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    try:
-        stream.settimeout(3)
-        stream.connect(str(guest.root / "vsock.sock"))
-        stream.sendall(f"CONNECT {port}\n".encode())
-        reply = bytearray()
-        while not reply.endswith(b"\n") and len(reply) < 64:
-            reply.extend(exact(stream, 1))
-        assert reply.startswith(b"OK "), reply
-        return stream
-    except BaseException:
-        stream.close()
-        raise
-
-
-def send(stream, value):
-    payload = json.dumps(value).encode()
-    assert len(payload) <= 65536
-    stream.sendall(struct.pack(">I", len(payload)) + payload)
-
-
-def receive(stream):
-    length = struct.unpack(">I", exact(stream, 4))[0]
-    assert 0 < length <= 65536
-    return json.loads(exact(stream, length))
 
 
 class GuestStream:
@@ -137,7 +108,7 @@ class GuestStream:
 
 
 def rpc(storage, action, *, lose_response=False, error=False):
-    with connect(storage, CONTROL_PORT) as stream:
+    with connect(storage.root, CONTROL_PORT) as stream:
         send(
             stream,
             {"version": VERSION, "storage_attempt": storage.id, "action": action},
@@ -175,7 +146,7 @@ class Route:
                     pass
             else:
                 return
-            with client, connect(self.storage, DATA_PORT) as server:
+            with client, connect(self.storage.root, DATA_PORT) as server:
                 send(
                     server,
                     {
