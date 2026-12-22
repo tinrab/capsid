@@ -11,18 +11,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::ErrorReport;
+use capsid_core::{ErrorReport, named_enum};
 use capsid_guest::{Error, Result, boot};
 use capsid_protocol::{
     AttemptId, ExitOutcome, MAX_USER_BYTES, WorkspaceGrantId, path, reason,
     workspace::{self, Mount, MountState, MountStatus},
 };
-use clap::ValueEnum;
 use rustix::{
     io::Errno,
     mount::{UnmountFlags, unmount},
     process::{Pid, Signal, getppid, kill_process_group, test_kill_process_group},
 };
+use serde::{Deserialize, Serialize};
 
 pub(crate) use client::{ClientArguments, run as run_client};
 
@@ -69,18 +69,11 @@ pub(crate) struct Mounts {
     entries: BTreeMap<WorkspaceGrantId, Entry>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub(crate) enum CleanupMode {
-    Graceful,
-    Force,
-}
-
-impl CleanupMode {
-    fn argument(self) -> &'static str {
-        match self {
-            Self::Graceful => "graceful",
-            Self::Force => "force",
-        }
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub(crate) enum CleanupMode {
+        Graceful = "graceful",
+        Force = "force",
     }
 }
 
@@ -88,7 +81,6 @@ impl CleanupMode {
 pub(crate) struct CleanupArguments {
     path: String,
 
-    #[arg(value_enum)]
     mode: CleanupMode,
 }
 
@@ -361,7 +353,7 @@ impl Mounts {
                     match entry
                         .target
                         .as_ref()
-                        .ok_or_else(|| Error::not_found("workspace target ownership missing"))?
+                        .ok_or_else(|| Error::internal("workspace target ownership missing"))?
                         .install(&entry.staging)
                     {
                         Ok(()) => {
@@ -465,7 +457,7 @@ impl Entry {
             let path = if self.installed {
                 self.target
                     .as_ref()
-                    .ok_or_else(|| Error::not_found("workspace target ownership missing"))?
+                    .ok_or_else(|| Error::internal("workspace target ownership missing"))?
                     .cleanup_path()
             } else {
                 self.staging.clone()
@@ -478,7 +470,7 @@ impl Entry {
             let child = Command::new(AGENT)
                 .arg("workspace-cleanup")
                 .arg(path)
-                .arg(mode.argument())
+                .arg(mode.as_str())
                 .env_clear()
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())

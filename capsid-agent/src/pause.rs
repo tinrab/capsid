@@ -11,7 +11,7 @@ use crate::conversion::to_i32;
 
 const PAUSE_TIMEOUT: Duration = Duration::from_secs(2);
 
-const PAUSE_POLL: Duration = Duration::from_millis(5);
+const PAUSE_INTERVAL: Duration = Duration::from_millis(5);
 
 const MAX_STOPPED: usize = 4096;
 
@@ -25,7 +25,7 @@ pub(crate) struct Pause {
 impl Pause {
     // Stops every guest process but PID 1, the agent itself.
     pub(crate) fn stop_all(&mut self) -> Result<()> {
-        poll_until(PAUSE_TIMEOUT, PAUSE_POLL, || self.stop_moving())?
+        poll_until(PAUSE_TIMEOUT, PAUSE_INTERVAL, || self.stop_moving())?
             .ok_or_else(|| Error::timed_out("guest process quiescence timed out"))
     }
 

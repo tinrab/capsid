@@ -9,7 +9,11 @@ use std::{
     thread,
 };
 
-use capsid_core::{len_u64, sync::lock};
+use capsid_core::{
+    len_u64,
+    sync::lock,
+    units::{KIB, bytes_usize},
+};
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
     ExecState, ExitOutcome, GuestResult, LOG_RETENTION_BYTES, MAX_EXEC_OUTPUT, MAX_LOG_CHUNK,
@@ -37,7 +41,7 @@ pub(crate) fn to_signal(number: i32) -> Result<Signal> {
     Signal::from_named_raw(number).ok_or_else(|| Error::invalid(format!("unknown signal {number}")))
 }
 
-const CAPTURE_BUFFER_BYTES: usize = 4096;
+const CAPTURE_BUFFER_BYTES: usize = bytes_usize(4 * KIB);
 
 const PATH: &str = "/bin:/usr/bin";
 

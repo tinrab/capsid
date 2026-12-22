@@ -6,7 +6,12 @@ use std::{
     time::Duration,
 };
 
-use capsid_guest::{Error, Result, boot, files::nonblocking, transport::Transport};
+use capsid_core::units::{KIB, bytes_usize};
+use capsid_guest::{
+    Error, Result, boot,
+    files::{nonblocking, not_ready},
+    transport::Transport,
+};
 use capsid_protocol::{
     AttemptId, VERSION, WorkspaceAttachmentId, WorkspaceGrantId,
     ports::WORKSPACE_CLIENT,
@@ -22,7 +27,7 @@ use rustix::{
 
 use crate::workspaces::{CLIENT, SESSIONS};
 
-const BUFFER_BYTES: usize = 16 * 1024;
+const BUFFER_BYTES: usize = bytes_usize(16 * KIB);
 
 const ADMISSION_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -163,14 +168,7 @@ impl Pending {
                 self.bytes.extend_from_slice(&buffer[..length]);
                 Ok(())
             }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                ) =>
-            {
-                Ok(())
-            }
+            Err(error) if not_ready(&error) => Ok(()),
             Err(error) => Err(error.into()),
         }
     }
@@ -189,14 +187,7 @@ impl Pending {
                 }
                 Ok(())
             }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                ) =>
-            {
-                Ok(())
-            }
+            Err(error) if not_ready(&error) => Ok(()),
             Err(error) => Err(error.into()),
         }
     }
@@ -229,8 +220,9 @@ fn pump(stream: &UnixStream, input: &fs::File, output: &fs::File, child: &mut Ch
             PollFd::new(input, events(false, !to_client.bytes.is_empty())),
             PollFd::new(output, events(to_storage.bytes.is_empty(), false)),
         ];
-        let timeout = Timespec::try_from(POLL_INTERVAL)
-            .map_err(|_| Error::invalid("invalid workspace poll interval"))?;
+        let timeout = Timespec::try_from(POLL_INTERVAL).map_err(|error| {
+            Error::internal("invalid workspace poll interval").with_source(error)
+        })?;
         event::poll(&mut poll, Some(&timeout))?;
         if poll.iter().any(|fd| {
             fd.revents()

@@ -9,10 +9,10 @@ use std::{
     process::{Command, ExitCode},
 };
 
-use capsid_core::ErrorReport;
+use capsid_core::{ErrorReport, named_enum};
 use capsid_guest::{Error, Result, boot};
 use capsid_protocol::{AttemptId, workspace::is_storage_uid};
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Parser, Subcommand};
 use nix::{
     sched::{CloneFlags, unshare},
     sys::signal::SigSet,
@@ -26,6 +26,7 @@ use rustix::{
     stdio::dup2_stdin,
     thread::{set_thread_gid, set_thread_groups, set_thread_uid},
 };
+use serde::{Deserialize, Serialize};
 
 const SFTP_SERVER: &str = "/bin/sftp-server";
 
@@ -60,24 +61,16 @@ struct SessionArguments {
 
     uid: u32,
 
-    #[arg(value_enum)]
     role: Role,
 
     parent: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub(crate) enum Role {
-    Reader,
-    Writer,
-}
-
-impl Role {
-    pub(crate) fn argument(self) -> &'static str {
-        match self {
-            Self::Reader => "reader",
-            Self::Writer => "writer",
-        }
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub(crate) enum Role {
+        Reader = "reader",
+        Writer = "writer",
     }
 }
 
@@ -172,18 +165,6 @@ fn main() -> ExitCode {
         Err(error) => {
             eprintln!("capsid-workspace: {}", error.report());
             ExitCode::FAILURE
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_role_arguments_parse_back_to_the_same_role() {
-        for role in [Role::Reader, Role::Writer] {
-            assert_eq!(Role::from_str(role.argument(), false), Ok(role));
         }
     }
 }

@@ -9,10 +9,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::{ErrorReport, len_u64, sync::lock};
-use capsid_guest::{Error, Result, Server, files::nonblocking, transport::Transport};
+use capsid_core::{len_u64, sync::lock};
+use capsid_guest::{
+    Error, Result, Server,
+    files::{nonblocking, not_ready},
+    transport::Transport,
+};
 use capsid_protocol::{
-    AttemptId, ExitOutcome, FrameDecoder, ports, read_frame,
+    AttemptId, ExitOutcome, FrameDecoder, ports, read_frame, reason,
     session::{Attach, BUFFER_BYTES, CHUNK, Event, Input, Options, Rejection, Size},
     write_frame,
 };
@@ -32,11 +36,14 @@ use crate::{
     process::{Confinement, LaunchContext, command, to_signal},
 };
 
-const INITIAL_ATTACHMENT: Duration = Duration::from_secs(30);
+const ATTACHMENT_TIMEOUT: Duration = Duration::from_secs(30);
 
-const ATTACHMENT_POLL: Duration = Duration::from_millis(10);
+const ATTACHMENT_INTERVAL: Duration = Duration::from_millis(10);
 
 const MAX_OUTPUT_CHUNKS: usize = 64;
+
+// An attachment reads no further input while this many signals wait.
+const MAX_QUEUED_SIGNALS: usize = 16;
 
 const MAX_READS_PER_TICK: usize = 16;
 
@@ -63,9 +70,15 @@ impl Registry {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stream {
+    Stdout,
+    Stderr,
+}
+
 struct Chunk {
     offset: u64,
-    stderr: bool,
+    stream: Stream,
     bytes: Vec<u8>,
 }
 
@@ -98,7 +111,7 @@ impl State {
         Self {
             options,
             attached: false,
-            initial_attachment_deadline: Some(Instant::now() + INITIAL_ATTACHMENT),
+            initial_attachment_deadline: Some(Instant::now() + ATTACHMENT_TIMEOUT),
             sent: 0,
             output: VecDeque::new(),
             retained: 0,
@@ -155,7 +168,7 @@ impl State {
         true
     }
 
-    fn append(&mut self, bytes: &[u8], stderr: bool) -> Result<()> {
+    fn append(&mut self, bytes: &[u8], stream: Stream) -> Result<()> {
         let offset = self.next;
         self.next = self
             .next
@@ -163,12 +176,12 @@ impl State {
             .ok_or_else(|| Error::conflict("session output offset exhausted"))?;
         self.output.push_back(Chunk {
             offset,
-            stderr,
+            stream,
             bytes: bytes.to_vec(),
         });
         self.retained += bytes.len();
         // Bound metadata too, even for alternating one-byte stdout/stderr reads.
-        while self.retained > BUFFER_BYTES || self.output.len() > 64 {
+        while self.retained > BUFFER_BYTES || self.output.len() > MAX_OUTPUT_CHUNKS {
             if let Some(old) = self.output.pop_front() {
                 self.retained -= old.bytes.len();
             }
@@ -187,7 +200,7 @@ impl State {
                 let start = to_usize(offset - chunk.offset, "session output offset")?;
                 return Ok(Some(Event::Data {
                     offset,
-                    stderr: chunk.stderr,
+                    stderr: chunk.stream == Stream::Stderr,
                     bytes: chunk.bytes[start..].to_vec(),
                 }));
             }
@@ -209,7 +222,7 @@ pub(crate) struct Session {
     pub pid: Pid,
     state: Arc<Mutex<State>>,
     input: Option<File>,
-    output: Vec<(File, bool)>,
+    output: Vec<(File, Stream)>,
 }
 
 impl Session {
@@ -252,7 +265,7 @@ impl Session {
         }
 
         if let Some(error) = failed {
-            state.failure = Some(format!("command I/O failed: {}", error.report()));
+            state.failure = Some(format!("command I/O failed: {}", reason::of(&error)));
         }
     }
 }
@@ -262,7 +275,7 @@ fn deliver_controls(state: &mut State, master: Option<&File>, leader: Pid) {
         && let Some(master) = master
         && let Err(error) = termios::tcsetwinsize(master, winsize(size))
     {
-        state.failure = Some(format!("terminal resize failed: {}", error.report()));
+        state.failure = Some(format!("terminal resize failed: {}", reason::of(&error)));
     }
 
     let tty = state.options.tty;
@@ -292,18 +305,14 @@ fn write_input(state: &mut State, input: &mut Option<File>) {
         Ok(count) => {
             state.input.drain(..count);
         }
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-            ) => {}
+        Err(error) if not_ready(&error) => {}
         // The command closed its input or its terminal hung up.
         Err(error) if matches!(Errno::from_io_error(&error), Some(Errno::IO | Errno::PIPE)) => {
             state.input.clear();
             state.eof = true;
         }
         Err(error) => {
-            state.failure = Some(format!("command input failed: {}", error.report()));
+            state.failure = Some(format!("command input failed: {}", reason::of(&error)));
             state.input.clear();
             state.eof = true;
             input.take();
@@ -311,10 +320,10 @@ fn write_input(state: &mut State, input: &mut Option<File>) {
     }
 }
 
-fn read_output(state: &mut State, outputs: &mut Vec<(File, bool)>) -> Option<Error> {
+fn read_output(state: &mut State, outputs: &mut Vec<(File, Stream)>) -> Option<Error> {
     let mut bytes = [0; CHUNK];
     let mut failed = None;
-    outputs.retain_mut(|(output, stderr)| {
+    outputs.retain_mut(|(output, stream)| {
         // Bounded work per command keeps management and other sessions responsive.
         for _ in 0..MAX_READS_PER_TICK {
             if !state.capture_available() {
@@ -323,7 +332,7 @@ fn read_output(state: &mut State, outputs: &mut Vec<(File, bool)>) -> Option<Err
             match output.read(&mut bytes) {
                 Ok(0) => return false,
                 Ok(count) => {
-                    if let Err(error) = state.append(&bytes[..count], *stderr) {
+                    if let Err(error) = state.append(&bytes[..count], *stream) {
                         failed = Some(error);
                         return false;
                     }
@@ -416,7 +425,7 @@ pub(crate) fn spawn(
     })
 }
 
-type Streams = (Option<File>, Vec<(File, bool)>);
+type Streams = (Option<File>, Vec<(File, Stream)>);
 
 fn terminal_streams(
     command: &mut Command,
@@ -462,7 +471,7 @@ fn terminal_streams(
         .stdin(Stdio::from(slave.try_clone()?))
         .stdout(Stdio::from(slave.try_clone()?))
         .stderr(Stdio::from(slave));
-    Ok((Some(master.try_clone()?), vec![(master, false)]))
+    Ok((Some(master.try_clone()?), vec![(master, Stream::Stdout)]))
 }
 
 fn pipe_streams(command: &mut Command, options: Options) -> Result<Streams> {
@@ -482,8 +491,8 @@ fn pipe_streams(command: &mut Command, options: Options) -> Result<Streams> {
     Ok((
         input,
         vec![
-            (File::from(stdout_read), false),
-            (File::from(stderr_read), true),
+            (File::from(stdout_read), Stream::Stdout),
+            (File::from(stderr_read), Stream::Stderr),
         ],
     ))
 }
@@ -527,7 +536,7 @@ fn attach(
         // Leave bytes in the transport when the command cannot accept more input.
         let can_read = {
             let state = lock(&state);
-            state.input.len() <= BUFFER_BYTES - CHUNK && state.signals.len() < 16
+            state.input.len() <= BUFFER_BYTES - CHUNK && state.signals.len() < MAX_QUEUED_SIGNALS
         };
         if can_read && let Some(input) = decoder.read::<Input>(&mut socket)? {
             progress = true;
@@ -556,16 +565,12 @@ fn attach(
                         pending = None;
                     }
                 }
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                    ) => {}
+                Err(error) if not_ready(&error) => {}
                 Err(error) => return Err(error.into()),
             }
         }
         if !progress {
-            thread::sleep(ATTACHMENT_POLL);
+            thread::sleep(ATTACHMENT_INTERVAL);
         }
     }
     Ok(())
@@ -676,7 +681,12 @@ mod tests {
     fn test_tiny_output_bounds_metadata_and_backpressure_preserves_unsent_bytes() -> Result<()> {
         let mut state = empty_state();
         for index in 0..100_000 {
-            state.append(b"x", index % 2 == 0)?;
+            let stream = if index % 2 == 0 {
+                Stream::Stderr
+            } else {
+                Stream::Stdout
+            };
+            state.append(b"x", stream)?;
         }
         assert_eq!((state.output.len(), state.retained), (64, 64));
         assert!(matches!(

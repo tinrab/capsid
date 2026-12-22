@@ -6,7 +6,10 @@ use std::{
     path::Path,
 };
 
-use capsid_core::{IgnoreNotFound, files, len_u64};
+use capsid_core::{
+    IgnoreNotFound, files, len_u64,
+    units::{KIB, MIB},
+};
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
     AttemptId, WORKSPACE_JOURNAL, WorkspaceGrantId, WorkspaceId, read_bounded,
@@ -19,13 +22,13 @@ use rustix::fs::OFlags;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-const MAX_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_BYTES: u64 = 16 * MIB;
 
-const METADATA_BYTES: u64 = 4 * 1024 * 1024;
+const METADATA_BYTES: u64 = 4 * MIB;
 
 const METADATA_INODES: u64 = 16;
 
-pub(crate) const BYTES_PER_INODE: u64 = 16384;
+pub(crate) const BYTES_PER_INODE: u64 = 16 * KIB;
 
 // Reservations may claim seven tenths of the filesystem, leaving the rest for
 // ext4 metadata and the service's own files.
@@ -130,7 +133,7 @@ impl Journal {
                     .get(&grant.spec.workspace)
                     .is_some_and(|workspace| workspace.state == StorageState::Ready)
                 {
-                    return Err(Error::not_found("live grant lacks ready workspace"));
+                    return Err(Error::corrupt("live grant lacks ready workspace"));
                 }
                 if grant.spec.access == Access::ReadWrite && !writers.insert(&grant.spec.workspace)
                 {
@@ -360,7 +363,7 @@ impl Journal {
         let item = self
             .workspaces
             .get_mut(&id)
-            .ok_or_else(|| Error::not_found("unknown workspace"))?;
+            .ok_or_else(|| Error::internal("the workspace to delete disappeared"))?;
         if item.state != StorageState::Removed {
             item.state = StorageState::Deleting;
         }

@@ -3,14 +3,20 @@ mod sessions;
 
 use std::{
     collections::BTreeMap,
-    fs::{self, File, OpenOptions},
-    os::unix::fs::{FileTypeExt as _, MetadataExt as _, OpenOptionsExt as _},
+    fs::{self, File},
+    os::unix::fs::{FileTypeExt as _, MetadataExt as _},
     path::{Path, PathBuf},
     process::Child,
     time::Duration,
 };
 
-use capsid_core::{ErrorReport, diagnostic, procfs};
+use capsid_core::{
+    ErrorReport, diagnostic,
+    files::block_device_bytes,
+    lock_file::{FileLock, try_lock_file},
+    procfs,
+    units::MIB,
+};
 use capsid_guest::{
     ACCEPT_INTERVAL, Acceptor, Error, Result,
     transport::{Listener, Transport},
@@ -34,18 +40,16 @@ use nix::{
         signalfd::{SfdFlags, SignalFd},
     },
 };
-use rustix::fs::{OFlags, major, minor, statvfs};
+use rustix::fs::statvfs;
 
 use crate::{
     conversion::to_i32,
     journal::{BYTES_PER_INODE, Journal},
 };
 
-const SECTOR_BYTES: u64 = 512;
+const MIN_CAPACITY_BYTES: u64 = 128 * MIB;
 
-const MIN_CAPACITY: u64 = 128 * 1024 * 1024;
-
-const MAX_SFTP_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_SFTP_BYTES: u64 = 4 * MIB;
 
 const METADATA_DIRECTORY: &str = ".capsid";
 
@@ -61,7 +65,7 @@ pub(crate) struct Service {
     journal: Journal,
     children: BTreeMap<WorkspaceGrantId, Child>,
     poisoned: bool,
-    _lock: File,
+    _lock: FileLock,
 }
 
 impl Service {
@@ -73,16 +77,8 @@ impl Service {
         files::directory(&metadata, 0o700)?;
         files::directory(&root.join(WORKSPACES_DIRECTORY), 0o755)?;
         File::open(root)?.sync_all()?;
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(OFlags::NOFOLLOW.bits().cast_signed())
-            .open(metadata.join("service.lock"))?;
-        lock.try_lock()
-            .map_err(|_| Error::conflict("another storage service owns this root"))?;
+        let lock = try_lock_file(&metadata.join("service.lock"))?
+            .ok_or_else(|| Error::conflict("another storage service owns this root"))?;
         check_sftp(sftp)?;
         let boot = procfs::boot_id()?;
         let mut journal = Journal::load(&metadata, boot)?;
@@ -188,7 +184,7 @@ impl Service {
                     self.journal
                         .workspaces
                         .get_mut(&workspace)
-                        .ok_or_else(|| Error::not_found("workspace disappeared"))?
+                        .ok_or_else(|| Error::internal("workspace disappeared"))?
                         .state = StorageState::Ready;
                     self.persist()?;
                 }
@@ -212,7 +208,7 @@ impl Service {
                     self.journal
                         .workspaces
                         .get_mut(&workspace)
-                        .ok_or_else(|| Error::not_found("workspace disappeared"))?
+                        .ok_or_else(|| Error::internal("workspace disappeared"))?
                         .state = StorageState::Removed;
                     self.persist()?;
                 }
@@ -232,7 +228,7 @@ impl Service {
                 self.journal
                     .grants
                     .get_mut(&id)
-                    .ok_or_else(|| Error::not_found("grant disappeared"))?
+                    .ok_or_else(|| Error::internal("grant disappeared"))?
                     .state = StorageGrantState::Revoked;
                 self.persist()?;
                 self.grant_result(id)
@@ -381,18 +377,8 @@ fn storage_capacity(root: &Path, device: &Path) -> Result<u64> {
     }
 
     let filesystem = statvfs(root)?;
-    let sectors = fs::read_to_string(format!(
-        "/sys/dev/block/{}:{}/size",
-        major(backing.rdev()),
-        minor(backing.rdev())
-    ))?;
-    let capacity = sectors
-        .trim()
-        .parse::<u64>()
-        .ok()
-        .and_then(|sectors| sectors.checked_mul(SECTOR_BYTES))
-        .ok_or_else(|| Error::invalid("invalid storage capacity"))?;
-    if filesystem.f_files < capacity / BYTES_PER_INODE || capacity < MIN_CAPACITY {
+    let capacity = block_device_bytes(&File::open(device)?)?;
+    if filesystem.f_files < capacity / BYTES_PER_INODE || capacity < MIN_CAPACITY_BYTES {
         return Err(Error::invalid(
             "storage requires the ext4_quota volume profile",
         ));

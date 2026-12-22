@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, fs::File, io::Write as _, path::Path};
 
-use capsid_core::{IgnoreNotFound, files};
+use capsid_core::{IgnoreNotFound, files, units::KIB};
 use capsid_guest::{Error, Result};
 use capsid_protocol::{AttemptId, boot::Platform, network::RESOLV_CONF, read_bounded};
 use rustix::{
@@ -14,9 +14,9 @@ use crate::platform;
 
 const OWNER_FILE: &str = "owner.json";
 
-const MAX_OWNER_BYTES: u64 = 4096;
+const MAX_OWNER_BYTES: u64 = 4 * KIB;
 
-const MAX_ACCOUNT_BYTES: u64 = 512 * 1024;
+const MAX_ACCOUNT_BYTES: u64 = 512 * KIB;
 
 const MAX_SUPPLEMENTARY_GROUPS: usize = 128;
 
