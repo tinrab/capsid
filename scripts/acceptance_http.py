@@ -11,6 +11,25 @@ def unused_port():
         return stream.getsockname()[1]
 
 
+def free_endpoint(address="127.0.0.1"):
+    """An endpoint at a loopback address with a port that is free now."""
+    return f"{address}:{unused_port()}"
+
+
+def listening(endpoint):
+    """Whether something accepts connections at `endpoint`, as `ADDRESS:PORT`."""
+    host, port = endpoint.rsplit(":", 1)
+    with socket.socket() as probe:
+        probe.settimeout(2)
+        return probe.connect_ex((host, int(port))) == 0
+
+
+def close_all(streams):
+    """Close streams in the order given, and forget them."""
+    while streams:
+        streams.pop(0).close()
+
+
 def available(port):
     with socket.socket() as stream:
         stream.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

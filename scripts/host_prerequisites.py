@@ -3,9 +3,9 @@
 import os
 import shutil
 import subprocess
-import sys
-import time
 from pathlib import Path
+
+from acceptance_process import wait_until
 
 
 def jailed():
@@ -33,11 +33,6 @@ def user_manager():
 
 class UnconfirmedTermination(RuntimeError):
     """Owned disk files must remain until the corresponding VM is stopped."""
-
-
-def block(reason):
-    print(f"BLOCKED: {reason}", file=sys.stderr)
-    return 77
 
 
 def prerequisites():
@@ -76,13 +71,28 @@ def runsc():
     return None if shutil.which("runsc") else "this host has no runsc"
 
 
+def docker(socket):
+    """What a suite that uses Docker is missing: an engine that answers at `socket`."""
+    try:
+        result = subprocess.run(
+            ["docker", "--host", f"unix://{socket}", "version"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return f"cannot ask Docker for its version: {error}"
+    return None if result.returncode == 0 else result.stderr.strip()
+
+
 def stop_unit(unit):
     # This exact randomly named unit belongs to this test. Never stop other VMs.
     subprocess.run(
         ["systemctl", "stop", unit], check=False, timeout=15, capture_output=True
     )
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
+
+    def stopped():
         state = subprocess.run(
             ["systemctl", "show", unit, "--property=ActiveState", "--value"],
             check=True,
@@ -90,11 +100,12 @@ def stop_unit(unit):
             text=True,
             timeout=5,
         ).stdout.strip()
-        if state in ("inactive", "failed"):
-            cgroup = Path("/sys/fs/cgroup/system.slice") / unit
-            if not cgroup.exists():
-                return
-        time.sleep(0.05)
-    raise UnconfirmedTermination(
-        f"cannot confirm {unit} is stopped; preserve its files for diagnosis"
-    )
+        cgroup = Path("/sys/fs/cgroup/system.slice") / unit
+        return state in ("inactive", "failed") and not cgroup.exists()
+
+    try:
+        wait_until(stopped, 5)
+    except TimeoutError as error:
+        raise UnconfirmedTermination(
+            f"cannot confirm {unit} is stopped; preserve its files for diagnosis"
+        ) from error

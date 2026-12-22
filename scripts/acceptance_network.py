@@ -10,7 +10,8 @@ import struct
 import subprocess
 import sys
 import threading
-from pathlib import Path
+
+from host_prerequisites import jailed
 
 # The namespace a suite re-executed itself from, so the inner run can tell it is
 # inside a disposable namespace and compare against the original.
@@ -22,20 +23,31 @@ def host_namespace():
     return os.environ.get(HOST_NETNS)
 
 
-def namespaced(script, arguments, *, map_root=True):
-    """The argv and environment that re-run `script` in a new network namespace.
+def reenter_namespace(*flags, map_root=None):
+    """Go on in a network namespace of the suite's own, and return the one it left.
 
-    Without `map_root`, the caller is real root and keeps its user namespace.
+    The first call replaces the process with the same command under `unshare`;
+    the call that follows in there returns. `flags` are further options of
+    `unshare`, such as `--mount`. Real root keeps its user namespace unless
+    `map_root` is given, so that only the network is private.
     """
-    argv = [
+    if (original := host_namespace()) is not None:
+        assert original != os.readlink("/proc/self/ns/net")
+        return original
+    if map_root is None:
+        map_root = not jailed()
+    os.execvpe(
         "unshare",
-        *(["--user", "--map-root-user"] if map_root else []),
-        "--net",
-        sys.executable,
-        str(Path(script).resolve()),
-        *map(str, arguments),
-    ]
-    return argv, {**os.environ, HOST_NETNS: os.readlink("/proc/self/ns/net")}
+        [
+            "unshare",
+            *(["--user", "--map-root-user"] if map_root else []),
+            "--net",
+            *flags,
+            sys.executable,
+            *sys.argv,
+        ],
+        {**os.environ, HOST_NETNS: os.readlink("/proc/self/ns/net")},
+    )
 
 
 def command(*args, input=None):
@@ -94,16 +106,6 @@ class Namespace:
         for pipe in (self.process.stdout, self.process.stderr):
             if pipe:
                 pipe.close()
-
-
-def stop(process):
-    if process.poll() is None:
-        process.terminate()
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=5)
 
 
 def serve_http(log, ipv6=False):

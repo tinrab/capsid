@@ -15,11 +15,12 @@ import hashlib
 import json
 import secrets
 import ssl
-import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
+
+from certificate_fixture import openssl, signed
 
 KEY_ID = "fixture-key"
 
@@ -32,22 +33,11 @@ def b64url(data):
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
 
-def openssl(*argv, input=None):
-    return subprocess.run(
-        ["openssl", *map(str, argv)],
-        input=input,
-        capture_output=True,
-        check=True,
-        timeout=60,
-    ).stdout
-
-
 class OidcProvider:
     def __init__(self, root, client_id, client_secret):
         self.root = root
         self.client_id = client_id
         self.client_secret = client_secret
-        self.ca_file = root / "ca.pem"
         self.signing_key = root / "signing.key"
         self.codes = {}
         self.grants = {}
@@ -56,7 +46,7 @@ class OidcProvider:
         self.make_keys()
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self.handler())
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain(root / "server.pem", root / "server.key")
+        context.load_cert_chain(root / "server.crt", root / "server.key")
         self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
         self.issuer = f"https://127.0.0.1:{self.server.server_address[1]}"
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -68,32 +58,9 @@ class OidcProvider:
 
     def make_keys(self):
         root = self.root
-        openssl(
-            "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-            "-keyout", root / "ca.key", "-out", self.ca_file, "-days", "2",
-            "-subj", "/CN=fixture provider CA",
-            "-addext", "basicConstraints=critical,CA:TRUE",
-            "-addext", "keyUsage=critical,keyCertSign,cRLSign",
-        )  # fmt: skip
-        openssl(
-            "req", "-newkey", "rsa:2048", "-nodes",
-            "-keyout", root / "server.key", "-out", root / "server.csr",
-            "-subj", "/CN=127.0.0.1",
-        )  # fmt: skip
-        extensions = root / "server.ext"
-        extensions.write_text(
-            "basicConstraints=CA:FALSE\n"
-            "keyUsage=critical,digitalSignature,keyEncipherment\n"
-            "extendedKeyUsage=serverAuth\n"
-            "subjectAltName=IP:127.0.0.1\n"
-        )
-        openssl(
-            "x509", "-req", "-in", root / "server.csr",
-            "-CA", self.ca_file, "-CAkey", root / "ca.key", "-CAcreateserial",
-            "-out", root / "server.pem", "-days", "2", "-extfile", extensions,
-        )  # fmt: skip
+        self.ca_file = signed(root, "server", "IP:127.0.0.1")
         openssl("genrsa", "-out", self.signing_key, "2048")
-        modulus = openssl("rsa", "-in", self.signing_key, "-noout", "-modulus")
+        modulus = openssl("rsa", "-in", self.signing_key, "-noout", "-modulus").stdout
         modulus = modulus.decode().strip().removeprefix("Modulus=")
         self.jwk = {
             "kty": "RSA",
@@ -115,14 +82,14 @@ class OidcProvider:
             "email_verified": True,
             **claims,
         }
-        signed = ".".join(
+        content = ".".join(
             b64url(json.dumps(part, separators=(",", ":")).encode())
             for part in (header, payload)
         )
         signature = openssl(
-            "dgst", "-sha256", "-sign", self.signing_key, input=signed.encode()
-        )
-        return f"{signed}.{b64url(signature)}"
+            "dgst", "-sha256", "-sign", self.signing_key, input=content.encode()
+        ).stdout
+        return f"{content}.{b64url(signature)}"
 
     def approve(self, user_code, **claims):
         """Approves a code for the person `claims` describe, such as `email`."""

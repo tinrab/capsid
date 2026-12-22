@@ -10,12 +10,13 @@ from pathlib import Path
 
 import scratch
 from acceptance_report import Report
-from host_prerequisites import jailed, prerequisites
-
-REPO = Path(__file__).resolve().parent.parent
+from host_prerequisites import prerequisites
+from repository import REPO as REPO
 
 # A suite exits 77 when the host cannot run it; the runner reports it as BLOCKED.
 BLOCKED = 77
+
+GIB = 1024**3
 
 
 def remove(root):
@@ -40,16 +41,17 @@ class Blocked(Exception):
 @contextlib.contextmanager
 def suite(
     args,
-    prefix="capsid-",
     *,
     requires=prerequisites,
     scratch_dir="/var/tmp",
+    free_disk_gib=0,
     **fields,
 ):
     """Run one suite and end the process with its exit code.
 
     `requires()` names what the host is missing, or returns None; the suite
     then exits 77 before it creates anything. `requires=None` skips the check.
+    `free_disk_gib` is what the scratch directory's disk must have free.
 
     Yields the `Report`, with the new report directory as `report.directory` and
     a private scratch directory under `scratch_dir` as `report.root`. An exception in the body fails
@@ -63,16 +65,22 @@ def suite(
         raise SystemExit(BLOCKED)
     directory = args.report_dir.resolve()
     directory.mkdir(mode=0o700, parents=True, exist_ok=False)
-    if jailed():
-        # The jail's directories make the paths of a guest's sockets longer, and
-        # Linux allows them 107 bytes.
-        prefix = "c"
-    root = Path(scratch.mkdtemp(prefix=prefix, default_dir=scratch_dir))
-    capsid = getattr(args, "capsid", None)
-    report = Report(directory, capsid=capsid, state_root=str(root), **fields)
-    report.root = root
+    # Linux allows the path of a guest's socket 107 bytes, and a jail's
+    # directories take most of them.
+    root = Path(scratch.mkdtemp(prefix="c", default_dir=scratch_dir))
+    report = Report(
+        directory,
+        root,
+        capsid=getattr(args, "capsid", None),
+        assets=getattr(args, "assets", None),
+        state_root=str(root),
+        **fields,
+    )
     blocked = None
     try:
+        free = shutil.disk_usage(root).free // GIB
+        if free < free_disk_gib:
+            raise Blocked(f"{root} has {free} GiB free and needs {free_disk_gib}")
         yield report
     except Blocked as error:
         blocked = str(error)
@@ -84,7 +92,11 @@ def suite(
         print(report["error"], file=sys.stderr, flush=True)
     finally:
         errors = report.close()
-        if report.passed and not errors:
+        if errors:
+            report["cleanup_error"] = "\n".join(errors)
+            report.fail()
+            print(report["cleanup_error"], file=sys.stderr, flush=True)
+        elif report.passed or blocked is not None:
             # A guest or container may leave files this user cannot remove;
             # the checks passed, so the leftover state is only reported.
             try:
@@ -93,11 +105,6 @@ def suite(
             except OSError as error:
                 report["state_removed"] = False
                 print(f"cannot remove {root}: {error}", file=sys.stderr)
-        if errors:
-            recorded = [report["cleanup_error"]] if "cleanup_error" in report else []
-            report["cleanup_error"] = "\n".join([*recorded, *errors])
-            report.fail()
-            print(report["cleanup_error"], file=sys.stderr, flush=True)
         report.save()
     if blocked is not None:
         print(f"BLOCKED: {blocked}", file=sys.stderr)

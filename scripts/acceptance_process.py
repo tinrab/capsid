@@ -8,6 +8,7 @@ import json
 import os
 import signal
 import sqlite3
+import subprocess
 import time
 from pathlib import Path
 
@@ -40,6 +41,21 @@ def kill(identity, number=signal.SIGKILL):
         return False
     finally:
         os.close(descriptor)
+
+
+def stop(child, timeout=5):
+    """End a child process and return whether SIGTERM was enough: one that is
+    still there after `timeout` seconds is killed."""
+    if child.poll() is not None:
+        return True
+    child.terminate()
+    try:
+        child.wait(timeout=timeout)
+        return True
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.wait(timeout=5)
+        return False
 
 
 def terminate_owned(identities, *, timeout=10):
@@ -171,6 +187,17 @@ def wait_until(
         time.sleep(interval)
     detail = f": {last}" if last is not None else ""
     raise TimeoutError(f"{description} was not observed{detail}")
+
+
+def holds(predicate, seconds, interval=0.1, *, description="expected state"):
+    """Check that `predicate` stays true for `seconds`, and return its last value."""
+    deadline = time.monotonic() + seconds
+    while True:
+        value = predicate()
+        assert value, f"{description} did not hold for {seconds} seconds"
+        if time.monotonic() >= deadline:
+            return value
+        time.sleep(interval)
 
 
 def remember(root, identities, categories=("attempts", "publishers")):

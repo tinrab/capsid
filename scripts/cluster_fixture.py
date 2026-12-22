@@ -1,4 +1,4 @@
-"""Enrolled workers beside a CLI session's controller, for acceptance scripts."""
+"""The controllers and enrolled workers of a cluster, for acceptance scripts."""
 
 import http.client
 import json
@@ -7,12 +7,19 @@ import signal
 import subprocess
 from pathlib import Path
 
-from acceptance_http import unused_port
-from acceptance_process import kill, process
+from acceptance_http import free_endpoint, listening, unused_port
+from acceptance_process import kill, process, stop, wait_until
 from acceptance_suite import Blocked
+from cli_session import CliSession, seal_key
 from node_observer import NodeObserver
 
 AGENT_TIMEOUT = 120
+
+# How long a worker or a controller may take to stop.
+STOP_TIMEOUT = 30
+
+# A request that finds a controller between two leaders.
+UNSETTLED = (AssertionError, OSError, http.client.HTTPException)
 
 
 def stop_attempts(root):
@@ -21,11 +28,6 @@ def stop_attempts(root):
         saved = json.loads(path.read_bytes())
         if saved.get("runtime", {}).get("kind") == "running":
             kill(saved["runtime"]["process"], signal.SIGTERM)
-
-
-def free_endpoint():
-    """A loopback address with a currently free port."""
-    return f"127.0.0.1:{unused_port()}"
 
 
 def join(session, state, enrollment, timeout=15):
@@ -110,6 +112,33 @@ def start_worker(
     if expect_online:
         session.wait(lambda: online(session, root, child, node), timeout)
     return child
+
+
+def join_controller(session, controller, timeout=60):
+    """Join the stopped `Controller` to the cluster of `session`, and start it."""
+    grant = controller.root.parent / f"{controller.root.name}-grant.json"
+    session.command("cluster", "token", "--role", "controller", "--output", grant)
+
+    def joined():
+        result = subprocess.run(
+            [
+                *(controller.capsid, "node", "join-controller"),
+                *("--state-dir", controller.root, "--enrollment-file", grant),
+                *("--address", controller.address, "--api-listen", controller.api),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env=controller.environment,
+        )
+        # The change of membership that let the previous one in may still settle.
+        if "undergoing a configuration change" in result.stderr:
+            return False
+        assert result.returncode == 0, f"join-controller failed: {result.stderr}"
+        return True
+
+    session.wait(joined, timeout, 1, description=f"{controller.root.name} to join")
+    controller.start()
 
 
 def enroll(
@@ -212,6 +241,7 @@ class Cluster:
     when `shared`, or None for no pinning; a host with too few CPUs blocks the
     suite. The cluster observes every process the controller and the workers
     own, and `close()`, which the report runs at the end of the suite, stops them.
+    A failed suite reports the nodes, the instances, and the moves.
     """
 
     def __init__(self, report, session, count, *, cpus=2, shared=False):
@@ -232,10 +262,49 @@ class Cluster:
         self.observers = [NodeObserver(node) for node in [session, *self.workers]]
         self.closed = False
         report.defer(self.close)
+        report.diagnose(
+            session,
+            {
+                "nodes": ("cluster", "nodes"),
+                "instances": ("--all-projects", "ps"),
+                "moves": ("--all-projects", "moves"),
+            },
+        )
 
     @property
     def nodes(self):
         return [worker.node for worker in self.workers]
+
+    def up(self, each=None, *, drain_controller=False, **options):
+        """Start the daemon unless it runs, make it a controller unless it is one,
+        and join and start every worker. Returns the IDs of their nodes.
+
+        `options` are those of `start_worker` for every worker, and `each` has a
+        dict of them for each worker. With `drain_controller`, the controller's
+        own worker, which has no ingress that the others reach, takes no work."""
+        if not self.session.running:
+            self.session.start()
+        if "controller" not in self.session.json("whoami"):
+            self.session.initialize_cluster()
+        for index in range(len(self.workers)):
+            self.join(index)
+            self.start(index, **options, **(each[index] if each else {}))
+        if drain_controller:
+            own = self.session.json("whoami")["controller"]
+            self.session.command("cluster", "drain", own, "--timeout", "1s", "-d")
+        return self.nodes
+
+    def serving_on(self, node, name):
+        """The inspection of workload `name` once its instance runs on `node`, or
+        None."""
+        current = self.session.json("workload", "inspect", name)
+        instance = current["instance"]
+        ready = (
+            instance
+            and instance["worker"] == node
+            and instance["observed"]["kind"] == "running"
+        )
+        return current if ready else None
 
     def observe(self, node):
         """Also observe the processes another node, such as a proxy, owns."""
@@ -265,11 +334,12 @@ class Cluster:
         self.agents.append(child)
         return child
 
-    def stop(self, index, timeout=30):
+    def stop(self, index, timeout=STOP_TIMEOUT):
         child = self.workers[index].daemon
-        if child is not None and child.poll() is None:
-            child.terminate()
-            child.wait(timeout=timeout)
+        if child is not None and not stop(child, timeout):
+            raise AssertionError(
+                f"worker {index} was killed {timeout} seconds after SIGTERM"
+            )
 
     def kill(self, index):
         """End worker `index` and everything it ran at once, as when its host is lost."""
@@ -295,11 +365,12 @@ class Cluster:
         if self.closed:
             return
         self.closed = True
-        for child in self.agents:
-            if child.poll() is None:
-                child.terminate()
-                child.wait(timeout=30)
-        self.session.stop_daemon()
+        # One that doesn't stop is a failure, but not a reason to leave the rest.
+        stuck = [child.args for child in self.agents if not stop(child, STOP_TIMEOUT)]
+        try:
+            self.session.stop_daemon()
+        except AssertionError as error:
+            stuck.append(str(error))
         for node in [self.session, *self.workers]:
             stop_attempts(node.root)
             for path in (node.root / "publishers").glob("*/status.json"):
@@ -314,3 +385,118 @@ class Cluster:
             ignored=(OSError, http.client.HTTPException),
             daemon=False,
         )
+        assert not stuck, f"killed {STOP_TIMEOUT} seconds after SIGTERM: {stuck}"
+
+
+class Controller(CliSession):
+    """The session of one of several controllers, which knows the addresses it
+    serves the others and the network API at."""
+
+    def __init__(self, *arguments, **options):
+        super().__init__(*arguments, **options)
+        self.address = free_endpoint()
+        self.api = free_endpoint()
+
+    def status(self):
+        return self.json("cluster", "controllers")
+
+    def unsealed(self):
+        return not self.json("keyring", "inspect")["sealed"]
+
+
+class Controllers:
+    """The controllers of one cluster, which a suite indexes and iterates in the
+    order they join.
+
+    Each keeps its state in `cN` below the scratch directory and logs to `cN` in
+    the report's. With `seal`, the first has a seal file, from which the others
+    unseal. `options` are those of `CliSession`. Between the constructor and
+    `up()`, a suite may still change a controller's `daemon_args`. The report
+    stops them at the end of the suite.
+    """
+
+    def __init__(
+        self, report, capsid, assets, count=3, *, seal=False, daemon_args=(), **options
+    ):
+        self.report = report
+        self.sessions = []
+        for index in range(count):
+            logs = report.directory / f"c{index}"
+            logs.mkdir(mode=0o700)
+            state = report.state(f"c{index}")
+            arguments = tuple(daemon_args)
+            if seal and index == 0:
+                key = seal_key(capsid, report.root / "seal.key")
+                arguments += ("--seal-file", key)
+            self.sessions.append(
+                Controller(
+                    capsid, state, logs, assets, daemon_args=arguments, **options
+                )
+            )
+        report.defer(self.close)
+
+    def __iter__(self):
+        return iter(self.sessions)
+
+    def __getitem__(self, index):
+        return self.sessions[index]
+
+    def up(self):
+        """Start the first controller and join the others to it, and return it."""
+        first, *others = self.sessions
+        first.start()
+        first.initialize_cluster(first.address, first.api)
+        for controller in others:
+            join_controller(first, controller)
+        first.wait(
+            lambda: len(first.status()["voters"]) == len(self.sessions),
+            120,
+            description="every controller a voter",
+        )
+        return first
+
+    def leader(self, excluding=None, timeout=120):
+        """The controller that leads, once one other than `excluding` does."""
+
+        def found():
+            for controller in self.sessions:
+                if controller is excluding or not controller.running:
+                    continue
+                try:
+                    if controller.status()["role"] == "leader":
+                        return controller
+                except UNSETTLED:
+                    continue
+            return None
+
+        return wait_until(found, timeout, description="a leader")
+
+    def followers(self):
+        leader = self.leader()
+        return [controller for controller in self.sessions if controller is not leader]
+
+    def credentials(self, name, path):
+        """Create a cluster administrator's token `name`, and write credentials to
+        `path` that list every controller's network API, followers first, so that
+        a change starts at one that has to pass it on. Returns the path."""
+        leader = self.leader()
+        servers = []
+        for controller in [*self.followers(), leader]:
+            controller.wait(lambda api=controller.api: listening(api), 30)
+            node = controller.json("whoami")["controller"]
+            servers += ["--server", f"{node}={controller.api}"]
+        leader.command(
+            *("token", "create", name, "--role", "cluster-admin", "--on", "cluster"),
+            *("--credentials", path, *servers),
+        )
+        return path
+
+    def close(self):
+        """Stop the controllers one after the other, which loses the quorum."""
+        stuck = []
+        for controller in self.sessions:
+            try:
+                controller.stop_daemon()
+            except AssertionError as error:
+                stuck.append(str(error))
+        assert not stuck, stuck
