@@ -373,6 +373,7 @@ async fn test_relay_heartbeats_do_not_require_an_execution_actor_or_wait_for_ima
     assert_eq!(snapshot.node, node);
     assert!(snapshot.workers.is_empty());
     assert!(snapshot.epoch.get() > 0);
+    assert_eq!(snapshot.controllers, info.controllers);
     service.shutdown().await;
     Ok(())
 }

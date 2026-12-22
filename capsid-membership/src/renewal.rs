@@ -13,7 +13,12 @@ use capsid_model::{
 use capsid_protocol::reason;
 use serde::{Deserialize, Serialize};
 
-use crate::{load_membership, lock, node::publish, p2p::Network, save_controllers, verify};
+use crate::{
+    load_membership, lock,
+    node::{publish, save_controllers},
+    p2p::Network,
+    verify,
+};
 
 pub const RENEW_BEFORE: Duration = Duration::from_secs(3600);
 
@@ -90,9 +95,11 @@ impl Renewer {
         Ok(&self.membership)
     }
 
+    // Keeps what a leader's answer says of the controllers; one that names none
+    // says nothing.
     pub fn save_controllers(&mut self, controllers: &[Endpoint]) -> Result<()> {
-        save_controllers(&self.root, controllers)?;
         if !controllers.is_empty() {
+            save_controllers(&self.root, controllers)?;
             controllers.clone_into(&mut self.membership.cluster.controllers);
         }
         Ok(())

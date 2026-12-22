@@ -11,7 +11,7 @@ use crate::{
     peers, renew_locked,
 };
 
-pub fn save_controllers(root: &StateRoot, controllers: &[Endpoint]) -> Result<()> {
+pub(crate) fn save_controllers(root: &StateRoot, controllers: &[Endpoint]) -> Result<()> {
     let path = root.controller_endpoints();
     if private_read::<Vec<Endpoint>>(&path)
         .ignore_not_found()?

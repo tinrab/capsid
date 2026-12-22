@@ -12,5 +12,5 @@ pub use enrollment::join;
 pub(crate) use enrollment::pending_authority;
 pub use link::MemberLink;
 pub(crate) use node::load_enrolled;
-pub use node::{load_membership, lock, lock_node, probe, save_controllers, start_peer, verify};
+pub use node::{load_membership, lock, lock_node, probe, start_peer, verify};
 pub use renewal::{RENEW_BEFORE, Renewer, renew, renew_locked};

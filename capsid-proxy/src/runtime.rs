@@ -410,10 +410,7 @@ impl<'a> ServiceProxy<'a> {
             .ok_or_else(|| Error::internal("proxy sequence exhausted"))?;
         self.pending = None;
         capsid_host::atomic_json(&self.root.proxy_route(), &snapshot)?;
-        if !snapshot.controllers.is_empty() {
-            membership::save_controllers(self.root, &snapshot.controllers)?;
-        }
-
+        self.renewer.save_controllers(&snapshot.controllers)?;
         self.previous = Some(snapshot.clone());
         if snapshot.stop {
             return Ok(Next::Stop);

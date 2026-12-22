@@ -12,7 +12,7 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Moment, Registry, accepted_epoch, authorize, authorize_peer, ensure_capacity,
+    Moment, Registry, accepted_epoch, authorize, authorize_peer, controllers, ensure_capacity,
     poll::{self, generation_fits},
 };
 
@@ -135,6 +135,7 @@ impl Registry {
             PUT_PROXY_RELAY,
             params![member.node, serde_json::to_string(&record)?],
         )?;
+        let controllers = controllers(&tx)?;
         tx.commit()?;
         let workers = self.direct_workers(epoch, now.boot_ms)?;
         Ok(RelayAssignment {
@@ -142,6 +143,7 @@ impl Registry {
             node: member.node,
             epoch,
             workers,
+            controllers,
         })
     }
 

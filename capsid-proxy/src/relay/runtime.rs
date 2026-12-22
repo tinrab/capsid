@@ -22,7 +22,7 @@ use capsid_core::{IgnoreNotFound, len_u64, sync};
 use capsid_error::{Error, Result};
 use capsid_host::{
     StateRoot,
-    net::{self, ErrorLog, SESSION_LIFETIME},
+    net::{self, Acceptor, ErrorLog, SESSION_LIFETIME},
 };
 use capsid_identity::private_read;
 use capsid_membership::{
@@ -43,6 +43,7 @@ use tokio::{
     task::{JoinError, JoinSet},
     time::{self, MissedTickBehavior},
 };
+use tokio_util::io::{InspectReader, InspectWriter};
 
 use crate::agent::{self, Agent};
 
@@ -156,6 +157,21 @@ struct Traffic {
     from_workers: AtomicU64,
 }
 
+impl Traffic {
+    // Counts what passes through a client's socket as it does, however the
+    // session ends.
+    fn count<T: Stream>(&self, client: T) -> impl AsyncRead + AsyncWrite + Unpin + Send {
+        InspectWriter::new(
+            InspectReader::new(client, move |bytes: &[u8]| add(&self.from_clients, bytes)),
+            move |bytes: &[u8]| add(&self.from_workers, bytes),
+        )
+    }
+}
+
+fn add(total: &AtomicU64, bytes: &[u8]) {
+    total.fetch_add(len_u64(bytes.len()), Ordering::Relaxed);
+}
+
 #[derive(Clone)]
 struct RelayContext {
     root: StateRoot,
@@ -226,22 +242,14 @@ async fn forward<T: Stream + 'static>(socket: T, context: RelayContext) -> Resul
     // The private peer tunnel buffers frames; the worker needs this hello
     // before the client's next read can make progress.
     upstream.flush().await?;
-    let prefix = len_u64(hello.io.bytes.len());
-    let mut socket = hello.io.stream;
-    let (sent, received) = capsid_host::with_deadline(
+    add(&context.traffic.from_clients, &hello.io.bytes);
+    let mut socket = context.traffic.count(hello.io.stream);
+    capsid_host::with_deadline(
         SESSION_LIFETIME,
         "relay session",
         net::copy(&mut socket, &mut upstream),
     )
     .await??;
-    context
-        .traffic
-        .from_clients
-        .fetch_add(sent + prefix, Ordering::Relaxed);
-    context
-        .traffic
-        .from_workers
-        .fetch_add(received, Ordering::Relaxed);
     Ok(())
 }
 
@@ -281,7 +289,7 @@ pub async fn serve(root: &StateRoot, connectivity: RelayConnectivity) -> Result<
                 Some(result) = connections.set.join_next(), if !connections.set.is_empty() => {
                     report_connection(result);
                 }
-                accepted = accept(endpoint.listener.as_ref()) => connections.serve_tcp(accepted?)?,
+                socket = accept(endpoint.listener.as_mut()) => connections.serve_tcp(socket),
                 incoming = p2p::incoming(&mut endpoint.network) => {
                     let incoming =
                         incoming.ok_or_else(|| Error::internal("proxy peer runtime stopped"))?;
@@ -323,7 +331,7 @@ fn claim_definition(root: &StateRoot, connectivity: RelayConnectivity) -> Result
 // Where the relay accepts client connections and how workers reach it.
 struct Endpoint {
     network: Option<Network>,
-    listener: Option<TcpListener>,
+    listener: Option<Acceptor<TcpListener>>,
     destination: NodeAddress,
     data_limit: usize,
 }
@@ -340,7 +348,7 @@ impl Endpoint {
                 };
                 Ok(Self {
                     network,
-                    listener: Some(listener),
+                    listener: Some(Acceptor::new(listener, "relay listener")),
                     destination: NodeAddress::Tcp {
                         endpoint: advertise,
                     },
@@ -472,6 +480,7 @@ impl<'a> Relay<'a> {
         }
 
         self.journal.accept_controller_epoch(snapshot.epoch)?;
+        self.renewer.save_controllers(&snapshot.controllers)?;
         self.epoch = snapshot.epoch.get();
         self.status.controller_epoch = self.epoch;
         self.acknowledged.clone_from(&snapshot.workers);
@@ -524,18 +533,17 @@ impl RelayConnections {
         }
     }
 
-    fn serve_tcp(&mut self, socket: TcpStream) -> Result<()> {
+    fn serve_tcp(&mut self, socket: TcpStream) {
         self.collect();
-        net::configure_socket(&socket)?;
         let Ok(permit) = Arc::clone(&self.permits).try_acquire_owned() else {
-            return Ok(());
+            return;
         };
         let (context, count) = (self.context.clone(), Count::start(&self.active));
         self.set.spawn(async move {
             let _held = (permit, count);
+            net::configure_socket(&socket)?;
             forward(socket, context).await
         });
-        Ok(())
     }
 
     fn serve_peer(&mut self, incoming: Incoming) {
@@ -572,9 +580,9 @@ fn report_connection(result: result::Result<Result<()>, JoinError>) {
     }
 }
 
-async fn accept(listener: Option<&TcpListener>) -> io::Result<TcpStream> {
+async fn accept(listener: Option<&mut Acceptor<TcpListener>>) -> TcpStream {
     match listener {
-        Some(listener) => listener.accept().await.map(|(socket, _)| socket),
+        Some(listener) => listener.next().await,
         None => future::pending().await,
     }
 }

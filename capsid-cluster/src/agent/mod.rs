@@ -148,9 +148,7 @@ impl ClientState {
     async fn tick(&mut self, report: Report) -> Result<Ack> {
         let membership = self.renewer.renew().await?;
         let ack = self.heartbeats.tick(membership, report).await?;
-        if !ack.controllers.is_empty()
-            && let Err(error) = self.renewer.save_controllers(&ack.controllers)
-        {
+        if let Err(error) = self.renewer.save_controllers(&ack.controllers) {
             diagnostic::error!("worker controller list: {}", error.report());
         }
         Ok(ack)
