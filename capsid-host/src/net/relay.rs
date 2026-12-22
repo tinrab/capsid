@@ -200,6 +200,9 @@ where
         }
 
         to.write_all(&buffer[..read]).await?;
+        // A writer may keep what it took until its next write, as a peer
+        // tunnel does.
+        to.flush().await?;
     }
 }
 
@@ -253,7 +256,10 @@ where
 #[cfg(test)]
 mod tests {
     use capsid_core::testing::Result;
-    use tokio::{io::duplex, time};
+    use tokio::{
+        io::{BufStream, duplex},
+        time,
+    };
 
     use super::*;
 
@@ -284,7 +290,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn test_a_delayed_relay_holds_each_piece_and_passes_the_close_on() -> Result {
         let (mut caller, mut left) = duplex(64);
-        let (mut right, mut backend) = duplex(64);
+        let (right, mut backend) = duplex(64);
+        // Keeps what is written until a flush.
+        let mut right = BufStream::new(right);
         let delay = Duration::from_millis(300);
         let relay = tokio::spawn(async move { relay_held(&mut left, &mut right, || delay).await });
         let started = Instant::now();
