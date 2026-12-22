@@ -338,12 +338,13 @@ impl UpkeepProcess {
             ..
         } = self;
         drop((input, output));
-        if time::timeout(ANSWER_TIMEOUT, child.wait()).await.is_err() {
+        let what = "the helper of shared addresses giving them up";
+        let gone = capsid_host::with_deadline(ANSWER_TIMEOUT, what, child.wait()).await;
+        if gone.is_err() {
             child.kill().await?;
-            return Err(Error::timed_out(
-                "the helper of shared addresses didn't give them up",
-            ));
         }
+
+        gone??;
         Ok(())
     }
 
