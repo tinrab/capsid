@@ -65,7 +65,7 @@ impl Agent {
                 let announced = self.checkpoint.as_ref().is_some_and(Barrier::announced);
                 let status = self.release_checkpoint(checkpoint, true)?;
                 if captured && announced {
-                    self.wakefulness.record(EventKind::Resumed, None);
+                    self.wakefulness.record(EventKind::Resumed);
                 }
                 Ok(status)
             }
@@ -125,12 +125,13 @@ impl Agent {
 
         // A bind the host asks for again finds the attempt already bound.
         if attempt != self.attempt {
-            let (kind, missed_ms) = match (fork, announced) {
-                (true, _) => (EventKind::Forked, None),
-                (false, true) => (EventKind::Woke, missed_ms),
-                (false, false) => (EventKind::Restored, missed_ms),
-            };
-            self.wakefulness.record(kind, missed_ms);
+            self.wakefulness.record(match (fork, announced) {
+                (true, _) => EventKind::Forked,
+                (false, true) => EventKind::Woke {
+                    slept_ms: missed_ms,
+                },
+                (false, false) => EventKind::Restored { lost_ms: missed_ms },
+            });
         }
 
         self.attempt = attempt;
@@ -145,7 +146,7 @@ impl Agent {
         let barrier = self
             .checkpoint
             .as_mut()
-            .ok_or_else(|| Error::not_found("missing checkpoint barrier"))?;
+            .ok_or_else(|| Error::internal("the checkpoint barrier was not kept"))?;
         if barrier.status().checkpoint != checkpoint || barrier.status().phase == Phase::Bound {
             return Err(Error::conflict(
                 "another checkpoint owns this guest barrier",
@@ -158,7 +159,11 @@ impl Agent {
                     Some(process.pid.as_raw_pid().unsigned_abs())
                 }
                 MainProcess::Ready if barrier.before_launch() => None,
-                _ => return Err(Error::not_found("checkpoint has no application process")),
+                _ => {
+                    return Err(Error::conflict(
+                        "the application ended before its checkpoint",
+                    ));
+                }
             };
             barrier.quiesce(main)?;
         }
@@ -228,7 +233,7 @@ impl Agent {
 
 fn set_realtime(realtime_ns: u64) -> Result<()> {
     let time = Timespec::try_from(Duration::from_nanos(realtime_ns))
-        .map_err(|_| Error::invalid("restore clock is out of range"))?;
+        .map_err(|error| Error::invalid("restore clock is out of range").with_source(error))?;
     time::clock_settime(ClockId::Realtime, time)?;
     Ok(())
 }

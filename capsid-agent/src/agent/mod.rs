@@ -22,6 +22,7 @@ use capsid_protocol::{
     lifecycle::Phase,
     reason, secrets,
     session::Options,
+    time::UnixMillis,
     workspace::RequiredMount,
 };
 use rustix::{
@@ -48,7 +49,7 @@ use crate::{
 
 const MAX_REQUEST_ID_BYTES: usize = 128;
 
-const EXIT_RETENTION: Duration = Duration::from_secs(30);
+const EXIT_RETENTION_TIMEOUT: Duration = Duration::from_secs(30);
 
 // The name the pre-stop hook's output goes by in the log.
 const PRE_STOP: &str = "pre-stop";
@@ -461,7 +462,9 @@ impl Agent {
     // Control::respond has already rejected a request in another protocol version.
     fn dispatch(&mut self, request: GuestRequest) -> Result<GuestResult> {
         if request.request_id.is_empty() || request.request_id.len() > MAX_REQUEST_ID_BYTES {
-            return Err(Error::invalid("request_id must contain 1 to 128 bytes"));
+            return Err(Error::invalid(format!(
+                "a request ID holds 1 to {MAX_REQUEST_ID_BYTES} bytes"
+            )));
         }
 
         // A checkpoint names its own attempts and runs while the application is quiesced.
@@ -535,7 +538,8 @@ impl Agent {
                 reason,
                 deadline_ms,
             } => {
-                self.wakefulness.record_stopping(reason, deadline_ms);
+                self.wakefulness
+                    .record_stopping(reason, UnixMillis::from_ms(deadline_ms));
                 Ok(self.state_result())
             }
             GuestAction::AckExit => self.acknowledge_exit(),
@@ -572,7 +576,7 @@ impl Agent {
 
         if matches!(self.exit, Exit::Pending) && self.is_terminal() {
             self.exit = Exit::Retained {
-                until: now + EXIT_RETENTION,
+                until: now + EXIT_RETENTION_TIMEOUT,
             };
         }
         Ok(match self.exit {

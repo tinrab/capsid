@@ -14,18 +14,19 @@ fn test_events_are_numbered_within_the_boot_and_read_after_a_sequence() {
             next: 0
         }
     );
-    wakefulness.record(EventKind::Sleeping, None);
-    wakefulness.record(EventKind::Woke, Some(90_000));
+    wakefulness.record(EventKind::Sleeping);
+    wakefulness.record(EventKind::Woke {
+        slept_ms: Some(90_000),
+    });
     let page = wakefulness.page(0, Duration::ZERO);
     assert_eq!(page.next, 2);
+    assert_eq!(page.events[0].kind, EventKind::Sleeping);
     assert_eq!(
-        page.events
-            .iter()
-            .map(|event| event.kind)
-            .collect::<Vec<_>>(),
-        [EventKind::Sleeping, EventKind::Woke]
+        page.events[1].kind,
+        EventKind::Woke {
+            slept_ms: Some(90_000)
+        }
     );
-    assert_eq!(page.events[1].slept_ms, Some(90_000));
     let later = wakefulness.page(1, Duration::ZERO);
     assert_eq!(
         (later.events.len(), later.next),
@@ -34,7 +35,7 @@ fn test_events_are_numbered_within_the_boot_and_read_after_a_sequence() {
     );
 
     for _ in 0..MAX_EVENTS {
-        wakefulness.record(EventKind::Forked, None);
+        wakefulness.record(EventKind::Forked);
     }
     let kept = wakefulness.page(0, Duration::ZERO);
     assert_eq!(kept.events.len(), MAX_EVENTS);
@@ -42,22 +43,32 @@ fn test_events_are_numbered_within_the_boot_and_read_after_a_sequence() {
 }
 
 #[test]
-fn test_a_stop_is_told_once_with_its_reason_and_deadline() {
+fn test_a_stop_is_told_once_with_its_reason_and_deadline() -> Result {
     let wakefulness = Wakefulness::default();
-    wakefulness.record_stopping("drain".to_owned(), 60_000);
-    wakefulness.record_stopping("drain".to_owned(), 60_000);
+    let deadline_at = UnixMillis::from_ms(60_000);
+    wakefulness.record_stopping("drain".to_owned(), deadline_at);
+    wakefulness.record_stopping("drain".to_owned(), deadline_at);
     let page = wakefulness.page(0, Duration::ZERO);
-    assert_eq!(page.events.len(), 1);
-    assert_eq!(page.events[0].kind, EventKind::Stopping);
-    assert_eq!(page.events[0].reason.as_deref(), Some("drain"));
-    assert_eq!(page.events[0].deadline_ms, Some(60_000));
+    assert_eq!(
+        serde_json::to_value(&page)?,
+        serde_json::json!({
+            "events": [{
+                "sequence": 1,
+                "kind": "stopping",
+                "reason": "drain",
+                "deadline_ms": 60_000,
+            }],
+            "next": 1,
+        })
+    );
+    Ok(())
 }
 
 #[test]
 fn test_a_reader_waits_for_the_next_event() -> Result {
     let wakefulness = Arc::new(Wakefulness::default());
     let reader = Arc::clone(&wakefulness);
-    let waiting = thread::spawn(move || reader.page(0, MAX_WAIT));
+    let waiting = thread::spawn(move || reader.page(0, PAGE_TIMEOUT));
     while lock(&wakefulness.state).waiting == 0 {
         thread::yield_now();
     }

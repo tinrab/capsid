@@ -139,24 +139,18 @@ fn test_sidecars_start_again_with_a_growing_backoff_until_the_attempt_stops() ->
     assert_eq!(sidecars.statuses(|_| true)[0].restarts, 3);
 
     // A sidecar that ran for a while starts again after the first backoff.
-    at += STABLE_RUN;
+    at += STABLE_RUN_INTERVAL;
     assert!(sidecars.exited(spawner.pid("proxy"), ExitOutcome::Code(1)));
     let restarts = sidecars.tick(at, |_, _| true, |_, _| unreachable!());
-    assert!(matches!(&restarts[..], [restart] if restart.delay == FIRST_BACKOFF));
+    assert!(matches!(&restarts[..], [restart] if restart.delay == RESTART_DELAY));
 
     // Once the attempt stops, an exit is final.
-    at += FIRST_BACKOFF;
+    at += RESTART_DELAY;
     sidecars.tick(at, |_, _| true, |spec, _| Ok(spawner.spawn(&spec.name)));
     sidecars.stop(Signal::TERM);
     assert!(sidecars.exited(spawner.pid("proxy"), ExitOutcome::Signal(15)));
-    let restarts = sidecars.tick(at + MAX_BACKOFF, |_, _| true, |_, _| unreachable!());
+    let restarts = sidecars.tick(at + MAX_RESTART_DELAY, |_, _| true, |_, _| unreachable!());
     assert!(restarts.is_empty());
     assert!(!sidecars.running());
     Ok(())
-}
-
-#[test]
-fn test_backoff_doubles_from_one_second_to_thirty() {
-    let delays: Vec<_> = (0..8).map(|failures| backoff(failures).as_secs()).collect();
-    assert_eq!(delays, [1, 2, 4, 8, 16, 30, 30, 30]);
 }

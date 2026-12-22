@@ -3,6 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_core::retry::Backoff;
 use capsid_guest::Result;
 use capsid_protocol::{
     ExitOutcome,
@@ -16,12 +17,12 @@ use crate::{
     process::{LaunchContext, Process},
 };
 
-const FIRST_BACKOFF: Duration = Duration::from_secs(1);
+const RESTART_DELAY: Duration = Duration::from_secs(1);
 
-const MAX_BACKOFF: Duration = Duration::from_secs(30);
+const MAX_RESTART_DELAY: Duration = Duration::from_secs(30);
 
-// A sidecar that ran this long before it exited starts again without delay.
-const STABLE_RUN: Duration = Duration::from_secs(60);
+// The delay starts over for a sidecar that ran this long before it exited.
+const STABLE_RUN_INTERVAL: Duration = Duration::from_secs(60);
 
 // Where the init steps are.
 #[derive(Debug, PartialEq, Eq)]
@@ -132,8 +133,8 @@ struct Member {
     // Passed its readiness check once, which is all the application waits for.
     ready_once: bool,
     restarts: u32,
-    // Exits in a row that came soon after a start, which set the backoff.
-    failures: u32,
+    // Grows with each exit in a row that came soon after a start.
+    backoff: Backoff,
     restart_at: Option<Instant>,
 }
 
@@ -141,8 +142,7 @@ impl Member {
     // Schedules the next start after a backoff that grows with each exit in
     // a row.
     fn delay(&mut self, now: Instant, reason: String) -> Restart {
-        let delay = backoff(self.failures);
-        self.failures = self.failures.saturating_add(1);
+        let delay = self.backoff.next();
         self.restart_at = Some(now + delay);
         Restart {
             name: self.spec.name.clone(),
@@ -184,7 +184,7 @@ impl Sidecars {
                 started_at: now,
                 readiness,
                 restarts: 0,
-                failures: 0,
+                backoff: Backoff::new(RESTART_DELAY, MAX_RESTART_DELAY),
                 restart_at: None,
             });
         }
@@ -223,8 +223,8 @@ impl Sidecars {
                     continue;
                 }
 
-                if now.duration_since(member.started_at) >= STABLE_RUN {
-                    member.failures = 0;
+                if now.duration_since(member.started_at) >= STABLE_RUN_INTERVAL {
+                    member.backoff.reset();
                 }
 
                 restarts.push(member.delay(now, format!("ended with {outcome}")));
@@ -314,12 +314,6 @@ fn launch(
 ) -> Result<(Process, Option<Check>)> {
     let readiness = spec.readiness.as_ref().map(Check::start).transpose()?;
     Ok((spawn(spec, context)?, readiness))
-}
-
-fn backoff(failures: u32) -> Duration {
-    FIRST_BACKOFF
-        .saturating_mul(1 << failures.min(5))
-        .min(MAX_BACKOFF)
 }
 
 #[cfg(test)]
