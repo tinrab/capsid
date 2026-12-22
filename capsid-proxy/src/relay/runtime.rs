@@ -23,7 +23,7 @@ use capsid_core::{
 };
 use capsid_error::{Error, Result};
 use capsid_host::{
-    StateRoot,
+    ProcessOnBoot, StateRoot,
     net::{self, Acceptor, ErrorLog, SESSION_TTL},
 };
 use capsid_identity::private_read;
@@ -31,7 +31,7 @@ use capsid_membership::{
     self as membership,
     p2p::{self, Network, PeerTraffic},
 };
-use capsid_model::{AgentTag, NodeId, ProcessIdentity, cluster::Role, time::BootId, versions};
+use capsid_model::{AgentTag, NodeId, cluster::Role, versions};
 use capsid_p2p::Incoming;
 use capsid_placement::node::{Ingress, NodeAddress};
 use capsid_protocol::reason;
@@ -65,9 +65,7 @@ pub struct RelayStatus {
 
     pub agent: AgentTag,
 
-    pub host_boot_id: BootId,
-
-    pub process: ProcessIdentity,
+    pub process: ProcessOnBoot,
 
     pub destination: NodeAddress,
 
@@ -89,7 +87,7 @@ pub struct RelayStatus {
 pub fn status(root: &StateRoot) -> Result<RelayStatus> {
     let (mut status, running) =
         agent::read_status(root, &root.relay_status(), |status: &RelayStatus| {
-            (status.node, &status.host_boot_id, &status.process)
+            (status.node, &status.process)
         })?;
     if !running {
         status.connected = false;
@@ -392,7 +390,6 @@ impl<'a> Relay<'a> {
         let status = RelayStatus {
             node: agent.renewer.membership().certificate.member.node,
             agent: agent.tag,
-            host_boot_id: agent.host_boot_id.clone(),
             process: agent.process.clone(),
             destination,
             controller_epoch: agent.epoch,

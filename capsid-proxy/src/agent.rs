@@ -1,15 +1,14 @@
-use std::{num::NonZeroU64, path::Path, process};
+use std::{num::NonZeroU64, path::Path};
 
 use capsid_cluster_protocol::Call;
 use capsid_core::Category;
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
+use capsid_host::{ProcessOnBoot, StateRoot};
 use capsid_identity::private_read;
 use capsid_membership::{MemberLink, Renewer, load_membership};
 use capsid_model::{
-    AgentTag, NodeId, ProcessIdentity,
+    AgentTag, NodeId,
     cluster::{Endpoint, Role},
-    time::BootId,
 };
 use capsid_worker_journal::WorkerJournal;
 use serde::de::DeserializeOwned;
@@ -26,9 +25,7 @@ pub(crate) struct Agent<P> {
 
     pub(crate) epoch: u64,
 
-    pub(crate) host_boot_id: BootId,
-
-    pub(crate) process: ProcessIdentity,
+    pub(crate) process: ProcessOnBoot,
 
     journal: WorkerJournal,
 
@@ -57,8 +54,7 @@ impl<P: Call> Agent<P> {
             renewer,
             tag: started.tag,
             epoch: started.controller_epoch,
-            host_boot_id: capsid_host::boot_id()?,
-            process: capsid_host::process_identity(process::id())?,
+            process: ProcessOnBoot::current()?,
             journal,
             sequence: NonZeroU64::MIN,
             pending: None,
@@ -100,16 +96,15 @@ pub(crate) fn fatal(error: &Error) -> bool {
 pub(crate) fn read_status<S: DeserializeOwned>(
     root: &StateRoot,
     path: &Path,
-    writer: impl FnOnce(&S) -> (NodeId, &BootId, &ProcessIdentity),
+    writer: impl FnOnce(&S) -> (NodeId, &ProcessOnBoot),
 ) -> Result<(S, bool)> {
     let member = load_membership(root, Role::Proxy)?;
     let status = private_read(path)?;
-    let (node, host_boot_id, process) = writer(&status);
+    let (node, process) = writer(&status);
     if node != member.certificate.member.node {
         return Err(Error::corrupt("status file belongs to another node"));
     }
 
-    let running =
-        *host_boot_id == capsid_host::boot_id()? && capsid_host::process_is_live(process)?;
+    let running = process.is_live(&capsid_host::boot_id()?)?;
     Ok((status, running))
 }

@@ -2,15 +2,14 @@ use std::{collections::BTreeMap, future, sync::Arc, time::Duration};
 
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
+use capsid_host::{ProcessOnBoot, StateRoot};
 use capsid_identity::{Membership, private_read};
 use capsid_membership::{
     self as membership,
     p2p::{Network, PeerTraffic},
 };
 use capsid_model::{
-    AgentTag, AttemptId, NodeId, ProcessIdentity, PublishedPort, WorkloadId, cluster::Role,
-    time::BootId, versions,
+    AgentTag, AttemptId, NodeId, PublishedPort, WorkloadId, cluster::Role, versions,
 };
 use capsid_protocol::reason;
 use capsid_publication::{
@@ -43,9 +42,7 @@ pub struct ProxyStatus {
 
     pub agent: AgentTag,
 
-    pub host_boot_id: BootId,
-
-    pub process: ProcessIdentity,
+    pub process: ProcessOnBoot,
 
     pub workload: Option<WorkloadId>,
 
@@ -76,7 +73,7 @@ pub fn status(root: &StateRoot) -> Result<ProxyStatus> {
 
 fn last_status(root: &StateRoot) -> Result<(ProxyStatus, bool)> {
     agent::read_status(root, &root.proxy_status(), |status: &ProxyStatus| {
-        (status.node, &status.host_boot_id, &status.process)
+        (status.node, &status.process)
     })
 }
 
@@ -230,7 +227,6 @@ impl<'a> ServiceProxy<'a> {
         let status = ProxyStatus {
             node: member.certificate.member.node,
             agent: agent.tag,
-            host_boot_id: agent.host_boot_id.clone(),
             process: agent.process.clone(),
             workload: None,
             controller_epoch: agent.epoch,
