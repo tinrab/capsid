@@ -771,7 +771,7 @@ fn record_creation(
     };
     insert_instance(tx, request, instance, now)?;
     insert_operation(tx, &operation)?;
-    workspaces::declarations::create(tx, instance)?;
+    workspaces::declarations::attach_declared(tx, instance)?;
     update_instance(tx, instance, now)?;
     if let Some(checkpoint) = fork {
         checkpoints::admit_fork(tx, checkpoint, instance)?;

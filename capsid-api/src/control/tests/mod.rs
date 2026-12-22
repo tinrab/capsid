@@ -608,30 +608,34 @@ impl World {
             .store
             .create_instance(new_instance(RequestId::new(), storage_spec))?
             .instance;
-        let workspace = core.store.create_workspace(workspace::CreateRequest {
-            request_id: RequestId::new(),
-            name: valid_name("files"),
-            storage: storage.id.to_string(),
-            quota: Quota {
-                bytes: 64 * 1024,
-                inodes: 32,
-            },
-        })?;
+        let workspace = core.store.create_workspace(
+            Valid::create(workspace::CreateRequest {
+                request_id: RequestId::new(),
+                name: valid_name("files"),
+                storage: storage.id.to_string(),
+                quota: Quota {
+                    bytes: 64 * 1024,
+                    inodes: 32,
+                },
+            })?,
+            UnixMillis::now(),
+        )?;
         core.store
-            .observe_workspace_ready(workspace.id, storage.attempt)?;
+            .observe_workspace_ready(workspace.id, storage.attempt, UnixMillis::now())?;
         let client = core
             .store
             .create_instance(new_instance(RequestId::new(), spec("client")))?
             .instance;
         let attachment = core.store.attach_workspace(
             "files",
-            AttachRequest {
+            Valid::create(AttachRequest {
                 request_id: RequestId::new(),
                 instance: client.id.to_string(),
                 expected_attempt: client.attempt,
                 target: "/workspaces/result".into(),
                 access: Access::ReadWrite,
-            },
+            })?,
+            UnixMillis::now(),
         )?;
         core.store.put_secret(
             RequestId::new(),

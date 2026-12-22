@@ -59,16 +59,19 @@ impl Fixture {
         let client = store
             .create_instance(new_instance(RequestId::new(), spec("parent")))?
             .instance;
-        let workspace = store.create_workspace(CreateRequest {
-            request_id: RequestId::new(),
-            name: valid_name("shared"),
-            storage: storage.id.to_string(),
-            quota: Quota {
-                bytes: 64 * KIB,
-                inodes: 32,
-            },
-        })?;
-        store.observe_workspace_ready(workspace.id, storage.attempt)?;
+        let workspace = store.create_workspace(
+            Valid::create(CreateRequest {
+                request_id: RequestId::new(),
+                name: valid_name("shared"),
+                storage: storage.id.to_string(),
+                quota: Quota {
+                    bytes: 64 * KIB,
+                    inodes: 32,
+                },
+            })?,
+            UnixMillis::now(),
+        )?;
+        store.observe_workspace_ready(workspace.id, storage.attempt, UnixMillis::now())?;
         Ok(Self {
             root,
             store,
@@ -89,9 +92,11 @@ impl Fixture {
     }
 
     pub fn mount(&mut self) -> Result<Attachment> {
-        let value = self
-            .store
-            .attach_workspace("shared", self.input(Access::ReadWrite)?)?;
+        let value = self.store.attach_workspace(
+            "shared",
+            Valid::create(self.input(Access::ReadWrite)?)?,
+            UnixMillis::now(),
+        )?;
         let storage = self.storage.attempt;
         assert!(
             self.store

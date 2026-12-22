@@ -1,10 +1,12 @@
 use capsid_core::{named_enum, units::MIB};
+use capsid_protocol::workspace::validate_target;
 pub use capsid_protocol::workspace::{Access, Quota};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, Instance, InstanceId, Name, ObservedState, ProjectId, RequestId, StartupStage,
-    VolumeId, WorkloadId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
+    Validate, VolumeId, WorkloadId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
+    error::Result,
 };
 
 pub fn client_ready(instance: &Instance) -> bool {
@@ -39,6 +41,12 @@ pub struct CreateRequest {
     pub quota: Quota,
 }
 
+impl Validate for CreateRequest {
+    fn validate(&self) -> Result<()> {
+        Ok(self.quota.validate()?)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -52,6 +60,12 @@ pub struct AttachRequest {
     pub target: String,
 
     pub access: Access,
+}
+
+impl Validate for AttachRequest {
+    fn validate(&self) -> Result<()> {
+        Ok(validate_target(&self.target)?)
+    }
 }
 
 named_enum! {
@@ -83,6 +97,27 @@ pub enum State {
     Deleting { request: RequestId },
 
     Removed { request: RequestId },
+}
+
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum StateKind {
+        Creating = "creating",
+        Ready = "ready",
+        Deleting = "deleting",
+        Removed = "removed",
+    }
+}
+
+impl State {
+    pub fn kind(&self) -> StateKind {
+        match self {
+            Self::Creating => StateKind::Creating,
+            Self::Ready => StateKind::Ready,
+            Self::Deleting { .. } => StateKind::Deleting,
+            Self::Removed { .. } => StateKind::Removed,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,6 +171,31 @@ pub enum Grant {
     Revoking { storage_attempt: AttemptId },
 
     Revoked,
+}
+
+impl Grant {
+    // The storage execution that has the grant or may have it.
+    pub fn storage_attempt(self) -> Option<AttemptId> {
+        match self {
+            Self::Granting { storage_attempt }
+            | Self::Active { storage_attempt }
+            | Self::Revoking { storage_attempt } => Some(storage_attempt),
+            Self::Reserved | Self::Revoked => None,
+        }
+    }
+
+    // What the grant becomes when it has to end: the storage confirms the end
+    // of one it may have.
+    #[must_use]
+    pub fn revoke(self) -> Self {
+        match self {
+            Self::Granting { storage_attempt } | Self::Active { storage_attempt } => {
+                Self::Revoking { storage_attempt }
+            }
+            Self::Reserved => Self::Revoked,
+            Self::Revoking { .. } | Self::Revoked => self,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

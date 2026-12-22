@@ -1,6 +1,7 @@
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     AttemptId, InstanceId, RequestId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
+    time::UnixMillis,
     workspace::{Access, Attachment, Execution, Grant, Intent, MountState, State, Workspace},
 };
 use capsid_protocol::reason;
@@ -10,10 +11,11 @@ use crate::{
     controller::{
         ControllerStore, instances,
         workspaces::{
-            accepts_attachment, attachment, attachments, find, update_attachment, update_workspace,
+            accepts_attachment, attachments::has_writer, find_attachment, list_attachments,
+            update_attachment, update_workspace,
         },
     },
-    scope::Scope,
+    named,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,7 +24,7 @@ pub enum GrantReport {
     Revoked,
 }
 
-const TERMINATED_ATTACHMENTS: &str = "
+const LIST_TERMINATED: &str = "
     SELECT record FROM workspace_attachments
     WHERE (instance = ?1 AND attempt = ?2)
     OR (workspace IN (SELECT id FROM workspaces WHERE storage = ?1) AND storage_attempt = ?2)";
@@ -41,15 +43,6 @@ fn current_storage(
     Ok(accepts_attachment(&storage) && storage.attempt == attempt)
 }
 
-fn storage_attempt(grant: &Grant) -> Option<AttemptId> {
-    match grant {
-        Grant::Granting { storage_attempt }
-        | Grant::Active { storage_attempt }
-        | Grant::Revoking { storage_attempt } => Some(*storage_attempt),
-        Grant::Reserved | Grant::Revoked => None,
-    }
-}
-
 impl ControllerStore {
     pub fn observe_workspace_termination(
         &mut self,
@@ -57,20 +50,13 @@ impl ControllerStore {
         attempt: AttemptId,
     ) -> Result<()> {
         let tx = self.connection.write()?;
-        let values: Vec<Attachment> =
-            records::list(&tx, TERMINATED_ATTACHMENTS, params![id, attempt])?;
+        let values: Vec<Attachment> = records::list(&tx, LIST_TERMINATED, params![id, attempt])?;
         for mut value in values {
             let previous = value.clone();
             if value.instance == id && value.execution.attempt == attempt {
                 value.execution.mount = MountState::Detached;
-                value.execution.grant = match value.execution.grant {
-                    Grant::Reserved => Grant::Revoked,
-                    Grant::Granting { storage_attempt } | Grant::Active { storage_attempt } => {
-                        Grant::Revoking { storage_attempt }
-                    }
-                    other => other,
-                };
-            } else if storage_attempt(&value.execution.grant) == Some(attempt) {
+                value.execution.grant = value.execution.grant.revoke();
+            } else if value.execution.grant.storage_attempt() == Some(attempt) {
                 value.execution.grant = Grant::Revoked;
                 if value.execution.mount == MountState::Pending {
                     value.execution.mount = MountState::Detached;
@@ -95,9 +81,9 @@ impl ControllerStore {
         message: String,
     ) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut value = attachment(&tx, self.scope, id)?;
+        let mut value = find_attachment(&tx, self.scope, id)?;
         if value.execution.id == grant && value.execution.grant == expected {
-            let message: String = reason::truncate(&message);
+            let message = reason::truncate(&message);
             if value.blocked.as_ref() != Some(&message) {
                 value.blocked = Some(message);
                 update_attachment(&tx, &value)?;
@@ -113,32 +99,38 @@ impl ControllerStore {
         expected: &State,
         attempt: AttemptId,
         message: String,
+        now: UnixMillis,
     ) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut value = find(&tx, Scope::All, id)?;
+        let mut value = named::find_id::<Workspace>(&tx, &id)?;
         if value.state != *expected || instances::find(&tx, value.storage)?.attempt != attempt {
             return Ok(());
         }
 
-        let message: String = reason::truncate(&message);
+        let message = reason::truncate(&message);
         if value.blocked.as_ref() != Some(&message) {
             value.blocked = Some(message);
-            update_workspace(&tx, &value)?;
+            update_workspace(&tx, &value, now)?;
         }
 
         tx.commit()
     }
 
-    pub fn observe_workspace_ready(&mut self, id: WorkspaceId, attempt: AttemptId) -> Result<bool> {
+    pub fn observe_workspace_ready(
+        &mut self,
+        id: WorkspaceId,
+        attempt: AttemptId,
+        now: UnixMillis,
+    ) -> Result<bool> {
         let tx = self.connection.write()?;
-        let mut value = find(&tx, Scope::All, id)?;
+        let mut value = named::find_id::<Workspace>(&tx, &id)?;
         if value.state != State::Creating || !current_storage(&tx, &value, attempt)? {
             return Ok(false);
         }
 
         value.state = State::Ready;
         value.blocked = None;
-        update_workspace(&tx, &value)?;
+        update_workspace(&tx, &value, now)?;
         tx.commit()?;
         Ok(true)
     }
@@ -148,14 +140,15 @@ impl ControllerStore {
         id: WorkspaceId,
         request: RequestId,
         attempt: AttemptId,
+        now: UnixMillis,
     ) -> Result<bool> {
         let tx = self.connection.write()?;
-        let mut value = find(&tx, Scope::All, id)?;
+        let mut value = named::find_id::<Workspace>(&tx, &id)?;
         if value.state != (State::Deleting { request }) || !current_storage(&tx, &value, attempt)? {
             return Ok(false);
         }
 
-        if attachments(&tx, Some(id), None)?
+        if list_attachments(&tx, Some(id), None)?
             .iter()
             .any(Attachment::protects_files)
         {
@@ -166,7 +159,7 @@ impl ControllerStore {
 
         value.state = State::Removed { request };
         value.blocked = None;
-        update_workspace(&tx, &value)?;
+        update_workspace(&tx, &value, now)?;
         tx.commit()?;
         Ok(true)
     }
@@ -178,8 +171,8 @@ impl ControllerStore {
         attempt: AttemptId,
     ) -> Result<bool> {
         let tx = self.connection.write()?;
-        let mut value = attachment(&tx, self.scope, id)?;
-        let workspace = find(&tx, Scope::All, value.workspace)?;
+        let mut value = find_attachment(&tx, self.scope, id)?;
+        let workspace = named::find_id::<Workspace>(&tx, &value.workspace)?;
         if value.execution.id != grant
             || value.execution.grant != Grant::Reserved
             || value.intent != Intent::Attached
@@ -206,8 +199,8 @@ impl ControllerStore {
         report: GrantReport,
     ) -> Result<bool> {
         let tx = self.connection.write()?;
-        let mut value = attachment(&tx, self.scope, id)?;
-        if value.execution.id != grant || storage_attempt(&value.execution.grant) != Some(attempt) {
+        let mut value = find_attachment(&tx, self.scope, id)?;
+        if value.execution.id != grant || value.execution.grant.storage_attempt() != Some(attempt) {
             return Ok(false);
         }
 
@@ -217,7 +210,7 @@ impl ControllerStore {
                 value.execution.mount = MountState::Detached;
             }
         } else {
-            let workspace = find(&tx, Scope::All, value.workspace)?;
+            let workspace = named::find_id::<Workspace>(&tx, &value.workspace)?;
             if value.execution.grant
                 != (Grant::Granting {
                     storage_attempt: attempt,
@@ -248,7 +241,7 @@ impl ControllerStore {
         grant: WorkspaceGrantId,
     ) -> Result<bool> {
         let tx = self.connection.write()?;
-        let mut value = attachment(&tx, self.scope, id)?;
+        let mut value = find_attachment(&tx, self.scope, id)?;
         if value.execution.id != grant
             || value.intent != Intent::Attached
             || value.execution.mount != MountState::Pending
@@ -260,7 +253,7 @@ impl ControllerStore {
         let Grant::Active { storage_attempt } = value.execution.grant else {
             return Ok(false);
         };
-        let workspace = find(&tx, Scope::All, value.workspace)?;
+        let workspace = named::find_id::<Workspace>(&tx, &value.workspace)?;
         if !current_storage(&tx, &workspace, storage_attempt)? {
             return Ok(false);
         }
@@ -280,14 +273,17 @@ impl ControllerStore {
         mount: MountState,
         blocked: Option<String>,
     ) -> Result<bool> {
-        if blocked.as_ref().is_some_and(|value| value.len() > 1024) {
+        if blocked
+            .as_ref()
+            .is_some_and(|value| value.chars().count() > reason::MAX_CHARS)
+        {
             return Err(StoreError::conflict(
                 "workspace diagnostic exceeds its bound",
             ));
         }
 
         let tx = self.connection.write()?;
-        let mut value = attachment(&tx, self.scope, id)?;
+        let mut value = find_attachment(&tx, self.scope, id)?;
         if value.execution.id != grant
             || value.execution.attempt != attempt
             || matches!(mount, MountState::Pending | MountState::Mounting)
@@ -313,12 +309,7 @@ impl ControllerStore {
         if value.execution.mount == MountState::Detached
             && matches!(value.intent, Intent::Detached { .. })
         {
-            value.execution.grant = match value.execution.grant {
-                Grant::Granting { storage_attempt } | Grant::Active { storage_attempt } => {
-                    Grant::Revoking { storage_attempt }
-                }
-                other => other,
-            };
+            value.execution.grant = value.execution.grant.revoke();
         }
 
         update_attachment(&tx, &value)?;
@@ -332,18 +323,13 @@ impl ControllerStore {
         grant: WorkspaceGrantId,
     ) -> Result<bool> {
         let tx = self.connection.write()?;
-        let mut value = attachment(&tx, self.scope, id)?;
-        if value.execution.id != grant {
+        let mut value = find_attachment(&tx, self.scope, id)?;
+        let revoked = value.execution.grant.revoke();
+        if value.execution.id != grant || value.execution.grant == revoked {
             return Ok(false);
         }
 
-        value.execution.grant = match value.execution.grant {
-            Grant::Reserved => Grant::Revoked,
-            Grant::Granting { storage_attempt } | Grant::Active { storage_attempt } => {
-                Grant::Revoking { storage_attempt }
-            }
-            Grant::Revoked | Grant::Revoking { .. } => return Ok(false),
-        };
+        value.execution.grant = revoked;
         if value.execution.mount == MountState::Pending {
             value.execution.mount = MountState::Detached;
         }
@@ -361,7 +347,7 @@ impl ControllerStore {
         attempt: AttemptId,
     ) -> Result<bool> {
         let tx = self.connection.write()?;
-        let mut value = attachment(&tx, self.scope, id)?;
+        let mut value = find_attachment(&tx, self.scope, id)?;
         let client = instances::find(&tx, value.instance)?;
         if value.execution.id != previous
             || value.intent != Intent::Attached
@@ -373,15 +359,8 @@ impl ControllerStore {
             return Ok(false);
         }
 
-        if value.access == Access::ReadWrite
-            && attachments(&tx, Some(value.workspace), None)?
-                .iter()
-                .any(|other| {
-                    other.id != id
-                        && other.access == Access::ReadWrite
-                        && other.execution.grant != Grant::Revoked
-                })
-        {
+        // Its own grant is revoked, so a writer is another one.
+        if value.access == Access::ReadWrite && has_writer(&tx, value.workspace)? {
             return Ok(false);
         }
 

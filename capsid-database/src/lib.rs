@@ -184,6 +184,7 @@ named_enum! {
         Checkpoint = "checkpoint",
         Relocation = "relocation",
         Workspace = "workspace",
+        WorkspaceAttachment = "workspace attachment",
         Run = "run request",
         Workload = "workload",
         Action = "workload action",

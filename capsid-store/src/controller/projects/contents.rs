@@ -348,10 +348,11 @@ const CONTENTS: &[Content] = &[
             "state <> 'removed'"
         )),
         purge: |store, purge| {
+            let now = purge.now;
             purge.each(
                 store,
                 ids!("workspaces", "id", "state NOT IN ('deleting', 'removed')"),
-                |store, id: WorkspaceId, request| store.remove_workspace(id, request),
+                |store, id: WorkspaceId, request| store.remove_workspace(id, request, now),
             )
         },
     },

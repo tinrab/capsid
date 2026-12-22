@@ -1,8 +1,9 @@
-use capsid_core::units::mib;
+use capsid_core::units::{KIB, mib};
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    DesiredState, Instance, ProjectId, WorkspaceId,
+    DesiredState, Instance, InstanceId, Valid, WorkspaceId,
     project::Limit,
+    time::UnixMillis,
     volume::{self, Filesystem, Volume},
     workspace::{self, CreateRequest, Quota, State, Workspace},
 };
@@ -14,35 +15,44 @@ use crate::{
         ControllerStore,
         projects::quota,
         volumes,
-        workspaces::{
-            INSERT_WORKSPACE, Receipt, VOLUME_RESERVATIONS, VOLUME_RETAINED, find, insert_receipt,
-        },
+        workspaces::{Receipt, insert_receipt, insert_workspace},
     },
     named,
     receipts::{self, RequestKind},
     scope::Scope,
 };
 
-const RESERVE_UIDS: &str = "
+const INSERT_UIDS: &str = "
     INSERT OR IGNORE INTO workspace_storage_uids (volume, storage, next_uid)
     VALUES (?1, ?2, ?3)";
 
-const WORKSPACE_NAME_TAKEN: &str =
-    "SELECT EXISTS(SELECT 1 FROM workspaces WHERE name = ?1 AND project = ?2)";
+const GET_UIDS: &str = "SELECT storage, next_uid FROM workspace_storage_uids WHERE volume = ?1";
 
-const STORAGE_BY_VOLUME: &str = "SELECT storage FROM workspace_storage_uids WHERE volume = ?1";
+const UPDATE_UIDS: &str =
+    "UPDATE workspace_storage_uids SET storage = ?2, next_uid = ?3 WHERE volume = ?1";
 
-const UPDATE_STORAGE: &str = "UPDATE workspace_storage_uids SET storage = ?1 WHERE volume = ?2";
+const SUM_RESERVATIONS: &str = "
+    SELECT
+        COALESCE(SUM(json_extract(record, '$.quota.bytes') + ?2), 0),
+        COALESCE(SUM(json_extract(record, '$.quota.inodes') + ?3), 0)
+    FROM workspaces
+    WHERE volume = ?1 AND state <> 'removed'";
 
-const NEXT_UID_BY_VOLUME: &str = "SELECT next_uid FROM workspace_storage_uids WHERE volume = ?1";
+const VOLUME_HAS_WORKSPACES: &str =
+    "SELECT EXISTS(SELECT 1 FROM workspaces WHERE volume = ?1 AND state <> 'removed')";
 
-const UPDATE_NEXT_UID: &str = "UPDATE workspace_storage_uids SET next_uid = ?1 WHERE volume = ?2";
+const INODE_OVERHEAD: u64 = 16;
 
-const WORKSPACE_INODE_OVERHEAD: u64 = 16;
+// One inode for so many bytes, the default of mke2fs.
+const BYTES_PER_INODE: u64 = 16 * KIB;
 
 impl ControllerStore {
-    pub fn create_workspace(&mut self, input: CreateRequest) -> Result<Workspace> {
-        input.quota.validate()?;
+    pub fn create_workspace(
+        &mut self,
+        input: Valid<CreateRequest>,
+        now: UnixMillis,
+    ) -> Result<Workspace> {
+        let input = input.into_inner();
         let tx = self.connection.write()?;
         let replayed = receipts::replay(
             &tx,
@@ -58,13 +68,14 @@ impl ControllerStore {
             },
         )?;
         if let Some(workspace) = replayed {
-            return find(&tx, Scope::All, workspace);
+            return named::find_id(&tx, &workspace);
         }
 
         // The workspace and its receipt join the storage's project, which a
         // cluster admin who selected every project does not name.
         let storage: Instance = named::find_named(&tx, self.scope, &input.storage)?;
-        check_catalogue(&tx, self.home, storage.project, input.name.as_str())?;
+        named::ensure_free::<Workspace>(&tx, storage.project, input.name.as_str())?;
+        quota::admit_record(&tx, self.home, storage.project, Limit::Workspaces)?;
         let volume = storage_volume(&tx, &storage)?;
         check_quota(&tx, &volume, &input.quota)?;
         let uid = allocate_uid(&tx, &volume, &storage)?;
@@ -89,33 +100,12 @@ impl ControllerStore {
                 workspace: value.id,
             },
             workspace::MAX_NEW_REQUESTS,
+            now,
         )?;
-        records::execute(
-            &tx,
-            INSERT_WORKSPACE,
-            params![
-                value.id,
-                value.name,
-                value.storage,
-                records::encode(&value)?
-            ],
-        )?;
+        insert_workspace(&tx, &value, now)?;
         tx.commit()?;
         Ok(value)
     }
-}
-
-fn check_catalogue(
-    connection: &Connection,
-    home: Option<ProjectId>,
-    project: ProjectId,
-    name: &str,
-) -> Result<()> {
-    quota::admit_record(connection, home, project, Limit::Workspaces)?;
-    if records::exists(connection, WORKSPACE_NAME_TAKEN, params![name, project])? {
-        return Err(StoreError::conflict("workspace name is already in use"));
-    }
-    Ok(())
 }
 
 fn storage_volume(connection: &Connection, storage: &Instance) -> Result<Volume> {
@@ -150,16 +140,16 @@ fn storage_volume(connection: &Connection, storage: &Instance) -> Result<Volume>
 fn check_quota(connection: &Connection, volume: &Volume, quota: &Quota) -> Result<()> {
     let (reserved, inodes): (u64, u64) = records::one_row(
         connection,
-        VOLUME_RESERVATIONS,
-        params![volume.id, workspace::METADATA_BYTES],
+        SUM_RESERVATIONS,
+        params![volume.id, workspace::METADATA_BYTES, INODE_OVERHEAD],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     // Leave room for the journal, per-workspace server roots, ext4 metadata,
     // and root-reserved blocks. Reserving quotas never overcommits data.
     let capacity = mib(volume.spec.size_mib) * 7 / 10;
-    let inode_capacity = mib(volume.spec.size_mib) / 16384 * 7 / 10;
+    let inode_capacity = mib(volume.spec.size_mib) / BYTES_PER_INODE * 7 / 10;
     if reserved.saturating_add(quota.bytes + workspace::METADATA_BYTES) > capacity
-        || inodes.saturating_add(quota.inodes + WORKSPACE_INODE_OVERHEAD) > inode_capacity
+        || inodes.saturating_add(quota.inodes + INODE_OVERHEAD) > inode_capacity
     {
         return Err(StoreError::quota_exceeded(
             "workspace storage quota capacity is exhausted",
@@ -171,28 +161,29 @@ fn check_quota(connection: &Connection, volume: &Volume, quota: &Quota) -> Resul
 fn allocate_uid(connection: &Connection, volume: &Volume, storage: &Instance) -> Result<u32> {
     records::execute(
         connection,
-        RESERVE_UIDS,
+        INSERT_UIDS,
         params![volume.id, storage.id, MIN_STORAGE_UID],
     )?;
-    let owner: String = records::one(connection, STORAGE_BY_VOLUME, [volume.id])?;
-    if owner != storage.id.to_string() {
-        if records::exists(connection, VOLUME_RETAINED, [volume.id])? {
-            return Err(StoreError::conflict(
-                "backing volume belongs to another workspace storage instance",
-            ));
-        }
-
-        records::execute(connection, UPDATE_STORAGE, params![storage.id, volume.id])?;
+    let (owner, uid): (InstanceId, u32) =
+        records::one_row(connection, GET_UIDS, [volume.id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+    if owner != storage.id && records::exists(connection, VOLUME_HAS_WORKSPACES, [volume.id])? {
+        return Err(StoreError::conflict(
+            "backing volume belongs to another workspace storage instance",
+        ));
     }
 
-    let uid: u32 = records::one(connection, NEXT_UID_BY_VOLUME, [volume.id])?;
     if !is_storage_uid(uid) {
         return Err(StoreError::quota_exceeded(
             "workspace storage identities are exhausted",
         ));
     }
 
-    let next = uid + 1;
-    records::execute(connection, UPDATE_NEXT_UID, params![next, volume.id])?;
+    records::execute(
+        connection,
+        UPDATE_UIDS,
+        params![volume.id, storage.id, uid + 1],
+    )?;
     Ok(uid)
 }

@@ -46,15 +46,18 @@ pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
             },
         ))?
         .instance;
-    let workspace = store.create_workspace(CreateRequest {
-        request_id: RequestId::new(),
-        name: valid_name("shared"),
-        storage: instance.id.to_string(),
-        quota: Quota {
-            bytes: 65536,
-            inodes: 16,
-        },
-    })?;
+    let workspace = store.create_workspace(
+        Valid::create(CreateRequest {
+            request_id: RequestId::new(),
+            name: valid_name("shared"),
+            storage: instance.id.to_string(),
+            quota: Quota {
+                bytes: 65536,
+                inodes: 16,
+            },
+        })?,
+        UnixMillis::now(),
+    )?;
     let work = Work {
         workspace,
         attempt: instance.attempt,
@@ -86,9 +89,14 @@ fn test_receipt_must_match_allocation_before_readiness() -> Result {
     if let StorageResult::Workspace { uid, .. } = &mut incorrect {
         *uid += 1;
     }
-    assert!(apply(&mut store, &work, incorrect).is_err());
+    assert!(apply(&mut store, &work, incorrect, UnixMillis::now()).is_err());
     assert_eq!(store.find_workspace("shared")?.state, State::Creating);
-    apply(&mut store, &work, receipt(&work, StorageState::Ready))?;
+    apply(
+        &mut store,
+        &work,
+        receipt(&work, StorageState::Ready),
+        UnixMillis::now(),
+    )?;
     assert_eq!(store.find_workspace("shared")?.state, State::Ready);
     Ok(())
 }
@@ -97,8 +105,13 @@ fn test_receipt_must_match_allocation_before_readiness() -> Result {
 fn test_delayed_creation_receipt_cannot_reverse_removal() -> Result {
     let (_root, mut store, work, _instance) = fixture()?;
     let request = RequestId::new();
-    store.remove_workspace("shared", request)?;
-    apply(&mut store, &work, receipt(&work, StorageState::Ready))?;
+    store.remove_workspace("shared", request, UnixMillis::now())?;
+    apply(
+        &mut store,
+        &work,
+        receipt(&work, StorageState::Ready),
+        UnixMillis::now(),
+    )?;
     assert_eq!(
         store.find_workspace("shared")?.state,
         State::Deleting { request }
@@ -111,6 +124,7 @@ fn test_delayed_creation_receipt_cannot_reverse_removal() -> Result {
         &mut store,
         &deleting,
         receipt(&deleting, StorageState::Removed),
+        UnixMillis::now(),
     )?;
     assert_eq!(
         store
@@ -125,12 +139,18 @@ fn test_delayed_creation_receipt_cannot_reverse_removal() -> Result {
 fn test_stale_storage_boot_cannot_publish_success_or_diagnostic() -> Result {
     let (_root, mut store, mut work, _instance) = fixture()?;
     work.attempt = AttemptId::new();
-    apply(&mut store, &work, receipt(&work, StorageState::Ready))?;
+    apply(
+        &mut store,
+        &work,
+        receipt(&work, StorageState::Ready),
+        UnixMillis::now(),
+    )?;
     store.block_workspace(
         work.workspace.id,
         &State::Creating,
         work.attempt,
         "stale error".into(),
+        UnixMillis::now(),
     )?;
     assert_eq!(store.find_workspace("shared")?, work.workspace);
     Ok(())

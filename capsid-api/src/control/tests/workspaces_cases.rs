@@ -10,7 +10,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         &[route::WORKSPACES],
         dispatch(
             workspaces::Create {
-                request: workspace::CreateRequest {
+                request: Valid::create(workspace::CreateRequest {
                     request_id: RequestId::new(),
                     name: valid_name("copy"),
                     storage: world.storage.id.to_string(),
@@ -18,7 +18,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
                         bytes: 64 * 1024,
                         inodes: 32,
                     },
-                },
+                })?,
             },
             &mut world.core,
         ),
@@ -33,13 +33,13 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         dispatch(
             workspaces::Attach {
                 target: files(),
-                request: AttachRequest {
+                request: Valid::create(AttachRequest {
                     request_id: RequestId::new(),
                     instance: target(),
                     expected_attempt: world.instance.attempt,
                     target: "/workspaces/other".into(),
                     access: Access::ReadOnly,
-                },
+                })?,
             },
             &mut world.core,
         ),

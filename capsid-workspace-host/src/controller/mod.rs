@@ -93,12 +93,15 @@ impl Controller {
 
     fn collect(&mut self, context: &mut Context<'_>) -> Result<()> {
         for (id, work, result) in self.tasks.finished() {
-            if let Err(error) = result.and_then(|result| apply(context.store, &work, result)) {
+            if let Err(error) =
+                result.and_then(|result| apply(context.store, &work, result, context.wall))
+            {
                 context.store.block_workspace(
                     id,
                     &work.workspace.state,
                     work.attempt,
                     reason::of(&error),
+                    context.wall,
                 )?;
                 self.tasks.delay(id, context.now + RETRY_DELAY);
             }
@@ -131,6 +134,7 @@ impl Controller {
                     &workspace.state,
                     instance.attempt,
                     reason::of(&error),
+                    context.wall,
                 )?;
                 self.tasks.delay(workspace.id, context.now + RETRY_DELAY);
                 return Ok(());
@@ -231,7 +235,12 @@ async fn exchange(
     Ok(response)
 }
 
-fn apply(store: &mut ControllerStore, work: &Work, result: StorageResult) -> Result<()> {
+fn apply(
+    store: &mut ControllerStore,
+    work: &Work,
+    result: StorageResult,
+    now: UnixMillis,
+) -> Result<()> {
     let state = match result {
         StorageResult::Workspace {
             workspace,
@@ -256,10 +265,10 @@ fn apply(store: &mut ControllerStore, work: &Work, result: StorageResult) -> Res
     };
     match (&work.workspace.state, state) {
         (State::Creating, StorageState::Ready) => {
-            store.observe_workspace_ready(work.workspace.id, work.attempt)?;
+            store.observe_workspace_ready(work.workspace.id, work.attempt, now)?;
         }
         (State::Deleting { request }, StorageState::Removed) => {
-            store.observe_workspace_removed(work.workspace.id, *request, work.attempt)?;
+            store.observe_workspace_removed(work.workspace.id, *request, work.attempt, now)?;
         }
         _ => {
             return Err(Error::internal(
