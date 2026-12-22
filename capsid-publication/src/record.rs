@@ -52,7 +52,7 @@ impl Snapshot {
         })
         .valid()
         {
-            return Err(Error::internal("publisher snapshot target set is invalid"));
+            return Err(Error::corrupt("publisher snapshot target set is invalid"));
         }
         Ok(snapshot)
     }

@@ -72,6 +72,7 @@ pub fn remember_bundles(root: &StateRoot, guest: &mut Guest) -> Result<()> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Assets {
     pub kernel: Artifact,
     pub builder: Artifact,

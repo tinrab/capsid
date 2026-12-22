@@ -56,9 +56,9 @@ use crate::{
     guard,
 };
 
-const FORMAT_TIMEOUT: Duration = Duration::from_secs(60);
+const FORMAT_TIMEOUT: Duration = Duration::from_mins(1);
 
-const PREPARATION_TIMEOUT: Duration = Duration::from_secs(180);
+const PREPARATION_TIMEOUT: Duration = Duration::from_mins(3);
 
 // The builder reads and unpacks every byte of its input disk. On a loaded host,
 // such as the test VM booting several guests, a large image like Postgres
@@ -82,6 +82,7 @@ const WORK_DISK: &str = "work.ext4";
 const WORK_BYTES_PER_INODE: u32 = 4096;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Config {
     pub id: PreparationId,
     pub attempt: AttemptId,
@@ -694,7 +695,7 @@ fn negotiate(
         .as_ref()
         .is_some_and(|image| image.defaults != resolution.defaults)
     {
-        return Err(Error::internal(
+        return Err(Error::corrupt(
             "cached conversion has different process defaults",
         ));
     }

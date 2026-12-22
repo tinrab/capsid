@@ -118,7 +118,7 @@ fn capture_or_explain(root: &StateRoot, keys: &dyn Keys, record: &mut Checkpoint
 // deletion.
 fn being_written(root: &StateRoot, record: &Checkpoint) -> Result<bool> {
     let attempt = root.attempt(record.source_attempt);
-    let intent = capsid_host::read_json_optional::<CaptureIntent>(&attempt.checkpoint_intent())?;
+    let intent = capsid_host::read_record_optional::<CaptureIntent>(&attempt.checkpoint_intent())?;
     if intent.is_none_or(|intent| intent.id != record.id) {
         return Ok(false);
     }
@@ -147,13 +147,10 @@ fn delete(root: &StateRoot, record: &mut Checkpoint) -> Result<()> {
 
 fn capture(root: &StateRoot, keys: &dyn Keys, record: &mut Checkpoint) -> Result<()> {
     let attempt = root.attempt(record.source_attempt);
-    let failure = capsid_host::read_json_optional::<CaptureFailure>(&attempt.checkpoint_failure())?
-        .filter(|failure| failure.checkpoint == record.id);
+    let failure =
+        capsid_host::read_record_optional::<CaptureFailure>(&attempt.checkpoint_failure())?
+            .filter(|failure| failure.checkpoint == record.id);
     if let Some(failure) = failure {
-        if failure.schema_version != versions::STATE_RECORD {
-            return Err(Error::corrupt("unsupported checkpoint failure receipt"));
-        }
-
         record.last_error = Some(failure.error.clone());
         record.state = State::Failed {
             error: failure.error,
@@ -163,13 +160,9 @@ fn capture(root: &StateRoot, keys: &dyn Keys, record: &mut Checkpoint) -> Result
         return Ok(());
     }
 
-    let done = capsid_host::read_json_optional::<CaptureDone>(&attempt.checkpoint_captured())?
+    let done = capsid_host::read_record_optional::<CaptureDone>(&attempt.checkpoint_captured())?
         .filter(|done| done.checkpoint == record.id);
-    if let Some(done) = done {
-        if done.schema_version != versions::STATE_RECORD {
-            return Err(Error::corrupt("unsupported checkpoint capture receipt"));
-        }
-
+    if done.is_some() {
         conclude(
             root,
             record,

@@ -44,9 +44,9 @@ pub fn directory(root: &StateRoot, id: CheckpointId) -> PathBuf {
 
 // Whether a lazy copy has what a restore needs before its memory: the
 // manifest, the machine state, the disk, and the memory's header.
-pub fn ready(root: &StateRoot, id: CheckpointId) -> bool {
+pub fn ready(root: &StateRoot, id: CheckpointId) -> Result<bool> {
     let directory = directory(root, id);
-    directory.join(MANIFEST).is_file() && directory.join(PIECES_SOCKET).exists()
+    Ok(directory.join(MANIFEST).try_exists()? && directory.join(PIECES_SOCKET).try_exists()?)
 }
 
 // The byte ranges of the memory file that have arrived, as disjoint ranges

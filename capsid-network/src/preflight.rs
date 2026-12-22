@@ -33,7 +33,7 @@ pub(crate) enum Mode {
 
 impl Mode {
     pub(crate) fn of(uplink: &Uplink) -> Self {
-        if uplink.exists() {
+        if uplink.is_present() {
             Self::Egress
         } else {
             Self::Private

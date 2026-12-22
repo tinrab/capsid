@@ -21,7 +21,7 @@ impl Files {
     fn observe(&mut self, path: &Path) -> Result<u64> {
         let metadata = fs::symlink_metadata(path)?;
         if !metadata.is_file() {
-            return Err(Error::internal("cached object is not a regular file"));
+            return Err(Error::corrupt("cached object is not a regular file"));
         }
 
         self.0
@@ -105,7 +105,7 @@ fn prepared(root: &StateRoot, id: &ContentDigest, files: &mut Files) -> CachedPr
         prepared.observe(&manifest)?;
         for object in image::cache_objects(&manifest)? {
             if prepared.observe(&directory.join(object.digest.hex()))? != object.bytes {
-                return Err(Error::internal(
+                return Err(Error::corrupt(
                     "cached artifact length does not match its manifest",
                 ));
             }

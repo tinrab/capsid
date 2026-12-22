@@ -65,6 +65,12 @@ pub struct CaptureDone {
     pub checkpoint: CheckpointId,
 }
 
+capsid_host::versioned!(
+    CaptureFailure => versions::STATE_RECORD,
+    CaptureIntent => versions::STATE_RECORD,
+    CaptureDone => versions::STATE_RECORD,
+);
+
 // Checks that this host can restore the checkpoint `manifest` describes from
 // the files in `directory`. They are not hashed: each piece's seal binds the
 // checkpoint, the file, the piece's place, and the file's length, so a
@@ -85,7 +91,7 @@ pub fn verify_manifest(
 
     for (file, expected) in files(manifest) {
         if fs::metadata(directory.join(&file))?.len() != expected.size_bytes {
-            return Err(Error::invalid(format!(
+            return Err(Error::corrupt(format!(
                 "the checkpoint's {file} file is not the size its manifest records"
             )));
         }
@@ -99,7 +105,7 @@ pub fn verify_manifest(
         (&prepared.application, &manifest.application),
     ] {
         if prepared.digest != captured.digest || prepared.size_bytes != captured.size_bytes {
-            return Err(Error::invalid(
+            return Err(Error::corrupt(
                 "the checkpoint was captured from another prepared image",
             ));
         }

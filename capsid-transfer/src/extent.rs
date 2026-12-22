@@ -1,6 +1,9 @@
 use std::{fs::File, os::unix::fs::FileExt, path::Path};
 
-use capsid_core::len_u64;
+use capsid_core::{
+    len_u64,
+    units::{MIB, bytes_usize},
+};
 use capsid_error::{Error, Result};
 use rustix::{
     fs::{SeekFrom, seek},
@@ -12,7 +15,7 @@ use crate::{conversion::to_usize, files::open_file};
 
 // A reply is a marker byte and its extent, within the 1 MiB that the cluster
 // artifact route allows a response (dispatch::CHUNK_BYTES).
-pub const EXTENT_BYTES: usize = 1024 * 1024 - 1;
+pub const EXTENT_BYTES: usize = bytes_usize(MIB) - 1;
 
 pub(crate) const DATA: u8 = 0;
 

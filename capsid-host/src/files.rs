@@ -199,6 +199,21 @@ pub fn allocated(metadata: &Metadata) -> u64 {
     metadata.blocks().saturating_mul(BLOCK_BYTES)
 }
 
+// The same for all files of a directory, where a missing directory takes
+// nothing and a file may go away while this counts.
+pub fn allocated_in(directory: &Path) -> io::Result<u64> {
+    let Some(entries) = fs::read_dir(directory).ignore_not_found()? else {
+        return Ok(0);
+    };
+    let mut bytes = 0_u64;
+    for entry in entries {
+        if let Some(metadata) = entry?.metadata().ignore_not_found()? {
+            bytes = bytes.saturating_add(allocated(&metadata));
+        }
+    }
+    Ok(bytes)
+}
+
 pub fn sync_directory(path: impl AsRef<Path>) -> io::Result<()> {
     File::open(path)?.sync_all()
 }

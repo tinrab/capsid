@@ -8,7 +8,11 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{IgnoreNotFound, thread::JoinExt as _, units::mib};
+use capsid_core::{
+    IgnoreNotFound,
+    thread::JoinExt as _,
+    units::{KIB, bytes_usize, mib},
+};
 use capsid_disk::{self as disk, Disk, DiskClaims, Ext4};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
@@ -31,13 +35,14 @@ use crate::check_backend;
 // and reserve their combined address-space budget alongside applications.
 const MAX_OPEN_FILES: u64 = 128;
 
-const FORMAT_TIMEOUT: Duration = Duration::from_secs(180);
+const FORMAT_TIMEOUT: Duration = Duration::from_mins(3);
 
 const MAX_DIAGNOSTIC_BYTES: usize = 4096;
 
-const DIAGNOSTIC_STACK_BYTES: usize = 256 * 1024;
+const DIAGNOSTIC_STACK_BYTES: usize = bytes_usize(256 * KIB);
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Config {
     pub(crate) id: VolumeId,
     pub(crate) attempt: AttemptId,
@@ -46,6 +51,7 @@ pub(crate) struct Config {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct WorkerStatus {
     pub(crate) id: VolumeId,
     pub(crate) attempt: AttemptId,
@@ -53,6 +59,7 @@ pub(crate) struct WorkerStatus {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Publication {
     pub(crate) id: VolumeId,
     pub(crate) attempt: AttemptId,

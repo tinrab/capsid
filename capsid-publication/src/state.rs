@@ -39,7 +39,7 @@ struct Stop {
 pub fn load_route(path: &Path) -> Result<Route> {
     let route: Route = capsid_host::read_json(path)?;
     if route.version != versions::STATE_RECORD {
-        return Err(Error::internal("unsupported publisher route version"));
+        return Err(Error::corrupt("unsupported publisher route version"));
     }
     // Shape and membership are checked before this route can acknowledge traffic.
     Ok(route)
@@ -164,10 +164,9 @@ impl<'a> PublisherState<'a> {
             ports: ports.to_vec(),
             tcp: tcp.clone(),
         };
-        match capsid_host::read_json_optional::<Config>(&self.directory.config())? {
+        match capsid_host::read_record_optional::<Config>(&self.directory.config())? {
             Some(old)
-                if old.schema_version == versions::STATE_RECORD
-                    && old.workload == self.id
+                if old.workload == self.id
                     && old.tcp == config.tcp
                     && PublishedPort::same_bindings(&old.ports, &config.ports) =>
             {
@@ -195,7 +194,7 @@ impl<'a> PublisherState<'a> {
     // The service turns connections away until the controller has said more.
     pub fn admission(&self) -> Result<Admission> {
         Ok(
-            capsid_host::read_json_optional::<Admitting>(&self.directory.admission())?
+            capsid_host::read_record_optional::<Admitting>(&self.directory.admission())?
                 .map_or_else(Admission::default, |record| record.admission),
         )
     }

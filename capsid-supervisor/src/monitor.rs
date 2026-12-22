@@ -36,6 +36,7 @@ use capsid_runtime::{
     Channel, Exit, Process, RuntimeConfig, check_channel, firecracker::CHECKPOINT_STAGE, label,
 };
 use capsid_transfer::MANIFEST;
+use rustix::process::Signal;
 
 use crate::{
     boot::Attempt,
@@ -65,7 +66,7 @@ pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 const CHANNEL_INTERVAL: Duration = Duration::from_secs(1);
 
-const LOG_CATCH_UP: Duration = Duration::from_millis(200);
+const LOG_GRACE: Duration = Duration::from_millis(200);
 
 // How often a sandbox that may sleep is asked whether anyone uses it; its
 // worker reports this to the leader as often.
@@ -95,9 +96,6 @@ impl Deadlines {
         .min()
     }
 }
-
-// The signal a killed application's outcome names.
-const SIGKILL: i32 = 9;
 
 // A fault applied to the attempt, and what undoes it.
 #[derive(Clone, Copy)]
@@ -443,7 +441,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             InstanceAction::Kill { attempt } => {
                 if attempt == self.attempt.id() {
                     return self.kill(ObservedState::Stopped {
-                        outcome: Some(ExitOutcome::Signal(SIGKILL)),
+                        outcome: Some(ExitOutcome::Signal(Signal::KILL.as_raw())),
                     });
                 }
             }
@@ -532,7 +530,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
 
     fn checkpoint(&mut self) -> Result<ControlFlow<()>> {
         let intent: CaptureIntent =
-            capsid_host::read_json(&self.attempt.directory.checkpoint_intent())?;
+            capsid_host::read_record(&self.attempt.directory.checkpoint_intent())?;
         let state = self.attempt.state;
         // Asked before the published ports close, since a refusal must not cost
         // the connection that caused it.
@@ -996,7 +994,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
     }
 
     fn collect_logs(&mut self, limit: Option<Instant>) -> Result<bool> {
-        let log_deadline = Instant::now() + LOG_CATCH_UP;
+        let log_deadline = Instant::now() + LOG_GRACE;
         for _ in 0..MAX_LOG_PAGES_PER_POLL {
             if Instant::now() >= log_deadline
                 || (self.deadlines.stop.is_none() && self.attempt.stop_requested()?)

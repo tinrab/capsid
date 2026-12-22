@@ -17,7 +17,7 @@ use crate::{keys, ledger, manifest::files};
 
 // How long an opened copy that no sandbox maps is kept for the next restore
 // or fork, such as the forks that follow a capture.
-pub const IDLE: Duration = Duration::from_mins(10);
+pub const IDLE_TTL: Duration = Duration::from_mins(10);
 
 // The files a VM maps; a link from a VM directory is a use of the copy.
 const MAPPED: [&str; 2] = [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE];
@@ -160,10 +160,10 @@ pub fn remove(root: &StateRoot, checkpoint: CheckpointId) -> Result<()> {
 }
 
 // Removes opened copies whose checkpoint is gone or that no sandbox has
-// linked for `IDLE`, and what a dead restore left half made.
+// linked for `IDLE_TTL`, and what a dead restore left half made.
 pub fn sweep(root: &StateRoot) -> Result<()> {
     sweep_where(root, |checkpoint, copy| {
-        Ok(!root.checkpoint(checkpoint).try_exists()? || unused_for(copy, IDLE)?)
+        Ok(!root.checkpoint(checkpoint).try_exists()? || unused_for(copy, IDLE_TTL)?)
     })
 }
 

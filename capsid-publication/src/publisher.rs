@@ -27,9 +27,9 @@ use crate::{
 
 const READ_BUSY_TIMEOUT: Duration = Duration::from_millis(50);
 
-const PUBLISHER_TICK: Duration = Duration::from_millis(25);
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
-const PUBLISHER_REFRESH: Duration = Duration::from_secs(1);
+const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 
 // Serves one workload's published ports until `stop.json` appears. `workers`
 // opens the routes to the attempts.
@@ -83,7 +83,7 @@ pub fn serve_publisher(
     };
     while !publisher.dir.stop().try_exists()? {
         publisher.tick()?;
-        thread::sleep(PUBLISHER_TICK);
+        thread::sleep(POLL_INTERVAL);
     }
 
     fault::point(&publisher.root, "publisher_stopping", id)?;
@@ -128,7 +128,7 @@ impl Publisher<'_> {
         if self.ports.is_some()
             || self
                 .last_bind
-                .is_some_and(|last| last.elapsed() < PUBLISHER_REFRESH)
+                .is_some_and(|last| last.elapsed() < REFRESH_INTERVAL)
         {
             return;
         }
@@ -149,7 +149,7 @@ impl Publisher<'_> {
     fn follow(&mut self, desired: Route) {
         if self.route.as_ref() == Some(&desired)
             && self.applied
-            && self.last_resolution.elapsed() < PUBLISHER_REFRESH
+            && self.last_resolution.elapsed() < REFRESH_INTERVAL
         {
             return;
         }
@@ -238,7 +238,7 @@ impl Publisher<'_> {
             || admission.generation != self.snapshot.admission
             || self.snapshot.generation != previous.generation
             || self.snapshot.metrics.is_none()
-            || self.last_sample.elapsed() >= PUBLISHER_REFRESH
+            || self.last_sample.elapsed() >= REFRESH_INTERVAL
         {
             self.snapshot.admission = admission.generation;
             self.snapshot.waiting = waiting;

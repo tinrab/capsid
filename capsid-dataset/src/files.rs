@@ -11,7 +11,7 @@ use std::{
 use capsid_artifact::{Incoming, Pieces, read_piece};
 use capsid_core::{IgnoreNotFound, Scratch, files, len_u64};
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
+use capsid_host::{StateRoot, allocated_in};
 use capsid_model::{
     ProjectId, RequestId,
     dataset::{Entry, MAX_MANIFEST_BYTES, Manifest, Missing},
@@ -88,7 +88,7 @@ pub fn receive(
     };
     pieces(root, project).receive(incoming, piece, |added| {
         if let Some(most) = most
-            && size(&root.datasets_of(project).objects())?.saturating_add(added) > most
+            && allocated_in(&root.datasets_of(project).objects())?.saturating_add(added) > most
         {
             return Err(Error::quota_exceeded(
                 "the project has too many files that no version of a dataset names; those of old uploads go after a day",

@@ -23,9 +23,9 @@ pub use capsid_core::lock_file::{FileLock, lock_file, try_lock_file, try_lock_fi
 pub use deadline::{poll_until_async, timed_out, with_deadline};
 pub use error::{Error, Result};
 pub use files::{
-    Entries, FileKind, NOBODY, STAGING_GRACE, Versioned, allocated, atomic_json, chown_nobody,
-    clone_file, clone_private, cloned_bytes, create_private, fchown_nobody, file_kind,
-    find_executable, named_entries, older_than, present, read_json, read_json_optional,
+    Entries, FileKind, NOBODY, STAGING_GRACE, Versioned, allocated, allocated_in, atomic_json,
+    chown_nobody, clone_file, clone_private, cloned_bytes, create_private, fchown_nobody,
+    file_kind, find_executable, named_entries, older_than, present, read_json, read_json_optional,
     read_json_within, read_record, read_record_optional, read_toml, remove_synced, remove_tree,
     rename_durable, require_regular_file, sorted_entries, sweep_temporaries, sync_directory,
     sync_parent,

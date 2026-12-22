@@ -1,4 +1,4 @@
-use std::fs;
+use std::{ffi::OsStr, fs};
 
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
@@ -95,18 +95,10 @@ pub fn discard(root: &StateRoot, attempt: AttemptId) -> Result<()> {
         format!("checkpoint-{attempt}-"),
         format!("volume-{attempt}-"),
     ];
-    let Some(entries) = fs::read_dir(directory.path()).ignore_not_found()? else {
-        return Ok(());
-    };
-    for entry in entries {
-        let entry = entry?;
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if prefixes
-            .iter()
-            .any(|prefix| name.starts_with(prefix.as_str()))
-        {
-            fs::remove_file(entry.path()).ignore_not_found()?;
+    for path in capsid_host::sorted_entries(directory.path())? {
+        let name = path.file_name().and_then(OsStr::to_str).unwrap_or_default();
+        if prefixes.iter().any(|prefix| name.starts_with(prefix)) {
+            fs::remove_file(path).ignore_not_found()?;
         }
     }
     Ok(())

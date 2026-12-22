@@ -28,7 +28,7 @@ use capsid_volume as volume;
 
 use crate::{Worker, admission::reserved_memory_mib};
 
-const BOOTSTRAP_RETRY_INTERVAL: Duration = Duration::from_secs(1);
+const LAUNCH_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
 const SUPERVISOR_TASKS: u64 = 64;
 
@@ -194,7 +194,7 @@ impl Worker {
         capsid_host::atomic_json(&directory.supervisor(), &config)?;
         directory.write_launch_intent()?;
         fault::point(&self.root, "worker_launch_intent", instance.attempt)?;
-        self.spawn_supervisor(instance)
+        self.launch_supervisor(instance.attempt, &instance.spec)
     }
 
     fn private_context(&self, instance: &Instance) -> Result<Option<private_network::Context>> {
@@ -215,35 +215,25 @@ impl Worker {
             socket: self
                 .private_socket
                 .clone()
-                .ok_or_else(|| Error::internal("this worker has no private network gateway"))?,
+                .ok_or_else(|| Error::unsupported("this worker has no private network gateway"))?,
         }))
     }
 
-    pub(crate) fn retry_bootstrap(&mut self, instance: &Instance) -> Result<()> {
-        // The supervisor's lock and durable status claim permit retrying only
-        // bootstrap. A claimed attempt is never launched a second time.
-        let now = Instant::now();
-        if self
-            .bootstrap_retries
-            .get(&instance.attempt)
-            .is_none_or(|last| now.duration_since(*last) >= BOOTSTRAP_RETRY_INTERVAL)
-        {
-            self.spawn_supervisor(instance)?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn spawn_supervisor(&mut self, instance: &Instance) -> Result<()> {
-        self.bootstrap_retries
-            .insert(instance.attempt, Instant::now());
-        self.launch_supervisor(instance.attempt, &instance.spec)
-    }
-
+    // Does nothing for a moment after the last launch of the attempt. The
+    // supervisor's lock and durable status claim permit retrying only
+    // bootstrap: a claimed attempt is never launched a second time.
     pub(crate) fn launch_supervisor(
         &mut self,
         attempt: AttemptId,
         spec: &InstanceSpec,
     ) -> Result<()> {
+        self.supervisor_launches
+            .retain(|_, last| last.elapsed() < LAUNCH_RETRY_INTERVAL);
+        if self.supervisor_launches.contains_key(&attempt) {
+            return Ok(());
+        }
+
+        self.supervisor_launches.insert(attempt, Instant::now());
         let placement = if let Some(units) = &self.drivers.systemd {
             Placement::Unit {
                 units,

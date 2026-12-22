@@ -18,7 +18,7 @@ use crate::conversion::to_u8;
 
 // The agent formats a new volume before it mounts it, which takes as long as
 // the host's formatting of any other disk.
-const MOUNT_TIMEOUT: Duration = Duration::from_secs(180);
+const MOUNT_TIMEOUT: Duration = Duration::from_mins(3);
 
 // Bundles arrive before launch, so the application starts with its code.
 pub(crate) fn stage_bundles(

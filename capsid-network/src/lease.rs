@@ -70,7 +70,7 @@ impl Uplink {
         }
     }
 
-    pub fn exists(&self) -> bool {
+    pub fn is_present(&self) -> bool {
         !matches!(self, Self::None)
     }
 
@@ -197,7 +197,7 @@ impl LeaseRecord {
 
     // Whether the lease has a veth and a table in the node's namespace.
     pub(crate) fn node_side(&self) -> bool {
-        self.uplink.exists() && self.slot.is_some()
+        self.uplink.is_present() && self.slot.is_some()
     }
 
     fn slot(&self) -> Result<u16> {
@@ -271,9 +271,9 @@ impl NetworkLease {
         // address slot there, and its own table holds the node addresses it
         // must not reach, read before it leaves the node's namespace.
         let slot = (!confined)
-            .then(|| slots::reserve(attempt, plan.uplink.exists()))
+            .then(|| slots::reserve(attempt, plan.uplink.is_present()))
             .transpose()?;
-        let protected = if confined && plan.uplink.exists() {
+        let protected = if confined && plan.uplink.is_present() {
             let mut protected =
                 uplink::protected_addresses(Namespace::Current, &plan.options.protected_addresses)?;
             protected.extend(protection::read_optional(root)?);
@@ -314,7 +314,7 @@ impl NetworkLease {
         if confined {
             // The uplink has to start in the node's namespaces, which the
             // supervisor is about to leave for good.
-            if network.record.uplink.exists() {
+            if network.record.uplink.is_present() {
                 network.spawn_daemon(Kind::Uplink)?;
             }
 
@@ -484,7 +484,7 @@ impl NetworkLease {
 
     // Takes the instance off its uplink for good.
     pub fn isolate(&self) -> Result<()> {
-        if self.record.uplink.exists() {
+        if self.record.uplink.is_present() {
             uplink::detach()?;
         }
         Ok(())

@@ -2,11 +2,7 @@ mod claims;
 mod removal;
 mod stop;
 
-use std::{
-    ffi::OsStr,
-    fs, thread,
-    time::{Duration, Instant},
-};
+use std::{ffi::OsStr, fs, path::PathBuf, thread};
 
 use capsid_attempt::{
     ProcessState, Snapshot,
@@ -19,7 +15,7 @@ use capsid_disk as disk;
 use capsid_egress::grants::Scope;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::AttemptDir;
+use capsid_host::{AttemptDir, StateRoot};
 use capsid_model::{
     DesiredState, Instance, ObservedState, PendingReason, Runtime, StartupStage, Validate,
     fault::InstanceFault,
@@ -32,10 +28,38 @@ use capsid_runtime::host;
 
 use crate::Worker;
 
-const COLLECTION_INTERVAL: Duration = Duration::from_secs(60);
-
 // The extension of an unpacked image that is being deleted.
 const REMOVED: &str = "removed";
+
+fn failure(result: Result<()>) -> Option<String> {
+    result.err().map(|error| error.report().to_string())
+}
+
+// Removes the unpacked images whose removal an earlier daemon began.
+pub(crate) fn resume_image_removals(root: &StateRoot) -> Result<()> {
+    let mut removed = capsid_host::sorted_entries(&root.gvisor_images())?;
+    removed.retain(|path| {
+        path.extension()
+            .is_some_and(|extension| extension == REMOVED)
+    });
+    remove_images(removed);
+    Ok(())
+}
+
+// A large image has hundreds of thousands of files, so a thread removes them.
+fn remove_images(removed: Vec<PathBuf>) {
+    if removed.is_empty() {
+        return;
+    }
+
+    thread::spawn(move || {
+        for path in removed {
+            if let Err(error) = host::remove_root(&path) {
+                diagnostic::error!("unpacked image removal: {}", error.report());
+            }
+        }
+    });
+}
 
 impl Worker {
     pub fn reconcile(&mut self) -> Result<()> {
@@ -61,17 +85,16 @@ impl Worker {
             gateway.update(&instances, node);
         }
 
-        self.bootstrap_retries.retain(|attempt, _| {
-            instances
-                .iter()
-                .any(|instance| instance.attempt == *attempt)
-        });
-        if let Err(error) = self.collect_containers(&instances) {
-            diagnostic::error!("docker container collection: {}", error.report());
+        if self.containers_due.due() {
+            let failure = failure(self.collect_containers(&instances));
+            self.container_failures
+                .update("docker container collection", failure);
         }
 
-        if let Err(error) = self.collect_gvisor_images(&instances) {
-            diagnostic::error!("gvisor image collection: {}", error.report());
+        if self.images_due.due() {
+            let failure = failure(self.collect_gvisor_images(&instances));
+            self.image_failures
+                .update("gvisor image collection", failure);
         }
 
         self.sleeping_ports
@@ -82,26 +105,22 @@ impl Worker {
             {
                 continue;
             }
-            if let Err(error) = self.reconcile_one(instance, &instances) {
-                diagnostic::error!("worker instance {}: {}", instance.id, error.report());
-            }
+
+            let failure = failure(self.reconcile_one(instance, &instances));
+            let what = format!("worker instance {}", instance.id);
+            self.instance_failures.update(instance.id, &what, failure);
         }
+
+        self.instance_failures
+            .retain(|id| instances.iter().any(|instance| instance.id == *id));
         Ok(())
     }
 
-    fn collect_containers(&mut self, instances: &[Instance]) -> Result<()> {
+    fn collect_containers(&self, instances: &[Instance]) -> Result<()> {
         let Some(docker) = &self.drivers.docker else {
             return Ok(());
         };
         let engine = &docker.engine;
-        if self
-            .containers_collected
-            .is_some_and(|collected| collected.elapsed() < COLLECTION_INTERVAL)
-        {
-            return Ok(());
-        }
-
-        self.containers_collected = Some(Instant::now());
         for orphan in engine.instances(&self.root)? {
             if !instances.iter().any(|instance| instance.id == orphan) {
                 engine.remove(orphan)?;
@@ -111,31 +130,13 @@ impl Worker {
     }
 
     // Removes unpacked images whose prepared image and instances are gone.
-    fn collect_gvisor_images(&mut self, instances: &[Instance]) -> Result<()> {
-        if self.drivers.gvisor.is_none()
-            || self
-                .images_collected
-                .is_some_and(|collected| collected.elapsed() < COLLECTION_INTERVAL)
-        {
+    fn collect_gvisor_images(&self, instances: &[Instance]) -> Result<()> {
+        if self.drivers.gvisor.is_none() {
             return Ok(());
         }
 
-        // Only the first pass finds removals that an earlier daemon left.
-        let resumed = self.images_collected.is_none();
-        self.images_collected = Some(Instant::now());
         let mut unused = Vec::new();
         for path in capsid_host::sorted_entries(&self.root.gvisor_images())? {
-            if path
-                .extension()
-                .is_some_and(|extension| extension == REMOVED)
-            {
-                if resumed {
-                    unused.push(path);
-                }
-
-                continue;
-            }
-
             let name = path.file_name().and_then(OsStr::to_str).unwrap_or_default();
             if path.extension().is_some()
                 || self.root.images().join(name).try_exists()?
@@ -155,16 +156,7 @@ impl Worker {
             }
         }
 
-        if !unused.is_empty() {
-            // A large image has hundreds of thousands of files.
-            thread::spawn(move || {
-                for path in unused {
-                    if let Err(error) = host::remove_root(&path) {
-                        diagnostic::error!("unpacked image removal: {}", error.report());
-                    }
-                }
-            });
-        }
+        remove_images(unused);
         Ok(())
     }
 
@@ -406,7 +398,7 @@ impl Worker {
         }
 
         if !terminated && snapshot.is_none() && directory.launch_intent().try_exists()? {
-            self.retry_bootstrap(instance)?;
+            self.launch_supervisor(instance.attempt, &instance.spec)?;
             return Ok(());
         }
 
@@ -475,7 +467,7 @@ impl Worker {
             .checkpoint_restore_source(instance.id, instance.attempt)?;
         if let Some(source) = &restore {
             if !checkpoints::present(&self.root, source.checkpoint)
-                && !lazy::ready(&self.root, source.checkpoint)
+                && !lazy::ready(&self.root, source.checkpoint)?
             {
                 return Ok(());
             }
@@ -504,7 +496,7 @@ impl Worker {
 
         if directory.launch_intent().try_exists()? {
             if snapshot.is_none() {
-                self.retry_bootstrap(instance)?;
+                self.launch_supervisor(instance.attempt, &instance.spec)?;
             }
             return Ok(());
         }

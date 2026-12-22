@@ -18,6 +18,8 @@ struct Timeline {
     snapshot: Option<Use>,
 }
 
+capsid_host::versioned!(Timeline => versions::STATE_RECORD);
+
 pub(crate) enum Boundary {
     Preparation,
     FilesReady,
@@ -39,12 +41,9 @@ pub(crate) fn record(directory: &AttemptDir, attempt: AttemptId, boundary: Bound
             snapshot: None,
         }
     } else {
-        capsid_host::read_json::<Timeline>(&path)?
+        capsid_host::read_record::<Timeline>(&path)?
     };
-    if timeline.schema_version != versions::STATE_RECORD
-        || timeline.attempt != attempt
-        || !timeline.preparation_started.reached_by(&boot)
-    {
+    if timeline.attempt != attempt || !timeline.preparation_started.reached_by(&boot) {
         return Err(Error::internal(
             "startup timing ownership or host boot changed",
         ));
@@ -68,7 +67,7 @@ pub(crate) fn record(directory: &AttemptDir, attempt: AttemptId, boundary: Bound
 // Records whether the attempt restored a boot snapshot or captured one.
 pub(crate) fn snapshot(directory: &AttemptDir, attempt: AttemptId, used: Use) -> Result<()> {
     let path = directory.startup();
-    let mut timeline = capsid_host::read_json::<Timeline>(&path)?;
+    let mut timeline = capsid_host::read_record::<Timeline>(&path)?;
     if timeline.attempt != attempt {
         return Err(Error::internal("startup timing ownership changed"));
     }

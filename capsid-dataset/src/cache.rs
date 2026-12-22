@@ -1,13 +1,12 @@
 use std::{
     collections::BTreeSet,
     fs,
-    path::Path,
     time::{Duration, SystemTime},
 };
 
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::{DiskSpace, Entries, StateRoot};
+use capsid_host::{DiskSpace, Entries, StateRoot, allocated_in};
 use capsid_model::{ProjectId, dataset::Manifest};
 use capsid_protocol::{ContentDigest, HexDigest};
 use serde::{Deserialize, Serialize};
@@ -99,24 +98,19 @@ fn evict(root: &StateRoot, key: &Key) -> Result<()> {
 fn remove_unnamed(root: &StateRoot, before: SystemTime) -> Result<()> {
     for project in projects(root)? {
         let named = named(root, project)?;
-        let Some(entries) = fs::read_dir(root.datasets_of(project).objects()).ignore_not_found()?
-        else {
-            continue;
-        };
-        for entry in entries {
-            let entry = entry?;
-            let name = entry.file_name();
-            let digest = name
-                .to_str()
+        for path in capsid_host::sorted_entries(&root.datasets_of(project).objects())? {
+            let digest = path
+                .file_name()
+                .and_then(|name| name.to_str())
                 .and_then(|name| name.split('.').next())
                 .and_then(|name| ContentDigest::from_hex(name).ok());
             if digest.is_some_and(|digest| named.contains(&digest))
-                || entry.metadata()?.modified()? >= before
+                || fs::metadata(&path)?.modified()? >= before
             {
                 continue;
             }
 
-            fs::remove_file(entry.path()).ignore_not_found()?;
+            fs::remove_file(path).ignore_not_found()?;
         }
     }
     Ok(())
@@ -133,21 +127,6 @@ pub fn sweep(root: &StateRoot, recorded: &BTreeSet<Key>) -> Result<()> {
         }
     }
     remove_unnamed(root, before)
-}
-
-// The room that stored files take, each counted once.
-pub(crate) fn size(directory: &Path) -> Result<u64> {
-    let Some(entries) = fs::read_dir(directory).ignore_not_found()? else {
-        return Ok(0);
-    };
-    let mut bytes = 0;
-    for entry in entries {
-        // One may be finished, and renamed, while this counts.
-        if let Some(metadata) = entry?.metadata().ignore_not_found()? {
-            bytes += capsid_host::allocated(&metadata);
-        }
-    }
-    Ok(bytes)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -178,7 +157,7 @@ pub fn make_room(root: &StateRoot, used: &BTreeSet<Key>, needed: u64) -> Result<
     let total = || -> Result<u64> {
         projects(root)?
             .into_iter()
-            .map(|project| size(&root.datasets_of(project).objects()))
+            .map(|project| Ok(allocated_in(&root.datasets_of(project).objects())?))
             .sum()
     };
     if total()?.saturating_add(needed) > limit {

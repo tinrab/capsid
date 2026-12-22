@@ -15,7 +15,7 @@ use capsid_runtime::firecracker::{self, API_SOCKET, VmState};
 // How often the supervisor looks at the lease that its worker renews.
 const CHECK_INTERVAL: Duration = Duration::from_millis(500);
 
-const SHORTEST_CHECK: Duration = Duration::from_millis(1);
+const MIN_CHECK_INTERVAL: Duration = Duration::from_millis(1);
 
 // A VM that takes longer to stop is killed, since it must not run on.
 const PAUSE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -234,7 +234,7 @@ impl Gate {
             self.changed.notify_all();
             diagnostic::info!("the sandbox goes on, since its worker reached a controller again");
         }
-        Ok(left.min(CHECK_INTERVAL).max(SHORTEST_CHECK))
+        Ok(left.min(CHECK_INTERVAL).max(MIN_CHECK_INTERVAL))
     }
 
     fn close(&self) {

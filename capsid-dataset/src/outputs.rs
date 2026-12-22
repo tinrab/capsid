@@ -107,12 +107,8 @@ fn keep(root: &StateRoot, writer: &Writer, key: Key) -> Result<()> {
 }
 
 pub fn outputs(root: &StateRoot) -> Result<Vec<Output>> {
-    let Some(entries) = fs::read_dir(root.dataset_outputs()).ignore_not_found()? else {
-        return Ok(Vec::new());
-    };
     let mut outputs = Vec::new();
-    for entry in entries {
-        let path = entry?.path();
+    for path in capsid_host::sorted_entries(&root.dataset_outputs())? {
         if path
             .extension()
             .is_some_and(|extension| extension == "json")

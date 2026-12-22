@@ -106,7 +106,7 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
     validate(config)?;
     // A copy that is still arriving runs from its staging.
     let lazy =
-        !transfer::present(root, restore.checkpoint) && lazy::ready(root, restore.checkpoint);
+        !transfer::present(root, restore.checkpoint) && lazy::ready(root, restore.checkpoint)?;
     let directory = if lazy {
         lazy::directory(root, restore.checkpoint)
     } else {

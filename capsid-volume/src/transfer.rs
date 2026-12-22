@@ -5,7 +5,10 @@ use std::{
     path::Path,
 };
 
-use capsid_core::{IgnoreNotFound, files, units::mib};
+use capsid_core::{
+    IgnoreNotFound, files,
+    units::{KIB, mib},
+};
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, VolumeExportDir};
 use capsid_model::{
@@ -25,7 +28,7 @@ use tokio::task;
 use crate::provision;
 
 // A volume manifest names one data file; this bounds what a peer sends.
-const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
+const MAX_MANIFEST_BYTES: u64 = 64 * KIB;
 
 // The name of the data file in a transferred copy and in its staging.
 pub(crate) const DATA: &str = "data.ext4";

@@ -6,7 +6,7 @@ use std::{
 };
 
 use capsid_attempt::{ProcessState, run_recorded, spawn_recorded};
-use capsid_core::{IgnoreNotFound, files};
+use capsid_core::files;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::{ProcessOnBoot, StateRoot};
@@ -19,7 +19,7 @@ use crate::{
     },
 };
 
-const FORMAT_TIMEOUT: Duration = Duration::from_secs(60);
+const FORMAT_TIMEOUT: Duration = Duration::from_mins(1);
 
 pub struct DiskClaims {
     pub(crate) leases: Vec<DiskLease>,
@@ -196,19 +196,16 @@ impl DiskClaims {
 
 pub fn collect_attempt(root: &StateRoot, attempt: AttemptId) -> Result<()> {
     let directory = root.disk_lease_owners();
-    let Some(entries) = fs::read_dir(&directory).ignore_not_found()? else {
-        return Ok(());
-    };
     let prefix = attempt.to_string();
     let boot = capsid_host::boot_id()?;
-    for entry in entries {
-        let entry = entry?;
-        let name = entry.file_name();
-        if !name.to_string_lossy().starts_with(&prefix) {
+    for path in capsid_host::sorted_entries(&directory)? {
+        if !path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with(&prefix))
+        {
             continue;
         }
 
-        let path = entry.path();
         let group: GroupRecord = capsid_host::read_record(&path)?;
         if group.owner.attempt != attempt || path != group_path(root, &group.owner) {
             return Err(Error::corrupt(

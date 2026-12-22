@@ -19,7 +19,7 @@ use std::{
     process::Child,
     sync::{Arc, OnceLock},
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use capsid_attempt::{
@@ -28,7 +28,9 @@ use capsid_attempt::{
 };
 use capsid_checkpoint::{self as checkpoint, keys::ensure_host_key, ledger};
 use capsid_core::{
+    diagnostic::{Repeated, RepeatedBy},
     files, len_u64, procfs,
+    throttle::Every,
     units::{GIB, MIB},
 };
 use capsid_egress_authority::Source;
@@ -48,7 +50,10 @@ use capsid_runtime::{Drivers, gpu::Options};
 use capsid_worker_journal::WorkerJournal;
 use rustix::process;
 
-use crate::{admission::Admission, gpu::Monitor, sleeping_ports::SleepingPorts};
+use crate::{
+    admission::Admission, gpu::Monitor, reconcile::resume_image_removals,
+    sleeping_ports::SleepingPorts,
+};
 pub use crate::{
     admission::reserved_memory_mib,
     budget::{HostBudget, Share, UploadAllocation},
@@ -59,6 +64,8 @@ pub use crate::{
 };
 
 const TIB: u64 = 1024 * GIB;
+
+const COLLECTION_INTERVAL: Duration = Duration::from_mins(1);
 
 // What a worker that only pretends to run its sandboxes has room for.
 const SIMULATED_CAPACITY: Capacity = Capacity {
@@ -153,9 +160,13 @@ pub struct Worker {
     journal: WorkerJournal,
     boot: BootId,
     children: Vec<Child>,
-    bootstrap_retries: HashMap<AttemptId, Instant>,
-    containers_collected: Option<Instant>,
-    images_collected: Option<Instant>,
+    supervisor_launches: HashMap<AttemptId, Instant>,
+    containers_due: Every,
+    images_due: Every,
+    container_failures: Repeated,
+    image_failures: Repeated,
+    instance_failures: RepeatedBy<InstanceId>,
+    history_failures: RepeatedBy<AttemptId>,
     history_cursor: Option<InstanceId>,
     admission: Admission,
     network: NetworkOptions,
@@ -359,6 +370,10 @@ impl Worker {
             Some(network.dns_upstream),
         )?;
         let gpus = Monitor::start(&root, &drivers, gpus);
+        if drivers.gvisor.is_some() {
+            resume_image_removals(&root)?;
+        }
+
         let worker = Self {
             private_socket,
             egress,
@@ -372,9 +387,13 @@ impl Worker {
             journal,
             boot: capsid_host::boot_id()?,
             children: Vec::new(),
-            bootstrap_retries: HashMap::new(),
-            containers_collected: None,
-            images_collected: None,
+            supervisor_launches: HashMap::new(),
+            containers_due: Every::new(COLLECTION_INTERVAL),
+            images_due: Every::new(COLLECTION_INTERVAL),
+            container_failures: Repeated::default(),
+            image_failures: Repeated::default(),
+            instance_failures: RepeatedBy::default(),
+            history_failures: RepeatedBy::default(),
             history_cursor: None,
             admission: Admission::default(),
             network,

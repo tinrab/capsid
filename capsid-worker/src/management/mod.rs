@@ -1,12 +1,6 @@
 pub mod transfer;
 
-use std::{
-    collections::HashMap,
-    fs,
-    ops::ControlFlow,
-    path::PathBuf,
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, fs, ops::ControlFlow, path::PathBuf, time::Duration};
 
 use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
 use capsid_core::{IgnoreNotFound, files, units::MIB};
@@ -27,8 +21,6 @@ use capsid_runtime::{Channel, Drivers, Purpose, gvisor::Writable};
 use serde::{Deserialize, Serialize};
 
 use crate::{Worker, admission::reserved_memory_mib, retention::remove_attempt_files};
-
-const LAUNCH_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
 // Whether a job's record is kept after its helper is collected. A released
 // job is deleted; a retained one stays for its owner to read the outcome.
@@ -61,6 +53,7 @@ struct Boot {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Job {
     schema_version: u32,
     instance: InstanceId,
@@ -72,10 +65,11 @@ struct Job {
     error: Option<String>,
 }
 
+capsid_host::versioned!(Job => versions::STATE_RECORD);
+
 impl Job {
     fn belongs_to(&self, attempt: AttemptId) -> bool {
-        self.schema_version == versions::STATE_RECORD
-            && self.config.attempt == attempt
+        self.config.attempt == attempt
             && self.instance == self.config.instance
             && matches!(self.config.purpose, Purpose::Files { .. })
     }
@@ -107,7 +101,6 @@ pub struct Controller {
     mode: RuntimeMode,
     drivers: Drivers,
     jobs: HashMap<AttemptId, Job>,
-    launches: HashMap<AttemptId, Instant>,
 }
 
 impl Controller {
@@ -131,7 +124,7 @@ impl Controller {
             let path = root.management_job(attempt);
             // Metadata is published before any supervisor launch. A crash before
             // publication owns only this empty staging directory.
-            let mut job: Job = if let Some(job) = capsid_host::read_json_optional(&path)? {
+            let mut job: Job = if let Some(job) = capsid_host::read_record_optional(&path)? {
                 job
             } else {
                 for temporary in fs::read_dir(&entry)? {
@@ -152,7 +145,7 @@ impl Controller {
                 continue;
             };
             if !job.belongs_to(attempt) || jobs.len() >= MAX_JOBS {
-                return Err(Error::internal(
+                return Err(Error::corrupt(
                     "invalid management job identity, role, or count",
                 ));
             }
@@ -169,7 +162,6 @@ impl Controller {
             mode,
             drivers,
             jobs,
-            launches: HashMap::new(),
         })
     }
 
@@ -406,16 +398,10 @@ impl Controller {
             .remove(&id)
             .ok_or_else(|| Error::internal("management job disappeared"))?;
         let result = self.advance(&mut job, worker);
-        match result {
-            Ok(true) => {
-                self.launches.remove(&id);
-            }
-            result => {
-                self.jobs.insert(id, job);
-                result?;
-            }
+        if !matches!(result, Ok(true)) {
+            self.jobs.insert(id, job);
         }
-        Ok(())
+        result.map(|_| ())
     }
 
     fn advance(&mut self, job: &mut Job, worker: &mut Worker) -> Result<bool> {
@@ -523,16 +509,8 @@ impl Controller {
         }
     }
 
-    fn launch(&mut self, job: &Job, worker: &mut Worker) -> Result<ControlFlow<()>> {
+    fn launch(&self, job: &Job, worker: &mut Worker) -> Result<ControlFlow<()>> {
         let id = job.config.attempt;
-        if self
-            .launches
-            .get(&id)
-            .is_some_and(|last| last.elapsed() < LAUNCH_RETRY_INTERVAL)
-        {
-            return Ok(ControlFlow::Continue(()));
-        }
-
         if !self.root.attempt(id).launch_intent().try_exists()?
             && !worker.hand_over_volume_keys(
                 job.instance,
@@ -552,7 +530,6 @@ impl Controller {
             return Ok(ControlFlow::Break(()));
         }
 
-        self.launches.insert(id, Instant::now());
         worker.launch_supervisor(id, &job.config.spec)?;
         Ok(ControlFlow::Continue(()))
     }
@@ -627,9 +604,9 @@ pub fn recovery_blockers(root: &StateRoot) -> Result<Vec<AttemptId>> {
 
         capsid_host::require_regular_file(&path)?;
 
-        let job: Job = capsid_host::read_json(&path)?;
+        let job: Job = capsid_host::read_record(&path)?;
         if !job.belongs_to(attempt) {
-            return Err(Error::internal("invalid management recovery receipt"));
+            return Err(Error::corrupt("invalid management recovery receipt"));
         }
         if !job.terminated() || job.disposal != Disposal::Release {
             blocked.push(attempt);

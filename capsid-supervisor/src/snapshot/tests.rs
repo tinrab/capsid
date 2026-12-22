@@ -16,7 +16,7 @@ use capsid_model::{
 use capsid_protocol::{CheckpointId, ContentDigest};
 use capsid_transfer::MANIFEST;
 
-use crate::snapshot::{IDLE, LOCK, Manifest, Opening, make_room, opening, remove, sweep};
+use crate::snapshot::{IDLE_TTL, LOCK, Manifest, Opening, make_room, opening, remove, sweep};
 
 fn manifest(bytes: u64) -> Result<Manifest> {
     Ok(Manifest {
@@ -45,7 +45,9 @@ fn manifest(bytes: u64) -> Result<Manifest> {
 }
 
 fn publish(state: &StateRoot, name: &str, bytes: u64, used: SystemTime) -> Result<PathBuf> {
-    let path = state.snapshots().join(name);
+    let path = state
+        .snapshots()
+        .join(ContentDigest::of(name.as_bytes()).hex());
     fs::create_dir_all(&path)?;
     capsid_host::atomic_json(&path.join(MANIFEST), &manifest(bytes)?)?;
     File::open(path.join(MANIFEST))?.set_modified(used)?;
@@ -105,7 +107,12 @@ fn test_a_sweep_removes_idle_snapshots_and_dead_staging() -> Result {
     let state = tempfile::tempdir()?;
     let state_root = StateRoot::new(state.path());
     let now = SystemTime::now();
-    let idle = publish(&state_root, "idle", 1, now - IDLE - Duration::from_secs(1))?;
+    let idle = publish(
+        &state_root,
+        "idle",
+        1,
+        now - IDLE_TTL - Duration::from_secs(1),
+    )?;
     let used = publish(&state_root, "used", 1, now)?;
     let staging = state_root.snapshots().join(".dead.capture");
     fs::create_dir_all(&staging)?;

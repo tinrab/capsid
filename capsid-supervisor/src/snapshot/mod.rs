@@ -19,12 +19,12 @@ use capsid_checkpoint::{
 };
 use capsid_core::{IgnoreNotFound, Scratch, files, units::mib};
 use capsid_error::{Error, Result};
-use capsid_host::{FileLock, STAGING_GRACE, StateRoot, secret::SealingKey};
+use capsid_host::{Entries, FileLock, STAGING_GRACE, StateRoot, secret::SealingKey};
 use capsid_model::{
     AttemptId, InstanceSpec, Name, ProjectId, RuntimeMode, checkpoint::Compatibility, time::BootId,
     versions,
 };
-use capsid_protocol::{CheckpointId, ContentDigest, boot::Network};
+use capsid_protocol::{CheckpointId, ContentDigest, HexDigest, boot::Network};
 use capsid_runtime::{
     BootFiles, Channel, DiskSource, Process, Purpose, RuntimeConfig,
     firecracker::{
@@ -45,12 +45,19 @@ const DISK_SHARE: u64 = 4;
 const MAX_SNAPSHOTS: usize = 16;
 
 // A snapshot that no attempt restored for this long is removed.
-const IDLE: Duration = Duration::from_hours(1);
+const IDLE_TTL: Duration = Duration::from_hours(1);
 
 // The same for one that was taken after an application's setup.
-const SETUP_IDLE: Duration = Duration::from_hours(24);
+const SETUP_IDLE_TTL: Duration = Duration::from_hours(24);
 
 const STAGE: &str = "snapshot-stage";
+
+// Held while the opened copy is made, linked, or removed.
+const OPENING: &str = "opening.lock";
+
+// The plaintext of a sealed snapshot, which its clones link while it lasts;
+// the sweep removes it once no clone has linked it for a while.
+const OPENED: &str = "opened";
 
 // Why a snapshot was dropped that nothing should capture again.
 const FAILURE: &str = "failure.json";
@@ -118,7 +125,11 @@ impl Manifest {
     }
 
     fn idle(&self) -> Duration {
-        if self.after_setup { SETUP_IDLE } else { IDLE }
+        if self.after_setup {
+            SETUP_IDLE_TTL
+        } else {
+            IDLE_TTL
+        }
     }
 }
 
@@ -405,13 +416,6 @@ pub(crate) fn claim(
     }))
 }
 
-// The plaintext of a sealed snapshot, which its clones link while it lasts;
-// the sweep removes it once no clone has linked it for a while.
-const OPENED: &str = "opened";
-
-// Held while the opened copy is made, linked, or removed.
-const OPENING: &str = "opening.lock";
-
 fn open_once(
     source: &Path,
     manifest: &Manifest,
@@ -452,31 +456,16 @@ fn open_once(
 // Removes a snapshot's opened copy that no clone has linked for a while.
 fn drop_unused_opened(snapshot: &Path) -> Result<()> {
     let opened = snapshot.join(OPENED);
-    if !opened.try_exists()? || !opened::unused_for(&opened, opened::IDLE)? {
+    if !opened.try_exists()? || !opened::unused_for(&opened, opened::IDLE_TTL)? {
         return Ok(());
     }
 
     if let Some(_lock) = capsid_host::try_lock_file(&snapshot.join(OPENING))?
-        && opened::unused_for(&opened, opened::IDLE)?
+        && opened::unused_for(&opened, opened::IDLE_TTL)?
     {
         remove_root(&opened)?;
     }
     Ok(())
-}
-
-// Blocks taken by a snapshot's opened copy.
-fn opened_bytes(snapshot: &Path) -> Result<u64> {
-    let mut bytes = 0_u64;
-    let Some(entries) = fs::read_dir(snapshot.join(OPENED)).ignore_not_found()? else {
-        return Ok(0);
-    };
-    for entry in entries {
-        // The copy may be swept while this counts.
-        if let Some(metadata) = entry?.metadata().ignore_not_found()? {
-            bytes = bytes.saturating_add(capsid_host::allocated(&metadata));
-        }
-    }
-    Ok(bytes)
 }
 
 enum Opening {
@@ -753,33 +742,24 @@ fn make_room(state: &StateRoot, needed: u64, free: u64) -> Result<()> {
 
 fn list(state: &StateRoot) -> Result<Vec<Stored>> {
     let mut snapshots = Vec::new();
-    let Some(entries) = fs::read_dir(state.snapshots()).ignore_not_found()? else {
-        return Ok(snapshots);
-    };
-    for entry in entries {
-        let entry = entry?;
-        if entry.file_name().to_string_lossy().starts_with('.') {
-            continue;
-        }
-
-        let path = entry.path();
+    for (_, path) in capsid_host::named_entries::<HexDigest>(&state.snapshots(), Entries::Skip)? {
         let manifest = path.join(MANIFEST);
         let (used, bytes, idle) = match fs::metadata(&manifest).ignore_not_found()? {
             Some(metadata) => {
                 // An unreadable manifest counts as empty; the sweep removes it once idle.
                 let (bytes, idle) = capsid_host::read_json::<Manifest>(&manifest)
-                    .map_or((0, IDLE), |manifest| {
+                    .map_or((0, IDLE_TTL), |manifest| {
                         (manifest.stored_bytes(), manifest.idle())
                     });
                 (metadata.modified()?, bytes, idle)
             }
             // `fail` left it.
             None => match fs::metadata(&path).ignore_not_found()? {
-                Some(metadata) => (metadata.modified()?, 0, SETUP_IDLE),
+                Some(metadata) => (metadata.modified()?, 0, SETUP_IDLE_TTL),
                 None => continue,
             },
         };
-        let bytes = bytes.saturating_add(opened_bytes(&path)?);
+        let bytes = bytes.saturating_add(capsid_host::allocated_in(&path.join(OPENED))?);
         snapshots.push(Stored {
             path,
             used,
@@ -851,7 +831,7 @@ pub(crate) fn fail(state: &StateRoot, restore: &Restore, reason: &str) -> Result
     Ok(())
 }
 
-// Removes snapshots that no attempt restored within IDLE and staging that a
+// Removes snapshots that no attempt restored within IDLE_TTL and staging that a
 // dead capture left behind. A clone links what it uses, so removal never
 // pulls files from under a running VM.
 pub fn sweep(state: &StateRoot) -> Result<usize> {
@@ -869,15 +849,13 @@ pub fn sweep(state: &StateRoot) -> Result<usize> {
         }
     }
 
-    let Some(entries) = fs::read_dir(state.snapshots()).ignore_not_found()? else {
-        return Ok(removed);
-    };
-    for entry in entries {
-        let entry = entry?;
-        if entry.file_name().to_string_lossy().starts_with('.')
-            && capsid_host::older_than(&entry.path(), STAGING_GRACE)?
+    for path in capsid_host::sorted_entries(&state.snapshots())? {
+        if path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+            && capsid_host::older_than(&path, STAGING_GRACE)?
         {
-            remove_root(&entry.path())?;
+            remove_root(&path)?;
         }
     }
     Ok(removed)

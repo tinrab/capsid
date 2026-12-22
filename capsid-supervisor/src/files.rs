@@ -16,7 +16,7 @@ use crate::{
     monitor::{POLL_INTERVAL, STARTUP_TIMEOUT, STOP_GRACE},
 };
 
-const MAX_MANAGEMENT_LIFETIME: Duration = Duration::from_secs(300);
+const MAX_MANAGEMENT_LIFETIME: Duration = Duration::from_mins(5);
 
 pub(crate) fn supervise(
     attempt: &mut Attempt<'_>,

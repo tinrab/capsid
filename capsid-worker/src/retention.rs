@@ -1,7 +1,7 @@
 use std::{fs, path::Path};
 
 use capsid_attempt::{Snapshot, logs};
-use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, units::MIB};
+use capsid_core::{ErrorReport, IgnoreNotFound, units::MIB};
 use capsid_disk as disk;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
@@ -52,15 +52,13 @@ impl Worker {
             if logs::awaits_export(&self.root, attempt.id)? {
                 continue;
             }
-            match self
+
+            let collected = self
                 .collect_attempt_files(&attempt)
-                .and_then(|record| Ok(self.journal.collected_execution(&record)?))
-            {
-                Ok(()) => {}
-                Err(error) => {
-                    diagnostic::error!("attempt history {}: {}", attempt.id, error.report());
-                }
-            }
+                .and_then(|record| Ok(self.journal.collected_execution(&record)?));
+            let failure = collected.err().map(|error| error.report().to_string());
+            let what = format!("attempt history {}", attempt.id);
+            self.history_failures.update(attempt.id, &what, failure);
         }
         Ok(())
     }

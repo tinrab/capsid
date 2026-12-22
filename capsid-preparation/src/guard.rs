@@ -31,13 +31,14 @@ use crate::{
 const WATCH_INTERVAL: Duration = Duration::from_millis(20);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Outcome {
     WorkerFinished { code: Option<i32> },
     Failed { failure: ImageFailure },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Record {
     schema_version: u32,
     id: PreparationId,
@@ -337,7 +338,7 @@ pub(crate) fn observe(
         && (record.worker.as_ref() != Some(&snapshot.supervisor.process)
             || snapshot.supervisor.boot != *boot)
     {
-        return Err(Error::internal(
+        return Err(Error::corrupt(
             "preparation guard and worker identities disagree",
         ));
     }
@@ -383,7 +384,7 @@ impl Receipts<'_> {
     fn final_record(&self, observed: &Record) -> Result<Record> {
         let record = self.record()?;
         if record.owner != observed.owner || record.boot() != observed.boot() {
-            return Err(Error::internal(
+            return Err(Error::corrupt(
                 "preparation lifetime receipt changed owners",
             ));
         }

@@ -44,9 +44,9 @@ use crate::{
     opened,
 };
 
-pub(crate) const TIMEOUT: Duration = Duration::from_secs(120);
+const BARRIER_TIMEOUT: Duration = Duration::from_mins(2);
 
-const RESERVE_SLACK_BYTES: u64 = 2 * 1024 * 1024;
+const RESERVE_SLACK_BYTES: u64 = 2 * MIB;
 
 // The most that a save copies while its sandbox stands still, where files can't
 // share blocks.
@@ -68,10 +68,7 @@ pub fn reserve(
     intent: &CaptureIntent,
 ) -> Result<Reservation> {
     validate(config)?;
-    if intent.schema_version != versions::STATE_RECORD
-        || intent.instance != config.instance
-        || intent.source_attempt != config.attempt
-    {
+    if intent.instance != config.instance || intent.source_attempt != config.attempt {
         return Err(Error::invalid(
             "checkpoint intent does not match the owning supervisor",
         ));
@@ -412,7 +409,7 @@ fn ask(config: &SupervisorConfig, channel: &Channel, action: Action) -> Result<S
             version: capsid_protocol::VERSION,
             action,
         },
-        TIMEOUT,
+        BARRIER_TIMEOUT,
     )? {
         GuestResult::Checkpoint { status }
             if status.version == capsid_protocol::VERSION && status.attempt == config.attempt =>

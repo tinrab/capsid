@@ -60,8 +60,9 @@ pub fn run<T: AsyncRead + AsyncWrite + Unpin>(
         (Err(error), Err(cleanup)) => Err(Error::failure(
             error.category(),
             format!(
-                "{}; helper cleanup remains pending: {cleanup}",
-                error.report()
+                "{}; helper cleanup remains pending: {}",
+                error.report(),
+                cleanup.report()
             ),
         )),
         (Err(error), _) | (_, Err(error)) => Err(error),

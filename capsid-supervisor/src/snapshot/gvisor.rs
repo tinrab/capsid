@@ -35,7 +35,7 @@ use crate::{
 
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 
-const SAVE_TIMEOUT: Duration = Duration::from_secs(120);
+const SAVE_TIMEOUT: Duration = Duration::from_mins(2);
 
 const MAX_SOCKETS: usize = 64;
 

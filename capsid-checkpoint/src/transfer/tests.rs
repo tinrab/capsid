@@ -9,6 +9,7 @@ use std::{
 };
 
 use capsid_core::{sync::lock, testing::Result};
+use capsid_error::Error;
 use capsid_host::{
     StateRoot,
     secret::{MAX_SECRET_BYTES, SealingKey, seal_file},
@@ -198,11 +199,12 @@ async fn test_a_lazy_copy_fetches_what_is_asked_first_and_publishes_the_whole_co
     };
 
     let ready = time::timeout(Duration::from_secs(10), async {
-        while !lazy::ready(&reader, id) {
+        while !lazy::ready(&reader, id)? {
             time::sleep(Duration::from_millis(5)).await;
         }
+        Ok::<_, Error>(())
     });
-    ready.await?;
+    ready.await??;
     assert!(!present(&reader, id));
     let mut asking =
         UnixStream::connect(lazy::directory(&reader, id).join(lazy::PIECES_SOCKET)).await?;

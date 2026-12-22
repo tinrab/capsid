@@ -11,7 +11,11 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{ErrorReport, len_u64, thread::JoinExt as _};
+use capsid_core::{
+    ErrorReport, len_u64,
+    thread::JoinExt as _,
+    units::{KIB, bytes_usize},
+};
 use capsid_error::{Error, Result};
 use capsid_host::{
     NOBODY, net,
@@ -36,7 +40,7 @@ const ACCEPT_INTERVAL: Duration = Duration::from_millis(5);
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
-const MAX_HANDSHAKE_BYTES: usize = 64 * 1024;
+const MAX_HANDSHAKE_BYTES: usize = bytes_usize(64 * KIB);
 
 // A region of guest memory as Firecracker's handshake describes it: where it
 // is in the VMM, and where its bytes start in the memory file.
