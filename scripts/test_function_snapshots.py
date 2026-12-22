@@ -210,7 +210,7 @@ def main():
         first = result(send("snap-model", 0))
         kinds = [use.get("kind") for use in uses()]
         assert "captured" in kinds, uses()
-        report.check("the_first_sandbox_is_saved_after_its_setup")
+        report.check("the first sandbox is saved after its setup")
 
         calls = [send("snap-model", 20) for _ in range(3)]
         copies = [result(call) for call in calls]
@@ -223,27 +223,27 @@ def main():
         assert len(fresh) >= 2, copies
         assert {copy["token"] for copy in copies} == {first["token"]}, copies
         assert {copy["file"] for copy in copies} == {first["token"]}, copies
-        report.check("later_sandboxes_start_from_it_with_its_memory_and_files")
+        report.check("later sandboxes start from it with its memory and files")
 
         if args.runtime == "firecracker":
             token = first["token"].encode()
             assert any((root / "snapshots").iterdir()), "no snapshot is stored"
             assert not holds(root / "snapshots", token), "a snapshot holds the token"
-            report.check("a_snapshot_after_a_setup_holds_no_copy_of_what_it_read")
+            report.check("a snapshot after a setup holds no copy of what it read")
             opened = list((root / "snapshots").glob("*/opened/memory"))
             assert len(opened) == 1, opened
-            report.check("the_copies_share_one_opened_copy_of_the_snapshot")
+            report.check("the copies share one opened copy of the snapshot")
 
         everyone = [first, *copies]
         assert all(one["instance"] == one["asked"] for one in everyone), everyone
         for name in ("random", "bytes"):
             assert len({one[name] for one in everyone}) == len(everyone), everyone
-        report.check("a_copy_has_its_own_identity_and_random_numbers")
+        report.check("a copy has its own identity and random numbers")
 
         deploy("b")
         second = result(send("snap-model", 0))
         assert second["token"].startswith("b"), second
-        report.check("a_new_revision_has_its_own_snapshot")
+        report.check("a new revision has its own snapshot")
 
         assert result(send("snap-fragile"))
         session.wait(
@@ -252,7 +252,7 @@ def main():
         )
         result(send("snap-fragile"), expected=FAILURE)
         assert result(send("snap-fragile"))
-        report.check("a_snapshot_whose_copy_failed_is_not_used_again")
+        report.check("a snapshot whose copy failed is not used again")
 
         if args.gpu:
             source = result(send("snap-ongpu"))
@@ -269,7 +269,7 @@ def main():
                 session.command("logs", "function/snap-ongpu") + json.dumps(uses())
             )
             assert copy["token"] == source["token"], (source, copy)
-            report.check("a_copy_has_what_was_on_the_gpu")
+            report.check("a copy has what was on the gpu")
 
         for function in session.json("function", "ls"):
             session.command("function", "rm", function["name"])

@@ -82,7 +82,7 @@ def main():
         session.start()
         session.command(
             "profile",
-            "set",
+            "put",
             "hosted",
             "--runtimes",
             "host",
@@ -118,7 +118,7 @@ def main():
             finally:
                 waiting.kill()
         assert "--allow-host-runtime" in listed[0]["blocked"]["reason"], listed
-        report.check("a_daemon_offers_the_host_runtime_only_when_allowed")
+        report.check("a daemon offers the host runtime only when allowed")
 
         session.stop_daemon()
         session.daemon_args = ("--allow-host-runtime",)
@@ -132,7 +132,7 @@ def main():
             ignored=(AssertionError,),
         )
         session.command(*dev, "rm", "waited")
-        report.check("a_waiting_run_starts_once_a_worker_offers_its_runtime")
+        report.check("a waiting run starts once a worker offers its runtime")
         session.command(
             "image",
             "import",
@@ -152,7 +152,7 @@ def main():
             "true",
             contains="capsid project set default --profile",
         )
-        report.check("a_project_uses_it_only_when_its_profile_lists_host")
+        report.check("a project uses it only when its profile lists host")
 
         result = session.execute(
             *dev,
@@ -167,7 +167,7 @@ def main():
         )
         assert "uid=0 init=agent" in result.stdout, result.stdout
         report.check(
-            "the_agent_is_pid_one_and_the_process_sees_root_and_its_status_returns"
+            "the agent is pid one and the process sees root and its status returns"
         )
 
         session.refused(
@@ -206,7 +206,7 @@ def main():
             "true",
             contains="run the process as user 0",
         )
-        report.check("it_refuses_egress_policies_differing_ports_and_other_users")
+        report.check("it refuses egress policies differing ports and other users")
 
         session.command(
             *dev,
@@ -244,7 +244,7 @@ def main():
         assert server.stat().st_uid == os.getuid()
         assert os.readlink(server / "ns/net") == os.readlink("/proc/self/ns/net")
         assert os.readlink(server / "ns/pid") != os.readlink("/proc/self/ns/pid")
-        report.check("the_application_is_a_process_of_this_user_on_the_host_network")
+        report.check("the application is a process of this user on the host network")
 
         exec_result = session.command(
             *dev,
@@ -272,13 +272,13 @@ def main():
         session.command(*dev, "stop", "web", timeout=60)
         session.command(*dev, "start", "web", timeout=120)
         assert session.wait(lambda: fetch(port) == b"second\n", 30)
-        report.check("logs_exec_cp_stop_and_start_work_and_keep_the_files")
+        report.check("logs exec cp stop and start work and keep the files")
 
         instance = session.json(*dev, "inspect", "web")["id"]
         session.command(*dev, "stop", "web", timeout=60)
         session.command(*dev, "rm", "web", timeout=60)
         session.wait(lambda: not (state / "instances" / instance).exists(), 30)
-        report.check("removal_deletes_the_unpacked_root")
+        report.check("removal deletes the unpacked root")
 
         job = root / "job.toml"
         job.write_text(
@@ -290,7 +290,7 @@ def main():
         result = deployed["job_submission"]["state"]["result"]
         assert result["outcome"] == {"kind": "code", "value": 0}, deployed
         assert "job-ran" in session.command(*dev, "logs", deployed["instance"]["id"])
-        report.check("a_job_runs_to_completion")
+        report.check("a job runs to completion")
 
         session.stop_daemon()
         local = root / "l"
@@ -337,7 +337,7 @@ def main():
         assert not [pid for pid, argv in processes() if str(local) in argv], (
             "the local daemon is still running"
         )
-        report.check("run_local_runs_a_layout_in_a_vm_and_leaves_nothing_running")
+        report.check("run local runs a layout in a vm and leaves nothing running")
 
         python = run_local(
             "python",
@@ -353,7 +353,7 @@ def main():
         )
         assert python.returncode == 0, (python.returncode, python.stderr)
         assert "python 3" in python.stdout, python.stdout
-        report.check("run_local_runs_the_python_layout_in_the_host_runtime")
+        report.check("run local runs the python layout in the host runtime")
         report.succeed()
 
 

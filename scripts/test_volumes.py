@@ -26,7 +26,7 @@ def main():
                     session.command("stop", instance["id"])
                     session.command("rm", instance["id"])
                 for volume in session.json("volume", "ls"):
-                    session.command("volume", "rm", volume["id"])
+                    session.command("volume", "rm", "--yes", volume["id"])
 
         identities = []
         report["observed_processes"] = identities
@@ -99,7 +99,7 @@ def main():
         assert len(session.json("volume", "ls")) == 1
         report["allocated_bytes"] = metadata.st_blocks * 512
         report.check(
-            "creation_is_idempotent_and_ready_disks_retain_their_full_physical_allocation"
+            "creation is idempotent and ready disks retain their full physical allocation"
         )
 
         for value in [
@@ -136,7 +136,7 @@ def main():
         assert session.json("ps") == []
         assert len(session.json("volume", "ls")) == 1
         report.check(
-            "unsupported_sharing_host_paths_escaping_targets_and_capacity_fail_before_workload_side_effects"
+            "unsupported sharing host paths escaping targets and capacity fail before workload side effects"
         )
 
         writer = run("writer", ["volume=data,target=/data"])
@@ -170,7 +170,7 @@ def main():
         before_group = group_path.read_bytes()
         assert info("data")["instances"] == [writer["id"]]
         report.check(
-            "empty_volume_is_mounted_before_launch_and_shares_one_owner_receipt_with_the_private_disk"
+            "empty volume is mounted before launch and shares one owner receipt with the private disk"
         )
 
         # The guest formats the volume inside dm-crypt, so the host's file
@@ -187,7 +187,7 @@ def main():
         assert probe.encode() not in backing.read_bytes()
         with backing.open("rb") as disk:
             assert any(disk.read(4096))
-        report.check("the_host_holds_only_the_ciphertext_of_a_vm_volume")
+        report.check("the host holds only the ciphertext of a vm volume")
 
         for mode in ("rw", "ro"):
             name = f"competing-{mode}"
@@ -201,10 +201,10 @@ def main():
             == "persisted\n"
         )
         report.check(
-            "competing_writable_and_read_only_attachments_are_rejected_before_vmm_creation"
+            "competing writable and read only attachments are rejected before vmm creation"
         )
 
-        denied = session.execute("volume", "rm", "data", expected=FAILURE)
+        denied = session.execute("volume", "rm", "--yes", "data", expected=FAILURE)
         assert "referenced" in denied.stderr
         assert info("data")["instances"] == [writer["id"]]
         session.crash_daemon()
@@ -215,12 +215,12 @@ def main():
             session.command("exec", "writer", "--", "cat", "/data/marker")
             == "persisted\n"
         )
-        report.check("controller_restart_preserves_the_same_vm_volume_owner_and_data")
+        report.check("controller restart preserves the same vm volume owner and data")
 
         session.command("stop", "writer")
         assert (
             "referenced"
-            in session.execute("volume", "rm", "data", expected=FAILURE).stderr
+            in session.execute("volume", "rm", "--yes", "data", expected=FAILURE).stderr
         )
         output = root / "download"
         session.command("cp", "writer:/data/marker", output)
@@ -237,7 +237,7 @@ def main():
         assert info("data")["instances"] == []
         assert backing.stat().st_ino == metadata.st_ino
         report.check(
-            "stopped_references_block_deletion_and_management_copy_and_start_preserve_volume_data"
+            "stopped references block deletion and management copy and start preserve volume data"
         )
 
         replacement = run("replacement", ["volume=data,target=/data"])
@@ -247,7 +247,7 @@ def main():
             == "managed\n"
         )
         stop_remove("replacement")
-        report.check("instance_removal_preserves_the_volume_for_a_replacement_instance")
+        report.check("instance removal preserves the volume for a replacement instance")
 
         run("reader", ["volume=data,target=/data,mode=ro"])
         assert (
@@ -264,17 +264,17 @@ def main():
         )
         stop_remove("reader")
         report.check(
-            "sole_read_only_attachment_reads_committed_data_and_rejects_writes_even_as_guest_root"
+            "sole read only attachment reads committed data and rejects writes even as guest root"
         )
 
         removal = str(uuid.uuid4())
-        session.command("volume", "rm", "data", "--request-id", removal)
+        session.command("volume", "rm", "--yes", "data", "--request-id", removal)
         assert not backing.parent.exists()
         assert info(volume["id"])["volume"]["state"] == {"kind": "removed"}
-        session.command("volume", "rm", "data", "--request-id", removal)
+        session.command("volume", "rm", "--yes", "data", "--request-id", removal)
         newer = create("data")
         assert newer["id"] != volume["id"]
-        session.command("volume", "rm", "data", "--request-id", removal)
+        session.command("volume", "rm", "--yes", "data", "--request-id", removal)
         assert info("data")["volume"]["id"] == newer["id"]
         old = session.execute(
             "volume",
@@ -287,9 +287,9 @@ def main():
             expected=FAILURE,
         )
         assert "was removed" in old.stderr
-        session.command("volume", "rm", "data")
+        session.command("volume", "rm", "--yes", "data")
         report.check(
-            "creation_and_removal_tombstones_prevent_name_reuse_from_retargeting_old_requests"
+            "creation and removal tombstones prevent name reuse from retargeting old requests"
         )
 
         create("owned", "--uid", "1001", "--gid", "1002")
@@ -325,9 +325,9 @@ def main():
             == "owned\n"
         )
         stop_remove("nonroot")
-        session.command("volume", "rm", "owned")
+        session.command("volume", "rm", "--yes", "owned")
         report.check(
-            "explicit_numeric_volume_ownership_supports_converted_nonroot_images_across_restart"
+            "explicit numeric volume ownership supports converted nonroot images across restart"
         )
 
         mounts = []
@@ -355,9 +355,9 @@ def main():
         stop_remove("maximum-reader")
         report["maximum_attempt"] = maximum["attempt"]
         for index in range(8):
-            session.command("volume", "rm", f"disk-{index}")
+            session.command("volume", "rm", "--yes", f"disk-{index}")
         report.check(
-            "eight_distinct_volumes_map_to_their_drives_and_cleanly_remount_read_only_after_shutdown"
+            "eight distinct volumes map to their drives and cleanly remount read only after shutdown"
         )
 
         create("kept")
@@ -386,7 +386,7 @@ def main():
             "exec", "writer", "--", "sh", "-c", "echo second > /data/marker"
         )
         report.check(
-            "a_backup_of_a_volume_a_running_guest_writes_freezes_it_briefly_and_holds_ciphertext"
+            "a backup of a volume a running guest writes freezes it briefly and holds ciphertext"
         )
 
         copy = session.json(
@@ -399,8 +399,8 @@ def main():
             session.command("exec", "reader", "--", "cat", "/data/marker") == "first\n"
         )
         stop_remove("reader")
-        session.command("volume", "rm", "copy")
-        report.check("a_new_volume_from_a_backup_holds_the_data_at_the_backup")
+        session.command("volume", "rm", "--yes", "copy")
+        report.check("a new volume from a backup holds the data at the backup")
 
         old = info("kept")["volume"]["id"]
         session.execute(
@@ -417,7 +417,7 @@ def main():
             session.command("exec", "writer", "--", "cat", "/data/marker") == "first\n"
         )
         stop_remove("writer")
-        report.check("a_restore_replaces_a_stopped_sandbox_volume_and_remaps_its_mount")
+        report.check("a restore replaces a stopped sandbox volume and remaps its mount")
 
         session.command(
             "volume",
@@ -455,9 +455,9 @@ def main():
             item["id"] == backup["id"]
             for item in session.json("volume", "backup", "ls", "kept")
         )
-        report.check("scheduled_backups_rotate_and_keep_manual_ones")
+        report.check("scheduled backups rotate and keep manual ones")
 
-        session.command("volume", "rm", "kept")
+        session.command("volume", "rm", "--yes", "kept")
         for item in session.json("volume", "backup", "ls"):
             session.command("volume", "backup", "rm", item["id"])
         assert session.json("volume", "backup", "ls") == []

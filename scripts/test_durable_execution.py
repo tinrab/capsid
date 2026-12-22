@@ -186,7 +186,7 @@ def check(args, report):
     )
 
     for key in ("o1", "a1"):
-        session.command("durable", "rm", f"flow-tally/{key}")
+        session.command("durable", "rm", "--yes", f"flow-tally/{key}")
     session.wait(
         lambda: (
             session.execute(

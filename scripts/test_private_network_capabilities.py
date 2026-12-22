@@ -62,12 +62,12 @@ def main():
             assert "dnsmasq" in entry["blocked"]["reason"], json.dumps(entry)
         assert session.json("ps") == []
         assert not list((root / "attempts").iterdir())
-        report.check("work_waits_for_a_worker_with_network_tools_and_says_so")
+        report.check("work waits for a worker with network tools and says so")
 
         for kind in ("service", "job"):
             session.command("workload", "rm", f"private-{kind}", timeout=60)
         session.wait(lambda: session.json("pending") == [], 30)
-        report.check("removed_work_no_longer_waits")
+        report.check("removed work no longer waits")
         report.succeed()
 
 

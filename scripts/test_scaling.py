@@ -127,7 +127,7 @@ def main():
         assert registry.records == []
         assert fetch(port) is None
         report.check(
-            "zero_replica_declaration_reserves_listener_without_image_acquisition_or_vm"
+            "zero replica declaration reserves listener without image acquisition or vm"
         )
 
         first = scale(1)
@@ -152,7 +152,7 @@ def main():
         counts = Counter(fetch(port) for _ in range(18))
         assert len(counts) == 3 and set(counts.values()) == {6}, counts
         report.check(
-            "scale_one_to_three_keeps_original_attempt_and_pinned_revision_and_round_robins_ready_vms"
+            "scale one to three keeps original attempt and pinned revision and round robins ready vms"
         )
 
         # Replayed deploy/scale receipts return their historical selection only.
@@ -168,7 +168,7 @@ def main():
         )
         assert len(inspect()["replicas"]) == 3
         report.check(
-            "concurrent_receipt_replay_does_not_reassert_old_count_or_allocate_duplicate_replicas"
+            "concurrent receipt replay does not reassert old count or allocate duplicate replicas"
         )
 
         for _ in range(3):
@@ -223,7 +223,7 @@ def main():
         clients = [item for item in clients if item[2] == survivor_boot]
         session.wait(lambda: settled(1), timeout=20)
         report.check(
-            "scale_down_withdraws_new_routes_and_preserves_existing_streams_until_clients_close"
+            "scale down withdraws new routes and preserves existing streams until clients close"
         )
 
         scale(0, "-d")
@@ -248,12 +248,12 @@ def main():
         session.wait(lambda: settled(0), timeout=20)
         assert session.json("ps") == []
         report.check(
-            "scale_to_zero_recovers_same_drain_deadline_and_listener_after_controller_loss_then_removes_all_vms"
+            "scale to zero recovers same drain deadline and listener after controller loss then removes all vms"
         )
 
         registry.selected = registry.other
         before = len(registry.records)
-        session.command("--json", "image", "prune", "--all")
+        session.command("image", "prune", "--all")
         session.crash_daemon()
         session.start()
         two = scale(2)
@@ -268,7 +268,7 @@ def main():
         assert len(registry.records) == before
         assert two["publication"]["process"] == publisher
         report.check(
-            "scale_up_after_zero_prune_tag_movement_and_recovery_reuses_pinned_image_with_fresh_incarnations"
+            "scale up after zero prune tag movement and recovery reuses pinned image with fresh incarnations"
         )
 
         stopped = two["replicas"][0]["instance"]
@@ -283,10 +283,10 @@ def main():
         session.command("start", stopped["id"])
         session.wait(lambda: settled(2), timeout=30)
         report.check(
-            "manual_stop_remains_a_suspended_logical_replica_across_reconcile_and_controller_recovery"
+            "manual stop remains a suspended logical replica across reconcile and controller recovery"
         )
 
-        session.command("--json", "volume", "create", "data", "--size", "32MiB")
+        session.command("volume", "create", "data", "--size", "32MiB")
         for read_only in (False, True):
             name = "mounted-ro" if read_only else "mounted-rw"
             mounted = deploy(
@@ -310,9 +310,9 @@ def main():
             assert after["source"]["state"]["kind"] == "deferred"
             assert after["workload"]["revision"] == mounted["workload"]["revision"]
             session.command("workload", "rm", name)
-        session.command("volume", "rm", "data")
+        session.command("volume", "rm", "--yes", "data")
         report.check(
-            "exclusive_writable_and_read_only_volumes_reject_multi_replica_scale_before_acquisition_or_vm_creation"
+            "exclusive writable and read only volumes reject multi replica scale before acquisition or vm creation"
         )
 
         remember(root, identities)
@@ -361,7 +361,7 @@ def main():
             assert foreign.getsockname()[1] == port
         session.wait(lambda: inspect()["publication"]["bound"])
         report.check(
-            "scale_to_zero_completes_with_fenced_withdrawal_when_recovering_publisher_cannot_bind"
+            "scale to zero completes with fenced withdrawal when recovering publisher cannot bind"
         )
 
         remember(root, identities)
@@ -372,7 +372,7 @@ def main():
         )
         assert session.json("ps") == []
         report.check(
-            "removal_terminates_every_observed_publisher_builder_and_application_process"
+            "removal terminates every observed publisher builder and application process"
         )
         report.succeed()
         print(f"PASS: {len(report.checks)} scaling checks through real CLI and KVM")

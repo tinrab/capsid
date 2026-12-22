@@ -110,7 +110,7 @@ def main():
         assert session.json("ps") == []
         assert not list((root / "images").iterdir())
         report.check(
-            "invalid_probe_input_fails_before_artifact_transfer_or_instance_creation"
+            "invalid probe input fails before artifact transfer or instance creation"
         )
         session.import_image(args.app, "fixture")
 
@@ -128,14 +128,14 @@ def main():
         assert shell("web", "cat /tmp/marker") == marker.read_text()
         assert session.command("logs", "web") == ""
         report.check(
-            "listening_application_stays_unpublished_until_probe_success_while_exec_copy_and_logs_work"
+            "listening application stays unpublished until probe success while exec copy and logs work"
         )
         shell("web", "echo ok > /tmp/www/health")
         good = session.wait(lambda: ready("web", True))
         assert good["observed"]["readiness"]["last_result"] == {"kind": "success"}
         session.wait(lambda: fetch(port) == b"served\n")
         report.check(
-            "successful_http_check_opens_publication_and_reports_ready_separately_from_running"
+            "successful http check opens publication and reports ready separately from running"
         )
 
         held = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
@@ -164,7 +164,7 @@ def main():
         session.wait(lambda: ready("web", True))
         session.wait(lambda: fetch(port) == b"served\n")
         report.check(
-            "readiness_loss_withdraws_new_connections_preserves_existing_streams_and_recovers_in_the_same_vm"
+            "readiness loss withdraws new connections preserves existing streams and recovers in the same vm"
         )
 
         response = session.request(
@@ -197,7 +197,7 @@ def main():
         assert state("web")["attempt"] == initial["attempt"]
         session.wait(lambda: ready("web", True))
         report.check(
-            "readiness_and_publication_continue_during_controller_loss_without_restarting_the_vm"
+            "readiness and publication continue during controller loss without restarting the vm"
         )
         session.command("stop", "web")
         session.command("start", "web")
@@ -209,7 +209,7 @@ def main():
         )
         remove("web")
         report.check(
-            "retained_start_preserves_the_probe_and_private_data_and_resets_monitor_state"
+            "retained start preserves the probe and private data and resets monitor state"
         )
         port = unused_port()
         session.command(
@@ -245,7 +245,7 @@ def main():
         assert fetch(port) is None
         remove("file")
         report.check(
-            "file_readiness_requires_a_regular_guest_file_and_controls_publication_without_blocking_copy"
+            "file readiness requires a regular guest file and controls publication without blocking copy"
         )
 
         # Convert ordinary OCI input using the new runtime and exercise TOML
@@ -304,7 +304,7 @@ def main():
             == "served\n"
         )
         report.check(
-            "slow_http_checks_time_out_without_blocking_management_or_completing_synchronous_deploy"
+            "slow http checks time out without blocking management or completing synchronous deploy"
         )
         shell(
             name,
@@ -326,7 +326,7 @@ def main():
         session.command("workload", "rm", "slow")
         assert time.monotonic() - start < 8
         report.check(
-            "declarative_readiness_thresholds_reapply_and_stop_work_without_health_driven_restarts"
+            "declarative readiness thresholds reapply and stop work without health driven restarts"
         )
 
         assert session.json("ps") == []

@@ -158,10 +158,10 @@ def check_volumes(session, runtime, report):
     session.wait(lambda: observed(session, "second-writer") == "stopped", timeout=60)
     for name in ("writer", "second-writer"):
         session.command("rm", name, timeout=120)
-    report.check("one_container_writes_a_volume_at_a_time")
-    session.command("volume", "rm", "data", timeout=120)
+    report.check("one container writes a volume at a time")
+    session.command("volume", "rm", "--yes", "data", timeout=120)
     session.wait(lambda: "data" not in session.command("volume", "ls"), timeout=60)
-    report.check("volumes_outlive_their_containers")
+    report.check("volumes outlive their containers")
 
 
 def main():
@@ -212,7 +212,7 @@ def main():
 
         session.start()
         session.command("pull", "--runtime", args.runtime, IMAGE, timeout=600)
-        report.check("image_pulls_for_the_runtime")
+        report.check("image pulls for the runtime")
 
         result = run(
             session,
@@ -226,7 +226,7 @@ def main():
         )
         assert result.returncode == 3, result
         assert "hello" in result.stdout, result
-        report.check("run_reports_output_and_exit_code")
+        report.check("run reports output and exit code")
 
         session.json("secret", "put", "token", input="secret-value", timeout=30)
         result = run(
@@ -241,7 +241,7 @@ def main():
             'test "$TOKEN" = secret-value && echo secret-ok',
         )
         assert "secret-ok" in result.stdout, result
-        report.check("secret_environment_reaches_the_container")
+        report.check("secret environment reaches the container")
 
         if jailed() or not gvisor:
             check_volumes(session, args.runtime, report)
@@ -268,7 +268,7 @@ def main():
         )
         session.wait(lambda: observed(session, "web") == "running", timeout=60)
         assert session.wait(lambda: fetch(endpoint), timeout=30).strip() == "served"
-        report.check("published_port_reaches_the_container")
+        report.check("published port reaches the container")
 
         listed = session.command("ps")
         assert any(
@@ -280,12 +280,12 @@ def main():
         if gvisor:
             kernel = session.command("exec", "web", "--", "dmesg")
             assert "Starting gVisor" in kernel, kernel
-            report.check("instances_run_on_the_gvisor_kernel")
+            report.check("instances run on the gvisor kernel")
         assert "starting web" in session.command("logs", "web")
         assert (
             session.command("exec", "web", "--", "cat", "/served").strip() == "served"
         )
-        report.check("logs_and_exec_reach_the_container")
+        report.check("logs and exec reach the container")
 
         code, screen = interactive(
             session,
@@ -301,7 +301,7 @@ def main():
             code,
             screen,
         )
-        report.check("interactive_sessions_get_a_terminal")
+        report.check("interactive sessions get a terminal")
 
         session.command("exec", "web", "--", "/bin/sh", "-c", "echo kept > /kept.txt")
         session.command("stop", "web", timeout=120)
@@ -312,7 +312,7 @@ def main():
         download = base / "download.txt"
         session.command("cp", "web:/kept.txt", download, timeout=180)
         assert download.read_text() == "kept\n", download.read_text()
-        report.check("copy_reaches_a_stopped_container")
+        report.check("copy reaches a stopped container")
         session.command("start", "web", timeout=120)
         session.wait(lambda: observed(session, "web") == "running", timeout=60)
         assert (
@@ -323,7 +323,7 @@ def main():
             == "uploaded"
         )
         assert session.wait(lambda: fetch(endpoint), timeout=30).strip() == "served"
-        report.check("stop_and_start_keep_container_files")
+        report.check("stop and start keep container files")
 
         if gvisor:
             session.command(
@@ -358,7 +358,7 @@ def main():
                 session.command("exec", "web", "--", "cat", "/kept.txt").strip()
                 == "kept"
             )
-            report.check("a_committed_sandbox_runs_in_gvisor_and_in_a_vm")
+            report.check("a committed sandbox runs in gvisor and in a vm")
 
         session.crash_daemon()
         session.start()
@@ -366,7 +366,7 @@ def main():
         assert (
             session.command("exec", "web", "--", "cat", "/kept.txt").strip() == "kept"
         )
-        report.check("a_restarted_daemon_adopts_a_running_container")
+        report.check("a restarted daemon adopts a running container")
 
         attempt = session.inspect("web")["attempt"]
         status = json.loads((root / "attempts" / attempt / "status.json").read_text())
@@ -375,7 +375,7 @@ def main():
         session.wait(
             lambda: observed(session, "web") not in ("running", "pending"), timeout=60
         )
-        report.check("a_container_without_its_supervisor_is_stopped")
+        report.check("a container without its supervisor is stopped")
 
         run(
             session,
@@ -392,7 +392,7 @@ def main():
         )
         first = session.inspect("flaky")["attempt"]
         session.wait(lambda: session.inspect("flaky")["attempt"] != first, timeout=120)
-        report.check("failed_containers_restart_by_policy")
+        report.check("failed containers restart by policy")
 
         instances = [session.inspect(name)["id"] for name in ("web", "flaky")]
         owned = set() if gvisor else container_volumes(root.resolve())
@@ -411,7 +411,7 @@ def main():
             ),
             timeout=60,
         )
-        report.check("removal_deletes_the_instance_and_its_files")
+        report.check("removal deletes the instance and its files")
 
         manifest = session.json("image", "inspect", IMAGE)
         manifest = manifest["preparation"]["state"]["image"]["manifest"]
@@ -426,7 +426,7 @@ def main():
             )
         else:
             session.wait(lambda: not image_loaded(manifest), timeout=60)
-        report.check("pruned_images_leave_the_runtime")
+        report.check("pruned images leave the runtime")
         report.succeed()
 
 

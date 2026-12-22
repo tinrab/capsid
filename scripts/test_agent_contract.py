@@ -119,13 +119,13 @@ def main():
         assert missing.stdout == "", missing.stdout
         plain = session.execute("inspect", "nowhere", expected=EXIT_CODES["not_found"])
         assert plain.stderr.startswith("capsid: "), plain.stderr
-        report.check("a_failure_is_a_json_line_on_stderr_and_exits_with_its_category")
+        report.check("a failure is a json line on stderr and exits with its category")
 
         refused = session.execute(
             "--json", "inspect", "--no-such-flag", expected=EXIT_CODES["invalid_input"]
         )
         assert failure(refused)["failure"] == "invalid_input", refused.stderr
-        report.check("a_bad_command_line_fails_the_same_way")
+        report.check("a bad command line fails the same way")
 
         reply = session.request(
             "POST",
@@ -135,7 +135,7 @@ def main():
         )
         assert set(reply) == {"failure", "reason"}, reply
         assert reply["failure"] == "not_found", reply
-        report.check("the_api_answers_with_the_same_failure_body")
+        report.check("the api answers with the same failure body")
 
         session.command(
             *("run", "-d", "--name", "box", "--memory-mib", "128"),
@@ -168,7 +168,7 @@ def main():
         assert [entry["name"] for entry in listed] == ["kept.txt", "notes"], listed
         exec_cat = session.command("exec", "box", "--", "cat", "/work/kept.txt")
         assert exec_cat == "short", exec_cat
-        report.check("fs_writes_reads_lists_and_renames_files_in_a_running_sandbox")
+        report.check("fs writes reads lists and renames files in a running sandbox")
 
         def category(*argv):
             result = session.execute("--json", "fs", *argv, expected=None)
@@ -184,7 +184,7 @@ def main():
         fs("rm", "box", "-f", "/work/absent")
         fs("rm", "box", "-r", "/work/notes")
         assert category("stat", "box", "/work/notes") == "not_found"
-        report.check("fs_refusals_name_their_category")
+        report.check("fs refusals name their category")
 
         session.command(
             "exec", "box", "--", "/bin/busybox", "ln", "-s", "../../../..", "/work/up"
@@ -194,11 +194,11 @@ def main():
         assert fs("cat", "box", "/work/up/work/kept.txt").stdout == "short"
         fs("rm", "-r", "box", "/work/up")
         assert fs("cat", "box", "/work/kept.txt").stdout == "short"
-        report.check("fs_resolves_symlinks_inside_the_sandbox")
+        report.check("fs resolves symlinks inside the sandbox")
 
         session.command("stop", "box", timeout=120)
         assert category("stat", "box", "/") == "conflict"
-        report.check("fs_on_a_stopped_sandbox_is_a_conflict")
+        report.check("fs on a stopped sandbox is a conflict")
         session.command("rm", "box", timeout=120)
 
         with open(report.directory / "mcp.log", "wb") as log:
@@ -229,7 +229,7 @@ def mcp_session(mcp, report):
         "path",
         "content",
     ]
-    report.check("mcp_lists_its_tools_with_their_schemas")
+    report.check("mcp lists its tools with their schemas")
 
     started = mcp.answer(
         "sandbox_run",
@@ -256,7 +256,7 @@ def mcp_session(mcp, report):
     assert again["id"] == started["id"], (started, again)
     listed = mcp.answer("sandbox_list")
     assert started["id"] in [sandbox["id"] for sandbox in listed], listed
-    report.check("mcp_runs_a_sandbox_once_for_a_request_id")
+    report.check("mcp runs a sandbox once for a request id")
 
     echoed = mcp.answer(
         "sandbox_exec", sandbox="agent", command=["/bin/busybox", "echo", "hi"]
@@ -278,7 +278,7 @@ def mcp_session(mcp, report):
         timeout_seconds=1,
     )
     assert slow["timed_out"], slow
-    report.check("mcp_exec_keeps_the_tail_of_its_output_and_stops_at_its_timeout")
+    report.check("mcp exec keeps the tail of its output and stops at its timeout")
 
     mcp.answer("fs_mkdir", sandbox="agent", path="/work", parents=True)
     mcp.answer("fs_write", sandbox="agent", path="/work/plan.txt", content="first")
@@ -300,14 +300,14 @@ def mcp_session(mcp, report):
     assert names == ["data.bin", "plan.txt"], names
     missing, failed = mcp.call("fs_read", sandbox="agent", path="/work/absent")
     assert failed and missing["failure"] == "not_found", missing
-    report.check("mcp_reads_and_writes_files_as_text_or_base64")
+    report.check("mcp reads and writes files as text or base64")
 
     captured = mcp.answer("checkpoint_create", sandbox="agent", name="before")
     mcp.answer("fs_write", sandbox="agent", path="/work/plan.txt", content="second")
     mcp.answer("checkpoint_restore", checkpoint=captured["id"])
     read = mcp.answer("fs_read", sandbox="agent", path="/work/plan.txt")
     assert read["content"] == "first", read
-    report.check("mcp_restores_a_sandbox_to_its_checkpoint")
+    report.check("mcp restores a sandbox to its checkpoint")
 
     forked = mcp.answer("sandbox_fork", sandbox="agent", count=2)
     assert len(forked["names"]) == 2, forked
@@ -316,13 +316,13 @@ def mcp_session(mcp, report):
         assert read["content"] == "first", (name, read)
         mcp.answer("sandbox_remove", sandbox=name)
     assert mcp.answer("fs_read", sandbox="agent", path="/work/plan.txt")["end"]
-    report.check("mcp_forks_a_running_sandbox_and_keeps_it_running")
+    report.check("mcp forks a running sandbox and keeps it running")
 
     mcp.answer("checkpoint_remove", checkpoint=captured["id"])
     mcp.answer("sandbox_remove", sandbox="agent")
     gone = mcp.answer("sandbox_inspect", sandbox=started["id"])
     assert gone["observed"]["kind"] == "removed", gone["observed"]
-    report.check("mcp_removes_what_it_started")
+    report.check("mcp removes what it started")
 
 
 # Runs a command in the sandbox named by its argument through the guest API,
@@ -429,7 +429,7 @@ def exec_from_a_sandbox(session, report):
     assert answer["exit"] == {"kind": "code", "value": 0}, answer
     assert written == "from the parent\n", written
     report.check(
-        "a_sandbox_execs_in_another_through_the_guest_api_with_its_workloads_roles"
+        "a sandbox execs in another through the guest api with its workloads roles"
     )
     session.command("workload", "rm", "agent", timeout=300)
     session.command("stop", "child", timeout=120)

@@ -136,7 +136,7 @@ def main():
         assert session.json(*create)["id"] == ready["id"]
         assert session.json("volume", "inspect", "data")["workspaces"] == [ready["id"]]
         session.execute("rm", "storage", expected=FAILURE)
-        session.execute("volume", "rm", "data", "--yes", expected=FAILURE)
+        session.execute("volume", "rm", "--yes", "data", expected=FAILURE)
         report.check(
             "a deletion waits for stopped storage, whose sandbox and volume can't be removed meanwhile",
             workspace(ready["id"])["state"]["kind"] == "deleting",
@@ -165,7 +165,7 @@ def main():
         session.command("stop", "storage")
         session.wait(lambda: not process(restarted), timeout=15)
         session.command("rm", "storage")
-        session.command("volume", "rm", "data", "--yes")
+        session.command("volume", "rm", "--yes", "data")
         report.check("storage without workspaces can be removed with its volume")
         report.succeed()
 

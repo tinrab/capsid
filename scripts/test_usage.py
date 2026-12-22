@@ -55,7 +55,7 @@ def main():
             return sum(t["milli"] for t in totals if t["meter"] == meter) / 1000
 
         session.start()
-        session.command("profile", "set", "trial")
+        session.command("profile", "put", "trial")
         session.command(
             "project",
             "create",
@@ -96,7 +96,7 @@ def main():
         assert any(total.get("name") == "instance/app" for total in by_resource), (
             by_resource
         )
-        report.check("a_running_instance_accrues_its_seconds_within_a_sample")
+        report.check("a running instance accrues its seconds within a sample")
 
         session.command("price", "set", "instance_seconds=0.5")
         session.command("price", "set", "--for", "metered", "instance_seconds=2")
@@ -129,7 +129,7 @@ def main():
         (short,) = tagged()
         assert 0 < short["milli"] < 30_000, short
         assert abs(float(short["cost"]) - 2 * short["milli"] / 1000) < 1e-6, short
-        report.check("a_short_instance_is_billed_by_its_tag_and_the_projects_price")
+        report.check("a short instance is billed by its tag and the projects price")
 
         export = session.json("usage", "export")
         assert {"buckets", "closed_before", "next"} <= export.keys(), export
@@ -143,10 +143,10 @@ def main():
             if name.startswith("capsid_worker_online{")
         }
         assert any(name.startswith("capsid_api_requests_total{") for name in samples)
-        report.check("the_export_and_metrics_endpoint_answer")
+        report.check("the export and metrics endpoint answer")
 
         session.command(
-            "profile", "set", "trial", "--budget", "instance_seconds=60/day"
+            "profile", "put", "trial", "--budget", "instance_seconds=60/day"
         )
         session.refused(
             *metered,
@@ -158,7 +158,7 @@ def main():
             contains="budget",
         )
         assert observed("running"), "a budget that refuses stopped running work"
-        report.check("a_spent_budget_refuses_new_work")
+        report.check("a spent budget refuses new work")
 
         # A tenant's own budget applies on top of its profile's.
         session.command(
@@ -182,7 +182,7 @@ def main():
         session.wait(lambda: observed("stopped"), 120)
         sample = 'capsid_project_suspended{project="metered"}'
         assert session.metrics()[sample] == 1
-        report.check("a_budget_that_stops_suspends_the_project")
+        report.check("a budget that stops suspends the project")
 
         assert suspension["until"] > suspension["at"], suspension
         states = [
@@ -191,11 +191,11 @@ def main():
         ]
         assert {"100%", "suspended"} <= set(states), states
 
-        session.command("profile", "set", "trial", "--clear-budgets")
+        session.command("profile", "put", "trial", "--clear-budgets")
         session.command(*metered, "project", "restrict", "--clear-budgets")
         session.wait(lambda: observed("running"), 180)
         assert not suspended()
-        report.check("a_project_goes_on_when_its_budget_has_room_again")
+        report.check("a project goes on when its budget has room again")
         report.succeed()
 
 

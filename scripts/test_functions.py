@@ -604,7 +604,7 @@ def check_durables(report, session, args):
         again["count"] == 4 and again["attempt"] != seen["a"][0]["attempt"],
     )
     for key in ("a", "b"):
-        session.command("durable", "rm", f"{name}/{key}")
+        session.command("durable", "rm", "--yes", f"{name}/{key}")
     session.wait(
         lambda: (
             session.execute("durable", "class", "rm", name, expected=None).returncode

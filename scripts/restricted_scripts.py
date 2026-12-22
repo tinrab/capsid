@@ -67,7 +67,7 @@ def run(lab):
     records = session.command("script", "logs", "egress", timeout=60)
     check(
         "a script's logs and record don't have the credential",
-        token not in records + session.command("--json", "script", "inspect", "egress"),
+        token not in records + session.command("script", "inspect", "egress"),
     )
     session.command("script", "rm", "egress")
     # The host goes with the project's last script.

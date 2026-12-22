@@ -183,19 +183,19 @@ def chat(report, state, args):
     answer, cold = ask("What is the capital of France? Answer in one sentence.")
     report["answer"] = answer
     assert "Paris" in answer, answer
-    report.check("the_first_question_starts_the_model_and_is_answered")
+    report.check("the first question starts the model and is answered")
     assert len(holders()) == 1, holders()
     log = session.command("logs", "service/chat")
     (report.directory / "server.log").write_text(log)
     report["gpu_mib"] = used_mib() - before
     # The weights alone have more than this.
     assert report["gpu_mib"] > 300, log[-2000:]
-    report.check("the_model_is_on_the_gpu")
+    report.check("the model is on the gpu")
     answer, warm = ask("What is the capital of Italy? Answer in one sentence.")
     assert "Rome" in answer, answer
     report["seconds"] = {"cold": cold, "warm": warm}
     session.wait(lambda: not holders(), timeout=240)
-    report.check("the_gpu_is_free_again_when_nobody_asks")
+    report.check("the gpu is free again when nobody asks")
     session.command("workload", "rm", "chat")
     session.wait(lambda: not session.json("ps"), timeout=120)
 
@@ -221,11 +221,11 @@ def batch(report, state, args):
     report["found"] = found
     assert found.keys() == {"small", "large"}, output
     assert all(texts == 1000 for texts, _, _ in found.values()), output
-    report.check("every_text_has_a_vector")
+    report.check("every text has a vector")
     assert found["small"][1] < found["large"][1], output
-    report.check("a_parameter_picks_the_model")
+    report.check("a parameter picks the model")
     assert all(right > 900 for _, _, right in found.values()), output
-    report.check("texts_are_next_to_their_topic")
+    report.check("texts are next to their topic")
 
 
 def platform(report, state, args):
@@ -255,11 +255,11 @@ def platform(report, state, args):
     report["output"] = output.splitlines()
     for name in ("north", "lab", "south"):
         assert f"{name}: trained for 5.0 seconds" in output, output
-    report.check("every_customer_works_with_the_gpu_they_bought")
+    report.check("every customer works with the gpu they bought")
     assert re.search(rf"south wants a {h100}: .*{h100}", output), output
-    report.check("a_customer_gets_no_other_kind")
+    report.check("a customer gets no other kind")
     assert re.search(r"south wants more: .*budget", output), output
-    report.check("a_spent_budget_refuses_the_next_job")
+    report.check("a spent budget refuses the next job")
     amounts = {
         name: float(amount)
         for name, amount in re.findall(r"(\w+(?: \w+)*): ([\d.]+)$", output, re.M)
@@ -268,7 +268,7 @@ def platform(report, state, args):
     bills = amounts["the provider bills north"] + amounts["the provider bills south"]
     assert bills > 0 and abs(bills - amounts["the provider earns"]) < 0.02, amounts
     assert 0 < amounts["north bills lab"], amounts
-    report.check("the_bills_add_up")
+    report.check("the bills add up")
 
 
 def rooms(report, state, args):
@@ -309,7 +309,7 @@ def rooms(report, state, args):
         "script", "deploy", example / "chat", "--timeout", "300s", timeout=360
     )
     report.check(
-        "the_script_and_its_two_classes_deploy_and_capsid_runs_their_host",
+        "the script and its two classes deploy and capsid runs their host",
         deployed["state"] == "ready",
     )
     route = session.json("route", "put", "chat", "--durable", "rooms")
@@ -323,7 +323,7 @@ def rooms(report, state, args):
         output = python(report, session, "rooms/digest.py", "lobby", timeout=900)
         return json.loads(output.strip().splitlines()[-1])
 
-    report.check("the_python_durable_counts_nothing_in_an_empty_room", digest() == {})
+    report.check("the python durable counts nothing in an empty room", digest() == {})
 
     def request(method, path, name, body=None):
         """The status and JSON body of a request through the edge."""
@@ -365,7 +365,7 @@ def rooms(report, state, args):
     second = [heard(ana), heard(bob)]
     report["room"] = {"joined": joined, "first": first, "second": second}
     report.check(
-        "two_clients_in_one_room_hear_each_other_through_the_edge_route",
+        "two clients in one room hear each other through the edge route",
         joined == [{"joined": "bob"}] * 2
         and all(m["name"] == "ana" and m["text"] == "hi" for m in first)
         and all(m["name"] == "bob" and m["text"] == "hello" for m in second),
@@ -383,7 +383,7 @@ def rooms(report, state, args):
     woken = [heard(ana), heard(bob)]
     report["sleep"] = {"asleep": asleep, "woken": woken}
     report.check(
-        "the_room_sleeps_with_both_sockets_open_and_wakes_on_the_next_message",
+        "the room sleeps with both sockets open and wakes on the next message",
         asleep["sockets"] == 2
         and asleep.get("alarm_at") is not None
         and all(m["name"] == "bob" and m["text"] == "still here" for m in woken)
@@ -392,7 +392,7 @@ def rooms(report, state, args):
 
     kept = history()
     report.check(
-        "the_rooms_history_comes_from_its_sqlite_database",
+        "the rooms history comes from its sqlite database",
         [(m["name"], m["text"]) for m in kept]
         == [("ana", "hi"), ("bob", "hello"), ("bob", "still here")],
     )
@@ -410,7 +410,7 @@ def rooms(report, state, args):
     other, _ = request("POST", "/lobby/messages?name=bob", "bob", "my turn")
     report["limit"] = {"statuses": statuses, "refused": answer}
     report.check(
-        "one_api_key_hits_its_rate_limit_and_another_still_sends",
+        "one api key hits its rate limit and another still sends",
         10 <= statuses.count(200) <= 11
         and statuses[-1] == refused == 429
         and answer["error"] == "too many messages"
@@ -418,7 +418,7 @@ def rooms(report, state, args):
     )
     ana.send("over the limit")
     report.check(
-        "a_refused_socket_message_comes_back_only_to_its_sender",
+        "a refused socket message comes back only to its sender",
         heard(ana)["name"] == "bob" and heard(ana)["error"] == "too many messages",
     )
     heard(bob)
@@ -427,14 +427,14 @@ def rooms(report, state, args):
     counted = digest()
     report["digest"] = counted
     report.check(
-        "a_python_function_reads_the_room_and_counts_it_in_a_python_durable",
+        "a python function reads the room and counts it in a python durable",
         counted == expected,
     )
 
     cleared = session.wait(lambda: history() == [], timeout=180)
-    report.check("the_rooms_alarm_deletes_the_messages_it_no_longer_keeps", cleared)
+    report.check("the rooms alarm deletes the messages it no longer keeps", cleared)
     report.check(
-        "the_python_durable_keeps_its_counts_after_the_room_deleted_the_messages",
+        "the python durable keeps its counts after the room deleted the messages",
         digest() == expected,
     )
 
@@ -443,7 +443,7 @@ def rooms(report, state, args):
     session.command("route", "rm", "chat")
     session.command("key", "rm", "ana")
     session.command("key", "rm", "bob")
-    session.command("durable", "rm", "chat-digest/lobby")
+    session.command("durable", "rm", "--yes", "chat-digest/lobby")
     session.wait(
         lambda: (
             session.execute(
@@ -458,7 +458,7 @@ def rooms(report, state, args):
     session.command("durable", "class", "rm", "limits")
     session.command("script", "rm", "chat", timeout=60)
     session.wait(lambda: session.json("ps") == [], timeout=180)
-    report.check("nothing_is_left_running")
+    report.check("nothing is left running")
 
 
 # Sends one HTTP request from inside a replica and prints its status and body.
@@ -584,7 +584,7 @@ def databases(report, state, args):
             expected[key], last = key, max(last, int(index))
     dumps = [json.loads(call(i, "GET", f"/?index={last}")[1]) for i in kv.values()]
     report.check(
-        "kv_writes_through_each_replica_are_read_with_their_index_from_every_replica",
+        "kv writes through each replica are read with their index from every replica",
         all(dump == expected for dump in dumps),
     )
 
@@ -607,7 +607,7 @@ def databases(report, state, args):
     index = execute(sql[2], ["UPDATE t SET v = 'late' WHERE k = 's0-0'", []])
     everywhere = [rows(instance, index) for instance in sql.values()]
     report.check(
-        "sql_copies_of_one_file_answer_the_same_rows_on_every_replica",
+        "sql copies of one file answer the same rows on every replica",
         len(everywhere[0]) == 18
         and all(found == everywhere[0] for found in everywhere),
     )
@@ -617,7 +617,7 @@ def databases(report, state, args):
         timeout=60,
         description="a trim after a snapshot",
     )
-    report.check("the_holder_stores_snapshots_and_trims_the_ledger")
+    report.check("the holder stores snapshots and trims the ledger")
 
     # The holder's process dies; its claim's holder is stopped, so another
     # replica claims and writes go on.
@@ -641,7 +641,7 @@ def databases(report, state, args):
     other = next(ordinal for ordinal in sql if ordinal != first)
     index = execute(sql[other], ["INSERT INTO t VALUES ('after', 'crash')", []])
     report.check(
-        "another_replica_claims_after_the_holder_crashes_and_writes_go_on",
+        "another replica claims after the holder crashes and writes go on",
         len(rows(sql[first], index)) == 19,
     )
 
@@ -653,7 +653,7 @@ def databases(report, state, args):
     session.command("scale", "sql", "--replicas", "3", timeout=300)
     sql = session.wait(lambda: running("sql"), timeout=600, description="sql again")
     report.check(
-        "a_replica_hands_over_before_it_stops_and_one_starts_again_from_the_snapshot",
+        "a replica hands over before it stops and one starts again from the snapshot",
         handed < 30 and len(rows(sql[2], index)) == 19,
     )
 
@@ -683,7 +683,7 @@ def databases(report, state, args):
         lambda: running("sql-copy", 1), timeout=600, description="the copy"
     )
     report.check(
-        "a_fork_at_an_index_is_served_by_a_second_workload",
+        "a fork at an index is served by a second workload",
         rows(copy[0], fork_at) == before_fork,
     )
     for name in ("sql-copy", "sql", "kv"):

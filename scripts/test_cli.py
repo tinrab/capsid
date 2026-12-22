@@ -86,7 +86,7 @@ def main():
         start()
         session.import_image(args.app, "fixture")
         assert socket_path.stat().st_mode & 0o777 == 0o600
-        report.check("protected_api_socket")
+        report.check("protected api socket")
         request = str(uuid.uuid4())
         command(
             "run",
@@ -131,7 +131,7 @@ def main():
         assert (
             command("exec", "hello", "--", "echo", "still-running") == "still-running\n"
         )
-        report.check("log_follower_disconnect_preserves_execution")
+        report.check("log follower disconnect preserves execution")
 
         # Drop a creation response by killing the CLI once the instance exists,
         # then retry it through the CLI using the same request identity.
@@ -173,7 +173,7 @@ def main():
         command(*lost_run)
         assert inspect("lost")["attempt"] == lost["attempt"]
         assert len(session.json("ps")) == 2
-        report.check("lost_create_response_deduplication")
+        report.check("lost create response deduplication")
 
         exec_id = str(uuid.uuid4())
         argv = [
@@ -189,7 +189,7 @@ def main():
         assert command(*argv, expected=7) == "captured\n"
         assert command(*argv, expected=7) == "captured\n"
         assert command("exec", "hello", "--", "cat", "/state/events") == "once\n"
-        report.check("exec_request_deduplication")
+        report.check("exec request deduplication")
 
         lost_exec_id = str(uuid.uuid4())
         lost_exec_argv = [
@@ -226,7 +226,7 @@ def main():
             == "recovered\n"
         )
         assert command("exec", "hello", "--", "cat", "/state/lost-exec") == "once\n"
-        report.check("lost_exec_response_deduplication")
+        report.check("lost exec response deduplication")
 
         snapshot_path = root / "attempts" / first["attempt"] / "status.json"
         before = json.loads(snapshot_path.read_text())
@@ -238,7 +238,7 @@ def main():
             json.loads(snapshot_path.read_text())["supervisor"] == before["supervisor"]
         )
         assert command("exec", "hello", "--", "echo", "survived") == "survived\n"
-        report.check("worker_restart_preserves_vm")
+        report.check("worker restart preserves vm")
 
         crashed = inspect("lost")
         crash_snapshot = json.loads(
@@ -255,7 +255,7 @@ def main():
             )
         )
         assert unknown["attempt"] == crashed["attempt"]
-        report.check("vmm_crash_reports_unknown_without_restart")
+        report.check("vmm crash reports unknown without restart")
 
         for name in ("hello", "lost"):
             command("stop", name)
@@ -292,7 +292,7 @@ def main():
         command("rm", "finite")
         assert not list((root / "attempts").iterdir())
         assert not list((root / "instances").iterdir())
-        report.check("foreground_application_exit_code")
+        report.check("foreground application exit code")
         print(
             "PASS "
             + ("JAILED" if jailed() else "CONFINED")

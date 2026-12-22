@@ -96,7 +96,7 @@ def main():
             assert gpu["state"] == {"kind": "ready"}, gpu
             if args.runtime not in gpu["runtimes"]:
                 raise Blocked(str(gpu["refusals"]))
-        report.check("the_worker_reports_its_gpus")
+        report.check("the worker reports its gpus")
 
         def run(*argv):
             return session.command(
@@ -119,11 +119,11 @@ def main():
         assert (count, value) == ("1", "7"), (count, value)
         assert visible in {gpu["uuid"] for gpu in listed}, "another GPU is visible"
         compute("--gpu", listed[0]["kind"], "--gpu-memory", "1GiB")
-        report.check("a_program_computes_on_a_gpu")
+        report.check("a program computes on a gpu")
 
         plain = run("--rm", IMAGE, "--", "python3", "-c", DEVICES)
         assert plain.strip() == "[]", plain
-        report.check("an_instance_without_a_request_sees_no_gpu")
+        report.check("an instance without a request sees no gpu")
 
         def held():
             return [gpu for gpu in gpus() if gpu.get("holder")]
@@ -163,7 +163,7 @@ def main():
             assert waits(), "a stopped container gave up its GPU"
             session.command("rm", "holder-0", timeout=120)
         assert waiter.wait(timeout=120) == 0, waiter.communicate()
-        report.check("one_instance_at_a_time_holds_a_gpu")
+        report.check("one instance at a time holds a gpu")
 
         # A daemon that starts again finds who holds what.
         names = [f"holder-{index}" for index in range(1, len(listed))] + ["waiter"]
@@ -172,7 +172,7 @@ def main():
         session.stop_daemon()
         session.start()
         session.wait(lambda: {gpu["holder"] for gpu in held()} == holders, timeout=90)
-        report.check("a_restarted_daemon_keeps_assignments")
+        report.check("a restarted daemon keeps assignments")
 
         for name in names:
             session.command("stop", name, timeout=120)
@@ -181,7 +181,7 @@ def main():
             session.command("rm", "holder-0", timeout=120)
         session.wait(lambda: not held(), timeout=60)
         compute("--gpu", "any")
-        report.check("a_gpu_comes_back_clean")
+        report.check("a gpu comes back clean")
 
         uuids = [gpu["uuid"] for gpu in listed]
         for uuid in uuids:
@@ -197,7 +197,7 @@ def main():
             timeout=60,
         )
         compute("--gpu", "any")
-        report.check("an_operator_withdraws_and_returns_a_gpu")
+        report.check("an operator withdraws and returns a gpu")
         report.succeed()
 
 

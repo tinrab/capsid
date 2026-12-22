@@ -147,7 +147,7 @@ def main():
         assert {entry["writer"]["attempt"] for entry in resumed[:5]} != {
             entry["writer"]["attempt"] for entry in resumed[5:]
         }
-        report.check("session_resumes_from_its_ledger_in_a_new_attempt")
+        report.check("session resumes from its ledger in a new attempt")
 
         # A sandbox makes many calls over its lifetime; each connection must end.
         chatty = root / "chatty.toml"
@@ -163,7 +163,7 @@ def main():
             "value": 0,
         }
         assert "done" in logs("chatty")
-        report.check("a_sandbox_makes_many_local_socket_calls")
+        report.check("a sandbox makes many local socket calls")
 
         # A parent follows a running child's output and runs a command in it,
         # on the child's worker when enrolled.
@@ -193,7 +193,7 @@ def main():
         for repeated in (summary["retried"], summary["status"]):
             assert repeated["outcome"] == result["outcome"], summary
             assert repeated["stdout"] == result["stdout"], summary
-        report.check("a_parent_follows_and_runs_commands_in_a_running_child")
+        report.check("a parent follows and runs commands in a running child")
 
         coordinator = definition("swarm-coordinator.toml", "swarm-coordinator.toml")
         text = coordinator.read_text()
@@ -228,7 +228,7 @@ def main():
         assert claimants and all(name.startswith("workers-") for name in claimants), (
             claimants
         )
-        report.check("coordinator_spawns_its_workers_and_completes_each_task_once")
+        report.check("coordinator spawns its workers and completes each task once")
 
         def workers_gone():
             return all(
@@ -238,7 +238,7 @@ def main():
             )
 
         session.wait(workers_gone, 120)
-        report.check("children_end_with_their_coordinator")
+        report.check("children end with their coordinator")
 
         events = session.json(
             "events", "--kind", "workload", "--name", "swarm-coordinator"
@@ -248,12 +248,12 @@ def main():
             for event in events
             for detail in event.get("details", [])
         ), events
-        report.check("workload_events_record_the_coordinator_binding")
+        report.check("workload events record the coordinator binding")
 
         session.command("deploy", coordinator, timeout=60)
         assert len(entries("tasks")) == len(ITEMS)
         assert len(entries("results")) == len(results)
-        report.check("rerun_coordinator_replays_its_task_appends")
+        report.check("rerun coordinator replays its task appends")
 
         for workload in session.json("workload", "ls"):
             session.command("workload", "rm", workload["id"])
@@ -261,7 +261,7 @@ def main():
         session.wait(
             lambda: all(not process(record) for record in identities.values()), 30
         )
-        report.check("all_owned_instances_and_observed_processes_are_removed")
+        report.check("all owned instances and observed processes are removed")
         report.succeed()
 
 

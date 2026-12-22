@@ -192,7 +192,7 @@ def lab(args):
         }
         assert session.json("network", "ls", timeout=300) == [network]
         vip = network["services"][0]["address"]
-        report.check("network_catalogue_and_create_replay")
+        report.check("network catalogue and create replay")
         cli("image", "import", args.layout, "--name", "api")
         cli("image", "import", args.postgres_layout, "--name", "postgres")
         if args.fault_injection:
@@ -278,7 +278,7 @@ def lab(args):
             (vm_directory(root, isolated["attempt"]) / "config.json").read_bytes()
         )
         assert "network-interfaces" not in config
-        report.check("isolated_vm_has_no_nic")
+        report.check("isolated vm has no nic")
         db = run(
             "db",
             "postgres",
@@ -349,7 +349,7 @@ def lab(args):
         report["instances"] = {"api": api["id"], "db": db["id"]}
         report["service_address"] = vip
         report.check(
-            "http_api_writes_and_reads_postgres_by_service_name_without_internet_or_db_publication"
+            "http api writes and reads postgres by service name without internet or db publication"
         )
         session.command(
             "exec", "db", "--", "/bin/rm", "/var/lib/postgresql/data/.capsid-ready"
@@ -364,12 +364,12 @@ def lab(args):
         session.wait(lambda: session.inspect("db")["observed"].get("application_ready"))
         session.wait(lambda: fetch_api(port) == (200, "capsid-private\n"), timeout=30)
         report.check(
-            "configured_readiness_withdraws_and_restores_new_private_connections"
+            "configured readiness withdraws and restores new private connections"
         )
         assert probe("api", "query", f"{vip}:5432") == "capsid-private\n"
         probe("api", "query", f"{vip}:5433", expected=1)
         assert accepts(api, 5432) and not accepts(api, 5433)
-        report.check("direct_service_address_obeys_destination_port_policy")
+        report.check("direct service address obeys destination port policy")
         run(
             "outsider",
             "api",
@@ -382,7 +382,7 @@ def lab(args):
         probe("outsider", "resolve", "db:5432", expected=1)
         probe("outsider", "query", f"{vip}:5432", expected=1)
         probe("isolated", "query", f"{vip}:5432", expected=1)
-        report.check("network_membership_and_known_service_address_do_not_grant_access")
+        report.check("network membership and known service address do not grant access")
         other = session.json("network", "create", "other", "--service", "db:5432")
         run(
             "other",
@@ -400,7 +400,7 @@ def lab(args):
             == other["services"][0]["address"]
         )
         probe("other", "query", f"{vip}:5432", expected=1)
-        report.check("same_service_name_in_another_network_cannot_reach_this_backend")
+        report.check("same service name in another network cannot reach this backend")
         session.json("network", "create", "rules", "--service", "gate:8080")
         run(
             "gate",
@@ -443,7 +443,7 @@ def lab(args):
             "api",
             expected=FAILURE,
         )
-        report.check("a_backend_admits_only_the_callers_it_lists")
+        report.check("a backend admits only the callers it lists")
         # The test VM has 8 CPUs; free these before the HTTP rule instances.
         for name in ("gate", "allowed", "refused"):
             cli("stop", name)
@@ -505,7 +505,7 @@ def lab(args):
         )
         for path in ("/v1/%2e%2e/admin", "/v1//x", "/v1/%2fadmin"):
             assert request("client", "GET", path).startswith("400 "), path
-        report.check("http_rules_admit_by_path_method_and_caller_and_name_the_caller")
+        report.check("http rules admit by path method and caller and name the caller")
         for name in ("reflector", "client", "trusted"):
             cli("stop", name)
             cli("rm", name)
@@ -520,7 +520,7 @@ def lab(args):
         assert "default" not in session.command(
             "exec", "api", "--", "/bin/busybox", "ip", "route"
         )
-        report.check("private_only_routes_block_internet_metadata_and_host_management")
+        report.check("private only routes block internet metadata and host management")
         session.command(
             "exec",
             "api",
@@ -547,7 +547,7 @@ def lab(args):
             "02:fc:00:00:00:02",
         )
         session.wait(lambda: fetch_api(port) == (200, "capsid-private\n"), timeout=30)
-        report.check("spoofed_source_mac_is_blocked_and_management_still_works")
+        report.check("spoofed source mac is blocked and management still works")
         session.command(
             "exec",
             "api",
@@ -659,12 +659,12 @@ def lab(args):
                 v.get("counter", {}).get("packets", 0) > 0 for v in result["nftables"]
             ), result
         session.wait(lambda: fetch_api(port) == (200, "capsid-private\n"), timeout=30)
-        report.check("source_ip_and_mac_drops_have_packet_counter_evidence")
+        report.check("source ip and mac drops have packet counter evidence")
         session.command("network", "rm", "app", expected=FAILURE)
         session.command("stop", "db")
         probe("api", "query", f"{vip}:5432", expected=1)
         report.check(
-            "stopped_backend_is_ineligible_and_in_use_network_removal_is_refused"
+            "stopped backend is ineligible and in use network removal is refused"
         )
         session.command("start", "db")
         restarted = ready("db")
@@ -685,7 +685,7 @@ def lab(args):
         session.wait(lambda: fetch_api(port) == (200, "capsid-private\n"), timeout=30)
         assert probe("api", "resolve", "db:5432").strip() == vip
         report.check(
-            "backend_attempt_replacement_preserves_service_address_and_restores_sql_connections"
+            "backend attempt replacement preserves service address and restores sql connections"
         )
         members = session.json("network", "inspect", "app", timeout=300)["members"]
         assert any(m["instance"] == api["id"] and m["active"] for m in members)
@@ -698,7 +698,7 @@ def lab(args):
             == "no_service_permission"
         )
         report.check(
-            "network_inspection_reports_membership_permissions_and_ready_backends"
+            "network inspection reports membership permissions and ready backends"
         )
 
         session.crash_daemon()
@@ -710,7 +710,7 @@ def lab(args):
         assert session.inspect("db")["attempt"] == restarted["attempt"]
         assert probe("api", "resolve", "db:5432").strip() == vip
         report.check(
-            "daemon_restart_adopts_live_attachments_without_changing_attempts_or_dns"
+            "daemon restart adopts live attachments without changing attempts or dns"
         )
 
         session.command("stop", "api")
@@ -721,7 +721,7 @@ def lab(args):
         assert not accepts(api, 5432)
         session.wait(lambda: fetch_api(port) == (200, "capsid-private\n"), timeout=30)
         report.check(
-            "retained_caller_restart_preserves_permissions_and_rejects_the_old_attempt"
+            "retained caller restart preserves permissions and rejects the old attempt"
         )
         assert probe(
             "api",
@@ -729,7 +729,7 @@ def lab(args):
             "db:5432",
             str(session.json("limits")["connections_per_replica"]),
         ).strip() == ("saturated-and-recovered: capsid-private")
-        report.check("saturated_private_connections_recover_after_clients_close")
+        report.check("saturated private connections recover after clients close")
 
         # Both service replacement and finite jobs consume the same attachment contract.
         manifest = root / "client.toml"
@@ -792,7 +792,7 @@ def lab(args):
         assert finished["state"]["result"]["outcome"] == {"kind": "code", "value": 0}
         session.command("workload", "rm", "private-client")
         report.check(
-            "declarative_replay_replica_replacement_and_jobs_preserve_private_intent"
+            "declarative replay replica replacement and jobs preserve private intent"
         )
 
         named = session.json(
@@ -829,7 +829,7 @@ def lab(args):
                 assert answer == f"{ordinal}\n", answer
         answers = {probe(caller, "http", "echo:8080") for _ in range(16)}
         assert answers == {"0\n", "1\n"}, answers
-        report.check("an_ordinal_name_reaches_only_the_replica_with_that_ordinal")
+        report.check("an ordinal name reaches only the replica with that ordinal")
 
         def api(path):
             status, _, body = probe(caller, "api", path).partition(" ")
@@ -866,7 +866,7 @@ def lab(args):
         assert status == 200, changed
         assert changed["version"] != view["version"], changed
         assert changed["ready"] == 1, changed
-        report.check("a_guest_discovers_its_services_and_reads_its_projects_events")
+        report.check("a guest discovers its services and reads its projects events")
         session.command("workload", "rm", "named", timeout=300)
         session.command("network", "rm", "named")
         command("ip", "link", "add", "wan0", "type", "dummy")
@@ -887,7 +887,7 @@ def lab(args):
             egress="public",
         )
         assert probe("public-private", "query", "db:5432") == "capsid-private\n"
-        report.check("private_services_also_work_with_explicit_public_egress")
+        report.check("private services also work with explicit public egress")
         session.command("stop", "public-private")
         session.command("rm", "public-private")
         command("ip", "link", "del", "wan0")
@@ -950,7 +950,7 @@ def lab(args):
         session.command(*below, "rm", "importer")
         session.command(*below, "network", "rm", "mine")
         session.command("project", "rm", "default/below")
-        report.check("a_network_below_reaches_a_shared_service_at_its_own_address")
+        report.check("a network below reaches a shared service at its own address")
         for instance in session.json("ps"):
             session.command("stop", instance["id"])
             session.command("rm", instance["id"])
@@ -970,7 +970,7 @@ def lab(args):
         } == {"lo"}
         assert command("nft", "list", "tables").strip() == ""
         report.check(
-            "stop_and_remove_reap_processes_and_release_network_resources_and_a_new_network_is_a_new_one"
+            "stop and remove reap processes and release network resources and a new network is a new one"
         )
         report.succeed()
         print(f"PASS: {len(report['checks'])} private-network checks", flush=True)

@@ -55,8 +55,8 @@ def stop_request(session, target):
 
 def worker_record(session, root, attempt):
     # Two sequential actor replies bracket a reconciliation after the first.
-    session.command("--json", "ps")
-    session.command("--json", "ps")
+    session.command("ps")
+    session.command("ps")
     with sqlite3.connect(root / "worker.db") as journal:
         return json.loads(
             journal.execute(
@@ -180,7 +180,7 @@ def lab(args):
             assert reached["attempt"] == instance["attempt"]
             assert reached["process"] == snapshot["supervisor"]
             assert session.health()
-            session.command("--json", "ps")
+            session.command("ps")
             if not confined:
                 with socket.socket(socket.AF_UNIX) as reserve:
                     try:
@@ -390,7 +390,7 @@ def lab(args):
         )
         counter = [v["counter"] for v in sentinel["nftables"] if "counter" in v][0]
         assert counter["packets"] == 7 and counter["bytes"] == 777
-        report.check("unrelated_host_rules_and_counters_are_unchanged")
+        report.check("unrelated host rules and counters are unchanged")
         print(f"PASS: {len(report.checks)} network crash recovery checks")
         report.succeed()
 

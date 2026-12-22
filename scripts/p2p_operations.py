@@ -84,7 +84,6 @@ class PeerCopy:
         self.downloads += 1
         output = self.root / f"peer-download-{self.downloads}.bin"
         self.session.command(
-            "--json",
             "cp",
             self.destination,
             output,
@@ -311,7 +310,7 @@ def stopped_copy(session, root, instance):
     replayed = session.json("cp", source, target, "--request-id", request, timeout=120)
     assert replayed == receipt
     output = root / "peer-stopped-download.bin"
-    session.command("--json", "cp", target, output, timeout=120)
+    session.command("cp", target, output, timeout=120)
     assert source.read_bytes() == output.read_bytes()
     after = session.json("inspect", instance["id"])
     assert (

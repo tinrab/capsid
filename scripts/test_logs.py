@@ -161,9 +161,9 @@ def main():
         session.command("pull", args.image, timeout=900)
         session.json("secret", "put", "otel", input="word")
         url = f"http://{address}/v1/logs"
-        session.command("log-sink", "set", url, "--header", "x-api-key=otel")
+        session.command("log-sink", "put", url, "--header", "x-api-key=otel")
         session.execute("secret", "rm", "otel", expected=FAILURE)
-        report.check("a_log_sink_keeps_the_secret_that_it_uses")
+        report.check("a log sink keeps the secret that it uses")
 
         project = root / "project"
         project.mkdir()
@@ -201,11 +201,11 @@ def main():
         for number, call in enumerate(calls):
             printed = session.command("function", "logs", call).splitlines()
             assert printed == lines(number), printed
-        report.check("calls_that_share_a_sandbox_have_their_own_lines")
+        report.check("calls that share a sandbox have their own lines")
 
         printed = session.command("logs", "function/logs-together").splitlines()
         assert len(printed) == 9 and all(" | [" in line for line in printed), printed
-        report.check("the_logs_of_a_function_come_from_all_its_sandboxes")
+        report.check("the logs of a function come from all its sandboxes")
 
         session.wait(lambda: sink.refused > 0, 60)
         assert not sink.records
@@ -217,7 +217,7 @@ def main():
         assert {record["capsid.owner"] for record in sink.records} == {
             "function/logs-together"
         }
-        report.check("a_sink_that_was_away_gets_every_line_once_with_its_call")
+        report.check("a sink that was away gets every line once with its call")
 
         session.command(
             "run", "--name", "brief", args.image, "--", "echo", "last words",
@@ -225,13 +225,13 @@ def main():
         )  # fmt: skip
         session.wait(lambda: sink.bodies(capsid_instance="brief"), 60)
         assert sink.bodies(capsid_instance="brief") == ["last words"], sink.records
-        report.check("the_last_line_of_a_removed_instance_arrives")
+        report.check("the last line of a removed instance arrives")
 
-        session.command("profile", "set", "customer", "--instances", "10")
+        session.command("profile", "put", "customer", "--instances", "10")
         acme = ("--project", "acme")
         session.command("project", "create", "acme", "--profile", "customer")
         session.command(*acme, "pull", args.image, timeout=900)
-        session.command(*acme, "log-sink", "set", f"http://{address}/acme")
+        session.command(*acme, "log-sink", "put", f"http://{address}/acme")
         created = session.json(
             *acme, "run", "-d", "--name", "box", args.image, "--",
             "sh", "-c", "while true; do echo alive; sleep 1; done", timeout=180,
@@ -239,16 +239,16 @@ def main():
         assert created, created
         time.sleep(20)
         assert not sink.bodies("/acme")
-        session.command("profile", "set", "customer", "--destination", address)
+        session.command("profile", "put", "customer", "--destination", address)
         session.wait(lambda: sink.bodies("/acme", capsid_project="acme"), 120)
-        report.check("a_project_sends_logs_only_where_its_profile_allows")
+        report.check("a project sends logs only where its profile allows")
 
         kinds = {
             (event["kind"], event["change"])
             for event in session.json("events", "--kind", "function")
         }
         assert ("function", "created") in kinds, kinds
-        report.check("functions_have_events")
+        report.check("functions have events")
         report.succeed()
 
 

@@ -9,11 +9,13 @@ import threading
 import uuid
 
 from acceptance_arguments import IDENTITY_LAYOUT, LAYOUT, suite_parser
+from acceptance_http import close_all, unused_port
 from acceptance_http import fetch_ready as fetch
-from acceptance_http import unused_port
-from acceptance_process import process, remember
+from acceptance_process import process
 from acceptance_suite import suite
 from cli_session import FAILURE, CliSession, fault_injection
+from manifest import write_manifest
+from node_observer import NodeObserver
 from registry_fixture import RegistryFixture
 from service_programs import SERVER
 
@@ -22,10 +24,10 @@ def main():
     parser = suite_parser(__doc__, "capsid", "assets")
     args = parser.parse_args()
     faults = fault_injection(args.capsid)
-    with suite(args, faults_injected=faults) as report:
-        root = report.root
+    with suite(args) as report:
         registry = RegistryFixture(LAYOUT, IDENTITY_LAYOUT)
         report.defer(registry.close)
+        root = report.state()
         session = CliSession(
             args.capsid,
             root,
@@ -36,32 +38,18 @@ def main():
         current = root / "test-bin/current"
         shutil.copyfile(args.capsid, current)
         current.chmod(0o700)
-        faults = root / "faults"
-        faults.mkdir(mode=0o700)
-        identities, clients = {}, []
+        flags = root / "faults"
+        flags.mkdir(mode=0o700)
+        clients = []
 
-        @report.defer
-        def no_process_remains():
-            report["observed_processes"] = list(identities.values())
-            live = [record for record in identities.values() if process(record)]
-            assert not live, f"observed processes outlived the suite: {live}"
-
+        report.defer(NodeObserver(session).close)
         report.defer(session.stop_daemon)
-
-        @report.defer
-        def remove_workloads():
-            if not session.running:
-                session.capsid = current
-                session.start()
-            remember(root, identities)
-            for workload in session.json("workload", "ls"):
-                session.command("workload", "rm", workload["id"])
+        report.defer(session.remove_everything)
 
         @report.defer
         def release():
-            for client in clients:
-                client.close()
-            for flag in faults.iterdir():
+            close_all(clients)
+            for flag in flags.iterdir():
                 if not flag.name.endswith(".reached"):
                     flag.unlink()
 
@@ -77,28 +65,39 @@ def main():
             missing=False,
             volume=None,
             strategy="rolling",
-            include_update=True,
             drain=15000,
         ):
-            path = root / f"{name}.toml"
             program = SERVER
             if volume:
                 program = 'echo "$VALUE" >> /data/history; ' + program
-            text = (
-                f'name = "{name}"\nkind = "service"\nimage = "{image or registry.authority + "/test/app:latest"}"\n'
-                f'entrypoint = "/bin/sh"\nargv = ["-c", {json.dumps(program)}]\n'
-                f'published_ports = ["{port}:8080"]\nuser = "0:0"\negress = "none"\nrestart = "never"\n'
-                f'[environment]\nVALUE = "{value}"\n'
-                "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
-                '[readiness]\nkind = "http"\nport = 8080\n'
-                f'path = "{"/absent" if missing else "/data"}"\ninterval_ms = 100\ntimeout_ms = 100\n'
-            )
-            if include_update:
-                text += f'[update]\nstrategy = "{strategy}"\nready_timeout_ms = {10000 if missing else 30000}\ndrain_timeout_ms = {drain}\n'
+            spec = {
+                "name": name,
+                "kind": "service",
+                "image": image or f"{registry.authority}/test/app:latest",
+                "entrypoint": "/bin/sh",
+                "argv": ["-c", program],
+                "published_ports": [f"{port}:8080"],
+                "user": "0:0",
+                "egress": "none",
+                "restart": "never",
+                "environment": {"VALUE": value},
+                "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32},
+                "readiness": {
+                    "kind": "http",
+                    "port": 8080,
+                    "path": "/absent" if missing else "/data",
+                    "interval_ms": 100,
+                    "timeout_ms": 100,
+                },
+                "update": {
+                    "strategy": strategy,
+                    "ready_timeout_ms": 10000 if missing else 30000,
+                    "drain_timeout_ms": drain,
+                },
+            }
             if volume:
-                text += f'[[mounts]]\nvolume = "{volume}"\ntarget = "/data"\n'
-            path.write_text(text)
-            return path
+                spec["mounts"] = [{"volume": volume, "target": "/data"}]
+            return write_manifest(root, spec)
 
         def deploy(path, *argv):
             return session.json("deploy", path, *argv)
@@ -117,7 +116,7 @@ def main():
             return value if rollout.get("phase", {}).get("blocked") else None
 
         def pause(name):
-            flag = faults / name
+            flag = flags / name
             flag.with_suffix(".reached").unlink(missing_ok=True)
             flag.touch()
             return flag
@@ -152,7 +151,6 @@ def main():
         port = unused_port()
         initial_request = str(uuid.uuid4())
         first = deploy(definition("web", "v1", port), "--request-id", initial_request)
-        remember(root, identities)
         session.wait(lambda: fetch(port) == b"v1\n")
         original = first["instance"]
         old_snapshot = json.loads(
@@ -173,7 +171,6 @@ def main():
         assert process(old_snapshot["runtime"]["process"])
         assert len(session.json("ps")) == 2
         assert held[0].read(5) == b"tick\n"
-        remember(root, identities)
         session.crash_daemon()
         assert fetch(port) == b"v2\n" and held[0].read(5) == b"tick\n"
         session.start()
@@ -186,7 +183,7 @@ def main():
         )
         assert not (root / "instances" / original["id"]).exists()
         report.check(
-            "rolling_update_switches_ready_traffic_keeps_old_stream_and_vm_until_drain_and_recovers_after_controller_loss"
+            "an update moves traffic to the ready VM and keeps the old one until its stream ends, also through a crash"
         )
 
         repeated = deploy(root / "web.toml", "--request-id", request)
@@ -198,14 +195,11 @@ def main():
         assert receipt["submission"]["revision"] == first["revision"]["id"]
         assert receipt["workload"]["revision"] == selected["revision"]
         assert fetch(port) == b"v2\n"
-        report.check(
-            "lost_response_retries_and_old_deploy_receipts_preserve_selection_without_reapplying_historical_input"
-        )
+        report.check("a repeated deploy, also of an older revision, changes nothing")
 
         failed_path = definition("web", "broken", port, missing=True)
         deploy(failed_path, "-d")
         session.wait(lambda: unready_http("web"), timeout=15)
-        remember(root, identities)
         assert fetch(port) == b"v2\n"
         assert (
             "rollout failed"
@@ -225,14 +219,13 @@ def main():
         assert failed["instance"]["attempt"] == changed["instance"]["attempt"]
         assert "release=broken" in session.command("logs", failed["candidate"]["id"])
         assert fetch(port) == b"v2\n"
-        remember(root, identities)
         report.check(
-            "failed_candidate_readiness_removes_only_candidate_and_preserves_healthy_serving_attempt"
+            "an update that never gets ready removes its VM, and the old one serves on"
         )
 
         registry.selected = registry.other
         session.command("pull", registry.authority + "/test/app:latest")
-        session.command("--json", "image", "prune", "--all")
+        session.command("image", "prune", "--all")
         requests_before = len(registry.records)
         rollback_request = str(uuid.uuid4())
         rolled = session.json(
@@ -243,7 +236,6 @@ def main():
             "--request-id",
             rollback_request,
         )
-        remember(root, identities)
         session.wait(lambda: fetch(port) == b"v1\n")
         assert rolled["workload"]["revision"] == first["revision"]["id"]
         assert (
@@ -276,7 +268,7 @@ def main():
         revisions = session.json("workload", "revisions", "web")
         assert len(revisions) == 3
         report.check(
-            "explicit_rollback_after_tag_refresh_and_prune_uses_original_pinned_image_and_new_private_instance_without_registry_access"
+            "a rollback runs the revision's own image in a new VM, without the registry, after its tag moved"
         )
 
         registry.selected = registry.primary
@@ -299,9 +291,8 @@ def main():
             flag.unlink()
             session.wait(lambda: phase("web", "succeeded"), timeout=40)
             assert fetch(port) == b"capacity\n"
-            remember(root, identities)
             report.check(
-                "replacement_capacity_wait_is_visible_persists_across_recovery_and_allocates_one_candidate_after_release"
+                "an update without room says so, waits through a crash, and starts one VM once there is room"
             )
 
             registry.manifest_gate = threading.Event()
@@ -342,7 +333,7 @@ def main():
             assert prepared.get("candidate") is None
             pinned = prepared["source"]
             assert fetch(port) == b"capacity\n"
-            session.command("--json", "image", "prune", "--all")
+            session.command("image", "prune", "--all")
             session.crash_daemon()
             session.start()
             assert inspect("web").get("candidate") is None
@@ -353,10 +344,9 @@ def main():
             assert (
                 inspect("web")["instance"]["spec"]["image"] != original["spec"]["image"]
             )
-            remember(root, identities)
             registry.manifest_gate = None
             report.check(
-                "completed_acquisition_cannot_bypass_parent_creation_gate_and_prepared_selection_survives_prune_and_controller_loss"
+                "an update keeps the image it prepared through a prune and a crash before it makes its VM"
             )
 
             # Pin a revision that never gets a VM, cancel its launch, then use
@@ -388,7 +378,7 @@ def main():
             session.wait(lambda: fetch(port) is not None)
             registry.selected = registry.other
             session.command("pull", registry.authority + "/test/app:latest")
-            session.command("--json", "image", "prune", "--all")
+            session.command("image", "prune", "--all")
             session.crash_daemon()
             session.start()
             assert inspect("web")["source"] == pinned_source
@@ -416,7 +406,7 @@ def main():
             assert len(registry.records) == requests_before
             assert fetch(port) == b"pinned-before-vm\n"
             report.check(
-                "revision_pin_survives_cancelled_first_launch_alias_change_prune_and_restart_then_rollback_without_original_vm"
+                "a revision whose update was stopped before it had a VM can be rolled back to with its own image"
             )
 
             for index, checkpoint in enumerate(
@@ -433,7 +423,6 @@ def main():
                 accepted = deploy(definition("web", value, port, drain=0), "-d")
                 session.wait(lambda: flag.with_suffix(".reached").exists(), timeout=40)
                 before = inspect("web")
-                remember(root, identities)
                 session.crash_daemon()
                 session.start()
                 after = inspect("web")
@@ -449,17 +438,15 @@ def main():
                 session.wait(lambda: phase("web", "succeeded"), timeout=40)
                 session.wait(lambda: fetch(port) == (value + "\n").encode())
                 assert len(session.json("ps")) == 1
-                remember(root, identities)
                 flag.with_suffix(".reached").unlink()
             report.check(
-                "all_five_rollout_boundaries_recover_without_duplicate_candidate_or_lost_serving_selection"
+                "a crash at each of the five steps of an update leaves one VM, of the new revision"
             )
 
             flag = pause("rollout_ready")
             accepted = deploy(definition("web", "cancelled", port), "-d")
             session.wait(lambda: flag.with_suffix(".reached").exists(), timeout=40)
             before = inspect("web")
-            remember(root, identities)
             session.command("stop", before["instance"]["id"])
             session.wait(lambda: phase("web", "failed"), timeout=30)
             flag.unlink()
@@ -469,9 +456,8 @@ def main():
             assert inspect("web")["instance"]["observed"]["kind"] == "stopped"
             session.command("start", before["instance"]["id"])
             session.wait(lambda: fetch(port) is not None)
-            remember(root, identities)
             report.check(
-                "manual_stop_during_candidate_readiness_cancels_update_and_remains_stopped_across_recovery"
+                "stopping the service cancels its update, and it stays stopped through a crash"
             )
         held = stream(port)
         deploy(definition("web", "forced-drain", port, drain=100), "-d")
@@ -480,16 +466,12 @@ def main():
         held[0].read()
         close_stream(held)
         assert fetch(port) == b"forced-drain\n"
-        remember(root, identities)
-        report.check(
-            "bounded_drain_deadline_terminates_old_execution_and_streams_without_rebinding_service_port"
-        )
+        report.check("the old VM and its streams end when the time to drain is over")
         if faults:
             flag = pause("rollout_created")
             deploy(definition("web", "removed-candidate", port), "-d")
             session.wait(lambda: flag.with_suffix(".reached").exists(), timeout=40)
             before = inspect("web")
-            remember(root, identities)
             removed = session.request(
                 "POST",
                 f"/v1/workloads/{first['workload']['id']}/remove",
@@ -506,13 +488,12 @@ def main():
             assert deleted["instance"]["observed"]["kind"] == "removed"
             assert deleted["candidate"]["observed"]["kind"] == "removed"
             report.check(
-                "removal_atomically_stops_serving_and_candidate_instances_and_finishes_both_after_controller_loss"
+                "removing a service during an update removes both VMs, also through a crash"
             )
 
         session.command("volume", "create", "data", "--size", "32MiB")
         port = unused_port()
         stateful = deploy(definition("writer", "one", port, volume="data"))
-        remember(root, identities)
         initial_snapshot = json.loads(
             (
                 root / "attempts" / stateful["instance"]["attempt"] / "status.json"
@@ -548,7 +529,6 @@ def main():
         stateful_changed = session.wait(
             lambda: phase("writer", "succeeded"), timeout=40
         )
-        remember(root, identities)
         assert not process(initial_snapshot["supervisor"]) and not process(
             initial_snapshot["runtime"]["process"]
         )
@@ -576,7 +556,6 @@ def main():
         )
         deploy(failed_path, "-d")
         session.wait(lambda: unready_http("writer"), timeout=15)
-        remember(root, identities)
         assert (
             "rollout failed"
             in session.execute("deploy", failed_path, expected=FAILURE).stderr
@@ -586,12 +565,11 @@ def main():
         assert failed_stateful["candidate"]["observed"]["kind"] == "removed"
         assert (
             "declarative workload"
-            in session.execute("volume", "rm", "data", expected=FAILURE).stderr
+            in session.execute("volume", "rm", "--yes", "data", expected=FAILURE).stderr
         )
         rolled = session.json(
             "workload", "rollback", "writer", stateful["revision"]["id"]
         )
-        remember(root, identities)
         assert (
             session.command(
                 "exec", rolled["instance"]["id"], "--", "/bin/cat", "/data/history"
@@ -601,7 +579,7 @@ def main():
         stateless = deploy(
             definition("writer", "stateless", port, strategy="stop_before_start")
         )
-        session.command("--json", "scale", "writer", "--replicas", "2")
+        session.command("scale", "writer", "--replicas", "2")
         session.wait(lambda: len(inspect("writer")["publication"]["targets"]) == 2)
         before = inspect("writer")
         assert before["workload"]["revision"] == stateless["revision"]["id"]
@@ -636,7 +614,7 @@ def main():
                 ).fetchone()[0]
                 == 0
             )
-        session.command("--json", "scale", "writer", "--replicas", "1")
+        session.command("scale", "writer", "--replicas", "1")
         single = session.json(
             "workload",
             "rollback",
@@ -656,25 +634,18 @@ def main():
             )
             == "one\ntwo\nbroken\none\none\n"
         )
-        remember(root, identities)
         report.check(
-            "rollback_to_exclusive_volume_rejects_count_two_without_mutation_then_same_request_succeeds_after_scale_down_and_retains_data"
+            "a rollback to a revision with a volume is refused with two replicas, and the same request works with one"
         )
         session.command("workload", "rm", "writer")
-        session.command("volume", "rm", "data")
+        session.command("volume", "rm", "--yes", "data")
         report.check(
-            "stateful_updates_require_explicit_stop_before_start_and_rollback_retains_same_volume_identity_and_committed_data"
+            "a service with a volume stops before its update starts, and keeps the volume and its data"
         )
 
         assert session.json("workload", "ls") == []
         assert session.json("ps") == []
-        remember(root, identities)
-        session.wait(lambda: all(not process(record) for record in identities.values()))
-        report.check(
-            "all_workload_instances_publishers_and_observed_processes_are_removed"
-        )
         report.succeed()
-        print(f"PASS: {len(report.checks)} update checks through real CLI and KVM")
 
 
 if __name__ == "__main__":

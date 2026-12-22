@@ -455,7 +455,7 @@ def main():
         )
         stop("storage")
         session.command("rm", "storage")
-        session.command("volume", "rm", "data", "--yes")
+        session.command("volume", "rm", "--yes", "data")
         report.check(
             "files stay until the workspace is removed, and then its storage can go"
         )

@@ -68,6 +68,16 @@ def seal_key(capsid, path):
     return path
 
 
+def details(events, kind):
+    """The details of `kind` in what `capsid events` lists."""
+    return [
+        detail
+        for event in events
+        for detail in event.get("details", [])
+        if detail["kind"] == kind
+    ]
+
+
 def vm_directory(root, attempt):
     """The directory of an attempt's VM: its jail's root, or the attempt's `vm`."""
     jail = root / "jails" / "firecracker" / attempt / "root"

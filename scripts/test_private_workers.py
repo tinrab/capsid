@@ -335,7 +335,7 @@ def lab(args):
         report["worker_namespaces"] = [os.readlink(p) for p in namespaces]
         assert len(set(report["worker_namespaces"])) == 2
         report.check(
-            "two_enrolled_workers_advertise_private_gateways_in_isolated_networks"
+            "two enrolled workers advertise private gateways in isolated networks"
         )
 
         network = session.json(
@@ -400,7 +400,7 @@ def lab(args):
         assert probe("api", "resolve").strip() == vip
         assert session.inspect("db")["spec"].get("published_ports", []) == []
         report.check(
-            "api_reads_and_writes_postgres_across_workers_by_name_with_no_public_egress_or_db_host_port"
+            "api reads and writes postgres across workers by name with no public egress or db host port"
         )
         capture_path = args.report_dir / "private-worker.pcap"
         capture = TcpCapture(
@@ -420,7 +420,7 @@ def lab(args):
         assert b"INSERT INTO records" not in capture_path.read_bytes()
         report["traffic_capture_sha256"] = digest(capture_path)
         report.check(
-            "application_bytes_cross_worker_addresses_over_encrypted_direct_ingress"
+            "application bytes cross worker addresses over encrypted direct ingress"
         )
 
         source = {
@@ -442,7 +442,7 @@ def lab(args):
         refused_call({**db_call, "source": {**source, "attempt": str(uuid.uuid4())}})
         refused_call({**db_call, "source": {**source, "port": 5433}})
         report.check(
-            "destination_worker_admits_only_callers_its_routes_name_from_their_own_worker"
+            "destination worker admits only callers its routes name from their own worker"
         )
         assert probe("api", "query", f"{vip}:5432") == "capsid-private\n"
         probe("api", "query", f"{vip}:5433", expected=1)
@@ -451,7 +451,7 @@ def lab(args):
         )
         probe("outsider", "query", f"{vip}:5432", expected=1)
         report.check(
-            "direct_addresses_unauthorized_ports_and_membership_cannot_bypass_policy"
+            "direct addresses unauthorized ports and membership cannot bypass policy"
         )
         session.command(
             "exec", "db", "--", "/bin/rm", "/var/lib/postgresql/data/.capsid-ready"
@@ -467,7 +467,7 @@ def lab(args):
         )
         session.wait(lambda: fetch(api) == (200, "capsid-private\n"), timeout=90)
         report.check(
-            "remote_readiness_changes_withdraw_and_restore_private_connections"
+            "remote readiness changes withdraw and restore private connections"
         )
 
         session.stop_daemon()
@@ -477,7 +477,7 @@ def lab(args):
         session.start()
         session.wait(lambda: fetch(api) == (200, "capsid-private\n"), timeout=90)
         refused_call({**db_call, "attempt": str(uuid.uuid4())})
-        report.check("new_private_connections_keep_working_while_no_controller_answers")
+        report.check("new private connections keep working while no controller answers")
         workers[1].daemon.terminate()
         workers[1].daemon.wait(timeout=20)
         assert fetch(api)[0] == 503
@@ -485,7 +485,7 @@ def lab(args):
         session.wait(lambda: fetch(api) == (200, "capsid-private\n"), timeout=90)
         assert session.inspect("db")["attempt"] == backend["attempt"]
         report.check(
-            "destination_worker_restart_recovers_live_backend_and_rejects_stale_sessions"
+            "destination worker restart recovers live backend and rejects stale sessions"
         )
 
         command("ip", "link", "set", "control1", "down")
@@ -506,7 +506,7 @@ def lab(args):
         session.wait(lambda: fetch(api) == (200, "capsid-private\n"), timeout=90)
         assert session.inspect("db")["attempt"] == backend["attempt"]
         report.check(
-            "worker_network_partition_denies_new_connections_and_recovers_without_restarting_the_vm"
+            "worker network partition denies new connections and recovers without restarting the vm"
         )
 
         session.command("stop", "db")
@@ -518,7 +518,7 @@ def lab(args):
         assert probe("api", "resolve").strip() == vip
         refused_call(db_call)
         report.check(
-            "remote_backend_replacement_preserves_dns_and_cannot_restore_old_routes"
+            "remote backend replacement preserves dns and cannot restore old routes"
         )
         limit = session.json("limits")["connections_per_replica"]
         assert (
@@ -533,7 +533,7 @@ def lab(args):
             ).strip()
             == "saturated-and-recovered: capsid-private"
         )
-        report.check("remote_connection_saturation_recovers_without_leaked_capacity")
+        report.check("remote connection saturation recovers without leaked capacity")
 
         workers[0].daemon.terminate()
         workers[0].daemon.wait(timeout=20)
@@ -553,11 +553,11 @@ def lab(args):
         api = restarted_api
         session.wait(lambda: fetch(api) == (200, "capsid-private\n"), timeout=90)
         report.check(
-            "source_worker_recovery_and_retained_restart_deny_obsolete_caller_attempts"
+            "source worker recovery and retained restart deny obsolete caller attempts"
         )
         probe("outsider", "query", f"{vip}:5432", expected=1)
         report.check(
-            "previously_denied_callers_remain_denied_after_controller_and_worker_reconnections"
+            "previously denied callers remain denied after controller and worker reconnections"
         )
 
         session.command("stop", outsider["id"])
@@ -570,12 +570,12 @@ def lab(args):
             f'[private_network]\nnetwork = "{network["id"]}"\nallow = ["db:5432"]\n'
             '[placement.labels]\npool = "worker0"\n'
         )
-        session.command("--json", "deploy", manifest)
+        session.command("deploy", manifest)
         job = session.json("workload", "wait", "private-job")
         assert job["state"]["result"]["outcome"] == {"kind": "code", "value": 0}
         session.command("workload", "rm", "private-job")
         report.check(
-            "declarative_cluster_job_uses_the_same_private_name_and_permission_contract"
+            "declarative cluster job uses the same private name and permission contract"
         )
 
         # Each worker has two CPUs and a stopped instance keeps its share, so
@@ -614,7 +614,7 @@ def lab(args):
         members = session.json("network", "inspect", "rules")["members"]
         refused = next(m for m in members if m["name"] == "refused")
         assert refused["connections"][0]["denial"] == "not_a_caller", refused
-        report.check("a_backend_on_another_worker_admits_only_the_callers_it_lists")
+        report.check("a backend on another worker admits only the callers it lists")
 
         # Make room on both workers for an HTTP backend and its caller.
         for name in ("gate", "refused"):
@@ -666,7 +666,7 @@ def lab(args):
         )
         assert request("POST", "/v1/orders").startswith("403 ")
         assert request("GET", "/v1/%2e%2e/admin").startswith("400 ")
-        report.check("http_rules_on_the_backends_worker_refuse_requests_across_workers")
+        report.check("http rules on the backends worker refuse requests across workers")
 
         # Make room again, for a service that has no replica yet and two callers.
         for name in ("reflector", "client", "allowed"):
@@ -752,11 +752,11 @@ scale_down_window_ms = 3000
         deploy_web("v1")
         get("stranger", "data", "-T", "5", expected=1)
         time.sleep(2)
-        report.check("a_caller_without_access_does_not_wake_a_service", asleep())
+        report.check("a caller without access does not wake a service", asleep())
         started = time.monotonic()
         assert get("friend", "data") == "v1\n"
         report["private_wake_seconds"] = time.monotonic() - started
-        report.check("a_private_call_waits_for_the_replica_that_it_wakes")
+        report.check("a private call waits for the replica that it wakes")
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
             # It takes longer than the window for scaling down.
             slow = pool.submit(get, "friend", "cgi-bin/slow")
@@ -764,16 +764,16 @@ scale_down_window_ms = 3000
                 assert slow.done() or web()["workload"]["desired_replicas"] == 1
                 time.sleep(0.5)
             assert slow.result() == "slow\n"
-            report.check("an_open_private_call_keeps_the_service_up")
+            report.check("an open private call keeps the service up")
             slow = pool.submit(get, "friend", "cgi-bin/slow")
             time.sleep(1)
             deploy_web("v2")
             assert slow.result(timeout=60) == "slow\n"
         session.wait(lambda: get("friend", "data") == "v2\n", timeout=90)
-        report.check("an_update_waits_for_the_private_calls_of_the_old_replica")
+        report.check("an update waits for the private calls of the old replica")
         session.wait(asleep, timeout=90)
         assert get("friend", "data") == "v2\n"
-        report.check("the_service_returns_to_zero_and_wakes_again")
+        report.check("the service returns to zero and wakes again")
         session.command("workload", "rm", "web")
 
         session.command("network", "rm", "app", expected=FAILURE)
@@ -789,7 +789,7 @@ scale_down_window_ms = 3000
         assert replacement["services"][0]["address"] != vip
         session.command("network", "rm", "app")
         report.check(
-            "retained_members_block_removal_and_network_name_reuse_allocates_new_identity_and_address"
+            "retained members block removal and network name reuse allocates new identity and address"
         )
         remove_instances(diagnose=False)
         cluster.close()
@@ -804,7 +804,7 @@ scale_down_window_ms = 3000
             }
             assert not (workers[index].root / "private.sock").exists()
         report.check(
-            "worker_shutdown_reclaims_private_listeners_and_all_guest_attachments"
+            "worker shutdown reclaims private listeners and all guest attachments"
         )
         report.succeed()
         print(f"PASS: {len(report['checks'])} private worker checks", flush=True)

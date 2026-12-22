@@ -259,7 +259,7 @@ def connections_live_through_captures(session, cli, image, report):
     after = (box.inspect()["attempt"], box.exec("cat", boot, check=True).text)
     report.check("the sandbox is the one it was", before == after)
     box.remove()
-    session.command("ledger", "rm", "notes")
+    session.command("ledger", "rm", "--yes", "notes")
 
 
 def call_db(sandbox):
@@ -345,7 +345,7 @@ def moves_with_a_volume(cli, nodes, image, report):
     )
     box.stop()
     box.remove()
-    cli.output("volume", "rm", "work")
+    cli.output("volume", "rm", "--yes", "work")
 
 
 def cluster(
@@ -1007,12 +1007,12 @@ def main():
         )
         for copy in copies:
             copy.remove()
-            session.command("volume", "rm", f"{copy.name}-work", timeout=120)
+            session.command("volume", "rm", "--yes", f"{copy.name}-work", timeout=120)
         saved.remove()
         stored.remove()
-        session.command("volume", "rm", "work", timeout=120)
-        session.command("dataset", "rm", "inputs")
-        session.command("volume", "rm", f"{moved.name}-work", timeout=120)
+        session.command("volume", "rm", "--yes", "work", timeout=120)
+        session.command("dataset", "rm", "--yes", "inputs")
+        session.command("volume", "rm", "--yes", f"{moved.name}-work", timeout=120)
 
         connections_live_through_captures(session, cli, args.image, report)
 
