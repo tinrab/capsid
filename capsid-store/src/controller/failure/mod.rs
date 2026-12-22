@@ -180,7 +180,7 @@ impl ControllerStore {
             pending.state = backup::State::Failed {
                 reason: WORKER_LOST.into(),
             };
-            update_backup(&tx, &pending)?;
+            update_backup(&tx, &pending, now)?;
         }
 
         tx.commit()?;
