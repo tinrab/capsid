@@ -1,13 +1,22 @@
 use std::{num::NonZeroU64, time::Instant};
 
 use capsid_cluster_registry::Registry;
+use capsid_database::records;
 use capsid_error::{Error, Result};
 use capsid_model::{AgentTag, NodeId, WorkloadId, load::Reporter, time::UnixMillis};
 use capsid_protocol::ContentDigest;
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Transaction, params};
 use serde::{Deserialize, Serialize};
 
-use crate::routes::load;
+use crate::routes::{PROXY_ROUTE_BY_NODE, load, save};
+
+const PROXY_REVOKED: &str = "SELECT revoked FROM nodes WHERE id = ?1 AND role = 'proxy'";
+
+const REVOKE_PROXY: &str = "UPDATE nodes SET revoked = 1 WHERE id = ?1 AND role = 'proxy'";
+
+const FENCE_BY_NODE: &str = "SELECT request, receipt FROM proxy_fences WHERE node = ?1";
+
+const INSERT_FENCE: &str = "INSERT INTO proxy_fences (node, request, receipt) VALUES (?1, ?2, ?3)";
 
 const MAX_EVIDENCE_BYTES: usize = 1024;
 
@@ -59,36 +68,19 @@ pub struct FenceReceipt {
 }
 
 fn revoked(tx: &Transaction<'_>, node: NodeId) -> Result<bool> {
-    let revoked = tx
-        .query_row(
-            "SELECT revoked FROM nodes WHERE id=?1 AND role='proxy'",
-            [node],
-            |r| r.get(0),
-        )
-        .optional()?;
-    revoked.ok_or_else(|| Error::not_found("enrolled proxy node was not found"))
+    records::value(tx, PROXY_REVOKED, [node])?
+        .ok_or_else(|| Error::not_found("enrolled proxy node was not found"))
 }
 
 fn receipt(tx: &Transaction<'_>, node: NodeId) -> Result<Option<(ContentDigest, FenceReceipt)>> {
-    let row: Option<(ContentDigest, String)> = tx
-        .query_row(
-            "SELECT request,receipt FROM proxy_fences WHERE node=?1",
-            [node],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    row.map(|(request, value)| Ok((request, serde_json::from_str(&value)?)))
+    let row: Option<(ContentDigest, String)> =
+        records::row(tx, FENCE_BY_NODE, [node], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    row.map(|(request, value)| Ok((request, records::decode(&value)?)))
         .transpose()
 }
 
 fn record_sha(tx: &Transaction<'_>, node: NodeId) -> Result<ContentDigest> {
-    let value: Option<String> = tx
-        .query_row(
-            "SELECT record FROM proxy_routes WHERE node=?1",
-            [node],
-            |r| r.get(0),
-        )
-        .optional()?;
+    let value: Option<String> = records::value(tx, PROXY_ROUTE_BY_NODE, [node])?;
     value
         .map(|v| ContentDigest::of(v.as_bytes()))
         .ok_or_else(|| Error::not_found("proxy has no retained route ownership"))
@@ -180,17 +172,12 @@ pub fn fence(
         fenced_at: UnixMillis::now(),
     };
     record.closed = true;
-    tx.execute(
-        "UPDATE nodes SET revoked=1 WHERE id=?1 AND role='proxy'",
-        [node],
-    )?;
-    tx.execute(
-        "UPDATE proxy_routes SET record=?1 WHERE node=?2",
-        params![serde_json::to_string(&record)?, node],
-    )?;
-    tx.execute(
-        "INSERT INTO proxy_fences VALUES(?1,?2,?3)",
-        params![node, request_sha, serde_json::to_string(&receipt)?],
+    records::execute(&tx, REVOKE_PROXY, [node])?;
+    save(&tx, node, &record)?;
+    records::execute(
+        &tx,
+        INSERT_FENCE,
+        params![node, request_sha, records::encode(&receipt)?],
     )?;
     tx.commit()?;
     commits

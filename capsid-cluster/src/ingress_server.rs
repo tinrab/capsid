@@ -23,7 +23,7 @@ use capsid_model::{
 use capsid_protocol::forwarding;
 use capsid_proxy::{
     backend::Backend,
-    ingress::credentials::{GRANT_TTL, IngressGrant},
+    ingress::{GRANT_TTL, IngressGrant},
 };
 use capsid_runtime::Purpose;
 use tokio::{

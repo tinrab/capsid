@@ -25,7 +25,7 @@ use capsid_model::{
     gpu::Withdrawal,
 };
 use capsid_placement::node::NodeAddress;
-use capsid_proxy::{FenceReceipt, FenceRequest, Ownership};
+use capsid_proxy::routes::fencing::{FenceReceipt, FenceRequest, Ownership};
 use serde::Serialize;
 use tokio::task;
 

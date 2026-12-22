@@ -1877,6 +1877,7 @@ dependencies = [
  "capsid-cluster-protocol",
  "capsid-cluster-registry",
  "capsid-core",
+ "capsid-database",
  "capsid-error",
  "capsid-host",
  "capsid-identity",

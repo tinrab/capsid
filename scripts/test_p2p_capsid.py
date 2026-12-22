@@ -747,7 +747,7 @@ def main():
             assert route["ingress"]["peer"] == identities["worker"]
         report["captured_data_route"] = {
             key: route[key]
-            for key in ("ingress", "node", "workload", "target", "expires")
+            for key in ("ingress", "node", "workload", "target", "expires_at")
         }
         assert "peer-exec" in session.command(
             "exec", instance["id"], "--", "/bin/echo", "peer-exec"

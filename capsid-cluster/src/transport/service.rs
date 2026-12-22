@@ -30,7 +30,7 @@ use capsid_model::{
 };
 use capsid_p2p::{Inspection, PeerId};
 use capsid_placement::node::NodeAddress;
-use capsid_proxy::{FenceReceipt, FenceRequest, Ownership, routes::fencing};
+use capsid_proxy::routes::fencing::{self, FenceReceipt, FenceRequest, Ownership};
 use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
 use tokio::{sync::Mutex, task::JoinSet, time};

@@ -9,7 +9,7 @@ use capsid_model::{NodeId, WorkloadId, publication::PublicationTarget, time::Uni
 use capsid_protocol::forwarding;
 use capsid_publication::routing::{Connecting, WorkerConnector, WorkerUpstream};
 
-use crate::ingress::credentials::Configuration;
+use crate::ingress::Configuration;
 
 // Opens publisher routes to attempts through their workers.
 pub struct Remotes;
@@ -61,7 +61,7 @@ impl Remote {
         if config.workload != self.workload
             || config.target != self.target
             || config.node != self.node
-            || config.expires <= UnixMillis::now()
+            || config.expires_at <= UnixMillis::now()
         {
             return Err(Error::denied(
                 "remote route capability expired or changed identity",

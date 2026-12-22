@@ -9,6 +9,7 @@ use capsid_cluster_registry::{
     poll::{self, generation_fits},
 };
 use capsid_core::IgnoreNotFound;
+use capsid_database::records;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_identity::{Certificate, PeerDigest};
@@ -23,12 +24,30 @@ use capsid_model::{
 };
 use capsid_publication::{PublisherState, load_route};
 use capsid_store::ControllerStore;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
 use crate::ingress::{self, Configuration};
 
-const MAX_SERVICE_BYTES: usize = 128;
+const PROXY_ROUTE_BY_NODE: &str = "SELECT record FROM proxy_routes WHERE node = ?1";
+
+const LIST_PROXY_ROUTES_BY_WORKLOAD: &str = "SELECT record FROM proxy_routes WHERE workload = ?1";
+
+const PROXY_RELAY_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM proxy_relays WHERE node = ?1)";
+
+const PUT_PROXY_ROUTE: &str =
+    "INSERT INTO proxy_routes (node, workload, record) VALUES (?1, ?2, ?3)
+        ON CONFLICT(node) DO UPDATE SET record = excluded.record";
+
+const COUNT_PROXY_ROUTES: &str = "SELECT COUNT(*) FROM proxy_routes";
+
+const UPDATE_PROXY_ROUTE: &str = "UPDATE proxy_routes SET record = ?1 WHERE node = ?2";
+
+const PROXY_CERTIFICATE_BY_HASH: &str =
+    "SELECT c.record FROM certificates c JOIN nodes n ON n.id = c.node AND n.role = c.role
+        WHERE c.hash = ?1 AND c.expires > ?2 AND n.role = 'proxy'";
+
+pub(crate) const MAX_SERVICE_BYTES: usize = 128;
 
 const MAX_PROXY_ROUTES: u64 = 1024;
 
@@ -122,22 +141,24 @@ pub struct Record {
 }
 
 pub fn load(connection: &rusqlite::Connection, node: NodeId) -> Result<Option<Record>> {
-    let value: Option<String> = connection
-        .query_row(
-            "SELECT record FROM proxy_routes WHERE node=?1",
-            [node],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(value.map(|v| serde_json::from_str(&v)).transpose()?)
+    Ok(records::get(connection, PROXY_ROUTE_BY_NODE, [node])?)
 }
 
-fn records(registry: &Registry, workload: WorkloadId) -> Result<Vec<Record>> {
-    let mut statement = registry
-        .connection
-        .prepare("SELECT record FROM proxy_routes WHERE workload=?1")?;
-    let rows = statement.query_map([workload], |r| r.get::<_, String>(0))?;
-    rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+fn save(connection: &rusqlite::Connection, node: NodeId, record: &Record) -> Result<()> {
+    records::execute(
+        connection,
+        UPDATE_PROXY_ROUTE,
+        params![records::encode(record)?, node],
+    )?;
+    Ok(())
+}
+
+fn proxies(registry: &Registry, workload: WorkloadId) -> Result<Vec<Record>> {
+    Ok(records::list(
+        &registry.connection,
+        LIST_PROXY_ROUTES_BY_WORKLOAD,
+        [workload],
+    )?)
 }
 
 pub fn merge(
@@ -149,7 +170,7 @@ pub fn merge(
     let Some(registry) = Registry::load_if_initialized(root, store)? else {
         return Ok(());
     };
-    let rows = records(&registry, workload)?;
+    let rows = proxies(&registry, workload)?;
     if rows.iter().all(|r| r.closed) {
         return Ok(());
     }
@@ -198,7 +219,7 @@ pub fn serving(
     let Some(registry) = Registry::load_if_initialized(root, store)? else {
         return Ok(Vec::new());
     };
-    Ok(records(&registry, workload)?
+    Ok(proxies(&registry, workload)?
         .into_iter()
         .filter(|record| !record.closed)
         .map(|record| record.node)
@@ -209,7 +230,7 @@ pub fn stopped(root: &StateRoot, store: &ControllerStore, workload: WorkloadId) 
     let Some(registry) = Registry::load_if_initialized(root, store)? else {
         return Ok(true);
     };
-    Ok(records(&registry, workload)?.iter().all(|r| r.closed))
+    Ok(proxies(&registry, workload)?.iter().all(|r| r.closed))
 }
 
 pub fn poll_routes(worker: Worker<'_>, request: RoutePoll) -> Result<RouteAssignment> {
@@ -224,12 +245,7 @@ pub fn poll_routes(worker: Worker<'_>, request: RoutePoll) -> Result<RouteAssign
     let commits = registry.connection.commits();
     let tx = registry.connection.write()?;
     let member = registry::authorize(&tx, peer, now.wall, Role::Proxy)?;
-    let relay: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM proxy_relays WHERE node=?1)",
-        [member.node],
-        |r| r.get(0),
-    )?;
-    if relay {
+    if records::exists(&tx, PROXY_RELAY_EXISTS, [member.node])? {
         return Err(Error::conflict(
             "attachment relay identity cannot become a service proxy; enroll another identity",
         ));
@@ -293,10 +309,10 @@ pub fn poll_routes(worker: Worker<'_>, request: RoutePoll) -> Result<RouteAssign
         serving,
         closed: false,
     };
-    tx.execute(
-        "INSERT INTO proxy_routes VALUES(?1,?2,?3) ON CONFLICT(node) DO UPDATE
-        SET record=excluded.record",
-        params![member.node, workload.id, serde_json::to_string(&record)?],
+    records::execute(
+        &tx,
+        PUT_PROXY_ROUTE,
+        params![member.node, workload.id, records::encode(&record)?],
     )?;
     let controllers = controllers(&tx)?;
     tx.commit()?;
@@ -392,7 +408,7 @@ fn check_first(
 
     ensure_capacity(
         tx,
-        "SELECT count(*) FROM proxy_routes",
+        COUNT_PROXY_ROUTES,
         [],
         MAX_PROXY_ROUTES,
         "proxy publication ownership is at capacity",
@@ -452,18 +468,12 @@ pub fn close(
     now: UnixMillis,
 ) -> Result<Released> {
     // Revocation can remove authority but must not prevent proof of listener release.
-    let record: Option<String> = registry
-        .connection
-        .query_row(
-            "SELECT c.record FROM certificates c JOIN nodes n ON n.id=c.node AND n.role=c.role WHERE
-            c.hash=?1 AND c.expires>?2 AND n.role='proxy'",
-            params![peer, now],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let certificate: Certificate = serde_json::from_str(
-        &record.ok_or_else(|| Error::denied("proxy closing identity is unknown or expired"))?,
-    )?;
+    let certificate: Certificate = records::get(
+        &registry.connection,
+        PROXY_CERTIFICATE_BY_HASH,
+        params![peer, now],
+    )?
+    .ok_or_else(|| Error::denied("proxy closing identity is unknown or expired"))?;
     if certificate.member.role != Role::Proxy {
         return Err(Error::invalid("closing certificate role differs"));
     }
@@ -495,10 +505,7 @@ pub fn close(
         }
 
         record.closed = true;
-        tx.execute(
-            "UPDATE proxy_routes SET record=?1 WHERE node=?2",
-            params![serde_json::to_string(&record)?, node],
-        )?;
+        save(&tx, node, &record)?;
         Some(record.workload)
     } else {
         None

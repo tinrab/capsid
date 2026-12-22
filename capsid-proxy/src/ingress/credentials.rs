@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 pub const GRANT_TTL: Duration = Duration::from_secs(300);
 
 // A prepared route is reissued once less than this is left of its grant.
-const REISSUE_BEFORE: Duration = Duration::from_secs(60);
+const REISSUE_MARGIN: Duration = Duration::from_secs(60);
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct IngressGrant {
@@ -77,7 +77,7 @@ pub struct Configuration {
     pub ingress: Ingress,
     pub workload: WorkloadId,
     pub target: PublicationTarget,
-    pub expires: UnixMillis,
+    pub expires_at: UnixMillis,
     pub ports: BTreeMap<NonZeroU16, capsid_identity::Issued>,
 }
 
@@ -109,7 +109,7 @@ impl Configuration {
         }
 
         for (port, credential) in &self.ports {
-            let (grant, expires) = IngressGrant::read_leaf(&credential.certificate)?;
+            let (grant, expires_at) = IngressGrant::read_leaf(&credential.certificate)?;
             if grant
                 != (IngressGrant {
                     cluster: self.cluster.id,
@@ -120,7 +120,7 @@ impl Configuration {
                     attempt: self.target.attempt,
                     port: *port,
                 })
-                || expires != self.expires
+                || expires_at != self.expires_at
             {
                 return Err(Error::internal(
                     "ingress certificate does not match its route identity or port",
@@ -142,7 +142,7 @@ pub fn export(
     config.validate()?;
     if config.workload != workload
         || config.target != *target
-        || config.expires <= UnixMillis::now()
+        || config.expires_at <= UnixMillis::now()
     {
         return Err(Error::internal(
             "proxy ingress route is stale or belongs to another target",
@@ -222,13 +222,13 @@ pub fn prepare(
         && old.ingress == ingress
         && old.workload == workload
         && old.target == *target
-        && old.expires > current + REISSUE_BEFORE
+        && old.expires_at > current + REISSUE_MARGIN
         && old.ports.keys().copied().collect::<BTreeSet<_>>() == wanted
     {
         return Ok(());
     }
 
-    let expires = capsid_identity::whole_seconds(current + GRANT_TTL);
+    let expires_at = capsid_identity::whole_seconds(current + GRANT_TTL);
     let mut credentials = BTreeMap::new();
     for port in wanted {
         let grant = IngressGrant {
@@ -258,7 +258,7 @@ pub fn prepare(
             ingress,
             workload,
             target: target.clone(),
-            expires,
+            expires_at,
             ports: credentials,
         },
     )?)

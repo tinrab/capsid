@@ -27,7 +27,7 @@ use capsid_model::{
 };
 use capsid_p2p::PeerId;
 use capsid_protocol::ContentDigest;
-use capsid_proxy::{FenceReceipt, FenceRequest, Ownership};
+use capsid_proxy::routes::fencing::{FenceReceipt, FenceRequest, Ownership};
 use clap::{Args, Subcommand};
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::time;
