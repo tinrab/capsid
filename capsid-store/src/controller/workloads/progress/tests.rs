@@ -215,7 +215,7 @@ fn test_canaries_pause_the_update_until_it_is_promoted() -> Result {
 fn test_a_retried_action_stays_in_the_replica_of_its_first_try() -> Result {
     let mut store = testing::store()?;
     let mut first = spec("one", json!({}))?;
-    first.actions = serde_json::from_value(json!({"flush": {"argv": ["/flush"]}}))?;
+    first.template.actions = serde_json::from_value(json!({"flush": {"argv": ["/flush"]}}))?;
     let workload =
         store.deploy_workload(RequestId::new(), Valid::create(first)?, UnixMillis::now())?;
     let flush = Name::create("flush")?;

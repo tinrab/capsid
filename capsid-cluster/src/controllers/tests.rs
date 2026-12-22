@@ -265,9 +265,9 @@ async fn test_a_removed_controller_leaves_the_group_endpoints_and_peer_authority
         3
     );
 
-    remove(&StateRoot::new(a.root.path()), a.store()?, 3)?;
+    remove_controller(&StateRoot::new(a.root.path()), a.store()?, 3)?;
     // Repeating an interrupted removal completes it without error.
-    remove(&StateRoot::new(a.root.path()), a.store()?, 3)?;
+    remove_controller(&StateRoot::new(a.root.path()), a.store()?, 3)?;
     assert_eq!(a.store()?.controllers().voters, [1, 2]);
     assert_eq!(
         Registry::open(&authority, Arc::clone(&leader))?

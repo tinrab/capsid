@@ -118,7 +118,7 @@ fn issue(store: &mut ControllerStore, keyring: &Keyring, host: &str, now: UnixMi
 }
 
 fn renewal_id(store: &ControllerStore, host: &str) -> Result<String> {
-    let (stored, _) = stored(&store.connection, host)?.ok_or("no certificate")?;
+    let (stored, _) = get(&store.connection, host)?.ok_or("no certificate")?;
     Ok(stored.renewal_id.ok_or("no renewal ID")?)
 }
 

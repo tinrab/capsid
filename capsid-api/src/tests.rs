@@ -12,7 +12,6 @@ use capsid_model::{
     RunSpec, Standby, Valid, access,
     api::{CreateRequest, Creation, RunRequest},
     run::RunResponse,
-    time,
     time::UnixMillis,
 };
 use capsid_store::testing::{image_id, new_instance, spec, valid_name};
@@ -228,7 +227,7 @@ fn test_grant_inspection_shows_what_a_stopped_instance_left_uncertain() -> Resul
         "agent",
         None,
         Valid::create(definition)?,
-        time::UnixMillis::from_ms(1),
+        UnixMillis::from_ms(1),
     )?;
     let spec = InstanceSpec {
         argv: vec!["/bin/true".to_owned()],
@@ -239,7 +238,7 @@ fn test_grant_inspection_shows_what_a_stopped_instance_left_uncertain() -> Resul
         .store
         .create_instance(new_instance(RequestId::new(), spec))?
         .instance;
-    let now = time::UnixMillis::now();
+    let now = UnixMillis::now();
     let grant = core.store.issue_egress_grant(
         Issue {
             request_id: RequestId::new(),

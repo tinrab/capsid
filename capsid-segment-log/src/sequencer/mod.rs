@@ -58,7 +58,7 @@ use capsid_quorum::{
 };
 use tokio::{
     sync::{Mutex as AsyncMutex, Notify, watch},
-    task::{self, AbortHandle},
+    task::AbortHandle,
     time::{self, Instant},
 };
 
@@ -701,7 +701,7 @@ impl Sequencer {
         #[cfg(test)]
         return async move { work() }.await;
         #[cfg(not(test))]
-        task::spawn_blocking(work).await?
+        tokio::task::spawn_blocking(work).await?
     }
 
     async fn send(&self, node: NodeId, request: Request) -> Result<Reply> {

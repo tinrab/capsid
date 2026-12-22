@@ -127,7 +127,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     );
     cases.hidden(
         &[route::KMS_KEY_ROTATE],
-        dispatch(kms_keys::Rotate { target: orders() }, &mut world.core),
+        dispatch(kms_keys::Rotate { target: orders(), request_id: RequestId::new() }, &mut world.core),
     );
     cases.hidden(
         &[route::KMS_KEY],
@@ -237,7 +237,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         &[route::ISSUER],
         dispatch(
             issuers::Get {
-                name: "orders".into(),
+                name: valid_name("orders"),
             },
             &mut world.core,
         ),
@@ -246,7 +246,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         &[route::ISSUER_REMOVE],
         dispatch(
             issuers::Remove {
-                name: "orders".into(),
+                name: valid_name("orders"),
             },
             &mut world.core,
         ),

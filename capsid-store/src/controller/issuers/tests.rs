@@ -14,7 +14,7 @@ use capsid_protocol::{
 
 use crate::{
     ControllerStore, CredentialStep,
-    testing::{self, keyring, new_instance},
+    testing::{self, keyring, new_instance, valid_name},
 };
 
 const ADMIN: &[u8] = b"postgres://admin:hunter2@db.example:5432/orders";
@@ -50,7 +50,7 @@ fn bound(store: &mut ControllerStore, name: &str) -> Result<Instance> {
     spec.secrets.credentials.insert(
         "db".into(),
         CredentialBinding {
-            issuer: "orders".into(),
+            issuer: valid_name("orders"),
             environment: BTreeMap::from([("DATABASE_URL".into(), Part::Url)]),
         },
     );
@@ -164,7 +164,7 @@ fn test_a_running_attempt_renews_and_an_ended_one_is_revoked_with_retries() -> R
     assert_eq!(work(&mut store, &key, half, None)?, [CredentialStep::Renew]);
     let renewed = store.list_instance_credentials(instance.id)?;
     assert_eq!(
-        renewed[0].valid_until,
+        renewed[0].expires_at,
         Some(UnixMillis::from_ms(half.as_ms() + 600_000))
     );
 

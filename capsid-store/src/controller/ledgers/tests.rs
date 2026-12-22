@@ -266,7 +266,7 @@ fn test_forget_drops_a_worker_from_every_ledger() -> Result {
     let nodes = workers(3);
     store.assign_ledgers(now(), &online(&nodes))?;
     let tx = store.connection.write()?;
-    forget(&tx, nodes[1])?;
+    forget(&tx, nodes[1], now())?;
     tx.commit()?;
     let forgotten = store.find_ledger(ledger.to_string())?;
     assert!(!forgotten.replicas.contains(&nodes[1]));
@@ -275,7 +275,7 @@ fn test_forget_drops_a_worker_from_every_ledger() -> Result {
     // until the next pass, and its replicas hold on to their entries.
     let sequencer = forgotten.sequencer.ok_or("no sequencer")?;
     let tx = store.connection.write()?;
-    forget(&tx, sequencer)?;
+    forget(&tx, sequencer, now())?;
     let keeper = forgotten
         .replicas
         .iter()
@@ -612,7 +612,7 @@ fn test_the_cluster_holds_max_ledgers_spread_over_its_workers() -> Result {
             name: valid_name(format!("shard-{number}")),
             ..first.clone()
         };
-        insert(&tx, &ledger)?;
+        insert(&tx, &ledger, now())?;
     }
 
     tx.commit()?;

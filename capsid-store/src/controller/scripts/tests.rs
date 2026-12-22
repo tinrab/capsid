@@ -431,7 +431,7 @@ fn test_a_project_has_a_script_host_from_its_first_script_to_its_last() -> Resul
     assert_eq!(workload.desired_replicas, 1);
     assert_eq!(store.script_host()?.workload, Some(workload.id));
     let revision = store.find_workload_revision(workload.revision)?;
-    assert_eq!(revision.spec, HostSettings::default().workload().template);
+    assert_eq!(revision.spec, HostSettings::default().workload()?.template);
     // Nothing changed, so nothing is deployed again.
     assert!(store.reconcile_script_hosts(now)?.is_empty());
 

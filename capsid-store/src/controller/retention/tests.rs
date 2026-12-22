@@ -105,7 +105,7 @@ fn test_collection_bounds_history_and_internal_receipts_without_forgetting_opera
         store
             .request_operation(
                 id,
-                requests[0].request,
+                requests[0].request_id,
                 OperationKind::Stop,
                 UnixMillis::now()
             )
@@ -115,7 +115,7 @@ fn test_collection_bounds_history_and_internal_receipts_without_forgetting_opera
         store
             .request_operation(
                 id,
-                requests[1].request,
+                requests[1].request_id,
                 OperationKind::Stop,
                 UnixMillis::now()
             )

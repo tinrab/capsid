@@ -80,7 +80,7 @@ fn test_per_group_limits_and_stale_dispatch_snapshots_preserve_one_owner() -> Re
     assert_eq!(store.inspect_job_group("first")?.occupied, 2);
     assert_eq!(store.inspect_job_group("second")?.occupied, 3);
     for group in [first, second] {
-        let members = members(&store.connection, Some(group.id))?;
+        let members = members(&store.connection, group.id)?;
         for (index, member) in members.iter().enumerate() {
             assert_eq!(
                 member.slot.is_some(),
@@ -211,7 +211,7 @@ fn test_queued_cancel_converges_and_old_receipts_cannot_target_a_reused_name() -
     assert_eq!(store.find_job_group("batch")?.state, State::Cancelled);
     let remove = RequestId::new();
     store.remove_job_group("batch", remove, UnixMillis::now())?;
-    for member in members(&store.connection, Some(group.id))? {
+    for member in members(&store.connection, group.id)? {
         let workload = store.remove_workload(
             member.workload.to_string(),
             member.remove,
@@ -408,7 +408,7 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
     );
     let remove = RequestId::new();
     let group = store.remove_job_group("batch", remove, UnixMillis::now())?;
-    for member in members(&store.connection, Some(group.id))? {
+    for member in members(&store.connection, group.id)? {
         let workload = store.remove_workload(
             member.workload.to_string(),
             member.remove,
@@ -707,7 +707,7 @@ fn test_invalid_and_already_owned_jobs_leave_no_partial_membership_or_receipt() 
             )
             .is_err()
     );
-    assert!(members(&store.connection, Some(group.id))?.is_empty());
+    assert!(members(&store.connection, group.id)?.is_empty());
     assert!(
         store
             .submit_group_job(
@@ -719,6 +719,6 @@ fn test_invalid_and_already_owned_jobs_leave_no_partial_membership_or_receipt() 
             .is_err()
     );
     assert_eq!(store.list_workloads()?, vec![workload]);
-    assert!(members(&store.connection, Some(group.id))?.is_empty());
+    assert!(members(&store.connection, group.id)?.is_empty());
     Ok(())
 }

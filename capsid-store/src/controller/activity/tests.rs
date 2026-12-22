@@ -3,7 +3,6 @@ use capsid_model::{
     ProjectId, TokenId,
     access::Principal,
     activity::{Entry, MAX_ENTRIES, RETENTION_MS},
-    project,
     time::UnixMillis,
 };
 

@@ -111,7 +111,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
             profiles::Put {
                 caller: world.caller.clone(),
                 owner: owner(),
-                name: "plan".into(),
+                name: valid_name("plan"),
                 update: Default::default(),
             },
             &mut world.core,
@@ -123,7 +123,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
             profiles::Remove {
                 caller: world.caller.clone(),
                 owner: owner(),
-                name: "plan".into(),
+                name: valid_name("plan"),
             },
             &mut world.core,
         ),

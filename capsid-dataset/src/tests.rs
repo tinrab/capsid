@@ -20,7 +20,7 @@ use capsid_protocol::ContentDigest;
 use tar::EntryType;
 
 use super::*;
-use crate::files::adopt;
+use crate::{archive::read_tree, files::adopt};
 
 // Small pieces, so that a file takes several.
 const PIECE: usize = 4;

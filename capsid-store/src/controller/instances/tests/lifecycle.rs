@@ -581,7 +581,7 @@ fn test_worker_journal_is_independent_of_controller_lifetime() -> Result {
         cleanup: CleanupState::Pending,
     };
     let path = StateRoot::new(dir.path()).worker_db();
-    WorkerJournal::open(&path)?.put(&record)?;
+    WorkerJournal::open(&path)?.put_attempt(&record, UnixMillis::now())?;
     let journal = WorkerJournal::open(&path)?;
     assert_eq!(
         journal.get_attempt(record.attempt)?.map(|r| r.instance),

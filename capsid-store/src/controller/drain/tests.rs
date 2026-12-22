@@ -23,7 +23,7 @@ fn test_policy_replay_cannot_undo_resume_or_newer_drain_and_survives_projection_
     let path = StateRoot::new(root.path()).controller_db();
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let node = NodeId::new();
-    let first = drain::DrainRequest {
+    let first = DrainRequest {
         request_id: RequestId::new(),
         timeout_ms: 10_000,
     };
@@ -45,7 +45,7 @@ fn test_policy_replay_cannot_undo_resume_or_newer_drain_and_survives_projection_
             .phase,
         Phase::Enabled
     );
-    let second = drain::DrainRequest {
+    let second = DrainRequest {
         request_id: RequestId::new(),
         timeout_ms: 20_000,
     };
@@ -119,7 +119,7 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
     store.observe_volume(volume.id, volume::State::Ready, UnixMillis::now())?;
     store.drain_node(
         node,
-        Valid::create(drain::DrainRequest {
+        Valid::create(DrainRequest {
             request_id: RequestId::new(),
             timeout_ms: 10_000,
         })?,
@@ -239,7 +239,7 @@ fn test_job_deadline_is_observational_and_finished_data_requires_operator_cleanu
     let now = UnixMillis::now();
     store.drain_node(
         node,
-        Valid::create(drain::DrainRequest {
+        Valid::create(DrainRequest {
             request_id: RequestId::new(),
             timeout_ms: 1000,
         })?,
@@ -303,7 +303,7 @@ fn test_drain_uses_one_stable_rollout_and_failed_replacement_requires_new_operat
     let node = NodeId::new();
     let (workload, instance) = bound_workload(&mut store, node, "service")?;
     let now = UnixMillis::now();
-    let request = drain::DrainRequest {
+    let request = DrainRequest {
         request_id: RequestId::new(),
         timeout_ms: 60_000,
     };
@@ -346,7 +346,7 @@ fn test_drain_uses_one_stable_rollout_and_failed_replacement_requires_new_operat
     );
     store.drain_node(
         node,
-        Valid::create(drain::DrainRequest {
+        Valid::create(DrainRequest {
             request_id: RequestId::new(),
             timeout_ms: 60_000,
         })?,

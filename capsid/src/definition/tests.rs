@@ -99,7 +99,7 @@ fn test_manifests_bind_secrets_by_name() -> Result {
         "name='web'\nkind='service'\nimage='hello'\n[secrets.environment]\nAPI_KEY='api-key:restart'\n[secrets.files]\n'tls.pem'='tls@2:SIGHUP'",
     )?;
     let secrets = &spec.template.launch.secrets;
-    assert_eq!(secrets.environment["API_KEY"].secret, "api-key");
+    assert_eq!(secrets.environment["API_KEY"].secret.as_str(), "api-key");
     assert_eq!(secrets.files["tls.pem"].to_string(), "tls@2:SIGHUP");
     spec.validate()?;
     let signalled: Spec = toml::from_str(

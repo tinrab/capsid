@@ -337,7 +337,7 @@ fn test_grouped_lifecycle_replays_are_bounded_without_suppressing_a_new_retry_ca
     let State::Retrying { plan, .. } = &run.state else {
         return Err("missing retry plan".into());
     };
-    assert!(!store.start_job(&run, instance.id, plan, now, &[candidate(node())])?);
+    assert!(!store.start_job(&run, instance.id, plan, &[candidate(node())], now)?);
     let remove = RequestId::new();
     let removed = store.request_operation(
         instance.id,
@@ -382,7 +382,7 @@ fn test_group_cancellation_suppresses_an_already_accepted_retry_without_replacin
         return Err("missing retry plan".into());
     };
     store.cancel_job_group("group", RequestId::new(), UnixMillis::now())?;
-    assert!(!store.start_job(&run, instance.id, plan, now, &[candidate(node())])?);
+    assert!(!store.start_job(&run, instance.id, plan, &[candidate(node())], now)?);
     assert_eq!(store.find_instance(instance.id)?.attempt, instance.attempt);
     assert_eq!(store.inspect_job_group("group")?.occupied, 1);
     assert_eq!(store.list_job_runs("batch")?.len(), 2);
@@ -425,14 +425,14 @@ fn test_admitted_group_retry_waits_for_node_resume_before_creating_a_new_attempt
         UnixMillis::from_ms(0),
     )?;
     assert!(matches!(
-        store.start_job(&run, instance.id, plan, now, &capacity(node, 1, 4096)?),
+        store.start_job(&run, instance.id, plan, &capacity(node, 1, 4096)?, now),
         Err(StoreError::Unplaced(_))
     ));
     assert_eq!(store.find_instance(instance.id)?.attempt, instance.attempt);
     assert_eq!(store.find_job_run("batch", run.id)?, run);
     assert_eq!(store.inspect_job_group("group")?.occupied, 1);
     store.resume_node(node, RequestId::new(), UnixMillis::from_ms(1))?;
-    assert!(store.start_job(&run, instance.id, plan, now, &capacity(node, 1, 4096)?)?);
+    assert!(store.start_job(&run, instance.id, plan, &capacity(node, 1, 4096)?, now)?);
     assert_ne!(store.find_instance(instance.id)?.attempt, instance.attempt);
     Ok(())
 }
@@ -513,10 +513,10 @@ fn test_retry_is_atomic_and_original_deploy_receipt_keeps_its_run() -> Result {
     let State::Retrying { plan, .. } = &run.state else {
         return Err("missing retry plan".into());
     };
-    assert!(store.start_job(&run, instance.id, plan, now, &[candidate(node())])?);
+    assert!(store.start_job(&run, instance.id, plan, &[candidate(node())], now)?);
     let started = store.find_instance(instance.id)?;
     assert_ne!(started.attempt, instance.attempt);
-    assert!(!store.start_job(&run, instance.id, plan, now, &[candidate(node())])?);
+    assert!(!store.start_job(&run, instance.id, plan, &[candidate(node())], now)?);
     assert_eq!(store.find_instance(instance.id)?.attempt, started.attempt);
     assert_eq!(store.find_job_run("batch", run.id)?.attempts, 0);
     assert_eq!(
@@ -550,7 +550,7 @@ fn test_an_old_manual_stop_allows_explicit_retry_but_a_later_stop_cancels_it() -
         OperationKind::Stop,
         UnixMillis::now(),
     )?;
-    assert!(!store.start_job(&run, instance.id, plan, now, &[candidate(node())])?);
+    assert!(!store.start_job(&run, instance.id, plan, &[candidate(node())], now)?);
     assert_eq!(store.find_instance(instance.id)?.attempt, instance.attempt);
     Ok(())
 }
@@ -592,7 +592,7 @@ fn test_uncertainty_requires_acknowledgement_even_after_explicit_stop() -> Resul
         return Err("missing retry".into());
     };
     assert!(matches!(plan.previous, ObservedState::Unknown { .. }));
-    assert!(store.start_job(&next, instance.id, plan, now, &[candidate(node())])?);
+    assert!(store.start_job(&next, instance.id, plan, &[candidate(node())], now)?);
     assert_eq!(
         store.find_job_run("batch", unknown.id)?.state,
         unknown.state
@@ -645,7 +645,7 @@ fn test_deletion_cannot_erase_a_newly_observed_unknown_outcome() -> Result {
     let State::Retrying { plan, .. } = &run.state else {
         return Err("missing retry".into());
     };
-    store.start_job(&run, instance.id, plan, now, &[candidate(node())])?;
+    store.start_job(&run, instance.id, plan, &[candidate(node())], now)?;
     let instance = store.find_instance(instance.id)?;
     store.observe_instance(
         instance.id,

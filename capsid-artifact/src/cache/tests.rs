@@ -1,6 +1,6 @@
 use std::slice;
 
-use capsid_core::{files, testing::Result};
+use capsid_core::{Category, files, testing::Result};
 use capsid_host::StateRoot;
 
 use super::*;
@@ -127,7 +127,7 @@ fn test_receipt_expiry_and_dead_owners_release_reservations_without_reaping_live
         assert_eq!(guard.usage()?.reserved_bytes, 4096);
         assert!(directory.exists());
         if let LeaseState::Writing { owner, .. } = &mut lease.state {
-            owner.start_ticks += 1;
+            owner.process.start_ticks += 1;
         }
         capsid_host::atomic_json(&path, &lease)?;
         guard.reap()?;
@@ -275,7 +275,7 @@ fn test_an_interrupted_copy_is_resumed_and_counted_until_it_is_old() -> Result {
     writer.finish()?;
 
     let stale = cache.root.cache().partial().join("a".repeat(64));
-    let old = SystemTime::now() - 2 * PARTIAL_RETENTION;
+    let old = SystemTime::now() - 2 * PARTIAL_GRACE;
     File::create(&stale)?.set_modified(old)?;
     cache.lock()?.reap()?;
     assert!(!stale.exists());

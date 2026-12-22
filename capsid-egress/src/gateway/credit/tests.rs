@@ -173,7 +173,7 @@ fn test_network_latency_consumes_deadline_without_relying_on_worker_wall_clock()
             reply: Reply::Reservation(fixture.reservation.clone()),
         },
     };
-    assert!(authorized.deadline(2000).is_err());
-    assert!(authorized.deadline(1000 + 3_600_001).is_err());
+    assert!(authorized.deadline(UnixMillis::from_ms(2000)).is_err());
+    assert!(authorized.deadline(UnixMillis::from_ms(1000 + 3_600_001)).is_err());
     Ok(())
 }

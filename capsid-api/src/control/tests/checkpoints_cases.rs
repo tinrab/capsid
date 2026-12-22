@@ -4,7 +4,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     let target = || world.instance.id.to_string();
     cases.empty(
         &[route::CHECKPOINTS],
-        dispatch(checkpoints::List, &mut world.core),
+        dispatch(checkpoints::List { after: None }, &mut world.core).map(|page| page.records),
     )?;
     cases.hidden(
         &[route::CHECKPOINTS],

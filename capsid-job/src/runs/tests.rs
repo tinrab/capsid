@@ -80,7 +80,7 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
     let mut other = run.clone();
     other.name = valid_name("cancelled");
     start(&mut core.context()?, cancelled, other)?;
-    cancel(&mut core.store, cancelled)?;
+    cancel(&mut core.store, cancelled, UnixMillis::now())?;
     let transaction = catalog.transaction()?;
     transaction.delete_names(id)?;
     transaction.commit()?;
@@ -103,7 +103,7 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
         assert_eq!(retained.run.launch.placement.node, target);
         assert_eq!(retained.source, RunSource::Preparation { preparation: id });
         assert!(core.store.get_creation(cancelled)?.is_none());
-        cancel(&mut core.store, request)?;
+        cancel(&mut core.store, request, UnixMillis::now())?;
         poll(&mut core.context()?, true)?;
         assert_eq!(
             core.store.list_instances()?,

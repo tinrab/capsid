@@ -84,6 +84,8 @@ struct Replacement {
     control: PeerId,
 
     old: PeerId,
+
+    new: PeerId,
 }
 
 impl Replacement {
@@ -117,6 +119,7 @@ impl Replacement {
             identity,
             control,
             old,
+            new,
         })
     }
 
@@ -531,6 +534,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
             identity: replacement,
             control,
             old,
+            new,
         } = pair;
         let endpoint = free_address()?.try_into()?;
         let info = service

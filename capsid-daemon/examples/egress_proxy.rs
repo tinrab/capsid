@@ -210,7 +210,7 @@ impl Fixture {
             }
             "operations" => print(
                 &store
-                    .egress_operations(id, OperationFilter::All, None)
+                    .list_egress_operations(id, OperationFilter::All, None)
                     .map_err(io::Error::other)?,
             ),
             "lose-reserve" => self.lose("reserve"),

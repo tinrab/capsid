@@ -7,7 +7,7 @@ use capsid_authority::Authority;
 use capsid_core::{Category, len_u64, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    DesiredState, EgressPolicy, NamedCreation, NetworkId, OperationKind, PreparationId, RunSpec,
+    DesiredState, EgressPolicy, NamedCreation, NetworkId, ObservedState, OperationKind, PreparationId, RunSpec,
     Runtime, RuntimeMode, Valid, VolumeId,
     cluster::Labels,
     drain::DrainRequest,

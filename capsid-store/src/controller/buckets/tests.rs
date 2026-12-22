@@ -334,13 +334,13 @@ fn test_bindings_pin_the_bucket_and_block_its_removal() -> Result {
 #[test]
 fn test_a_function_blocks_the_removal_of_a_bucket_it_binds() -> Result {
     let (mut store, bucket) = store_with_bucket("reports")?;
-    let request = function::DeployRequest {
+    let request = Valid::create(function::DeployRequest {
         spec: serde_json::from_value(serde_json::json!({
             "name": "square", "image": "python",
             "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32}
         }))?,
         lease_ms: None,
-    };
+    })?;
     let mut sandbox = testing::small_spec("square");
     sandbox.buckets = vec!["reports:read".parse()?];
     let manifest = ContentDigest::of(b"manifest");

@@ -1,6 +1,7 @@
 use std::{error, time::Duration};
 
 use capsid_core::testing::Result;
+use capsid_model::testing::valid_name;
 use http_body_util::{BodyExt as _, Empty, Full};
 use hyper::{body::Bytes, client::conn::http1 as client, upgrade};
 use tokio::{
@@ -36,7 +37,7 @@ fn policy() -> Result<Policy> {
         rules: vec![HttpRule::parse_flag("api:8080 GET /v1/*")?],
         caller: Identity {
             instance: "web-0".parse()?,
-            workload: Some("web".into()),
+            workload: Some(valid_name("web")),
         },
     })
 }
