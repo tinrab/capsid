@@ -6,11 +6,10 @@ import shutil
 import socket
 import struct
 import subprocess
-import time
 import uuid
 from pathlib import Path
 
-from acceptance_process import identity
+from acceptance_process import wait_until
 from guest_images import (
     FIXTURE_PROCESS,
     PROTOCOL_VERSION,
@@ -22,23 +21,20 @@ from host_prerequisites import UnconfirmedTermination, jailed, stop_unit
 
 
 class Guest:
+    """A VM that ends, at the latest, with the suite whose `report` it is given."""
+
     def __init__(
         self,
-        work,
+        report,
         manifest_path,
-        registry,
         *,
         extra_drives=(),
         memory_mib=256,
-        attempt_id=None,
     ):
-        self.id = attempt_id or str(uuid.uuid4())
+        self.id = str(uuid.uuid4())
         self.unit = "capsid-guest-test-" + self.id + ".service"
         self.jailed = jailed()
-        self.confirmed_stopped = False
-        self.process = None
-        self.identity = None
-        self.work = work
+        work = report.root
         firecracker = Path(shutil.which("firecracker")).resolve()
         self.root = (
             work / "jails" / firecracker.name / self.id / "root"
@@ -151,13 +147,12 @@ class Guest:
                 "--config-file",
                 str(self.root / "config.json"),
             ]
-        self.log_path = work / f"{self.id}.log"
-        registry.append(self)
+        self.log_path = report.directory / f"{self.id}.log"
         with self.log_path.open("wb") as log:
             self.process = subprocess.Popen(
                 command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT
             )
-        self.identity = identity(self.process.pid)
+        report.defer(self.close)
 
     def listener(self, port):
         """A socket that takes what the guest connects to on the host's `port`."""
@@ -201,23 +196,22 @@ class Guest:
             )
             return response["result"]
 
+    def alive(self):
+        if self.process.poll() is not None:
+            raise RuntimeError(f"the VM exited; its log is {self.log_path}")
+
     def wait(self, action, predicate, timeout=10):
-        deadline = time.monotonic() + timeout
-        last = None
-        while time.monotonic() < deadline:
-            if self.process.poll() is not None:
-                raise RuntimeError(
-                    f"VM exited before expected response: {self.log_path.read_text()[-8192:]}"
-                )
-            try:
-                last = self.request(action)
-                if predicate(last):
-                    return last
-            except (OSError, ConnectionError):
-                pass
-            time.sleep(0.02)
-        raise TimeoutError(
-            f"guest timed out; last response {last}; log {self.log_path}"
+        def answer():
+            response = self.request(action)
+            return response if predicate(response) else None
+
+        return wait_until(
+            answer,
+            timeout,
+            0.02,
+            description=f"the awaited answer to {action['kind']}",
+            ignored=(OSError,),
+            alive=self.alive,
         )
 
     def execute(self, argv, request_id=None):
@@ -238,10 +232,9 @@ class Guest:
                 except Exception as error:
                     raise UnconfirmedTermination(str(error)) from error
         finally:
-            if self.process is not None and self.process.poll() is None:
+            if self.process.poll() is None:
                 self.process.kill()
                 self.process.wait(timeout=10)
-        self.confirmed_stopped = True
         for name, checksum in self.before.items():
             assert digest(self.root / name) == checksum, f"{name} was modified"
 
@@ -279,3 +272,10 @@ def finish(guest, expected):
     assert result["state"]["outcome"] == expected, result
     assert guest.request({"kind": "ack_exit"})["kind"] == "accepted"
     assert guest.process.wait(timeout=10) == 0
+
+
+def stop_guest(guest):
+    """Stop a guest whose application ends with code 0 on SIGTERM."""
+    accepted = guest.request({"kind": "stop", "grace_ms": 2000})
+    assert accepted["kind"] == "accepted", accepted
+    finish(guest, {"kind": "code", "value": 0})

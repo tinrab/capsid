@@ -177,7 +177,7 @@ class WorkspaceFaults:
         }
         identities = [
             json.loads((self.root / "attempts" / attempt / "status.json").read_text())[
-                "vmm"
+                "runtime"
             ]["process"]
             for attempt in attempts.values()
         ]
@@ -201,7 +201,7 @@ class WorkspaceFaults:
         )
         assert self.execute("parent", "cat", "/workspaces/alpha/result") == "first"
         self.report.check(
-            "lost create and grant replies replay original identities; controller crash during a dispatched mount preserves all three VMs and rejects stale authority"
+            "a crash of the controller during a mount keeps the three VMs, and the old grant is refused"
         )
 
         grant = attached["execution"]["id"]
@@ -225,7 +225,7 @@ class WorkspaceFaults:
             timeout=20,
         )
         self.report.check(
-            "lost unmount and revoke responses retain pending ownership until acknowledged replay and conflicting receipt reuse is rejected"
+            "a detach whose replies were lost stays pending until a replay confirms it"
         )
 
         delete_flag = self.arm("workspace_delete_reply")
@@ -261,7 +261,7 @@ class WorkspaceFaults:
         )
         self.remove(replacement)
         self.report.check(
-            "lost deletion response cannot release or reuse identity early; old creation replay cannot resurrect data or retarget a reused name"
+            "a deletion whose reply was lost stays pending, and a replayed creation doesn't undo it"
         )
         return reader, writer
 
@@ -356,7 +356,7 @@ class WorkspaceFaults:
         self.shell("child", "echo private > /state/child-private")
         self.shell("parent", "test ! -e /state/child-private")
         self.report.check(
-            "flushed atomic file replacement and manifest-last multi-file publication are visible on reader reopen while private child files remain inaccessible"
+            "a reader that opens a file again sees each complete replacement, and never the writer's private files"
         )
 
     def helper_crash(self, reader, writer):
@@ -404,7 +404,7 @@ class WorkspaceFaults:
             for name, attempt in attempts.items()
         )
         self.report.check(
-            "independent mount-helper SIGKILL leaves failed FUSE I/O and a non-writable target until fenced cleanup; three recoveries preserve VM attempts and files"
+            "after its helper is killed, a mount fails without exposing the directory below, and comes back"
         )
         return reader, writer
 
@@ -501,7 +501,7 @@ class WorkspaceFaults:
             "scope": "SIGKILL of one identity-checked SFTP session; service control and the other data session remain live; an already-open file returns failed I/O",
         }
         self.report.check(
-            "data-session loss preserves independent storage control and the reader; open and reopened writer handles fail until fencing and cleanup without a writable underlay"
+            "a lost data session fails only its own client's files until the mount comes back"
         )
         return reader, writer
 
@@ -605,7 +605,7 @@ class WorkspaceFaults:
             "rejected_request_succeeds_after_cleanup": request,
         }
         self.report.check(
-            "byte, inode and metadata-reservation admission limits preserve another workspace and allow revoke, deletion and new admission after cleanup"
+            "a full workspace and a full volume leave the other workspaces alone, and removal makes room"
         )
 
     def reuse_snapshot(self):
@@ -690,7 +690,7 @@ class WorkspaceFaults:
                 <= before["guests"][name]["agent_descriptors"] + 2
             )
         self.report.check(
-            "twenty attach/read/detach cycles reuse a target with stable live sessions, active grants and bounded descriptors and memory; terminal receipts are accounted separately"
+            "twenty attachments in turn leave no session, grant, or descriptor behind"
         )
 
     def service_restart(self, reader, writer):
@@ -710,7 +710,7 @@ class WorkspaceFaults:
         assert self.session.inspect("storage")["attempt"] == attempt
         assert self.execute("parent", "cat", "/workspaces/alpha/result") == "first"
         self.report.check(
-            "storage service process restart within the same VM fences old grants, restores mounts and retains files"
+            "mounts come back after the storage service restarts in its VM"
         )
         return reader, writer
 
@@ -823,7 +823,7 @@ class WorkspaceFaults:
         evidence["parent_attempts"] = [old_parent["attempt"], new_parent["attempt"]]
         assert self.execute("parent", "cat", "/workspaces/alpha/result") == "first"
         self.report.check(
-            "inspect, detach, revoke and termination-confirmed stop complete within measured deadlines while filesystem traffic continues"
+            "inspect, detach, revoke, and stop finish while files are being written"
         )
         return reader, writer
 

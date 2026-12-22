@@ -2,17 +2,16 @@
 
 import base64
 import json
-import os
 import select
-import shutil
 import socket
 import struct
+import subprocess
 import threading
 import uuid
 
-from acceptance_process import resources, wait_until
-from guest_images import rust_constant
-from guest_vm import Guest, exact, finish, launch
+from acceptance_process import wait_until
+from guest_images import make_disk, rust_constant
+from guest_vm import Guest, exact, launch
 
 
 def execute(guest, command, *, success=True):
@@ -39,59 +38,6 @@ DATA_PORT = constant("ports.rs", "WORKSPACE_DATA")
 
 def identity():
     return str(uuid.uuid4())
-
-
-class Observer:
-    """Sample every owned VMM, including the storage replacement during recovery."""
-
-    def __init__(self, guests, work):
-        self.guests, self.work = guests, work
-        self.stop = threading.Event()
-        self.errors = []
-        self.peak_vms = self.peak_rss_kib = 0
-        self.minimum_free_bytes = shutil.disk_usage(work).free
-        self.thread = threading.Thread(target=self.run)
-        self.thread.start()
-
-    def run(self):
-        try:
-            while not self.stop.is_set():
-                live = [
-                    g
-                    for g in self.guests
-                    if g.process is not None and g.process.poll() is None
-                ]
-                rss = resources(os.getpid())["rss_kib"]
-                for guest in live:
-                    try:
-                        rss += resources(guest.process.pid)["rss_kib"]
-                    except (FileNotFoundError, ProcessLookupError, KeyError):
-                        if guest.process.poll() is None:
-                            raise
-                self.peak_vms = max(self.peak_vms, len(live))
-                self.peak_rss_kib = max(self.peak_rss_kib, rss)
-                self.minimum_free_bytes = min(
-                    self.minimum_free_bytes, shutil.disk_usage(self.work).free
-                )
-                assert len(live) <= 3, "three-VMM service fixture ceiling exceeded"
-                assert rss <= 8 * 1024**2, "eight-GiB runtime memory budget exceeded"
-                assert self.minimum_free_bytes >= 20 * 1024**3, (
-                    "disk headroom exhausted"
-                )
-                self.stop.wait(0.05)
-        except BaseException as error:
-            self.errors.append(repr(error))
-
-    def close(self):
-        self.stop.set()
-        self.thread.join(timeout=5)
-        assert not self.thread.is_alive(), "resource observer did not stop"
-        return {
-            "peak_live_vms": self.peak_vms,
-            "peak_runtime_rss_kib": self.peak_rss_kib,
-            "minimum_free_bytes": self.minimum_free_bytes,
-            "errors": self.errors,
-        }
 
 
 def connect(guest, port):
@@ -262,12 +208,12 @@ class Route:
         assert self.error is None, self.error
 
 
-def mount(client, storage, port, grant, routes, target="/mnt/alpha"):
+def mount(report, client, storage, port, grant, target="/mnt/alpha"):
     execute(
         client,
         f"mkdir -p {target}; /bin/busybox mount -t tmpfs -o ro,nodev,nosuid,size=4k unavailable {target}",
     )
-    routes.append(Route(client, storage, port, grant))
+    report.defer(Route(client, storage, port, grant).close)
     result = client.request(
         {
             "kind": "exec",
@@ -327,14 +273,24 @@ def start_service(storage, number):
     )
 
 
-def storage_guest(work, prepared, disk, guests):
-    assert sum(g.process.poll() is None for g in guests) < 3
+def quota_disk(path, size_mib):
+    """An empty ext4 disk with user quotas. No filesystem tool of the host touches
+    it once a guest has mounted it."""
+    make_disk(path, size_mib=size_mib)
+    subprocess.run(
+        ["tune2fs", "-O", "quota", "-Q", "usrquota", "-m", "10", str(path)],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+    return path
+
+
+def storage_guest(report, prepared, disk):
     storage = Guest(
-        work,
+        report,
         prepared,
-        guests,
         memory_mib=512,
-        attempt_id=identity(),
         extra_drives=[
             {
                 "drive_id": "workspaces",
@@ -357,13 +313,3 @@ def storage_guest(work, prepared, disk, guests):
     launch(storage, "storage")
     start_service(storage, 1)
     return storage
-
-
-def stop_guest(guest):
-    guest.request({"kind": "stop", "grace_ms": 2000})
-    terminal = guest.wait(
-        {"kind": "status"},
-        lambda r: r.get("state", {}).get("kind") == "exited",
-        timeout=10,
-    )
-    finish(guest, terminal["state"]["outcome"])

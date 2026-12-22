@@ -1,36 +1,29 @@
 #!/usr/bin/env python3
 """Qualify the guest storage service with three real VMs and fixed fixture routes."""
 
-import json
-import shutil
-import subprocess
-import time
-from pathlib import Path
-
 from acceptance_arguments import SSHFS, suite_parser
-from acceptance_process import process, resources, wait_until
+from acceptance_process import wait_until
 from acceptance_suite import suite
-from guest_images import digest, make_disk
-from guest_vm import Guest, launch
+from guest_images import digest
+from guest_vm import Guest, launch, stop_guest
 from workspace_guest import (
     DATA_PORT,
     VERSION,
-    Observer,
     connect,
     execute,
     grant,
     identity,
     mount,
+    quota_disk,
     receive,
     rpc,
     send,
     start_service,
-    stop_guest,
     storage_guest,
 )
 
 
-def checks(storage, parent, child, routes, report):
+def checks(storage, parent, child, report):
     workspace, foreign = identity(), identity()
     create = {
         "kind": "create",
@@ -51,12 +44,8 @@ def checks(storage, parent, child, routes, report):
     cancelled = {**create, "workspace": identity(), "uid": 1_000_002}
     assert rpc(storage, {**cancelled, "kind": "delete"})["state"] == "removed"
     assert rpc(storage, cancelled)["state"] == "removed"
-    report.check(
-        "delete-before-create retains a tombstone that rejects delayed materialization"
-    )
-    report.check(
-        "durable materialization, distinct quota identities, and lost-create replay"
-    )
+    report.check("a creation that arrives after its deletion creates nothing")
+    report.check("a creation whose reply was lost is replayed under the same user ID")
     writer = grant(storage, workspace, child)
     reader = grant(storage, workspace, parent, "read_only")
     rpc(storage, {"kind": "grant", "grant": writer}, lose_response=True)
@@ -80,17 +69,13 @@ def checks(storage, parent, child, routes, report):
         {"kind": "grant", "grant": grant(storage, workspace, parent)},
         error=True,
     )
-    mount(child, storage, 2400, writer, routes)
-    mount(parent, storage, 2401, reader, routes)
-    started = time.monotonic()
+    mount(report, child, storage, 2400, writer)
+    mount(report, parent, storage, 2401, reader)
     execute(child, "/bin/workspace-probe publish /mnt/alpha/result first")
     assert execute(parent, "cat /mnt/alpha/result") == "first"
     execute(child, "/bin/workspace-probe publish /mnt/alpha/result second")
     assert execute(parent, "cat /mnt/alpha/result") == "second"
-    report["publish_reopen_ms"] = (time.monotonic() - started) * 1000
-    report.check(
-        "live reader publication and atomic replacement through service-owned sessions"
-    )
+    report.check("a reader sees each file that the writer replaces")
     execute(parent, "echo forbidden > /mnt/alpha/forbidden", success=False)
     execute(
         child,
@@ -99,7 +84,7 @@ def checks(storage, parent, child, routes, report):
     execute(parent, "cat /mnt/alpha/foreign/result", success=False)
     execute(child, "/bin/busybox ln -s /state/private /mnt/alpha/private")
     execute(parent, "cat /mnt/alpha/private", success=False)
-    report.check("reader root cannot write or follow foreign and private paths")
+    report.check("a read-only client can't write, or follow links out of the workspace")
     execute(
         child,
         "/bin/busybox dd if=/dev/zero of=/mnt/alpha/large bs=4096 count=256",
@@ -120,7 +105,7 @@ def checks(storage, parent, child, routes, report):
     )
     rpc(storage, {**create, "kind": "delete"}, error=True)
     report.check(
-        "byte and inode exhaustion preserve control metadata and unknown revocation tombstones"
+        "the service still answers for a workspace that used up its bytes and inodes"
     )
     rpc(storage, {"kind": "revoke", "grant": writer}, lose_response=True)
     assert (
@@ -139,7 +124,7 @@ def checks(storage, parent, child, routes, report):
     execute(child, "/bin/workspace-probe assert-disconnected /mnt/alpha/result")
     replacement = grant(storage, workspace, child)
     rpc(storage, {"kind": "grant", "grant": replacement})
-    mount(child, storage, 2402, replacement, routes, target="/mnt/replacement")
+    mount(report, child, storage, 2402, replacement, target="/mnt/replacement")
     execute(
         child,
         "/bin/busybox rm /mnt/replacement/large /mnt/replacement/i-* /mnt/replacement/foreign /mnt/replacement/private",
@@ -147,9 +132,7 @@ def checks(storage, parent, child, routes, report):
     execute(child, "/bin/workspace-probe publish /mnt/replacement/result retained")
     assert execute(parent, "cat /mnt/alpha/result") == "retained"
     execute(child, "/bin/workspace-probe assert-disconnected /mnt/alpha/result")
-    report.check(
-        "confirmed writer revocation precedes replacement while old client stays mounted and fenced"
-    )
+    report.check("a revoked writer stays cut off after another takes its place")
     service_pid = execute(storage, "/bin/busybox pidof capsid-workspace").strip()
     assert service_pid.isdecimal(), service_pid
     execute(storage, f"/bin/busybox kill -KILL {service_pid}")
@@ -175,151 +158,48 @@ def checks(storage, parent, child, routes, report):
             lambda r: r.get("state", {}).get("kind") == "exited",
         )
         execute(client, f"/bin/workspace-probe assert-disconnected {target}/result")
-    report.check(
-        "service crash recovers files and permanently revokes previous serving grants"
-    )
+    report.check("a restarted service keeps the files and revokes every earlier grant")
     return workspace, create
 
 
 def main():
-    parser = suite_parser(__doc__, prepared=SSHFS)
-    parser.add_argument("--size-mib", type=int, choices=(128, 1024), default=1024)
-    args = parser.parse_args()
-    assert shutil.disk_usage(args.report_dir.parent).free >= 23 * 1024**3
-    sources = [
-        Path("Cargo.lock"),
-        Path("capsid-workspace/Cargo.toml"),
-        Path("capsid-protocol/src/lib.rs"),
-        Path("capsid-protocol/src/ports.rs"),
-        Path("capsid-protocol/src/workspace.rs"),
-        Path("scripts/guest_vm.py"),
-        Path("scripts/workspace_guest.py"),
-        Path("scripts/build_workspace_fixture.py"),
-        *Path("capsid-workspace/src").rglob("*.rs"),
-    ]
-    with suite(
-        args,
-        "capsid-ws-service-",
-        scope="guest storage service; three local VMs; fixture routes, no worker integration",
-        prepared_sha256=digest(args.prepared),
-        inputs=json.loads((args.prepared.parent / "inputs.json").read_text()),
-        source_sha256={str(path): digest(path) for path in sorted(sources)},
-        vm_limit=3,
-        storage_size_mib=args.size_mib,
-        configured_guest_memory_mib=1280,
-        cleanup=[],
-    ) as report:
-        work = report.root
-        report.defer(lambda: print(json.dumps(report, indent=2)))
-        guests, routes = [], []
-        storage = None
-        observer = Observer(guests, work)
+    args = suite_parser(__doc__, prepared=SSHFS).parse_args()
+    with suite(args, free_disk_gib=23, prepared_sha256=digest(args.prepared)) as report:
+        disk = quota_disk(report.root / "workspaces.ext4", size_mib=1024)
+        storage = storage_guest(report, args.prepared, disk)
 
-        @report.defer
-        def close_observer():
-            report["observer"] = observer.close()
-            report["live_processes"] = [
-                g.identity for g in guests if g.identity and process(g.identity)
-            ]
-            if report["observer"]["errors"] or report["live_processes"]:
-                report.fail()
-
-        @report.defer
-        def close_guests():
-            for guest in guests:
-                forced = guest.process is not None and guest.process.poll() is None
-                try:
-                    if forced:
-                        stop_guest(guest)
-                        forced = False
-                    guest.close()
-                    shutil.copyfile(
-                        guest.log_path, report.directory / guest.log_path.name
-                    )
-                    report["cleanup"].append(
-                        {"identity": guest.identity, "forced": forced, "stopped": True}
-                    )
-                except Exception as error:
-                    report["cleanup"].append(
-                        {
-                            "identity": guest.identity,
-                            "forced": forced,
-                            "error": repr(error),
-                        }
-                    )
-                    report.fail()
-                    try:
-                        guest.close()
-                    except Exception as close_error:
-                        report["cleanup"].append({"close_error": repr(close_error)})
-            if any(item.get("forced") for item in report["cleanup"]):
-                report.fail()
-
-        @report.defer
-        def close_routes():
-            for route in routes:
-                try:
-                    route.close()
-                except Exception as error:
-                    report["cleanup"].append({"route_error": repr(error)})
-                    report.fail()
-
-        @report.defer
-        def diagnose():
-            if report.passed or storage is None or storage.process.poll() is not None:
+        def diagnose(guest=storage):
+            if report.passed or guest.process.poll() is not None:
                 return
-            try:
-                execute(storage, "/bin/busybox killall -TERM capsid-workspace")
-                diagnostics = []
-                for number in (1, 2):
-                    result = storage.request(
-                        {"kind": "exec_status", "exec_id": f"service-{number}"}
-                    )
-                    if result.get("state", {}).get("kind") != "running":
-                        diagnostics.append(result)
-                report["service_diagnostics"] = diagnostics
-            except Exception as diagnostic_error:
-                report["diagnostic_error"] = repr(diagnostic_error)
+            execute(guest, "/bin/busybox killall -TERM capsid-workspace")
+            report["service"] = [
+                guest.request({"kind": "exec_status", "exec_id": f"service-{number}"})
+                for number in (1, 2)
+            ]
 
-        disk = work / "workspaces.ext4"
-        make_disk(disk, size_mib=args.size_mib)
-        # Trusted empty disk only. No host filesystem tools may touch it after boot.
-        subprocess.run(
-            ["tune2fs", "-O", "quota", "-Q", "usrquota", "-m", "10", str(disk)],
-            check=True,
-            capture_output=True,
-            timeout=30,
-        )
-        storage = storage_guest(work, args.prepared, disk, guests)
-        parent = Guest(
-            work, args.prepared, guests, memory_mib=512, attempt_id=identity()
-        )
-        child = Guest(work, args.prepared, guests, attempt_id=identity())
+        report.defer(diagnose)
+        parent = Guest(report, args.prepared, memory_mib=512)
+        child = Guest(report, args.prepared)
         launch(parent, "parent")
         launch(child, "child")
-        workspace, create = checks(storage, parent, child, routes, report)
+        workspace, create = checks(storage, parent, child, report)
         stop_guest(storage)
-        storage = storage_guest(work, args.prepared, disk, guests)
+        storage = storage_guest(report, args.prepared, disk)
         assert rpc(storage, create)["state"] == "ready"
         recovered = grant(storage, workspace, parent, "read_only")
         rpc(storage, {"kind": "grant", "grant": recovered})
-        mount(parent, storage, 2403, recovered, routes, target="/mnt/recovered")
+        mount(report, parent, storage, 2403, recovered, target="/mnt/recovered")
         assert execute(parent, "cat /mnt/recovered/result") == "retained"
+        report.check("another storage VM serves the files on the same disk")
         rpc(storage, {"kind": "revoke", "grant": recovered})
         rpc(storage, {**create, "kind": "delete"}, lose_response=True)
         assert rpc(storage, {**create, "kind": "delete"})["state"] == "removed"
-        assert rpc(storage, create)["state"] == "removed"
         report.check(
-            "storage VM restart retains files; explicit deletion and create replay never resurrect removed identity"
+            "a replayed creation doesn't bring a deleted workspace back",
+            rpc(storage, create)["state"] == "removed",
         )
-        report["resources"] = [
-            resources(g.process.pid) for g in guests if g.process.poll() is None
-        ]
-        report["disk_free_bytes"] = shutil.disk_usage(work).free
-        assert report["disk_free_bytes"] >= 20 * 1024**3
-        for guest in guests:
-            if guest.process.poll() is None:
-                stop_guest(guest)
+        for guest in (storage, parent, child):
+            stop_guest(guest)
         report.succeed()
 
 
