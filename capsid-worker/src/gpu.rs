@@ -304,7 +304,7 @@ impl Worker {
 
         let withdrawn: BTreeMap<String, String> =
             capsid_host::read_json_optional(&self.root.withdrawn_gpus())?.unwrap_or_default();
-        let holdings = self.journal.gpu_holdings()?;
+        let holdings = self.journal.list_gpu_holdings()?;
         for device in &mut found {
             let gpu = &mut device.gpu;
             if let Some(reason) = withdrawn.get(&gpu.uuid) {

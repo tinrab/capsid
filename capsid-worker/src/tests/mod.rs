@@ -26,7 +26,7 @@ use capsid_model::{
 use capsid_placement::reservation::Reservations;
 use capsid_store::{
     ControllerStore, NewInstance,
-    testing::{enrolled_journal, spec, store, valid_name},
+    testing::{accept_execution, enrolled_journal, spec, store, valid_name},
 };
 
 use super::*;
@@ -88,10 +88,13 @@ impl Controller {
             }
 
             if let Some(command) = command {
-                journal.accept_execution(&Delivery {
-                    session: self.session,
-                    command,
-                })?;
+                accept_execution(
+                    journal,
+                    &Delivery {
+                        session: self.session,
+                        command,
+                    },
+                )?;
             }
         }
         Err("command/observation loop did not converge".into())

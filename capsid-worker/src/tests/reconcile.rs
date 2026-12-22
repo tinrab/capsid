@@ -66,7 +66,7 @@ fn test_network_memory_is_reserved_until_termination_proof_and_stays_released() 
     assert_eq!(
         worker
             .journal
-            .get(instance.attempt)?
+            .get_attempt(instance.attempt)?
             .map(|record| record.cleanup),
         Some(CleanupState::TerminationConfirmed)
     );
@@ -106,21 +106,24 @@ fn test_unknown_outcome_releases_resources_only_after_actual_termination_proof()
             // Missing metadata is not evidence that a previously admitted
             // execution stopped, even if its launch intent also vanished.
             fs::remove_file(directory.launch_intent())?;
-            worker.journal.put(&WorkerRecord {
-                instance: instance.id,
-                attempt: instance.attempt,
-                host_boot_id: worker.boot,
-                supervisor: Some(snapshot.supervisor.process.clone()),
-                observed: snapshot.observed.clone(),
-                cleanup: CleanupState::Pending,
-            })?;
+            worker.journal.put_attempt(
+                &WorkerRecord {
+                    instance: instance.id,
+                    attempt: instance.attempt,
+                    host_boot_id: worker.boot,
+                    supervisor: Some(snapshot.supervisor.process.clone()),
+                    observed: snapshot.observed.clone(),
+                    cleanup: CleanupState::Pending,
+                },
+                UnixMillis::now(),
+            )?;
         }
         worker.reconcile()?;
         let retained = worker.journal.find_execution_instance(instance.id)?;
         assert!(matches!(retained.observed, ObservedState::Unknown { .. }));
         let record = worker
             .journal
-            .get(instance.attempt)?
+            .get_attempt(instance.attempt)?
             .ok_or("missing owner")?;
         assert_eq!(
             record.cleanup,
@@ -239,13 +242,13 @@ fn test_group_cpu_reservation_requires_current_attempt_termination_proof() -> Re
         observed: instance.observed.clone(),
         cleanup: CleanupState::Pending,
     };
-    worker.journal.put(&record)?;
+    worker.journal.put_attempt(&record, UnixMillis::now())?;
     assert_eq!(
         worker.reserved_cpus(slice::from_ref(&instance), None)?,
         u64::from(instance.spec.resources.vcpus)
     );
     record.cleanup = CleanupState::TerminationConfirmed;
-    worker.journal.put(&record)?;
+    worker.journal.put_attempt(&record, UnixMillis::now())?;
     assert_eq!(worker.reserved_cpus(slice::from_ref(&instance), None)?, 0);
     instance.job_group = None;
     assert_eq!(worker.reserved_cpus(slice::from_ref(&instance), None)?, 0);
@@ -293,7 +296,7 @@ fn test_lost_supervisor_does_not_erase_a_confirmed_exit_from_the_worker_journal(
     assert_eq!(
         worker
             .journal
-            .get(instance.attempt)?
+            .get_attempt(instance.attempt)?
             .ok_or("missing worker record")?
             .observed,
         snapshot.observed
@@ -333,10 +336,10 @@ fn test_missing_supervisor_metadata_keeps_stop_and_removal_ownership() -> Result
                 ObservedState::Stopped { outcome: None },
             )?;
         }
-        worker.journal.put(&record)?;
+        worker.journal.put_attempt(&record, UnixMillis::now())?;
         controller.request(&mut worker, instance.id, action)?;
         record.cleanup = CleanupState::Pending;
-        worker.journal.put(&record)?;
+        worker.journal.put_attempt(&record, UnixMillis::now())?;
         for supervisor_live in [true, false] {
             if !supervisor_live {
                 process.0.kill()?;
@@ -346,7 +349,7 @@ fn test_missing_supervisor_metadata_keeps_stop_and_removal_ownership() -> Result
             assert_eq!(
                 worker
                     .journal
-                    .get(instance.attempt)?
+                    .get_attempt(instance.attempt)?
                     .ok_or("missing owner")?
                     .cleanup,
                 CleanupState::Pending
@@ -382,10 +385,10 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
         observed: ObservedState::Stopped { outcome: None },
         cleanup: CleanupState::TerminationConfirmed,
     };
-    worker.journal.put(&record)?;
+    worker.journal.put_attempt(&record, UnixMillis::now())?;
     controller.request(&mut worker, instance.id, OperationKind::Remove)?;
     record.cleanup = CleanupState::Pending;
-    worker.journal.put(&record)?;
+    worker.journal.put_attempt(&record, UnixMillis::now())?;
     let directory = root.attempt(instance.attempt);
     files::private_directory(&directory)?;
     fs::write(
@@ -402,7 +405,7 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
     assert!(private.exists());
     assert_ne!(observed(&worker, instance.id)?, ObservedState::Removed);
     record.cleanup = CleanupState::TerminationConfirmed;
-    worker.journal.put(&record)?;
+    worker.journal.put_attempt(&record, UnixMillis::now())?;
     drop(worker);
     let mut reopened = testing::worker(&root)?;
     reopened.reconcile()?;
@@ -411,7 +414,10 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
     assert!(!private.exists());
     assert_eq!(fs::read_to_string(unrelated)?, "preserve");
     assert_eq!(
-        reopened.journal.get(instance.attempt)?.map(|r| r.cleanup),
+        reopened
+            .journal
+            .get_attempt(instance.attempt)?
+            .map(|r| r.cleanup),
         Some(CleanupState::ResourcesRemoved)
     );
     Ok(())
@@ -446,10 +452,13 @@ fn test_removing_an_instance_that_arrived_asleep_settles_no_attempt_of_another_w
         id: Uuid::new_v4(),
         revision: NonZeroU64::MIN,
     });
-    worker.journal.accept_execution(&Delivery {
-        session: controller.session,
-        command,
-    })?;
+    accept_execution(
+        &mut worker.journal,
+        &Delivery {
+            session: controller.session,
+            command,
+        },
+    )?;
     worker.reconcile()?;
     assert_eq!(observed(&worker, arrived)?, ObservedState::Removed);
     Ok(())

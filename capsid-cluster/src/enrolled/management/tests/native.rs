@@ -28,7 +28,10 @@ use capsid_runtime::{
     Channel, Drivers,
     firecracker::{Firecracker, Guest, GuestBundle},
 };
-use capsid_store::{ControllerStore, testing::new_instance};
+use capsid_store::{
+    ControllerStore,
+    testing::{accept_execution, new_instance},
+};
 use capsid_worker::{Host, WorkerConfig};
 use tokio::{io::duplex, runtime};
 use tokio_util::io::SyncIoBridge;
@@ -136,7 +139,7 @@ fn sync(
             journal.get_execution_receipt()?.as_ref(),
         )? {
             delivery.command = command;
-            journal.accept_execution(delivery)?;
+            accept_execution(journal, delivery)?;
             continue;
         }
         let observations = journal.list_execution_observations()?;
@@ -307,7 +310,7 @@ fn stop_and_settle(
     sync(source, journal, delivery)?;
     wait(|| {
         journal
-            .get(attempt)
+            .get_attempt(attempt)
             .is_ok_and(|proof| proof.is_some_and(|proof| proof.cleanup != CleanupState::Pending))
     })?;
     sync(source, journal, delivery)
@@ -391,7 +394,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         },
         command,
     };
-    journal.accept_execution(&delivery)?;
+    accept_execution(&mut journal, &delivery)?;
     let mut runtime = start_runtime(&worker_root, &drivers)?;
     wait(|| running(&journal, parent.id))?;
     owned.record(&worker_root, parent.attempt)?;

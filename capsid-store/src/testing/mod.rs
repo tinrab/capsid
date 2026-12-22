@@ -14,18 +14,19 @@ use capsid_core::{testing::Result, units::GIB};
 use capsid_host::secret::{Keyring, SealingKey};
 pub use capsid_model::testing::{image_id, valid_name};
 use capsid_model::{
-    InstanceSpec, NodeId, ProjectId, RequestId, Resources, Runtime, RuntimeMode, Standby,
+    InstanceSpec, NodeId, ProjectId, RequestId, Resources, Runtime, RuntimeMode,
     cluster::Labels,
     event,
     profile::{LimitsUpdate, ProfileUpdate},
     project::{CreateRequest, Limit, Project},
+    testing::instance_spec,
     time::{BootId, UnixMillis},
 };
 use capsid_placement::{
     Candidate,
     node::{Capability, Capacity, Report, Scheduling},
 };
-pub use capsid_worker_journal::testing::enrolled_journal;
+pub use capsid_worker_journal::testing::{accept_execution, enrolled_journal};
 use uuid::Uuid;
 
 use crate::{ControllerStore, EventFilter, NewInstance, NewSeal, WorkerContact, scope::Scope};
@@ -90,42 +91,8 @@ pub fn limited_project(
 
 pub fn spec(name: impl Into<String>) -> InstanceSpec {
     InstanceSpec {
-        image_mib: 0,
-        lifetime_ms: None,
-        sleep_after_ms: None,
-        standby: Standby::None,
-        standby_every_ms: None,
-        runtime: Runtime::Firecracker,
-        workspaces: Vec::new(),
-        private_network: None,
-        secrets: Default::default(),
-        ledgers: Default::default(),
-        buckets: Default::default(),
-        kms: Default::default(),
-        ca: Default::default(),
-        children: None,
-        restart: Default::default(),
-        auto_remove: false,
-        mounts: Vec::new(),
-        bundles: Vec::new(),
-        egress: Default::default(),
-        published_ports: Vec::new(),
-        exposed_ports: Vec::new(),
-        events: Default::default(),
-        functions: Default::default(),
-        durables: Default::default(),
         name: valid_name(name),
-        image: image_id('0'),
-        argv: vec!["/app/hello".to_owned()],
-        environment: Default::default(),
-        process: Default::default(),
-        resources: Resources::default(),
-        identity: Default::default(),
-        placement: Default::default(),
-        priority: Default::default(),
-        preemptible: false,
-        datasets: Vec::new(),
-        tags: Default::default(),
+        ..instance_spec()
     }
 }
 

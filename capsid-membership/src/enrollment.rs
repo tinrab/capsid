@@ -225,7 +225,7 @@ async fn join_locked(root: StateRoot, grant: Grant, role: Role) -> Result<Member
     check_empty_state(&root, &grant)?;
     capsid_worker_journal::check_journal(&root)?;
     let mut journal = WorkerJournal::open(&root.worker_db())?;
-    if !journal.list()?.is_empty() {
+    if !journal.list_attempts()?.is_empty() {
         return Err(Error::conflict("worker execution journal is not empty"));
     }
 

@@ -9,11 +9,12 @@ use rusqlite::{Connection, params};
 
 use crate::{WorkerJournal, next, node};
 
-const STATE: &str = "SELECT generation, agent, controller_epoch FROM agent_state WHERE id = 1";
+const AGENT_STATE: &str =
+    "SELECT generation, agent, controller_epoch FROM agent_state WHERE id = 1";
 
-const BEGIN: &str = "UPDATE agent_state SET agent = ?1, generation = ?2 WHERE id = 1";
+const SET_AGENT: &str = "UPDATE agent_state SET agent = ?1, generation = ?2 WHERE id = 1";
 
-const ACCEPT_EPOCH: &str = "UPDATE agent_state SET controller_epoch = ?1 WHERE id = 1";
+const SET_CONTROLLER_EPOCH: &str = "UPDATE agent_state SET controller_epoch = ?1 WHERE id = 1";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct AgentState {
@@ -44,9 +45,10 @@ pub(crate) fn check_session(connection: &Connection, session: &WorkerSession) ->
 }
 
 pub(crate) fn find_state(connection: &Connection) -> Result<AgentState> {
-    let row: Option<(u64, Option<AgentId>, u64)> = records::row(connection, STATE, [], |row| {
-        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-    })?;
+    let row: Option<(u64, Option<AgentId>, u64)> =
+        records::row(connection, AGENT_STATE, [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
     match row {
         Some((0, None, 0)) => Ok(AgentState {
             agent: None,
@@ -99,7 +101,7 @@ impl WorkerJournal {
             id: AgentId::new(),
             generation,
         };
-        records::execute(&tx, BEGIN, params![tag.id, generation])?;
+        records::execute(&tx, SET_AGENT, params![tag.id, generation])?;
         tx.commit()?;
         Ok(StartedAgent {
             tag,
@@ -116,8 +118,7 @@ impl WorkerJournal {
             ));
         }
 
-        records::execute(&tx, ACCEPT_EPOCH, [epoch])?;
-        tx.commit()?;
-        Ok(())
+        records::execute(&tx, SET_CONTROLLER_EPOCH, [epoch])?;
+        Ok(tx.commit()?)
     }
 }

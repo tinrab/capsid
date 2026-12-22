@@ -2,7 +2,9 @@ use std::time::Duration;
 
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
-use capsid_model::{cluster::WorkerSession, execution::Delivery, private_network::Network};
+use capsid_model::{
+    cluster::WorkerSession, execution::Delivery, private_network::Network, time::UnixMillis,
+};
 use capsid_protocol::ContentDigest;
 use capsid_worker_journal::WorkerJournal;
 use tokio::time;
@@ -115,10 +117,15 @@ impl Commands {
             .map(|receipt| receipt.sequence);
         for command in &polled.commands {
             if Some(command.sequence) > accepted {
-                journal.accept_execution(&Delivery {
+                let delivery = Delivery {
                     session: polled.session,
                     command: command.clone(),
-                })?;
+                };
+                journal.accept_execution(
+                    &delivery,
+                    &capsid_host::boot_time()?,
+                    UnixMillis::now(),
+                )?;
             }
         }
         Ok(())

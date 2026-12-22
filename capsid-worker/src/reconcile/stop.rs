@@ -20,9 +20,12 @@ impl Worker {
         snapshot: Option<&Snapshot>,
     ) -> Result<()> {
         if snapshot.is_none()
-            && self.journal.get(instance.attempt)?.is_some_and(|record| {
-                record.cleanup == CleanupState::Pending && record.supervisor.is_some()
-            })
+            && self
+                .journal
+                .get_attempt(instance.attempt)?
+                .is_some_and(|record| {
+                    record.cleanup == CleanupState::Pending && record.supervisor.is_some()
+                })
         {
             return Err(Error::internal(
                 "supervisor metadata missing; recorded execution termination remains unconfirmed",
@@ -85,7 +88,7 @@ impl Worker {
 
         let mut record = self
             .journal
-            .get(instance.attempt)?
+            .get_attempt(instance.attempt)?
             .unwrap_or_else(|| WorkerRecord {
                 instance: instance.id,
                 attempt: instance.attempt,
@@ -95,7 +98,7 @@ impl Worker {
                 cleanup: CleanupState::Pending,
             });
         record.cleanup = CleanupState::TerminationConfirmed;
-        self.journal.put(&record)?;
+        self.journal.put_attempt(&record, UnixMillis::now())?;
         Ok(())
     }
 

@@ -12,7 +12,7 @@ use capsid_model::{
     cluster::Role,
     execution::Observation,
     logs::RetainedLog,
-    time::BootId,
+    time::{BootId, UnixMillis},
     versions,
     volume::{self, Source, Volume, remote::Snapshot},
     worker::{CleanupState, WorkerRecord},
@@ -26,7 +26,7 @@ use crate::{
     execution::remapped,
     fixture::Fixture,
     node::check_worker_cluster,
-    testing::enrolled_journal,
+    testing::{accept_execution, enrolled_journal},
 };
 
 fn next(sequence: NonZeroU64) -> Result<NonZeroU64> {
@@ -89,7 +89,7 @@ fn test_enrolled_proxy_role_cannot_change_or_start_a_worker_agent() -> Result {
 #[test]
 fn test_workspace_startup_requirements_are_immutable_within_an_attempt() -> Result {
     let mut f = Fixture::create()?;
-    f.journal.accept_execution(&f.delivery)?;
+    accept_execution(&mut f.journal, &f.delivery)?;
     let receipt = f.journal.get_execution_receipt()?;
     f.delivery.command.sequence = NonZeroU64::new(2).ok_or("sequence")?;
     f.delivery
@@ -101,7 +101,7 @@ fn test_workspace_startup_requirements_are_immutable_within_an_attempt() -> Resu
             target: "/workspaces/required".into(),
             access: workspace::Access::ReadOnly,
         });
-    assert!(f.journal.accept_execution(&f.delivery).is_err());
+    assert!(accept_execution(&mut f.journal, &f.delivery).is_err());
     assert_eq!(f.journal.get_execution_receipt()?, receipt);
     Ok(())
 }
@@ -109,12 +109,12 @@ fn test_workspace_startup_requirements_are_immutable_within_an_attempt() -> Resu
 #[test]
 fn test_an_execution_command_cannot_move_an_instance_to_another_project() -> Result {
     let mut f = Fixture::create()?;
-    f.journal.accept_execution(&f.delivery)?;
+    accept_execution(&mut f.journal, &f.delivery)?;
     let receipt = f.journal.get_execution_receipt()?;
     f.delivery.command.sequence = NonZeroU64::new(2).ok_or("sequence")?;
     f.delivery.command.instance.project = ProjectId::new();
     assert!(matches!(
-        f.journal.accept_execution(&f.delivery),
+        accept_execution(&mut f.journal, &f.delivery),
         Err(ref error) if error.category() == Category::Conflict
     ));
     assert_eq!(f.journal.get_execution_receipt()?, receipt);
@@ -125,7 +125,7 @@ fn test_an_execution_command_cannot_move_an_instance_to_another_project() -> Res
 fn test_pending_diagnostics_survive_worker_reopen_and_only_changes_advance_observation_order()
 -> Result {
     let mut f = Fixture::create()?;
-    f.journal.accept_execution(&f.delivery)?;
+    accept_execution(&mut f.journal, &f.delivery)?;
     let instance = &f.delivery.command.instance;
     let memory = ObservedState::Pending {
         stage: StartupStage::Admission,
@@ -169,7 +169,7 @@ fn test_deliveries_with_another_protocol_version_are_refused() -> Result {
     for version in [0, versions::CLUSTER_PROTOCOL + 1] {
         let mut f = Fixture::create()?;
         f.delivery.command.protocol = version;
-        assert!(f.journal.accept_execution(&f.delivery).is_err());
+        assert!(accept_execution(&mut f.journal, &f.delivery).is_err());
         assert!(f.journal.get_execution_receipt()?.is_none());
     }
     Ok(())
@@ -178,7 +178,7 @@ fn test_deliveries_with_another_protocol_version_are_refused() -> Result {
 #[test]
 fn test_secret_request_scope_tracks_accepted_spec_attempt_worker_and_stop_command() -> Result {
     let mut f = Fixture::create()?;
-    f.journal.accept_execution(&f.delivery)?;
+    accept_execution(&mut f.journal, &f.delivery)?;
     let instance = f.delivery.command.instance.clone();
     assert_eq!(
         f.journal.accepted_execution_command(&instance)?,
@@ -202,7 +202,7 @@ fn test_secret_request_scope_tracks_accepted_spec_attempt_worker_and_stop_comman
     let mut stopped = f.delivery.clone();
     stopped.command.sequence = next(stopped.command.sequence)?;
     stopped.command.instance.desired = DesiredState::Stopped;
-    f.journal.accept_execution(&stopped)?;
+    accept_execution(&mut f.journal, &stopped)?;
     assert!(f.journal.accepted_execution_command(&instance).is_err());
     assert!(
         f.journal
@@ -216,7 +216,7 @@ fn test_secret_request_scope_tracks_accepted_spec_attempt_worker_and_stop_comman
 fn test_command_replay_and_stale_observation_ack_preserve_newer_facts_without_controller_state()
 -> Result {
     let mut f = Fixture::create()?;
-    let receipt = f.journal.accept_execution(&f.delivery)?;
+    let receipt = accept_execution(&mut f.journal, &f.delivery)?;
     let first = f.journal.list_execution_observations()?.remove(0);
     let id = first.instance.id;
     let attempt = first.instance.attempt;
@@ -226,7 +226,7 @@ fn test_command_replay_and_stale_observation_ack_preserve_newer_facts_without_co
         sidecars: Vec::new(),
     };
     f.journal.observe_execution(id, attempt, running.clone())?;
-    assert_eq!(f.journal.accept_execution(&f.delivery)?, receipt);
+    assert_eq!(accept_execution(&mut f.journal, &f.delivery)?, receipt);
     assert_eq!(f.journal.find_execution_instance(id)?.observed, running);
     assert!(
         !f.journal
@@ -268,7 +268,7 @@ fn test_command_replay_and_stale_observation_ack_preserve_newer_facts_without_co
     let path = f.path();
     drop(f.journal);
     let mut journal = WorkerJournal::open(&path)?;
-    assert_eq!(journal.accept_execution(&f.delivery)?, receipt);
+    assert_eq!(accept_execution(&mut journal, &f.delivery)?, receipt);
     assert_eq!(
         journal.find_execution_instance(id)?.observed,
         state.observed
@@ -280,28 +280,28 @@ fn test_command_replay_and_stale_observation_ack_preserve_newer_facts_without_co
 #[test]
 fn test_command_identity_fences_wrong_sessions_gaps_and_conflicting_retries() -> Result {
     let mut f = Fixture::create()?;
-    let receipt = f.journal.accept_execution(&f.delivery)?;
+    let receipt = accept_execution(&mut f.journal, &f.delivery)?;
     let mut changed = f.delivery.clone();
     changed.command.instance.desired = DesiredState::Stopped;
-    assert!(f.journal.accept_execution(&changed).is_err());
+    assert!(accept_execution(&mut f.journal, &changed).is_err());
     changed.command.sequence = NonZeroU64::new(3).ok_or("zero")?;
-    assert!(f.journal.accept_execution(&changed).is_err());
+    assert!(accept_execution(&mut f.journal, &changed).is_err());
     changed = f.delivery.clone();
     changed.session.cluster = ClusterId::new();
-    assert!(f.journal.accept_execution(&changed).is_err());
+    assert!(accept_execution(&mut f.journal, &changed).is_err());
     changed = f.delivery.clone();
     changed.session.node = NodeId::new();
-    assert!(f.journal.accept_execution(&changed).is_err());
+    assert!(accept_execution(&mut f.journal, &changed).is_err());
     let agent = f.journal.begin_agent()?.tag;
-    assert!(f.journal.accept_execution(&f.delivery).is_err());
+    assert!(accept_execution(&mut f.journal, &f.delivery).is_err());
     let mut reconnected = f.delivery.clone();
     reconnected.session.agent = agent;
-    assert_eq!(f.journal.accept_execution(&reconnected)?, receipt);
+    assert_eq!(accept_execution(&mut f.journal, &reconnected)?, receipt);
     let epoch = NonZeroU64::new(2).ok_or("zero")?;
     f.journal.accept_controller_epoch(epoch)?;
-    assert!(f.journal.accept_execution(&reconnected).is_err());
+    assert!(accept_execution(&mut f.journal, &reconnected).is_err());
     reconnected.session.controller_epoch = epoch;
-    assert_eq!(f.journal.accept_execution(&reconnected)?, receipt);
+    assert_eq!(accept_execution(&mut f.journal, &reconnected)?, receipt);
     assert_eq!(f.journal.list_execution_observations()?.len(), 1);
     Ok(())
 }
@@ -309,7 +309,7 @@ fn test_command_identity_fences_wrong_sessions_gaps_and_conflicting_retries() ->
 #[test]
 fn test_a_new_attempt_requires_termination_proof_and_cannot_resurrect_an_older_attempt() -> Result {
     let mut f = Fixture::create()?;
-    f.journal.accept_execution(&f.delivery)?;
+    accept_execution(&mut f.journal, &f.delivery)?;
     let original = f.delivery.command.instance.clone();
     let mut start = f.delivery.clone();
     start.command.sequence = next(start.command.sequence)?;
@@ -324,22 +324,25 @@ fn test_a_new_attempt_requires_termination_proof_and_cannot_resurrect_an_older_a
             reason: None,
         },
     });
-    assert!(f.journal.accept_execution(&start).is_err());
+    assert!(accept_execution(&mut f.journal, &start).is_err());
     f.journal.observe_execution(
         original.id,
         original.attempt,
         ObservedState::Stopped { outcome: None },
     )?;
-    assert!(f.journal.accept_execution(&start).is_err());
-    f.journal.put(&WorkerRecord {
-        instance: original.id,
-        attempt: original.attempt,
-        host_boot_id: BootId::new(),
-        supervisor: None,
-        observed: ObservedState::Stopped { outcome: None },
-        cleanup: CleanupState::TerminationConfirmed,
-    })?;
-    f.journal.accept_execution(&start)?;
+    assert!(accept_execution(&mut f.journal, &start).is_err());
+    f.journal.put_attempt(
+        &WorkerRecord {
+            instance: original.id,
+            attempt: original.attempt,
+            host_boot_id: BootId::new(),
+            supervisor: None,
+            observed: ObservedState::Stopped { outcome: None },
+            cleanup: CleanupState::TerminationConfirmed,
+        },
+        UnixMillis::now(),
+    )?;
+    accept_execution(&mut f.journal, &start)?;
     let saved = f.journal.list_execution_observations()?.remove(0);
     f.journal
         .observe_execution(original.id, original.attempt, ObservedState::Removed)?;
@@ -351,14 +354,14 @@ fn test_a_new_attempt_requires_termination_proof_and_cannot_resurrect_an_older_a
     old.command.sequence = next(old.command.sequence)?;
     old.command.instance.attempt = original.attempt;
     old.command.instance.previous_attempt = Some(start.command.instance.attempt);
-    assert!(f.journal.accept_execution(&old).is_err());
+    assert!(accept_execution(&mut f.journal, &old).is_err());
     let mut missing_history = start.clone();
     missing_history.command.sequence = next(missing_history.command.sequence)?;
     missing_history
         .command
         .attempts
         .retain(|a| a.id != original.attempt);
-    assert!(f.journal.accept_execution(&missing_history).is_err());
+    assert!(accept_execution(&mut f.journal, &missing_history).is_err());
     f.journal.check_execution_history()?;
     Ok(())
 }
@@ -366,7 +369,7 @@ fn test_a_new_attempt_requires_termination_proof_and_cannot_resurrect_an_older_a
 #[test]
 fn test_an_unknown_outcome_restarts_once_termination_is_confirmed() -> Result {
     let mut f = Fixture::create()?;
-    f.journal.accept_execution(&f.delivery)?;
+    accept_execution(&mut f.journal, &f.delivery)?;
     let original = f.delivery.command.instance.clone();
     let mut start = f.delivery.clone();
     start.command.sequence = next(start.command.sequence)?;
@@ -387,16 +390,19 @@ fn test_an_unknown_outcome_restarts_once_termination_is_confirmed() -> Result {
     };
     f.journal
         .observe_execution(original.id, original.attempt, killed.clone())?;
-    assert!(f.journal.accept_execution(&start).is_err());
-    f.journal.put(&WorkerRecord {
-        instance: original.id,
-        attempt: original.attempt,
-        host_boot_id: BootId::new(),
-        supervisor: None,
-        observed: killed,
-        cleanup: CleanupState::TerminationConfirmed,
-    })?;
-    f.journal.accept_execution(&start)?;
+    assert!(accept_execution(&mut f.journal, &start).is_err());
+    f.journal.put_attempt(
+        &WorkerRecord {
+            instance: original.id,
+            attempt: original.attempt,
+            host_boot_id: BootId::new(),
+            supervisor: None,
+            observed: killed,
+            cleanup: CleanupState::TerminationConfirmed,
+        },
+        UnixMillis::now(),
+    )?;
+    accept_execution(&mut f.journal, &start)?;
     Ok(())
 }
 
@@ -404,7 +410,7 @@ fn test_an_unknown_outcome_restarts_once_termination_is_confirmed() -> Result {
 fn test_automatic_completion_waits_for_controller_removal_and_retains_bounded_logs() -> Result {
     let mut f = Fixture::create()?;
     f.delivery.command.instance.spec.auto_remove = true;
-    f.journal.accept_execution(&f.delivery)?;
+    accept_execution(&mut f.journal, &f.delivery)?;
     let instance = f.delivery.command.instance.clone();
     f.journal.observe_execution(
         instance.id,
@@ -452,7 +458,7 @@ fn test_automatic_completion_waits_for_controller_removal_and_retains_bounded_lo
     let mut remove = f.delivery.clone();
     remove.command.sequence = next(remove.command.sequence)?;
     remove.command.instance.desired = DesiredState::Absent;
-    f.journal.accept_execution(&remove)?;
+    accept_execution(&mut f.journal, &remove)?;
     f.journal
         .observe_execution(instance.id, instance.attempt, ObservedState::Removed)?;
     let removed = f.journal.list_execution_observations()?.remove(0);
@@ -475,13 +481,13 @@ fn test_unrecognized_live_or_terminated_attempts_remain_fenced_until_owned_resou
         observed: ObservedState::Stopped { outcome: None },
         cleanup: CleanupState::Pending,
     };
-    f.journal.put(&record)?;
+    f.journal.put_attempt(&record, UnixMillis::now())?;
     assert!(f.journal.check_execution_history().is_err());
     record.cleanup = CleanupState::TerminationConfirmed;
-    f.journal.put(&record)?;
+    f.journal.put_attempt(&record, UnixMillis::now())?;
     assert!(f.journal.check_execution_history().is_err());
     record.cleanup = CleanupState::ResourcesRemoved;
-    f.journal.put(&record)?;
+    f.journal.put_attempt(&record, UnixMillis::now())?;
     f.journal.check_execution_history()?;
     Ok(())
 }
@@ -489,7 +495,7 @@ fn test_unrecognized_live_or_terminated_attempts_remain_fenced_until_owned_resou
 #[test]
 fn test_termination_proof_updates_the_outbox_even_when_application_state_is_unchanged() -> Result {
     let mut f = Fixture::create()?;
-    f.journal.accept_execution(&f.delivery)?;
+    accept_execution(&mut f.journal, &f.delivery)?;
     let instance = f.delivery.command.instance.clone();
     let mut record = WorkerRecord {
         instance: instance.id,
@@ -501,14 +507,14 @@ fn test_termination_proof_updates_the_outbox_even_when_application_state_is_unch
     };
     f.journal
         .observe_execution(instance.id, instance.attempt, record.observed.clone())?;
-    f.journal.put(&record)?;
+    f.journal.put_attempt(&record, UnixMillis::now())?;
     let before = f.journal.list_execution_observations()?.remove(0);
     assert_eq!(
         before.ownership.ok_or("missing owner")?.cleanup,
         CleanupState::Pending
     );
     record.cleanup = CleanupState::TerminationConfirmed;
-    f.journal.put(&record)?;
+    f.journal.put_attempt(&record, UnixMillis::now())?;
     let after = f.journal.list_execution_observations()?.remove(0);
     assert!(after.sequence > before.sequence);
     assert_eq!(
@@ -519,7 +525,7 @@ fn test_termination_proof_updates_the_outbox_even_when_application_state_is_unch
         !f.journal
             .acknowledge_execution(instance.id, instance.attempt, before.sequence)?
     );
-    f.journal.put(&record)?;
+    f.journal.put_attempt(&record, UnixMillis::now())?;
     assert_eq!(
         f.journal.list_execution_observations()?.remove(0).sequence,
         after.sequence
@@ -530,17 +536,20 @@ fn test_termination_proof_updates_the_outbox_even_when_application_state_is_unch
 #[test]
 fn test_removed_execution_ownership_cannot_be_reused_by_a_new_command() -> Result {
     let mut f = Fixture::create()?;
-    f.journal.put(&WorkerRecord {
-        instance: InstanceId::new(),
-        attempt: f.delivery.command.instance.attempt,
-        host_boot_id: BootId::new(),
-        supervisor: None,
-        observed: ObservedState::Removed,
-        cleanup: CleanupState::ResourcesRemoved,
-    })?;
+    f.journal.put_attempt(
+        &WorkerRecord {
+            instance: InstanceId::new(),
+            attempt: f.delivery.command.instance.attempt,
+            host_boot_id: BootId::new(),
+            supervisor: None,
+            observed: ObservedState::Removed,
+            cleanup: CleanupState::ResourcesRemoved,
+        },
+        UnixMillis::now(),
+    )?;
     f.journal.check_execution_history()?;
     assert!(
-        f.journal.accept_execution(&f.delivery).is_err(),
+        accept_execution(&mut f.journal, &f.delivery).is_err(),
         "an old execution identity must never be reassigned"
     );
     assert!(f.journal.get_execution_receipt()?.is_none());
@@ -550,7 +559,7 @@ fn test_removed_execution_ownership_cannot_be_reused_by_a_new_command() -> Resul
 #[test]
 fn test_an_instance_comes_back_to_a_worker_only_after_that_removed_it() -> Result {
     let mut f = Fixture::create()?;
-    f.journal.accept_execution(&f.delivery)?;
+    accept_execution(&mut f.journal, &f.delivery)?;
     let mut delivery = f.delivery.clone();
     for _ in 0..2 {
         let left = delivery.command.instance.clone();
@@ -566,8 +575,8 @@ fn test_an_instance_comes_back_to_a_worker_only_after_that_removed_it() -> Resul
         let mut removal = delivery.clone();
         removal.command.sequence = next(delivery.command.sequence)?;
         removal.command.instance.desired = DesiredState::Absent;
-        f.journal.accept_execution(&removal)?;
-        assert!(f.journal.accept_execution(&back).is_err());
+        accept_execution(&mut f.journal, &removal)?;
+        assert!(accept_execution(&mut f.journal, &back).is_err());
         f.journal
             .observe_execution(left.id, left.attempt, ObservedState::Removed)?;
         let mut removed = WorkerRecord {
@@ -578,18 +587,18 @@ fn test_an_instance_comes_back_to_a_worker_only_after_that_removed_it() -> Resul
             observed: ObservedState::Removed,
             cleanup: CleanupState::ResourcesRemoved,
         };
-        f.journal.put(&removed)?;
+        f.journal.put_attempt(&removed, UnixMillis::now())?;
 
         // Its old attempt stays retired.
         let mut old = back.clone();
         old.command.instance.attempt = left.attempt;
         old.command.attempts[0].id = left.attempt;
-        assert!(f.journal.accept_execution(&old).is_err());
-        f.journal.accept_execution(&back)?;
+        assert!(accept_execution(&mut f.journal, &old).is_err());
+        accept_execution(&mut f.journal, &back)?;
 
         // Nor does whoever still removes it bring its record back.
         removed.cleanup = CleanupState::TerminationConfirmed;
-        assert!(f.journal.put(&removed).is_err());
+        assert!(f.journal.put_attempt(&removed, UnixMillis::now()).is_err());
         f.journal.check_execution_history()?;
         delivery = back;
     }
@@ -639,20 +648,20 @@ fn test_orders_of_an_attempt_are_taken_after_its_volume_left() -> Result {
         read_only: false,
     }];
     // A new attempt waits for its volume.
-    assert!(f.journal.accept_execution(&f.delivery).is_err());
+    assert!(accept_execution(&mut f.journal, &f.delivery).is_err());
     f.journal.accept_volumes(session, &catalogue)?;
-    f.journal.accept_execution(&f.delivery)?;
+    accept_execution(&mut f.journal, &f.delivery)?;
 
     volume.state = volume::State::Deleting;
     catalogue.volumes = vec![volume];
     f.journal.accept_volumes(session, &catalogue)?;
     let mut late = f.delivery.clone();
     late.command.sequence = next(late.command.sequence)?;
-    f.journal.accept_execution(&late)?;
+    accept_execution(&mut f.journal, &late)?;
     let mut removal = late;
     removal.command.sequence = next(removal.command.sequence)?;
     removal.command.instance.desired = DesiredState::Absent;
-    f.journal.accept_execution(&removal)?;
+    accept_execution(&mut f.journal, &removal)?;
     Ok(())
 }
 

@@ -120,7 +120,7 @@ impl SleepingPorts {
     // once that has ended; a capture that fails gives the ports back to it.
     fn take_over(&mut self, journal: &WorkerJournal, instance: &Instance) -> Result<()> {
         let ended = journal
-            .get(instance.attempt)?
+            .get_attempt(instance.attempt)?
             .is_some_and(|record| record.cleanup != CleanupState::Pending);
         if !ended || instance.publisher.is_some() || instance.spec.published_ports.is_empty() {
             self.held.remove(&instance.id);

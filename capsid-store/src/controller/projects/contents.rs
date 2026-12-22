@@ -705,7 +705,7 @@ pub(crate) fn purge(
 }
 
 // An instance stops before it is removed.
-fn purge_instances(store: &mut ControllerStore, purge: &mut Purge, now: UnixMillis) -> Result<()> {
+fn purge_instances(store: &mut ControllerStore, purge: &mut Purge) -> Result<()> {
     let instances: Vec<Instance> = records::list(&store.connection, INSTANCES, [purge.project])?;
     for instance in instances {
         if instance.desired == DesiredState::Absent {
@@ -719,7 +719,7 @@ fn purge_instances(store: &mut ControllerStore, purge: &mut Purge, now: UnixMill
             (OperationKind::Stop, "stop")
         };
         let request = purge.request(&instance.id.to_string(), label);
-        let removed = store.service_request(instance.id, request, action, now);
+        let removed = store.service_request(instance.id, request, action, purge.now);
         purge.note(Some(instance.spec.name.as_str()), removed);
     }
     Ok(())

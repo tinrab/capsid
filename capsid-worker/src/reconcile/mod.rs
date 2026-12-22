@@ -163,7 +163,7 @@ impl Worker {
     pub(crate) fn reconcile_one(&mut self, instance: &Instance, all: &[Instance]) -> Result<()> {
         let directory = self.root.attempt(instance.attempt);
         let snapshot = self.recovered_snapshot(instance)?;
-        let mut journal = self.journal.get(instance.attempt)?;
+        let mut journal = self.journal.get_attempt(instance.attempt)?;
         if journal
             .as_ref()
             .is_some_and(|record| record.cleanup == CleanupState::TerminationConfirmed)
@@ -197,7 +197,7 @@ impl Worker {
         {
             self.confirm_stopped(instance, snapshot.as_ref())?;
             self.finish_egress(instance)?;
-            journal = self.journal.get(instance.attempt)?;
+            journal = self.journal.get_attempt(instance.attempt)?;
         }
 
         let terminated = journal
@@ -253,7 +253,7 @@ impl Worker {
         if record.cleanup == CleanupState::Pending {
             self.journal.release_when_seen(record.attempt)?;
             record.cleanup = CleanupState::TerminationConfirmed;
-            self.journal.put(record)?;
+            self.journal.put_attempt(record, UnixMillis::now())?;
         }
 
         let should_run = instance.desired == DesiredState::Running;
@@ -321,14 +321,17 @@ impl Worker {
             snapshot.observed.clone()
         };
 
-        self.journal.put(&WorkerRecord {
-            instance: instance.id,
-            attempt: instance.attempt,
-            host_boot_id: self.boot,
-            supervisor: Some(snapshot.supervisor.process.clone()),
-            observed: observed.clone(),
-            cleanup: journal.map_or(CleanupState::Pending, |record| record.cleanup),
-        })?;
+        self.journal.put_attempt(
+            &WorkerRecord {
+                instance: instance.id,
+                attempt: instance.attempt,
+                host_boot_id: self.boot,
+                supervisor: Some(snapshot.supervisor.process.clone()),
+                observed: observed.clone(),
+                cleanup: journal.map_or(CleanupState::Pending, |record| record.cleanup),
+            },
+            UnixMillis::now(),
+        )?;
         self.journal
             .observe_execution(instance.id, instance.attempt, observed)?;
         Ok(())
@@ -682,7 +685,7 @@ impl Worker {
             };
             let proof = self
                 .journal
-                .get(instance.attempt)?
+                .get_attempt(instance.attempt)?
                 .ok_or_else(|| Error::internal("network cleanup ownership proof missing"))?;
             self.egress()?.finish(scope, proof)?;
         }

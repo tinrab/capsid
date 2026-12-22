@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use capsid_database::{Resource, Result, StoreError, records, sql::Transactions};
 use capsid_model::{
-    AttemptId, DesiredState, Instance, InstanceId, ObservedState, Validate,
+    AttemptId, DesiredState, Instance, InstanceId, Validate,
     execution::Command,
     management::{self as protocol, Intent, Observation, State},
     worker::CleanupState,
@@ -14,15 +14,15 @@ use serde::{Deserialize, Serialize};
 use crate::{
     WorkerJournal,
     execution::{self, find_intent},
-    get_attempt, next, retire_attempt,
+    get_attempt, retire_attempt,
 };
 
-const WORKER_TABLES: &str = "
+const HAS_WORKER_TABLES: &str = "
     SELECT EXISTS(
         SELECT 1 FROM sqlite_schema WHERE name = 'execution_management' AND type = 'table'
     )";
 
-const INVALID_LAUNCH_OWNERSHIP: &str = "
+const HAS_INVALID_OWNERSHIP: &str = "
     SELECT EXISTS(
         SELECT 1 FROM execution_management
         WHERE json_type(record, '$.started') IS NULL
@@ -34,26 +34,26 @@ const LIST_LOCALS: &str = "
 
 const LOCAL_BY_ID: &str = "SELECT record FROM execution_management WHERE id = ?1";
 
-const DROP_LOCAL: &str = "DELETE FROM execution_management WHERE id = ?1";
+const DELETE_LOCAL: &str = "DELETE FROM execution_management WHERE id = ?1";
 
 const PUT_LOCAL: &str = "
-    INSERT INTO execution_management VALUES (?1, ?2, ?3)
+    INSERT INTO execution_management (id, instance, record) VALUES (?1, ?2, ?3)
     ON CONFLICT(id) DO UPDATE SET record = excluded.record";
 
-const ATTEMPT_COLLISION: &str = "
+const HAS_ATTEMPT_COLLISION: &str = "
     SELECT EXISTS(SELECT 1 FROM execution_attempts WHERE attempt = ?1)
     OR EXISTS(SELECT 1 FROM attempts WHERE id = ?1)
     OR EXISTS(SELECT 1 FROM execution_retired_attempts WHERE attempt = ?1)
     OR EXISTS(SELECT 1 FROM execution_management WHERE id = ?1)";
 
 pub(crate) fn check_worker_tables(connection: &Connection) -> Result<()> {
-    if !records::exists(connection, WORKER_TABLES, [])? {
+    if !records::exists(connection, HAS_WORKER_TABLES, [])? {
         return Err(StoreError::corrupt(
             "worker management projection is missing",
         ));
     }
 
-    if records::exists(connection, INVALID_LAUNCH_OWNERSHIP, [])? {
+    if records::exists(connection, HAS_INVALID_OWNERSHIP, [])? {
         return Err(StoreError::corrupt(
             "worker management launch ownership is missing or invalid",
         ));
@@ -70,7 +70,7 @@ struct Local {
     started: bool,
 }
 
-fn locals(connection: &Connection, instance: Option<InstanceId>) -> Result<Vec<Local>> {
+fn list_locals(connection: &Connection, instance: Option<InstanceId>) -> Result<Vec<Local>> {
     records::list(connection, LIST_LOCALS, [instance])
 }
 
@@ -96,11 +96,11 @@ fn save_local(connection: &Connection, value: &Local) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn worker_observations(
+pub(crate) fn list_observations(
     connection: &Connection,
     instance: InstanceId,
 ) -> Result<Vec<Observation>> {
-    Ok(locals(connection, Some(instance))?
+    Ok(list_locals(connection, Some(instance))?
         .into_iter()
         .map(|value| Observation {
             id: value.intent.id,
@@ -111,7 +111,7 @@ pub(crate) fn worker_observations(
 
 pub(crate) fn accept(connection: &Connection, command: &Command) -> Result<()> {
     let parent = &command.instance;
-    let previous = locals(connection, Some(parent.id))?;
+    let previous = list_locals(connection, Some(parent.id))?;
     if command.management.len() > protocol::MAX_JOBS {
         return Err(StoreError::invalid("too many management intents"));
     }
@@ -155,7 +155,7 @@ pub(crate) fn accept(connection: &Connection, command: &Command) -> Result<()> {
 
 fn check_continued(old: &Local, incoming: &Intent, parent: &Instance) -> Result<()> {
     if !old.intent.accepts(incoming) {
-        return Err(StoreError::invalid(
+        return Err(StoreError::conflict(
             "management grant changed immutable identity or reopened",
         ));
     }
@@ -163,7 +163,7 @@ fn check_continued(old: &Local, incoming: &Intent, parent: &Instance) -> Result<
     if !old.state.terminated()
         && (parent.desired != DesiredState::Stopped || parent.attempt != incoming.source_attempt)
     {
-        return Err(StoreError::invalid(
+        return Err(StoreError::conflict(
             "application command conflicts with an active management owner",
         ));
     }
@@ -172,7 +172,7 @@ fn check_continued(old: &Local, incoming: &Intent, parent: &Instance) -> Result<
 
 fn check_granted(connection: &Connection, command: &Command, incoming: &Intent) -> Result<()> {
     let parent = &command.instance;
-    let collision = records::exists(connection, ATTEMPT_COLLISION, [incoming.id])?;
+    let collision = records::exists(connection, HAS_ATTEMPT_COLLISION, [incoming.id])?;
     let proof = get_attempt(connection, incoming.source_attempt)?;
     if collision
         || command
@@ -181,15 +181,12 @@ fn check_granted(connection: &Connection, command: &Command, incoming: &Intent) 
             .any(|attempt| attempt.id == incoming.id)
         || parent.desired != DesiredState::Stopped
         || parent.attempt != incoming.source_attempt
-        || !matches!(
-            parent.observed,
-            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-        )
+        || !parent.observed.ended()
         || proof.is_none_or(|proof| {
             proof.instance != parent.id || proof.cleanup == CleanupState::Pending
         })
     {
-        return Err(StoreError::invalid(
+        return Err(StoreError::conflict(
             "management grant lacks exclusive stopped application ownership",
         ));
     }
@@ -211,7 +208,7 @@ fn check_capacity(
         .iter()
         .filter(|incoming| !previous.iter().any(|old| old.intent.id == incoming.id))
         .count();
-    if locals(connection, None)?
+    if list_locals(connection, None)?
         .len()
         .saturating_sub(dropped)
         .saturating_add(added)
@@ -231,7 +228,7 @@ fn check_capacity(
         })
         .count();
     if live > 1 {
-        return Err(StoreError::invalid(
+        return Err(StoreError::conflict(
             "instance has more than one active management owner",
         ));
     }
@@ -240,18 +237,18 @@ fn check_capacity(
 
 fn retire(connection: &Connection, old: &Local, parent: InstanceId) -> Result<()> {
     if !old.state.released() || !old.confirmed {
-        return Err(StoreError::invalid(
+        return Err(StoreError::conflict(
             "command drops management ownership before acknowledged scratch release",
         ));
     }
 
     retire_attempt(connection, old.intent.id, parent)?;
-    records::execute(connection, DROP_LOCAL, [old.intent.id])?;
+    records::execute(connection, DELETE_LOCAL, [old.intent.id])?;
     Ok(())
 }
 
-pub(crate) fn confirmed(connection: &Connection, instance: InstanceId) -> Result<()> {
-    for mut value in locals(connection, Some(instance))? {
+pub(crate) fn confirm(connection: &Connection, instance: InstanceId) -> Result<()> {
+    for mut value in list_locals(connection, Some(instance))? {
         value.confirmed = true;
         save_local(connection, &value)?;
     }
@@ -290,7 +287,7 @@ impl WorkerJournal {
     }
 
     pub fn list_management_intents(&self) -> Result<Vec<Intent>> {
-        Ok(locals(&self.connection, None)?
+        Ok(list_locals(&self.connection, None)?
             .into_iter()
             .map(|local| local.intent)
             .collect())
@@ -317,7 +314,7 @@ impl WorkerJournal {
                 .as_ref()
                 .is_some_and(|original| original != receipt)
         {
-            return Err(StoreError::invalid(
+            return Err(StoreError::conflict(
                 "management receipt is already final or differs",
             ));
         }
@@ -335,7 +332,7 @@ impl WorkerJournal {
             || observation.state.terminated()
                 && observation.state.receipt() != local.receipt.as_ref()
         {
-            return Err(StoreError::invalid(
+            return Err(StoreError::conflict(
                 "management fact regresses or changes the saved receipt",
             ));
         }
@@ -348,8 +345,7 @@ impl WorkerJournal {
         local.confirmed = false;
         save_local(&tx, &local)?;
         let mut parent = find_intent(&tx, local.intent.instance)?;
-        parent.observation = next(parent.observation.get(), "worker observation sequence")?;
-        execution::save(&tx, &parent)?;
+        execution::save_changed(&tx, &mut parent)?;
         Ok(tx.commit()?)
     }
 
@@ -359,11 +355,11 @@ impl WorkerJournal {
     }
 
     pub fn list_management_observations(&self, instance: InstanceId) -> Result<Vec<Observation>> {
-        worker_observations(&self.connection, instance)
+        list_observations(&self.connection, instance)
     }
 
     pub fn management_busy(&self, instance: InstanceId) -> Result<bool> {
-        Ok(locals(&self.connection, Some(instance))?
+        Ok(list_locals(&self.connection, Some(instance))?
             .iter()
             .any(|value| !value.state.terminated()))
     }

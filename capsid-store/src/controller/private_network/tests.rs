@@ -4,8 +4,7 @@ use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
-    AttemptId, InstanceId, InstanceSpec, Name, NamedCreation, OperationKind, Runtime, Standby,
-    StartupStage,
+    AttemptId, InstanceId, InstanceSpec, Name, NamedCreation, OperationKind, StartupStage,
     ledger::{self, LedgerReport, LedgerUse},
     private_network::ConnectRequest,
     project::CreateRequest,
@@ -593,15 +592,6 @@ fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_bl
         UnixMillis::now(),
     )?;
     let mut instance = InstanceSpec {
-        datasets: Vec::new(),
-        tags: Default::default(),
-        image_mib: 0,
-        lifetime_ms: None,
-        sleep_after_ms: None,
-        standby: Standby::None,
-        standby_every_ms: None,
-        runtime: Runtime::Firecracker,
-        workspaces: Vec::new(),
         private_network: Some(Attachment {
             network: network.id,
             provide: vec!["db:5433".parse()?],
@@ -609,32 +599,8 @@ fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_bl
             callers: vec![],
             http: Vec::new(),
         }),
-        secrets: Default::default(),
-        buckets: Vec::new(),
-        kms: Default::default(),
-        ca: Default::default(),
-        ledgers: Default::default(),
-        children: None,
-        restart: Default::default(),
-        auto_remove: false,
-        mounts: vec![],
-        bundles: Vec::new(),
-        egress: Default::default(),
-        published_ports: vec![],
-        exposed_ports: Vec::new(),
-        events: Default::default(),
-        functions: Default::default(),
-        durables: Default::default(),
-        name: valid_name("db"),
-        image: testing::image_id('a'),
         argv: vec!["postgres".into()],
-        environment: Default::default(),
-        process: Default::default(),
-        resources: Default::default(),
-        identity: Default::default(),
-        placement: Default::default(),
-        priority: Default::default(),
-        preemptible: false,
+        ..testing::spec("db")
     };
     assert!(
         store

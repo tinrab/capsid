@@ -9,11 +9,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     WorkerJournal,
-    execution::{Intent, OBSERVATION, get_intent, save},
-    next,
+    execution::{Intent, get_intent, save_changed},
 };
 
-const OPEN_LEASES: &str = "
+const LIST_OPEN_LEASES: &str = "
     SELECT record FROM execution_intents
     WHERE json_extract(record, '$.lease.state.kind') IN ('held', 'arming')";
 
@@ -49,8 +48,8 @@ impl HeldLease {
         }
     }
 
-    fn hold(arm: &Arm, now: &BootTime) -> Self {
-        let expires_at = UnixMillis::now().after(arm.lease_ms);
+    fn hold(arm: &Arm, now: &BootTime, wall: UnixMillis) -> Self {
+        let expires_at = wall.after(arm.lease_ms);
         Self::start(arm, LeaseState::Held { expires_at }, now)
     }
 
@@ -69,6 +68,7 @@ pub(crate) fn arm(
     arm: Option<&Arm>,
     instance: &Instance,
     now: &BootTime,
+    wall: UnixMillis,
 ) -> Option<HeldLease> {
     let Some(arm) = arm.filter(|arm| arm.attempt == instance.attempt) else {
         return held;
@@ -79,8 +79,8 @@ pub(crate) fn arm(
             let state = LeaseState::Arming { waiting: None };
             Some(HeldLease::start(arm, state, now))
         }
-        None => Some(HeldLease::hold(arm, now)),
-        Some(held) if held.renewed_by(arm, now) => Some(HeldLease::hold(arm, now)),
+        None => Some(HeldLease::hold(arm, now, wall)),
+        Some(held) if held.renewed_by(arm, now) => Some(HeldLease::hold(arm, now, wall)),
         held => held,
     }
 }
@@ -89,13 +89,13 @@ impl WorkerJournal {
     // Ends the leases whose time is over and asks for their sandboxes to stop,
     // whether or not a controller can be reached.
     pub fn expire_leases(&mut self, now: &BootTime) -> Result<()> {
-        let open: Vec<Intent> = records::list(&self.connection, OPEN_LEASES, [])?;
+        let open: Vec<Intent> = records::list(&self.connection, LIST_OPEN_LEASES, [])?;
         if !open.iter().any(|intent| over(intent, now)) {
             return Ok(());
         }
 
         let tx = self.connection.write()?;
-        for mut intent in records::list::<Intent>(&tx, OPEN_LEASES, [])? {
+        for mut intent in records::list::<Intent>(&tx, LIST_OPEN_LEASES, [])? {
             if !over(&intent, now) {
                 continue;
             }
@@ -108,15 +108,14 @@ impl WorkerJournal {
                 intent.instance.desired = DesiredState::Stopped;
             }
 
-            intent.observation = next(intent.observation.get(), OBSERVATION)?;
-            save(&tx, &intent)?;
+            save_changed(&tx, &mut intent)?;
         }
         Ok(tx.commit()?)
     }
 
     // The claims whose settings the sandbox doesn't have yet.
     pub fn list_arming(&self) -> Result<Vec<(Instance, Arm)>> {
-        let open: Vec<Intent> = records::list(&self.connection, OPEN_LEASES, [])?;
+        let open: Vec<Intent> = records::list(&self.connection, LIST_OPEN_LEASES, [])?;
         Ok(open
             .into_iter()
             .filter(|intent| intent.instance.desired == DesiredState::Running)
@@ -136,6 +135,7 @@ impl WorkerJournal {
         lease: LeaseId,
         waiting: Option<String>,
         now: &BootTime,
+        wall: UnixMillis,
     ) -> Result<()> {
         let tx = self.connection.write()?;
         let Some(mut intent) = get_intent(&tx, id)? else {
@@ -154,11 +154,10 @@ impl WorkerJournal {
         if waiting.is_some() {
             held.state = LeaseState::Arming { waiting };
         } else {
-            *held = HeldLease::hold(&held.arm, now);
+            *held = HeldLease::hold(&held.arm, now, wall);
         }
 
-        intent.observation = next(intent.observation.get(), OBSERVATION)?;
-        save(&tx, &intent)?;
+        save_changed(&tx, &mut intent)?;
         Ok(tx.commit()?)
     }
 

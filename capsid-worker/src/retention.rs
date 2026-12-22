@@ -8,6 +8,7 @@ use capsid_fault as fault;
 use capsid_host::StateRoot;
 use capsid_model::{
     Attempt, AttemptId,
+    time::UnixMillis,
     worker::{CleanupState, WorkerRecord},
 };
 
@@ -66,7 +67,7 @@ impl Worker {
     fn collect_attempt_files(&mut self, attempt: &Attempt) -> Result<WorkerRecord> {
         let mut record = self
             .journal
-            .get(attempt.id)?
+            .get_attempt(attempt.id)?
             .filter(|record| {
                 record.instance == attempt.instance && record.cleanup != CleanupState::Pending
             })
@@ -85,7 +86,7 @@ impl Worker {
         disk::collect_attempt(&self.root, attempt.id)?;
         remove_attempt_files(&self.root, attempt.id)?;
         record.cleanup = CleanupState::ResourcesRemoved;
-        self.journal.put(&record)?;
+        self.journal.put_attempt(&record, UnixMillis::now())?;
         fault::point(&self.root, "history_files_removed", attempt.id)?;
         Ok(record)
     }

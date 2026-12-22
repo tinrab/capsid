@@ -16,7 +16,7 @@ use capsid_worker_journal::WorkerJournal;
 
 use crate::{
     ControllerStore, ManagementLease,
-    testing::{enrolled_journal, new_instance, small_spec},
+    testing::{accept_execution, enrolled_journal, new_instance, small_spec},
 };
 
 pub struct Fixture {
@@ -55,18 +55,21 @@ impl Fixture {
             .worker_command(node, None)?
             .ok_or("no stopped command")?;
         let delivery = Delivery { session, command };
-        worker.accept_execution(&delivery)?;
+        accept_execution(&mut worker, &delivery)?;
         source.worker_command(node, worker.get_execution_receipt()?.as_ref())?;
-        worker.put(&WorkerRecord {
-            instance: parent.id,
-            attempt: parent.attempt,
-            host_boot_id: BootId::new(),
-            supervisor: None,
-            observed: ObservedState::Stopped {
-                outcome: Some(capsid_protocol::ExitOutcome::Code(7)),
+        worker.put_attempt(
+            &WorkerRecord {
+                instance: parent.id,
+                attempt: parent.attempt,
+                host_boot_id: BootId::new(),
+                supervisor: None,
+                observed: ObservedState::Stopped {
+                    outcome: Some(capsid_protocol::ExitOutcome::Code(7)),
+                },
+                cleanup: CleanupState::TerminationConfirmed,
             },
-            cleanup: CleanupState::TerminationConfirmed,
-        })?;
+            UnixMillis::now(),
+        )?;
         worker.observe_execution(
             parent.id,
             parent.attempt,
@@ -151,7 +154,7 @@ impl Fixture {
             )?
             .ok_or("no new command")?;
         self.delivery.command = command.clone();
-        self.worker.accept_execution(&self.delivery)?;
+        accept_execution(&mut self.worker, &self.delivery)?;
         self.source.worker_command(
             self.report.id,
             self.worker.get_execution_receipt()?.as_ref(),

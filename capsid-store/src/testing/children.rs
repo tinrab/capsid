@@ -2,7 +2,7 @@ use std::result;
 
 use capsid_core::testing::Result;
 use capsid_model::{
-    ChildBudget, Instance, InstanceSpec, Name, NamedCreation, RequestId, Runtime, Standby,
+    ChildBudget, Instance, InstanceSpec, Name, NamedCreation, RequestId, Runtime,
     ledger::{Access, Binding},
     workload::{AcquisitionState, Spec, Workload},
 };
@@ -10,7 +10,7 @@ use serde_json::json;
 
 use crate::{
     ControllerStore,
-    testing::{image_id, new_instance, valid_name},
+    testing::{new_instance, spec, valid_name},
 };
 
 pub fn parent(
@@ -26,46 +26,15 @@ pub fn parent_on(
     runtime: Runtime,
 ) -> capsid_database::Result<Instance> {
     let spec = InstanceSpec {
-        image_mib: 0,
-        lifetime_ms: None,
-        sleep_after_ms: None,
-        standby: Standby::None,
-        standby_every_ms: None,
         runtime,
-        workspaces: Vec::new(),
-        private_network: None,
-        secrets: Default::default(),
-        buckets: Vec::new(),
-        kms: Default::default(),
-        ca: Default::default(),
         ledgers: vec![Binding {
             name: valid_name("results"),
             access: Access::Read,
             ledger: None,
         }],
         children,
-        restart: Default::default(),
-        auto_remove: false,
-        mounts: Vec::new(),
-        bundles: Vec::new(),
-        egress: Default::default(),
-        published_ports: Vec::new(),
-        exposed_ports: Vec::new(),
-        events: Default::default(),
-        functions: Default::default(),
-        durables: Default::default(),
-        name: valid_name("coordinator"),
-        image: image_id('0'),
         argv: vec!["/app/run".to_owned()],
-        environment: Default::default(),
-        process: Default::default(),
-        resources: Default::default(),
-        identity: Default::default(),
-        placement: Default::default(),
-        priority: Default::default(),
-        preemptible: false,
-        datasets: Vec::new(),
-        tags: Default::default(),
+        ..spec("coordinator")
     };
     Ok(store
         .create_instance(new_instance(RequestId::new(), spec))?

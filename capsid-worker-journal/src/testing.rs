@@ -4,10 +4,16 @@ use capsid_database::Result;
 use capsid_model::{
     ClusterId,
     cluster::{Role, WorkerSession},
+    execution::{Delivery, Receipt},
+    time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
 
 use crate::WorkerJournal;
+
+pub fn accept_execution(journal: &mut WorkerJournal, delivery: &Delivery) -> Result<Receipt> {
+    journal.accept_execution(delivery, &capsid_host::boot_time()?, UnixMillis::now())
+}
 
 // Opens the worker journal at `path` as a worker enrolled in a new cluster
 // that has accepted the first controller epoch, and returns its session.

@@ -584,7 +584,7 @@ fn test_worker_journal_is_independent_of_controller_lifetime() -> Result {
     WorkerJournal::open(&path)?.put(&record)?;
     let journal = WorkerJournal::open(&path)?;
     assert_eq!(
-        journal.get(record.attempt)?.map(|r| r.instance),
+        journal.get_attempt(record.attempt)?.map(|r| r.instance),
         Some(record.instance)
     );
     Ok(())

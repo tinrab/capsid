@@ -18,22 +18,22 @@ const PUT_WORKER_VOLUME: &str = "
     INSERT INTO worker_volumes (id, record) VALUES (?1, ?2)
     ON CONFLICT(id) DO UPDATE SET record = excluded.record";
 
-const WORKER_VOLUME: &str = "SELECT record FROM worker_volumes WHERE id = ?1";
+const WORKER_VOLUME_BY_ID: &str = "SELECT record FROM worker_volumes WHERE id = ?1";
 
-const WORKER_VOLUMES: &str = "SELECT record FROM worker_volumes ORDER BY id";
+const LIST_WORKER_VOLUMES: &str = "SELECT record FROM worker_volumes ORDER BY id";
 
 const DELETE_WORKER_VOLUME: &str = "DELETE FROM worker_volumes WHERE id = ?1";
 
-const UPDATE_WORKER_VOLUME: &str = "UPDATE worker_volumes SET record = ?1 WHERE id = ?2";
+const UPDATE_WORKER_VOLUME: &str = "UPDATE worker_volumes SET record = ?2 WHERE id = ?1";
 
-const HEAD: &str = "SELECT record FROM volume_head WHERE id = 1";
+const VOLUME_HEAD: &str = "SELECT record FROM volume_head WHERE id = 1";
 
-const SET_HEAD: &str = "UPDATE volume_head SET record = ?1 WHERE id = 1";
+const SET_VOLUME_HEAD: &str = "UPDATE volume_head SET record = ?1 WHERE id = 1";
 
 pub(crate) fn check(connection: &Connection) -> Result<()> {
     let tx = connection.snapshot()?;
-    let rows = worker_volumes(&tx)?;
-    if let Some(snapshot) = head(&tx)? {
+    let rows = list_worker_volumes(&tx)?;
+    if let Some(snapshot) = get_head(&tx)? {
         protocol::digest(&snapshot)?;
         if node::find_identity(&tx)? != snapshot.node
             || node::get_cluster(&tx)?.map(|(cluster, _)| cluster) != Some(snapshot.cluster)
@@ -70,7 +70,7 @@ pub(crate) fn check_worker_mounts(
         return Ok(());
     }
 
-    let volumes = worker_volumes(connection)?;
+    let volumes = list_worker_volumes(connection)?;
     for mount in &instance.spec.mounts {
         // A fork's volume is filled from the checkpoint by the restore that starts it.
         if !volumes.iter().any(|v| {
@@ -80,7 +80,7 @@ pub(crate) fn check_worker_mounts(
                     || v.state == State::Creating
                         && matches!(v.source, Some(Source::Checkpoint { .. })))
         }) {
-            return Err(StoreError::invalid(
+            return Err(StoreError::conflict(
                 "application mount requires ready storage accepted on this worker",
             ));
         }
@@ -88,12 +88,12 @@ pub(crate) fn check_worker_mounts(
     Ok(())
 }
 
-fn worker_volumes(connection: &Connection) -> Result<Vec<Volume>> {
-    records::list(connection, WORKER_VOLUMES, [])
+fn list_worker_volumes(connection: &Connection) -> Result<Vec<Volume>> {
+    records::list(connection, LIST_WORKER_VOLUMES, [])
 }
 
-fn head(connection: &Connection) -> Result<Option<Snapshot>> {
-    let head: Option<String> = records::one(connection, HEAD, [])?;
+fn get_head(connection: &Connection) -> Result<Option<Snapshot>> {
+    let head: Option<String> = records::one(connection, VOLUME_HEAD, [])?;
     head.map(|head| records::decode(&head)).transpose()
 }
 
@@ -130,12 +130,12 @@ impl WorkerJournal {
         let tx = self.connection.write()?;
         agent::check_session(&tx, &session)?;
         if snapshot.cluster != session.cluster || snapshot.node != session.node {
-            return Err(StoreError::invalid(
+            return Err(StoreError::conflict(
                 "volume catalogue belongs to another worker session",
             ));
         }
 
-        if let Some(previous) = head(&tx)? {
+        if let Some(previous) = get_head(&tx)? {
             for intent in previous.volumes {
                 let kept = snapshot.volumes.iter().any(|next| {
                     protocol::same_allocation(&intent, next) && advances(&intent.state, &next.state)
@@ -149,14 +149,14 @@ impl WorkerJournal {
                 let forgotten = intent.state == State::Removed
                     && !snapshot.volumes.iter().any(|next| next.id == intent.id);
                 if !forgotten {
-                    return Err(StoreError::invalid(
+                    return Err(StoreError::conflict(
                         "volume catalogue loses or rewinds accepted storage identity",
                     ));
                 }
 
-                let held: Option<Volume> = records::get(&tx, WORKER_VOLUME, [intent.id])?;
+                let held: Option<Volume> = records::get(&tx, WORKER_VOLUME_BY_ID, [intent.id])?;
                 if held.is_some_and(|held| held.state != State::Removed) {
-                    return Err(StoreError::invalid(
+                    return Err(StoreError::conflict(
                         "volume catalogue drops storage the worker still holds",
                     ));
                 }
@@ -174,10 +174,10 @@ impl WorkerJournal {
                 ));
             }
 
-            let existing: Option<Volume> = records::get(&tx, WORKER_VOLUME, [intent.id])?;
+            let existing: Option<Volume> = records::get(&tx, WORKER_VOLUME_BY_ID, [intent.id])?;
             let value = if let Some(mut value) = existing {
                 if !protocol::same_allocation(intent, &value) {
-                    return Err(StoreError::invalid("volume allocation changed"));
+                    return Err(StoreError::conflict("volume allocation changed"));
                 }
 
                 if intent.state == State::Deleting && value.state != State::Removed {
@@ -185,14 +185,14 @@ impl WorkerJournal {
                 }
 
                 if !compatible(&intent.state, &value.state) {
-                    return Err(StoreError::invalid(
+                    return Err(StoreError::conflict(
                         "volume catalogue requires missing worker history",
                     ));
                 }
                 value
             } else {
                 if !matches!(intent.state, State::Creating | State::Deleting) {
-                    return Err(StoreError::invalid(
+                    return Err(StoreError::conflict(
                         "existing volume has no worker provisioning history",
                     ));
                 }
@@ -205,30 +205,32 @@ impl WorkerJournal {
             )?;
         }
 
-        records::execute(&tx, SET_HEAD, [records::encode(snapshot)?])?;
+        records::execute(&tx, SET_VOLUME_HEAD, [records::encode(snapshot)?])?;
         Ok(tx.commit()?)
     }
 
     pub fn volume_report(&self) -> Result<Report> {
+        let _snapshot = self.connection.snapshot()?;
         Ok(Report {
             protocol: versions::CLUSTER_PROTOCOL,
-            digest: head(&self.connection)?
+            digest: get_head(&self.connection)?
                 .map(|head| protocol::digest(&head))
                 .transpose()?,
-            volumes: worker_volumes(&self.connection)?,
+            volumes: list_worker_volumes(&self.connection)?,
         })
     }
 
     pub fn list_worker_volumes(&self) -> Result<Vec<Volume>> {
-        worker_volumes(&self.connection)
+        list_worker_volumes(&self.connection)
     }
 
     // Ready volumes the controllers asked this worker to upload for a move.
     pub fn list_volume_exports(&self) -> Result<Vec<Volume>> {
-        let Some(head) = head(&self.connection)? else {
+        let _snapshot = self.connection.snapshot()?;
+        let Some(head) = get_head(&self.connection)? else {
             return Ok(Vec::new());
         };
-        let local = worker_volumes(&self.connection)?;
+        let local = list_worker_volumes(&self.connection)?;
         Ok(head
             .volumes
             .into_iter()
@@ -247,10 +249,11 @@ impl WorkerJournal {
     // Ready volumes the controllers asked this worker to back up; each
     // names its pending backup.
     pub fn list_volume_backups(&self) -> Result<Vec<Volume>> {
-        let Some(head) = head(&self.connection)? else {
+        let _snapshot = self.connection.snapshot()?;
+        let Some(head) = get_head(&self.connection)? else {
             return Ok(Vec::new());
         };
-        let local = worker_volumes(&self.connection)?;
+        let local = list_worker_volumes(&self.connection)?;
         Ok(head
             .volumes
             .into_iter()
@@ -266,7 +269,7 @@ impl WorkerJournal {
     // Volumes this worker creates by importing another worker's data. A
     // fork's copy of a volume is filled by its restore instead.
     pub fn list_volume_imports(&self) -> Result<Vec<Volume>> {
-        Ok(worker_volumes(&self.connection)?
+        Ok(list_worker_volumes(&self.connection)?
             .into_iter()
             .filter(|volume| {
                 matches!(
@@ -279,7 +282,8 @@ impl WorkerJournal {
 
     pub fn observe_worker_volume(&mut self, id: VolumeId, state: State) -> Result<bool> {
         let tx = self.connection.write()?;
-        let mut value: Volume = records::find(&tx, WORKER_VOLUME, [id], Resource::Volume, id)?;
+        let mut value: Volume =
+            records::find(&tx, WORKER_VOLUME_BY_ID, [id], Resource::Volume, id)?;
         if !matches!(
             (&value.state, &state),
             (State::Creating, State::Ready | State::Failed { .. })
@@ -289,10 +293,12 @@ impl WorkerJournal {
         }
 
         value.state = state;
-        records::execute(
+        records::update(
             &tx,
             UPDATE_WORKER_VOLUME,
-            params![records::encode(&value)?, id],
+            params![id, records::encode(&value)?],
+            Resource::Volume,
+            id,
         )?;
         tx.commit()?;
         Ok(true)

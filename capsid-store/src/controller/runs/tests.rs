@@ -4,7 +4,7 @@ use capsid_core::{len_u64, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
     InstanceSpec, Launch, NamedCreation, OperationKind, PreparationId, PullPolicy, RequestId,
-    RunSpec, Runtime, Standby,
+    RunSpec, Standby,
     run::{self, RunSource, RunStage},
     time::UnixMillis,
 };
@@ -33,42 +33,10 @@ fn source() -> RunSource {
 
 fn spec(run: &RunSpec) -> InstanceSpec {
     InstanceSpec {
-        datasets: Vec::new(),
-        tags: Default::default(),
-        image_mib: 0,
-        lifetime_ms: None,
-        sleep_after_ms: None,
-        standby: Standby::None,
-        standby_every_ms: None,
-        runtime: Runtime::Firecracker,
-        workspaces: Vec::new(),
-        private_network: None,
-        secrets: Default::default(),
-        buckets: Vec::new(),
-        kms: Default::default(),
-        ca: Default::default(),
-        ledgers: Default::default(),
-        children: None,
-        restart: Default::default(),
-        auto_remove: false,
-        mounts: Vec::new(),
-        bundles: Vec::new(),
-        egress: Default::default(),
-        published_ports: Vec::new(),
-        exposed_ports: Vec::new(),
-        events: Default::default(),
-        functions: Default::default(),
-        durables: Default::default(),
         name: run.name.clone(),
-        image: testing::image_id('a'),
         argv: vec!["/app".to_owned()],
-        environment: Default::default(),
-        process: Default::default(),
         resources: run.launch.resources.clone(),
-        identity: Default::default(),
-        placement: Default::default(),
-        priority: Default::default(),
-        preemptible: false,
+        ..testing::small_spec("run")
     }
 }
 

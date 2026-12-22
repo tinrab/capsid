@@ -8,6 +8,7 @@ use capsid_fault as fault;
 use capsid_host::AttemptDir;
 use capsid_model::{
     AttemptId, Instance, ObservedState, Runtime,
+    time::UnixMillis,
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_runtime::host;
@@ -68,7 +69,7 @@ impl Worker {
 
         record.observed = ObservedState::Removed;
         record.cleanup = CleanupState::ResourcesRemoved;
-        self.journal.put(&record)?;
+        self.journal.put_attempt(&record, UnixMillis::now())?;
         self.journal
             .observe_execution(instance.id, instance.attempt, ObservedState::Removed)?;
         Ok(())
@@ -76,7 +77,7 @@ impl Worker {
 
     fn remove_attempt(&mut self, instance: &Instance, attempt: AttemptId) -> Result<()> {
         if attempt != instance.attempt {
-            let previous = self.journal.get(attempt)?;
+            let previous = self.journal.get_attempt(attempt)?;
             if previous.is_none_or(|record| {
                 record.instance != instance.id || record.cleanup == CleanupState::Pending
             }) {
@@ -89,10 +90,10 @@ impl Worker {
         disk::collect_attempt(&self.root, attempt)?;
         remove_attempt_files(&self.root, attempt)?;
         if attempt != instance.attempt
-            && let Some(mut previous) = self.journal.get(attempt)?
+            && let Some(mut previous) = self.journal.get_attempt(attempt)?
         {
             previous.cleanup = CleanupState::ResourcesRemoved;
-            self.journal.put(&previous)?;
+            self.journal.put_attempt(&previous, UnixMillis::now())?;
         }
         Ok(())
     }

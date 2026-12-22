@@ -15,7 +15,7 @@ use capsid_worker_journal::WorkerJournal;
 
 use crate::{
     controller::{management::*, placement},
-    testing::management::Fixture,
+    testing::{accept_execution, management::Fixture},
 };
 
 #[test]
@@ -178,7 +178,7 @@ fn test_worker_refuses_reopen_mutation_dropped_ownership_and_application_id_coll
             2 => next.command.instance.desired = DesiredState::Running,
             _ => next.command.management[0].id = original.command.instance.attempt,
         }
-        assert!(f.worker.accept_execution(&next).is_err());
+        assert!(accept_execution(&mut f.worker, &next).is_err());
         assert!(f.worker.management_busy(original.command.instance.id)?);
         assert_eq!(
             f.worker
@@ -193,7 +193,7 @@ fn test_worker_refuses_reopen_mutation_dropped_ownership_and_application_id_coll
     let mut reopen = f.delivery.clone();
     reopen.command.sequence = reopen.command.sequence.checked_add(1).ok_or("sequence")?;
     reopen.command.management[0].desired = Desired::Open;
-    assert!(f.worker.accept_execution(&reopen).is_err());
+    assert!(accept_execution(&mut f.worker, &reopen).is_err());
     Ok(())
 }
 
@@ -298,7 +298,7 @@ fn test_released_helper_is_retired_and_cannot_reappear_as_helper_or_application(
     let mut resurrect = f.delivery.clone();
     resurrect.command.sequence = dropped.sequence.checked_add(1).ok_or("sequence")?;
     resurrect.command.management = vec![lease.intent.clone()];
-    assert!(f.worker.accept_execution(&resurrect).is_err());
+    assert!(accept_execution(&mut f.worker, &resurrect).is_err());
     f.source.request_operation(
         lease.intent.instance,
         RequestId::new(),
@@ -317,7 +317,7 @@ fn test_released_helper_is_retired_and_cannot_reappear_as_helper_or_application(
         .ok_or("no current attempt")?;
     current.id = lease.intent.id;
     resurrect.command = next;
-    assert!(f.worker.accept_execution(&resurrect).is_err());
+    assert!(accept_execution(&mut f.worker, &resurrect).is_err());
     Ok(())
 }
 
@@ -520,14 +520,17 @@ fn test_stale_application_and_unproven_cleanup_are_rejected_before_a_grant_or_up
     let mut message = f.worker.list_execution_observations()?;
     assert!(message.is_empty());
     let parent = f.worker.find_execution_instance(request.instance)?;
-    f.worker.put(&WorkerRecord {
-        instance: parent.id,
-        attempt: parent.attempt,
-        host_boot_id: BootId::new(),
-        supervisor: None,
-        observed: parent.observed.clone(),
-        cleanup: CleanupState::Pending,
-    })?;
+    f.worker.put_attempt(
+        &WorkerRecord {
+            instance: parent.id,
+            attempt: parent.attempt,
+            host_boot_id: BootId::new(),
+            supervisor: None,
+            observed: parent.observed.clone(),
+            cleanup: CleanupState::Pending,
+        },
+        UnixMillis::now(),
+    )?;
     message = f.worker.list_execution_observations()?;
     assert_eq!(message.len(), 1);
     f.send_observation()?;

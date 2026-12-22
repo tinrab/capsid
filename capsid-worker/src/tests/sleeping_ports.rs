@@ -58,14 +58,17 @@ fn stopped() -> Result<(
     );
 
     let outcome = ObservedState::Stopped { outcome: None };
-    worker.journal.put(&WorkerRecord {
-        instance: instance.id,
-        attempt: instance.attempt,
-        host_boot_id: worker.boot,
-        supervisor: None,
-        observed: outcome.clone(),
-        cleanup: CleanupState::TerminationConfirmed,
-    })?;
+    worker.journal.put_attempt(
+        &WorkerRecord {
+            instance: instance.id,
+            attempt: instance.attempt,
+            host_boot_id: worker.boot,
+            supervisor: None,
+            observed: outcome.clone(),
+            cleanup: CleanupState::TerminationConfirmed,
+        },
+        UnixMillis::now(),
+    )?;
     worker
         .journal
         .observe_execution(instance.id, instance.attempt, outcome)?;

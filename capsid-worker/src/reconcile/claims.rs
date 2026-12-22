@@ -3,7 +3,7 @@ use std::time::Duration;
 use capsid_attempt::local_channel;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_model::{Instance, pool::Arm};
+use capsid_model::{Instance, pool::Arm, time::UnixMillis};
 use capsid_protocol::{GuestAction, GuestResult, reason};
 
 use crate::Worker;
@@ -20,8 +20,13 @@ impl Worker {
                 .arm_claim(&instance, &arm)
                 .unwrap_or_else(|error| Some(reason::of(&error)));
             let now = capsid_host::boot_time()?;
-            self.journal
-                .observe_arming(instance.id, arm.lease, waiting, &now)?;
+            self.journal.observe_arming(
+                instance.id,
+                arm.lease,
+                waiting,
+                &now,
+                UnixMillis::now(),
+            )?;
         }
         Ok(())
     }

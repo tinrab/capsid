@@ -751,7 +751,10 @@ mod tests {
         }
         let mut receipt = None;
         while let Some(command) = source.worker_command(session.node, receipt.as_ref())? {
-            receipt = Some(journal.accept_execution(&Delivery { session, command })?);
+            receipt = Some(testing::accept_execution(
+                &mut journal,
+                &Delivery { session, command },
+            )?);
         }
         let ticket = |target: Target| Ticket {
             id: TicketId::new(),

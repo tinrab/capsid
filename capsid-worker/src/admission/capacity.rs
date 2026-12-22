@@ -3,6 +3,7 @@ use capsid_disk::allocated_bytes;
 use capsid_error::{Error, Result};
 use capsid_model::{
     Instance, InstanceId, InstanceSpec, ObservedState, PendingReason, Resources, StartupStage,
+    time::UnixMillis,
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_placement::reservation::{self, EGRESS_AUTHORITY_MEMORY_MIB, Reservations};
@@ -51,7 +52,7 @@ impl Worker {
     }
 
     pub(crate) fn holds_reservation(&self, instance: &Instance) -> Result<bool> {
-        if let Some(record) = self.journal.get(instance.attempt)? {
+        if let Some(record) = self.journal.get_attempt(instance.attempt)? {
             if record.instance != instance.id {
                 return Err(Error::corrupt(
                     "resource reservation changed instance owner",
@@ -80,7 +81,7 @@ impl Worker {
     }
 
     pub(crate) fn reserve_attempt(&mut self, instance: &Instance) -> Result<()> {
-        if let Some(record) = self.journal.get(instance.attempt)? {
+        if let Some(record) = self.journal.get_attempt(instance.attempt)? {
             if record.instance != instance.id || record.cleanup != CleanupState::Pending {
                 return Err(Error::internal(
                     "terminated or foreign attempt cannot acquire resources",
@@ -89,17 +90,20 @@ impl Worker {
             return Ok(());
         }
         self.journal
-            .put(&WorkerRecord {
-                instance: instance.id,
-                attempt: instance.attempt,
-                host_boot_id: self.boot,
-                supervisor: None,
-                observed: ObservedState::Pending {
-                    stage: StartupStage::Preparation,
-                    reason: None,
+            .put_attempt(
+                &WorkerRecord {
+                    instance: instance.id,
+                    attempt: instance.attempt,
+                    host_boot_id: self.boot,
+                    supervisor: None,
+                    observed: ObservedState::Pending {
+                        stage: StartupStage::Preparation,
+                        reason: None,
+                    },
+                    cleanup: CleanupState::Pending,
                 },
-                cleanup: CleanupState::Pending,
-            })
+                UnixMillis::now(),
+            )
             .map_err(Error::from)
     }
 
@@ -191,11 +195,14 @@ impl Worker {
     }
 
     pub(crate) fn instance_terminated(&self, instance: &Instance) -> Result<bool> {
-        Ok(self.journal.get(instance.attempt)?.is_some_and(|record| {
-            record.instance == instance.id
-                && record.attempt == instance.attempt
-                && record.cleanup != CleanupState::Pending
-        }))
+        Ok(self
+            .journal
+            .get_attempt(instance.attempt)?
+            .is_some_and(|record| {
+                record.instance == instance.id
+                    && record.attempt == instance.attempt
+                    && record.cleanup != CleanupState::Pending
+            }))
     }
 
     pub(crate) fn admit_resources(

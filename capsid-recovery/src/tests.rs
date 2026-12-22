@@ -10,6 +10,7 @@ use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, InstanceId, PreparationId,
     management::{Observation, State},
+    time::UnixMillis,
     versions,
     worker::{CleanupState, WorkerRecord},
 };
@@ -99,7 +100,7 @@ fn test_controller_rollback_cannot_hide_a_completed_worker_attempt() -> Result {
         cleanup: CleanupState::TerminationConfirmed,
     };
     let mut worker = capsid_worker_journal::WorkerJournal::open(&state.worker_db())?;
-    worker.put(&record)?;
+    worker.put_attempt(&record, UnixMillis::now())?;
     let database_before = fs::read(state.worker_db())?;
     let wal_before = fs::read(root.path().join("worker.db-wal"))?;
     let report = inspect(&state)?;
@@ -176,14 +177,17 @@ fn test_the_current_attempt_need_not_already_be_in_history() -> Result {
         .create_instance(new_instance(capsid_model::RequestId::new(), spec))?
         .instance;
     let mut worker = capsid_worker_journal::WorkerJournal::open(&state.worker_db())?;
-    worker.put(&WorkerRecord {
-        instance: instance.id,
-        attempt: instance.attempt,
-        host_boot_id: capsid_host::boot_id()?,
-        supervisor: None,
-        observed: capsid_model::ObservedState::Stopped { outcome: None },
-        cleanup: CleanupState::TerminationConfirmed,
-    })?;
+    worker.put_attempt(
+        &WorkerRecord {
+            instance: instance.id,
+            attempt: instance.attempt,
+            host_boot_id: capsid_host::boot_id()?,
+            supervisor: None,
+            observed: capsid_model::ObservedState::Stopped { outcome: None },
+            cleanup: CleanupState::TerminationConfirmed,
+        },
+        UnixMillis::now(),
+    )?;
     assert!(
         !inspect(&state)?
             .blockers

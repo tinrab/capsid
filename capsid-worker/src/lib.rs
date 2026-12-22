@@ -38,8 +38,9 @@ use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::{DiskSpace, StateRoot, StorageOptions};
 use capsid_model::{
-    AttemptId, InstanceId, InstanceSpec, Runtime, RuntimeMode, checkpoint::Compatibility,
-    time::BootId,
+    AttemptId, InstanceId, InstanceSpec, Runtime, RuntimeMode,
+    checkpoint::Compatibility,
+    time::{BootId, UnixMillis},
 };
 use capsid_network::{self as network, Budget, protection};
 use capsid_placement::{
@@ -349,7 +350,7 @@ impl Worker {
             guest_assets: self.drivers.guest_assets.clone(),
             mode: self.mode,
             capacity: self.capacity()?,
-            settled_at: self.journal.settled_at()?,
+            settled_at: self.journal.settled_at(UnixMillis::now())?,
         })
     }
 
