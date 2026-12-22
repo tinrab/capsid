@@ -361,22 +361,16 @@ fn private_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
-// Joins the cluster as a worker, unless the worker's state shows it did.
-// The state directory of a join must be empty, so a second run that finds
-// one keeps it and leaves the enrollment file unused.
+// Joins the cluster as a worker, unless this host's worker already belongs to
+// one. A join that failed halfway resumes with the same enrollment file.
 async fn join(enrollment: &Path, output: Output) -> Result<()> {
-    let state = Path::new(WORKER_STATE);
-    if fs::read_dir(state)
-        .ignore_not_found()?
-        .is_some_and(|mut entries| entries.next().is_some())
-    {
+    let state = StateRoot::new(WORKER_STATE);
+    if state.membership().exists() {
         return Ok(());
     }
 
     output.progress("joining the cluster");
-    let member =
-        capsid_membership::join(&StateRoot::new(state), enrollment, None, MemberRole::Worker)
-            .await?;
+    let member = capsid_membership::join(&state, enrollment, None, MemberRole::Worker).await?;
     output.progress(format_args!("joined as worker {}", member.node));
     Ok(())
 }
