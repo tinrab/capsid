@@ -2,7 +2,7 @@ mod catalogue;
 mod claims;
 mod members;
 
-use capsid_database::{Resource, Result, StoreError, records, target::Target};
+use capsid_database::{Resource, Result, records, target::Target};
 use capsid_model::{
     PoolId, ProjectId, RequestId,
     event::{Detail, Kind as EventKind},
