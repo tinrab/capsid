@@ -1,7 +1,10 @@
 use std::{net::Ipv4Addr, process::Stdio, time::Duration};
 
 use capsid_client::{Client, Credentials};
-use capsid_core::ErrorReport as _;
+use capsid_core::{
+    ErrorReport as _,
+    units::{KIB, bytes_usize},
+};
 use capsid_error::{Error, Result};
 use capsid_model::{
     access::{Principal, Whoami},
@@ -19,7 +22,7 @@ use tokio::{
 };
 use url::{Url, form_urlencoded};
 
-const MAX_REQUEST_BYTES: usize = 8 * 1024;
+const MAX_REQUEST_BYTES: usize = bytes_usize(8 * KIB);
 
 // How long the browser has to send its request once it connected.
 const READ_TIMEOUT: Duration = Duration::from_secs(10);

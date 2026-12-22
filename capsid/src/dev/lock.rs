@@ -34,7 +34,7 @@ const RESULT: &str = "/tmp/capsid-lock";
 // Most of it is fetching nixpkgs the first time.
 const EVALUATION_TIMEOUT: Duration = Duration::from_mins(20);
 
-const SANDBOX_LIFETIME: Duration = Duration::from_mins(30);
+const LOCK_TIMEOUT: Duration = Duration::from_mins(30);
 
 const EVALUATION_VCPUS: u8 = 2;
 
@@ -132,7 +132,7 @@ async fn evaluate(
     ));
     let mut launch = Launch::new(NIX_IMAGE.to_owned());
     launch.egress = EgressPolicy::Public;
-    launch.lifetime_ms = Some(millis(SANDBOX_LIFETIME));
+    launch.lifetime_ms = Some(millis(LOCK_TIMEOUT));
     launch.runtime = Runtime::Firecracker;
     launch.resources = Resources {
         vcpus: EVALUATION_VCPUS,

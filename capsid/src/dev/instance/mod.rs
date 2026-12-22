@@ -5,7 +5,7 @@ pub(crate) mod prebuild;
 use std::{collections::BTreeMap, io::Write as _, process::ExitCode, time::Duration};
 
 use capsid_client::Client;
-use capsid_core::{millis, named_enum};
+use capsid_core::{ErrorReport as _, millis, named_enum};
 use capsid_error::{Error, Result};
 use capsid_model::{
     DesiredState, EgressPolicy, Instance, Launch, Name, RequestId, Runtime, Selector,
@@ -381,23 +381,29 @@ async fn deploy(client: &Client, verb: &str, spec: Spec, output: Output) -> Resu
         expect: None,
     };
     let inspection: WorkloadInspection = client.post(route::WORKLOADS, &request).await?;
-    follow::service(client, inspection, follow::TIMEOUT).await?;
+    follow::service(client, inspection, follow::SETTLE_TIMEOUT).await?;
     Ok(())
 }
 
 // Sets the file's idle time, or says why the sandbox stays awake.
 fn let_sleep(found: &Found, spec: &mut Spec, output: Output) {
     let name = spec.template.name.clone();
-    if let Err(reason) = found.file.dev.let_sleep(spec) {
-        output.progress(format_args!("{UP}: {name} stays awake when idle: {reason}"));
+    if let Err(error) = found.file.dev.let_sleep(spec) {
+        output.progress(format_args!(
+            "{UP}: {name} stays awake when idle: {}",
+            error.report()
+        ));
     }
 }
 
 // Gives it the file's standby, or says why it has none.
 fn keep_standby(found: &Found, spec: &mut Spec, output: Output) {
     let name = spec.template.name.clone();
-    if let Err(reason) = found.file.dev.keep_standby(spec) {
-        output.progress(format_args!("{UP}: {name} has no standby: {reason}"));
+    if let Err(error) = found.file.dev.keep_standby(spec) {
+        output.progress(format_args!(
+            "{UP}: {name} has no standby: {}",
+            error.report()
+        ));
     }
 }
 
@@ -458,7 +464,7 @@ pub(crate) async fn down(client: &Client, args: DownArgs, output: Output) -> Res
     if args.purge {
         purge(client, &target, args.wait.or(PURGE_TIMEOUT), output).await?;
     } else {
-        remove_workloads(&target, args.wait.or(follow::TIMEOUT)).await?;
+        remove_workloads(&target, args.wait.or(follow::SETTLE_TIMEOUT)).await?;
     }
 
     let down = Down {

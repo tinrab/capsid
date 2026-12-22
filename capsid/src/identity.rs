@@ -1,6 +1,7 @@
 use std::{process::ExitCode, time::Duration};
 
 use capsid_client::Client;
+use capsid_core::units::KIB;
 use capsid_error::Result;
 use capsid_identity::workload::{Expected, verify_token};
 use capsid_model::{
@@ -18,7 +19,7 @@ use crate::{
     piped,
 };
 
-const MAX_TOKEN_BYTES: u64 = 16 * 1024;
+const MAX_TOKEN_BYTES: u64 = 16 * KIB;
 
 #[derive(Subcommand)]
 pub(crate) enum Command {

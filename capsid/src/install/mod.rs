@@ -26,7 +26,7 @@ use capsid_model::{
 };
 use clap::Args;
 use rustix::fs::{CWD, Mode, OFlags, openat};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
 use crate::{
@@ -223,18 +223,19 @@ pub(crate) struct UninstallArgs {
     confirm: ConfirmArgs,
 }
 
-#[derive(Serialize)]
-struct Installed {
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Installed {
     version: String,
 
     role: HostRole,
 
-    unit: &'static str,
+    unit: String,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    node: Option<NodeId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) node: Option<NodeId>,
 
-    packages: Vec<&'static str>,
+    packages: Vec<String>,
 
     restarted: bool,
 }
@@ -354,9 +355,9 @@ async fn apply(request: Request, output: Output) -> Result<Installed> {
     Ok(Installed {
         version: release.version,
         role,
-        unit: name,
+        unit: name.to_owned(),
         node,
-        packages,
+        packages: packages.into_iter().map(str::to_owned).collect(),
         restarted,
     })
 }

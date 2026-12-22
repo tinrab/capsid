@@ -3,12 +3,13 @@ use std::{
     path::Path,
 };
 
+use capsid_core::units::KIB;
 use capsid_error::{Error, Result};
 use capsid_model::Validate;
 use capsid_protocol::read_bounded;
 use serde::de::DeserializeOwned;
 
-pub(crate) const MAX_DEFINITION_BYTES: u64 = 64 * 1024;
+pub(crate) const MAX_DEFINITION_BYTES: u64 = 64 * KIB;
 
 // Reads a definition in TOML whose parts are checked later.
 pub(crate) fn read_toml<T: DeserializeOwned>(path: &Path) -> Result<T> {

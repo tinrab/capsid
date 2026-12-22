@@ -26,7 +26,7 @@ use crate::{
 
 const CONFIG_VERSION: u32 = 1;
 
-const MAX_CONFIG_BYTES: u64 = 256 * 1024;
+const MAX_CONFIG_BYTES: u64 = 256 * KIB;
 
 const LOCAL: &str = "local";
 

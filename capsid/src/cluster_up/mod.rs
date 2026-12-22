@@ -22,7 +22,7 @@ use capsid_model::{
 };
 use clap::Args;
 use futures_util::future::{join_all, try_join_all};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tempfile::TempDir;
 use tokio::fs::File as AsyncFile;
 use zeroize::Zeroizing;
@@ -37,6 +37,7 @@ use crate::{
     },
     definition::read_text,
     install::{
+        Installed,
         layout::{OPT, RELEASES, SEAL_FILE},
         release,
         request::{Join, Request, Seal},
@@ -107,12 +108,6 @@ struct Report<'a> {
 
     // The operator's context is new or changed.
     context_changed: bool,
-}
-
-// What `capsid install --request` answers, as far as this program reads it.
-#[derive(Deserialize)]
-struct Installed {
-    node: Option<NodeId>,
 }
 
 // The hosts of a cluster file with their connections and what they answered,
@@ -214,7 +209,7 @@ impl<'a> Report<'a> {
 fn report(report: Report<'_>, output: Output) -> Result<ExitCode> {
     let cluster = report.cluster;
     output.show(&report, |out| {
-        plan::show(out, report.hosts)?;
+        plan::table(report.hosts).write(out)?;
         for name in &report.stranded.sandboxes {
             writeln!(out, "sandbox {name} sleeps in memory that the new Firecracker can't restore")?;
         }

@@ -237,7 +237,13 @@ async fn deploy(client: &Client, args: DeployArgs, output: Output) -> Result<Exi
     };
     let inspection: Inspection = client.post(route::WORKLOADS, &request).await?;
     if inspection.job_submission.is_some() {
-        return follow::submission(client, inspection, args.wait.or(follow::TIMEOUT), output).await;
+        return follow::submission(
+            client,
+            inspection,
+            args.wait.or(follow::SETTLE_TIMEOUT),
+            output,
+        )
+        .await;
     }
 
     settle(client, inspection, args.wait, output).await
@@ -249,7 +255,7 @@ async fn settle(
     wait: WaitArgs,
     output: Output,
 ) -> Result<ExitCode> {
-    let inspection = match wait.or(follow::TIMEOUT) {
+    let inspection = match wait.or(follow::SETTLE_TIMEOUT) {
         Some(timeout) => follow::service(client, inspection, timeout).await?,
         None => inspection,
     };
@@ -285,7 +291,7 @@ async fn workload(client: &Client, command: WorkloadCommand, output: Output) -> 
             let id = run
                 .or(inspection.workload.job)
                 .ok_or_else(|| Error::invalid("workload is a service, not a finite job"))?;
-            let timeout = timeout.or(follow::TIMEOUT);
+            let timeout = timeout.or(follow::SETTLE_TIMEOUT);
             let result = follow::job(client, inspection.workload.id, id, timeout, output).await?;
             display::job(&result, output)?;
             return Ok(follow::job_exit(&result, output));
@@ -303,7 +309,8 @@ async fn workload(client: &Client, command: WorkloadCommand, output: Output) -> 
             let inspection: Inspection = client
                 .post(&route::workload_retry(&target), &request)
                 .await?;
-            return follow::submission(client, inspection, wait.or(follow::TIMEOUT), output).await;
+            return follow::submission(client, inspection, wait.or(follow::SETTLE_TIMEOUT), output)
+                .await;
         }
         WorkloadCommand::Revisions(args) => {
             let revisions: Vec<RevisionInspection> =
@@ -385,7 +392,7 @@ async fn workload(client: &Client, command: WorkloadCommand, output: Output) -> 
             let mut inspection: Inspection = client
                 .post(&route::workload_remove(&target), &request)
                 .await?;
-            if let Some(timeout) = wait.or(follow::TIMEOUT) {
+            if let Some(timeout) = wait.or(follow::SETTLE_TIMEOUT) {
                 inspection = follow::removal(client, inspection, timeout).await?;
             }
 

@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{ErrorReport, poll_until, units::GIB};
+use capsid_core::{ErrorReport, named_enum, poll_until, units::GIB};
 use capsid_host::{
     effective_capabilities, find_executable,
     secret::{KeyDirectory, MEMORY},
@@ -90,12 +90,12 @@ fn failed<E: Into<Box<dyn Error + Send + Sync>>>(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CheckStatus {
-    Passed,
-
-    Failed,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum CheckStatus {
+        Passed = "passed",
+        Failed = "failed",
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]

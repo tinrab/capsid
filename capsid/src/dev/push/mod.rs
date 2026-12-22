@@ -9,7 +9,10 @@ use std::{
 };
 
 use capsid_client::Client;
-use capsid_core::files;
+use capsid_core::{
+    files,
+    units::{KIB, bytes_usize},
+};
 use capsid_error::{Error, Result};
 use capsid_host::{FileLock, try_lock_file};
 use capsid_model::{
@@ -39,7 +42,7 @@ pub(crate) const VERSION_FILE: &str = ".capsid-version";
 pub(crate) const GIT_DIRECTORY: &str = ".capsid-git";
 
 // The most of the version file that a push reads.
-const MARKS_BYTES: u64 = 64 * 1024;
+const MARKS_BYTES: u64 = 64 * KIB;
 
 // What a script's command takes before its paths: the shell, its options, the
 // script, and the script's name.
@@ -47,7 +50,7 @@ const SCRIPT_ARGUMENTS: usize = 4;
 
 // How many bytes of paths one command takes, so that it fits in a message to
 // the guest.
-const PATHS_BYTES: usize = 32 * 1024;
+const PATHS_BYTES: usize = bytes_usize(32 * KIB);
 
 // How often a push looks whether another one to the same box has ended.
 const LOCK_INTERVAL: Duration = Duration::from_millis(200);

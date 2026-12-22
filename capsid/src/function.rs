@@ -36,7 +36,7 @@ use crate::{
     output::{self, Output, Table, or_dash},
 };
 
-const COPY_WAIT: Duration = Duration::from_secs(2);
+const COPY_GRACE: Duration = Duration::from_secs(2);
 
 // Ends the sandbox of a shell whose client went away.
 const MAX_SHELL_MS: u64 = 8 * HOUR_MS;
@@ -558,7 +558,7 @@ async fn print_output(
         ..
     } = place;
     // The host copies the output a moment after the call ended.
-    let wait = output_to.map_or(Duration::ZERO, |_| COPY_WAIT);
+    let wait = output_to.map_or(Duration::ZERO, |_| COPY_GRACE);
     let log = Log {
         instance,
         attempt,

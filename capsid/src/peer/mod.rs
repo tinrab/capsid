@@ -7,7 +7,10 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::len_u64;
+use capsid_core::{
+    len_u64,
+    units::{KIB, MIB, bytes_usize},
+};
 use capsid_error::{Error, Result};
 use capsid_host::{Shutdown, with_deadline};
 use capsid_p2p::{
@@ -33,11 +36,11 @@ use crate::{
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-const MAX_PROFILE_BYTES: usize = 128 * 1024;
+const MAX_PROFILE_BYTES: usize = bytes_usize(128 * KIB);
 
-const MAX_REQUEST_BYTES: usize = 1024 * 1024;
+const MAX_REQUEST_BYTES: usize = bytes_usize(MIB);
 
-const MAX_PUBLISH_BYTES: usize = 64 * 1024;
+const MAX_PUBLISH_BYTES: usize = bytes_usize(64 * KIB);
 
 pub(crate) async fn profile(path: &Path) -> Result<Config> {
     serde_json::from_slice(&read(path, MAX_PROFILE_BYTES).await?)

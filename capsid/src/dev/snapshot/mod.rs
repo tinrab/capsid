@@ -47,6 +47,7 @@ struct Tree {
 // A file as the index last saw it: when its stamp is the same, its digest is
 // too.
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Seen {
     stamp: Stamp,
 
@@ -55,6 +56,7 @@ struct Seen {
 
 // What changes with a file's contents, without reading them.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Stamp {
     bytes: u64,
 
@@ -85,6 +87,7 @@ impl Stamp {
 }
 
 #[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Index {
     version: u32,
 

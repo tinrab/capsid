@@ -16,7 +16,7 @@ use crate::{
 };
 
 // A ledger move is done at once; its duration only bounds the record.
-const MOVE_DURATION: Duration = Duration::from_secs(1);
+const MOVE_TTL: Duration = Duration::from_secs(1);
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -234,7 +234,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
         Command::LedgerMove { ledger, request } => {
             let kind = Kind::LedgerMove { ledger };
-            create(client, kind, MOVE_DURATION, request, output).await?;
+            create(client, kind, MOVE_TTL, request, output).await?;
         }
         Command::LedgerReplica {
             ledger,

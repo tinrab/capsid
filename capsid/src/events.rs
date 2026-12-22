@@ -20,7 +20,7 @@ use crate::{
 };
 
 // How long one read of `--follow` waits for news; the daemon caps it.
-const FOLLOW_WAIT: Duration = Duration::from_secs(30);
+const FOLLOW_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Args)]
 pub(crate) struct EventsArgs {
@@ -51,7 +51,7 @@ pub(crate) async fn run(args: EventsArgs, client: &Client, output: Output) -> Re
     }
 
     loop {
-        let wait_ms = args.follow.then(|| millis(FOLLOW_WAIT));
+        let wait_ms = args.follow.then(|| millis(FOLLOW_TIMEOUT));
         let page: Page = client.get(&path(&args, after, wait_ms)).await?;
         if page.truncated {
             output.progress(format_args!(

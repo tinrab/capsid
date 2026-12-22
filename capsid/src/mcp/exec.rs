@@ -1,7 +1,10 @@
 use std::time::Duration;
 
 use capsid_client::Client;
-use capsid_core::len_u64;
+use capsid_core::{
+    len_u64,
+    units::{KIB, bytes_usize},
+};
 use capsid_error::{Error, Result};
 use capsid_host::net;
 use capsid_model::{Instance, RequestId, api::ExecSessionRequest};
@@ -26,7 +29,7 @@ pub(crate) const MAX_TIMEOUT: Duration = Duration::from_secs(600);
 const TERM_GRACE: Duration = Duration::from_secs(10);
 
 // What a model gets of each stream: the end, where errors and results are.
-const KEPT_BYTES: usize = 64 * 1024;
+const KEPT_BYTES: usize = bytes_usize(64 * KIB);
 
 pub(crate) struct Command {
     pub(crate) argv: Vec<String>,

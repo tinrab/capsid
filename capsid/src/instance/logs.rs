@@ -244,7 +244,7 @@ pub(crate) async fn follow(
 
         // The controller hears of the end a moment after the worker.
         if page.bytes.is_empty() && started.elapsed() < FOLLOW_WAIT {
-            time::sleep(wait::INTERVAL).await;
+            time::sleep(wait::POLL_INTERVAL).await;
         }
     }
 }

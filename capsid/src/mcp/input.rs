@@ -1,3 +1,4 @@
+use capsid_core::named_enum;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -106,13 +107,13 @@ pub(crate) struct Read {
     pub(crate) length: Option<u64>,
 }
 
-#[derive(Clone, Copy, Default, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Encoding {
-    #[default]
-    Text,
-
-    Base64,
+named_enum! {
+    #[derive(Clone, Copy, Default, Deserialize, JsonSchema)]
+    pub(crate) enum Encoding {
+        #[default]
+        Text = "text",
+        Base64 = "base64",
+    }
 }
 
 #[derive(Deserialize, JsonSchema)]

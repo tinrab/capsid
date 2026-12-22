@@ -246,7 +246,7 @@ pub(crate) async fn prebuild(
     let inspection: WorkloadInspection = client
         .post(&route::workload_remove(&selector), &removal)
         .await?;
-    follow::removal(client, inspection, follow::TIMEOUT).await?;
+    follow::removal(client, inspection, follow::SETTLE_TIMEOUT).await?;
     for (record, _) in &older {
         discard(client, record).await?;
     }

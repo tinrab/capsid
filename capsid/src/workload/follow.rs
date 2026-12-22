@@ -11,7 +11,7 @@ use capsid_model::{
 
 use crate::{exit, instance, output::Output, wait, workload::display};
 
-pub(crate) const TIMEOUT: Duration = Duration::from_secs(300);
+pub(crate) const SETTLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub(crate) async fn submission(
     client: &Client,

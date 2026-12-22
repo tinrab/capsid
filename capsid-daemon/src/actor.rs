@@ -43,7 +43,7 @@ pub(crate) const SWEEP_INTERVAL: Duration = Duration::from_secs(1);
 
 // Requests that wait are answered before the next pass, unless they keep coming
 // for this long.
-const MAX_REQUEST_TIME: Duration = Duration::from_millis(250);
+const REQUESTS_TIMEOUT: Duration = Duration::from_millis(250);
 
 // How often the leader deletes records whose removal or work ended a day ago.
 pub(crate) const REAP_INTERVAL: Duration = Duration::from_secs(60);
@@ -172,7 +172,7 @@ impl Actor {
         for job in iter::once(first).chain(waiting.try_iter()) {
             job(self.core.context());
             self.core.store.act_for(Requester::controller());
-            if started.elapsed() >= MAX_REQUEST_TIME {
+            if started.elapsed() >= REQUESTS_TIMEOUT {
                 break;
             }
         }

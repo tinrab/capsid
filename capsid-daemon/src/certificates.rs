@@ -25,7 +25,7 @@ const MAX_RUNNING: usize = 4;
 // Let's Encrypt's 300 new orders in three hours for an account.
 const MAX_ORDERS_PER_HOUR: usize = 100;
 
-const HOUR: Duration = Duration::from_hours(1);
+const ORDER_LIMIT_INTERVAL: Duration = Duration::from_hours(1);
 
 // How often the leader brings certificates in line with the routes.
 const PLAN_INTERVAL: Duration = Duration::from_secs(2);
@@ -197,7 +197,7 @@ impl Certificates {
             return;
         };
 
-        let hour_ago = Instant::now().checked_sub(HOUR);
+        let hour_ago = Instant::now().checked_sub(ORDER_LIMIT_INTERVAL);
         while self
             .started
             .front()

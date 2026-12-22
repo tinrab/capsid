@@ -46,7 +46,7 @@ use crate::{
 };
 
 // How often a fanned-out run looks at its group.
-const POLL: Duration = Duration::from_secs(2);
+const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 // How long a finished run's output may take to be published.
 const OUTPUT_TIMEOUT: Duration = Duration::from_mins(2);
@@ -333,7 +333,7 @@ impl Downloader {
                     return Ok::<_, Error>(());
                 }
 
-                time::sleep(POLL).await;
+                time::sleep(POLL_INTERVAL).await;
             }
         })
         .await
@@ -542,7 +542,7 @@ async fn fan_out(
                         waiting = true;
                     }
 
-                    time::sleep(POLL).await;
+                    time::sleep(POLL_INTERVAL).await;
                 }
                 Err(error) => return Err(error.into()),
             }
@@ -621,7 +621,7 @@ async fn follow(
         }
 
         tokio::select! {
-            () = time::sleep(POLL) => {}
+            () = time::sleep(POLL_INTERVAL) => {}
             _ = interrupts.recv() => {
                 if cancel(client, group).await? {
                     output.progress(format_args!("cancelling {group}"));

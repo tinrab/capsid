@@ -21,7 +21,7 @@ use crate::{
     wait,
 };
 
-const TIMEOUT: Duration = Duration::from_secs(200);
+const VOLUME_TIMEOUT: Duration = Duration::from_secs(200);
 
 #[derive(Args)]
 pub(crate) struct CreateArgs {
@@ -198,7 +198,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 request_id: request.announce("volume removal", output),
             };
             let volume: Volume = client.post(&path, &request).await?;
-            let volume = settle(client, volume, Goal::Removed, wait.or(TIMEOUT)).await?;
+            let volume = settle(client, volume, Goal::Removed, wait.or(VOLUME_TIMEOUT)).await?;
             output.line(&volume, &volume.spec.name)?;
         }
         Command::Move {
@@ -260,7 +260,7 @@ async fn create(client: &Client, args: CreateArgs, output: Output) -> Result<()>
         backups,
     };
     let volume: Volume = client.post(route::VOLUMES, &request).await?;
-    let volume = settle(client, volume, Goal::Ready, args.wait.or(TIMEOUT)).await?;
+    let volume = settle(client, volume, Goal::Ready, args.wait.or(VOLUME_TIMEOUT)).await?;
     output.line(&volume, &volume.spec.name)?;
     Ok(())
 }
@@ -302,7 +302,7 @@ async fn replace(
 ) -> Result<()> {
     let old: Inspection = client.get(&route::volume(target)).await?;
     let new: Volume = client.post(path, request).await?;
-    let wait = wait.or(TIMEOUT);
+    let wait = wait.or(VOLUME_TIMEOUT);
     let new = settle(client, new, Goal::Ready, wait).await?;
     // Nothing deletes what went with its worker.
     if old.volume.state != State::Lost {
@@ -340,7 +340,7 @@ async fn run_backup(command: BackupCommand, client: &Client, output: Output) -> 
             let mut backup: Backup = client
                 .post(&route::volume_backups(&volume), &request)
                 .await?;
-            if let Some(timeout) = wait.or(TIMEOUT) {
+            if let Some(timeout) = wait.or(VOLUME_TIMEOUT) {
                 backup = taken(client, &backup, timeout).await?;
             }
 

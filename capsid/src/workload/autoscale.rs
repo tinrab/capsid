@@ -6,6 +6,7 @@ use std::{
 };
 
 use capsid_client::Client;
+use capsid_core::units::KIB;
 use capsid_error::{Error, Result};
 use capsid_model::{
     Selector,
@@ -25,7 +26,7 @@ use crate::{
     output::Output,
 };
 
-const MAX_QUEUE_BYTES: u64 = 256 * 1024;
+const MAX_QUEUE_BYTES: u64 = 256 * KIB;
 
 const STDIN: &str = "-";
 

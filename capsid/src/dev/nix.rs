@@ -38,7 +38,7 @@ const DEFAULT_KEY: &str = "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFG
 // project environments are built in.
 const STORE_DATASET: &str = "nix-store";
 
-const MAX_CLOSURE: usize = 16 * 1024;
+const MAX_CLOSURE: usize = 16_384;
 
 // How many `.narinfo` files are fetched at once.
 const FETCHES: usize = 16;

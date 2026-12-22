@@ -51,7 +51,7 @@ const START_TIMEOUT: Duration = Duration::from_secs(90);
 
 const STOP_TIMEOUT: Duration = Duration::from_secs(30);
 
-const POLL: Duration = Duration::from_millis(200);
+const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 // Runs an image on this machine, in a Firecracker VM unless the run asks for
 // another runtime. A daemon of its own serves the run from a state directory
@@ -294,7 +294,7 @@ impl Daemon {
                 )));
             }
 
-            time::sleep(POLL).await;
+            time::sleep(POLL_INTERVAL).await;
         }
     }
 
@@ -308,7 +308,7 @@ impl Daemon {
                 break;
             }
 
-            time::sleep(POLL).await;
+            time::sleep(POLL_INTERVAL).await;
         }
         Ok(())
     }

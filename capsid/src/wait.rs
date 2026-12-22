@@ -10,13 +10,13 @@ use capsid_model::{
 use serde::de::DeserializeOwned;
 use tokio::time::{Instant, sleep};
 
-pub(crate) const INTERVAL: Duration = Duration::from_millis(100);
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
-const SETTLE: Duration = Duration::from_millis(50);
+const SETTLE_DELAY: Duration = Duration::from_millis(50);
 
 // A record that a probe reads can also change without an event, such as the
 // progress of a checkpoint, and is looked at again after this long.
-const EVENT_WAIT: Duration = Duration::from_secs(1);
+const EVENT_TIMEOUT: Duration = Duration::from_secs(1);
 
 // The position in the daemon's events after which a probe looked.
 struct Cursor<'a> {
@@ -78,9 +78,9 @@ pub(crate) async fn poll_changes<T>(
             return Ok(None);
         }
 
-        cursor.read(EVENT_WAIT.min(remaining)).await?;
+        cursor.read(EVENT_TIMEOUT.min(remaining)).await?;
         // Events come in groups, and one look covers them.
-        sleep(SETTLE.min(remaining)).await;
+        sleep(SETTLE_DELAY.min(remaining)).await;
     }
 }
 
@@ -103,7 +103,7 @@ pub(crate) async fn poll<T>(
             return Ok(None);
         }
 
-        sleep(INTERVAL.min(remaining)).await;
+        sleep(POLL_INTERVAL.min(remaining)).await;
     }
 }
 

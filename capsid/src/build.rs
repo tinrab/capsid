@@ -25,7 +25,7 @@ const OUTPUT: &str = "/out/image.tar";
 
 // The sandbox stops after this long, so a build whose client went away
 // doesn't hold its room.
-const BUILD_LIFETIME: Duration = Duration::from_hours(1);
+const BUILD_TIMEOUT: Duration = Duration::from_hours(1);
 
 #[derive(Args)]
 pub(crate) struct BuildArgs {
@@ -102,7 +102,7 @@ pub(crate) async fn run(mut args: BuildArgs, client: &Client, output: Output) ->
         target: CONTEXT.to_owned(),
     }];
     launch.egress = egress;
-    launch.lifetime_ms = Some(millis(BUILD_LIFETIME));
+    launch.lifetime_ms = Some(millis(BUILD_TIMEOUT));
     launch.runtime = Runtime::Firecracker;
     launch.resources = Resources {
         vcpus: args.cpus,

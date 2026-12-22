@@ -28,7 +28,7 @@ use crate::{
 const STATUS_INTERVAL: Duration = Duration::from_millis(50);
 
 // The daemon holds a status request this long while the command runs.
-const STATUS_WAIT: Duration = Duration::from_secs(5);
+const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Args)]
 pub(crate) struct ExecArgs {
@@ -322,7 +322,7 @@ pub(crate) async fn finish(
     request: RequestId,
     output: Output,
 ) -> Result<ExitCode> {
-    let status = status.with("wait_ms", millis(STATUS_WAIT)).into_path();
+    let status = status.with("wait_ms", millis(STATUS_TIMEOUT)).into_path();
     let mut observed = wait::Observed::new(client, status, first);
     let mut asked = Instant::now();
     loop {
