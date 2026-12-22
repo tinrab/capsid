@@ -8,7 +8,7 @@ import { test } from 'node:test';
 
 import { connect } from '../src/connect.ts';
 
-test('credentials that name the route to the API reach it with their token', async () => {
+test('test_credentials_that_name_the_route_to_the_api_reach_it_with_their_token', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'capsid-connect-'));
   const seen: http.IncomingHttpHeaders[] = [];
   const paths: string[] = [];

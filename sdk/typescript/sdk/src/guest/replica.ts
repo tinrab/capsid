@@ -80,22 +80,28 @@ class Lock {
 }
 
 // The holder's appends, inside `Replica.writing`. Each starts right after the
-// last entry the state applied, so an append that a newer holder fenced
-// fails rather than landing twice.
+// last entry the state applied, or after the writer's own append before it,
+// so an append that a newer holder fenced fails rather than landing twice.
 export class ReplicaWriter {
   private readonly replica: Replica;
 
-  constructor(replica: Replica) {
+  // Where the next append starts.
+  private next: number;
+
+  constructor(replica: Replica, next: number) {
     this.replica = replica;
+    this.next = next;
   }
 
   async append(entries: (Uint8Array | string)[], requestId?: string): Promise<Appended> {
     const replica = this.replica;
     try {
-      return await replica.ledger.append(entries, {
-        expectNext: (await replica.state.applied()) + 1,
+      const appended = await replica.ledger.append(entries, {
+        expectNext: this.next,
         requestId: requestId ?? randomUUID(),
       });
+      this.next = appended.end + 1;
+      return appended;
     } catch (error) {
       if (error instanceof Conflict) {
         replica.ledger.epoch = undefined;
@@ -192,8 +198,11 @@ export class Replica {
     while (!this.closed) {
       try {
         await work();
-      } catch {
+      } catch (error) {
         // The ledger moves, or the guest API restarts; the work starts over.
+        if (!this.closed) {
+          console.error(`capsid: the replica of ledger ${this.ledger.name} failed: ${error}`);
+        }
         await sleep(this.intervalMs);
       }
     }
@@ -372,7 +381,7 @@ export class Replica {
         await this.state.apply(page.entries);
       }
       try {
-        return await work(new ReplicaWriter(this));
+        return await work(new ReplicaWriter(this, (await this.state.applied()) + 1));
       } finally {
         this.moved();
       }

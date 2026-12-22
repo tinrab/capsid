@@ -1,67 +1,108 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import http from 'node:http';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { test } from 'node:test';
 
+import { NotFound } from '../src/errors.ts';
 import { operator } from '../src/guest/index.ts';
-import { Transport } from '../src/transport.ts';
+import { type Handler, json, served } from './server.ts';
 
-test('an operator reconciles the objects of its kind and writes what it asked for', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'capsid-operator-'));
-  const socket = join(directory, 'guest.sock');
-  const counter = { id: 'a', name: 'one', spec: { count: 3 }, revision: 4 };
+function counter(id: string) {
+  return { id, name: id, kind_name: 'counter', spec: { count: 3 }, revision: 4 };
+}
+
+// Answers the first ask for work with `objects`, and every later one once
+// `wait_ms` has passed, as the gateway does without news.
+function work(objects: unknown[], asked: Record<string, unknown>[]): Handler {
+  return async ({ body }, response) => {
+    const claim = JSON.parse(body.toString()) as { wait_ms: number };
+    asked.push(claim);
+    const first = asked.length === 1;
+    if (!first) {
+      await new Promise((resolve) => setTimeout(resolve, claim.wait_ms).unref());
+    }
+    json(response, 200, {
+      held: true,
+      objects: first ? objects : [],
+      next: 7,
+      more: false,
+      resync_every_ms: 600_000,
+    });
+  };
+}
+
+test('test_an_operator_reconciles_the_objects_of_its_kind_and_writes_what_it_asked_for', async () => {
   const asked: Record<string, unknown>[] = [];
   const written: [string, unknown][] = [];
   const stop = new AbortController();
-  const server = http.createServer(async (request, response) => {
-    const chunks: Buffer[] = [];
-    for await (const chunk of request) {
-      chunks.push(chunk as Buffer);
-    }
-    const body = JSON.parse(Buffer.concat(chunks).toString() || 'null');
-    let reply: unknown = counter;
-    if (request.url === '/v1/kinds/counter/work') {
-      asked.push(body);
-      reply = {
-        held: true,
-        objects: asked.length === 1 ? [counter] : [],
-        next: 7,
-        more: false,
-        resync_every_ms: 600_000,
-      };
-      if (asked.length > 1) {
-        await new Promise((resolve) => setTimeout(resolve, 20));
+  const answer = work([counter('a')], asked);
+  await served(
+    async (request, response) => {
+      if (request.url.pathname === '/v1/kinds/counter/work') {
+        return answer(request, response);
       }
-    } else {
-      written.push([request.url ?? '', body]);
+      written.push([request.url.pathname, JSON.parse(request.body.toString())]);
+      json(response, 200, counter('a'));
       if (written.length === 2) {
         stop.abort();
       }
-    }
-    response.setHeader('content-type', 'application/json');
-    response.end(JSON.stringify(reply));
-  });
-  await new Promise<void>((resolve) => server.listen(socket, resolve));
-  try {
-    await operator(
-      'counter',
-      (found, ctx) => {
-        assert.equal(found.removing_since, null);
-        ctx.finalize('counter');
-        ctx.status({ count: (found.spec as { count: number }).count });
-      },
-      { transport: new Transport({ socket, prefix: '/v1' }), signal: stop.signal },
-    );
-  } finally {
-    server.close();
-    await rm(directory, { recursive: true, force: true });
-  }
+    },
+    (transport) =>
+      operator(
+        'counter',
+        (found, ctx) => {
+          assert.equal(found.removing_since, null);
+          ctx.finalize('counter');
+          ctx.status({ count: (found.spec as { count: number }).count });
+        },
+        { transport, signal: stop.signal },
+      ),
+  );
   assert.deepEqual(written, [
     ['/v1/kinds/counter/objects/a/status', { status: { count: 3 }, if_revision: 4 }],
     ['/v1/kinds/counter/objects/a/finalizer', { name: 'counter', held: true }],
   ]);
   assert.equal(asked[0].all, true);
   assert.equal(asked[1].after, 7);
+});
+
+test('test_an_operator_with_more_objects_than_workers_asks_once_while_they_run', async () => {
+  const asked: Record<string, unknown>[] = [];
+  const ran: string[] = [];
+  const stop = new AbortController();
+  await served(work([counter('a'), counter('b'), counter('c')], asked), (transport) =>
+    operator(
+      'counter',
+      async (found) => {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        ran.push(found.id);
+        if (ran.length === 3) {
+          stop.abort();
+        }
+      },
+      { transport, workers: 1, signal: stop.signal },
+    ),
+  );
+  assert.deepEqual(ran, ['a', 'b', 'c']);
+  assert.equal(asked.length, 2);
+});
+
+test('test_an_operator_runs_again_after_its_reconcile_finds_something_missing', async (context) => {
+  const failures = context.mock.method(console, 'error', () => {});
+  let runs = 0;
+  const stop = new AbortController();
+  await served(work([counter('a')], []), (transport) =>
+    operator(
+      'counter',
+      () => {
+        runs += 1;
+        if (runs === 2) {
+          stop.abort();
+          return;
+        }
+        throw new NotFound('not_found', 'no such child');
+      },
+      { transport, signal: stop.signal },
+    ),
+  );
+  assert.equal(runs, 2);
+  assert.equal(failures.mock.callCount(), 1);
 });

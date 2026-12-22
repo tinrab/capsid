@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { CapsidError, failure, Internal, TimedOut } from './errors.ts';
+import { CapsidError, failure, Internal, NotFound, TimedOut } from './errors.ts';
 import type {
   Checkpoint as CheckpointRecord,
   Creation,
@@ -280,6 +280,18 @@ export class Files {
     return Buffer.concat(parts);
   }
 
+  // How long the file is, or 0 if there is none.
+  private async size(path: string): Promise<number> {
+    try {
+      return (await this.stat(path, true)).size;
+    } catch (error) {
+      if (error instanceof NotFound) {
+        return 0;
+      }
+      throw error;
+    }
+  }
+
   // Writes the file whole, or after its end with `append`.
   async write(
     path: string,
@@ -287,7 +299,7 @@ export class Files {
     options: { append?: boolean; mode?: number } = {},
   ): Promise<void> {
     const bytes = typeof data === 'string' ? Buffer.from(data) : Buffer.from(data);
-    let offset = options.append ? (await this.stat(path).catch(() => ({ size: 0 }))).size : 0;
+    let offset = options.append ? await this.size(path) : 0;
     let start = 0;
     do {
       const piece = bytes.subarray(start, start + MAX_DATA_BYTES);
@@ -536,28 +548,39 @@ export class Sandbox {
     return started.attach();
   }
 
-  // The output of the main process from `offset`, and where the next read
-  // starts.
-  async logs(offset = 0, wait = 0): Promise<{ text: string; next: number }> {
+  private async output(offset: number, wait: number): Promise<{ bytes: Buffer; next: number }> {
     const result = await this.transport.call<GuestResult>('GET', this.route('/logs'), {
       query: { offset, wait_ms: milliseconds(wait) },
     });
+    if (result.kind === 'error') {
+      throw failure(result.category, result.message);
+    }
     if (result.kind !== 'logs') {
       throw new Internal('internal', `logs answered ${result.kind}`);
     }
-    return { text: Buffer.from(result.bytes, 'base64').toString(), next: result.next_offset };
+    return { bytes: Buffer.from(result.bytes, 'base64'), next: result.next_offset };
+  }
+
+  // The output of the main process from `offset`, and where the next read
+  // starts.
+  async logs(offset = 0, wait = 0): Promise<{ text: string; next: number }> {
+    const { bytes, next } = await this.output(offset, wait);
+    return { text: bytes.toString(), next };
   }
 
   // The output of the main process as it comes, until it stops.
   async *follow(offset = 0): AsyncGenerator<string> {
+    // A character may be split over two pages.
+    const decoder = new TextDecoder();
     let next = offset;
     while (true) {
-      const page = await this.logs(next, 2);
-      if (page.text) {
-        yield page.text;
+      const page = await this.output(next, 2);
+      const text = decoder.decode(page.bytes, { stream: true });
+      if (text) {
+        yield text;
       }
       next = page.next;
-      if (!page.text && (await this.inspect()).observed.kind !== 'running') {
+      if (page.bytes.byteLength === 0 && (await this.inspect()).observed.kind !== 'running') {
         return;
       }
     }

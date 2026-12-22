@@ -1,8 +1,4 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import http from 'node:http';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { Busy, CapsidError } from '../src/errors.ts';
@@ -14,54 +10,16 @@ import {
   decodeFrames,
   encodeFrames,
 } from '../src/guest/index.ts';
-import { Transport } from '../src/transport.ts';
-
-type Handler = (
-  request: { method: string; url: URL; headers: http.IncomingHttpHeaders; body: Buffer },
-  response: http.ServerResponse,
-) => void;
-
-// Serves `handler` as the guest API on a Unix socket for the length of `run`.
-async function withGuest(handler: Handler, run: (transport: Transport) => Promise<void>) {
-  const directory = await mkdtemp(join(tmpdir(), 'capsid-guest-'));
-  const socket = join(directory, 'guest.sock');
-  const server = http.createServer(async (request, response) => {
-    const chunks: Buffer[] = [];
-    for await (const chunk of request) {
-      chunks.push(chunk as Buffer);
-    }
-    handler(
-      {
-        method: request.method ?? 'GET',
-        url: new URL(request.url ?? '/', 'http://capsid'),
-        headers: request.headers,
-        body: Buffer.concat(chunks),
-      },
-      response,
-    );
-  });
-  await new Promise<void>((resolve) => server.listen(socket, resolve));
-  try {
-    await run(new Transport({ socket, prefix: '/v1' }));
-  } finally {
-    server.close();
-    await rm(directory, { recursive: true, force: true });
-  }
-}
-
-function json(response: http.ServerResponse, status: number, value: unknown) {
-  response.writeHead(status, { 'content-type': 'application/json' });
-  response.end(JSON.stringify(value));
-}
+import { json, served } from './server.ts';
 
 const WRITER = { kind: 'attempt', instance: 'i', attempt: 'a' } as const;
 
-test('a ledger keeps its claim, retries a busy write under its request ID, and reads frames', async () => {
+test('test_a_ledger_keeps_its_claim_retries_a_busy_write_and_reads_frames', async () => {
   const entries: Buffer[] = [];
   const requests: string[] = [];
   let epoch = 1;
   let busy = 1;
-  await withGuest(
+  await served(
     ({ method, url, headers, body }, response) => {
       const route = `${method} ${url.pathname}`;
       if (route === 'POST /v1/ledgers/tasks/claim') {
@@ -138,9 +96,9 @@ test('a ledger keeps its claim, retries a busy write under its request ID, and r
   );
 });
 
-test('a bucket puts with its conditions and lists a page at a time', async () => {
+test('test_a_bucket_puts_with_its_conditions_and_lists_a_page_at_a_time', async () => {
   const objects = new Map<string, Buffer>();
-  await withGuest(
+  await served(
     ({ method, url, headers, body }, response) => {
       const key = url.searchParams.get('key') ?? '';
       const record = (name: string) => ({

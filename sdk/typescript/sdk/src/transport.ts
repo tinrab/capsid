@@ -15,6 +15,8 @@ export interface Request {
   raw?: Uint8Array;
   headers?: Record<string, string>;
   timeoutMs?: number;
+  // Gives the request up once aborted.
+  signal?: AbortSignal;
 }
 
 export interface Reply {
@@ -123,7 +125,7 @@ export class Transport {
     }
     const { module, options } = this.options(method, this.path(route, request.query), headers);
     return new Promise((resolve, reject) => {
-      const sent = module.request(options, resolve);
+      const sent = module.request({ ...options, signal: request.signal }, resolve);
       sent.setTimeout(request.timeoutMs ?? DEFAULT_TIMEOUT_MS, () =>
         sent.destroy(new Error(`no answer to ${method} ${route} in time`)),
       );

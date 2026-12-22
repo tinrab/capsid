@@ -93,6 +93,23 @@ describe('Replica against fake ledgers', () => {
     }
   });
 
+  test('test_a_holder_appends_twice_before_its_state_applies_the_first', async () => {
+    const ledgers = new FakeLedgers(['kv']);
+    const holder = await start(ledgers, 'a');
+    try {
+      await until(() => holder.holding);
+      const end = await holder.writing(async (writer) => {
+        await writer.append([put('x', '1')]);
+        return (await writer.append([put('y', '2')])).end;
+      });
+      await holder.waitFor(end);
+      assert.deepEqual(items(holder), { x: '1', y: '2' });
+      assert.equal(holder.holding, true);
+    } finally {
+      await holder.close();
+    }
+  });
+
   test('test_a_snapshot_trims_the_ledger_and_an_empty_replica_starts_from_it', async () => {
     const ledgers = new FakeLedgers(['kv']);
     const holder = await start(ledgers, 'a', { snapshotEvery: 5 });

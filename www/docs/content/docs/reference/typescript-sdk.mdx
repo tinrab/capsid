@@ -87,7 +87,7 @@ await sandbox.remove();
 
 `exec` takes `input`, written to standard input which then ends; `env`, `workdir`, and `user`; `tty`, a terminal's `rows` and `columns`; and `timeout` in seconds, after which the command gets SIGTERM and `exec` throws `TimedOut`.
 A command keeps running when the caller detaches or its connection drops.
-Files move in pieces of 1 MiB, each a request of its own, so `write` with `append` stats the file first.
+Files move in pieces of 1 MiB, each a request of its own, so `write` with `append` stats the file first, or what a link leads to.
 
 A `Session` speaks the `capsid-exec-v1` protocol over one connection: `write(data)`, `end()`, `resize(size)`, and `signal(number)` go to the command, and `events()` yields its output as `{ stderr, bytes }` and returns how it exited.
 
@@ -191,7 +191,7 @@ try {
 }
 ```
 
-`replica.writing(async (writer) => ...)` runs a function as the holder, caught up, so `writer.append(entries)` appends right after the state's last entry.
+`replica.writing(async (writer) => ...)` runs a function as the holder, caught up, so `writer.append(entries)` appends right after the state's last entry, or after the writer's own append before it.
 `start()` releases the claim and exits on SIGTERM; `close()` releases it and stops.
 
 `operator(kind, reconcile, options)` reconciles the objects of a kind whose `workload` names this sandbox's workload, as [Run an operator in a sandbox](/docs/guides/run-an-operator-in-a-sandbox) describes, with up to `workers` objects at once, 8 by default, until `signal` aborts.
