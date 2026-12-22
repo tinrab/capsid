@@ -5,7 +5,8 @@ mod steps;
 
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    FunctionId,
+    FunctionId, ProjectId,
+    event::{Detail, Kind as EventKind},
     function::{Function, Revision, State},
     time::UnixMillis,
 };
@@ -32,6 +33,49 @@ named::named!(Function {
     resource: Function,
     table: "functions"
 });
+
+impl events::Evented for Function {
+    const KIND: EventKind = EventKind::Function;
+
+    fn project(&self) -> ProjectId {
+        self.project
+    }
+
+    fn object(&self) -> String {
+        self.id.to_string()
+    }
+
+    fn name(&self) -> Option<String> {
+        Some(self.name.to_string())
+    }
+
+    fn state(&self) -> String {
+        self.state.to_string()
+    }
+
+    fn details(before: Option<&Self>, after: &Self) -> Vec<Detail> {
+        let mut details = Vec::new();
+        if before.is_none_or(|before| before.revision != after.revision) {
+            details.push(Detail::Deployed {
+                revision: after.revision,
+            });
+        }
+
+        let sandboxes = |function: &Self| (function.warm, function.max_sandboxes);
+        if before.is_none_or(|before| sandboxes(before) != sandboxes(after)) {
+            details.push(Detail::Sandboxes {
+                warm: after.warm,
+                max: after.max_sandboxes,
+            });
+        }
+
+        details.extend(events::new_reason(
+            before.and_then(|before| before.blocked.as_ref()),
+            after.blocked.as_ref(),
+        ));
+        details
+    }
+}
 
 fn find(connection: &Connection, id: FunctionId) -> Result<Function> {
     named::find_id::<Function>(connection, &id)

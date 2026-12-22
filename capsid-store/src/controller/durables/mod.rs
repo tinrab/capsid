@@ -12,7 +12,7 @@ use capsid_model::{
         self, Activity, Backing, ClassSpec, ClassState, Durable, DurableClass, Idle, Inspection,
         KeyAlarm, KeySize, MAX_DURABLES_PER_CLASS, Shard, State,
     },
-    event::Detail,
+    event::{Detail, Kind as EventKind},
     private_network::Seat,
     profile::Ceiling,
     project::Limit,
@@ -147,6 +147,36 @@ named::named!(DurableClass {
     resource: Durable,
     table: "durable_classes"
 });
+
+impl events::Evented for Durable {
+    const KIND: EventKind = EventKind::Durable;
+
+    fn project(&self) -> ProjectId {
+        self.project
+    }
+
+    fn object(&self) -> String {
+        self.id.to_string()
+    }
+
+    fn name(&self) -> Option<String> {
+        Some(self.key.clone())
+    }
+
+    fn state(&self) -> String {
+        self.state.to_string()
+    }
+
+    fn details(before: Option<&Self>, after: &Self) -> Vec<Detail> {
+        let mut details = Vec::new();
+        if let Some(instance) = after.instance
+            && before.and_then(|before| before.instance) != Some(instance)
+        {
+            details.push(Detail::Instance { instance });
+        }
+        details
+    }
+}
 
 fn save_class(connection: &Connection, class: &DurableClass) -> Result<()> {
     let live = class.state != ClassState::Removed;

@@ -9,6 +9,7 @@ use capsid_model::{
     ObservedState, Operation, OperationId, OperationKind, OperationState, ProjectId, RequestId,
     RunSpec, StartupStage, Validate,
     api::Creation,
+    event::{Detail, Kind as EventKind},
     execution::HISTORY_CAPACITY,
     logs::{LogStream, RetainedLog},
     restart::{self, Origin, Phase, Policy},
@@ -129,6 +130,67 @@ named::named!(Instance {
     resource: Instance,
     table: "instances"
 });
+
+impl events::Evented for Instance {
+    const KIND: EventKind = EventKind::Instance;
+
+    fn project(&self) -> ProjectId {
+        self.project
+    }
+
+    fn object(&self) -> String {
+        self.id.to_string()
+    }
+
+    fn name(&self) -> Option<String> {
+        Some(self.spec.name.to_string())
+    }
+
+    fn state(&self) -> String {
+        self.observed.kind().to_string()
+    }
+
+    fn details(before: Option<&Self>, after: &Self) -> Vec<Detail> {
+        let mut details = Vec::new();
+        if before.is_none_or(|before| before.worker != after.worker) {
+            details.push(Detail::Worker {
+                worker: after.worker,
+            });
+        }
+
+        if before.is_some_and(|before| before.attempt != after.attempt) {
+            details.push(Detail::Attempt {
+                attempt: after.attempt,
+            });
+        }
+
+        if let Some(save) = after.saves.latest
+            && after.saves.restored == Some(save.checkpoint)
+            && before.is_some_and(|before| before.saves.restored != after.saves.restored)
+        {
+            details.push(Detail::Restored {
+                taken_at: save.taken_at,
+            });
+        }
+
+        // How the application ended, once, when the instance stops or fails.
+        if before.is_none_or(|before| before.observed != after.observed) {
+            let reason = match &after.observed {
+                ObservedState::Stopped {
+                    outcome: Some(outcome),
+                } => Some(format!("ended with {outcome}")),
+                ObservedState::Failed { stage, reason, .. } => {
+                    Some(format!("{stage} failed: {reason}"))
+                }
+                _ => None,
+            };
+            if let Some(reason) = reason {
+                details.push(Detail::Reason { reason });
+            }
+        }
+        details
+    }
+}
 
 fn live_name(instance: &Instance) -> Option<&str> {
     (instance.observed != ObservedState::Removed && instance.replaced_by.is_none())

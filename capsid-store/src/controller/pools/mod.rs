@@ -5,6 +5,7 @@ mod members;
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
     PoolId, ProjectId, RequestId,
+    event::{Detail, Kind as EventKind},
     pool::{self, Pool, State},
     time::UnixMillis,
 };
@@ -44,6 +45,41 @@ named::named!(Pool {
     resource: Pool,
     table: "sandbox_pools"
 });
+
+impl events::Evented for Pool {
+    const KIND: EventKind = EventKind::Pool;
+
+    fn project(&self) -> ProjectId {
+        self.project
+    }
+
+    fn object(&self) -> String {
+        self.id.to_string()
+    }
+
+    fn name(&self) -> Option<String> {
+        Some(self.spec.name.to_string())
+    }
+
+    fn state(&self) -> String {
+        self.state.to_string()
+    }
+
+    fn details(before: Option<&Self>, after: &Self) -> Vec<Detail> {
+        let mut details = Vec::new();
+        if before.is_none_or(|before| before.revision != after.revision) {
+            details.push(Detail::Deployed {
+                revision: after.revision,
+            });
+        }
+
+        details.extend(events::new_reason(
+            before.and_then(|before| before.blocked.as_ref()),
+            after.blocked.as_ref(),
+        ));
+        details
+    }
+}
 
 const HAS_WAITING_CLAIMS: &str = "
     SELECT EXISTS(

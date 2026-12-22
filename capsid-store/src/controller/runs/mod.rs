@@ -7,6 +7,7 @@ use capsid_model::{
     ProjectId, RequestId, RunSpec, StartupStage,
     access::Principal,
     api::Creation,
+    event::{Detail, Kind as EventKind},
     execution::{ACTIVE_CAPACITY, KEPT_CAPACITY},
     restart::Control,
     run::{self, RunIntent, RunSource, RunStage},
@@ -60,6 +61,62 @@ const LIST_RUN_INTENTS: &str = concat!(
 
 const INSTANCE_NAME_TAKEN: &str =
     "SELECT EXISTS(SELECT 1 FROM instances WHERE name = ?1 AND project = ?2)";
+
+impl events::Evented for RunIntent {
+    const KIND: EventKind = EventKind::Run;
+
+    fn project(&self) -> ProjectId {
+        self.project
+    }
+
+    fn object(&self) -> String {
+        self.request_id.to_string()
+    }
+
+    fn name(&self) -> Option<String> {
+        Some(self.run.name.to_string())
+    }
+
+    fn state(&self) -> String {
+        self.state.kind().to_string()
+    }
+
+    fn details(before: Option<&Self>, after: &Self) -> Vec<Detail> {
+        let mut details = Vec::new();
+        match &after.state {
+            run::State::Pending { stage, blocked } => {
+                let (old_stage, old_reason) = match before.map(|before| &before.state) {
+                    Some(run::State::Pending { stage, blocked }) => (
+                        Some(*stage),
+                        blocked.as_ref().map(|blocked| blocked.reason.as_str()),
+                    ),
+                    _ => (None, None),
+                };
+                if old_stage != Some(*stage) {
+                    details.push(Detail::Stage { stage: *stage });
+                }
+
+                if let Some(blocked) = blocked
+                    && old_reason != Some(blocked.reason.as_str())
+                {
+                    details.push(Detail::Reason {
+                        reason: blocked.reason.clone(),
+                    });
+                }
+            }
+            // A settled run's details are news only when it settles.
+            _ if before.is_some_and(|before| before.state() == after.state()) => {}
+            run::State::Created { instance } => details.push(Detail::Instance {
+                instance: *instance,
+            }),
+            run::State::Failed { reason } => details.push(Detail::Reason {
+                reason: reason.clone(),
+            }),
+            run::State::Cancelled => {}
+        }
+        details
+    }
+}
 
 pub struct NewInstance<'a> {
     pub request: RequestId,

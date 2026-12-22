@@ -23,8 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{
-        ControllerStore,
-        events::{self, Evented},
+        ControllerStore, events,
         instances::{self, update_instance},
         ledgers,
     },
@@ -76,7 +75,7 @@ struct Receipt {
     fault: Fault,
 }
 
-impl Evented for Fault {
+impl events::Evented for Fault {
     const KIND: EventKind = EventKind::Fault;
 
     fn project(&self) -> ProjectId {

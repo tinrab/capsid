@@ -1,6 +1,7 @@
 use capsid_database::{Result, records};
 use capsid_model::{
     ProjectId,
+    event::{Detail, Kind as EventKind},
     project::{Overrun, Project, Transition},
     time::UnixMillis,
 };
@@ -23,14 +24,14 @@ const MARK: &str = "
     DO UPDATE SET period = excluded.period, percent = excluded.percent";
 
 // Something that a project's budgets did.
-pub(crate) struct Notice {
-    pub project: ProjectId,
+struct Notice {
+    project: ProjectId,
 
-    pub name: String,
+    name: String,
 
-    pub state: String,
+    state: String,
 
-    pub reason: Option<String>,
+    reason: Option<String>,
 }
 
 impl Notice {
@@ -41,6 +42,36 @@ impl Notice {
             state: state.into(),
             reason,
         }
+    }
+}
+
+impl events::Evented for Notice {
+    const KIND: EventKind = EventKind::Budget;
+
+    fn project(&self) -> ProjectId {
+        self.project
+    }
+
+    fn object(&self) -> String {
+        self.project.to_string()
+    }
+
+    fn name(&self) -> Option<String> {
+        Some(self.name.clone())
+    }
+
+    fn state(&self) -> String {
+        self.state.clone()
+    }
+
+    fn details(_before: Option<&Self>, after: &Self) -> Vec<Detail> {
+        after
+            .reason
+            .iter()
+            .map(|reason| Detail::Reason {
+                reason: reason.clone(),
+            })
+            .collect()
     }
 }
 

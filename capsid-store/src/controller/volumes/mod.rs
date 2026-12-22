@@ -12,6 +12,7 @@ use capsid_core::units::mib;
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
     CheckpointId, Name, NodeId, ProjectId, Runtime, VolumeId, VolumeMount, VolumeMountRequest,
+    event::{Detail, Kind as EventKind},
     time::UnixMillis,
     volume::{Purpose, Source, State, Volume},
 };
@@ -39,6 +40,36 @@ named::named!(Volume {
     resource: Volume,
     table: "volumes"
 });
+
+impl events::Evented for Volume {
+    const KIND: EventKind = EventKind::Volume;
+
+    fn project(&self) -> ProjectId {
+        self.project
+    }
+
+    fn object(&self) -> String {
+        self.id.to_string()
+    }
+
+    fn name(&self) -> Option<String> {
+        Some(self.spec.name.to_string())
+    }
+
+    fn state(&self) -> String {
+        self.state.kind().to_string()
+    }
+
+    fn details(before: Option<&Self>, after: &Self) -> Vec<Detail> {
+        let mut details = Vec::new();
+        if before.is_none_or(|before| before.worker != after.worker) {
+            details.push(Detail::Worker {
+                worker: after.worker,
+            });
+        }
+        details
+    }
+}
 
 pub(crate) fn find(connection: &Connection, id: VolumeId) -> Result<Volume> {
     named::find_id::<Volume>(connection, &id)

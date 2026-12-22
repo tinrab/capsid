@@ -14,7 +14,6 @@ use capsid_model::{
 use rusqlite::{Connection, params};
 
 pub use budgets::Enforced;
-pub(crate) use budgets::Notice;
 pub use quota::Spent;
 
 use crate::{

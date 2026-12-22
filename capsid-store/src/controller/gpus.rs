@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 
 use capsid_database::{Result, records};
 use capsid_model::{
-    DesiredState, Instance, NodeId,
+    DesiredState, Instance, NodeId, ProjectId,
+    event::{Detail, Kind as EventKind},
     gpu::{Gpu, Kind, State},
     time::UnixMillis,
 };
@@ -29,11 +30,48 @@ const OBSERVE: &str = "INSERT OR REPLACE INTO gpu_states (node, uuid, record) VA
 // What the last report said about a GPU.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Observed {
-    pub(crate) uuid: String,
-    pub(crate) node: NodeId,
-    pub(crate) kind: Kind,
-    pub(crate) state: State,
+struct Observed {
+    uuid: String,
+    node: NodeId,
+    kind: Kind,
+    state: State,
+}
+
+// GPUs belong to the operator, whose project is the default one.
+impl events::Evented for Observed {
+    const KIND: EventKind = EventKind::Gpu;
+
+    fn project(&self) -> ProjectId {
+        ProjectId::DEFAULT
+    }
+
+    fn object(&self) -> String {
+        self.uuid.clone()
+    }
+
+    fn name(&self) -> Option<String> {
+        Some(self.kind.to_string())
+    }
+
+    fn state(&self) -> String {
+        self.state.kind().to_string()
+    }
+
+    fn details(before: Option<&Self>, after: &Self) -> Vec<Detail> {
+        let mut details = Vec::new();
+        if before.is_none() {
+            details.push(Detail::Worker { worker: after.node });
+        }
+
+        if let Some(reason) = after.state.reason()
+            && before.and_then(|before| before.state.reason()) != Some(reason)
+        {
+            details.push(Detail::Reason {
+                reason: reason.to_owned(),
+            });
+        }
+        details
+    }
 }
 
 // Whether an owner starts another instance in the place of this one. A job or

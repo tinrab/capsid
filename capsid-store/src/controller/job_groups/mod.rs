@@ -9,7 +9,8 @@ use capsid_database::{
     target::Target,
 };
 use capsid_model::{
-    Instance, JobGroupId, JobRunId, ObservedState, RequestId, WorkloadId,
+    Instance, JobGroupId, JobRunId, ObservedState, ProjectId, RequestId, WorkloadId,
+    event::{Detail, Kind as EventKind},
     job::{
         self,
         group::{self, Group, State},
@@ -164,6 +165,30 @@ named::named!(Group {
     resource: JobGroup,
     table: "job_groups"
 });
+
+impl events::Evented for Group {
+    const KIND: EventKind = EventKind::JobGroup;
+
+    fn project(&self) -> ProjectId {
+        self.project
+    }
+
+    fn object(&self) -> String {
+        self.id.to_string()
+    }
+
+    fn name(&self) -> Option<String> {
+        Some(self.spec.name.to_string())
+    }
+
+    fn state(&self) -> String {
+        self.state.to_string()
+    }
+
+    fn details(_before: Option<&Self>, _after: &Self) -> Vec<Detail> {
+        Vec::new()
+    }
+}
 
 fn insert_receipt(
     connection: &Connection,

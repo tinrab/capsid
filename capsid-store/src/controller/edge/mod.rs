@@ -13,6 +13,7 @@ use capsid_model::{
         self, Access, ApiKey, Destination, Exposed, Hosts, KeySource, LOCAL_DOMAIN, Route,
         RouteSpec, Table, TableKey, TableRoute, Target, Traffic,
     },
+    event::{Detail, Kind as EventKind},
     function::Function,
     private_network::{Canary, Endpoint},
     profile::Terms,
@@ -28,7 +29,7 @@ use crate::{
     controller::{
         ControllerStore, certificates,
         durables::shard_routes,
-        events::{self, Routed},
+        events,
         functions::find_callable,
         measures::{self, Counted, Counter},
         metering::{self, Ledger, Owner, prices},
@@ -239,6 +240,53 @@ fn host(
         }));
     }
     Ok(host)
+}
+
+// A route, or what is left of one that was removed.
+struct Routed<'a> {
+    route: &'a Route,
+
+    removed: bool,
+}
+
+impl events::Evented for Routed<'_> {
+    const KIND: EventKind = EventKind::Route;
+
+    fn project(&self) -> ProjectId {
+        self.route.project
+    }
+
+    fn object(&self) -> String {
+        self.route.id.to_string()
+    }
+
+    fn name(&self) -> Option<String> {
+        Some(self.route.name.to_string())
+    }
+
+    // Who may call is what matters most about it.
+    fn state(&self) -> String {
+        if self.removed {
+            events::REMOVED.to_owned()
+        } else {
+            self.route.spec.access.to_string()
+        }
+    }
+
+    fn details(before: Option<&Self>, after: &Self) -> Vec<Detail> {
+        let place = |routed: &Self| {
+            let route = routed.route;
+            (
+                format!("{}{}", route.host, route.spec.path),
+                route.spec.target.to_string(),
+            )
+        };
+        let (address, target) = place(after);
+        if before.is_some_and(|before| place(before) == (address.clone(), target.clone())) {
+            return Vec::new();
+        }
+        vec![Detail::Route { address, target }]
+    }
 }
 
 // The ready replicas of a service, and the part of them that an update tries.
