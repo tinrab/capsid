@@ -125,8 +125,6 @@ impl Validate for Policy {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PolicyRequest {
-    pub request_id: RequestId,
-
     pub policy: Option<Policy>,
 }
 

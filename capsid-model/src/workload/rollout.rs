@@ -356,7 +356,5 @@ pub struct PromoteRequest {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TrafficRequest {
-    pub request_id: RequestId,
-
     pub percent: u8,
 }

@@ -145,9 +145,6 @@ pub(crate) enum BackupCommand {
 
         #[arg(long, required_unless_present = "schedule")]
         off: bool,
-
-        #[command(flatten)]
-        request: RequestArgs,
     },
 }
 
@@ -364,10 +361,8 @@ async fn run_backup(command: BackupCommand, client: &Client, output: Output) -> 
             schedule,
             keep,
             off: _,
-            request,
         } => {
             let request = PolicyRequest {
-                request_id: request.announce("backup schedule", output),
                 policy: policy(schedule, keep)?,
             };
             let updated: Volume = client

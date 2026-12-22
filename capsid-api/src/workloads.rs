@@ -6,7 +6,6 @@ use axum::{
     routing::{get, post},
 };
 use capsid_attachment::selection::Purpose;
-use capsid_controller::reject_internal;
 use capsid_error::Result;
 use capsid_model::{
     JobRunId, Name, RequestId,
@@ -168,12 +167,12 @@ async fn action(
     Path((target, action)): Path<(String, Name)>,
     Json(request): Json<ActionRequest>,
 ) -> Result<Json<ActionStarted>> {
-    reject_internal(request.request_id)?;
+    let request_id = request.request_id;
     let run = state
         .call(control::StartAction {
             target,
             action,
-            ordinal: request.ordinal,
+            request,
         })
         .await?;
     let attempt = run.instance.attempt;
@@ -183,7 +182,7 @@ async fn action(
     let result = state
         .guest_result(
             selection,
-            request.request_id.to_string(),
+            request_id.to_string(),
             GuestAction::Exec {
                 argv: run.action.argv.clone(),
                 overrides: run.action.overrides(),

@@ -2,7 +2,9 @@ use capsid_core::testing::Result;
 use capsid_model::{
     Instance, Name, NamedCreation, ObservedState, RequestId, RevisionId, Valid,
     time::UnixMillis,
-    workload::{AcquisitionState, Spec, State, UpdatePhase, UpdateState, UpdateStatus, Workload},
+    workload::{
+        AcquisitionState, Replica, Spec, State, UpdatePhase, UpdateState, UpdateStatus, Workload,
+    },
 };
 use capsid_protocol::ContentDigest;
 use serde_json::json;
@@ -45,6 +47,21 @@ fn ready(
     Ok(store.find_instance(created.id)?)
 }
 
+// Binds a replica to a ready instance.
+fn bind(store: &mut ControllerStore, workload: &Workload, replica: &Replica) -> Result {
+    let instance = ready(store, replica.revision, replica.run_request)?;
+    store.observe_replica(
+        workload.id,
+        replica.id,
+        &replica.state,
+        State::Bound {
+            instance: instance.id,
+        },
+        UnixMillis::now(),
+    )?;
+    Ok(())
+}
+
 // Deploys `first`, binds every replica to a ready instance, and lets the
 // first update succeed.
 fn running(store: &mut ControllerStore, first: Spec) -> Result<Workload> {
@@ -60,16 +77,7 @@ fn running(store: &mut ControllerStore, first: Spec) -> Result<Workload> {
         },
     )?;
     for replica in &workload.replicas {
-        let instance = ready(store, replica.revision, replica.run_request)?;
-        store.observe_replica(
-            workload.id,
-            replica.id,
-            &replica.state,
-            State::Bound {
-                instance: instance.id,
-            },
-            UnixMillis::now(),
-        )?;
+        bind(store, &workload, replica)?;
     }
     store.reconcile_workload(workload.id, UnixMillis::now())?;
     let workload = store.find_workload("web")?;
@@ -177,7 +185,11 @@ fn test_canaries_pause_the_update_until_it_is_promoted() -> Result {
         UnixMillis::now(),
     )?;
     assert_eq!(rolling(&updated), [0]);
-    assert!(store.promote_workload("web", UnixMillis::now()).is_err());
+    assert!(
+        store
+            .promote_workload("web", RequestId::new(), UnixMillis::now())
+            .is_err()
+    );
 
     succeed(&mut store, &updated, 0)?;
     store.reconcile_workload(first.id, UnixMillis::now())?;
@@ -189,11 +201,41 @@ fn test_canaries_pause_the_update_until_it_is_promoted() -> Result {
         Some(1)
     );
 
-    let promoted = store.promote_workload("web", UnixMillis::now())?;
+    let request = RequestId::new();
+    let promoted = store.promote_workload("web", request, UnixMillis::now())?;
     assert_eq!(state(&promoted), UpdateState::Progressing);
     assert_eq!(rolling(&promoted), [1, 2]);
-    // Promoting again changes nothing.
-    assert_eq!(store.promote_workload("web", UnixMillis::now())?, promoted);
+    // Promoting again changes nothing, whether it is a retry or not.
+    for request in [request, RequestId::new()] {
+        assert_eq!(
+            store.promote_workload("web", request, UnixMillis::now())?,
+            promoted
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn test_a_retried_action_stays_in_the_replica_of_its_first_try() -> Result {
+    let mut store = testing::store()?;
+    let mut first = spec("one", json!({}))?;
+    first.actions = serde_json::from_value(json!({"flush": {"argv": ["/flush"]}}))?;
+    let workload =
+        store.deploy_workload(RequestId::new(), Valid::create(first)?, UnixMillis::now())?;
+    let flush = Name::create("flush")?;
+    let request = RequestId::new();
+    let start = |store: &mut ControllerStore, request, ordinal| {
+        store
+            .start_action("web", request, &flush, ordinal, UnixMillis::now())
+            .map(|run| run.ordinal)
+    };
+    bind(&mut store, &workload, &workload.replicas[1])?;
+    assert_eq!(start(&mut store, request, None)?, 1);
+
+    bind(&mut store, &workload, &workload.replicas[0])?;
+    assert_eq!(start(&mut store, request, None)?, 1);
+    assert_eq!(start(&mut store, RequestId::new(), None)?, 0);
+    assert!(start(&mut store, request, Some(1)).is_err());
     Ok(())
 }
 
@@ -246,7 +288,7 @@ fn test_canary_traffic_holds_until_promotion_and_changes_only_while_paused() -> 
     let moved = store.set_workload_traffic("web", 50, UnixMillis::now())?;
     assert_eq!(traffic(&moved), Some((updated.revision, 50)));
 
-    let promoted = store.promote_workload("web", UnixMillis::now())?;
+    let promoted = store.promote_workload("web", RequestId::new(), UnixMillis::now())?;
     assert_eq!(traffic(&promoted), None);
     Ok(())
 }

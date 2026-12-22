@@ -67,10 +67,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         dispatch(
             volumes::SetPolicy {
                 target: volume(),
-                request: PolicyRequest {
-                    request_id: RequestId::new(),
-                    policy: None,
-                },
+                request: PolicyRequest { policy: None },
             },
             &mut world.core,
         ),

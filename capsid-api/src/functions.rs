@@ -73,12 +73,7 @@ async fn rollback(
     Path(target): Path<String>,
     Json(request): Json<RollbackRequest>,
 ) -> Result<Json<Function>> {
-    state
-        .reply(control::Rollback {
-            target,
-            revision: request.revision,
-        })
-        .await
+    state.reply(control::Rollback { target, request }).await
 }
 
 async fn remove(state: ApiState, Path(target): Path<String>) -> Result<Json<Function>> {

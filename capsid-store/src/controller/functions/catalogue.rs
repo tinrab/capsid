@@ -2,7 +2,7 @@ use capsid_authority::Changed;
 use capsid_core::range;
 use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
-    CallId, FunctionId, InstanceSpec, ObservedState, Validate,
+    CallId, FunctionId, InstanceSpec, ObservedState, RequestId, Validate,
     function::{
         Content, Counts, DeployRequest, Function, Inspection, KEPT_REVISIONS, Lease, MAX_SANDBOXES,
         NewCall, Pace, Parameters, Revision, RunnerInspection, RunnerState, ScaleRequest, Spec,
@@ -14,6 +14,7 @@ use capsid_model::{
 };
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{
@@ -25,6 +26,7 @@ use crate::{
         projects::{policy, quota, terms_for},
     },
     named,
+    receipts::{self, RequestKind},
     scope::{Scope, in_scope},
 };
 
@@ -66,6 +68,17 @@ const PREVIOUS: &str =
     "SELECT MAX(number) FROM function_revisions WHERE function = ?1 AND number < ?2";
 
 const ALL_REVISIONS: &str = "SELECT record FROM function_revisions";
+
+// The receipt of a rollback.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rollback {
+    target: String,
+
+    function: FunctionId,
+
+    revision: Option<u32>,
+}
 
 // What an idle or busy sandbox goes by stays the same, so it may stay too.
 fn same_sandbox(
@@ -287,12 +300,28 @@ impl ControllerStore {
     // Deploys an earlier revision again, as a new one.
     pub fn rollback_function(
         &mut self,
+        request: RequestId,
         target: impl Into<Target<FunctionId>>,
         number: Option<u32>,
         now: UnixMillis,
     ) -> Result<Function> {
+        let target = target.into();
         let tx = self.connection.write()?;
-        let mut function: Function = named::find_named(&tx, self.scope, target)?;
+        let replayed = receipts::replay(
+            &tx,
+            self.scope,
+            RequestKind::Function,
+            request,
+            |old: Rollback| {
+                (old.revision == number && target.matches(&old.function, &old.target))
+                    .then_some(old.function)
+            },
+        )?;
+        if let Some(function) = replayed {
+            return named::find_named(&tx, self.scope, function);
+        }
+
+        let mut function: Function = named::find_named(&tx, self.scope, &target)?;
         if function.state != State::Active {
             return Err(StoreError::conflict("the function is being removed"));
         }
@@ -327,6 +356,17 @@ impl ControllerStore {
             params![function.id, next.number, records::encode(&next)?],
         )?;
         update(&tx, &function)?;
+        receipts::insert(
+            &tx,
+            self.scope,
+            RequestKind::Function,
+            request,
+            &Rollback {
+                target: target.to_string(),
+                function: function.id,
+                revision: number,
+            },
+        )?;
         tx.commit()?;
         Ok(function)
     }

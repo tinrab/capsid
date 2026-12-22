@@ -109,10 +109,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         dispatch(
             workloads::Traffic {
                 target: web(),
-                request: TrafficRequest {
-                    request_id: RequestId::new(),
-                    percent: 25,
-                },
+                request: TrafficRequest { percent: 25 },
             },
             &mut world.core,
         ),
@@ -135,7 +132,10 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
             workloads::StartAction {
                 target: web(),
                 action: Name::create("flush")?,
-                ordinal: None,
+                request: ActionRequest {
+                    request_id: RequestId::new(),
+                    ordinal: None,
+                },
             },
             &mut world.core,
         ),

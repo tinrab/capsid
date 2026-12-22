@@ -82,12 +82,17 @@ const CLAIM_SKEW_MS: u64 = MINUTE_MS;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Receipt {
-    script: ScriptId,
-
-    version: ContentDigest,
-
-    input: String,
+enum Receipt {
+    Deploy {
+        script: ScriptId,
+        version: ContentDigest,
+        input: String,
+    },
+    Rollback {
+        target: String,
+        script: ScriptId,
+        version: Option<u64>,
+    },
 }
 
 named::named!(Script {
@@ -254,7 +259,14 @@ fn replayed(
         scope,
         RequestKind::Script,
         request,
-        |old: Receipt| (old.input == input).then_some((old.script, old.version)),
+        |old: Receipt| match old {
+            Receipt::Deploy {
+                script,
+                version,
+                input: original,
+            } if original == input => Some((script, version)),
+            _ => None,
+        },
     )?
     .map(|(script, version)| find_version(connection, script, &version))
     .transpose()
@@ -418,7 +430,7 @@ impl ControllerStore {
             prune(&tx, &script)?;
             version
         };
-        let receipt = Receipt {
+        let receipt = Receipt::Deploy {
             script: script.id,
             version: version.id.clone(),
             input,
@@ -432,12 +444,32 @@ impl ControllerStore {
     // or else the latest ready version before the active one.
     pub fn rollback_script(
         &mut self,
+        request: RequestId,
         target: &str,
         version: Option<u64>,
         now: UnixMillis,
     ) -> Result<Script> {
+        let target = Target::parse(target);
         let tx = self.connection.write()?;
-        let mut script: Script = named::find_named(&tx, self.scope, Target::parse(target))?;
+        let replayed = receipts::replay(
+            &tx,
+            self.scope,
+            RequestKind::Script,
+            request,
+            |old: Receipt| match old {
+                Receipt::Rollback {
+                    target: original,
+                    script,
+                    version: chosen,
+                } if chosen == version && target.matches(&script, &original) => Some(script),
+                _ => None,
+            },
+        )?;
+        if let Some(script) = replayed {
+            return named::find_named(&tx, self.scope, script);
+        }
+
+        let mut script: Script = named::find_named(&tx, self.scope, &target)?;
         let all = versions(&tx, script.id)?;
         let active = all
             .iter()
@@ -472,6 +504,17 @@ impl ControllerStore {
             save(&tx, &script)?;
         }
 
+        receipts::insert(
+            &tx,
+            self.scope,
+            RequestKind::Script,
+            request,
+            &Receipt::Rollback {
+                target: target.to_string(),
+                script: script.id,
+                version,
+            },
+        )?;
         tx.commit()?;
         Ok(script)
     }

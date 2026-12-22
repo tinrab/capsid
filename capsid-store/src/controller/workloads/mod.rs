@@ -21,8 +21,8 @@ use capsid_database::{
     target::Target,
 };
 use capsid_model::{
-    Instance, InstanceId, JobRunId, Operation, OperationKind, ReplicaId, RequestId, RevisionId,
-    VolumeId, WorkloadId,
+    Instance, InstanceId, JobRunId, Name, Operation, OperationKind, ReplicaId, RequestId,
+    RevisionId, VolumeId, WorkloadId,
     autoscale::{Action, queue},
     restart::Origin,
     time::UnixMillis,
@@ -173,6 +173,18 @@ pub(crate) enum Request {
     Remove {
         target: String,
         workload: WorkloadId,
+    },
+    Promote {
+        target: String,
+        workload: WorkloadId,
+    },
+    Action {
+        target: String,
+        workload: WorkloadId,
+        action: Name,
+        ordinal: Option<u16>,
+        replica: u16,
+        instance: InstanceId,
     },
     RetryJob {
         target: String,

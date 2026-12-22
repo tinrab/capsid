@@ -4,12 +4,12 @@ use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_guest_gateway::children::stream_target;
 use capsid_model::{
-    CallId, FunctionId, Validate as _,
+    CallId, FunctionId, RequestId, Validate as _,
     access::{Action, Object, ObjectKind, Verb},
     function::{
         Answer, AnswersRequest, Call, CancelRequest, DeployRequest, Function, Inspection, KeptPart,
-        Part, PartRequest, ScaleRequest, SendRequest, StreamPage, StreamRequest, SubmitRequest,
-        Submitted, Summary,
+        Part, PartRequest, RollbackRequest, ScaleRequest, SendRequest, StreamPage, StreamRequest,
+        SubmitRequest, Submitted, Summary,
     },
 };
 use capsid_store::Readable;
@@ -56,16 +56,23 @@ impl Request for Scale {
 pub(crate) struct Rollback {
     pub target: String,
 
-    pub revision: Option<u32>,
+    pub request: RollbackRequest,
 }
 
 impl Request for Rollback {
     type Reply = Function;
 
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
     fn run(self, context: Context<'_>) -> Result<Function> {
-        Ok(context
-            .store
-            .rollback_function(&self.target, self.revision, context.wall)?)
+        Ok(context.store.rollback_function(
+            self.request.request_id,
+            &self.target,
+            self.request.revision,
+            context.wall,
+        )?)
     }
 }
 

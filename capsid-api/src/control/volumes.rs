@@ -249,10 +249,6 @@ pub(crate) struct SetPolicy {
 impl Request for SetPolicy {
     type Reply = Volume;
 
-    fn request_id(&self) -> Option<RequestId> {
-        Some(self.request.request_id)
-    }
-
     fn run(self, context: Context<'_>) -> Result<Volume> {
         let policy = self.request.policy.map(Valid::create).transpose()?;
         Ok(context.store.set_backup_policy(&self.target, policy)?)

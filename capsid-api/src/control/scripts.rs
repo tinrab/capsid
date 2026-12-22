@@ -75,9 +75,12 @@ impl Request for Rollback {
     }
 
     fn run(self, context: Context<'_>) -> Result<Script> {
-        Ok(context
-            .store
-            .rollback_script(&self.target, self.request.version, context.wall)?)
+        Ok(context.store.rollback_script(
+            self.request.request_id,
+            &self.target,
+            self.request.version,
+            context.wall,
+        )?)
     }
 }
 

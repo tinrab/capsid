@@ -176,9 +176,6 @@ pub(crate) enum WorkloadCommand {
 
         #[arg(value_parser = clap::value_parser!(u8).range(1..=99))]
         percent: u8,
-
-        #[command(flatten)]
-        request: RequestArgs,
     },
 
     #[command(about = "Run one of the actions the workload's manifest declares")]
@@ -337,11 +334,9 @@ async fn workload(client: &Client, command: WorkloadCommand, output: Output) -> 
             request,
             detach,
         } => promote(client, &target, request, detach, output).await,
-        WorkloadCommand::Traffic {
-            target,
-            percent,
-            request,
-        } => traffic(client, &target, percent, request, output).await,
+        WorkloadCommand::Traffic { target, percent } => {
+            traffic(client, &target, percent, output).await
+        }
         WorkloadCommand::Ls => list(client, output).await,
         WorkloadCommand::Inspect(args) => {
             let inspection: Inspection = client.get(&route::workload(&args.target)).await?;
@@ -512,15 +507,13 @@ async fn traffic(
     client: &Client,
     target: &Selector,
     percent: u8,
-    request: RequestArgs,
     output: Output,
 ) -> Result<ExitCode> {
-    let request = TrafficRequest {
-        request_id: request.announce("traffic", output),
-        percent,
-    };
     let inspection: Inspection = client
-        .post(&route::workload_traffic(target), &request)
+        .post(
+            &route::workload_traffic(target),
+            &TrafficRequest { percent },
+        )
         .await?;
     output.describe(&inspection)?;
     Ok(ExitCode::SUCCESS)

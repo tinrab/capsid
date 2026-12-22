@@ -29,7 +29,7 @@ use tokio::time::sleep;
 
 use crate::{
     call_output::CallOutput,
-    cli::{PlacementArgs, TargetArgs, parse},
+    cli::{PlacementArgs, RequestArgs, TargetArgs, parse},
     conversion::to_usize,
     definition::read_definition,
     instance,
@@ -84,6 +84,9 @@ pub(crate) enum Command {
 
         #[arg(long)]
         revision: Option<u32>,
+
+        #[command(flatten)]
+        request: RequestArgs,
     },
 
     #[command(about = "Call a function with JSON arguments and print what it returns")]
@@ -215,9 +218,17 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 )
             })?;
         }
-        Command::Rollback { target, revision } => {
+        Command::Rollback {
+            target,
+            revision,
+            request,
+        } => {
+            let request = RollbackRequest {
+                request_id: request.announce("function rollback", output),
+                revision,
+            };
             let path = route::function_rollback(&target);
-            let function: Function = client.post(&path, &RollbackRequest { revision }).await?;
+            let function: Function = client.post(&path, &request).await?;
             output.show(&function, |out| {
                 writeln!(out, "{} revision {}", function.name, function.revision)
             })?;

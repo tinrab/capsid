@@ -9,8 +9,9 @@ use capsid_model::{
     job::{RetryRequest, Run},
     kind::Owned,
     workload::{
-        DeployPlan, DeployRequest, Inspection, Kind, PlanRequest, PromoteRequest, RemoveRequest,
-        RevisionInspection, RollbackRequest, ScaleRequest, Spec, TrafficRequest, Workload,
+        ActionRequest, DeployPlan, DeployRequest, Inspection, Kind, PlanRequest, PromoteRequest,
+        RemoveRequest, RevisionInspection, RollbackRequest, ScaleRequest, Spec, TrafficRequest,
+        Workload,
     },
 };
 use capsid_store::{ActionRun, ControllerStore};
@@ -276,16 +277,24 @@ pub(crate) struct StartAction {
 
     pub action: Name,
 
-    pub ordinal: Option<u16>,
+    pub request: ActionRequest,
 }
 
 impl Request for StartAction {
     type Reply = ActionRun;
 
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
     fn run(self, context: Context<'_>) -> Result<ActionRun> {
-        Ok(context
-            .store
-            .start_action(&self.target, &self.action, self.ordinal, context.wall)?)
+        Ok(context.store.start_action(
+            &self.target,
+            self.request.request_id,
+            &self.action,
+            self.request.ordinal,
+            context.wall,
+        )?)
     }
 }
 
@@ -319,7 +328,10 @@ impl Request for Promote {
     }
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
-        let workload = context.store.promote_workload(&self.target, context.wall)?;
+        let workload =
+            context
+                .store
+                .promote_workload(&self.target, self.request.request_id, context.wall)?;
         inspect(context.root, context.store, workload)
     }
 }
@@ -332,10 +344,6 @@ pub(crate) struct Traffic {
 
 impl Request for Traffic {
     type Reply = Inspection;
-
-    fn request_id(&self) -> Option<RequestId> {
-        Some(self.request.request_id)
-    }
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
         let workload =

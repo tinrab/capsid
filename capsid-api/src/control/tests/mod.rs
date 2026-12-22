@@ -71,8 +71,8 @@ use capsid_model::{
         backup::{self, PolicyRequest, RestoreRequest},
     },
     workload::{
-        self, Action, DeployRequest, PlanRequest, PromoteRequest, RollbackRequest, ScaleRequest,
-        TrafficRequest,
+        self, Action, ActionRequest, DeployRequest, PlanRequest, PromoteRequest, RollbackRequest,
+        ScaleRequest, TrafficRequest,
     },
     workspace::{self, Access, AttachRequest, DetachMode, DetachRequest, Quota},
 };

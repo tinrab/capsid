@@ -24,7 +24,7 @@ use crate::{
         scripts::refuse_managed,
         workload_sources,
         workloads::{
-            budget, cleanup_request, created,
+            Request, budget, cleanup_request, created,
             deploy::insert_revision,
             find, handover, manual_stop, progress, revision,
             scaling::{self, increment, reconcile_slots, start_rollout, validate_count},
@@ -32,6 +32,7 @@ use crate::{
         },
     },
     named,
+    receipts::{self, RequestKind},
 };
 
 const INSERT_WORKLOAD_LAUNCH: &str =
@@ -366,16 +367,44 @@ impl ControllerStore {
     pub fn promote_workload(
         &mut self,
         target: impl Into<Target<WorkloadId>>,
+        id: RequestId,
         wall: UnixMillis,
     ) -> Result<Workload> {
         let target = target.into();
         let tx = self.connection.write()?;
+        let replayed = receipts::replay(
+            &tx,
+            self.scope,
+            RequestKind::Workload,
+            id,
+            |old: Request| match old {
+                Request::Promote {
+                    target: original,
+                    workload,
+                } if target.matches(&workload, &original) => Some(workload),
+                _ => None,
+            },
+        )?;
+        if let Some(workload) = replayed {
+            return find(&tx, workload);
+        }
+
         let mut workload = named::find_named::<Workload>(&tx, self.scope, &target)?;
         refuse_managed(&workload)?;
         progress::track(&tx, &mut workload, wall)?;
         progress::promote(&mut workload, wall)?;
         start_rollout(&tx, &mut workload, wall)?;
         update_workload(&tx, &workload, wall)?;
+        receipts::insert(
+            &tx,
+            self.scope,
+            RequestKind::Workload,
+            id,
+            &Request::Promote {
+                target: target.to_string(),
+                workload: workload.id,
+            },
+        )?;
         tx.commit()?;
         Ok(workload)
     }

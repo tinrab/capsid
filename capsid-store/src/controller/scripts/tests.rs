@@ -109,20 +109,35 @@ fn test_a_rollback_activates_an_earlier_ready_version() -> Result {
     store.observe_script_version(second.id.clone(), None, UnixMillis::from_ms(20))?;
     assert_eq!(store.find_script("hello")?.active, Some(second.id.clone()));
 
-    let rolled = store.rollback_script("hello", None, UnixMillis::from_ms(30))?;
+    let back = RequestId::new();
+    let rolled = store.rollback_script(back, "hello", None, UnixMillis::from_ms(30))?;
     assert_eq!(rolled.active, Some(first.id.clone()));
     assert!(
         store
-            .rollback_script("hello", None, UnixMillis::from_ms(40))
+            .rollback_script(RequestId::new(), "hello", None, UnixMillis::from_ms(40))
             .is_err()
     );
-    let forward = store.rollback_script("hello", Some(2), UnixMillis::from_ms(50))?;
+    let forward =
+        store.rollback_script(RequestId::new(), "hello", Some(2), UnixMillis::from_ms(50))?;
     assert_eq!(forward.active, Some(second.id.clone()));
+    // A retry of the first rollback doesn't go back again.
+    let retried = store.rollback_script(back, "hello", None, UnixMillis::from_ms(55))?;
+    assert_eq!(retried.active, Some(second.id.clone()));
+    assert!(
+        store
+            .rollback_script(back, "hello", Some(1), UnixMillis::from_ms(55))
+            .is_err()
+    );
 
     let pending = deploy(&mut store, "three")?;
     assert!(
         store
-            .rollback_script("hello", Some(pending.number), UnixMillis::from_ms(60))
+            .rollback_script(
+                RequestId::new(),
+                "hello",
+                Some(pending.number),
+                UnixMillis::from_ms(60)
+            )
             .is_err()
     );
     Ok(())

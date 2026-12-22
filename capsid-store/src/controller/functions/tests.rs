@@ -956,7 +956,7 @@ fn test_a_function_scales_and_goes_back_to_an_earlier_revision() -> Result {
     assert!(
         fixture
             .store
-            .rollback_function("square", None, fixture.now)
+            .rollback_function(RequestId::new(), "square", None, fixture.now)
             .is_err()
     );
 
@@ -968,10 +968,16 @@ fn test_a_function_scales_and_goes_back_to_an_earlier_revision() -> Result {
         .deploy_function(&request, digest, sandbox, fixture.now)?;
     assert_eq!((deployed.warm, deployed.revision), (0, 2));
     fixture.store.drop_old_revisions(&deployed)?;
+    let request = RequestId::new();
     let back = fixture
         .store
-        .rollback_function("square", None, fixture.now)?;
+        .rollback_function(request, "square", None, fixture.now)?;
     assert_eq!(back.revision, 3);
+    // A retry answers what the first try did and deploys nothing.
+    let retried = fixture
+        .store
+        .rollback_function(request, "square", None, fixture.now)?;
+    assert_eq!(retried.revision, 3);
     assert_eq!(
         fixture.store.function_revision(&back)?.sandbox.argv,
         ["/runner"]
