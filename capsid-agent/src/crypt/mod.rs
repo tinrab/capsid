@@ -4,6 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use capsid_core::files;
 use capsid_guest::{Error, Result};
 use rustix::{
     fs::{Mode, OFlags, open},
@@ -156,7 +157,11 @@ fn parameters(key: &[u8], drive: &Path) -> Result<Zeroizing<String>> {
 // bytes, and returns the device that holds its plaintext.
 pub(crate) fn map(drive: &Path, name: &str, key: &[u8], read_only: bool) -> Result<Mapping> {
     let control = control()?;
-    let sectors = sectors(drive)?;
+    let sectors = files::block_device_bytes(&fs::File::open(drive)?)? / SECTOR_BYTES;
+    if sectors == 0 {
+        return Err(Error::invalid("a drive has no usable size"));
+    }
+
     send::<DEV_CREATE>(&control, &mut Request::create(name)?)?;
     let loaded = (|| {
         let mut table = Request::create(name)?;
@@ -212,23 +217,6 @@ fn control() -> Result<fs::File> {
 // userspace (`new_encode_dev`).
 fn minor(dev: u64) -> u64 {
     (dev & 0xff) | ((dev >> 12) & 0xfff00)
-}
-
-// The size of a block device in 512-byte sectors, from sysfs.
-fn sectors(drive: &Path) -> Result<u64> {
-    let name = drive
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| Error::invalid("a drive's path names no device"))?;
-    let text = fs::read_to_string(format!("/sys/class/block/{name}/size"))?;
-    let sectors = text
-        .trim()
-        .parse::<u64>()
-        .map_err(|error| Error::internal("a drive's size is not a number").with_source(error))?;
-    if sectors == 0 || sectors.checked_mul(SECTOR_BYTES).is_none() {
-        return Err(Error::invalid("a drive has no usable size"));
-    }
-    Ok(sectors)
 }
 
 #[cfg(test)]

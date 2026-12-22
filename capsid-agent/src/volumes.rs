@@ -11,11 +11,15 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{files, poll_until, sync::lock};
+use capsid_core::{
+    files, poll_until,
+    sync::lock,
+    units::{KIB, bytes_usize},
+};
 use capsid_guest::{Error, Result, files::fd_path};
 use capsid_protocol::{
     boot::Platform,
-    volume::{Encryption, Layout, Lower, Mount},
+    volume::{Encryption, Layout, Lower, Mount, Overlay},
 };
 use rustix::{
     fs::{Mode, OFlags, fchmod, open, syncfs},
@@ -28,7 +32,7 @@ use crate::{crypt, platform};
 
 const UNMOUNT_TIMEOUT: Duration = Duration::from_secs(2);
 
-const UNMOUNT_RETRY: Duration = Duration::from_millis(20);
+const UNMOUNT_INTERVAL: Duration = Duration::from_millis(20);
 
 const OUTPUT_MODE: u32 = 0o777;
 
@@ -45,7 +49,7 @@ const MKE2FS: &str = "/sbin/mke2fs";
 // The start of a drive, which holds only zeros until the agent formats it:
 // the host allocates a volume without writing it, and after formatting the
 // same bytes are ciphertext.
-const BLANK_BYTES: usize = 4096;
+const BLANK_BYTES: usize = bytes_usize(4 * KIB);
 
 const FIFREEZE: Opcode = opcode::read_write::<c_int>(b'X', 119);
 
@@ -62,9 +66,7 @@ pub(crate) struct Mounted {
     freezes: u64,
 }
 
-// Mounts the volumes and read datasets, then the overlays of writable
-// datasets, then the binds into them, then makes the outputs; a failure
-// unmounts what it mounted.
+// Mounts what the layout names; a failure unmounts what it mounted.
 pub(crate) fn configure(layout: Layout) -> Result<Mounted> {
     layout.validate()?;
     let root = open(
@@ -72,103 +74,129 @@ pub(crate) fn configure(layout: Layout) -> Result<Mounted> {
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
         Mode::empty(),
     )?;
-    let mut mounted = Vec::<PathBuf>::new();
-    let mut roots = Vec::new();
-    let mut mappings = Vec::new();
-    let result = (|| {
-        for binding in &layout.mounts {
-            let target = directory(&root, &binding.target)?;
-            let mut flags = MountFlags::NODEV | MountFlags::NOSUID;
-            if binding.read_only {
-                flags |= MountFlags::RDONLY;
-            }
-
-            let source = match &binding.encryption {
-                Some(encryption) => open_encrypted(binding, encryption, &mut mappings)?,
-                None => PathBuf::from(drive(binding.device)?),
-            };
-            mount(&source, fd_path(&target), "ext4", flags, None)?;
-            let visible = visible(&binding.target);
-            mounted.push(visible.clone());
-            roots.push(fs::File::from(open(
-                &visible,
-                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-                Mode::empty(),
-            )?));
-        }
-
-        for (index, overlay) in layout.overlays.iter().enumerate() {
-            let lower = match &overlay.lower {
-                Lower::Drive(device) => {
-                    let lower = Path::new(LOWER_ROOT).join(device.to_string());
-                    fs::create_dir_all(&lower)?;
-                    let flags = MountFlags::NODEV | MountFlags::NOSUID | MountFlags::RDONLY;
-                    mount(drive(*device)?.as_str(), &lower, "ext4", flags, None)?;
-                    mounted.push(lower.clone());
-                    lower
-                }
-                Lower::Bound(path) => PathBuf::from(path),
-            };
-            let layers = platform::data_root().join(OVERLAYS).join(index.to_string());
-            let (upper, work) = (layers.join("upper"), layers.join("work"));
-            fs::create_dir_all(&upper)?;
-            fs::create_dir_all(&work)?;
-            let mut options = format!(
-                "lowerdir={},upperdir={},workdir={}",
-                lower.display(),
-                upper.display(),
-                work.display()
-            );
-            // gVisor keeps an overlay's own attributes on a gofer upper layer
-            // only in user extended attributes.
-            if platform::current() == Platform::Gvisor {
-                options.push_str(",userxattr");
-            }
-
-            // no-slop-allow: no-discarded-error -- a NulError says only where the NUL byte is
-            let options = CString::new(options)
-                .map_err(|_| Error::invalid("an overlay's directories hold a NUL byte"))?;
-            let target = directory(&root, &overlay.target)?;
-            let flags = MountFlags::NODEV | MountFlags::NOSUID;
-            mount(
-                "overlay",
-                fd_path(&target),
-                "overlay",
-                flags,
-                options.as_c_str(),
-            )?;
-            mounted.push(visible(&overlay.target));
-        }
-
-        for bind in &layout.binds {
-            let target = directory(&root, &bind.target)?;
-            mount_bind(bind.source.as_str(), fd_path(&target))?;
-            mounted.push(visible(&bind.target));
-        }
-
-        for output in &layout.outputs {
-            make_output(&root, output)?;
-        }
-        Ok(())
-    })();
-    if let Err(error) = result {
-        drop(roots);
-        for target in mounted.into_iter().rev() {
-            let _ = unmount(&target, UnmountFlags::empty());
-        }
-
-        for name in mappings {
-            let _ = crypt::unmap(&name);
-        }
+    let mut mounts = Mounts::default();
+    if let Err(error) = mounts.add_all(&root, &layout) {
+        mounts.undo();
         return Err(error);
     }
     Ok(Mounted {
         layout,
-        roots,
-        mappings,
+        roots: mounts.roots,
+        mappings: mounts.mappings,
         frozen: Arc::default(),
         freezes: 0,
     })
+}
+
+// What `configure` has made so far, in order.
+#[derive(Default)]
+struct Mounts {
+    targets: Vec<PathBuf>,
+    // The mounted roots of the volumes, in the layout's order.
+    roots: Vec<fs::File>,
+    mappings: Vec<String>,
+}
+
+impl Mounts {
+    // The volumes and read datasets, then the overlays of writable datasets,
+    // then the binds into them, then the outputs.
+    fn add_all(&mut self, root: &OwnedFd, layout: &Layout) -> Result<()> {
+        for binding in &layout.mounts {
+            self.add_volume(root, binding)?;
+        }
+
+        for (index, overlay) in layout.overlays.iter().enumerate() {
+            self.add_overlay(root, index, overlay)?;
+        }
+
+        for bind in &layout.binds {
+            let target = directory(root, &bind.target)?;
+            mount_bind(bind.source.as_str(), fd_path(&target))?;
+            self.targets.push(visible(&bind.target));
+        }
+
+        for output in &layout.outputs {
+            make_output(root, output)?;
+        }
+        Ok(())
+    }
+
+    fn add_volume(&mut self, root: &OwnedFd, binding: &Mount) -> Result<()> {
+        let target = directory(root, &binding.target)?;
+        let mut flags = MountFlags::NODEV | MountFlags::NOSUID;
+        if binding.read_only {
+            flags |= MountFlags::RDONLY;
+        }
+
+        let source = match &binding.encryption {
+            Some(encryption) => open_encrypted(binding, encryption, &mut self.mappings)?,
+            None => PathBuf::from(drive(binding.device)?),
+        };
+        mount(&source, fd_path(&target), "ext4", flags, None)?;
+        let visible = visible(&binding.target);
+        self.targets.push(visible.clone());
+        self.roots.push(fs::File::from(open(
+            &visible,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )?));
+        Ok(())
+    }
+
+    fn add_overlay(&mut self, root: &OwnedFd, index: usize, overlay: &Overlay) -> Result<()> {
+        let lower = match &overlay.lower {
+            Lower::Drive(device) => {
+                let lower = Path::new(LOWER_ROOT).join(device.to_string());
+                fs::create_dir_all(&lower)?;
+                let flags = MountFlags::NODEV | MountFlags::NOSUID | MountFlags::RDONLY;
+                mount(drive(*device)?.as_str(), &lower, "ext4", flags, None)?;
+                self.targets.push(lower.clone());
+                lower
+            }
+            Lower::Bound(path) => PathBuf::from(path),
+        };
+        let layers = platform::data_root().join(OVERLAYS).join(index.to_string());
+        let (upper, work) = (layers.join("upper"), layers.join("work"));
+        fs::create_dir_all(&upper)?;
+        fs::create_dir_all(&work)?;
+        let mut options = format!(
+            "lowerdir={},upperdir={},workdir={}",
+            lower.display(),
+            upper.display(),
+            work.display()
+        );
+        // gVisor keeps an overlay's own attributes on a gofer upper layer
+        // only in user extended attributes.
+        if platform::current() == Platform::Gvisor {
+            options.push_str(",userxattr");
+        }
+
+        let options = CString::new(options).map_err(|error| {
+            Error::invalid("an overlay's directories hold a NUL byte").with_source(error)
+        })?;
+        let target = directory(root, &overlay.target)?;
+        let flags = MountFlags::NODEV | MountFlags::NOSUID;
+        mount(
+            "overlay",
+            fd_path(&target),
+            "overlay",
+            flags,
+            options.as_c_str(),
+        )?;
+        self.targets.push(visible(&overlay.target));
+        Ok(())
+    }
+
+    fn undo(self) {
+        drop(self.roots);
+        for target in self.targets.into_iter().rev() {
+            let _ = unmount(&target, UnmountFlags::empty());
+        }
+
+        for name in self.mappings {
+            let _ = crypt::unmap(&name);
+        }
+    }
 }
 
 // Maps the volume's drive through dm-crypt and returns the device that holds
@@ -273,7 +301,7 @@ impl Mounted {
         }
         self.roots
             .get(index)
-            .ok_or_else(|| Error::not_found("the volume is no longer mounted"))
+            .ok_or_else(|| Error::conflict("the volume is no longer mounted"))
     }
 
     pub(crate) fn freeze(&mut self, device: u8, thaw_after: Duration) -> Result<()> {
@@ -331,7 +359,7 @@ impl Mounted {
         while let Some(root) = self.roots.pop() {
             let target = fs::read_link(fd_path(&root))?;
             drop(root);
-            let unmounted = poll_until(UNMOUNT_TIMEOUT, UNMOUNT_RETRY, || {
+            let unmounted = poll_until(UNMOUNT_TIMEOUT, UNMOUNT_INTERVAL, || {
                 match unmount(&target, UnmountFlags::empty()) {
                     Ok(()) => Ok(Some(())),
                     Err(Errno::BUSY) => Ok(None),
