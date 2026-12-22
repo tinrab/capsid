@@ -18,7 +18,7 @@ from acceptance_arguments import APP_READINESS, LAYOUT, suite_parser
 from acceptance_http import listening
 from acceptance_suite import REPO, suite
 from cli_session import CliSession, seal_key
-from cluster_fixture import enroll, free_endpoint
+from cluster_fixture import Cluster, free_endpoint
 from committed_image import commit
 from registry_fixture import RegistryFixture
 
@@ -75,73 +75,26 @@ def main():
         registry = RegistryFixture(LAYOUT)
         report.defer(registry.close)
         registry.login = ":".join(REGISTRY_LOGIN)
-        key = root / "seal.key"
-        seal_key(args.capsid, key)
+        key = seal_key(args.capsid, root / "seal.key")
         session = CliSession(
             args.capsid,
             state,
             output,
             args.assets,
             daemon_args=(
-                "--api-listen",
-                api,
-                "--registry-http-loopback",
-                registry.authority,
-                "--seal-file",
-                key,
+                *("--api-listen", api, "--seal-file", key),
+                *("--registry-http-loopback", registry.authority),
             ),
         )
-        report.defer(session.stop_daemon)
-        worker = None
-
-        @report.defer
-        def stop_worker():
-            if worker is not None and worker.poll() is None:
-                worker.terminate()
-                try:
-                    worker.wait(timeout=15)
-                except subprocess.TimeoutExpired:
-                    worker.kill()
-
-        @report.defer
-        def remove_records():
-            if not session.running:
-                return
-            # Records that hold an instance go first.
-            present = {project["name"] for project in session.json("project", "ls")}
-            for project in ("alpha", "beta"):
-                if project not in present:
-                    continue
-
-                for kind in ("pool", "workload", "checkpoint"):
-                    for item in session.json("--project", project, kind, "ls"):
-                        session.execute(
-                            "--project",
-                            project,
-                            kind,
-                            "rm",
-                            record_id(item),
-                            expected=None,
-                        )
-            for instance in session.json("--all-projects", "ps"):
-                session.command("--all-projects", "stop", instance["id"])
-                session.command("--all-projects", "rm", instance["id"])
-            session.wait(lambda: not session.json("--all-projects", "ps"), 60)
+        cluster = Cluster(report, session, 1, cpus=None)
+        report.defer(session.remove_everything)
 
         def run(token, name, *extra, node=None, **options):
             placement = ("--node", node) if node else ()
             return token.command(
-                "run",
-                "-d",
-                "--name",
-                name,
-                "fixture",
-                "--memory-mib",
-                128,
-                "--writable-mib",
-                64,
-                *placement,
-                *extra,
+                *("run", "-d", "--name", name, "fixture"),
+                *("--memory-mib", 128, "--writable-mib", 64),
+                *(*placement, *extra),
                 **options,
             )
 
@@ -149,24 +102,13 @@ def main():
         # Every project runs the one fixture image, which the cluster shares.
         session.import_image(args.app, "fixture")
         session.command("image", "share", "fixture", "--with", "cluster")
-        worker, _ = enroll(session, root, root / "w", output)
-        controller = session.json("whoami")["controller"]
-        nodes = session.json("cluster", "nodes")
-        executor = next(node["id"] for node in nodes if node["id"] != controller)
+        [executor] = cluster.up()
 
         def token(project, name, role, *extra):
             credentials = root / f"{project}-{name}.json"
             session.command(
-                "--project",
-                project,
-                "token",
-                "create",
-                name,
-                "--role",
-                role,
-                "--credentials",
-                credentials,
-                *extra,
+                *("--project", project, "token", "create", name),
+                *("--role", role, "--credentials", credentials, *extra),
             )
             assert credentials.stat().st_mode & 0o777 == 0o600
             return session.with_credentials(credentials)

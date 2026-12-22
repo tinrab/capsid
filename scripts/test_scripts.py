@@ -57,7 +57,7 @@ from acceptance_arguments import LAYOUT, PYTHON_LAYOUT, suite_parser
 from acceptance_http import unused_port
 from acceptance_suite import REPO, suite
 from cli_session import CliSession, seal_key
-from cluster_fixture import enroll
+from cluster_fixture import Cluster, free_endpoint
 from registry_fixture import RegistryFixture
 
 EXAMPLE = REPO / "examples/scripts/hello"
@@ -76,9 +76,9 @@ def main():
     with suite(args) as report:
         base, output = report.root, report.directory
         root = report.state()
-        key = base / "seal.key"
+        key = seal_key(args.capsid, base / "seal.key")
         edge = unused_port()
-        api = f"127.0.0.1:{unused_port()}"
+        api = free_endpoint()
         registry = RegistryFixture(LAYOUT)
         report.defer(registry.close)
         session = CliSession(
@@ -87,59 +87,18 @@ def main():
             output,
             args.assets,
             daemon_args=[
-                "--seal-file",
-                key,
-                "--edge",
-                f"127.0.0.1:{edge}",
-                "--api-listen",
-                api,
-                "--registry-http-loopback",
-                registry.authority,
+                *("--seal-file", key, "--api-listen", api),
+                *("--edge", f"127.0.0.1:{edge}"),
+                *("--registry-http-loopback", registry.authority),
             ],
         )
-        report.defer(session.stop_daemon)
-        worker = None
+        cluster = Cluster(report, session, 1, cpus=None)
+        report.defer(session.remove_everything)
 
         @report.defer
-        def stop_worker():
-            if worker is not None and worker.poll() is None:
-                worker.terminate()
-                try:
-                    worker.wait(timeout=15)
-                except subprocess.TimeoutExpired:
-                    worker.kill()
-
-        # A failed run removes the projects' scripts, and so their hosts, whose
-        # supervisors outlive the daemon.
-        @report.defer
-        def stop_instances():
-            if not session.running:
-                return
-            for instance in session.json("--all-projects", "ps", expected=None) or []:
-                if not report.passed:
-                    (output / f"{instance['id']}.json").write_text(
-                        json.dumps(instance, indent=2)
-                    )
-                    logs = session.execute(
-                        "--all-projects", "logs", instance["id"], expected=None
-                    )
-                    (output / f"{instance['id']}.log").write_text(
-                        logs.stdout + logs.stderr
-                    )
-            for project in session.json("project", "ls", expected=None) or []:
-                scoped = ("--project", project["path"])
-                for listed in (
-                    session.json(*scoped, "script", "ls", expected=None) or []
-                ):
-                    session.execute(
-                        *scoped, "script", "rm", listed["name"], expected=None
-                    )
-            session.wait(
-                lambda: session.json("--all-projects", "ps", expected=None) == [],
-                timeout=180,
-            )
-
-        seal_key(session.capsid, key)
+        def save_instances():
+            if not report.passed and session.running:
+                session.save_instances()
 
         def scoped(project):
             return ["--project", project] if project else []
@@ -232,13 +191,8 @@ def main():
             return [json.loads(line) for line in lines if line.strip()]
 
         session.start()
-        worker, _ = enroll(session, base, base / "worker", output)
+        [remote] = cluster.up()
         controller = session.json("whoami")["controller"]
-        remote = next(
-            node["id"]
-            for node in session.json("cluster", "nodes")
-            if node["id"] != controller
-        )
 
         before = host()
         report.check(
@@ -767,15 +721,8 @@ def main():
         session.command("cluster", "resume", controller)
 
         for name in (
-            "hello",
-            "early",
-            "slow",
-            "limited",
-            "large",
-            "packaged",
-            "stored",
-            "typed",
-            "ledgered",
+            *("hello", "early", "slow", "limited", "large"),
+            *("packaged", "stored", "typed", "ledgered"),
         ):
             session.json("script", "rm", name)
         session.json("bucket", "rm", "assets", "--yes")

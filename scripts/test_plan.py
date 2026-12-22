@@ -9,10 +9,9 @@ loses the reason once a smaller revision places it.
 """
 
 from acceptance_arguments import suite_parser
-from acceptance_process import stop
 from acceptance_suite import suite
 from cli_session import CliSession
-from cluster_fixture import start_cluster
+from cluster_fixture import Cluster
 
 # More memory than any worker on one host has, and the most a spec may ask.
 TOO_LARGE_MIB = 32768
@@ -21,25 +20,13 @@ TOO_LARGE_MIB = 32768
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout")
     args = parser.parse_args()
-    # Short enough for the guest channel sockets of a jailed attempt.
     with suite(args) as report:
-        root, output = report.root, report.directory
-        state = report.state()
         session = CliSession(
-            args.capsid,
-            state,
-            output,
-            args.assets,
+            args.capsid, report.state(), report.directory, args.assets, worker=False
         )
-        report.defer(session.stop_daemon)
-        workers = []
-
-        @report.defer
-        def stop_workers():
-            for worker in workers:
-                stop(worker)
-
-        manifest = root / "web.toml"
+        cluster = Cluster(report, session, 2, cpus=None)
+        report.defer(session.remove_everything)
+        manifest = report.root / "web.toml"
 
         def write(memory_mib):
             manifest.write_text(
@@ -58,9 +45,8 @@ def main():
                 "deploy", "-d", "--expect", expect, manifest, timeout=300
             )
 
-        session.start()
+        nodes = cluster.up(ingress=False, arguments=["--control-only"])
         session.import_image(args.layout, "base")
-        nodes = start_cluster(session, root, output, args.assets, workers)
 
         write(128)
         planned = plan()
@@ -91,14 +77,8 @@ def main():
         report.check("a plan names why each worker refuses a replica")
 
         created = deploy("new")["workload"]
-        session.refused(
-            "deploy",
-            "-d",
-            "--expect",
-            "new",
-            manifest,
-            contains="changed since the plan",
-        )
+        stale = "changed since the plan"
+        session.refused("deploy", "-d", "--expect", "new", manifest, contains=stale)
 
         def blocked():
             replicas = session.json("workload", "inspect", "web")["replicas"]
@@ -120,14 +100,10 @@ def main():
         assert update["action"] == "update", update
         assert update["generation"] == created["generation"], update
         assert "resources.memory_mib" in update["changes"], update
-        deploy(str(update["generation"]))
+        generation = str(update["generation"])
+        deploy(generation)
         session.refused(
-            "deploy",
-            "-d",
-            "--expect",
-            str(update["generation"]),
-            manifest,
-            contains="changed since the plan",
+            "deploy", "-d", "--expect", generation, manifest, contains=stale
         )
         report.check("a deploy against a stale plan fails")
 
