@@ -33,8 +33,6 @@ use crate::{
     scope::{Scope, in_scope},
 };
 
-const FORGET_KEY: &str = "DELETE FROM ledger_keys WHERE ledger = ?1";
-
 const NAME_TAKEN: &str = "SELECT EXISTS(SELECT 1 FROM ledgers WHERE name = ?1 AND project = ?2)";
 
 const INSERT_LEDGER: &str = "
@@ -132,7 +130,7 @@ fn insert(connection: &Connection, ledger: &Ledger) -> Result<()> {
     Ok(())
 }
 
-fn load(connection: &Connection, id: LedgerId) -> Result<Ledger> {
+fn find(connection: &Connection, id: LedgerId) -> Result<Ledger> {
     records::find(connection, LEDGER_BY_ID, [id], Resource::Ledger, id)
 }
 
@@ -171,7 +169,7 @@ pub(crate) fn get(connection: &Connection, id: LedgerId) -> Result<Option<Ledger
     records::get(connection, LEDGER_BY_ID, [id])
 }
 
-pub(crate) fn save(connection: &Connection, ledger: &Ledger) -> Result<()> {
+pub(crate) fn update(connection: &Connection, ledger: &Ledger) -> Result<()> {
     records::update(
         connection,
         UPDATE_LEDGER,
@@ -329,7 +327,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let mut found: Ledger = named::find_named(&tx, self.scope, ledger)?;
         if found.fork.take().is_some() {
-            save(&tx, &found)?;
+            update(&tx, &found)?;
             tx.commit()?;
         }
         Ok(found)
@@ -382,7 +380,7 @@ impl ControllerStore {
         }
 
         objects::forget(&tx, ledger.id)?;
-        records::execute(&tx, FORGET_KEY, [ledger.id])?;
+        LEDGER_KEYS.delete(&tx, ledger.id)?;
         ledger.state = State::Removed;
         ledger.sequencer = None;
         ledger.replicas.clear();

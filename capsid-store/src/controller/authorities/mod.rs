@@ -19,7 +19,7 @@ use uuid::Uuid;
 use crate::{
     controller::{
         ControllerStore, access,
-        keyring::{current_project_key, project_key},
+        keyring::{SealedKeys, Slot, sealed_keys},
     },
     scope::in_scope,
 };
@@ -47,25 +47,21 @@ const PUT: &str = "
 
 const REMOVE: &str = "DELETE FROM authorities WHERE id = ?1";
 
-const KEY: &str = "SELECT root, generation, envelope FROM authority_keys WHERE authority = ?1";
-
-const PUT_KEY: &str = "
-    INSERT INTO authority_keys (authority, root, project, generation, envelope)
-    VALUES (?1, ?2, ?3, ?4, ?5)
-    ON CONFLICT(authority) DO UPDATE SET
-        root = excluded.root, generation = excluded.generation, envelope = excluded.envelope";
-
-const REMOVE_KEY: &str = "DELETE FROM authority_keys WHERE authority = ?1";
-
-// Root keys sealed under an older key of their project than its newest.
-const STALE: &str = "
-    SELECT authority, root, project, generation, envelope FROM authority_keys a
-    WHERE generation < (SELECT MAX(generation) FROM project_keys k WHERE k.project = a.project)
-    LIMIT ?1";
-
-pub(crate) const COUNT_STALE: &str = "
-    SELECT COUNT(*) FROM authority_keys a
-    WHERE generation < (SELECT MAX(generation) FROM project_keys k WHERE k.project = a.project)";
+// The key of an authority's newest root alone; the older ones never sign.
+pub(crate) const AUTHORITY_KEYS: SealedKeys<AuthorityId> = sealed_keys!(
+    "authority_keys",
+    "authority",
+    "root",
+    |epoch, slot, generation| {
+        Context::ca_key(
+            epoch,
+            slot.project.as_uuid(),
+            slot.id.as_uuid(),
+            slot.version,
+            generation,
+        )
+    }
+);
 
 pub(crate) fn by_target(
     connection: &Connection,
@@ -90,22 +86,6 @@ fn put(connection: &Connection, authority: &Authority) -> Result<()> {
     Ok(())
 }
 
-fn context(
-    epoch: Uuid,
-    project: ProjectId,
-    authority: AuthorityId,
-    root: u32,
-    generation: u64,
-) -> Result<Context> {
-    Ok(Context::ca_key(
-        epoch,
-        project.as_uuid(),
-        authority.as_uuid(),
-        u64::from(root),
-        generation,
-    )?)
-}
-
 // Makes root `number` and seals its key under the project's newest data
 // key, in place of the previous root's key, which never signs again.
 fn add_root(
@@ -126,21 +106,17 @@ fn add_root(
             (made.public_key, made.key, None)
         }
     };
-    let (generation, sealer) = current_project_key(connection, sealing, epoch, authority.project)?;
-    let envelope = sealer.seal(
-        context(epoch, authority.project, authority.id, number, generation)?,
-        &key,
-    )?;
-    records::execute(
+    AUTHORITY_KEYS.delete(connection, authority.id)?;
+    AUTHORITY_KEYS.insert(
         connection,
-        PUT_KEY,
-        params![
-            authority.id,
-            number,
-            authority.project,
-            generation,
-            envelope
-        ],
+        Some(sealing),
+        epoch,
+        Slot {
+            id: authority.id,
+            version: u64::from(number),
+            project: authority.project,
+        },
+        &key,
     )?;
     Ok(Root {
         number,
@@ -157,59 +133,16 @@ fn open_key(
     epoch: Uuid,
     authority: &Authority,
 ) -> Result<Value> {
-    let (root, generation, envelope) = records::row(connection, KEY, [authority.id], |row| {
-        Ok((
-            row.get::<_, u32>(0)?,
-            row.get::<_, u64>(1)?,
-            row.get::<_, Vec<u8>>(2)?,
-        ))
-    })?
-    .ok_or_else(|| StoreError::corrupt("a stored authority key is missing"))?;
-    Ok(
-        project_key(connection, sealing, epoch, authority.project, generation)?.open(
-            context(epoch, authority.project, authority.id, root, generation)?,
-            &envelope,
-        )?,
-    )
-}
-
-// Moves a batch of root keys to their project's newest data key, for the
-// keyring's rewrap. Returns how many it moved.
-pub(crate) fn rewrap(
-    connection: &Connection,
-    sealing: &SealingKey,
-    epoch: Uuid,
-    batch: u32,
-) -> Result<u64> {
-    let stale: Vec<(AuthorityId, u32, ProjectId, u64, Vec<u8>)> =
-        records::rows(connection, STALE, [batch], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get(3)?,
-                row.get(4)?,
-            ))
-        })?;
-    let mut moved = 0;
-    for (authority, root, project, generation, envelope) in stale {
-        let key = project_key(connection, sealing, epoch, project, generation)?.open(
-            context(epoch, project, authority, root, generation)?,
-            &envelope,
-        )?;
-        let (newest, sealer) = current_project_key(connection, sealing, epoch, project)?;
-        let envelope = sealer.seal(
-            context(epoch, project, authority, root, newest)?,
-            key.expose(),
-        )?;
-        records::execute(
+    AUTHORITY_KEYS
+        .get(
             connection,
-            PUT_KEY,
-            params![authority, root, project, newest, envelope],
-        )?;
-        moved += 1;
-    }
-    Ok(moved)
+            Some(sealing),
+            epoch,
+            authority.id,
+            u64::from(authority.root()?.number),
+        )?
+        .map(|(_, key)| key)
+        .ok_or_else(|| StoreError::corrupt("a stored authority key is missing"))
 }
 
 impl ControllerStore {
@@ -310,7 +243,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let authority = by_target(&tx, project, target)?;
         access::remove_ssh_authority(&tx, authority.id)?;
-        records::execute(&tx, REMOVE_KEY, [authority.id])?;
+        AUTHORITY_KEYS.delete(&tx, authority.id)?;
         records::execute(&tx, REMOVE, [authority.id])?;
         tx.commit()?;
         Ok(authority)

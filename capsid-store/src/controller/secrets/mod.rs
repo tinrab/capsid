@@ -1,3 +1,5 @@
+pub(crate) mod rewrap;
+
 use std::{collections::BTreeMap, num::NonZeroU64};
 
 use capsid_database::{Resource, Result, StoreError, records};

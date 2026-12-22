@@ -1,7 +1,11 @@
+mod sealed;
+
+pub(crate) use sealed::{SealedKeys, Slot, sealed_keys, stale};
+
 use capsid_database::{Result, StoreError, records};
 use capsid_host::secret::{self, Context, Keyring, SealingKey, Share};
 use capsid_model::{
-    CheckpointId, ProjectId, VolumeKeyId,
+    ProjectId,
     keyring::{Seal, SealKind, Status, Term},
     time::UnixMillis,
 };
@@ -10,11 +14,9 @@ use uuid::Uuid;
 
 use crate::{
     controller::{
-        ControllerStore, authorities,
-        checkpoints::keys::{self as checkpoint_keys, StoredKey},
-        kms,
-        ledgers::keys as ledger_keys,
-        volumes::keys::{self as volume_keys, StoredKey as StoredVolumeKey},
+        ControllerStore, authorities::AUTHORITY_KEYS, checkpoints::keys::CHECKPOINT_KEYS,
+        kms::KMS_KEY_VERSIONS, ledgers::keys::LEDGER_KEYS, secrets::rewrap,
+        volumes::keys::VOLUME_KEYS,
     },
     conversion::to_u8,
 };
@@ -83,21 +85,6 @@ const STALE_PROJECT_KEYS: &str = "
 const REWRAP_PROJECT_KEY: &str =
     "UPDATE project_keys SET term = ?3, envelope = ?4 WHERE project = ?1 AND generation = ?2";
 
-// Revisions sealed under an older key of their project than its newest.
-const STALE_VALUES: &str = "
-    SELECT s.project, r.secret, r.revision, r.generation, r.envelope
-    FROM managed_secret_revisions r JOIN managed_secrets s ON s.id = r.secret
-    WHERE r.generation < (SELECT MAX(generation) FROM project_keys k WHERE k.project = s.project)
-    LIMIT ?1";
-
-const COUNT_STALE_VALUES: &str = "
-    SELECT COUNT(*) FROM managed_secret_revisions r JOIN managed_secrets s ON s.id = r.secret
-    WHERE r.generation < (SELECT MAX(generation) FROM project_keys k WHERE k.project = s.project)";
-
-const REWRAP_VALUE: &str = "
-    UPDATE managed_secret_revisions SET generation = ?3, envelope = ?4
-    WHERE secret = ?1 AND revision = ?2";
-
 // A project key older than the project's newest that no value still needs.
 const DROP_PROJECT_KEYS: &str = "
     DELETE FROM project_keys
@@ -124,32 +111,6 @@ const DROP_PROJECT_KEYS: &str = "
         AND NOT EXISTS (
             SELECT 1 FROM authority_keys a
             WHERE a.project = project_keys.project AND a.generation = project_keys.generation)";
-
-// Checkpoint keys stored plain before the cluster had a keyring, or sealed
-// under an older key of their project than its newest.
-const STALE_CHECKPOINT_KEYS: &str = "
-    SELECT checkpoint, project, generation, envelope FROM checkpoint_keys c
-    WHERE generation < COALESCE(
-        (SELECT MAX(generation) FROM project_keys k WHERE k.project = c.project), 1)
-    LIMIT ?1";
-
-const COUNT_STALE_CHECKPOINT_KEYS: &str = "
-    SELECT COUNT(*) FROM checkpoint_keys c
-    WHERE generation < COALESCE(
-        (SELECT MAX(generation) FROM project_keys k WHERE k.project = c.project), 1)";
-
-// Volume keys stored plain or under an older project key, as checkpoint keys
-// are.
-const STALE_VOLUME_KEYS: &str = "
-    SELECT id, project, generation, envelope FROM volume_keys v
-    WHERE generation < COALESCE(
-        (SELECT MAX(generation) FROM project_keys k WHERE k.project = v.project), 1)
-    LIMIT ?1";
-
-const COUNT_STALE_VOLUME_KEYS: &str = "
-    SELECT COUNT(*) FROM volume_keys v
-    WHERE generation < COALESCE(
-        (SELECT MAX(generation) FROM project_keys k WHERE k.project = v.project), 1)";
 
 const DROP_TERMS: &str = "
     DELETE FROM keyring_terms
@@ -323,12 +284,12 @@ impl ControllerStore {
             shares_held: to_u8(keyring.shares_held(), "keyring shares held")?,
             seals,
             terms,
-            values_to_rewrap: records::count(&tx, COUNT_STALE_VALUES, [])?,
-            checkpoint_keys_to_rewrap: records::count(&tx, COUNT_STALE_CHECKPOINT_KEYS, [])?,
-            volume_keys_to_rewrap: records::count(&tx, COUNT_STALE_VOLUME_KEYS, [])?,
-            ledger_keys_to_rewrap: records::count(&tx, ledger_keys::COUNT_STALE, [])?,
-            kms_versions_to_rewrap: records::count(&tx, kms::COUNT_STALE, [])?,
-            authority_keys_to_rewrap: records::count(&tx, authorities::COUNT_STALE, [])?,
+            values_to_rewrap: rewrap::count_stale(&tx)?,
+            checkpoint_keys_to_rewrap: CHECKPOINT_KEYS.count_stale(&tx)?,
+            volume_keys_to_rewrap: VOLUME_KEYS.count_stale(&tx)?,
+            ledger_keys_to_rewrap: LEDGER_KEYS.count_stale(&tx)?,
+            kms_versions_to_rewrap: KMS_KEY_VERSIONS.count_stale(&tx)?,
+            authority_keys_to_rewrap: AUTHORITY_KEYS.count_stale(&tx)?,
         })
     }
 
@@ -498,79 +459,12 @@ impl ControllerStore {
             }
         }
 
-        let values: Vec<(ProjectId, String, u64, u64, Vec<u8>)> =
-            records::rows(&tx, STALE_VALUES, [REWRAP_BATCH], |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                ))
-            })?;
-        for (project, secret, revision, generation, envelope) in values {
-            let id = Uuid::parse_str(&secret)
-                .map_err(|_| StoreError::corrupt("stored secret identity is corrupt"))?;
-            let value = project_key(&tx, root, authority, project, generation)?.open(
-                Context::value(authority, project.as_uuid(), id, revision, generation)?,
-                &envelope,
-            )?;
-            let (newest, key) = current_project_key(&tx, root, authority, project)?;
-            let envelope = key.seal(
-                Context::value(authority, project.as_uuid(), id, revision, newest)?,
-                value.expose(),
-            )?;
-            records::execute(
-                &tx,
-                REWRAP_VALUE,
-                params![secret, revision, newest, envelope],
-            )?;
-            moved += 1;
-        }
-
-        let keys: Vec<(CheckpointId, ProjectId, u64, Vec<u8>)> =
-            records::rows(&tx, STALE_CHECKPOINT_KEYS, [REWRAP_BATCH], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-            })?;
-        for (checkpoint, project, generation, envelope) in keys {
-            let key = checkpoint_keys::open(
-                &tx,
-                Some(root),
-                authority,
-                StoredKey {
-                    checkpoint,
-                    project,
-                    generation,
-                },
-                &envelope,
-            )?;
-            checkpoint_keys::seal(&tx, root, authority, checkpoint, project, &key)?;
-            moved += 1;
-        }
-
-        let keys: Vec<(VolumeKeyId, ProjectId, u64, Vec<u8>)> =
-            records::rows(&tx, STALE_VOLUME_KEYS, [REWRAP_BATCH], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-            })?;
-        for (id, project, generation, envelope) in keys {
-            let key = volume_keys::open(
-                &tx,
-                Some(root),
-                authority,
-                StoredVolumeKey {
-                    id,
-                    project,
-                    generation,
-                },
-                &envelope,
-            )?;
-            volume_keys::store(&tx, Some(root), authority, id, project, &key)?;
-            moved += 1;
-        }
-
-        moved += ledger_keys::rewrap(&tx, root, authority, REWRAP_BATCH)?;
-        moved += kms::rewrap(&tx, root, authority, REWRAP_BATCH)?;
-        moved += authorities::rewrap(&tx, root, authority, REWRAP_BATCH)?;
+        moved += rewrap::rewrap(&tx, root, authority, REWRAP_BATCH)?;
+        moved += CHECKPOINT_KEYS.rewrap(&tx, root, authority, REWRAP_BATCH)?;
+        moved += VOLUME_KEYS.rewrap(&tx, root, authority, REWRAP_BATCH)?;
+        moved += LEDGER_KEYS.rewrap(&tx, root, authority, REWRAP_BATCH)?;
+        moved += KMS_KEY_VERSIONS.rewrap(&tx, root, authority, REWRAP_BATCH)?;
+        moved += AUTHORITY_KEYS.rewrap(&tx, root, authority, REWRAP_BATCH)?;
         records::execute(&tx, DROP_PROJECT_KEYS, [])?;
         records::execute(&tx, DROP_TERMS, [])?;
         tx.commit()?;

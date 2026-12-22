@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::{
     controller::{
         ControllerStore,
-        keyring::{current_project_key, project_key},
+        keyring::{SealedKeys, Slot, sealed_keys},
     },
     scope::in_scope,
 };
@@ -38,31 +38,25 @@ const PUT: &str = "
 
 const REMOVE: &str = "DELETE FROM kms_keys WHERE id = ?1";
 
-const VERSION: &str = "
-    SELECT generation, envelope FROM kms_key_versions WHERE key = ?1 AND version = ?2";
-
-const PUT_VERSION: &str = "
-    INSERT INTO kms_key_versions (key, version, project, generation, envelope)
-    VALUES (?1, ?2, ?3, ?4, ?5)
-    ON CONFLICT(key, version) DO UPDATE SET
-        generation = excluded.generation, envelope = excluded.envelope";
+pub(crate) const KMS_KEY_VERSIONS: SealedKeys<KmsKeyId> = sealed_keys!(
+    "kms_key_versions",
+    "key",
+    "version",
+    |authority, slot, generation| {
+        Context::kms_key(
+            authority,
+            slot.project.as_uuid(),
+            slot.id.as_uuid(),
+            slot.version,
+            generation,
+        )
+    }
+);
 
 const DROP_VERSIONS_BELOW: &str = "DELETE FROM kms_key_versions WHERE key = ?1 AND version < ?2";
 
-const REMOVE_VERSIONS: &str = "DELETE FROM kms_key_versions WHERE key = ?1";
-
 const ROTATING: &str =
     "SELECT record FROM kms_keys WHERE json_extract(record, '$.rotate_every_ms') IS NOT NULL";
-
-// Versions sealed under an older key of their project than its newest.
-const STALE: &str = "
-    SELECT key, version, project, generation, envelope FROM kms_key_versions v
-    WHERE generation < (SELECT MAX(generation) FROM project_keys k WHERE k.project = v.project)
-    LIMIT ?1";
-
-pub(crate) const COUNT_STALE: &str = "
-    SELECT COUNT(*) FROM kms_key_versions v
-    WHERE generation < (SELECT MAX(generation) FROM project_keys k WHERE k.project = v.project)";
 
 pub(crate) fn by_target(
     connection: &Connection,
@@ -82,22 +76,6 @@ fn put(connection: &Connection, key: &KmsKey) -> Result<()> {
     Ok(())
 }
 
-fn context(
-    authority: Uuid,
-    project: ProjectId,
-    key: KmsKeyId,
-    version: u32,
-    generation: u64,
-) -> Result<Context> {
-    Ok(Context::kms_key(
-        authority,
-        project.as_uuid(),
-        key.as_uuid(),
-        u64::from(version),
-        generation,
-    )?)
-}
-
 // Makes new material for `version` and seals it under the project's newest
 // data key.
 fn add_version(
@@ -108,17 +86,17 @@ fn add_version(
     version: u32,
 ) -> Result<()> {
     let material = capsid_kms::generate(key.key_type)?;
-    let (generation, sealer) = current_project_key(connection, root, authority, key.project)?;
-    let envelope = sealer.seal(
-        context(authority, key.project, key.id, version, generation)?,
-        &material,
-    )?;
-    records::execute(
+    KMS_KEY_VERSIONS.insert(
         connection,
-        PUT_VERSION,
-        params![key.id, version, key.project, generation, envelope],
-    )?;
-    Ok(())
+        Some(root),
+        authority,
+        Slot {
+            id: key.id,
+            version: u64::from(version),
+            project: key.project,
+        },
+        &material,
+    )
 }
 
 fn open_version(
@@ -135,17 +113,16 @@ fn open_version(
         )));
     }
 
-    let (generation, envelope) =
-        records::row(connection, VERSION, params![key.id, version], |row| {
-            Ok((row.get::<_, u64>(0)?, row.get::<_, Vec<u8>>(1)?))
-        })?
-        .ok_or_else(|| StoreError::corrupt("a stored KMS key version is missing"))?;
-    Ok(
-        project_key(connection, root, authority, key.project, generation)?.open(
-            context(authority, key.project, key.id, version, generation)?,
-            &envelope,
-        )?,
-    )
+    KMS_KEY_VERSIONS
+        .get(
+            connection,
+            Some(root),
+            authority,
+            key.id,
+            u64::from(version),
+        )?
+        .map(|(_, material)| material)
+        .ok_or_else(|| StoreError::corrupt("a stored KMS key version is missing"))
 }
 
 fn rotate(
@@ -167,45 +144,6 @@ fn rotate(
     add_version(connection, root, authority, &key, key.version)?;
     put(connection, &key)?;
     Ok(key)
-}
-
-// Moves a batch of versions to their project's newest data key, for the
-// keyring's rewrap. Returns how many it moved.
-pub(crate) fn rewrap(
-    connection: &Connection,
-    root: &SealingKey,
-    authority: Uuid,
-    batch: u32,
-) -> Result<u64> {
-    let stale: Vec<(KmsKeyId, u32, ProjectId, u64, Vec<u8>)> =
-        records::rows(connection, STALE, [batch], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get(3)?,
-                row.get(4)?,
-            ))
-        })?;
-    let mut moved = 0;
-    for (id, version, project, generation, envelope) in stale {
-        let material = project_key(connection, root, authority, project, generation)?.open(
-            context(authority, project, id, version, generation)?,
-            &envelope,
-        )?;
-        let (newest, sealer) = current_project_key(connection, root, authority, project)?;
-        let envelope = sealer.seal(
-            context(authority, project, id, version, newest)?,
-            material.expose(),
-        )?;
-        records::execute(
-            connection,
-            PUT_VERSION,
-            params![id, version, project, newest, envelope],
-        )?;
-        moved += 1;
-    }
-    Ok(moved)
 }
 
 impl ControllerStore {
@@ -313,7 +251,7 @@ impl ControllerStore {
         let project = self.project();
         let tx = self.connection.write()?;
         let key = by_target(&tx, project, target)?;
-        records::execute(&tx, REMOVE_VERSIONS, [key.id])?;
+        KMS_KEY_VERSIONS.delete(&tx, key.id)?;
         records::execute(&tx, REMOVE, [key.id])?;
         tx.commit()?;
         Ok(key)
