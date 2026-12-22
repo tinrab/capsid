@@ -187,7 +187,7 @@ export interface Ledger {
     entries: Data | Data[],
     options?: { epoch?: number; expectNext?: number; requestId?: string },
   ): Promise<Appended>;
-  read(options?: { from?: number; limit?: number; wait?: number }): Promise<LedgerPage>;
+  read(options?: { from?: number; limit?: number; waitMs?: number }): Promise<LedgerPage>;
   follow(options?: { from?: number }): AsyncIterable<LedgerEntry | { snapshot: SnapshotRef }>;
   tail(options?: { linearizable?: boolean }): Promise<Tail>;
   claim(options?: {
@@ -269,7 +269,7 @@ export interface Sandboxes {
   logs(
     name: string,
     options?: { offset?: number; waitMs?: number },
-  ): Promise<{ text: string; next_offset: number }>;
+  ): Promise<{ text: string; next: number }>;
   exec(name: string, argv: string[], options?: { waitMs?: number }): Promise<Record<string, Json>>;
   command(
     name: string,

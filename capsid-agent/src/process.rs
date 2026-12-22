@@ -212,7 +212,7 @@ impl LogBuffer {
             .collect();
         Ok(GuestResult::Logs {
             offset,
-            next_offset: offset + len_u64(bytes.len()),
+            next: offset + len_u64(bytes.len()),
             truncated: requested < start,
             bytes,
         })

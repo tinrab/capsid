@@ -468,7 +468,7 @@ class Child:
         offset: int = 0,
         wait: float = 0,
     ) -> dict[str, Any]:
-        """Output of a replica's attempt from `offset`: `text`, `next_offset`.
+        """Output of a replica's attempt from `offset`: `text`, `next`.
 
         Without `attempt`, reads the current attempt. With `wait`, waits up to
         that many seconds for output past `offset`, to follow a running child.
@@ -488,7 +488,7 @@ class Child:
             page = self.logs(replica, offset=offset, wait=10)
             if page["text"]:
                 yield page["text"]
-            offset = page["next_offset"]
+            offset = page["next"]
 
     def exec(
         self,

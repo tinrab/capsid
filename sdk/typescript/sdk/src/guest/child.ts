@@ -67,7 +67,7 @@ export class Child {
         wait_ms: milliseconds(options.wait),
       },
     });
-    return { text: page.text, next: page.next_offset };
+    return { text: page.text, next: page.next };
   }
 
   // A running replica's output as it arrives, forever.

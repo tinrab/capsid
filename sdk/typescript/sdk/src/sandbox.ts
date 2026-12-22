@@ -563,7 +563,7 @@ export class Sandbox {
     if (result.kind !== 'logs') {
       throw new Internal(`logs answered ${result.kind}`);
     }
-    return { bytes: Buffer.from(result.bytes, 'base64'), next: result.next_offset };
+    return { bytes: Buffer.from(result.bytes, 'base64'), next: result.next };
   }
 
   // The output of the main process from `offset`, and where the next read

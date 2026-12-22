@@ -1042,12 +1042,10 @@ impl<'a, 'b> Monitor<'a, 'b> {
             ) {
                 Ok(GuestResult::Logs {
                     offset,
-                    next_offset,
+                    next,
                     bytes,
                     ..
-                }) if offset.checked_add(capsid_core::len_u64(bytes.len()))
-                    == Some(next_offset) =>
-                {
+                }) if offset.checked_add(capsid_core::len_u64(bytes.len())) == Some(next) => {
                     if bytes.is_empty() {
                         return Ok(true);
                     }

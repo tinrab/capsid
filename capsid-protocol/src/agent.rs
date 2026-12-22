@@ -320,7 +320,7 @@ pub enum GuestResult {
     Logs {
         offset: u64,
 
-        next_offset: u64,
+        next: u64,
 
         truncated: bool,
 
@@ -386,11 +386,11 @@ impl GuestResult {
             }
             Self::Logs {
                 offset,
-                next_offset,
+                next,
                 bytes,
                 ..
             } if bytes.len() > MAX_LOG_CHUNK
-                || offset.checked_add(len_u64(bytes.len())) != Some(*next_offset) =>
+                || offset.checked_add(len_u64(bytes.len())) != Some(*next) =>
             {
                 Err(Error::invalid("invalid guest log bounds"))
             }
@@ -452,7 +452,7 @@ mod tests {
 
     #[test]
     fn test_output_validation_rejects_overflow_inconsistent_offsets_and_excessive_buffers() {
-        for (offset, next_offset, bytes) in [
+        for (offset, next, bytes) in [
             (u64::MAX, 0, vec![1]),
             (0, 2, vec![1]),
             (0, len_u64(MAX_LOG_CHUNK + 1), vec![1; MAX_LOG_CHUNK + 1]),
@@ -460,7 +460,7 @@ mod tests {
             assert!(
                 GuestResult::Logs {
                     offset,
-                    next_offset,
+                    next,
                     bytes,
                     truncated: false
                 }
@@ -483,7 +483,7 @@ mod tests {
         assert!(
             GuestResult::Logs {
                 offset: 8,
-                next_offset: 9,
+                next: 9,
                 bytes: vec![1],
                 truncated: true
             }

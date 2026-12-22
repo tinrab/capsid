@@ -39,7 +39,7 @@ def main():
             time.sleep(1)
             continue
         output += page["text"]
-        offset = page["next_offset"]
+        offset = page["next"]
     request = uuid.uuid4()
     argv = ["sh", "-c", "echo hello from $CAPSID_REPLICA; echo oops >&2; exit 3"]
     result = child.exec(argv, request_id=request)

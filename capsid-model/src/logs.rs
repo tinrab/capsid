@@ -162,7 +162,7 @@ impl RetainedLog {
         let count = (length - index).min(capsid_protocol::MAX_LOG_CHUNK);
         GuestResult::Logs {
             offset,
-            next_offset: offset + len_u64(count),
+            next: offset + len_u64(count),
             truncated: requested < self.start,
             bytes: self.bytes[index..index + count].to_vec(),
         }

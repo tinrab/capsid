@@ -49,7 +49,7 @@ test('test_followed_logs_join_a_character_split_over_two_pages', async () => {
         return json(response, 200, {
           kind: 'logs',
           offset,
-          next_offset: offset + page.byteLength,
+          next: offset + page.byteLength,
           truncated: false,
           bytes: page.toString('base64'),
         });

@@ -378,7 +378,7 @@ export type ChildInspection = {
 
 export type ChildLogs = {
   attempt: AttemptId;
-  next_offset: number;
+  next: number;
   offset: number;
   text: string;
   truncated: boolean;
@@ -1030,7 +1030,7 @@ export type GuestResult = {
 } | {
   bytes: string;
   kind: "logs";
-  next_offset: number;
+  next: number;
   offset: number;
   truncated: boolean;
 } | {

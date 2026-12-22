@@ -4,8 +4,8 @@
 
 import { randomUUID } from 'node:crypto';
 
-import { BUCKET_METADATA_PREFIX } from '../generated/constants.ts';
 import { NotFound } from '../errors.ts';
+import { BUCKET_METADATA_PREFIX } from '../generated/constants.ts';
 import { segment } from '../route.ts';
 import type { Transport } from '../transport.ts';
 import { type Retried, requestHeaders } from './request.ts';

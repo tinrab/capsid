@@ -309,13 +309,13 @@ fn logs(reply: GuestResult, attempt: AttemptId) -> Result<GuestReply> {
     let logs = match reply {
         GuestResult::Logs {
             offset,
-            next_offset,
+            next,
             truncated,
             bytes,
         } => ChildLogs {
             attempt,
             offset,
-            next_offset,
+            next,
             truncated,
             text: String::from_utf8_lossy(&bytes).into_owned(),
         },

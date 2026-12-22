@@ -127,7 +127,7 @@ class FakeGuest(capsid.testing.FakeLedgers):
             if child is None:
                 return self.error(404, "not_found", "no such child")
             if path[1:] == ["logs"]:
-                return 200, {"text": "crawled\n", "offset": 0, "next_offset": 8}
+                return 200, {"text": "crawled\n", "offset": 0, "next": 8}
             if method == "DELETE":
                 del self.children[path[0]]
             return 200, child

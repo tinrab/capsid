@@ -96,7 +96,7 @@ impl Log {
             .into_path();
         match client.get(&path).await? {
             GuestResult::Logs {
-                next_offset: next,
+                next,
                 truncated,
                 bytes,
                 ..

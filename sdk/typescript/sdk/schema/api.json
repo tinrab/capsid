@@ -1788,7 +1788,7 @@
         "attempt": {
           "$ref": "#/$defs/AttemptId"
         },
-        "next_offset": {
+        "next": {
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -1808,7 +1808,7 @@
       "required": [
         "attempt",
         "offset",
-        "next_offset",
+        "next",
         "truncated",
         "text"
       ],
@@ -5068,7 +5068,7 @@
               "const": "logs",
               "type": "string"
             },
-            "next_offset": {
+            "next": {
               "format": "uint64",
               "minimum": 0,
               "type": "integer"
@@ -5085,7 +5085,7 @@
           "required": [
             "kind",
             "offset",
-            "next_offset",
+            "next",
             "truncated",
             "bytes"
           ],

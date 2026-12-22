@@ -104,7 +104,7 @@ pub struct ChildLogs {
 
     pub offset: u64,
 
-    pub next_offset: u64,
+    pub next: u64,
 
     pub truncated: bool,
 

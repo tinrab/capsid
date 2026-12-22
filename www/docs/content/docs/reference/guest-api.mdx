@@ -31,7 +31,7 @@ If you run untrusted code next to your own in one sandbox, it can read the same 
 | Request                         | Does                                                                                         |
 | ------------------------------- | -------------------------------------------------------------------------------------------- |
 | `GET /v1/self`                  | Returns the instance, attempt, name, workload, replica, node, resources, and what it may use |
-| `POST /v1/identity`             | Returns a signed token for `audience`, optionally with `lifetime_ms`                    |
+| `POST /v1/identity`             | Returns a signed token for `audience`, optionally with `lifetime_ms`                         |
 | `POST /v1/identity/certificate` | Returns a certificate, its key, and the CA certificates                                      |
 | `POST /v1/secrets`              | Returns the secrets bound to the sandbox                                                     |
 | `POST /v1/credentials`          | Returns the database users issued for it                                                     |
@@ -61,7 +61,7 @@ The guest agent answers these itself, for the sandbox it runs in.
 | Request                                | Does                                                                                 |
 | -------------------------------------- | ------------------------------------------------------------------------------------ |
 | `GET /v1/self/events?after=N&wait_ms=` | Returns the sandbox's own `events` after sequence `N`, and `next` to pass as `after` |
-| `POST /v1/self/hold`                   | Keeps the sandbox awake for `hold_ms`, at most 3,600,000; `0` lets it go                 |
+| `POST /v1/self/hold`                   | Keeps the sandbox awake for `hold_ms`, at most 3,600,000; `0` lets it go             |
 | `POST /v1/self/stop`                   | Answers a `stopping` event: the stop goes on now                                     |
 
 An event has a `sequence`, numbered from 1 since the sandbox booted, and a `kind`:
@@ -181,15 +181,15 @@ They write as the operator, which follows the same claim rules: after `capsid le
 A sandbox reads and writes the objects of the [buckets](/docs/concepts/buckets) in its `buckets` setting; a `read` binding can't write.
 A key travels as the `key` query parameter, because it may contain `/`, `?`, and `..`.
 
-| Request                                 | Does                                                                                                       |
-| --------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `GET /v1/buckets`                       | Lists the sandbox's buckets                                                                                |
-| `PUT /v1/buckets/NAME/objects?key=K`    | Writes the body as the object and returns it, once two of the three workers that keep it hold its bytes    |
-| `GET /v1/buckets/NAME/objects?key=K`    | Returns the object's bytes. Takes `range`, `if-match`, and `if-none-match`                                 |
+| Request                                 | Does                                                                                                                        |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `GET /v1/buckets`                       | Lists the sandbox's buckets                                                                                                 |
+| `PUT /v1/buckets/NAME/objects?key=K`    | Writes the body as the object and returns it, once two of the three workers that keep it hold its bytes                     |
+| `GET /v1/buckets/NAME/objects?key=K`    | Returns the object's bytes. Takes `range`, `if-match`, and `if-none-match`                                                  |
 | `DELETE /v1/buckets/NAME/objects?key=K` | Deletes the object and returns it; a missing one is a 404 that names the `key`. Takes `if_match` in the query or `if-match` |
-| `GET /v1/buckets/NAME/head?key=K`       | Returns the object without its bytes                                                                       |
-| `POST /v1/buckets/NAME/copy`            | Writes `source_key` of `source_bucket` under `key`; no bytes move                                          |
-| `GET /v1/buckets/NAME/list`             | Returns `objects`, `prefixes`, and `next`. Takes `prefix`, `delimiter`, `after`, and `limit` (up to 1,000) |
+| `GET /v1/buckets/NAME/head?key=K`       | Returns the object without its bytes                                                                                        |
+| `POST /v1/buckets/NAME/copy`            | Writes `source_key` of `source_bucket` under `key`; no bytes move                                                           |
+| `GET /v1/buckets/NAME/list`             | Returns `objects`, `prefixes`, and `next`. Takes `prefix`, `delimiter`, `after`, and `limit` (up to 1,000)                  |
 
 An object is `key`, `digest`, `bytes`, `content_type`, `metadata`, and `written_at`.
 A put takes `content-type`, metadata as `x-capsid-meta-NAME` headers, `if-match: ETAG` to replace only that object, and `if-none-match: *` to write only a key that has none; a condition that fails gets 412.
@@ -239,11 +239,11 @@ curl --unix-socket /run/capsid/capsid.sock http://capsid/v1/kms/orders \
 
 A sandbox issues certificates from the [authorities](/docs/reference/ca) in its `ca` setting, and from those its `[[identity.certificates]]` name, for the names listed there.
 
-| Request                      | Does                                                                                                                                                                         |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Request                      | Does                                                                                                                                                                    |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `POST /v1/ca/NAME/issue`     | Takes `names`, or `csr` in PEM, and optionally `lifetime_ms`. Returns `certificate`, `key` (without a CSR), `bundle`, and `expires_at`                                  |
 | `POST /v1/ca/NAME/sign-host` | For an SSH authority: takes `public_key`, an `authorized_keys` line, `principals`, the host names, and optionally `lifetime_ms`. Returns `certificate` and `expires_at` |
-| `GET /v1/ca/NAME/bundle`     | Returns `bundle`, the roots in PEM                                                                                                                                           |
+| `GET /v1/ca/NAME/bundle`     | Returns `bundle`, the roots in PEM                                                                                                                                      |
 
 A `trust` binding gets 403 for `issue`.
 

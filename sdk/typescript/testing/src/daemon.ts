@@ -336,7 +336,7 @@ export class FakeDaemon {
           return {
             kind: 'logs',
             offset,
-            next_offset: offset + bytes.byteLength,
+            next: offset + bytes.byteLength,
             truncated: false,
             bytes: bytes.toString('base64'),
           };

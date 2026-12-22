@@ -60,7 +60,7 @@ async fn output_length(context: &Context) -> Result<u64> {
     })
     .await??;
     match answer {
-        GuestResult::Logs { next_offset, .. } => Ok(next_offset),
+        GuestResult::Logs { next, .. } => Ok(next),
         _ => Err(Error::unexpected_reply("the guest agent")),
     }
 }

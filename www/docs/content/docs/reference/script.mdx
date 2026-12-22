@@ -340,7 +340,7 @@ export default {
 | Method                                               | Returns                                                                     |
 | ---------------------------------------------------- | --------------------------------------------------------------------------- |
 | `append(entries, { epoch, expectNext, requestId })`  | `start`, `end`, `tail`, and `epoch`; `entries` is one entry or a list       |
-| `read({ from, limit, wait })`                        | `next`, `tail`, `snapshot` when `from` was trimmed, and `entries`           |
+| `read({ from, limit, waitMs })`                      | `next`, `tail`, `snapshot` when `from` was trimmed, and `entries`           |
 | `follow({ from })`                                   | An async iterator of entries, after `{ snapshot }` when `from` was trimmed  |
 | `tail({ linearizable })`                             | `first`, `next`, `epoch`, the `holder`, and the latest `snapshot`           |
 | `claim({ expectNext, requestId })`                   | `epoch` and `index`                                                         |
@@ -351,7 +351,7 @@ export default {
 | `snapshot(index)`                                    | `index`, `digest`, `objects`, and `data`; `index` is `latest` by default    |
 | `snapshots()`                                        | The snapshots the ledger keeps, oldest first                                |
 
-An entry has `index`, `epoch`, `kind`, `writer`, `committed_at`, and `data`, a `Uint8Array`; `wait` is in seconds, at most 30.
+An entry has `index`, `epoch`, `kind`, `writer`, `committed_at`, and `data`, a `Uint8Array`; `waitMs` is at most 30,000.
 Every invocation shares the binding, so it keeps no epoch: a write under a claim names the epoch the claim returned.
 A write without `requestId` gets a new one, and a busy ledger's refusal is thrown; the [guest API](/docs/reference/guest-api#retries) says which refusals are safe to retry with the same ID.
 Each call counts as one of the invocation's subrequests.
@@ -517,7 +517,7 @@ export default {
 | `create(name, manifest, {owner})`           | Starts a sandbox from a [manifest](/docs/reference/manifest) as JSON          |
 | `get(name, {waitMs})`                       | Its inspection; for a job, waits up to `waitMs` for it to finish              |
 | `list()`                                    | The script's sandboxes                                                        |
-| `logs(name, {offset, waitMs})`              | `text` and `next_offset` of its output from `offset`                          |
+| `logs(name, {offset, waitMs})`              | `text` and `next` of its output from `offset`                                 |
 | `exec(name, argv, {waitMs})`                | Runs a command, waiting up to `waitMs`, 30 seconds by default, for it to exit |
 | `command(name, request, attempt, {waitMs})` | The state of a command that `exec` left running                               |
 | `remove(name)`                              | Removes it                                                                    |

@@ -71,7 +71,7 @@ def main():
         report.check("the guest agent reaps orphans")
         logs = first.request({"kind": "logs", "offset": 0})
         assert b"CAPSID_APP_READY" in base64.b64decode(logs["bytes"])
-        assert logs["next_offset"] >= logs["offset"]
+        assert logs["next"] >= logs["offset"]
         report.check("the guest agent returns the application's log")
         # Malformed framing must terminate only that request, not the guest agent.
         with connect(first.root, 1024) as stream:

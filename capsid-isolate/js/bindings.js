@@ -485,8 +485,7 @@
       if (!response.ok) throw await failureOf(response, what);
       return response.json();
     };
-    const read = async ({ from = 1, limit, wait } = {}) => {
-      const waitMs = wait === undefined ? undefined : Math.round(wait * 1000);
+    const read = async ({ from = 1, limit, waitMs } = {}) => {
       const response = await guestCall(
         'GET',
         path('/entries') + query({ from, limit, wait_ms: waitMs }),
@@ -518,7 +517,7 @@
       follow: async function* ({ from = 1 } = {}) {
         let next = from;
         for (;;) {
-          const page = await read({ from: next, wait: 30 });
+          const page = await read({ from: next, waitMs: 30_000 });
           if (page.snapshot && page.snapshot.index >= next) yield { snapshot: page.snapshot };
           yield* page.entries;
           next = page.next;
