@@ -107,7 +107,7 @@ impl ControllerStore {
             ));
         }
 
-        let authority = self.authority_epoch()?.uuid();
+        let authority = self.authority_epoch().uuid();
         let root = keyring.root().ok();
         let named: Option<VolumeKeyId> =
             records::value(&self.connection, VOLUME_KEY, [record.id])?.flatten();

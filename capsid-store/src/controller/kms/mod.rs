@@ -156,7 +156,7 @@ impl ControllerStore {
         let spec = spec.into_inner();
         let project = self.project();
         let root = keyring.root()?;
-        let authority = self.authority_epoch()?.uuid();
+        let authority = self.authority_epoch().uuid();
         let tx = self.connection.write()?;
         if records::exists(&tx, NAME_TAKEN, params![project, spec.name])? {
             return Err(StoreError::conflict(format!(
@@ -200,7 +200,7 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<KmsKey> {
         let root = keyring.root()?;
-        let authority = self.authority_epoch()?.uuid();
+        let authority = self.authority_epoch().uuid();
         let project = self.project();
         let tx = self.connection.write()?;
         let key = by_target(&tx, project, target)?;
@@ -269,7 +269,7 @@ impl ControllerStore {
         let key = by_target(&self.connection, project, target)?;
         operation.check(key.key_type)?;
         let root = keyring.root()?;
-        let authority = self.authority_epoch()?.uuid();
+        let authority = self.authority_epoch().uuid();
         let open = |version| open_version(&self.connection, &root, authority, &key, version);
         let scope = |context| Scope {
             project: key.project.as_uuid(),
@@ -364,7 +364,7 @@ impl ControllerStore {
         }
 
         let root = keyring.root()?;
-        let authority = self.authority_epoch()?.uuid();
+        let authority = self.authority_epoch().uuid();
         let tx = self.connection.write()?;
         let mut rotated = 0;
         for key in due {

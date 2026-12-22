@@ -157,8 +157,7 @@ impl ControllerStore {
             update_source(&tx, &current)?;
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     // The sources whose image still has to be pulled or prepared.

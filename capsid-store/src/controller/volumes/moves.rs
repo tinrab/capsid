@@ -224,8 +224,7 @@ impl ControllerStore {
         }
 
         update_volume(&tx, &volume)?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     // The volume whose data a worker imports for the allocation it holds.

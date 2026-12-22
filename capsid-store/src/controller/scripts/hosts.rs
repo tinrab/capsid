@@ -202,7 +202,6 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let mut workload = workloads::find(&tx, workload.id)?;
         workloads::begin_removal(&tx, &mut workload, false, wall)?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 }

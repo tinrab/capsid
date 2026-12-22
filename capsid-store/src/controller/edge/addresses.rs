@@ -81,7 +81,7 @@ impl ControllerStore {
         wanted: Valid<PutAddress>,
         now: UnixMillis,
     ) -> Result<SharedAddress> {
-        let epoch = self.authority_epoch()?.uuid();
+        let epoch = self.authority_epoch().uuid();
         let tx = self.connection.write()?;
         check_conflicts(&tx, name, &wanted)?;
         let held = by_target(&tx, &Target::Name(name.to_string()))?;
@@ -152,7 +152,7 @@ impl ControllerStore {
             return Ok(None);
         };
         let corrupt = || StoreError::corrupt("a shared address's sealed BGP password is corrupt");
-        let context = Context::bgp_password(self.authority_epoch()?.uuid(), address.as_uuid())?;
+        let context = Context::bgp_password(self.authority_epoch().uuid(), address.as_uuid())?;
         let password = keyring
             .root()?
             .open(context, &envelope)

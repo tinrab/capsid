@@ -41,8 +41,7 @@ impl ControllerStore {
 
         follow_workers(&tx, &mut workload, candidates)?;
         update_workload(&tx, &workload, wall)?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 }
 

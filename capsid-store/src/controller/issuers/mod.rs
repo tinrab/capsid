@@ -349,7 +349,7 @@ impl ControllerStore {
         }
 
         let root = keyring.root()?;
-        let authority = self.authority_epoch()?.uuid();
+        let authority = self.authority_epoch().uuid();
         let tx = self.connection.write()?;
         let mut issued = Vec::new();
         let mut pending = None;
@@ -489,7 +489,7 @@ impl ControllerStore {
         }
 
         let root = keyring.root()?;
-        let authority = self.authority_epoch()?.uuid();
+        let authority = self.authority_epoch().uuid();
         let mut work = Vec::new();
         for (credential, step) in due {
             let issuer: Option<Issuer> =

@@ -148,7 +148,7 @@ fn test_stores_share_one_authority_and_another_owner_is_refused() -> Result {
         Authority::isolated(&path),
         Err(StoreError::Authority(_))
     ));
-    assert_eq!(first.authority_epoch()?, second.authority_epoch()?);
+    assert_eq!(first.authority_epoch(), second.authority_epoch());
     first.create_instance(new_instance(RequestId::new(), spec("shared")))?;
     assert_eq!(second.find_instance("shared")?.spec.name, "shared");
     let status = Command::new(env::current_exe()?)

@@ -648,8 +648,7 @@ impl ControllerStore {
 
         durables::report_objects(&tx, &mut ledger, project, attempt, report, now)?;
         ledger.write(&tx)?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     // A version of a script in the project, with its vars and secrets.
@@ -730,8 +729,7 @@ impl ControllerStore {
         }
 
         save_version(&tx, &version)?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     // Claims one slot of a script's cron for the calling script host; a slot

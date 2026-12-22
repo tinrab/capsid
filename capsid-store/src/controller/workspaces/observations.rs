@@ -84,8 +84,7 @@ impl ControllerStore {
             }
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     pub fn block_workspace_attachment(
@@ -105,8 +104,7 @@ impl ControllerStore {
             }
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     pub fn block_workspace(
@@ -128,8 +126,7 @@ impl ControllerStore {
             update_workspace(&tx, &value)?;
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     pub fn observe_workspace_ready(&mut self, id: WorkspaceId, attempt: AttemptId) -> Result<bool> {

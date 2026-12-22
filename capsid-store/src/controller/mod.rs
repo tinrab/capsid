@@ -66,7 +66,7 @@ mod workload_sources;
 mod workloads;
 mod workspaces;
 
-use std::sync::Arc;
+use std::{mem, sync::Arc};
 
 use capsid_authority::{Authority, Commits, ControllerStatus, ReplicatedConnection};
 use capsid_database::{AuthorityEpoch, Result};
@@ -126,8 +126,8 @@ pub struct ControllerStore {
 }
 
 impl ControllerStore {
-    pub fn authority_epoch(&self) -> Result<AuthorityEpoch> {
-        Ok(self.connection.epoch().clone())
+    pub(crate) fn authority_epoch(&self) -> &AuthorityEpoch {
+        self.connection.epoch()
     }
 
     pub fn is_leader(&self) -> bool {
@@ -172,6 +172,15 @@ impl ControllerStore {
 
     pub fn set_scope(&mut self, scope: Scope) {
         self.scope = scope;
+    }
+
+    // Does `work` in `scope`, and goes back to the request's own scope however
+    // it ends.
+    pub fn in_scope<T>(&mut self, scope: Scope, work: impl FnOnce(&mut Self) -> T) -> T {
+        let own = mem::replace(&mut self.scope, scope);
+        let done = work(self);
+        self.scope = own;
+        done
     }
 
     pub fn scope(&self) -> Scope {

@@ -99,8 +99,7 @@ impl ControllerStore {
         }
 
         receipts::insert(&tx, self.scope, RequestKind::Token, request, &token.id)?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     // The token whose secret has this digest, if it is still usable.

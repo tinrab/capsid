@@ -42,7 +42,7 @@ impl ControllerStore {
                 });
             if due
                 && relocations::moving(&self.connection, instance.id)?.is_none()
-                && placement::admit_node(&self.connection, instance.worker).is_ok()
+                && placement::admitted(placement::admit_node(&self.connection, instance.worker))?
             {
                 wanted.push(instance);
             }

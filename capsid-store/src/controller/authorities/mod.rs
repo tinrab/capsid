@@ -173,7 +173,7 @@ impl ControllerStore {
         let spec = spec.into_inner();
         let project = self.project();
         let sealing = keyring.root()?;
-        let epoch = self.authority_epoch()?.uuid();
+        let epoch = self.authority_epoch().uuid();
         let tx = self.connection.write()?;
         named::ensure_free::<Authority>(&tx, project, spec.name.as_str())?;
         quota::admit_counted(
@@ -224,7 +224,7 @@ impl ControllerStore {
     ) -> Result<Authority> {
         let target = target.into();
         let sealing = keyring.root()?;
-        let epoch = self.authority_epoch()?.uuid();
+        let epoch = self.authority_epoch().uuid();
         let tx = self.connection.write()?;
         let rotated = receipts::replay(
             &tx,
@@ -326,7 +326,7 @@ impl ControllerStore {
         authority.check_names(&names)?;
         let ttl = Duration::from_millis(authority.lifetime(request.lifetime_seconds)?);
         let sealing = keyring.root()?;
-        let epoch = self.authority_epoch()?.uuid();
+        let epoch = self.authority_epoch().uuid();
         let key = open_key(&tx, &sealing, epoch, &authority)?;
         let root = authority.root()?;
         let spec = LeafSpec {
@@ -373,7 +373,7 @@ impl ControllerStore {
 
         let ttl = Duration::from_millis(authority.lifetime(request.lifetime_seconds)?);
         let sealing = keyring.root()?;
-        let epoch = self.authority_epoch()?.uuid();
+        let epoch = self.authority_epoch().uuid();
         let key = open_key(&tx, &sealing, epoch, &authority)?;
         let certificate = ssh::sign(
             key.expose(),

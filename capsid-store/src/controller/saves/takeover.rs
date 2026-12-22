@@ -18,7 +18,7 @@ use crate::controller::{
     instances::{self, request_in_transaction, update_instance},
     placement,
     relocations::{self, steps},
-    saves::{self, saved},
+    saves::{self, list_saved},
     sleep::standby,
     volumes::{self, spares},
     workloads::{self, moves},
@@ -102,7 +102,7 @@ impl ControllerStore {
     // restarted, or whose worker is gone, and that have a save to go on from.
     pub fn interrupted(&self) -> Result<Vec<Instance>> {
         let mut interrupted = Vec::new();
-        for instance in saved(&self.connection)? {
+        for instance in list_saved(&self.connection)? {
             let moves_on = relocations::moving(&self.connection, instance.id)?
                 .map(|record| self.moves_on(&record))
                 .transpose()?
@@ -179,11 +179,7 @@ impl ControllerStore {
             return tx.commit();
         }
 
-        let stopped = matches!(
-            instance.observed,
-            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-        );
-        if !stopped || !terminated(&tx, &instance)? {
+        if !instance.observed.ended() || !terminated(&tx, &instance)? {
             return Ok(());
         }
 

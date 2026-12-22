@@ -228,11 +228,11 @@ impl Plan {
 
 impl ControllerStore {
     pub fn identity_settings(&self) -> Result<Settings> {
-        settings(&self.connection, self.authority_epoch()?.uuid())
+        settings(&self.connection, self.authority_epoch().uuid())
     }
 
     pub fn set_identity_settings(&mut self, update: &SettingsUpdate) -> Result<Settings> {
-        let authority = self.authority_epoch()?.uuid();
+        let authority = self.authority_epoch().uuid();
         let tx = self.connection.write()?;
         let settings = update.apply(settings(&tx, authority)?)?;
         records::execute(&tx, PUT_SETTINGS, [records::encode(&settings)?])?;
@@ -287,7 +287,7 @@ impl ControllerStore {
             return Ok(false);
         }
 
-        let authority = self.authority_epoch()?.uuid();
+        let authority = self.authority_epoch().uuid();
         let tx = self.connection.write()?;
         for kind in plan.create {
             insert_key(&tx, root, authority, kind, KeyState::Active, now)?;
@@ -317,7 +317,7 @@ impl ControllerStore {
         request: &RotateRequest,
         now: UnixMillis,
     ) -> Result<Status> {
-        let authority = self.authority_epoch()?.uuid();
+        let authority = self.authority_epoch().uuid();
         let tx = self.connection.write()?;
         let existing = rows(&tx)?;
         for kind in KINDS {
@@ -374,7 +374,7 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<Token> {
         request.validate()?;
-        let authority = self.authority_epoch()?.uuid();
+        let authority = self.authority_epoch().uuid();
         let settings = settings(&self.connection, authority)?;
         let lifetime = settings.lifetime_seconds(request.lifetime_seconds)?;
         let attempt = self.attempt_claims(instance)?;
@@ -398,7 +398,7 @@ impl ControllerStore {
     }
 
     pub(crate) fn sign_pass(&self, root: &SealingKey, claims: &PassClaims) -> Result<String> {
-        let authority = self.authority_epoch()?.uuid();
+        let authority = self.authority_epoch().uuid();
         let signer = signer(&self.connection, root, authority, KeyKind::Token)?;
         Ok(workload::sign_pass(
             signer.private.expose(),
@@ -416,7 +416,7 @@ impl ControllerStore {
         request: &CertificateRequest,
         now: UnixMillis,
     ) -> Result<Certificate> {
-        let authority = self.authority_epoch()?.uuid();
+        let authority = self.authority_epoch().uuid();
         let settings = settings(&self.connection, authority)?;
         let lifetime = settings.lifetime_seconds(request.lifetime_seconds)?;
         let spiffe_id = self

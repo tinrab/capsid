@@ -323,8 +323,7 @@ impl ControllerStore {
             prune(&tx, volume.id, policy)?;
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     pub fn fail_backup(&mut self, id: BackupId, reason: &str) -> Result<()> {
@@ -344,8 +343,7 @@ impl ControllerStore {
             update_volume(&tx, &volume)?;
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     pub fn set_backup_policy(

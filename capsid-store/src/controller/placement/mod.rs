@@ -183,12 +183,19 @@ pub(crate) fn admit_node(connection: &Connection, node: NodeId) -> Result<()> {
     failure::admit(connection, node)
 }
 
-// Whether an admission accepts, or an error if nobody can tell.
-pub(crate) fn admitted<T>(admission: Result<T>) -> Result<bool> {
+// Why an admission refuses, if it does. A failure to read the records is no
+// refusal.
+pub(crate) fn refusal<T>(admission: Result<T>) -> Result<Option<StoreError>> {
     match admission {
+        Ok(_) => Ok(None),
         Err(error) if error.is_infrastructure() => Err(error),
-        admission => Ok(admission.is_ok()),
+        Err(error) => Ok(Some(error)),
     }
+}
+
+// Whether an admission accepts.
+pub(crate) fn admitted<T>(admission: Result<T>) -> Result<bool> {
+    Ok(refusal(admission)?.is_none())
 }
 
 // Whether a node gives up what it runs: it drains, or went away.

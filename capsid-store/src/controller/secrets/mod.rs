@@ -548,7 +548,7 @@ impl ControllerStore {
 
             let (root, authority) = match &opener {
                 Some(opener) => opener,
-                None => opener.insert((keyring.root()?, self.authority_epoch()?.uuid())),
+                None => opener.insert((keyring.root()?, self.authority_epoch().uuid())),
             };
             let value = resolve(
                 &self.connection,
@@ -588,7 +588,7 @@ impl ControllerStore {
         let mut environment = LaunchEnvironment::new(ordinary);
         if !bindings.is_empty() {
             let root = keyring.root()?;
-            let authority = self.authority_epoch()?.uuid();
+            let authority = self.authority_epoch().uuid();
             for (name, binding) in bindings {
                 let (owner, reference) = bound(&self.connection, project, binding)?;
                 let value = resolve(
@@ -642,7 +642,7 @@ impl ControllerStore {
         }
 
         let root = keyring.root()?;
-        let authority = self.authority_epoch()?.uuid();
+        let authority = self.authority_epoch().uuid();
         let tx = self.connection.write()?;
         if let Some(stored) = receipts::replay(
             &tx,
@@ -817,7 +817,7 @@ impl ControllerStore {
         resolve(
             &self.connection,
             &keyring.root()?,
-            self.authority_epoch()?.uuid(),
+            self.authority_epoch().uuid(),
             scope,
             reference,
         )

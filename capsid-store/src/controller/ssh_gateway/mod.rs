@@ -69,7 +69,7 @@ fn key_of(line: &str) -> Option<(&str, &str)> {
 impl ControllerStore {
     // Makes the gateway's keys it has not got yet; true when it made one.
     pub fn ensure_ssh_gateway_keys(&mut self, root: &SealingKey) -> Result<bool> {
-        let authority = self.authority_epoch()?.uuid();
+        let authority = self.authority_epoch().uuid();
         let tx = self.connection.write()?;
         let mut made = false;
         for &role in Role::ALL {
@@ -169,7 +169,7 @@ impl ControllerStore {
         let id: Uuid = id.parse().map_err(|error| {
             StoreError::corrupt("an SSH gateway key's ID is not a UUID").with_source(error)
         })?;
-        let authority = self.authority_epoch()?.uuid();
+        let authority = self.authority_epoch().uuid();
         let key = keyring
             .root()?
             .open(role.context(authority, id)?, &envelope)

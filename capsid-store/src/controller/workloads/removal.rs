@@ -87,8 +87,7 @@ impl ControllerStore {
         jobs::removed(&tx, &workload)?;
         workload.state = Lifecycle::Removed;
         update_workload(&tx, &workload, wall)?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 }
 

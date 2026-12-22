@@ -46,7 +46,7 @@ impl ControllerStore {
             ));
         }
 
-        let authority = self.authority_epoch()?.uuid();
+        let authority = self.authority_epoch().uuid();
         let root = keyring.root().ok();
         if let Some((_, key)) =
             CHECKPOINT_KEYS.get(&self.connection, root.as_ref(), authority, checkpoint, 0)?

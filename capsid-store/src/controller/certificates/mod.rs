@@ -369,7 +369,7 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<AcmeAccount> {
         let root = keyring.root()?;
-        let authority = self.authority_epoch()?.uuid();
+        let authority = self.authority_epoch().uuid();
         let spec = spec.into_inner();
         let record = StoredAccount {
             directory: spec.directory,
@@ -466,7 +466,7 @@ impl ControllerStore {
             return Ok(None);
         };
         let root = keyring.root()?;
-        let authority = self.authority_epoch()?.uuid();
+        let authority = self.authority_epoch().uuid();
         let acme = edges.iter().any(|edge| edge.acme);
         let wanted: Vec<String> = served_hosts(&self.connection)?
             .into_iter()
@@ -564,7 +564,7 @@ impl ControllerStore {
         credentials: Option<&str>,
     ) -> Result<()> {
         let root = keyring.root()?;
-        let authority = self.authority_epoch()?.uuid();
+        let authority = self.authority_epoch().uuid();
         let tx = self.connection.write()?;
         let Some((mut account, envelope)) = get_account(&tx)? else {
             return Ok(());
@@ -596,7 +596,7 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<()> {
         let root = keyring.root()?;
-        let authority = self.authority_epoch()?.uuid();
+        let authority = self.authority_epoch().uuid();
         let tx = self.connection.write()?;
         if get_account(&tx)?.is_none_or(|(account, _)| account.directory != directory) {
             return Ok(());
@@ -704,7 +704,7 @@ impl ControllerStore {
             return Ok(None);
         }
 
-        let authority = self.authority_epoch()?.uuid();
+        let authority = self.authority_epoch().uuid();
         let opened = keyring
             .root()?
             .open(Context::tls_key(authority, key)?, &envelope)

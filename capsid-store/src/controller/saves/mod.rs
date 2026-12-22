@@ -23,7 +23,7 @@ use crate::{
 
 // The sandboxes that have a standby while they run, and those that still have
 // a save.
-const SAVED: &str = "
+const LIST_SAVED: &str = "
     SELECT record FROM instances
     WHERE state <> 'removed' AND (
         json_extract(record, '$.spec.standby') = 'always'
@@ -31,7 +31,7 @@ const SAVED: &str = "
     )
     ORDER BY rowid";
 
-const LEASED: &str = "
+const LIST_LEASED: &str = "
     SELECT json_extract(record, '$.attempt') FROM instances
     WHERE worker = ?1 AND state IN ('pending', 'running')
         AND json_extract(record, '$.spec.standby') = 'always'
@@ -46,11 +46,11 @@ pub fn leased(authority: &Authority, node: NodeId) -> Result<Vec<AttemptId>> {
     if failure::loss(&connection, node)?.is_some() || failure::lost(&connection, node)? {
         return Ok(Vec::new());
     }
-    records::values(&connection, LEASED, [node])
+    records::values(&connection, LIST_LEASED, [node])
 }
 
-fn saved(connection: &Connection) -> Result<Vec<Instance>> {
-    records::list(connection, SAVED, [])
+fn list_saved(connection: &Connection) -> Result<Vec<Instance>> {
+    records::list(connection, LIST_SAVED, [])
 }
 
 // Gives up the save that is taken or copied now, if there is one, for something
@@ -102,7 +102,7 @@ impl ControllerStore {
     // The running sandboxes whose next save is due.
     pub fn saves_due(&self, now: UnixMillis) -> Result<Vec<Instance>> {
         let mut due = Vec::new();
-        for instance in saved(&self.connection)? {
+        for instance in list_saved(&self.connection)? {
             let saves = &instance.saves;
             if instance.spec.standby == Standby::Always
                 && saves.next.is_none()
@@ -185,12 +185,10 @@ impl ControllerStore {
     // Follows the saves there are: a newer one that is whole takes the place of
     // the last.
     pub fn advance_saves(&mut self, now: UnixMillis) -> Result<()> {
-        let scope = self.scope;
-        for instance in saved(&self.connection)? {
-            self.set_scope(Scope::Project(instance.project));
-            let advanced = self.advance_save(instance, now);
-            self.set_scope(scope);
-            advanced?;
+        for instance in list_saved(&self.connection)? {
+            self.in_scope(Scope::Project(instance.project), |store| {
+                store.advance_save(instance, now)
+            })?;
         }
         Ok(())
     }
@@ -242,7 +240,7 @@ fn advance(tx: &Connection, instance: &mut Instance, now: UnixMillis) -> Result<
         // The next one goes to another worker, and doesn't wait.
         if instance.saves.failures == 0
             && latest.node != instance.worker
-            && check_save_worker(tx, latest.node).is_err()
+            && placement::refusal(check_save_worker(tx, latest.node))?.is_some()
         {
             instance.saves.due = None;
         }
@@ -264,11 +262,12 @@ fn advance(tx: &Connection, instance: &mut Instance, now: UnixMillis) -> Result<
         checkpoint::State::Creating
         | checkpoint::State::Captured
         | checkpoint::State::Ready
-        | checkpoint::State::Restoring { .. } => match check_save_worker(tx, next.node) {
-            Ok(()) => return Ok(()),
-            Err(error) if error.is_infrastructure() => return Err(error),
-            Err(error) => Some(error.to_string()),
-        },
+        | checkpoint::State::Restoring { .. } => {
+            match placement::refusal(check_save_worker(tx, next.node))? {
+                Some(refusal) => Some(refusal.to_string()),
+                None => return Ok(()),
+            }
+        }
         checkpoint::State::Deleting | checkpoint::State::Deleted => {
             Some("the save was removed".to_owned())
         }

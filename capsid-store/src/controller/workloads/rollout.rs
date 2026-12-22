@@ -362,8 +362,7 @@ impl ControllerStore {
         start_node_migration(&tx, &mut workload, wall)?;
         budget::mark(&tx, &mut workload)?;
         update_workload(&tx, &workload, wall)?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     pub fn promote_workload(
@@ -472,8 +471,7 @@ impl ControllerStore {
             ..expected.clone()
         });
         update_workload(&tx, &workload, wall)?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     pub fn observe_replica(
@@ -502,8 +500,7 @@ impl ControllerStore {
             update_workload(&tx, &workload, wall)?;
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     pub fn block_replica(
@@ -527,7 +524,6 @@ impl ControllerStore {
             update_workload(&tx, &workload, wall)?;
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 }

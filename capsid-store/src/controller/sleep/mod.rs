@@ -440,8 +440,7 @@ impl ControllerStore {
         instance.sleep = None;
         instance.sleep_error = error;
         update_instance(&tx, &instance)?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 }
 
