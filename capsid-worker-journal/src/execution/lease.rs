@@ -40,24 +40,24 @@ impl HeldLease {
         self.state == LeaseState::Expired
     }
 
-    fn start(arm: &Arm, state: LeaseState, now: &BootTime) -> Self {
+    fn start(arm: &Arm, state: LeaseState, uptime: &BootTime) -> Self {
         Self {
             arm: arm.clone(),
             state,
-            deadline: now.after(arm.lease_ms),
+            deadline: uptime.after(arm.lease_ms),
         }
     }
 
-    fn hold(arm: &Arm, now: &BootTime, wall: UnixMillis) -> Self {
-        let expires_at = wall.after(arm.lease_ms);
-        Self::start(arm, LeaseState::Held { expires_at }, now)
+    fn hold(arm: &Arm, uptime: &BootTime, now: UnixMillis) -> Self {
+        let expires_at = now.after(arm.lease_ms);
+        Self::start(arm, LeaseState::Held { expires_at }, uptime)
     }
 
-    fn renewed_by(&self, arm: &Arm, now: &BootTime) -> bool {
+    fn renewed_by(&self, arm: &Arm, uptime: &BootTime) -> bool {
         matches!(self.state, LeaseState::Held { .. })
             && self.arm.lease == arm.lease
             && self.arm.renewal < arm.renewal
-            && !self.deadline.expired_by(now)
+            && !self.deadline.expired_by(uptime)
     }
 }
 
@@ -67,20 +67,22 @@ pub(crate) fn arm(
     held: Option<HeldLease>,
     arm: Option<&Arm>,
     instance: &Instance,
-    now: &BootTime,
-    wall: UnixMillis,
+    uptime: &BootTime,
+    now: UnixMillis,
 ) -> Option<HeldLease> {
     let Some(arm) = arm.filter(|arm| arm.attempt == instance.attempt) else {
         return held;
     };
     match held {
-        None if !instance.serves_traffic() => Some(HeldLease::start(arm, LeaseState::Refused, now)),
+        None if !instance.serves_traffic() => {
+            Some(HeldLease::start(arm, LeaseState::Refused, uptime))
+        }
         None if arm.prepares() => {
             let state = LeaseState::Arming { waiting: None };
-            Some(HeldLease::start(arm, state, now))
+            Some(HeldLease::start(arm, state, uptime))
         }
-        None => Some(HeldLease::hold(arm, now, wall)),
-        Some(held) if held.renewed_by(arm, now) => Some(HeldLease::hold(arm, now, wall)),
+        None => Some(HeldLease::hold(arm, uptime, now)),
+        Some(held) if held.renewed_by(arm, uptime) => Some(HeldLease::hold(arm, uptime, now)),
         held => held,
     }
 }
@@ -88,15 +90,15 @@ pub(crate) fn arm(
 impl WorkerJournal {
     // Ends the leases whose time is over and asks for their sandboxes to stop,
     // whether or not a controller can be reached.
-    pub fn expire_leases(&mut self, now: &BootTime) -> Result<()> {
+    pub fn expire_leases(&mut self, uptime: &BootTime) -> Result<()> {
         let open: Vec<Intent> = records::list(&self.connection, LIST_OPEN_LEASES, [])?;
-        if !open.iter().any(|intent| over(intent, now)) {
+        if !open.iter().any(|intent| over(intent, uptime)) {
             return Ok(());
         }
 
         let tx = self.connection.write()?;
         for mut intent in records::list::<Intent>(&tx, LIST_OPEN_LEASES, [])? {
-            if !over(&intent, now) {
+            if !over(&intent, uptime) {
                 continue;
             }
 
@@ -134,8 +136,8 @@ impl WorkerJournal {
         id: InstanceId,
         lease: LeaseId,
         waiting: Option<String>,
-        now: &BootTime,
-        wall: UnixMillis,
+        uptime: &BootTime,
+        now: UnixMillis,
     ) -> Result<()> {
         let tx = self.connection.write()?;
         let Some(mut intent) = get_intent(&tx, id)? else {
@@ -154,7 +156,7 @@ impl WorkerJournal {
         if waiting.is_some() {
             held.state = LeaseState::Arming { waiting };
         } else {
-            *held = HeldLease::hold(&held.arm, now, wall);
+            *held = HeldLease::hold(&held.arm, uptime, now);
         }
 
         save_changed(&tx, &mut intent)?;
@@ -168,9 +170,9 @@ impl WorkerJournal {
     }
 }
 
-fn over(intent: &Intent, now: &BootTime) -> bool {
+fn over(intent: &Intent, uptime: &BootTime) -> bool {
     intent
         .lease
         .as_ref()
-        .is_some_and(|held| held.deadline.expired_by(now))
+        .is_some_and(|held| held.deadline.expired_by(uptime))
 }

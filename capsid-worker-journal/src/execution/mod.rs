@@ -224,8 +224,8 @@ impl WorkerJournal {
     pub fn accept_execution(
         &mut self,
         delivery: &Delivery,
-        now: &BootTime,
-        wall: UnixMillis,
+        uptime: &BootTime,
+        now: UnixMillis,
     ) -> Result<Receipt> {
         let command = &delivery.command;
         let receipt = checked_receipt(command)?;
@@ -273,7 +273,7 @@ impl WorkerJournal {
         bind_attempts(&tx, delivery)?;
         save(
             &tx,
-            &next_intent(delivery, previous, &ownership.granted, now, wall)?,
+            &next_intent(delivery, previous, &ownership.granted, uptime, now)?,
         )?;
         records::execute(
             &tx,
@@ -773,8 +773,8 @@ fn next_intent(
     delivery: &Delivery,
     previous: Option<Intent>,
     granted: &HashSet<AttemptId>,
-    now: &BootTime,
-    wall: UnixMillis,
+    uptime: &BootTime,
+    now: UnixMillis,
 ) -> Result<Intent> {
     let command = &delivery.command;
     let mut instance = command.instance.clone();
@@ -817,7 +817,7 @@ fn next_intent(
         }
     }
 
-    let lease = lease::arm(lease, command.arm.as_ref(), &instance, now, wall);
+    let lease = lease::arm(lease, command.arm.as_ref(), &instance, uptime, now);
     // No later command brings back a member whose lease ended here.
     if instance.desired == DesiredState::Running && lease.as_ref().is_some_and(HeldLease::expired) {
         instance.desired = DesiredState::Stopped;
