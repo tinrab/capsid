@@ -38,7 +38,9 @@ use crate::{
     cluster_up,
     conversion::to_u32,
     output::{JsonFile, Output},
-    peer, snapshot,
+    peer,
+    sign_in::known_host,
+    snapshot,
 };
 
 const DRAIN_INTERVAL: Duration = Duration::from_millis(250);
@@ -46,8 +48,6 @@ const DRAIN_INTERVAL: Duration = Duration::from_millis(250);
 const MAX_TOKEN_TTL_SECONDS: u64 = 3600;
 
 const MAX_DRAIN_TIMEOUT_SECONDS: u64 = 86_400;
-
-const SSH_PORT: u16 = 22;
 
 #[derive(Serialize)]
 struct Written<'a> {
@@ -310,11 +310,7 @@ async fn describe<T: DeserializeOwned + Serialize>(
 
 async fn ssh_host_key(client: &Client, args: SshHostKeyArgs, output: Output) -> Result<ExitCode> {
     let key: SshHostKey = client.get(route::CLUSTER_SSH_HOST_KEY).await?;
-    // OpenSSH looks a host on another port up as `[host]:port`.
-    let host = match args.port {
-        Some(port) if port != SSH_PORT => format!("[{}]:{port}", args.host),
-        _ => args.host,
-    };
+    let host = known_host(&args.host, args.port);
     output.show(&key, |out| writeln!(out, "{host} {}", key.public_key))?;
     Ok(ExitCode::SUCCESS)
 }

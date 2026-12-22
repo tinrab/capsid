@@ -1,22 +1,20 @@
 use std::{
     net::{Ipv4Addr, SocketAddrV4},
-    num::NonZeroU16,
+    num::{NonZeroU16, ParseIntError},
     process::ExitCode,
-    result,
     str::FromStr,
 };
 
-use capsid_client::Client;
+use capsid_client::{Attachment, Client};
 use capsid_core::ErrorReport;
 use capsid_error::{Error, Result};
-use capsid_host::Shutdown;
-use capsid_model::{Instance, InstanceId, Selector, api::route};
+use capsid_host::{Shutdown, net::Acceptor};
+use capsid_model::{Instance, Selector, api::route};
 use clap::Args;
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use tokio::{
-    io,
-    net::{TcpListener, TcpStream},
-};
+use tokio::{io, net::TcpListener};
+
+use crate::output::Output;
 
 const MAX_CONNECTIONS: usize = 16;
 
@@ -34,74 +32,88 @@ pub(crate) struct Ports {
 }
 
 impl FromStr for Ports {
-    type Err = String;
+    type Err = Error;
 
-    fn from_str(value: &str) -> result::Result<Self, Self::Err> {
+    fn from_str(value: &str) -> Result<Self> {
+        let invalid =
+            |message| move |error: ParseIntError| Error::invalid(message).with_source(error);
         let (local, guest) = value
             .split_once(':')
-            .ok_or("forward expects LOCAL_PORT:GUEST_PORT")?;
+            .ok_or_else(|| Error::invalid("forward expects LOCAL_PORT:GUEST_PORT"))?;
         Ok(Self {
-            local: local.parse().map_err(|_| "local port must be 0..65535")?,
-            guest: guest.parse().map_err(|_| "guest port must be 1..65535")?,
+            local: local
+                .parse()
+                .map_err(invalid("local port must be 0..65535"))?,
+            guest: guest
+                .parse()
+                .map_err(invalid("guest port must be 1..65535"))?,
         })
     }
 }
 
-pub(crate) async fn run(args: ForwardArgs, client: &Client) -> Result<ExitCode> {
-    forward(client, &args.target, args.ports).await?;
+pub(crate) async fn run(args: ForwardArgs, client: &Client, output: Output) -> Result<ExitCode> {
+    forward(client, &args.target, args.ports, output).await?;
     Ok(ExitCode::SUCCESS)
 }
 
 // Forwards one port of a running instance until Ctrl-C.
-pub(crate) async fn forward(client: &Client, target: &Selector, ports: Ports) -> Result<()> {
-    let instance = resolve(client, target).await?;
-    listen(client, instance, ports).await
-}
-
-async fn resolve(client: &Client, target: &Selector) -> Result<Instance> {
+pub(crate) async fn forward(
+    client: &Client,
+    target: &Selector,
+    ports: Ports,
+    output: Output,
+) -> Result<()> {
     let instance: Instance = client.post_empty(&route::instance_wake(target)).await?;
     if !instance.serves_traffic() {
         return Err(Error::conflict(
             "forward requires a running, ready instance",
         ));
     }
-    Ok(instance)
+
+    serve(
+        ports.local,
+        &format!("instance {} guest port {}", instance.id, ports.guest),
+        async || Ok(client.attach_tcp(instance.id, ports.guest).await?),
+        output,
+    )
+    .await
 }
 
-async fn listen(client: &Client, instance: Instance, ports: Ports) -> Result<()> {
-    let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, ports.local)).await?;
+// Relays each connection to a port of this host to what `connect` opens for
+// it, until Ctrl-C.
+pub(crate) async fn serve(
+    local_port: u16,
+    destination: &str,
+    connect: impl AsyncFn() -> Result<Attachment>,
+    output: Output,
+) -> Result<()> {
+    let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, local_port)).await?;
     let mut shutdown = Shutdown::listen()?;
-    eprintln!(
-        "forwarding {} -> instance {} guest port {}",
-        listener.local_addr()?,
-        instance.id,
-        ports.guest
-    );
+    output.progress(format_args!(
+        "forwarding {} -> {destination}",
+        listener.local_addr()?
+    ));
+    let mut acceptor = Acceptor::new(listener, "forwarded port");
     let mut connections = FuturesUnordered::new();
     loop {
         tokio::select! {
             () = shutdown.requested() => return Ok(()),
             Some(()) = connections.next(), if !connections.is_empty() => {}
-            accepted = listener.accept(), if connections.len() < MAX_CONNECTIONS => {
-                let (socket, _) = accepted?;
-                connections.push(relay(client, instance.id, ports.guest, socket));
+            mut socket = acceptor.next(), if connections.len() < MAX_CONNECTIONS => {
+                let connect = &connect;
+                connections.push(async move {
+                    let result = async {
+                        let mut remote = connect().await?;
+                        io::copy_bidirectional(&mut socket, &mut remote).await?;
+                        Ok::<_, Error>(())
+                    }
+                    .await;
+                    if let Err(error) = result {
+                        eprintln!("a connection to {destination}: {}", error.report());
+                    }
+                });
             }
         }
-    }
-}
-
-async fn relay(client: &Client, instance: InstanceId, port: NonZeroU16, mut socket: TcpStream) {
-    let result = async {
-        let mut remote = client.attach_tcp(instance, port).await?;
-        io::copy_bidirectional(&mut socket, &mut remote).await?;
-        Ok::<_, Error>(())
-    }
-    .await;
-    if let Err(error) = result {
-        eprintln!(
-            "instance {instance} forwarding connection: {}",
-            error.report()
-        );
     }
 }
 

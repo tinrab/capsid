@@ -83,6 +83,25 @@ fn test_a_sign_in_is_kept_as_the_active_context_and_replaced_by_the_next() -> Re
 }
 
 #[test]
+fn test_a_removed_context_leaves_no_file() -> Result {
+    let root = tempfile::tempdir()?;
+    let ssh = root.path().join(SSH);
+    fs::create_dir(&ssh)?;
+    let kept = ssh.join("team-b");
+    fs::write(&kept, "")?;
+    let mut files = vec![credentials_path(root.path(), "team")?];
+    files.extend(["team", "team.pub", "team-cert.pub"].map(|name| ssh.join(name)));
+    for file in &files {
+        fs::write(file, "")?;
+    }
+
+    forget(root.path(), "team")?;
+    assert!(files.iter().all(|file| !file.exists()));
+    assert!(kept.exists());
+    Ok(())
+}
+
+#[test]
 fn test_malformed_configuration_never_becomes_an_empty_local_default() -> Result {
     let root = tempfile::tempdir()?;
     fs::write(root.path().join("contexts.json"), "{}")?;

@@ -111,10 +111,9 @@ pub(crate) enum Command {
         #[arg(
             long = "parameter",
             value_name = "NAME=VALUE",
-            value_parser = parse::label,
             help = "A value that the sandbox is set up with; each set of values has its own"
         )]
-        parameters: Vec<(String, String)>,
+        parameters: Vec<String>,
 
         #[arg(long, help = "Print the call's ID instead of waiting for its result")]
         detach: bool,
@@ -252,7 +251,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 calls: vec![NewCall {
                     id,
                     input,
-                    parameters: Parameters(parameters.into_iter().collect()),
+                    parameters: Parameters(parse::variables("--parameter", parameters)?),
                     stream,
                 }],
                 keep_ms: keep.map(millis),

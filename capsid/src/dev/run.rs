@@ -243,7 +243,11 @@ fn run_name(found: &Found) -> String {
 
 // One run in the foreground: a run is urgent, since someone waits for it.
 async fn once(client: &Client, found: &Found, args: &RunArgs, output: Output) -> Result<ExitCode> {
-    let mut prepared = prepare(client, found, args, output).await?;
+    let mut interrupts = signal(SignalKind::interrupt())?;
+    let mut prepared = tokio::select! {
+        prepared = prepare(client, found, args, output) => prepared?,
+        _ = interrupts.recv() => return Ok(ExitCode::from(INTERRUPTED)),
+    };
     command(&mut prepared.launch, &args.command)?;
     let run = RunSpec {
         name: run_name(found).parse()?,

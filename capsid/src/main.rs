@@ -47,6 +47,7 @@ mod oidc;
 mod output;
 mod peer;
 mod pending;
+mod piped;
 mod pool;
 mod price;
 mod private_network;

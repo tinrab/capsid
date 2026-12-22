@@ -1,11 +1,11 @@
-use std::{collections::BTreeMap, ops::RangeInclusive, time::Duration};
+use std::{collections::BTreeMap, num::ParseIntError, ops::RangeInclusive, time::Duration};
 
 use capsid_core::{
     millis,
     units::{DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS},
 };
 use capsid_error::{Error, Result};
-use capsid_model::{cluster::Labels, time::UnixMillis};
+use capsid_model::{cluster::Labels, time::UnixMillis, workload::Expectation};
 use capsid_protocol::fs::MAX_MODE;
 
 const MILLISECOND_MS: u64 = 1;
@@ -98,6 +98,25 @@ pub(crate) fn pairs<T>(
         }
     }
     Ok(parsed)
+}
+
+// Repeated `NAME=VALUE` flags whose values are any text.
+pub(crate) fn variables(flag: &str, values: Vec<String>) -> Result<BTreeMap<String, String>> {
+    pairs(flag, "NAME=VALUE", values, |value| Ok(value.to_owned()))
+}
+
+// What `deploy --expect` takes: `new`, or a generation.
+pub(crate) fn expectation(value: &str) -> Result<Expectation> {
+    if value == "new" {
+        return Ok(Expectation::New);
+    }
+
+    value
+        .parse()
+        .map(|generation| Expectation::Generation { generation })
+        .map_err(|error: ParseIntError| {
+            Error::invalid("expected `new` or a workload generation").with_source(error)
+        })
 }
 
 // A label or taint as KEY=VALUE; `Labels::from_pairs` refuses a key given

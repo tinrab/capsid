@@ -461,9 +461,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         args.http_rules,
     )
     .await?;
-    let environment = parse::pairs("--env", "NAME=VALUE", args.environment, |value| {
-        Ok(value.to_owned())
-    })?;
+    let environment = parse::variables("--env", args.environment)?;
     let secrets = secrets::Delivery {
         environment: secret::parse_bindings("--secret-env", args.secret_environment)?,
         files: secret::parse_bindings("--secret-file", args.secret_files)?,

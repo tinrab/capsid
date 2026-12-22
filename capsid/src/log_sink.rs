@@ -23,10 +23,9 @@ pub(crate) enum Command {
         #[arg(
             long = "header",
             value_name = "NAME=SECRET",
-            value_parser = parse::label,
             help = "A header whose value is a secret of the project; repeat for several"
         )]
-        headers: Vec<(String, String)>,
+        headers: Vec<String>,
     },
 
     Show,
@@ -39,7 +38,9 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         Command::Set { url, headers } => {
             let sink = Sink {
                 url,
-                headers: headers.into_iter().collect(),
+                headers: parse::pairs("--header", "NAME=SECRET", headers, |secret| {
+                    Ok(secret.to_owned())
+                })?,
             };
             sink.validate()?;
             let request = SetSink { sink: Some(sink) };

@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File},
-    io::{self, BufRead, BufReader, IsTerminal, Write},
+    io::{self, BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -17,7 +17,7 @@ use capsid_model::{api::route, snapshot::SnapshotHeader, time::UnixMillis};
 use clap::Subcommand;
 use serde::Serialize;
 
-use crate::output::Output;
+use crate::{output::Output, piped};
 
 const STAGING: &str = ".snapshot-restore";
 
@@ -205,14 +205,8 @@ fn place(staging: &StateRoot, state_dir: &StateRoot) -> Result<()> {
 }
 
 fn read_shares() -> Result<SealingKey> {
-    if io::stdin().is_terminal() {
-        return Err(Error::invalid(
-            "pipe the Shamir shares to stdin, one per line; terminal input is refused",
-        ));
-    }
-
     let mut shares = Vec::new();
-    for line in io::stdin().lock().lines() {
+    for line in piped::stdin("the Shamir shares, one per line,")?.lines() {
         let line = line?;
         if !line.trim().is_empty() {
             shares.push(line.trim().parse::<Share>()?);

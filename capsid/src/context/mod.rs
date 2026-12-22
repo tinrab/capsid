@@ -29,6 +29,11 @@ const LOCAL: &str = "local";
 
 const CREDENTIALS_ENV: &str = "CAPSID_CREDENTIALS";
 
+// The directories beside the configuration that hold what contexts need.
+const CREDENTIALS: &str = "credentials";
+
+const SSH: &str = "ssh";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Endpoint {
@@ -367,20 +372,23 @@ pub(crate) fn run(command: Command, output: Output) -> Result<ExitCode> {
             config.active = key;
             Ok(())
         })?,
-        Command::Rm { name: key } => change(&directory, |config| {
-            if key == LOCAL || config.active == key {
-                return Err(Error::conflict(
-                    "cannot remove the built-in or active context; select another context first",
-                ));
-            }
+        Command::Rm { name: key } => {
+            change(&directory, |config| {
+                if key == LOCAL || config.active == key {
+                    return Err(Error::conflict(
+                        "cannot remove the built-in or active context; select another context first",
+                    ));
+                }
 
-            config
-                .contexts
-                .remove(&key)
-                .ok_or_else(|| Error::not_found(format!("context not found: {key}")))?;
-            config.projects.remove(&key);
-            Ok(())
-        })?,
+                config
+                    .contexts
+                    .remove(&key)
+                    .ok_or_else(|| Error::not_found(format!("context not found: {key}")))?;
+                config.projects.remove(&key);
+                Ok(())
+            })?;
+            forget(&directory, &key)?;
+        }
         Command::Inspect { name } => {
             let config = read(&directory)?;
             let selected = name.as_deref().unwrap_or(&config.active);
@@ -474,10 +482,24 @@ fn keep_credentials(directory: &Path, key: &str, source: &Path) -> Result<Endpoi
     Ok(Endpoint::Https { credentials: path })
 }
 
+// Deletes what the configuration directory keeps for a removed context.
+fn forget(directory: &Path, key: &str) -> Result<()> {
+    let ssh = directory.join(SSH);
+    for path in [
+        directory.join(CREDENTIALS).join(format!("{key}.json")),
+        ssh.join(key),
+        ssh.join(format!("{key}.pub")),
+        ssh.join(format!("{key}-cert.pub")),
+    ] {
+        fs::remove_file(path).ignore_not_found()?;
+    }
+    Ok(())
+}
+
 // Where context `key` keeps its credentials, in a directory only its owner
 // can read.
 fn credentials_path(directory: &Path, key: &str) -> Result<PathBuf> {
-    let stored = directory.join("credentials");
+    let stored = directory.join(CREDENTIALS);
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -549,7 +571,7 @@ pub(crate) fn credentials_of(key: &str) -> Result<Option<Credentials>> {
 // Where `capsid ssh setup` keeps the SSH key of context `key`; its
 // certificate sits beside it as `KEY-cert.pub`.
 pub(crate) fn ssh_key(key: &str) -> Result<PathBuf> {
-    Ok(directory()?.join("ssh").join(key))
+    Ok(directory()?.join(SSH).join(key))
 }
 
 // The credentials of a context made by `capsid login`, with where they are

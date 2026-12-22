@@ -73,10 +73,10 @@ pub(crate) enum Command {
 
         #[arg(
             long = "meta",
-            value_parser = parse::label,
-            help = "User metadata as NAME=VALUE; repeat for several"
+            value_name = "NAME=VALUE",
+            help = "User metadata; repeat for several"
         )]
-        metadata: Vec<(String, String)>,
+        metadata: Vec<String>,
 
         #[arg(long, help = "Only replace the object with this ETag")]
         if_match: Option<String>,
@@ -207,7 +207,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 digest,
                 bytes,
                 content_type: content_type.unwrap_or_else(|| DEFAULT_CONTENT_TYPE.to_owned()),
-                metadata: metadata.into_iter().collect(),
+                metadata: parse::variables("--meta", metadata)?,
                 conditions: conditions(if_match.as_deref(), if_absent)?,
             };
             let request = request.announce("object write", output);

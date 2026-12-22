@@ -8,7 +8,7 @@ use std::{
 };
 
 use capsid_client::Client;
-use capsid_core::{millis, named_enum};
+use capsid_core::{ErrorReport, millis, named_enum};
 use capsid_error::{Error, Result};
 use capsid_host::Shutdown;
 use capsid_model::{
@@ -33,6 +33,7 @@ use capsid_model::{
     volume::Claim,
     workload::{
         DeployRequest, FailoverPolicy, Inspection as WorkloadInspection, Kind, RemoveRequest, Spec,
+        Workload,
     },
 };
 use capsid_protocol::{
@@ -46,14 +47,17 @@ use tokio::time;
 
 use crate::{
     checkpoint,
+    cli::{ConfirmArgs, WaitArgs},
     dev::{
-        Found, TAG_ENVIRONMENT, build, person, preview,
+        Found, TAG_ENVIRONMENT, build, instance_name, preview,
         push::{self, GIT_DIRECTORY, VERSION_FILE, git, version_mark},
         quote, snapshot, tags, tree_path, workload_spec,
     },
     instance::{create::IDLE, exec, forward},
-    output::{Output, Table},
-    private_network, route as routes,
+    output::{Output, Table, or_dash},
+    private_network,
+    project::{PURGE_TIMEOUT, purged},
+    route as routes,
     workload::follow,
 };
 
@@ -125,8 +129,17 @@ pub(crate) struct DownArgs {
     #[command(flatten)]
     selected: InstanceArgs,
 
-    #[arg(long, help = "Remove the instance's project, with its volumes")]
+    #[arg(
+        long,
+        help = "Remove the instance's project, with its volumes, which needs --yes"
+    )]
     purge: bool,
+
+    #[command(flatten)]
+    confirm: ConfirmArgs,
+
+    #[command(flatten)]
+    wait: WaitArgs,
 }
 
 #[derive(Args)]
@@ -190,7 +203,7 @@ struct Target {
 
 async fn target(client: &Client, name: Option<String>) -> Result<Target> {
     let whoami: Whoami = client.get(route::WHOAMI).await?;
-    let relative = name.unwrap_or_else(|| format!("dev-{}", person(&whoami)));
+    let relative = name.unwrap_or_else(|| instance_name(&whoami));
     let parent = whoami.project.ok_or_else(no_project)?;
     // A fork's path goes on below its instance, one name at a time.
     let names = relative
@@ -508,7 +521,7 @@ fn prebuild_key(
 // started from.
 async fn prebuilds(client: &Client, key: &str) -> Result<Vec<(Checkpoint, u32)>> {
     let prefix = format!("{PREBUILD}-{key}-");
-    let records: Vec<Checkpoint> = client.get(route::CHECKPOINTS).await?;
+    let records: Vec<Checkpoint> = client.list(route::CHECKPOINTS).await?;
     Ok(records
         .into_iter()
         .filter(|record| {
@@ -539,6 +552,11 @@ async fn latest_prebuild(client: &Client, key: &str) -> Result<Option<(Checkpoin
 }
 
 #[derive(Serialize)]
+struct Removed {
+    removed: Vec<String>,
+}
+
+#[derive(Serialize)]
 struct Prebuilt {
     checkpoint: String,
 
@@ -566,8 +584,15 @@ pub(crate) async fn prebuild(
             checkpoint::discard(client, record.id, RequestId::new()).await?;
         }
 
-        let removed = older.len();
-        output.show(&removed, |out| writeln!(out, "{removed} prebuilds removed"))?;
+        let removed = Removed {
+            removed: older
+                .into_iter()
+                .filter_map(|(record, _)| record.name)
+                .collect(),
+        };
+        output.show(&removed, |out| {
+            writeln!(out, "{} prebuilds removed", removed.removed.len())
+        })?;
         return Ok(ExitCode::SUCCESS);
     }
 
@@ -618,7 +643,7 @@ pub(crate) async fn prebuild(
     let inspection: WorkloadInspection = client
         .post(&route::workload_remove(&selector), &removal)
         .await?;
-    follow::removal(client, inspection).await?;
+    follow::removal(client, inspection, follow::TIMEOUT).await?;
     for (record, _) in &older {
         checkpoint::discard(client, record.id, RequestId::new()).await?;
     }
@@ -683,7 +708,7 @@ async fn deploy(client: &Client, spec: Spec, output: Output) -> Result<()> {
         expect: None,
     };
     let inspection: WorkloadInspection = client.post(route::WORKLOADS, &request).await?;
-    follow::service(client, inspection).await?;
+    follow::service(client, inspection, follow::TIMEOUT).await?;
     Ok(())
 }
 
@@ -728,21 +753,17 @@ async fn awake_replica(client: &Client, name: &Selector) -> Result<Option<Instan
 
 async fn ensure_project(client: &Client, found: &Found, target: &Target) -> Result<()> {
     let path = route::project(route::project_target(&target.path));
-    match client.get::<ProjectInspection>(&path).await {
-        Ok(_) => Ok(()),
-        Err(error) if error.is_not_found() => {
-            let request = ProjectRequest {
-                request_id: RequestId::new(),
-                path: target.path.clone(),
-                kind: None,
-                profile: None,
-                labels: tags(found, None)?,
-            };
-            let _: Project = client.post(route::PROJECTS, &request).await?;
-            Ok(())
-        }
-        Err(error) => Err(error.into()),
+    if client.find::<ProjectInspection>(&path).await?.is_none() {
+        let request = ProjectRequest {
+            request_id: RequestId::new(),
+            path: target.path.clone(),
+            kind: None,
+            profile: None,
+            labels: tags(found, None)?,
+        };
+        let _: Project = client.post(route::PROJECTS, &request).await?;
     }
+    Ok(())
 }
 
 // The instance's network, with the services the file provides and those it
@@ -752,16 +773,13 @@ async fn ensure_network(
     provided: &[ServicePort],
     imports: &[Import],
 ) -> Result<Network> {
-    let selector: Selector = NETWORK.parse()?;
-    match client.get::<Network>(&route::network(&selector)).await {
-        Ok(network) if same_services(&network, provided, imports) => return Ok(network),
-        Ok(_) => {
-            return Err(Error::conflict(
-                "the instance's network has other services than the file; run `capsid dev down --purge` and `capsid dev up` again",
-            ));
+    if let Some(network) = find_network(client).await? {
+        if same_services(&network, provided, imports) {
+            return Ok(network);
         }
-        Err(error) if error.is_not_found() => {}
-        Err(error) => return Err(error.into()),
+        return Err(Error::conflict(
+            "the instance's network has other services than the file; run `capsid dev down --purge --yes` and `capsid dev up` again",
+        ));
     }
 
     let request = NetworkRequest {
@@ -802,58 +820,74 @@ fn same_services(network: &Network, provided: &[ServicePort], imports: &[Import]
     held == wanted && held_imports == imports.iter().collect()
 }
 
-// Removes the box and the services, keeping the project and its volumes; with
-// `--purge`, removes the project.
-pub(crate) async fn down(
-    client: &Client,
-    found: &Found,
-    args: DownArgs,
-    output: Output,
-) -> Result<ExitCode> {
-    let target = target(client, args.selected.instance).await?;
+#[derive(Serialize)]
+struct Down {
+    instance: String,
+
+    purged: bool,
+}
+
+// Removes the box and the services, those that the file no longer names too,
+// keeping the project and its volumes; with `--purge`, removes the project.
+pub(crate) async fn down(client: &Client, args: DownArgs, output: Output) -> Result<ExitCode> {
     if args.purge {
-        let request = ProjectRemoval {
-            request_id: RequestId::new(),
-            purge: true,
-        };
-        let _: Project = client
-            .post(
-                &route::project_remove(route::project_target(&target.path)),
-                &request,
-            )
-            .await?;
-        output.show(&target.path, |out| writeln!(out, "{} removed", target.path))?;
-        return Ok(ExitCode::SUCCESS);
+        args.confirm
+            .require("the instance's project and everything in it")?;
     }
 
+    let target = target(client, args.selected.instance).await?;
+    if args.purge {
+        purge(client, &target, args.wait.or(PURGE_TIMEOUT), output).await?;
+    } else {
+        remove_workloads(&target, args.wait.or(follow::TIMEOUT)).await?;
+    }
+
+    let down = Down {
+        instance: target.path,
+        purged: args.purge,
+    };
+    output.show(&down, |out| {
+        let state = if down.purged { "removed" } else { "stopped" };
+        writeln!(out, "{} {state}", down.instance)
+    })?;
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn purge(
+    client: &Client,
+    target: &Target,
+    wait: Option<Duration>,
+    output: Output,
+) -> Result<()> {
+    let request = ProjectRemoval {
+        request_id: RequestId::new(),
+        purge: true,
+    };
+    let path = route::project_remove(route::project_target(&target.path));
+    let project: Project = client.post(&path, &request).await?;
+    if let Some(timeout) = wait {
+        purged(client, &project, timeout, output).await?;
+    }
+    Ok(())
+}
+
+async fn remove_workloads(target: &Target, wait: Option<Duration>) -> Result<()> {
     preview::remove_except(&target.client, &[]).await?;
-    let names = found
-        .file
-        .services
-        .keys()
-        .map(ToString::to_string)
-        .chain([BOX.to_owned()]);
-    for name in names {
-        let selector: Selector = name.parse()?;
+    let workloads: Vec<Workload> = target.client.list(route::WORKLOADS).await?;
+    for workload in workloads {
         let request = RemoveRequest {
             request_id: RequestId::new(),
             volumes: false,
         };
-        match target
+        let inspection: WorkloadInspection = target
             .client
-            .post::<_, WorkloadInspection>(&route::workload_remove(&selector), &request)
-            .await
-        {
-            Ok(inspection) => {
-                follow::removal(&target.client, inspection).await?;
-            }
-            Err(error) if error.is_not_found() => {}
-            Err(error) => return Err(error.into()),
+            .post(&route::workload_remove(workload.id), &request)
+            .await?;
+        if let Some(timeout) = wait {
+            follow::removal(&target.client, inspection, timeout).await?;
         }
     }
-
-    output.show(&target.path, |out| writeln!(out, "{} stopped", target.path))?;
-    Ok(ExitCode::SUCCESS)
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -992,11 +1026,7 @@ async fn capture_shared(
 // The instance's network, if it has one.
 async fn find_network(client: &Client) -> Result<Option<Network>> {
     let selector: Selector = NETWORK.parse()?;
-    match client.get(&route::network(&selector)).await {
-        Ok(network) => Ok(Some(network)),
-        Err(error) if error.is_not_found() => Ok(None),
-        Err(error) => Err(error.into()),
-    }
+    Ok(client.find(&route::network(&selector)).await?)
 }
 
 // The copy's network, with the services of `source` at the same addresses.
@@ -1057,7 +1087,7 @@ pub(crate) async fn list(client: &Client, output: Output) -> Result<ExitCode> {
     // instance.
     let above = format!("{parent}/");
     let every = client.clone().in_project(Some(ALL_PROJECTS.to_owned()));
-    let sandboxes: Vec<Instance> = every.get(route::INSTANCES).await?;
+    let sandboxes: Vec<Instance> = every.list(route::INSTANCES).await?;
     let instances: Vec<Listed<'_>> = projects
         .iter()
         .filter(|project| {
@@ -1077,11 +1107,8 @@ pub(crate) async fn list(client: &Client, output: Output) -> Result<ExitCode> {
         table.row(format_args!(
             "{}\t{state}\t{}\t{}\t{}",
             project.path.strip_prefix(&above).unwrap_or(&project.path),
-            project.labels.get(TAG_ENVIRONMENT).unwrap_or("-"),
-            project
-                .created_by
-                .as_ref()
-                .map_or_else(|| "-".to_owned(), ToString::to_string),
+            or_dash(project.labels.get(TAG_ENVIRONMENT)),
+            or_dash(project.created_by.as_ref()),
             project.created_at
         ));
     }
@@ -1168,7 +1195,10 @@ pub(crate) async fn sync(
     let mut pushed = snapshot::fingerprint(&found.root, &exclude)?;
     push_to_box(&target, found, output).await?;
     let mut shutdown = Shutdown::listen()?;
-    eprintln!("watching {}; Ctrl-C stops", found.root.display());
+    output.progress(format_args!(
+        "watching {}; Ctrl-C stops",
+        found.root.display()
+    ));
     loop {
         tokio::select! {
             () = shutdown.requested() => return Ok(ExitCode::SUCCESS),
@@ -1193,7 +1223,7 @@ pub(crate) async fn sync(
 
         match push_to_box(&target, found, output).await {
             Ok(()) => pushed = current,
-            Err(error) => eprintln!("push failed: {error}"),
+            Err(error) => eprintln!("push failed: {}", error.report()),
         }
     }
 }
@@ -1225,16 +1255,15 @@ pub(crate) async fn pull(
             &destination,
         )
         .await?;
-    if output.json {
-        output.describe(&receipt)?;
-    } else {
-        eprintln!(
+    output.show(&receipt, |out| {
+        writeln!(
+            out,
             "pulled {} entries ({} bytes) into {}",
             receipt.entries,
             receipt.bytes,
             destination.display()
-        );
-    }
+        )
+    })?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -1256,7 +1285,12 @@ pub(crate) async fn diff(
     exec::terminal(&target.client, &box_, argv).await
 }
 
-pub(crate) async fn forward(client: &Client, found: &Found, args: ForwardArgs) -> Result<ExitCode> {
+pub(crate) async fn forward(
+    client: &Client,
+    found: &Found,
+    args: ForwardArgs,
+    output: Output,
+) -> Result<ExitCode> {
     let ports = if args.ports.is_empty() {
         found.file.dev.forward.clone()
     } else {
@@ -1276,7 +1310,7 @@ pub(crate) async fn forward(client: &Client, found: &Found, args: ForwardArgs) -
             local: port.get(),
             guest: port,
         };
-        forward::forward(&target.client, &selector, ports)
+        forward::forward(&target.client, &selector, ports, output)
     }))
     .await?;
     Ok(ExitCode::SUCCESS)

@@ -26,13 +26,20 @@ use capsid_model::{
     job::Settings,
     workload::{self, Kind, Template},
 };
-use capsid_protocol::read_bounded;
+use capsid_protocol::{ContentDigest, read_bounded};
 use clap::Subcommand;
 
 use crate::output::Output;
 
 // The tags every sandbox, job, and service of `capsid dev` carries.
 pub(crate) const TAG_ENVIRONMENT: &str = "dev.environment";
+
+const INSTANCE_PREFIX: &str = "dev-";
+
+// The longest DNS label, which a project's name is.
+const MAX_INSTANCE_NAME: usize = 63;
+
+const DIGEST_DIGITS: usize = 8;
 
 const TAG_INSTANCE: &str = "dev.instance";
 
@@ -114,14 +121,14 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         Command::Up(args) => instance::up(client, &found, args, output).await,
         Command::Fork(args) => instance::fork(client, &found, args, output).await,
         Command::Prebuild(args) => instance::prebuild(client, &found, args, output).await,
-        Command::Down(args) => instance::down(client, &found, args, output).await,
+        Command::Down(args) => instance::down(client, args, output).await,
         Command::Ls => instance::list(client, output).await,
         Command::Exec(args) => instance::exec(client, &found, args, output).await,
         Command::Shell(selected) => instance::shell(client, &found, selected, output).await,
         Command::Sync(args) => instance::sync(client, &found, args, output).await,
         Command::Pull(args) => instance::pull(client, &found, args, output).await,
         Command::Diff(selected) => instance::diff(client, &found, selected).await,
-        Command::Forward(args) => instance::forward(client, &found, args).await,
+        Command::Forward(args) => instance::forward(client, &found, args, output).await,
         Command::Open(args) => instance::open(client, &found, args, output).await,
     }
 }
@@ -263,18 +270,32 @@ fn read_text(path: &Path, most: u64) -> Result<String> {
     })
 }
 
-// Who runs `capsid dev`: the signed-in person, or `$USER`.
-pub(crate) fn person(whoami: &Whoami) -> String {
-    let name = match &whoami.principal {
-        Principal::Person { name, .. } => name.clone(),
-        _ => env::var("USER").unwrap_or_else(|_| "dev".to_owned()),
-    };
-    let label: String = name
+// The instance of who runs `capsid dev`: the signed-in person, or `$USER`.
+pub(crate) fn instance_name(whoami: &Whoami) -> String {
+    match &whoami.principal {
+        Principal::Person { name, .. } => name_for(name),
+        _ => name_for(&env::var("USER").unwrap_or_else(|_| "dev".to_owned())),
+    }
+}
+
+// `dev-` and as much of `person` as a project name can hold, or a digest of a
+// name that has no ASCII letter or digit.
+fn name_for(person: &str) -> String {
+    let label: String = person
         .to_lowercase()
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
-    label.trim_matches('-').to_owned()
+    let mut name = format!("{INSTANCE_PREFIX}{}", label.trim_matches('-'));
+    // Every character is ASCII by now.
+    name.truncate(MAX_INSTANCE_NAME);
+    let name = name.trim_end_matches('-');
+    if name.len() > INSTANCE_PREFIX.len() {
+        return name.to_owned();
+    }
+
+    let digest = ContentDigest::of(person.as_bytes());
+    format!("{INSTANCE_PREFIX}{}", &digest.hex()[..DIGEST_DIGITS])
 }
 
 pub(crate) fn tags(found: &Found, instance: Option<&str>) -> Result<Labels> {
@@ -355,6 +376,20 @@ mod tests {
         for path in ["", "/tmp", "../up", "a/../b", "./renders"] {
             assert!(tree_path(path, "--out").is_err(), "{path}");
         }
+    }
+
+    #[test]
+    fn test_an_instance_is_named_after_any_person() {
+        assert_eq!(name_for("Ana Test"), "dev-ana-test");
+        assert_eq!(name_for("ana@example.com"), "dev-ana-example-com");
+        let digest = name_for("李雷");
+        assert_eq!(digest.len(), INSTANCE_PREFIX.len() + DIGEST_DIGITS);
+        assert_ne!(digest, name_for("韩梅梅"));
+        let long = name_for(&"ab.".repeat(40));
+        assert!(
+            long.len() <= MAX_INSTANCE_NAME && !long.ends_with('-'),
+            "{long}"
+        );
     }
 
     #[test]

@@ -120,9 +120,7 @@ pub(crate) async fn run(args: ExecArgs, client: &Client, output: Output) -> Resu
         environment: Default::default(),
     };
     overrides.validate()?;
-    overrides.environment = parse::pairs("--env", "NAME=VALUE", args.environment, |value| {
-        Ok(value.to_owned())
-    })?;
+    overrides.environment = parse::variables("--env", args.environment)?;
     // A sleeping sandbox wakes first, so the command runs in the attempt it
     // wakes in.
     let instance: Instance = client

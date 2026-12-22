@@ -1,6 +1,5 @@
 use std::{
-    env,
-    fs::{self, OpenOptions},
+    env, fs,
     io::{self, Write},
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
@@ -282,12 +281,7 @@ pub(crate) async fn setup(
 
     let signed = certify(&client, &key).await?;
     let host_key: SshHostKey = client.get(route::CLUSTER_SSH_HOST_KEY).await?;
-    // OpenSSH looks a host on another port up as `[host]:port`.
-    let pattern = match args.port {
-        Some(port) if port != SSH_PORT => format!("[{}]:{port}", args.host),
-        _ => args.host.clone(),
-    };
-    trust(&format!("{pattern} {}", host_key.public_key))?;
+    trust(&known_host(&args.host, args.port), &host_key.public_key)?;
     output.progress(format_args!(
         "certified {} until {}",
         key.display(),
@@ -331,8 +325,16 @@ async fn certify(client: &Client, key: &Path) -> Result<Signed> {
     Ok(signed)
 }
 
-// Adds `line` to `~/.ssh/known_hosts` unless it is there.
-fn trust(line: &str) -> Result<()> {
+// The name OpenSSH looks a gateway up as: `[host]:port` on another port than 22.
+pub(crate) fn known_host(host: &str, port: Option<u16>) -> String {
+    match port {
+        Some(port) if port != SSH_PORT => format!("[{host}]:{port}"),
+        _ => host.to_owned(),
+    }
+}
+
+// Makes `key` the one key of `host` in `~/.ssh/known_hosts`.
+fn trust(host: &str, key: &str) -> Result<()> {
     let home = env::var_os("HOME").ok_or_else(|| Error::invalid("set HOME to find ~/.ssh"))?;
     let directory = PathBuf::from(home).join(".ssh");
     fs::DirBuilder::new()
@@ -343,11 +345,46 @@ fn trust(line: &str) -> Result<()> {
     let known = fs::read_to_string(&path)
         .ignore_not_found()?
         .unwrap_or_default();
-    if known.lines().any(|known| known.trim() == line) {
-        return Ok(());
+    let trusted = with_host_key(&known, host, key);
+    if trusted != known {
+        files::atomic_write(&path, |file| file.write_all(trusted.as_bytes()))?;
+    }
+    Ok(())
+}
+
+// The lines of `known`, with `key` in place of what they held for `host`.
+fn with_host_key(known: &str, host: &str, key: &str) -> String {
+    let mut lines = Vec::new();
+    for line in known.lines() {
+        let Some((hosts, rest)) = line.split_once(' ') else {
+            lines.push(line.to_owned());
+            continue;
+        };
+        let others: Vec<&str> = hosts.split(',').filter(|other| *other != host).collect();
+        if !others.is_empty() {
+            lines.push(format!("{} {rest}", others.join(",")));
+        }
     }
 
-    let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
-    writeln!(file, "{line}")?;
-    Ok(())
+    lines.push(format!("{host} {key}"));
+    lines.join("\n") + "\n"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_a_new_host_key_replaces_the_old_one() {
+        let known = "# mine\ngit.example ssh-ed25519 AAAA\n[ssh.example]:2222,other.example ssh-ed25519 OLD\n[ssh.example]:2222 ssh-rsa OLD";
+        let trusted = with_host_key(known, "[ssh.example]:2222", "ssh-ed25519 NEW");
+        assert_eq!(
+            trusted,
+            "# mine\ngit.example ssh-ed25519 AAAA\nother.example ssh-ed25519 OLD\n[ssh.example]:2222 ssh-ed25519 NEW\n"
+        );
+        assert_eq!(
+            with_host_key(&trusted, "[ssh.example]:2222", "ssh-ed25519 NEW"),
+            trusted
+        );
+    }
 }

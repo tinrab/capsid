@@ -79,12 +79,7 @@ pub(crate) struct BuildArgs {
 // the daemon's guest assets, the output streamed here, and the result copied
 // out and imported. The sandbox goes whether the build passed or not.
 pub(crate) async fn run(mut args: BuildArgs, client: &Client, output: Output) -> Result<ExitCode> {
-    let build_args = parse::pairs(
-        "--build-arg",
-        "NAME=VALUE",
-        mem::take(&mut args.build_args),
-        |value| Ok(value.to_owned()),
-    )?;
+    let build_args = parse::variables("--build-arg", mem::take(&mut args.build_args))?;
     let egress = match &args.egress_policy {
         Some(selector) => egress::selection(client, selector).await?,
         None => args.egress.unwrap_or_default(),

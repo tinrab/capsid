@@ -1,8 +1,9 @@
-use std::{process::ExitCode, time::Duration};
+use std::{io::Write as _, process::ExitCode, time::Duration};
 
 use capsid_client::{Client, Query};
 use capsid_error::{Error, Result};
 use capsid_model::{
+    Name,
     access::Whoami,
     api::route,
     cluster::Labels,
@@ -14,17 +15,16 @@ use capsid_model::{
 };
 use clap::Subcommand;
 use serde::Serialize;
-use tokio::time;
 
 use crate::{
-    cli::{RequestArgs, parse},
-    output::{Output, Table},
+    cli::{ConfirmArgs, ProjectTarget, RequestArgs, WaitArgs, parse},
+    output::{Output, Table, or_dash},
     profile::LimitArgs,
+    wait,
 };
 
-// How often `project rm --purge --wait` checks the project; the controller
-// advances a purge once a second.
-const PURGE_INTERVAL: Duration = Duration::from_secs(1);
+// A purge stops every instance of the project and of those below it first.
+pub(crate) const PURGE_TIMEOUT: Duration = Duration::from_mins(30);
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -44,7 +44,7 @@ pub(crate) enum Command {
             long,
             help = "A profile of the parent whose quota, policy, and ceilings apply. A top-level project gets `default` without one; a project below another lives within its parent's terms"
         )]
-        profile: Option<String>,
+        profile: Option<Name>,
 
         #[arg(
             long = "label",
@@ -73,18 +73,18 @@ pub(crate) enum Command {
     },
 
     Inspect {
-        target: Option<String>,
+        target: Option<ProjectTarget>,
     },
 
     Usage {
-        target: Option<String>,
+        target: Option<ProjectTarget>,
     },
 
     Set {
-        target: String,
+        target: ProjectTarget,
 
         #[arg(long, conflicts_with = "no_profile")]
-        profile: Option<String>,
+        profile: Option<Name>,
 
         #[arg(
             long,
@@ -129,36 +129,35 @@ pub(crate) enum Command {
         about = "Refuse new instances, runs, deploys, and claims in the project and stop what runs; reads still work"
     )]
     Suspend {
-        target: String,
+        target: ProjectTarget,
     },
 
     #[command(about = "Start again what suspension stopped")]
     Resume {
-        target: String,
+        target: ProjectTarget,
     },
 
     #[command(
         about = "Give the project a new data key and reseal its secret values under it in the background"
     )]
     RotateKey {
-        target: String,
+        target: ProjectTarget,
     },
 
     #[command(
-        about = "Remove an empty project. With `--purge`, remove everything in it first: the controller stops and removes its instances and its other records, then the project"
+        about = "Remove an empty project. With `--purge`, remove everything in it first, which needs `--yes`: the controller stops and removes its instances and its other records, then the project"
     )]
     Rm {
-        target: String,
+        target: ProjectTarget,
 
         #[arg(long)]
         purge: bool,
 
-        #[arg(
-            long,
-            requires = "purge",
-            help = "Wait until the purge has removed the project"
-        )]
-        wait: bool,
+        #[command(flatten)]
+        confirm: ConfirmArgs,
+
+        #[command(flatten)]
+        wait: WaitArgs,
 
         #[command(flatten)]
         request: RequestArgs,
@@ -166,7 +165,10 @@ pub(crate) enum Command {
 }
 
 // The project named on the command line, or the selected one.
-pub(crate) async fn current(client: &Client, target: Option<String>) -> Result<String> {
+pub(crate) async fn current(
+    client: &Client,
+    target: Option<ProjectTarget>,
+) -> Result<ProjectTarget> {
     if let Some(target) = target {
         return Ok(target);
     }
@@ -174,7 +176,8 @@ pub(crate) async fn current(client: &Client, target: Option<String>) -> Result<S
     let whoami: Whoami = client.get(route::WHOAMI).await?;
     whoami
         .project
-        .ok_or_else(|| Error::invalid("name a project; every project is selected"))
+        .ok_or_else(|| Error::invalid("name a project; every project is selected"))?
+        .parse()
 }
 
 pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
@@ -187,17 +190,24 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             request,
         } => {
             let request = CreateRequest {
-                request_id: request.announce("project", output),
+                request_id: request.announce("project creation", output),
                 path,
                 kind,
-                profile,
+                profile: profile.map(|profile| profile.to_string()),
                 labels: Labels::from_pairs(labels)?,
             };
-            create(client, &request, output).await
+            let project: Project = client.post(route::PROJECTS, &request).await?;
+            show(&project, output)?;
         }
-        Command::Ls { selector, depth } => list(client, selector, depth, output).await,
-        Command::Inspect { target } => inspect(client, target, output).await,
-        Command::Usage { target } => show_usage(client, target, output).await,
+        Command::Ls { selector, depth } => list(client, selector, depth, output).await?,
+        Command::Inspect { target } => {
+            let inspection = inspection(client, target).await?;
+            output.describe(&Inspected::from(&inspection))?;
+        }
+        Command::Usage { target } => {
+            let inspection = inspection(client, target).await?;
+            output.describe(&usage(&inspection))?;
+        }
         Command::Set {
             target,
             profile,
@@ -217,50 +227,63 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 .chain(unlabels.into_iter().map(|key| (key, None)))
                 .collect();
             let request = UpdateRequest {
-                profile: change(profile, no_profile),
+                profile: change(profile.map(|profile| profile.to_string()), no_profile),
                 kind: change(kind, no_kind),
                 domains: given.chain(taken).collect(),
                 labels,
             };
-            update(client, &target, &request, output).await
+            let project: Project = client.post(&route::project(target), &request).await?;
+            show(&project, output)?;
         }
-        Command::Restrict { limits } => restrict(client, *limits, output).await,
+        Command::Restrict { limits } => {
+            let terms: Terms = client.post(route::RESTRICTION, &limits.update()).await?;
+            output.describe(&terms.summary())?;
+        }
         Command::Suspend { target } => {
-            transition(
-                client,
-                route::project_suspend(route::project_target(&target)),
-                output,
-            )
-            .await
+            let transition: Transition = client.post_empty(&route::project_suspend(target)).await?;
+            output.describe(&transition)?;
         }
         Command::Resume { target } => {
-            transition(
-                client,
-                route::project_resume(route::project_target(&target)),
-                output,
-            )
-            .await
+            let transition: Transition = client.post_empty(&route::project_resume(target)).await?;
+            output.describe(&transition)?;
         }
-        Command::RotateKey { target } => rotate_key(client, &target, output).await,
+        Command::RotateKey { target } => {
+            let key: ProjectKey = client
+                .post_empty(&route::project_rotate_key(target))
+                .await?;
+            output.describe(&key)?;
+        }
         Command::Rm {
             target,
             purge,
+            confirm,
             wait,
             request,
         } => {
+            if purge {
+                confirm.require("the project and everything in it")?;
+            }
+
             let request = RemoveRequest {
                 request_id: request.announce("project removal", output),
                 purge,
             };
-            remove(client, &target, &request, wait, output).await
+            let project: Project = client
+                .post(&route::project_remove(target), &request)
+                .await?;
+            if purge && let Some(timeout) = wait.or(PURGE_TIMEOUT) {
+                purged(client, &project, timeout, output).await?;
+            }
+
+            show(&project, output)?;
         }
     }
+    Ok(ExitCode::SUCCESS)
 }
 
-async fn create(client: &Client, request: &CreateRequest, output: Output) -> Result<ExitCode> {
-    let project: Project = client.post(route::PROJECTS, request).await?;
-    output.describe(&project)?;
-    Ok(ExitCode::SUCCESS)
+fn show(project: &Project, output: Output) -> Result<()> {
+    output.show(project, |out| writeln!(out, "{}", project.path))?;
+    Ok(())
 }
 
 async fn list(
@@ -268,7 +291,7 @@ async fn list(
     selector: Option<Labels>,
     depth: Option<usize>,
     output: Output,
-) -> Result<ExitCode> {
+) -> Result<()> {
     let query = Query::new(route::PROJECTS).with_some("selector", selector);
     let projects = tree(client.get(&query.into_path()).await?, depth);
     let mut table = Table::new("PROJECT\tKIND\tPROFILE\tSTATE");
@@ -285,86 +308,18 @@ async fn list(
         table.row(format_args!(
             "{indent}{}\t{}\t{}\t{state}",
             project.name,
-            project.kind.as_deref().unwrap_or("-"),
-            project.profile.as_deref().unwrap_or("-"),
+            or_dash(project.kind.as_ref()),
+            or_dash(project.profile.as_ref()),
         ));
     }
 
     output.table(&projects, table)?;
-    Ok(ExitCode::SUCCESS)
+    Ok(())
 }
 
-async fn inspection(client: &Client, target: Option<String>) -> Result<Inspection> {
+async fn inspection(client: &Client, target: Option<ProjectTarget>) -> Result<Inspection> {
     let target = current(client, target).await?;
-    Ok(client
-        .get(&route::project(route::project_target(&target)))
-        .await?)
-}
-
-async fn inspect(client: &Client, target: Option<String>, output: Output) -> Result<ExitCode> {
-    let inspection = inspection(client, target).await?;
-    output.describe(&Inspected::from(&inspection))?;
-    Ok(ExitCode::SUCCESS)
-}
-
-async fn show_usage(client: &Client, target: Option<String>, output: Output) -> Result<ExitCode> {
-    let inspection = inspection(client, target).await?;
-    output.describe(&usage(&inspection))?;
-    Ok(ExitCode::SUCCESS)
-}
-
-async fn update(
-    client: &Client,
-    target: &str,
-    request: &UpdateRequest,
-    output: Output,
-) -> Result<ExitCode> {
-    let project: Project = client
-        .post(&route::project(route::project_target(target)), request)
-        .await?;
-    output.describe(&project)?;
-    Ok(ExitCode::SUCCESS)
-}
-
-async fn restrict(client: &Client, limits: LimitArgs, output: Output) -> Result<ExitCode> {
-    let terms: Terms = client.post(route::RESTRICTION, &limits.update()).await?;
-    output.describe(&terms.summary())?;
-    Ok(ExitCode::SUCCESS)
-}
-
-async fn transition(client: &Client, path: String, output: Output) -> Result<ExitCode> {
-    let transition: Transition = client.post_empty(&path).await?;
-    output.describe(&transition)?;
-    Ok(ExitCode::SUCCESS)
-}
-
-async fn rotate_key(client: &Client, target: &str, output: Output) -> Result<ExitCode> {
-    let key: ProjectKey = client
-        .post_empty(&route::project_rotate_key(route::project_target(target)))
-        .await?;
-    output.describe(&key)?;
-    Ok(ExitCode::SUCCESS)
-}
-
-async fn remove(
-    client: &Client,
-    target: &str,
-    request: &RemoveRequest,
-    wait: bool,
-    output: Output,
-) -> Result<ExitCode> {
-    let project: Project = client
-        .post(
-            &route::project_remove(route::project_target(target)),
-            request,
-        )
-        .await?;
-    if wait {
-        purged(client, &project, output).await?;
-    }
-
-    output.describe(&project)?;
-    Ok(ExitCode::SUCCESS)
+    Ok(client.get(&route::project(target)).await?)
 }
 
 // The projects in tree order, each under its parent, down to `depth` levels
@@ -388,30 +343,44 @@ fn change(set: Option<String>, clear: bool) -> Option<Option<String>> {
 }
 
 // Waits until the controller has removed a project being purged, printing
-// what holds it up whenever that changes.
-async fn purged(client: &Client, project: &Project, output: Output) -> Result<()> {
-    let path = route::project(project.id.to_string());
+// what holds it up whenever that changes. The client is not one of the
+// project, whose events end with it.
+pub(crate) async fn purged(
+    client: &Client,
+    project: &Project,
+    timeout: Duration,
+    output: Output,
+) -> Result<()> {
+    let path = route::project(project.id);
     let mut shown = None;
-    loop {
-        let inspection: Inspection = match client.get(&path).await {
-            Ok(inspection) => inspection,
-            Err(error) if error.is_not_found() => return Ok(()),
-            Err(error) => return Err(error.into()),
-        };
-        let blocked = inspection
-            .project
-            .removal
-            .and_then(|removal| removal.blocked);
-        if blocked != shown {
-            if let Some(reason) = &blocked {
-                output.progress(format_args!("waiting: {reason}"));
+    wait::until_changed(
+        client,
+        timeout,
+        async || {
+            let Some(inspection) = client.find::<Inspection>(&path).await? else {
+                return Ok(Some(()));
+            };
+            let blocked = inspection
+                .project
+                .removal
+                .and_then(|removal| removal.blocked);
+            if blocked != shown {
+                if let Some(reason) = &blocked {
+                    output.progress(format_args!("waiting: {reason}"));
+                }
+
+                shown = blocked;
             }
-
-            shown = blocked;
-        }
-
-        time::sleep(PURGE_INTERVAL).await;
-    }
+            Ok(None)
+        },
+        || {
+            format!(
+                "project {} is still being removed; see it with `capsid project inspect`",
+                project.path
+            )
+        },
+    )
+    .await
 }
 
 // A project with what applies in it and the layer that set each value.

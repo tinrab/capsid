@@ -152,6 +152,11 @@ fn inline(value: &Value) -> String {
     }
 }
 
+// A cell whose value may be missing.
+pub(crate) fn or_dash(value: Option<impl fmt::Display>) -> String {
+    value.map_or_else(|| "-".to_owned(), |value| value.to_string())
+}
+
 // Tab-separated rows under a header. A listing across every project starts
 // each row with the project's path.
 pub(crate) struct Table {

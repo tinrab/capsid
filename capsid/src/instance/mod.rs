@@ -14,20 +14,20 @@ use capsid_client::{Client, Query};
 use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    Attempt, AttemptId, Instance, NodeId, ObservedState, Operation, OperationKind, OperationState,
+    Attempt, AttemptId, Instance, ObservedState, Operation, OperationKind, OperationState,
     RequestId, Selector, StartupStage,
     api::{InstanceRequest, route},
     issuer::Credential,
-    relocation::{MoveRequest, Relocation, State},
+    relocation::{Relocation, State},
     run::{RunIntent, RunResponse, State as RunState},
     time::UnixMillis,
 };
-use clap::Subcommand;
+use clap::{Args, Subcommand};
 
 use crate::{
-    cli::{RequestArgs, TargetArgs},
+    cli::{MoveArgs, RequestArgs, TargetArgs, TimeoutArgs, WaitArgs},
     instance::terminal::Sink,
-    output::{self, Output, Table},
+    output::{self, Output, Table, or_dash},
     wait,
 };
 
@@ -84,66 +84,43 @@ pub(crate) enum Command {
     Forward(forward::ForwardArgs),
 
     Start {
-        target: Selector,
-
         #[arg(short = 'a', long)]
         attach: bool,
 
         #[command(flatten)]
-        request: RequestArgs,
+        change: ChangeArgs,
     },
 
-    Stop {
-        target: Selector,
-
-        #[command(flatten)]
-        request: RequestArgs,
-    },
+    Stop(ChangeArgs),
 
     #[command(
         about = "Put a running sandbox to sleep: it is captured in place and its VM stops; the next exec, attach, file operation, or connection to one of its ports wakes it"
     )]
-    Sleep {
-        target: Selector,
-
-        #[command(flatten)]
-        request: RequestArgs,
-    },
+    Sleep(ChangeArgs),
 
     Cancel {
         request: RequestId,
     },
 
-    Rm {
-        target: Selector,
-
-        #[command(flatten)]
-        request: RequestArgs,
-    },
+    Rm(ChangeArgs),
 
     #[command(
         about = "Move a sandbox to another worker, with its memory, its files, and its volumes. One that sleeps moves asleep. Where no other worker can restore its memory, a sandbox with volumes stops and starts afresh with them"
     )]
-    Move {
-        target: Selector,
-
-        #[arg(long)]
-        node: Option<NodeId>,
-
-        #[arg(short = 'd', long)]
-        detach: bool,
-
-        #[arg(
-            long,
-            help = "Move a replica even when its workload's disruption budget does not allow taking it down"
-        )]
-        force: bool,
-
-        #[command(flatten)]
-        request: RequestArgs,
-    },
+    Move(MoveArgs),
 
     Moves,
+}
+
+#[derive(Args)]
+pub(crate) struct ChangeArgs {
+    target: Selector,
+
+    #[command(flatten)]
+    timeout: TimeoutArgs,
+
+    #[command(flatten)]
+    request: RequestArgs,
 }
 
 #[derive(Clone, Copy)]
@@ -177,7 +154,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         Command::Exec(args) => exec::run(args, client, output).await,
         Command::Cp(args) => copy::run(args, client, output).await,
         Command::Fs(args) => files::run(args, client, output).await,
-        Command::Forward(args) => forward::run(args, client).await,
+        Command::Forward(args) => forward::run(args, client, output).await,
         Command::Ps => list(client, output).await,
         Command::Cancel { request } => cancel(client, request, output).await,
         Command::Inspect {
@@ -192,42 +169,25 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             credentials: false,
         } => inspect(client, &target, request, attempt, output).await,
         Command::Attempts(args) => attempts(client, &args.target, output).await,
-        Command::Start {
-            target,
-            attach,
-            request,
-        } => start(client, &target, attach, request, output).await,
-        Command::Stop { target, request } => {
-            let request_id = request.announce("stop", output);
-            change(client, &target, Change::Stop, request_id, None, output).await?;
+        Command::Start { attach, change } => start(client, change, attach, output).await,
+        Command::Stop(args) => {
+            show_change(client, args, Change::Stop, "stop", output).await?;
             Ok(ExitCode::SUCCESS)
         }
-        Command::Sleep { target, request } => {
-            let request_id = request.announce("sleep", output);
-            change(client, &target, Change::Sleep, request_id, None, output).await?;
+        Command::Sleep(args) => {
+            show_change(client, args, Change::Sleep, "sleep", output).await?;
             Ok(ExitCode::SUCCESS)
         }
-        Command::Rm { target, request } => {
-            let request_id = request.announce("removal", output);
-            change(client, &target, Change::Remove, request_id, None, output).await?;
+        Command::Rm(args) => {
+            show_change(client, args, Change::Remove, "instance removal", output).await?;
             Ok(ExitCode::SUCCESS)
         }
-        Command::Move {
-            target,
-            node,
-            detach,
-            force,
-            request,
-        } => {
-            let request = MoveRequest {
-                request_id: request.announce("move", output),
-                node,
-                force,
-            };
+        Command::Move(args) => {
+            let request = args.request("instance move", output);
             let record: Relocation = client
-                .post(&route::instance_move(&target), &request)
+                .post(&route::instance_move(&args.target), &request)
                 .await?;
-            follow_move(client, record, detach, output).await?;
+            follow_move(client, record, args.wait, output).await?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Moves => moves(client, output).await,
@@ -248,7 +208,7 @@ async fn result(
 async fn moves(client: &Client, output: Output) -> Result<ExitCode> {
     let records: Vec<Relocation> = client.get(route::RELOCATIONS).await?;
     let now = UnixMillis::now();
-    let mut table = Table::new("ID\tNAME\tSTATE\tFROM\tTO\tRESTORED_FROM");
+    let mut table = Table::new("ID\tNAME\tSTATE\tFROM\tTO\tRESTORED FROM");
     for record in &records {
         table.row(format_args!(
             "{}\t{}\t{}\t{}\t{}\t{}",
@@ -256,9 +216,7 @@ async fn moves(client: &Client, output: Output) -> Result<ExitCode> {
             record.name,
             relocation_state(&record.state),
             record.from,
-            record
-                .node
-                .map_or_else(|| "-".to_owned(), |id| id.to_string()),
+            or_dash(record.node),
             restored_from(record, now),
         ));
     }
@@ -270,13 +228,12 @@ async fn moves(client: &Client, output: Output) -> Result<ExitCode> {
 pub(crate) async fn follow_move(
     client: &Client,
     record: Relocation,
-    detach: bool,
+    wait: WaitArgs,
     output: Output,
 ) -> Result<()> {
-    let record = if detach {
-        record
-    } else {
-        wait_moved(client, record).await?
+    let record = match wait.or(MOVE_TIMEOUT) {
+        Some(timeout) => wait_moved(client, record, timeout).await?,
+        None => record,
     };
     output.show(&record, |out| {
         writeln!(out, "{}\t{}", record.name, relocation_state(&record.state))
@@ -287,11 +244,11 @@ pub(crate) async fn follow_move(
     Ok(())
 }
 
-async fn wait_moved(client: &Client, record: Relocation) -> Result<Relocation> {
+async fn wait_moved(client: &Client, record: Relocation, timeout: Duration) -> Result<Relocation> {
     let path = route::relocation(record.id);
     wait::until_changed(
         client,
-        MOVE_TIMEOUT,
+        timeout,
         async || {
             let record: Relocation = client.get(&path).await?;
             Ok(record.state.finished().then_some(record))
@@ -379,11 +336,9 @@ async fn credentials(client: &Client, target: &Selector, output: Output) -> Resu
             credential.issuer_name,
             credential.username,
             credential.state,
-            credential
-                .valid_until
-                .map_or_else(|| "-".to_owned(), |at| at.to_string()),
+            or_dash(credential.valid_until),
             credential.attempt,
-            credential.error.as_deref().unwrap_or("-")
+            or_dash(credential.error.as_ref())
         ));
     }
 
@@ -399,10 +354,9 @@ async fn inspect(
     output: Output,
 ) -> Result<ExitCode> {
     if request {
-        let id: RequestId = target
-            .as_str()
-            .parse()
-            .map_err(|_| Error::invalid("--request requires a run request UUID"))?;
+        let id: RequestId = target.as_str().parse().map_err(|error| {
+            Error::invalid("--request requires a run request UUID").with_source(error)
+        })?;
         let result: RunResponse = client.get(&route::run(id)).await?;
         output.describe(&result)?;
     } else if let Some(attempt) = attempt {
@@ -443,9 +397,8 @@ async fn list(client: &Client, output: Output) -> Result<ExitCode> {
 
 async fn start(
     client: &Client,
-    target: &Selector,
+    args: ChangeArgs,
     attach: bool,
-    request: RequestArgs,
     output: Output,
 ) -> Result<ExitCode> {
     if attach && output.json {
@@ -454,8 +407,10 @@ async fn start(
         ));
     }
 
-    let request_id = request.announce("start", output);
-    let operation = change(client, target, Change::Start, request_id, None, output).await?;
+    let request_id = args.request.announce("start", output);
+    let operation = request_change(client, args.target, Change::Start, request_id, None).await?;
+    let timeout = args.timeout.or(operation_timeout(&operation));
+    let operation = wait_operation_for(client, operation, timeout, output).await?;
     if attach {
         return logs::follow(
             client,
@@ -481,6 +436,22 @@ async fn start(
     Ok(ExitCode::SUCCESS)
 }
 
+// Makes the change `args` ask for, which `what` names, and prints it.
+async fn show_change(
+    client: &Client,
+    args: ChangeArgs,
+    change: Change,
+    what: &str,
+    output: Output,
+) -> Result<()> {
+    let request_id = args.request.announce(what, output);
+    let operation = request_change(client, &args.target, change, request_id, None).await?;
+    let timeout = args.timeout.or(operation_timeout(&operation));
+    let operation = wait_operation_for(client, operation, timeout, output).await?;
+    output.show(&operation, |out| writeln!(out, "{}", args.target))?;
+    Ok(())
+}
+
 // `target` is a selector, an instance ID, or a name.
 pub(crate) async fn change(
     client: &Client,
@@ -490,13 +461,29 @@ pub(crate) async fn change(
     expected_attempt: Option<AttemptId>,
     output: Output,
 ) -> Result<Operation> {
-    let path = change.route(target);
+    let operation = request_change(client, target, change, request_id, expected_attempt).await?;
+    wait_operation(client, operation, output).await
+}
+
+async fn request_change(
+    client: &Client,
+    target: impl Display,
+    change: Change,
+    request_id: RequestId,
+    expected_attempt: Option<AttemptId>,
+) -> Result<Operation> {
     let request = InstanceRequest {
         request_id,
         expected_attempt,
     };
-    let operation: Operation = client.post(&path, &request).await?;
-    wait_operation(client, operation, output).await
+    Ok(client.post(&change.route(target), &request).await?)
+}
+
+fn operation_timeout(operation: &Operation) -> Duration {
+    match operation.action {
+        OperationKind::Create | OperationKind::Start => LAUNCH_TIMEOUT,
+        OperationKind::Stop | OperationKind::Remove => OPERATION_TIMEOUT,
+    }
 }
 
 pub(crate) async fn wait_operation(
@@ -504,11 +491,7 @@ pub(crate) async fn wait_operation(
     operation: Operation,
     output: Output,
 ) -> Result<Operation> {
-    let timeout = match operation.action {
-        OperationKind::Create | OperationKind::Start => LAUNCH_TIMEOUT,
-        OperationKind::Stop | OperationKind::Remove => OPERATION_TIMEOUT,
-    };
-
+    let timeout = operation_timeout(&operation);
     wait_operation_for(client, operation, timeout, output).await
 }
 
@@ -548,9 +531,7 @@ pub(crate) async fn wait_operation_for(
                     )));
                 }
 
-                if !output.json {
-                    report_pending(&instance, &mut previous);
-                }
+                report_pending(&instance, &mut previous, output);
             }
 
             match &operation.state {
@@ -604,14 +585,14 @@ async fn launch_failure(
     )
 }
 
-pub(crate) fn report_pending(instance: &Instance, previous: &mut Option<String>) {
+pub(crate) fn report_pending(instance: &Instance, previous: &mut Option<String>, output: Output) {
     if matches!(instance.observed, ObservedState::Pending { .. }) {
         let message = format!(
             "instance {} attempt {} operation {}: {}",
             instance.id, instance.attempt, instance.operation, instance.observed
         );
         if previous.as_ref() != Some(&message) {
-            eprintln!("{message}");
+            output.progress(&message);
             *previous = Some(message);
         }
     }

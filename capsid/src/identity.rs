@@ -1,11 +1,7 @@
-use std::{
-    io::{self, IsTerminal, Read},
-    process::ExitCode,
-    time::Duration,
-};
+use std::{process::ExitCode, time::Duration};
 
 use capsid_client::Client;
-use capsid_error::{Error, Result};
+use capsid_error::Result;
 use capsid_identity::workload::{Expected, verify_token};
 use capsid_model::{
     api::route,
@@ -13,11 +9,13 @@ use capsid_model::{
     time::UnixMillis,
 };
 use clap::{Args, Subcommand};
+use zeroize::Zeroizing;
 
 use crate::{
     cli::parse,
     conversion::to_u32,
     output::{self, Output},
+    piped,
 };
 
 const MAX_TOKEN_BYTES: u64 = 16 * 1024;
@@ -129,8 +127,8 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
         Command::Verify { audience, token } => {
             let token = match token {
-                Some(token) => token,
-                None => read_token()?,
+                Some(token) => Zeroizing::new(token),
+                None => piped::secret("the token", MAX_TOKEN_BYTES)?,
             };
             let keys: Jwks = client.get(route::IDENTITY_JWKS).await?;
             let status: Status = client.get(route::IDENTITY).await?;
@@ -144,18 +142,4 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
     }
     Ok(ExitCode::SUCCESS)
-}
-
-fn read_token() -> Result<String> {
-    if io::stdin().is_terminal() {
-        return Err(Error::invalid(
-            "pass the token as an argument or pipe it to stdin",
-        ));
-    }
-
-    let mut token = String::new();
-    io::stdin()
-        .take(MAX_TOKEN_BYTES)
-        .read_to_string(&mut token)?;
-    Ok(token.trim().to_owned())
 }

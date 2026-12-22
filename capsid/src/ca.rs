@@ -146,8 +146,9 @@ pub(crate) enum Command {
     },
 }
 
-fn seconds(duration: Duration) -> Result<u32> {
-    to_u32(duration.as_secs(), "--lifetime")
+fn lifetime_seconds(lifetime: Duration) -> Result<u32> {
+    let seconds = parse::seconds(lifetime, "--lifetime", 1..=u64::from(u32::MAX))?;
+    to_u32(seconds, "--lifetime")
 }
 
 fn when(ms: u64) -> String {
@@ -249,7 +250,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let request = IssueRequest {
                 names,
                 csr: csr.map(fs::read_to_string).transpose()?,
-                lifetime_seconds: lifetime.map(seconds).transpose()?,
+                lifetime_seconds: lifetime.map(lifetime_seconds).transpose()?,
             };
             let issued: Issued = client
                 .post(&route::authority_issue(&name), &request)
@@ -274,7 +275,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let request = SignRequest {
                 public_key: fs::read_to_string(public_key)?,
                 principals,
-                lifetime_seconds: lifetime.map(seconds).transpose()?,
+                lifetime_seconds: lifetime.map(lifetime_seconds).transpose()?,
             };
             let signed: Signed = client.post(&route::authority_sign(&name), &request).await?;
             output.show(&signed, |out| out.write_all(signed.certificate.as_bytes()))?;

@@ -216,7 +216,7 @@ pub(crate) async fn stranded(leader: &Client, firecracker: &ContentDigest) -> Re
         })
         .map(|checkpoint| checkpoint.id)
         .collect();
-    let instances: Vec<Instance> = every.get(route::INSTANCES).await?;
+    let instances: Vec<Instance> = every.list(route::INSTANCES).await?;
     let sandboxes = instances
         .into_iter()
         .filter(|instance| {

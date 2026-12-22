@@ -12,6 +12,7 @@ use capsid_model::{
 };
 use capsid_protocol::fs::{Entry, Kind, MAX_DATA_BYTES};
 use clap::{Args, Subcommand};
+use serde::Serialize;
 
 use crate::{
     cli::parse,
@@ -115,6 +116,13 @@ enum FsCommand {
     },
 }
 
+#[derive(Serialize)]
+struct Written<'a> {
+    path: &'a str,
+
+    bytes: u64,
+}
+
 pub(crate) struct Files<'a> {
     pub(crate) client: &'a Client,
 
@@ -196,9 +204,10 @@ impl<'a> Files<'a> {
         Ok(())
     }
 
-    // Where an append starts: the file's size, or 0 when it's missing.
+    // Where an append starts: the size of the file, or of what a symlink there
+    // leads to, or 0 when it's missing.
     pub(crate) async fn append_offset(&self, path: &str) -> Result<u64> {
-        match self.stat(path, false).await {
+        match self.stat(path, true).await {
             Ok(entry) => Ok(entry.size),
             Err(error) if error.category() == Category::NotFound => Ok(0),
             Err(error) => Err(error),
@@ -268,25 +277,30 @@ pub(crate) async fn run(args: FsArgs, client: &Client, output: Output) -> Result
             target,
             path,
             append,
-        } => write(&files(target), &path, append).await?,
+        } => {
+            let bytes = write(&files(target), &path, append).await?;
+            let written = Written { path: &path, bytes };
+            output.show(&written, |out| writeln!(out, "{path}"))?;
+        }
         FsCommand::Chmod { target, mode, path } => {
             let operation = FsOperation::Set {
-                path,
+                path: path.clone(),
                 mode: Some(mode),
                 size: None,
                 times: None,
             };
-            done(&files(target).call(operation).await?, output)?;
+            done(&files(target).call(operation).await?, &path, output)?;
         }
         FsCommand::Mkdir {
             target,
             path,
             parents,
         } => {
-            let reply = files(target)
-                .call(FsOperation::Mkdir { path, parents })
-                .await?;
-            done(&reply, output)?;
+            let operation = FsOperation::Mkdir {
+                path: path.clone(),
+                parents,
+            };
+            done(&files(target).call(operation).await?, &path, output)?;
         }
         FsCommand::Rm {
             target,
@@ -295,15 +309,18 @@ pub(crate) async fn run(args: FsArgs, client: &Client, output: Output) -> Result
             force,
         } => {
             let operation = FsOperation::Remove {
-                path,
+                path: path.clone(),
                 recursive,
                 missing_ok: force,
             };
-            done(&files(target).call(operation).await?, output)?;
+            done(&files(target).call(operation).await?, &path, output)?;
         }
         FsCommand::Mv { target, from, to } => {
-            let reply = files(target).call(FsOperation::Rename { from, to }).await?;
-            done(&reply, output)?;
+            let operation = FsOperation::Rename {
+                from,
+                to: to.clone(),
+            };
+            done(&files(target).call(operation).await?, &to, output)?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -343,20 +360,21 @@ async fn cat(
 }
 
 // Writes stdin a megabyte at a time: the first piece replaces the file, or
-// goes after its end with `append`.
-async fn write(files: &Files<'_>, path: &str, append: bool) -> Result<()> {
-    let mut offset = if append {
+// goes after its end with `append`. Answers how many bytes it wrote.
+async fn write(files: &Files<'_>, path: &str, append: bool) -> Result<u64> {
+    let start = if append {
         files.append_offset(path).await?
     } else {
         0
     };
+    let mut offset = start;
     let mut input = io::stdin().lock();
     let mut first = true;
     loop {
         let mut data = Vec::new();
         (&mut input).take(MAX_DATA_BYTES).read_to_end(&mut data)?;
         if data.is_empty() && !first {
-            return Ok(());
+            return Ok(offset - start);
         }
 
         let length = len_u64(data.len());
@@ -364,15 +382,13 @@ async fn write(files: &Files<'_>, path: &str, append: bool) -> Result<()> {
         offset += length;
         first = false;
         if length < MAX_DATA_BYTES {
-            return Ok(());
+            return Ok(offset - start);
         }
     }
 }
 
-fn done(reply: &FsReply, output: Output) -> Result<()> {
-    if output.json {
-        output.describe(reply)?;
-    }
+fn done(reply: &FsReply, path: &str, output: Output) -> Result<()> {
+    output.show(reply, |out| writeln!(out, "{path}"))?;
     Ok(())
 }
 

@@ -11,24 +11,23 @@ use capsid_model::{
 
 use crate::{exit, instance, output::Output, wait, workload::display};
 
-const TIMEOUT: Duration = Duration::from_secs(300);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(300);
 
 pub(crate) async fn submission(
     client: &Client,
     mut inspection: Inspection,
-    detach: bool,
+    wait: Option<Duration>,
     output: Output,
 ) -> Result<ExitCode> {
     let selected = inspection
         .job_submission
         .as_ref()
         .ok_or_else(|| Error::internal("daemon omitted the finite job submission identity"))?;
-    if detach {
+    let Some(timeout) = wait else {
         display::workload(&inspection, output)?;
         return Ok(ExitCode::SUCCESS);
-    }
-
-    let result = job(client, inspection.workload.id, selected.id, output).await?;
+    };
+    let result = job(client, inspection.workload.id, selected.id, timeout, output).await?;
     inspection = client.get(&route::workload(inspection.workload.id)).await?;
     inspection.job_submission = Some(result.clone());
     display::workload(&inspection, output)?;
@@ -40,6 +39,7 @@ pub(crate) async fn job(
     client: &Client,
     workload: WorkloadId,
     id: JobRunId,
+    timeout: Duration,
     output: Output,
 ) -> Result<Run> {
     let path = route::workload(workload);
@@ -47,7 +47,7 @@ pub(crate) async fn job(
     let mut previous = None;
     wait::until_changed(
         client,
-        TIMEOUT,
+        timeout,
         async || {
             let run: Run = client.get(&run_path).await?;
             match &run.state {
@@ -58,11 +58,11 @@ pub(crate) async fn job(
                         && let Some(instance) = &inspection.instance
                         && instance.attempt == *attempt
                     {
-                        instance::report_pending(instance, &mut previous);
+                        instance::report_pending(instance, &mut previous, output);
                     } else if let Some(message) = pending_placement(&run, &inspection.workload)
                         && previous.as_ref() != Some(&message)
                     {
-                        eprintln!("{message}");
+                        output.progress(&message);
                         previous = Some(message);
                     }
                 }
@@ -122,15 +122,23 @@ pub(crate) fn job_exit(run: &Run) -> ExitCode {
     }
 }
 
-pub(crate) async fn removal(client: &Client, inspection: Inspection) -> Result<Inspection> {
-    follow(client, inspection, |inspection| {
+pub(crate) async fn removal(
+    client: &Client,
+    inspection: Inspection,
+    timeout: Duration,
+) -> Result<Inspection> {
+    follow(client, inspection, timeout, |inspection| {
         Ok(inspection.workload.state == Lifecycle::Removed)
     })
     .await
 }
 
-pub(crate) async fn service(client: &Client, inspection: Inspection) -> Result<Inspection> {
-    follow(client, inspection, |inspection| {
+pub(crate) async fn service(
+    client: &Client,
+    inspection: Inspection,
+    timeout: Duration,
+) -> Result<Inspection> {
+    follow(client, inspection, timeout, |inspection| {
         if inspection.workload.state == Lifecycle::Removed {
             return Ok(true);
         }
@@ -148,6 +156,7 @@ pub(crate) async fn service(client: &Client, inspection: Inspection) -> Result<I
 async fn follow(
     client: &Client,
     inspection: Inspection,
+    timeout: Duration,
     done: impl Fn(&Inspection) -> Result<bool>,
 ) -> Result<Inspection> {
     let id = inspection.workload.id;
@@ -155,7 +164,7 @@ async fn follow(
     let mut observed = wait::Observed::new(client, route::workload(id), inspection);
     wait::until_changed(
         client,
-        TIMEOUT,
+        timeout,
         async || {
             let mut inspection: Inspection = observed.next().await?;
             inspection.submission.clone_from(&submission);

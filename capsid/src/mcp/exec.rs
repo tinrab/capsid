@@ -97,9 +97,7 @@ pub(crate) async fn run(
         environment: Default::default(),
     };
     overrides.validate()?;
-    overrides.environment = parse::pairs("env", "NAME=VALUE", command.env, |value| {
-        Ok(value.to_owned())
-    })?;
+    overrides.environment = parse::variables("env", command.env)?;
     let request = RequestId::new();
     let session = ExecSessionRequest {
         expected_attempt: Some(instance.attempt),

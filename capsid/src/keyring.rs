@@ -1,12 +1,12 @@
 use std::{
-    io::{self, IsTerminal, Read, Write},
+    io::Write,
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
 use capsid_client::Client;
 use capsid_core::len_u64;
-use capsid_error::{Error, Result};
+use capsid_error::Result;
 use capsid_host::secret::{MAX_SHARE_TEXT, SealingKey};
 use capsid_model::{
     api::route,
@@ -14,9 +14,8 @@ use capsid_model::{
 };
 use clap::{Args, Subcommand};
 use serde::Serialize;
-use zeroize::Zeroizing;
 
-use crate::{cli::Scope, output::Output, session};
+use crate::{cli::Scope, output::Output, piped, session};
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -130,7 +129,7 @@ async fn remote(client: &Client, command: DaemonCommand, output: Output) -> Resu
             output.describe(&added)?;
         }
         DaemonCommand::Unseal => {
-            let share = read_share()?;
+            let share = piped::secret("the share", len_u64(MAX_SHARE_TEXT))?;
             let status: Status = client
                 .post(
                     route::KEYRING_UNSEAL,
@@ -163,21 +162,4 @@ async fn remote(client: &Client, command: DaemonCommand, output: Output) -> Resu
         }
     }
     Ok(ExitCode::SUCCESS)
-}
-
-fn read_share() -> Result<Zeroizing<String>> {
-    if io::stdin().is_terminal() {
-        return Err(Error::invalid(
-            "pipe the share to stdin; terminal input is refused to prevent echoing it",
-        ));
-    }
-
-    // One byte over the limit, so that an oversized share reaches the
-    // controller's check instead of being cut short here.
-    let mut share = Zeroizing::new(String::new());
-    io::stdin()
-        .lock()
-        .take(len_u64(MAX_SHARE_TEXT) + 1)
-        .read_to_string(&mut share)?;
-    Ok(share)
 }

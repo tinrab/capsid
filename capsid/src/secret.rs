@@ -1,8 +1,4 @@
-use std::{
-    collections::BTreeMap,
-    io::{self, IsTerminal, Write},
-    process::ExitCode,
-};
+use std::{collections::BTreeMap, io::Write, process::ExitCode};
 
 use capsid_client::Client;
 use capsid_error::{Error, Result};
@@ -18,6 +14,7 @@ use crate::{
     cli::{RequestArgs, parse},
     dataset::Audience,
     output::{Output, Table},
+    piped,
 };
 
 #[derive(Subcommand)]
@@ -67,13 +64,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 ));
             }
 
-            if io::stdin().is_terminal() {
-                return Err(Error::invalid(
-                    "pipe the secret value to stdin; terminal input is refused to prevent echoing credentials",
-                ));
-            }
-
-            let value = Value::read_from(io::stdin().lock())?;
+            let value = Value::read_from(piped::stdin("the secret value")?)?;
             let request = request.announce("secret", output);
             let metadata = client
                 .put_secret(&name, request, expect, value.expose())

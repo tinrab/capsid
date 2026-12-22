@@ -1,11 +1,10 @@
+mod args;
 pub(crate) mod parse;
 
 use std::{ffi::OsString, path::PathBuf, process::ExitCode};
 
 use capsid_client::Client;
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
-use capsid_model::{NodeId, RequestId, Selector, cluster::Labels, placement::Rules};
 use clap::{Args, Parser, Subcommand};
 
 use crate::{
@@ -15,6 +14,11 @@ use crate::{
     oidc, output::Output, peer, pending, pool, price, private_network, profile, project, proxy,
     recovery, registry, route, script, secret, service, session, sign_in, ssh, token, top, usage,
     volume, workload, workspace,
+};
+
+pub(crate) use args::{
+    ConfirmArgs, MoveArgs, PlacementArgs, ProjectTarget, RequestArgs, StateDirArgs, TargetArgs,
+    TimeoutArgs, WaitArgs,
 };
 
 const CONCEPTS: &str = "\
@@ -477,88 +481,6 @@ impl Cli {
         }
         Ok(())
     }
-}
-
-#[derive(Clone, Copy, Args)]
-pub(crate) struct RequestArgs {
-    #[arg(long)]
-    request_id: Option<RequestId>,
-}
-
-// Which workers an instance may start on.
-#[derive(Args)]
-pub(crate) struct PlacementArgs {
-    #[arg(long, help = "The worker it runs on, from capsid cluster nodes")]
-    pub(crate) node: Option<NodeId>,
-
-    #[arg(
-        long = "label",
-        value_parser = parse::label,
-        help = "Only a worker with this label, as KEY=VALUE; repeat for several"
-    )]
-    pub(crate) labels: Vec<(String, String)>,
-
-    #[arg(
-        long = "tolerate",
-        value_parser = parse::label,
-        help = "A worker taint, as KEY=VALUE, that the instance tolerates"
-    )]
-    pub(crate) tolerate: Vec<(String, String)>,
-}
-
-impl PlacementArgs {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.node.is_none() && self.labels.is_empty() && self.tolerate.is_empty()
-    }
-
-    pub(crate) fn rules(self) -> Result<Rules> {
-        self.over(Rules::default())
-    }
-
-    // Each flag replaces what a definition says about the same rule.
-    pub(crate) fn over(self, mut rules: Rules) -> Result<Rules> {
-        if self.node.is_some() {
-            rules.node = self.node;
-        }
-
-        if !self.labels.is_empty() {
-            rules.labels = Labels::from_pairs(self.labels)?;
-        }
-
-        if !self.tolerate.is_empty() {
-            rules.tolerate = Labels::from_pairs(self.tolerate)?;
-        }
-        Ok(rules)
-    }
-}
-
-impl RequestArgs {
-    // Announce the identity on stderr so an interrupted command can be retried
-    // with the same request.
-    pub(crate) fn announce(self, what: &str, output: Output) -> RequestId {
-        self.announce_with(what, "", output)
-    }
-
-    pub(crate) fn announce_with(self, what: &str, details: &str, output: Output) -> RequestId {
-        let id = self.resolve();
-        output.announce(what, id, details);
-        id
-    }
-
-    pub(crate) fn resolve(self) -> RequestId {
-        self.request_id.unwrap_or_else(RequestId::new)
-    }
-}
-
-#[derive(Args)]
-pub(crate) struct StateDirArgs {
-    #[arg(long)]
-    pub(crate) state_dir: StateRoot,
-}
-
-#[derive(Args)]
-pub(crate) struct TargetArgs {
-    pub(crate) target: Selector,
 }
 
 // Whether the command line asks for JSON, read before clap parses it; what

@@ -211,9 +211,7 @@ impl SettingsArgs {
             .try_into()?;
         request.no_egress = self.no_egress;
         request.settings = Settings {
-            environment: parse::pairs("--env", "NAME=VALUE", self.environment, |value| {
-                Ok(value.to_owned())
-            })?,
+            environment: parse::variables("--env", self.environment)?,
             secrets: secrets::Delivery {
                 environment: secret::parse_bindings("--secret-env", self.secret_environment)?,
                 files: secret::parse_bindings("--secret-file", self.secret_files)?,
