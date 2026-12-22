@@ -58,7 +58,7 @@ use crate::{
 };
 
 // CPU time a version may use to evaluate its modules.
-const STARTUP_CPU: Duration = Duration::from_secs(1);
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(1);
 
 // Isolates one executor keeps; the least recently used idle one goes first.
 const MAX_ISOLATES: usize = 64;
@@ -188,13 +188,31 @@ impl Pool {
         Ok(Self { senders, meters })
     }
 
-    pub(crate) fn submit(&self, job: Job) -> Result<()> {
+    // Runs `job` and waits for what it replies.
+    pub(crate) async fn ask<T>(&self, job: impl FnOnce(oneshot::Sender<T>) -> Job) -> Result<T> {
+        let (reply, answer) = oneshot::channel();
+        self.submit(job(reply))?;
+        answer.await.map_err(|error| stopped().with_source(error))
+    }
+
+    // Runs `event` with `version` and waits for how it ended.
+    pub(crate) async fn invoke(&self, version: Arc<LoadedVersion>, event: Event) -> Result<Answer> {
+        self.ask(|reply| Job::Invoke {
+            version,
+            event,
+            reply,
+        })
+        .await
+    }
+
+    fn submit(&self, job: Job) -> Result<()> {
         let mut hasher = DefaultHasher::new();
         job.version().script.hash(&mut hasher);
         let slot = to_usize(
             hasher.finish() % len_u64(self.senders.len()),
             "executor slot",
         )?;
+        // no-slop-allow: no-discarded-error -- it carries only the order that was not sent
         self.senders[slot]
             .send(Order::Run(Box::new(job)))
             .map_err(|_| stopped())
@@ -209,7 +227,7 @@ impl Pool {
     }
 }
 
-pub(crate) fn stopped() -> Error {
+fn stopped() -> Error {
     Error::internal("the script executor stopped")
 }
 
@@ -425,7 +443,7 @@ impl Executor {
                 let loaded = isolate::create(version, state).and_then(|raw| {
                     let turn =
                         self.watchdog
-                            .enter(self.slot, raw.thread_safe_handle(), STARTUP_CPU);
+                            .enter(self.slot, raw.thread_safe_handle(), STARTUP_TIMEOUT);
                     let loaded = ScriptIsolate::load(raw, version);
                     let (_, breach) = turn.finish();
                     match breach {

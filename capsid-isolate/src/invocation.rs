@@ -636,11 +636,12 @@ impl<'a> Record<'a> {
         }
     }
 
-    // A request the host refused because a budget on a script meter was
-    // used up.
+    // An event of kind `event` that the host refused because a budget on a
+    // script meter was used up.
     pub(crate) fn refused(
         script: &'a str,
         version: &'a ContentDigest,
+        event: &'a str,
         reason: &'a str,
         durable: Option<String>,
     ) -> Self {
@@ -648,10 +649,11 @@ impl<'a> Record<'a> {
             finished_at: UnixMillis::now(),
             script,
             version,
-            event: "fetch",
+            event,
             durable,
             outcome: Outcome::Budget,
-            status: Some(429),
+            status: matches!(event, FETCH | DURABLE_FETCH)
+                .then_some(StatusCode::TOO_MANY_REQUESTS.as_u16()),
             cpu_ms: 0,
             wall_ms: 0,
             subrequests: 0,
@@ -673,5 +675,27 @@ impl<'a> Record<'a> {
             let _ = writeln!(stdout, "{line}");
             let _ = stdout.flush();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use capsid_core::testing::Result;
+
+    use super::*;
+
+    #[test]
+    fn test_a_refused_event_is_recorded_as_its_kind() -> Result {
+        let version = ContentDigest::of(b"version");
+        for (event, status) in [
+            (DURABLE_FETCH, serde_json::json!(429)),
+            (DURABLE_ALARM, serde_json::Value::Null),
+        ] {
+            let record = Record::refused("hello", &version, event, "over budget", None);
+            let record = serde_json::to_value(&record)?;
+            assert_eq!(record["event"], event);
+            assert_eq!(record["status"], status);
+        }
+        Ok(())
     }
 }

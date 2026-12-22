@@ -141,7 +141,7 @@ fn serve(executors: Option<NonZeroUsize>, heap_mib: Option<u64>, data_dir: PathB
         tokio::spawn(Arc::clone(&catalog).refresh());
         tokio::spawn(Arc::clone(&catalog).report());
         tokio::spawn(Arc::clone(&catalog).calls(receiver));
-        tokio::spawn(Arc::clone(&catalog).alarms(notes));
+        tokio::spawn(Arc::clone(&catalog).run_alarms(notes));
         tokio::spawn(server::serve(control, Arc::clone(&catalog)));
         terminated.recv().await;
         // Clients learn the host is going, so they connect again to the

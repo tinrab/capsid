@@ -7,6 +7,7 @@ use std::{
 };
 
 use capsid_core::{ErrorReport as _, diagnostic, len_u64, sync::lock};
+use capsid_model::time::UnixMillis;
 use capsid_protocol::{
     ContentDigest,
     durable::{Commit, ObjectQuery},
@@ -17,11 +18,11 @@ use tokio::{
 };
 
 use crate::{
-    alarms::{Note, Target, now_ms},
+    alarms::Note,
     executor::{
         Breach, Executor, Forgotten, Job,
         isolate::Input,
-        objects::{EXCLUSIVE_LIMIT, MOVE_GRACE, Object, Phase, Queued, RunningAlarm},
+        objects::{EXCLUSIVE_TIMEOUT, MOVE_GRACE, Object, Phase, Queued, Reset, RunningAlarm},
         state::{AlarmMark, EndedAlarm, Wake},
     },
     invocation::{
@@ -88,14 +89,14 @@ fn local(path: &Path, storage_mib: u32, generation: u64) -> Option<(Database, Me
 // Tells the host's schedule the alarm an object's storage holds.
 fn note(alarms: &mpsc::UnboundedSender<Note>, object: &Object, at: Option<u64>, changed: bool) {
     let _ = alarms.send(Note::Set {
-        target: target(object),
-        at,
+        target: (object.address.class, object.address.name.key.clone()),
+        at: at.map(UnixMillis::from_ms),
         changed,
     });
 }
 
-fn target(object: &Object) -> Target {
-    (object.address.class, object.address.name.key.clone())
+fn unread_alarm(error: &StorageError) -> String {
+    format!("its alarm could not be read: {}", error.report())
 }
 
 fn write(path: &Path, data: &[u8]) -> Result<(), StorageError> {
@@ -583,9 +584,16 @@ impl Executor {
             let dispatch = match event {
                 ObjectEvent::Fetch(request) => Dispatch::Fetch(request),
                 ObjectEvent::Alarm(run) => {
-                    let Some(at) = self.due_alarm(name) else {
-                        let _ = reply.send(Answer::Completed);
-                        continue;
+                    let at = match self.due_alarm(name) {
+                        Ok(Some(at)) => at,
+                        Ok(None) => {
+                            let _ = reply.send(Answer::Completed);
+                            continue;
+                        }
+                        Err(Reset(reason)) => {
+                            let _ = reply.send(Answer::Unavailable(reason));
+                            continue;
+                        }
                     };
                     alarm = Some(AlarmMark {
                         at,
@@ -625,30 +633,42 @@ impl Executor {
 
     // The stored time of the object's alarm when it is due now, which then
     // runs. One not due yet goes back to the schedule at its stored time,
-    // and one since cleared runs nothing.
-    fn due_alarm(&self, name: &ObjectName) -> Option<u64> {
+    // and one since cleared runs nothing. An object whose alarm can't be read
+    // is reset, and its alarm tried again.
+    fn due_alarm(&self, name: &ObjectName) -> Result<Option<u64>, Reset> {
         let mut guard = lock(&self.objects);
         let objects = &mut *guard;
         let alarms = objects.alarms.clone();
-        let object = objects.table.get_mut(name)?;
+        let Some(object) = objects.table.get_mut(name) else {
+            return Ok(None);
+        };
         if object.running_alarm.is_some() {
-            return None;
+            return Ok(None);
         }
 
         let Phase::Open(database) = &object.phase else {
-            return None;
+            return Ok(None);
         };
-        let stored = database.alarm().ok()??;
-        if stored > now_ms() {
+        let stored = match database.alarm() {
+            Ok(Some(stored)) => stored,
+            Ok(None) => return Ok(None),
+            Err(error) => {
+                let reason = unread_alarm(&error);
+                object.failure = Some(reason.clone());
+                objects.attention.insert(name.clone());
+                return Err(Reset(reason));
+            }
+        };
+        if UnixMillis::from_ms(stored) > UnixMillis::now() {
             note(&alarms, object, Some(stored), true);
-            return None;
+            return Ok(None);
         }
 
         object.running_alarm = Some(RunningAlarm {
             at: stored,
             touched: false,
         });
-        Some(stored)
+        Ok(Some(stored))
     }
 
     // Ends a run of the object's alarm. A run that succeeded clears the
@@ -674,10 +694,11 @@ impl Executor {
             };
             let touched = object.running_alarm.take().is_some_and(|run| run.touched);
             if touched {
-                if let Phase::Open(database) = &object.phase
-                    && let Ok(stored) = database.alarm()
-                {
-                    note(&alarms, object, stored, true);
+                if let Phase::Open(database) = &object.phase {
+                    match database.alarm() {
+                        Ok(stored) => note(&alarms, object, stored, true),
+                        Err(error) => object.failure = Some(unread_alarm(&error)),
+                    }
                 }
             } else if ok || last {
                 let cleared = objects.with_database(&name, |database| {
@@ -983,7 +1004,7 @@ impl Executor {
         for name in overdue {
             let reason = format!(
                 "its exclusive section ran longer than {} seconds",
-                EXCLUSIVE_LIMIT.as_secs()
+                EXCLUSIVE_TIMEOUT.as_secs()
             );
             self.break_object(&name, &Cause::Reset(reason));
         }

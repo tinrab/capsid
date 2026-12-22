@@ -21,11 +21,11 @@ use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 
 use crate::{
     body::{Body, Upload},
-    catalog::{Catalog, Target},
+    catalog::Catalog,
     connection,
     error::Result,
     executor::Job,
-    invocation::{Answer, Event, Failure, HttpRequest, HttpResponse, ObjectEvent, Record, failure},
+    invocation::{Answer, Event, FETCH, Failure, HttpRequest, HttpResponse, ObjectEvent, failure},
     sockets::{SOCKET_HEADER, parse_id},
 };
 
@@ -129,24 +129,8 @@ async fn respond(catalog: &Arc<Catalog>, request: Request<Incoming>) -> Result<R
         return respond_durable(catalog, request, host.as_deref(), class, &key).await;
     }
 
-    let Target { name, active } = target(catalog, &request)?;
-    let active = active.ok_or_else(|| {
-        failure(
-            StatusCode::SERVICE_UNAVAILABLE,
-            format!("script {name} has no version loaded yet"),
-        )
-    })?;
-    if let Some(reason) = catalog.refused() {
-        Record::refused(&name, &active, &reason, None).print();
-        return Err(failure(StatusCode::TOO_MANY_REQUESTS, reason));
-    }
-
-    let version = catalog.version(active.clone()).await.map_err(|error| {
-        failure(
-            StatusCode::BAD_GATEWAY,
-            format!("script {name} could not be loaded: {}", error.report()),
-        )
-    })?;
+    let name = script(catalog, &request)?;
+    let version = catalog.admit(&name, FETCH, None).await?;
     let event = Event::Fetch(incoming(request, host.as_deref().unwrap_or(&name)));
     let wall = Duration::from_millis(version.limits.wall_ms);
     let answer = catalog
@@ -176,8 +160,12 @@ async fn respond_durable(
 
     if request.headers().contains_key(INSPECT_HEADER) {
         let state = catalog.inspect(class, key).await?;
-        let body = serde_json::to_vec(&state)
-            .map_err(|error| failure(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        let body = serde_json::to_vec(&state).map_err(|error| {
+            failure(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                error.report().to_string(),
+            )
+        })?;
         let mut reply = Response::new(Body::from(body));
         reply.headers_mut().insert(
             header::CONTENT_TYPE,
@@ -329,7 +317,7 @@ fn switched(
 }
 
 // The script that a request names.
-fn target(catalog: &Catalog, request: &Request<Incoming>) -> Result<Target, Failure> {
+fn script(catalog: &Catalog, request: &Request<Incoming>) -> Result<String, Failure> {
     let name = request
         .headers()
         .get(SCRIPT_HEADER)
@@ -340,9 +328,14 @@ fn target(catalog: &Catalog, request: &Request<Incoming>) -> Result<Target, Fail
                 format!("a request names its script in {SCRIPT_HEADER}"),
             )
         })?;
-    catalog
-        .named(name)
-        .ok_or_else(|| failure(StatusCode::NOT_FOUND, format!("script {name} not found")))
+    if !catalog.has_script(name) {
+        return Err(failure(
+            StatusCode::NOT_FOUND,
+            format!("script {name} not found"),
+        ));
+    }
+
+    Ok(name.to_owned())
 }
 
 // The request a script or an object receives for `request`, addressed to

@@ -230,7 +230,7 @@ pub(crate) fn host_on(source: &str, memory: Memory, id: DurableClassId) -> Resul
         alarms,
     ));
     tokio::spawn(Arc::clone(&catalog).calls(receiver));
-    tokio::spawn(Arc::clone(&catalog).alarms(notes));
+    tokio::spawn(Arc::clone(&catalog).run_alarms(notes));
 
     let host = Host {
         catalog,

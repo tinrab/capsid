@@ -30,7 +30,7 @@ use crate::{
 
 // How long `ctx.exclusive` may hold an object's events back before the
 // object is reset, as workerd limits `blockConcurrencyWhile`.
-pub(crate) const EXCLUSIVE_LIMIT: Duration = Duration::from_secs(30);
+pub(crate) const EXCLUSIVE_TIMEOUT: Duration = Duration::from_secs(30);
 
 // How long an object's open answers go on once it has to move.
 pub(crate) const MOVE_GRACE: Duration = Duration::from_secs(10);
@@ -321,7 +321,7 @@ impl Objects {
                 None => {
                     object.exclusive = Some(Exclusive {
                         depth: 1,
-                        deadline: Instant::now() + EXCLUSIVE_LIMIT,
+                        deadline: Instant::now() + EXCLUSIVE_TIMEOUT,
                     });
                 }
             }
