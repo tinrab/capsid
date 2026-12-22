@@ -322,7 +322,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         checkpoints::forget_in_place(&tx, id)?;
         let mut instance = instances::find(&tx, id)?;
-        standby::discard(&tx, &mut instance)?;
+        standby::discard(&tx, &mut instance, now)?;
         instance.sleep = None;
         instance.desired = DesiredState::Stopped;
         instance.restart.phase = Phase::initial(instance.spec.restart);
@@ -440,7 +440,7 @@ impl ControllerStore {
     fn end_sleep(&mut self, id: InstanceId, error: Option<String>, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         let mut instance = instances::find(&tx, id)?;
-        standby::discard(&tx, &mut instance)?;
+        standby::discard(&tx, &mut instance, now)?;
         instance.sleep = None;
         instance.sleep_error = error;
         update_instance(&tx, &instance, now)?;

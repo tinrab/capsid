@@ -172,7 +172,7 @@ impl ControllerStore {
                 _ => volume::State::Lost,
             };
             volume.backup = None;
-            update_volume(&tx, &volume)?;
+            update_volume(&tx, &volume, now)?;
         }
 
         let backups: Vec<backup::Backup> = records::list(&tx, BACKUPS_ON_WORKER, [node])?;
@@ -244,7 +244,7 @@ impl ControllerStore {
             let tx = self.connection.write()?;
             for mut volume in deleting {
                 volume.state = volume::State::Removed;
-                update_volume(&tx, &volume)?;
+                update_volume(&tx, &volume, now)?;
             }
 
             tx.commit()?;

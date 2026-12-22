@@ -419,7 +419,8 @@ impl World {
             node(),
             UnixMillis::now(),
         )?;
-        core.store.observe_volume(data.id, volume::State::Ready)?;
+        core.store
+            .observe_volume(data.id, volume::State::Ready, UnixMillis::now())?;
         let data = core.store.find_volume(data.id)?;
         let backup = core.store.create_backup(
             data.id,
@@ -597,7 +598,8 @@ impl World {
             node(),
             UnixMillis::now(),
         )?;
-        core.store.observe_volume(shared.id, volume::State::Ready)?;
+        core.store
+            .observe_volume(shared.id, volume::State::Ready, UnixMillis::now())?;
         let mut storage_spec = spec("storage");
         storage_spec.mounts.push(VolumeMount {
             volume: shared.id,

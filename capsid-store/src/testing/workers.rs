@@ -241,15 +241,15 @@ impl Workers {
                 .moving
                 .is_some_and(|moving| moving.export == volume::Export::Requested)
             {
-                store.finish_volume_export(volume.id)?;
+                store.finish_volume_export(volume.id, UnixMillis::now())?;
             }
 
             match volume.state {
                 volume::State::Creating => {
-                    store.observe_volume(volume.id, volume::State::Ready)?;
+                    store.observe_volume(volume.id, volume::State::Ready, UnixMillis::now())?;
                 }
                 volume::State::Deleting => {
-                    store.observe_volume(volume.id, volume::State::Removed)?;
+                    store.observe_volume(volume.id, volume::State::Removed, UnixMillis::now())?;
                 }
                 _ => {}
             }

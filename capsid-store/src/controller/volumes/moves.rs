@@ -63,6 +63,7 @@ pub(crate) fn replace(
     new: NewVolume,
     export: Export,
     purpose: Purpose,
+    now: UnixMillis,
 ) -> Result<Volume> {
     old.moving = Some(Moving {
         to: new.id,
@@ -70,8 +71,8 @@ pub(crate) fn replace(
         purpose,
     });
     old.move_error = None;
-    update_volume(tx, old)?;
-    provision(tx, new)
+    update_volume(tx, old, now)?;
+    provision(tx, new, now)
 }
 
 fn moved(
@@ -130,7 +131,7 @@ impl ControllerStore {
 
         let source = Source::Volume { id: old.id };
         let new = NewVolume::replacing(&old, request.request_id, node, source);
-        let new = replace(&tx, &mut old, new, Export::Requested, Purpose::Move)?;
+        let new = replace(&tx, &mut old, new, Export::Requested, Purpose::Move, now)?;
         receipts::insert(
             &tx,
             self.scope,
@@ -149,7 +150,7 @@ impl ControllerStore {
     }
 
     // The worker that holds a moving volume finished uploading it.
-    pub fn finish_volume_export(&mut self, id: VolumeId) -> Result<()> {
+    pub fn finish_volume_export(&mut self, id: VolumeId, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         let mut volume = volumes::find(&tx, id)?;
         match &mut volume.moving {
@@ -160,7 +161,7 @@ impl ControllerStore {
             None => return Err(StoreError::conflict("the volume is not moving")),
         }
 
-        update_volume(&tx, &volume)?;
+        update_volume(&tx, &volume, now)?;
         tx.commit()
     }
 
@@ -203,7 +204,7 @@ impl ControllerStore {
                 Purpose::Spare => {
                     if volumes::find(&tx, target.to)?.state != State::Creating {
                         old.moving = None;
-                        update_volume(&tx, &old)?;
+                        update_volume(&tx, &old, now)?;
                         finished.push(old);
                     }
 
@@ -217,26 +218,26 @@ impl ControllerStore {
                         remap_mounts(&tx, old.id, new.id, now)?;
                     }
 
-                    reassign_backups(&tx, old.id, new.id)?;
+                    reassign_backups(&tx, old.id, new.id, now)?;
                     if old.state == State::Ready {
                         old.state = State::Deleting;
-                        update_volume(&tx, &old)?;
+                        update_volume(&tx, &old, now)?;
                     } else {
                         old.state = State::Removed;
                         old.moving = None;
-                        update_volume(&tx, &old)?;
+                        update_volume(&tx, &old, now)?;
                         finished.push(old);
                     }
                 }
                 (State::Failed { reason }, _) => {
                     old.move_error = Some(reason.clone());
                     new.state = State::Deleting;
-                    update_volume(&tx, &new)?;
-                    update_volume(&tx, &old)?;
+                    update_volume(&tx, &new, now)?;
+                    update_volume(&tx, &old, now)?;
                 }
                 (State::Removed, _) => {
                     old.moving = None;
-                    update_volume(&tx, &old)?;
+                    update_volume(&tx, &old, now)?;
                     finished.push(old);
                 }
                 _ => {}

@@ -634,7 +634,7 @@ impl Creator {
                 worker,
                 created_by: self.actor.as_ref(),
             };
-            create_fork_volumes(tx, fork, &mut spec)?;
+            create_fork_volumes(tx, fork, &mut spec, now)?;
         }
 
         let intent = admit_creation(tx, project, request, &spec, worker, fork)?;

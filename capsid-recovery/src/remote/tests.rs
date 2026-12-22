@@ -123,7 +123,7 @@ fn test_remote_deletion_ignores_controller_disk_release_and_retains_storage_depe
         UnixMillis::now(),
     )?;
     assert!(!crate::inspect(&state_root)?.quiescent);
-    store.observe_volume(volume.id, State::Ready)?;
+    store.observe_volume(volume.id, State::Ready, UnixMillis::now())?;
     let ready = crate::inspect(&state_root)?;
     assert!(ready.quiescent && ready.remote_instances.is_empty() && ready.disks == 0);
     assert_eq!(ready.remote_volumes.len(), 1);
@@ -139,7 +139,7 @@ fn test_remote_deletion_ignores_controller_disk_release_and_retains_storage_depe
     assert!(!deleting.quiescent);
     assert!(deleting.blockers.iter().any(|blocker| matches!(blocker, Blocker::RemoteVolume { node: owner, volume: id, .. } if *owner == node && *id == volume.id)));
     assert_eq!(deleting.remote_volumes[0].state, State::Deleting);
-    store.observe_volume(volume.id, State::Removed)?;
+    store.observe_volume(volume.id, State::Removed, UnixMillis::now())?;
     let removed = crate::inspect(&state_root)?;
     assert!(removed.quiescent && removed.remote_volumes.is_empty());
     Ok(())
@@ -168,6 +168,7 @@ fn test_remote_failure_requires_cleanup_even_when_controller_local_claim_is_avai
         State::Failed {
             reason: "formatter result unknown".into(),
         },
+        UnixMillis::now(),
     )?;
     let mut local =
         DiskClaims::acquire(&state_root, vec![Disk::Volume(volume.id)], volume.attempt)?;
@@ -202,7 +203,7 @@ fn test_remote_volume_catalogue_cannot_claim_a_controller_local_directory() -> R
         NodeId::new(),
         UnixMillis::now(),
     )?;
-    store.observe_volume(volume.id, State::Ready)?;
+    store.observe_volume(volume.id, State::Ready, UnixMillis::now())?;
     let directory = root.path().join("volumes").join(volume.id.to_string());
     fs::create_dir_all(&directory)?;
     fs::write(directory.join("unrecognized"), b"preserve")?;

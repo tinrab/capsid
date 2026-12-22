@@ -186,7 +186,7 @@ impl NewVolume {
 }
 
 // Records an allocation on a worker that takes new ones.
-pub(crate) fn insert_new(tx: &Connection, new: NewVolume) -> Result<Volume> {
+pub(crate) fn insert_new(tx: &Connection, new: NewVolume, now: UnixMillis) -> Result<Volume> {
     placement::admit_node(tx, new.worker)?;
     records::ensure_capacity(tx, COUNT_ON_WORKER, [new.worker], CAPACITY, || {
         StoreError::quota_exceeded(
@@ -210,13 +210,13 @@ pub(crate) fn insert_new(tx: &Connection, new: NewVolume) -> Result<Volume> {
         spec: new.spec,
         state: State::Creating,
     };
-    insert_volume(tx, &volume)?;
+    insert_volume(tx, &volume, now)?;
     Ok(volume)
 }
 
 // Records an allocation under a free name that its worker formats, or fills
 // from a backup.
-pub(crate) fn provision(tx: &Connection, new: NewVolume) -> Result<Volume> {
+pub(crate) fn provision(tx: &Connection, new: NewVolume, now: UnixMillis) -> Result<Volume> {
     named::ensure_free::<Volume>(tx, new.project, new.spec.name.as_str())?;
     records::ensure_capacity(
         tx,
@@ -225,7 +225,7 @@ pub(crate) fn provision(tx: &Connection, new: NewVolume) -> Result<Volume> {
         MAX_PROVISIONING_JOBS,
         || StoreError::busy("volume provisioning capacity is busy"),
     )?;
-    insert_new(tx, new)
+    insert_new(tx, new, now)
 }
 
 fn admit_size(
@@ -347,6 +347,7 @@ impl ControllerStore {
                 spare: false,
                 created_by: self.actor.clone(),
             },
+            now,
         )?;
         receipts::insert(
             &tx,
@@ -415,7 +416,7 @@ impl ControllerStore {
             volume.state = State::Deleting;
         }
 
-        update_volume(&tx, &volume)?;
+        update_volume(&tx, &volume, now)?;
         receipts::insert(
             &tx,
             self.scope,
@@ -433,7 +434,7 @@ impl ControllerStore {
 
     // Records what a worker reports of an allocation, and answers whether that
     // is news.
-    pub fn observe_volume(&mut self, id: VolumeId, state: State) -> Result<bool> {
+    pub fn observe_volume(&mut self, id: VolumeId, state: State, now: UnixMillis) -> Result<bool> {
         let mut volume = volumes::find(&self.connection, id)?;
         if !matches!(
             (&volume.state, &state),
@@ -445,7 +446,7 @@ impl ControllerStore {
 
         volume.state = state;
         let tx = self.connection.write()?;
-        update_volume(&tx, &volume)?;
+        update_volume(&tx, &volume, now)?;
         tx.commit()?;
         Ok(true)
     }
@@ -480,6 +481,7 @@ pub(crate) fn create_fork_volumes(
     tx: &Connection,
     fork: Fork<'_>,
     spec: &mut InstanceSpec,
+    now: UnixMillis,
 ) -> Result<()> {
     let count = fork.captured.len();
     if count != spec.mounts.len() || !fork.claims.is_empty() && fork.claims.len() != count {
@@ -518,6 +520,7 @@ pub(crate) fn create_fork_volumes(
                 spare: false,
                 created_by: fork.created_by.cloned(),
             },
+            now,
         )?;
         mount.volume = created.id;
     }

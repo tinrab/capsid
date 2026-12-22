@@ -116,7 +116,7 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
         node,
         UnixMillis::now(),
     )?;
-    store.observe_volume(volume.id, volume::State::Ready)?;
+    store.observe_volume(volume.id, volume::State::Ready, UnixMillis::now())?;
     store.drain_node(
         node,
         Valid::create(drain::DrainRequest {

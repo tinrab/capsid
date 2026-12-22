@@ -81,7 +81,7 @@ fn test_worker_facts_require_current_catalogue_and_ready_storage_cannot_be_rewou
     f.worker.accept_volumes(f.session, &creating)?;
     f.worker.observe_worker_volume(f.volume.id, State::Ready)?;
     f.source
-        .observe_volumes(&creating, &f.worker.volume_report()?)?;
+        .observe_volumes(&creating, &f.worker.volume_report()?, UnixMillis::now())?;
     assert_eq!(f.source.find_volume("data")?.state, State::Ready);
     let ready = f.snapshot()?;
     f.worker.accept_volumes(f.session, &ready)?;
@@ -108,17 +108,19 @@ fn test_removal_receipts_survive_name_reuse_and_stale_ready_facts_cannot_resurre
     f.worker.accept_volumes(f.session, &creating)?;
     f.worker.observe_worker_volume(f.volume.id, State::Ready)?;
     let stale = f.worker.volume_report()?;
-    f.source.observe_volumes(&creating, &stale)?;
+    f.source
+        .observe_volumes(&creating, &stale, UnixMillis::now())?;
     f.source
         .remove_volume("data", RequestId::new(), UnixMillis::now())?;
     let deleting = f.snapshot()?;
-    f.source.observe_volumes(&deleting, &stale)?;
+    f.source
+        .observe_volumes(&deleting, &stale, UnixMillis::now())?;
     assert_eq!(f.source.find_volume("data")?.state, State::Deleting);
     f.worker.accept_volumes(f.session, &deleting)?;
     f.worker
         .observe_worker_volume(f.volume.id, State::Removed)?;
     f.source
-        .observe_volumes(&deleting, &f.worker.volume_report()?)?;
+        .observe_volumes(&deleting, &f.worker.volume_report()?, UnixMillis::now())?;
     let removed = f.snapshot()?;
     f.worker.accept_volumes(f.session, &removed)?;
     let next = f.source.create_volume(
@@ -171,7 +173,11 @@ fn test_malformed_catalogues_and_observations_preserve_original_allocation() -> 
     assert!(f.worker.accept_volumes(f.session, &changed).is_err());
     let mut report = f.worker.volume_report()?;
     report.volumes[0].worker = NodeId::new();
-    assert!(f.source.observe_volumes(&original, &report).is_err());
+    assert!(
+        f.source
+            .observe_volumes(&original, &report, UnixMillis::now())
+            .is_err()
+    );
     assert_eq!(f.source.find_volume("data")?.state, State::Creating);
     let mut oversized = original;
     oversized.volumes = vec![f.volume; usize::try_from(protocol::CAPACITY + 1)?];
@@ -186,7 +192,7 @@ fn test_a_moved_volume_hands_its_name_to_an_import_and_the_old_worker_exports_it
     f.worker.accept_volumes(f.session, &creating)?;
     f.worker.observe_worker_volume(f.volume.id, State::Ready)?;
     f.source
-        .observe_volumes(&creating, &f.worker.volume_report()?)?;
+        .observe_volumes(&creating, &f.worker.volume_report()?, UnixMillis::now())?;
     let target = NodeId::new();
     let request = relocation::MoveRequest {
         request_id: RequestId::new(),
@@ -225,13 +231,16 @@ fn test_a_moved_volume_hands_its_name_to_an_import_and_the_old_worker_exports_it
     assert_eq!(f.worker.list_volume_exports()?.len(), 1);
     assert!(f.source.volume_import(f.volume.id, NodeId::new()).is_err());
     assert_eq!(f.source.volume_import(f.volume.id, target)?.id, f.volume.id);
-    f.source.finish_volume_export(f.volume.id)?;
+    f.source
+        .finish_volume_export(f.volume.id, UnixMillis::now())?;
     assert_eq!(f.source.advance_volume_moves(UnixMillis::now())?, []);
 
-    f.source.observe_volume(new.id, State::Ready)?;
+    f.source
+        .observe_volume(new.id, State::Ready, UnixMillis::now())?;
     assert_eq!(f.source.advance_volume_moves(UnixMillis::now())?, []);
     assert_eq!(f.source.find_volume(f.volume.id)?.state, State::Deleting);
-    f.source.observe_volume(f.volume.id, State::Removed)?;
+    f.source
+        .observe_volume(f.volume.id, State::Removed, UnixMillis::now())?;
     let finished = f.source.advance_volume_moves(UnixMillis::now())?;
     assert_eq!(finished.len(), 1);
     assert_eq!(f.source.advance_volume_moves(UnixMillis::now())?, []);
@@ -246,7 +255,7 @@ fn test_a_failed_import_gives_the_old_volume_its_name_back() -> Result {
     f.worker.accept_volumes(f.session, &creating)?;
     f.worker.observe_worker_volume(f.volume.id, State::Ready)?;
     f.source
-        .observe_volumes(&creating, &f.worker.volume_report()?)?;
+        .observe_volumes(&creating, &f.worker.volume_report()?, UnixMillis::now())?;
     let target = NodeId::new();
     let new = f.source.move_volume(
         "data",
@@ -263,10 +272,12 @@ fn test_a_failed_import_gives_the_old_volume_its_name_back() -> Result {
         State::Failed {
             reason: "manifest mismatch".into(),
         },
+        UnixMillis::now(),
     )?;
     assert_eq!(f.source.advance_volume_moves(UnixMillis::now())?, []);
     assert_eq!(f.source.find_volume(new.id)?.state, State::Deleting);
-    f.source.observe_volume(new.id, State::Removed)?;
+    f.source
+        .observe_volume(new.id, State::Removed, UnixMillis::now())?;
     assert_eq!(f.source.advance_volume_moves(UnixMillis::now())?.len(), 1);
     let back = f.source.find_volume("data")?;
     assert_eq!(back.id, f.volume.id);
@@ -281,7 +292,7 @@ fn ready(f: &mut Fixture) -> Result {
     f.worker.accept_volumes(f.session, &creating)?;
     f.worker.observe_worker_volume(f.volume.id, State::Ready)?;
     f.source
-        .observe_volumes(&creating, &f.worker.volume_report()?)?;
+        .observe_volumes(&creating, &f.worker.volume_report()?, UnixMillis::now())?;
     Ok(())
 }
 
@@ -358,7 +369,7 @@ fn test_a_failed_backup_clears_the_volume_and_docker_volumes_are_refused() -> Re
         .source
         .create_backup("data", &request, UnixMillis::from_ms(1))?;
     f.source
-        .fail_backup(created.id, "the guest did not freeze")?;
+        .fail_backup(created.id, "the guest did not freeze", UnixMillis::now())?;
     assert!(matches!(
         f.source.find_backup(created.id)?.state,
         backup::State::Failed { .. }
@@ -381,7 +392,8 @@ fn test_a_failed_backup_clears_the_volume_and_docker_volumes_are_refused() -> Re
         node(),
         UnixMillis::now(),
     )?;
-    f.source.observe_volume(docker.id, State::Ready)?;
+    f.source
+        .observe_volume(docker.id, State::Ready, UnixMillis::now())?;
     assert!(
         f.source
             .create_backup(
@@ -416,6 +428,7 @@ fn test_scheduled_backups_collapse_missed_slots_and_keep_only_the_newest() -> Re
             schedule: "* * * * *".into(),
             keep: 2,
         })?),
+        UnixMillis::now(),
     )?;
 
     let mut now = 10 * MINUTE;
@@ -448,8 +461,11 @@ fn test_a_moving_volume_takes_its_schedule_along_and_waits_with_its_backups() ->
         schedule: "* * * * *".into(),
         keep: 2,
     };
-    f.source
-        .set_backup_policy("data", Some(Valid::create(policy.clone())?))?;
+    f.source.set_backup_policy(
+        "data",
+        Some(Valid::create(policy.clone())?),
+        UnixMillis::now(),
+    )?;
     let target = NodeId::new();
     let request = relocation::MoveRequest {
         request_id: RequestId::new(),
@@ -462,7 +478,8 @@ fn test_a_moving_volume_takes_its_schedule_along_and_waits_with_its_backups() ->
     assert_eq!(new.backups, Some(policy));
     let now = UnixMillis::from_ms(10 * MINUTE);
     assert_eq!(f.source.schedule_backups(now)?, []);
-    f.source.observe_volume(new.id, State::Ready)?;
+    f.source
+        .observe_volume(new.id, State::Ready, UnixMillis::now())?;
     f.source.advance_volume_moves(UnixMillis::now())?;
     let started = f.source.schedule_backups(now)?;
     assert_eq!(started.len(), 1);
@@ -543,10 +560,12 @@ fn test_a_restore_fills_a_new_volume_that_takes_the_name() -> Result {
             .is_err()
     );
     assert_eq!(f.source.find_volume("data")?.id, new.id);
-    f.source.observe_volume(new.id, State::Ready)?;
+    f.source
+        .observe_volume(new.id, State::Ready, UnixMillis::now())?;
     assert_eq!(f.source.advance_volume_moves(UnixMillis::now())?, []);
     assert_eq!(f.source.find_volume(f.volume.id)?.state, State::Deleting);
-    f.source.observe_volume(f.volume.id, State::Removed)?;
+    f.source
+        .observe_volume(f.volume.id, State::Removed, UnixMillis::now())?;
     assert_eq!(f.source.advance_volume_moves(UnixMillis::now())?.len(), 1);
     assert_eq!(f.source.find_volume("data")?.id, new.id);
     // The backups follow the name to the new allocation.
@@ -562,7 +581,7 @@ fn test_a_worker_forgets_a_removed_volume_once_the_controller_deletes_it() -> Re
     f.worker.accept_volumes(f.session, &creating)?;
     f.worker.observe_worker_volume(f.volume.id, State::Ready)?;
     f.source
-        .observe_volumes(&creating, &f.worker.volume_report()?)?;
+        .observe_volumes(&creating, &f.worker.volume_report()?, UnixMillis::now())?;
     let ready = f.snapshot()?;
     f.worker.accept_volumes(f.session, &ready)?;
     f.source
@@ -576,7 +595,7 @@ fn test_a_worker_forgets_a_removed_volume_once_the_controller_deletes_it() -> Re
     f.worker
         .observe_worker_volume(f.volume.id, State::Removed)?;
     f.source
-        .observe_volumes(&deleting, &f.worker.volume_report()?)?;
+        .observe_volumes(&deleting, &f.worker.volume_report()?, UnixMillis::now())?;
     f.worker.accept_volumes(f.session, &f.snapshot()?)?;
     f.source.reap_removed(UnixMillis::from_ms(1))?;
     f.source
@@ -721,7 +740,7 @@ fn test_a_copy_in_another_project_gets_a_key_of_its_own_with_the_same_bytes() ->
     copy.project = ProjectId::new();
     copy.source = Some(Source::Volume { id: volume.id });
     copy.spec.name = valid_name("elsewhere");
-    insert_volume(&f.source.connection, &copy)?;
+    insert_volume(&f.source.connection, &copy, UnixMillis::now())?;
     let before = named_key(&f.source, "SELECT key FROM volumes WHERE id = ?1", copy.id)?;
     assert_eq!(f.source.key_of(&none, &copy)?.expose(), key.expose());
     let after = named_key(&f.source, "SELECT key FROM volumes WHERE id = ?1", copy.id)?;

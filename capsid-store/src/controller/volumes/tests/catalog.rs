@@ -111,7 +111,7 @@ fn test_mounted_volume_location_must_match_execution_target() -> Result {
         node,
         UnixMillis::now(),
     )?;
-    store.observe_volume(volume.id, volume::State::Ready)?;
+    store.observe_volume(volume.id, volume::State::Ready, UnixMillis::now())?;
     let mounts = [VolumeMount {
         volume: volume.id,
         target: "/data".into(),
@@ -201,8 +201,8 @@ fn test_volume_requests_retain_identity_through_capacity_limits_deletion_and_nam
             })?, node(), UnixMillis::now()),
         Err(ref error) if error.is_busy()
     ));
-    store.observe_volume(first.id, volume::State::Ready)?;
-    store.observe_volume(second.id, volume::State::Ready)?;
+    store.observe_volume(first.id, volume::State::Ready, UnixMillis::now())?;
+    store.observe_volume(second.id, volume::State::Ready, UnixMillis::now())?;
     let removed_request = RequestId::new();
     assert_eq!(
         store
@@ -210,8 +210,8 @@ fn test_volume_requests_retain_identity_through_capacity_limits_deletion_and_nam
             .state,
         volume::State::Deleting
     );
-    assert!(!store.observe_volume(first.id, volume::State::Ready)?);
-    store.observe_volume(first.id, volume::State::Removed)?;
+    assert!(!store.observe_volume(first.id, volume::State::Ready, UnixMillis::now())?);
+    store.observe_volume(first.id, volume::State::Removed, UnixMillis::now())?;
     assert!(matches!(
         store.find_volume("data"),
         Err(ref error) if error.is_not_found()
@@ -275,7 +275,7 @@ fn test_pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_referenc
         node(),
         UnixMillis::now(),
     )?;
-    store.observe_volume(volume.id, volume::State::Ready)?;
+    store.observe_volume(volume.id, volume::State::Ready, UnixMillis::now())?;
     let mut input = RunSpec {
         name: valid_name("pending"),
         auto_remove: false,
@@ -345,14 +345,14 @@ fn test_pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_referenc
         UnixMillis::now(),
     )?;
     store.remove_volume("data", RequestId::new(), UnixMillis::now())?;
-    store.observe_volume(volume.id, volume::State::Removed)?;
+    store.observe_volume(volume.id, volume::State::Removed, UnixMillis::now())?;
     let replacement = store.create_volume(
         RequestId::new(),
         Valid::create(allocation)?,
         node(),
         UnixMillis::now(),
     )?;
-    store.observe_volume(replacement.id, volume::State::Ready)?;
+    store.observe_volume(replacement.id, volume::State::Ready, UnixMillis::now())?;
     assert_eq!(
         store
             .begin_run(request, input.clone(), source.clone(), UnixMillis::now())?

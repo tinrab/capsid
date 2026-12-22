@@ -1363,7 +1363,7 @@ pub(crate) fn restore_in(
         .as_ref()
         .is_some_and(|sleep| sleep.checkpoint == record.id && sleep.standby.is_some())
     {
-        standby::discard(connection, &mut resting)?;
+        standby::discard(connection, &mut resting, now)?;
         update_instance(connection, &resting, now)?;
         record.copy = None;
     }

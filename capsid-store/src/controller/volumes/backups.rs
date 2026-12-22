@@ -134,7 +134,7 @@ pub(crate) fn ensure_covered(runtime: Runtime) -> Result<()> {
     Ok(())
 }
 
-fn update_backup(connection: &Connection, backup: &Backup) -> Result<()> {
+fn update_backup(connection: &Connection, backup: &Backup, now: UnixMillis) -> Result<()> {
     let before = find(connection, backup.id)?;
     records::update(
         connection,
@@ -148,24 +148,24 @@ fn update_backup(connection: &Connection, backup: &Backup) -> Result<()> {
         Resource::Backup,
         backup.id,
     )?;
-    events::record(connection, Some(&before), backup, UnixMillis::now())
+    events::record(connection, Some(&before), backup, now)
 }
 
 // Has a volume's worker stop taking `backup`, and answers the volume.
-fn release(connection: &Connection, backup: &Backup) -> Result<Volume> {
+fn release(connection: &Connection, backup: &Backup, now: UnixMillis) -> Result<Volume> {
     let mut volume = volumes::find(connection, backup.volume)?;
     if volume.backup == Some(backup.id) {
         volume.backup = None;
-        update_volume(connection, &volume)?;
+        update_volume(connection, &volume, now)?;
     }
     Ok(volume)
 }
 
 // Drops a backup's record; each controller then discards its copy.
-fn delete_backup(connection: &Connection, backup: &Backup) -> Result<()> {
+fn delete_backup(connection: &Connection, backup: &Backup, now: UnixMillis) -> Result<()> {
     records::execute(connection, DELETE_BACKUP, [backup.id])?;
-    release(connection, backup)?;
-    events::removed(connection, backup, UnixMillis::now())
+    release(connection, backup, now)?;
+    events::removed(connection, backup, now)
 }
 
 // Why a backup is taken.
@@ -248,7 +248,7 @@ fn insert_backup(
     events::record(connection, None, &backup, now)?;
     // The worker learns of the backup through its volume catalogue.
     volume.backup = Some(backup.id);
-    update_volume(connection, volume)?;
+    update_volume(connection, volume, now)?;
     Ok(backup)
 }
 
@@ -347,7 +347,7 @@ impl ControllerStore {
             ));
         }
 
-        delete_backup(&tx, &backup)?;
+        delete_backup(&tx, &backup, now)?;
         receipts::insert(
             &tx,
             self.scope,
@@ -364,7 +364,7 @@ impl ControllerStore {
     }
 
     // The copy of a backup reached the controllers.
-    pub fn finish_backup(&mut self, id: BackupId, taken_at: UnixMillis) -> Result<()> {
+    pub fn finish_backup(&mut self, id: BackupId, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         let mut backup = find(&tx, id)?;
         if backup.state != backup::State::Creating {
@@ -372,19 +372,19 @@ impl ControllerStore {
         }
 
         backup.state = backup::State::Ready;
-        backup.taken_at = Some(taken_at);
-        update_backup(&tx, &backup)?;
-        let volume = release(&tx, &backup)?;
+        backup.taken_at = Some(now);
+        update_backup(&tx, &backup, now)?;
+        let volume = release(&tx, &backup, now)?;
         if backup.scheduled
             && let Some(policy) = &volume.backups
         {
-            prune(&tx, volume.id, policy)?;
+            prune(&tx, volume.id, policy, now)?;
         }
 
         tx.commit()
     }
 
-    pub fn fail_backup(&mut self, id: BackupId, reason: &str) -> Result<()> {
+    pub fn fail_backup(&mut self, id: BackupId, reason: &str, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         let mut backup = find(&tx, id)?;
         if backup.state != backup::State::Creating {
@@ -394,8 +394,8 @@ impl ControllerStore {
         backup.state = backup::State::Failed {
             reason: reason::truncate(reason),
         };
-        update_backup(&tx, &backup)?;
-        release(&tx, &backup)?;
+        update_backup(&tx, &backup, now)?;
+        release(&tx, &backup, now)?;
         tx.commit()
     }
 
@@ -403,13 +403,14 @@ impl ControllerStore {
         &mut self,
         target: impl Into<Target<VolumeId>>,
         policy: Option<Valid<Policy>>,
+        now: UnixMillis,
     ) -> Result<Volume> {
         let target = target.into();
         let tx = self.connection.write()?;
         let mut volume = named::find_named::<Volume>(&tx, self.scope, &target)?;
         ensure_covered(volume.spec.runtime)?;
         volume.backups = policy.map(Valid::into_inner);
-        update_volume(&tx, &volume)?;
+        update_volume(&tx, &volume, now)?;
         tx.commit()?;
         Ok(volume)
     }
@@ -430,7 +431,7 @@ impl ControllerStore {
             let Some(policy) = volume.backups.clone() else {
                 continue;
             };
-            let scheduled = prune(&tx, volume.id, &policy)?;
+            let scheduled = prune(&tx, volume.id, &policy, now)?;
             changed |= scheduled.pruned;
             let scheduled = scheduled.kept;
             let last = scheduled
@@ -537,7 +538,7 @@ impl ControllerStore {
         let mut new = NewVolume::replacing(&old, request.request_id, node, source);
         new.spec = backup.spec;
         new.spec.name.clone_from(&old.spec.name);
-        let new = replace(&tx, &mut old, new, Export::Ready, Purpose::Restore)?;
+        let new = replace(&tx, &mut old, new, Export::Ready, Purpose::Restore, now)?;
         receipts::insert(
             &tx,
             self.scope,
@@ -627,7 +628,12 @@ struct Pruned {
 
 // Removes the scheduled backups of a volume past what its policy keeps,
 // oldest first, and every failed one but the newest.
-fn prune(connection: &Connection, volume: VolumeId, policy: &Policy) -> Result<Pruned> {
+fn prune(
+    connection: &Connection,
+    volume: VolumeId,
+    policy: &Policy,
+    now: UnixMillis,
+) -> Result<Pruned> {
     let mut scheduled: Vec<Backup> =
         records::list::<Backup>(connection, LIST_VOLUME_BACKUPS, [volume])?
             .into_iter()
@@ -653,7 +659,7 @@ fn prune(connection: &Connection, volume: VolumeId, policy: &Policy) -> Result<P
             }
         };
         if stale && !restoring(connection, backup.id)? {
-            delete_backup(connection, &backup)?;
+            delete_backup(connection, &backup, now)?;
             pruned = true;
         } else {
             kept.push(backup);
@@ -668,10 +674,11 @@ pub(crate) fn reassign_backups(
     connection: &Connection,
     old: VolumeId,
     new: VolumeId,
+    now: UnixMillis,
 ) -> Result<()> {
     for mut backup in records::list::<Backup>(connection, LIST_VOLUME_BACKUPS, [old])? {
         backup.volume = new;
-        update_backup(connection, &backup)?;
+        update_backup(connection, &backup, now)?;
     }
     Ok(())
 }

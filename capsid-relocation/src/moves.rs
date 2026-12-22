@@ -37,7 +37,7 @@ pub(crate) fn fail(state: State, error: &Error) -> State {
 pub(crate) fn step(context: &mut Context<'_>, record: &mut Relocation) -> Result<()> {
     let instance = context.store.find_instance(record.instance)?;
     if instance.desired == DesiredState::Absent {
-        *record = context.store.abandon_relocation(record)?;
+        *record = context.store.abandon_relocation(record, context.wall)?;
         return Ok(());
     }
 

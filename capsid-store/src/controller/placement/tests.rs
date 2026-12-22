@@ -471,7 +471,7 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
         read_only: false,
     }];
     assert!(select_worker(&connection, RequestId::new(), &spec, &workers).is_err());
-    store.observe_volume(volume.id, volume::State::Ready)?;
+    store.observe_volume(volume.id, volume::State::Ready, UnixMillis::now())?;
     assert_eq!(
         select_worker(&connection, RequestId::new(), &spec, &workers)?,
         workers[0].node
@@ -489,7 +489,7 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
         workers[1].node,
         UnixMillis::now(),
     )?;
-    store.observe_volume(second.id, volume::State::Ready)?;
+    store.observe_volume(second.id, volume::State::Ready, UnixMillis::now())?;
     spec.mounts.push(VolumeMount {
         volume: second.id,
         target: "/other".into(),

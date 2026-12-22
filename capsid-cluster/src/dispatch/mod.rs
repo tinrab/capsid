@@ -841,7 +841,7 @@ fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
             }
 
             let snapshot = store.volume_snapshot(cluster, node)?;
-            store.observe_volumes(&snapshot, facts)?;
+            store.observe_volumes(&snapshot, facts, now)?;
         }
 
         if let Some(traffic) = &changes.traffic {

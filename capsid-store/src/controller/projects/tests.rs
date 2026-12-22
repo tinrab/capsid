@@ -443,7 +443,7 @@ fn test_volumes_and_backups_count_toward_disk_and_snapshots() -> Result {
     )?;
     assert_eq!(store.project_usage(team.id)?.disk_mib, 100);
 
-    store.observe_volume(volume.id, volume::State::Ready)?;
+    store.observe_volume(volume.id, volume::State::Ready, UnixMillis::now())?;
     let backup = volume::backup::CreateRequest {
         request_id: RequestId::new(),
         name: None,

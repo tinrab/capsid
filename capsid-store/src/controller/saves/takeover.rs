@@ -65,18 +65,19 @@ pub(crate) fn write_off(tx: &Connection, instance: &mut Instance, now: UnixMilli
 
 // Ends what the sandbox was about to do on its old worker: a move that has not
 // taken it away, and a sleep.
-fn cancel_pending(tx: &Connection, instance: &mut Instance) -> Result<()> {
+fn cancel_pending(tx: &Connection, instance: &mut Instance, now: UnixMillis) -> Result<()> {
     if let Some(record) = relocations::moving(tx, instance.id)? {
         steps::give_up(
             tx,
             &record,
             &format!("{UNREACHABLE}; it goes on from a save"),
+            now,
         )?;
     }
 
     saves::give_way(tx, instance)?;
     if let Some(checkpoint) = instance.sleep.as_ref().map(|sleep| sleep.checkpoint) {
-        standby::discard(tx, instance)?;
+        standby::discard(tx, instance, now)?;
         checkpoints::drop_sleep(tx, checkpoint)?;
         instance.sleep = None;
     }
@@ -230,9 +231,9 @@ impl ControllerStore {
             moves::check_bound(&workload, id)?;
         }
 
-        cancel_pending(&tx, &mut instance)?;
+        cancel_pending(&tx, &mut instance, now)?;
         write_off(&tx, &mut instance, now)?;
-        let volumes = spares_of(&tx, &instance, &checkpoint, save)?;
+        let volumes = spares_of(&tx, &instance, &checkpoint, save, now)?;
         let mut record = relocations::insert_relocation(
             &tx,
             &instance,
@@ -265,12 +266,14 @@ fn spares_of(
     instance: &Instance,
     checkpoint: &Checkpoint,
     save: Save,
+    now: UnixMillis,
 ) -> Result<Vec<VolumeMove>> {
     let mut moves = Vec::with_capacity(instance.spec.mounts.len());
     for (index, mount) in (0..).zip(&instance.spec.mounts) {
         let request_id = RequestId::internal();
         let old = volumes::find(tx, mount.volume)?;
-        let spare = spares::from_checkpoint(tx, &old, request_id, save.node, checkpoint.id, index)?;
+        let spare =
+            spares::from_checkpoint(tx, &old, request_id, save.node, checkpoint.id, index, now)?;
         moves.push(VolumeMove {
             from: old.id,
             request_id,

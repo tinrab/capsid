@@ -224,7 +224,7 @@ fn test_volumes_jobs_and_manual_stops_never_turn_into_fresh_stateless_execution(
         id,
         UnixMillis::now(),
     )?;
-    store.observe_volume(volume.id, volume::State::Ready)?;
+    store.observe_volume(volume.id, volume::State::Ready, UnixMillis::now())?;
     let mut owners = Vec::new();
     for (name, kind, mounts) in [
         (
@@ -436,7 +436,7 @@ fn test_a_forgotten_worker_fails_its_executions_loses_its_volumes_and_takes_no_w
         node,
         UnixMillis::now(),
     )?;
-    store.observe_volume(volume.id, volume::State::Ready)?;
+    store.observe_volume(volume.id, volume::State::Ready, UnixMillis::now())?;
     assert!(!store.restart_ready(&running)?);
 
     let request = RequestId::new();
@@ -507,7 +507,7 @@ fn test_services_on_a_forgotten_worker_come_back_elsewhere_with_restored_volumes
         lost,
         UnixMillis::now(),
     )?;
-    store.observe_volume(data.id, volume::State::Ready)?;
+    store.observe_volume(data.id, volume::State::Ready, UnixMillis::now())?;
     let backup = store.create_backup(
         "data",
         &CreateRequest {
@@ -605,7 +605,7 @@ fn recovered(store: &mut ControllerStore, replica: &Instance, node: NodeId) -> R
             Some(replica.id),
             UnixMillis::now(),
         )?;
-        store.observe_volume(restored.id, volume::State::Ready)?;
+        store.observe_volume(restored.id, volume::State::Ready, UnixMillis::now())?;
         next.volumes.push(VolumeMove {
             from: mount.volume,
             request_id: request.request_id,
@@ -641,7 +641,7 @@ fn test_a_service_keeps_its_replica_when_that_moves_with_its_volume() -> Result 
         from,
         UnixMillis::now(),
     )?;
-    store.observe_volume(data.id, volume::State::Ready)?;
+    store.observe_volume(data.id, volume::State::Ready, UnixMillis::now())?;
     let spec: Spec = serde_json::from_value(serde_json::json!({
         "name":"stateful","kind":"service","image":"base","egress":"none",
         "update":{"strategy":"stop_before_start"},"mounts":[{"volume":"data","target":"/data"}]
@@ -721,7 +721,11 @@ fn test_a_stateful_replica_on_a_forgotten_worker_comes_back_with_its_ordinal() -
             UnixMillis::now(),
         )?;
         let name = format!("db-data-{}", replica.ordinal);
-        store.observe_volume(store.find_volume(name.as_str())?.id, volume::State::Ready)?;
+        store.observe_volume(
+            store.find_volume(name.as_str())?.id,
+            volume::State::Ready,
+            UnixMillis::now(),
+        )?;
         let backup = store.create_backup(
             name.as_str(),
             &CreateRequest {

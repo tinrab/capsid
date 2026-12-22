@@ -24,7 +24,7 @@ pub fn service(store: &mut ControllerStore, spec: Spec) -> Result<(Workload, Ins
     if revision.spec.stateful() {
         store.create_replica_volumes(workload.id, &revision.spec, 0, node(), NOW)?;
         for volume in store.list_volumes()? {
-            store.observe_volume(volume.id, volume::State::Ready)?;
+            store.observe_volume(volume.id, volume::State::Ready, UnixMillis::now())?;
         }
     }
 

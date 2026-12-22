@@ -3,7 +3,9 @@ use std::collections::HashSet;
 use capsid_core::{len_u64, units::mib};
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    ClusterId, NodeId, ProjectId, versions,
+    ClusterId, NodeId, ProjectId,
+    time::UnixMillis,
+    versions,
     volume::{
         MAX_PROVISIONING_JOBS, Spec,
         remote::{self as protocol, Snapshot},
@@ -105,6 +107,7 @@ impl ControllerStore {
         &mut self,
         snapshot: &Snapshot,
         report: &protocol::Report,
+        now: UnixMillis,
     ) -> Result<()> {
         if report.protocol != versions::CLUSTER_PROTOCOL
             || len_u64(report.volumes.len()) > protocol::CAPACITY
@@ -138,7 +141,7 @@ impl ControllerStore {
         }
 
         for volume in &report.volumes {
-            self.observe_volume(volume.id, volume.state.clone())?;
+            self.observe_volume(volume.id, volume.state.clone(), now)?;
         }
         Ok(())
     }

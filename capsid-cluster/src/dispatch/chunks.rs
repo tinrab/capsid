@@ -314,7 +314,7 @@ pub(crate) fn upload(worker: Worker<'_>, request: &UploadCheck) -> Result<Upload
     let (node, progress) = (request.session.node, &request.progress);
     worker.execute(request.session, |store, _| match request.subject {
         Subject::Checkpoint { id } => receive_checkpoint(store, node, id, progress),
-        Subject::Volume { id } => receive_volume(store, node, id, progress),
+        Subject::Volume { id } => receive_volume(store, node, id, progress, now),
         Subject::Backup { id } => receive_backup(store, node, id, progress, now),
         Subject::Copy { id } => {
             store.finish_checkpoint_copy(id, node)?;
@@ -361,6 +361,7 @@ fn receive_volume(
     node: NodeId,
     id: VolumeId,
     progress: &Progress,
+    now: UnixMillis,
 ) -> Result<UploadTarget> {
     let record = store.find_volume(id)?;
     if record.worker != node {
@@ -376,7 +377,7 @@ fn receive_volume(
             Ok(UploadTarget::Volume(Box::new(record)))
         }
         (Some(volume::Export::Requested), Progress::Complete) => {
-            store.finish_volume_export(record.id)?;
+            store.finish_volume_export(record.id, now)?;
             Ok(UploadTarget::Finished)
         }
         (Some(volume::Export::Requested), Progress::Failed { reason }) => Err(Error::internal(
@@ -410,7 +411,7 @@ fn receive_backup(
             Ok(UploadTarget::Finished)
         }
         (volume::backup::State::Creating, Progress::Failed { reason }) => {
-            store.fail_backup(id, reason)?;
+            store.fail_backup(id, reason, now)?;
             Ok(UploadTarget::Finished)
         }
     }

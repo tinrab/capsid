@@ -231,6 +231,7 @@ async fn probe(path: &OsStr) -> io::Result<()> {
                 limits: config.limits,
             }))
             .map_err(io::Error::other)?,
+            UnixMillis::now(),
         )
         .map_err(io::Error::other)?;
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({

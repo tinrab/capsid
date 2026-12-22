@@ -30,7 +30,7 @@ pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
         node(),
         UnixMillis::now(),
     )?;
-    store.observe_volume(volume.id, volume::State::Ready)?;
+    store.observe_volume(volume.id, volume::State::Ready, UnixMillis::now())?;
     let instance = store
         .create_instance(new_instance(
             RequestId::new(),

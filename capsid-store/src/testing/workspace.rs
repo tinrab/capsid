@@ -46,7 +46,7 @@ impl Fixture {
             node(),
             UnixMillis::now(),
         )?;
-        store.observe_volume(volume.id, volume::State::Ready)?;
+        store.observe_volume(volume.id, volume::State::Ready, UnixMillis::now())?;
         let mut storage = spec("storage");
         storage.mounts.push(VolumeMount {
             volume: volume.id,

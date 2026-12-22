@@ -183,7 +183,7 @@ fn held_name(volume: &Volume) -> Option<&Name> {
     (volume.state != State::Removed && !volume.spare && !given_up).then_some(&volume.spec.name)
 }
 
-fn insert_volume(connection: &Connection, volume: &Volume) -> Result<()> {
+fn insert_volume(connection: &Connection, volume: &Volume, now: UnixMillis) -> Result<()> {
     records::execute(
         connection,
         INSERT_VOLUME,
@@ -197,10 +197,14 @@ fn insert_volume(connection: &Connection, volume: &Volume) -> Result<()> {
             records::encode(volume)?
         ],
     )?;
-    events::record(connection, None, volume, UnixMillis::now())
+    events::record(connection, None, volume, now)
 }
 
-pub(crate) fn update_volume(connection: &Connection, volume: &Volume) -> Result<()> {
+pub(crate) fn update_volume(
+    connection: &Connection,
+    volume: &Volume,
+    now: UnixMillis,
+) -> Result<()> {
     let before: Option<Volume> = named::get_id(connection, &volume.id)?;
     if before.as_ref() == Some(volume) {
         return Ok(());
@@ -218,7 +222,7 @@ pub(crate) fn update_volume(connection: &Connection, volume: &Volume) -> Result<
         Resource::Volume,
         volume.id,
     )?;
-    events::record(connection, before.as_ref(), volume, UnixMillis::now())
+    events::record(connection, before.as_ref(), volume, now)
 }
 
 pub(crate) fn reservations(connection: &Connection, node: NodeId) -> Result<Reservations> {

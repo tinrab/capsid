@@ -412,6 +412,7 @@ fn test_a_copy_that_fails_leaves_the_sandbox_asleep_where_it_was() -> Result {
         volume::State::Failed {
             reason: "disk full".into(),
         },
+        UnixMillis::now(),
     )?;
     let error = c
         .store
@@ -743,7 +744,8 @@ fn test_a_sandbox_starts_from_a_backup_only_once_it_mounts_what_that_filled() ->
     assert!(!c.store.relocation_copied(&record)?);
 
     // The worker has filled the volume, and no sweep has come by since.
-    c.store.observe_volume(filled.id, volume::State::Ready)?;
+    c.store
+        .observe_volume(filled.id, volume::State::Ready, UnixMillis::now())?;
     assert!(!c.store.relocation_copied(&record)?);
     c.store.advance_volume_moves(UnixMillis::now())?;
     assert!(c.store.relocation_copied(&record)?);

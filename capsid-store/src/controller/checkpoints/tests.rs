@@ -527,7 +527,7 @@ fn test_a_fork_gets_its_own_copy_of_each_volume_that_its_restore_fills() -> Resu
         node,
         UnixMillis::now(),
     )?;
-    store.observe_volume(volume.id, volume::State::Ready)?;
+    store.observe_volume(volume.id, volume::State::Ready, UnixMillis::now())?;
     let source = store
         .create_instance(NewInstance {
             placement: Placement::Worker(node),
@@ -777,7 +777,7 @@ fn test_a_seed_gives_a_new_replica_the_volumes_of_its_claims() -> Result {
         node,
         UnixMillis::now(),
     )?;
-    store.observe_volume(data.id, volume::State::Ready)?;
+    store.observe_volume(data.id, volume::State::Ready, UnixMillis::now())?;
     let source = store
         .create_instance(NewInstance {
             placement: Placement::Worker(node),

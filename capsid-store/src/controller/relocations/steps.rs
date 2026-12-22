@@ -89,7 +89,7 @@ pub(crate) fn change_over(
         }
     }
 
-    spares::swap(tx, instance, &copied)?;
+    spares::swap(tx, instance, &copied, now)?;
     if let Some(workload) = record.workload {
         moves::remap_mounts(tx, workload, &all, now)?;
     }
@@ -112,7 +112,7 @@ fn land(tx: &Connection, record: &mut Relocation, now: UnixMillis) -> Result<()>
     }
 
     for (from, _) in copied_volumes(record)? {
-        spares::discard(tx, from)?;
+        spares::discard(tx, from, now)?;
     }
 
     record.state = State::Moved;
@@ -129,14 +129,14 @@ fn whole_copy(tx: &Connection, record: &Relocation) -> Result<Option<CheckpointI
 }
 
 // Gives up the copies on the target worker.
-fn discard_copies(tx: &Connection, record: &Relocation) -> Result<()> {
+fn discard_copies(tx: &Connection, record: &Relocation, now: UnixMillis) -> Result<()> {
     for id in record
         .volumes
         .iter()
         .flat_map(|volume| [Some(volume.from), volume.to])
         .flatten()
     {
-        spares::discard(tx, id)?;
+        spares::discard(tx, id, now)?;
     }
 
     // A save stays what the sandbox may go on from.
@@ -149,8 +149,13 @@ fn discard_copies(tx: &Connection, record: &Relocation) -> Result<()> {
 }
 
 // Ends a move that hasn't taken the sandbox away.
-pub(crate) fn give_up(tx: &Connection, record: &Relocation, reason: &str) -> Result<()> {
-    discard_copies(tx, record)?;
+pub(crate) fn give_up(
+    tx: &Connection,
+    record: &Relocation,
+    reason: &str,
+    now: UnixMillis,
+) -> Result<()> {
+    discard_copies(tx, record, now)?;
     update_relocation(
         tx,
         &Relocation {
@@ -421,7 +426,7 @@ impl ControllerStore {
         for volume in &mut record.volumes {
             let old = volumes::find(&tx, volume.from)?;
             if volume.to.is_none() && old.state == volume::State::Ready {
-                volume.to = Some(spares::prepare(&tx, old, volume.request_id, node)?.id);
+                volume.to = Some(spares::prepare(&tx, old, volume.request_id, node, now)?.id);
             }
         }
 
@@ -451,7 +456,7 @@ impl ControllerStore {
             record.volumes.clone_from(&standby.volumes);
             sleep.standby = None;
         } else {
-            standby::discard(&tx, &mut instance)?;
+            standby::discard(&tx, &mut instance, now)?;
         }
 
         update_instance(&tx, &instance, now)?;
@@ -611,7 +616,7 @@ impl ControllerStore {
         let mut instance = instances::find(&tx, record.instance)?;
         if instance.desired == DesiredState::Running && instance.worker == record.from {
             // It never stopped, or the capture that failed let it go on.
-            discard_copies(&tx, &record)?;
+            discard_copies(&tx, &record, now)?;
             record.state = State::Failed {
                 reason: reason.to_owned(),
             };
@@ -668,7 +673,7 @@ impl ControllerStore {
         }
 
         if instance.worker == record.from {
-            discard_copies(&tx, &record)?;
+            discard_copies(&tx, &record, now)?;
             resume(&tx, self.home, &record, &instance, now)?;
         }
 
@@ -681,10 +686,14 @@ impl ControllerStore {
     }
 
     // Ends the move of a sandbox that was removed on the way.
-    pub fn abandon_relocation(&mut self, expected: &Relocation) -> Result<Relocation> {
+    pub fn abandon_relocation(
+        &mut self,
+        expected: &Relocation,
+        now: UnixMillis,
+    ) -> Result<Relocation> {
         let tx = self.connection.write()?;
         let mut record = unchanged(&tx, expected)?;
-        discard_copies(&tx, &record)?;
+        discard_copies(&tx, &record, now)?;
         departures::release(&tx, record.instance, None)?;
         record.state = State::Failed {
             reason: REMOVED.to_owned(),

@@ -254,7 +254,9 @@ impl Request for SetPolicy {
 
     fn run(self, context: Context<'_>) -> Result<Volume> {
         let policy = self.request.policy.map(Valid::create).transpose()?;
-        Ok(context.store.set_backup_policy(&self.target, policy)?)
+        Ok(context
+            .store
+            .set_backup_policy(&self.target, policy, context.wall)?)
     }
 }
 
