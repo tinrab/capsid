@@ -1,5 +1,4 @@
 use capsid_controller::Context;
-use capsid_core::Category;
 use capsid_error::Result;
 use capsid_model::{RequestId, relocation::MoveRequest};
 use capsid_protocol::reason;
@@ -14,7 +13,7 @@ pub fn poll(context: &mut Context<'_>) -> Result<()> {
             Ok(()) => next.blocked = None,
             Err(error) if error.is_infrastructure() => return Err(error),
             // A full target waits for room, like a busy one.
-            Err(error) if matches!(error.category(), Category::Busy | Category::QuotaExceeded) => {
+            Err(error) if error.is_temporary_refusal() => {
                 next.blocked = Some(reason::of(&error));
             }
             Err(error) => {

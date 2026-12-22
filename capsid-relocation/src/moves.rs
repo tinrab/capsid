@@ -322,11 +322,7 @@ fn sleeping(context: &mut Context<'_>, record: &mut Relocation, instance: &Insta
 }
 
 fn stopping(context: &Context<'_>, record: &mut Relocation, instance: &Instance) -> Result<()> {
-    let stopped = instance.desired == DesiredState::Stopped
-        && matches!(
-            instance.observed,
-            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-        );
+    let stopped = instance.desired == DesiredState::Stopped && instance.observed.ended();
     if stopped && context.store.restart_ready(instance)? {
         record.state = State::Copying;
     }

@@ -1,8 +1,10 @@
 use capsid_cluster_registry::placement::{heard_from, placement_candidates};
 use capsid_controller::Context;
+use capsid_core::ErrorReport;
 use capsid_error::{Error, Result};
 use capsid_model::{Instance, InstanceId, Sleep};
 use capsid_placement::Candidate;
+use capsid_protocol::reason;
 use capsid_store::{Scope, Wake};
 
 use crate::moves;
@@ -30,7 +32,10 @@ pub fn wake(context: &mut Context<'_>, id: InstanceId) -> Result<Wake> {
             let blocked = match leave(context, &instance, &candidates) {
                 Ok(()) => None,
                 Err(error) if error.is_infrastructure() => return Err(error),
-                Err(error) => Some(format!("{reason}; elsewhere: {error}")),
+                Err(error) => Some(reason::truncate(&format!(
+                    "{reason}; elsewhere: {}",
+                    error.report()
+                ))),
             };
             context.store.explain_sleep(id, blocked)?;
             return Ok(Wake::Waking(None));
@@ -72,10 +77,12 @@ pub fn wake_or_explain(context: &mut Context<'_>, instance: &Instance) -> Result
     context.store.set_scope(Scope::Project(instance.project));
     let woken = wake(context, instance.id);
     context.store.set_scope(scope);
-    if let Err(error) = woken {
-        context
+    match woken {
+        Err(error) if error.is_infrastructure() => return Err(error),
+        Err(error) => context
             .store
-            .explain_sleep(instance.id, Some(error.to_string()))?;
+            .explain_sleep(instance.id, Some(reason::of(&error)))?,
+        Ok(_) => {}
     }
     Ok(())
 }

@@ -15,6 +15,11 @@ use capsid_placement::node::Capability;
 use capsid_protocol::reason;
 use capsid_store::ControllerStore;
 
+const WORKER_GONE: &str = "its worker went away";
+
+const WORKER_UNAVAILABLE: &str =
+    "worker unavailable; execution and application outcome remain uncertain";
+
 struct Step<'a> {
     run: &'a Run,
     instance: &'a Instance,
@@ -125,11 +130,6 @@ impl Step<'_> {
     }
 }
 
-const WORKER_GONE: &str = "its worker went away";
-
-const WORKER_UNAVAILABLE: &str =
-    "worker unavailable; execution and application outcome remain uncertain";
-
 fn owned(attempt: AttemptId, instance: &Instance, message: &'static str) -> Result<()> {
     if attempt == instance.attempt {
         Ok(())
@@ -144,7 +144,7 @@ pub fn poll(context: &mut Context<'_>, due: &Changed<WorkloadId>) -> Result<()> 
             && !matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed)
         {
             let advanced = schedule_and_poll(context, workload.id);
-            context.failures.isolate("job", &workload.name, advanced)?;
+            context.failures.isolate("job", workload.id, advanced)?;
         }
     }
     Ok(())
@@ -455,10 +455,7 @@ fn retry(
         return Ok(());
     }
 
-    if !matches!(
-        instance.observed,
-        ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-    ) {
+    if !instance.observed.ended() {
         context.store.stop_job(run, instance.id, plan.stop)?;
         return step.block(
             context.store,

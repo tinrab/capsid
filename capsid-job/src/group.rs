@@ -8,7 +8,7 @@ use capsid_model::{
     job::group::State,
     workload::{Lifecycle, Workload},
 };
-use capsid_store::Observation;
+use capsid_store::{Membership, Observation};
 
 // Looks at each group with a member that is due, and at all its members, since
 // one that ends makes room for another. A group without members has none that
@@ -34,44 +34,50 @@ pub fn poll(context: &mut Context<'_>, due: &Changed<WorkloadId>) -> Result<()> 
             continue;
         }
 
-        let mut workload = context.store.find_workload(member.workload)?;
-        if context.store.find_job_group(member.group)?.state == State::Removing
-            && workload.state == Lifecycle::Active
-        {
-            workload = context.store.remove_workload(
-                member.workload,
-                member.remove,
-                false,
-                context.wall,
-            )?;
-        }
-
-        let run = context.store.find_job_run(
-            workload.id,
-            workload
-                .job
-                .ok_or_else(|| Error::conflict("group member is not a finite job"))?,
-        )?;
-        let replica = workload
-            .job_replica()
-            .ok_or_else(|| Error::conflict("group member lost its allocation"))?;
-        let instance = context
-            .store
-            .get_creation(replica.run_request)?
-            .map(|creation| creation.instance);
-        let terminated = terminated(context, &workload, instance.as_ref())?;
-        observations.push(Observation {
-            member,
-            run,
-            instance,
-            terminated,
-        });
+        let workload = member.workload;
+        let observed = observe(context, member).map(|seen| observations.push(seen));
+        context
+            .failures
+            .isolate("job-group member", workload, observed)?;
     }
 
     context
         .store
         .reconcile_job_groups(&observations, context.wall)?;
     Ok(())
+}
+
+fn observe(context: &mut Context<'_>, member: Membership) -> Result<Observation> {
+    let mut workload = context.store.find_workload(member.workload)?;
+    if context.store.find_job_group(member.group)?.state == State::Removing
+        && workload.state == Lifecycle::Active
+    {
+        workload =
+            context
+                .store
+                .remove_workload(member.workload, member.remove, false, context.wall)?;
+    }
+
+    let run = context.store.find_job_run(
+        workload.id,
+        workload
+            .job
+            .ok_or_else(|| Error::corrupt("group member is not a finite job"))?,
+    )?;
+    let replica = workload
+        .job_replica()
+        .ok_or_else(|| Error::corrupt("group member lost its allocation"))?;
+    let instance = context
+        .store
+        .get_creation(replica.run_request)?
+        .map(|creation| creation.instance);
+    let terminated = terminated(context, &workload, instance.as_ref())?;
+    Ok(Observation {
+        member,
+        run,
+        instance,
+        terminated,
+    })
 }
 
 fn terminated(
@@ -86,14 +92,8 @@ fn terminated(
         return Ok(true);
     }
 
-    if !matches!(
-        instance.observed,
-        ObservedState::Stopped { .. } | ObservedState::Failed { .. } | ObservedState::Removed
-    ) {
-        return Ok(false);
-    }
-
-    Ok(context.store.completion_ready(instance)?)
+    let gone = instance.observed.ended() || instance.observed == ObservedState::Removed;
+    Ok(gone && context.store.completion_ready(instance)?)
 }
 
 #[cfg(test)]

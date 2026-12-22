@@ -28,7 +28,7 @@ fn controller_attempts(root: &StateRoot) -> Result<HashMap<AttemptId, InstanceId
         if let Some(previous) = attempts.insert(instance.attempt, instance.id)
             && previous != instance.id
         {
-            return Err(Error::internal(
+            return Err(Error::corrupt(
                 "attempt history and current instance ownership disagree",
             ));
         }

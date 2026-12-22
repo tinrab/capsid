@@ -15,6 +15,8 @@ use capsid_placement::{Candidate, node::Capability};
 use capsid_protocol::reason;
 use capsid_store::ControllerStore;
 
+const UNKNOWN_OUTCOME: &str = "application outcome is unknown; on-failure does not retry uncertain side effects; explicitly stop and start, or remove this instance";
+
 // Looks at the instances that ended, and in a sweep also at the running ones,
 // whose failures are forgotten after a while.
 pub fn poll(context: &mut Context<'_>, sweep: bool) -> Result<()> {
@@ -29,7 +31,7 @@ pub fn poll(context: &mut Context<'_>, sweep: bool) -> Result<()> {
         }
 
         // A move brings back an instance whose volumes were lost with its
-        // worker (`relocation::poll`).
+        // worker (`relocation::sweep`).
         if !instance.spec.mounts.is_empty() && context.store.worker_lost(instance.worker)? {
             continue;
         }
@@ -95,8 +97,6 @@ fn advance(context: &mut Context<'_>, instance: &Instance) -> Result<()> {
         Phase::Disabled | Phase::Suspended | Phase::Finished | Phase::Blocked { .. } => Ok(()),
     }
 }
-
-const UNKNOWN_OUTCOME: &str = "application outcome is unknown; on-failure does not retry uncertain side effects; explicitly stop and start, or remove this instance";
 
 fn watch(
     root: &StateRoot,

@@ -22,58 +22,60 @@ use capsid_worker_journal::WorkerJournal;
 // (`poll_worker`) and reports through its observations.
 pub fn poll(context: &mut Context<'_>) -> Result<()> {
     for record in context.store.list_settling_checkpoints()? {
-        let mut next = record.clone();
-        match &record.state {
-            // A capture that left its sandbox running has no stop to wait for.
-            State::Captured if record.keep_running => next.state = State::Ready,
-            State::Captured => {
-                let instance = context.store.find_instance(record.instance)?;
-                // A restore starts only an instance observed stopped, which
-                // can trail the worker's termination proof by a command.
-                let stopped = matches!(
-                    instance.observed,
-                    ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-                );
-                if instance.attempt == record.source_attempt
-                    && context.store.restart_ready(&instance)?
-                    && stopped
-                {
+        let settled = settle(context, &record);
+        context.failures.isolate("checkpoint", record.id, settled)?;
+    }
+    Ok(())
+}
+
+fn settle(context: &mut Context<'_>, record: &Checkpoint) -> Result<()> {
+    let mut next = record.clone();
+    match &record.state {
+        // A capture that left its sandbox running has no stop to wait for.
+        State::Captured if record.keep_running => next.state = State::Ready,
+        State::Captured => {
+            let instance = context.store.find_instance(record.instance)?;
+            // A restore starts only an instance observed stopped, which
+            // can trail the worker's termination proof by a command.
+            if instance.attempt == record.source_attempt
+                && instance.observed.ended()
+                && context.store.restart_ready(&instance)?
+            {
+                next.state = State::Ready;
+            }
+        }
+        State::Restoring { attempt, .. } => {
+            let instance = context.store.find_instance(record.instance)?;
+            if instance.attempt != *attempt {
+                return Err(Error::corrupt(
+                    "checkpoint restore attempt changed outside its lifecycle owner",
+                ));
+            }
+            match &instance.observed {
+                _ if instance.observed_ready() => {
+                    next.state = State::Ready;
+                    next.last_error = None;
+                }
+                ObservedState::Failed { reason, .. } | ObservedState::Unknown { reason } => {
+                    next.last_error = Some(reason.clone());
                     next.state = State::Ready;
                 }
-            }
-            State::Restoring { attempt, .. } => {
-                let instance = context.store.find_instance(record.instance)?;
-                if instance.attempt != *attempt {
-                    return Err(Error::invalid(
-                        "checkpoint restore attempt changed outside its lifecycle owner",
-                    ));
+                ObservedState::Stopped { .. } => {
+                    next.last_error =
+                        Some("restore attempt stopped before application readiness".into());
+                    next.state = State::Ready;
                 }
-                match &instance.observed {
-                    _ if instance.observed_ready() => {
-                        next.state = State::Ready;
-                        next.last_error = None;
-                    }
-                    ObservedState::Failed { reason, .. } | ObservedState::Unknown { reason } => {
-                        next.last_error = Some(reason.clone());
-                        next.state = State::Ready;
-                    }
-                    ObservedState::Stopped { .. } => {
-                        next.last_error =
-                            Some("restore attempt stopped before application readiness".into());
-                        next.state = State::Ready;
-                    }
-                    _ => {}
-                }
+                _ => {}
             }
-            State::Creating
-            | State::Deleting
-            | State::Ready
-            | State::Failed { .. }
-            | State::Deleted => {}
         }
-        if next != record {
-            context.store.observe_checkpoint(&next)?;
-        }
+        State::Creating
+        | State::Deleting
+        | State::Ready
+        | State::Failed { .. }
+        | State::Deleted => {}
+    }
+    if next != *record {
+        context.store.observe_checkpoint(&next)?;
     }
     Ok(())
 }
@@ -83,7 +85,14 @@ pub fn poll_worker(root: &StateRoot, keys: &dyn Keys, journal: &mut WorkerJourna
         let mut next = record.clone();
         match &record.state {
             State::Creating => capture_or_explain(root, keys, &mut next),
-            State::Deleting => delete(root, &mut next)?,
+            State::Deleting => {
+                if let Err(error) = delete(root, &mut next) {
+                    next.last_error = Some(reason::truncate(&format!(
+                        "the checkpoint's files could not be deleted: {}",
+                        error.report()
+                    )));
+                }
+            }
             _ => {}
         }
         if next != record {
@@ -145,7 +154,7 @@ fn capture(root: &StateRoot, keys: &dyn Keys, record: &mut Checkpoint) -> Result
         .filter(|failure| failure.checkpoint == record.id);
     if let Some(failure) = failure {
         if failure.schema_version != versions::STATE_RECORD {
-            return Err(Error::invalid("unsupported checkpoint failure receipt"));
+            return Err(Error::corrupt("unsupported checkpoint failure receipt"));
         }
 
         record.last_error = Some(failure.error.clone());
@@ -161,34 +170,22 @@ fn capture(root: &StateRoot, keys: &dyn Keys, record: &mut Checkpoint) -> Result
         .filter(|done| done.checkpoint == record.id);
     if let Some(done) = done {
         if done.schema_version != versions::STATE_RECORD {
-            return Err(Error::invalid("unsupported checkpoint capture receipt"));
+            return Err(Error::corrupt("unsupported checkpoint capture receipt"));
         }
 
-        match verified_manifest(root, record, &attempt) {
-            Ok(manifest) => {
-                record.manifest = Some(manifest);
-                record.state = State::Captured;
-                record.last_error = None;
-            }
-            Err(error) => {
-                let error = reason::truncate(&format!(
-                    "the capture left no verified complete checkpoint: {}",
-                    error.report()
-                ));
-                record.last_error = Some(error.clone());
-                record.state = State::Failed {
-                    error,
-                    source_running: true,
-                    busy: false,
-                };
-            }
-        }
+        conclude(
+            root,
+            record,
+            &attempt,
+            "the capture left no verified complete checkpoint",
+            true,
+        );
         return Ok(());
     }
 
     let snapshot: Snapshot = capsid_host::read_json(&attempt.status())?;
     if snapshot.attempt != record.source_attempt {
-        return Err(Error::invalid(
+        return Err(Error::corrupt(
             "checkpoint source observation changed attempt identity",
         ));
     }
@@ -201,30 +198,18 @@ fn capture(root: &StateRoot, keys: &dyn Keys, record: &mut Checkpoint) -> Result
             ProcessState::Starting => false,
         };
     if terminated {
-        match verified_manifest(root, record, &attempt) {
-            Ok(manifest) => {
-                record.manifest = Some(manifest);
-                record.state = State::Captured;
-                record.last_error = None;
-            }
-            Err(error) => {
-                let error = reason::truncate(&format!(
-                    "source terminated without a verified complete checkpoint: {}",
-                    error.report()
-                ));
-                record.last_error = Some(error.clone());
-                record.state = State::Failed {
-                    error,
-                    source_running: false,
-                    busy: false,
-                };
-            }
-        }
+        conclude(
+            root,
+            record,
+            &attempt,
+            "source terminated without a verified complete checkpoint",
+            false,
+        );
     } else if !capsid_host::process_is_live(&snapshot.supervisor)? {
         record.last_error = Some("source supervisor is unavailable; waiting for owned VMM termination before checkpoint recovery".into());
         let config: SupervisorConfig = capsid_host::read_json(&attempt.supervisor())?;
         if config.instance != record.instance || config.attempt != record.source_attempt {
-            return Err(Error::invalid(
+            return Err(Error::corrupt(
                 "checkpoint recovery changed the source VMM owner",
             ));
         }
@@ -267,6 +252,32 @@ fn capture(root: &StateRoot, keys: &dyn Keys, record: &mut Checkpoint) -> Result
     Ok(())
 }
 
+// Takes over what an ended capture left, or keeps why it can't be used.
+fn conclude(
+    root: &StateRoot,
+    record: &mut Checkpoint,
+    attempt: &AttemptDir,
+    refusal: &str,
+    source_running: bool,
+) {
+    match verified_manifest(root, record, attempt) {
+        Ok(manifest) => {
+            record.manifest = Some(manifest);
+            record.state = State::Captured;
+            record.last_error = None;
+        }
+        Err(error) => {
+            let error = reason::truncate(&format!("{refusal}: {}", error.report()));
+            record.last_error = Some(error.clone());
+            record.state = State::Failed {
+                error,
+                source_running,
+                busy: false,
+            };
+        }
+    }
+}
+
 fn verified_manifest(
     root: &StateRoot,
     record: &Checkpoint,
@@ -277,14 +288,14 @@ fn verified_manifest(
         || manifest.instance != record.instance
         || manifest.source_attempt != record.source_attempt
     {
-        return Err(Error::invalid(
+        return Err(Error::corrupt(
             "checkpoint manifest changed its accepted owner",
         ));
     }
 
     let config: SupervisorConfig = capsid_host::read_json(&attempt.supervisor())?;
     if manifest.spec != config.spec {
-        return Err(Error::invalid(
+        return Err(Error::corrupt(
             "checkpoint manifest changed instance configuration",
         ));
     }
