@@ -20,7 +20,7 @@ class Issued:
     certificate: str
     key: str | None
     bundle: str
-    expires_at_ms: int
+    expires_at: int
 
 
 class CertificateAuthority:
@@ -55,7 +55,7 @@ class CertificateAuthority:
             certificate=reply["certificate"],
             key=reply.get("key"),
             bundle=reply["bundle"],
-            expires_at_ms=reply["expires_at_ms"],
+            expires_at=reply["expires_at"],
         )
 
     def sign_host(

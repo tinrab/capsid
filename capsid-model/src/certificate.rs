@@ -188,7 +188,7 @@ pub struct Certificate {
 
     // When the leader orders again after a failure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next_try: Option<UnixMillis>,
+    pub next_try_at: Option<UnixMillis>,
 
     #[serde(default)]
     pub failures: u32,

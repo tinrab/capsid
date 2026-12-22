@@ -72,7 +72,7 @@ fn commit(class: DurableClassId, sequence: u64, frames: &Frames) -> Commit {
         page_size: PAGE_SIZE,
         size_pages: frames.size_pages,
         pages: frames.pages.clone(),
-        alarm_at_ms: None,
+        alarm_at: None,
     }
 }
 
@@ -309,7 +309,7 @@ fn test_whole_copies_replace_only_older_versions() -> Result {
         version: version(2, 1),
         page_size: PAGE_SIZE,
         key: KEY.to_owned(),
-        alarm_at_ms: None,
+        alarm_at: None,
         data: vec![7; 4096],
     };
     assert!(
@@ -386,23 +386,23 @@ fn test_the_alarm_index_follows_commits_and_copies() -> Result {
         Ok(store
             .alarms()?
             .into_iter()
-            .map(|alarm| (alarm.key, alarm.due_at_ms))
+            .map(|alarm| (alarm.key, alarm.due_at.as_ms()))
             .collect())
     };
     assert_eq!(alarms(&fixture.store)?, Vec::new());
 
     let mut first = filled(class, 1, 1, 1);
-    first.alarm_at_ms = Some(5_000);
+    first.alarm_at = Some(UnixMillis::from_ms(5_000));
     local(&mut fixture.store, &first, LIMIT)?;
     assert_eq!(alarms(&fixture.store)?, vec![(KEY.to_owned(), 5_000)]);
 
     // A commit that leaves the alarm as it was doesn't touch the index; one
     // that moves it does.
     let mut second = filled(class, 2, 1, 2);
-    second.alarm_at_ms = Some(5_000);
+    second.alarm_at = Some(UnixMillis::from_ms(5_000));
     local(&mut fixture.store, &second, LIMIT)?;
     let mut third = filled(class, 3, 1, 3);
-    third.alarm_at_ms = Some(9_000);
+    third.alarm_at = Some(UnixMillis::from_ms(9_000));
     local(&mut fixture.store, &third, LIMIT)?;
     assert_eq!(alarms(&fixture.store)?, vec![(KEY.to_owned(), 9_000)]);
 
@@ -410,11 +410,11 @@ fn test_the_alarm_index_follows_commits_and_copies() -> Result {
     // removes it.
     let mut other = filled(class, 1, 1, 4);
     other.key = "other".to_owned();
-    other.alarm_at_ms = Some(7_000);
+    other.alarm_at = Some(UnixMillis::from_ms(7_000));
     local(&mut fixture.store, &other, LIMIT)?;
     assert_eq!(alarms(&fixture.store)?.len(), 2);
     let mut cleared = filled(class, 4, 1, 5);
-    cleared.alarm_at_ms = None;
+    cleared.alarm_at = None;
     local(&mut fixture.store, &cleared, LIMIT)?;
     assert_eq!(alarms(&fixture.store)?, vec![("other".to_owned(), 7_000)]);
 
@@ -424,10 +424,10 @@ fn test_the_alarm_index_follows_commits_and_copies() -> Result {
         .export(&object_name("other"))?
         .ok_or("nothing to export")?;
     assert_eq!(exported.key, "other");
-    assert_eq!(exported.alarm_at_ms, Some(7_000));
+    assert_eq!(exported.alarm_at, Some(UnixMillis::from_ms(7_000)));
     let mut copy = exported.clone();
     copy.version = version(2, 1);
-    copy.alarm_at_ms = Some(8_000);
+    copy.alarm_at = Some(UnixMillis::from_ms(8_000));
     fixture.store.claim(2, 2)?;
     fixture
         .store
@@ -448,7 +448,7 @@ fn test_the_alarm_index_follows_commits_and_copies() -> Result {
     // next read, alarm and all.
     let mut fourth = filled(class, 5, 1, 6);
     fourth.generation = 2;
-    fourth.alarm_at_ms = Some(11_000);
+    fourth.alarm_at = Some(UnixMillis::from_ms(11_000));
     let name = object_name(KEY);
     let directory = fixture.root.durable_shard(class, 3);
     fs::write(directory.object_pending(&name), encode_pending(0, &fourth)?)?;

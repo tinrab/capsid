@@ -35,7 +35,7 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
         instance: InstanceId::new(),
         attempt,
         spec: spec("cancelled"),
-        lifetime_ends: None,
+        lifetime_ends_at: None,
         mode: RuntimeMode::Confined,
         runtime: RuntimeConfig::Firecracker(Firecracker {
             firecracker: "/does/not/exist/firecracker".into(),

@@ -104,7 +104,7 @@ pub struct Saves {
 
     // No save is taken sooner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub due: Option<UnixMillis>,
+    pub due_at: Option<UnixMillis>,
 
     // The save that the sandbox went on from last. It isn't tried again, since
     // it may be what brings the sandbox down.
@@ -134,7 +134,7 @@ impl Saves {
             initial_ms: every_ms,
             max_ms: MAX_RETRY_MS.max(every_ms),
         };
-        self.due = Some(now.after(wait.delay_ms(self.failures)));
+        self.due_at = Some(now.after(wait.delay_ms(self.failures)));
     }
 }
 
@@ -160,7 +160,7 @@ mod tests {
         let mut waits = Vec::new();
         for _ in 0..8 {
             saves.failed("no room".to_owned(), MINUTE_MS, now);
-            waits.push(saves.due.map_or(0, UnixMillis::as_ms));
+            waits.push(saves.due_at.map_or(0, UnixMillis::as_ms));
         }
         assert!(waits.is_sorted(), "{waits:?}");
         assert_eq!(waits.first(), Some(&MINUTE_MS));

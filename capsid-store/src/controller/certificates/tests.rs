@@ -352,7 +352,7 @@ fn test_failed_orders_back_off() -> Result {
         )?;
         let certificate = store.find_certificate("shop.example.com")?;
         assert_eq!(certificate.state, CertificateState::Failed);
-        let next = certificate.next_try.ok_or("no next try")?;
+        let next = certificate.next_try_at.ok_or("no next try")?;
         assert_eq!(due(&mut store, &keyring, next.before(1))?, []);
         waits.push(next.as_ms() - now.as_ms());
         now = next;

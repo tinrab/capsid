@@ -22,7 +22,6 @@ use capsid_protocol::{
     lifecycle::Phase,
     reason, secrets,
     session::Options,
-    time::UnixMillis,
     workspace::RequiredMount,
 };
 use rustix::{
@@ -579,10 +578,9 @@ impl Agent {
             GuestAction::Stop { grace_ms } => self.stop(grace_ms),
             GuestAction::Stopping {
                 reason,
-                deadline_ms,
+                deadline_at,
             } => {
-                self.wakefulness
-                    .record_stopping(reason, UnixMillis::from_ms(deadline_ms));
+                self.wakefulness.record_stopping(reason, deadline_at);
                 Ok(self.state_result())
             }
             GuestAction::AckExit => self.acknowledge_exit(),

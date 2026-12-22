@@ -130,7 +130,7 @@ impl ControllerStore {
 
 pub(crate) fn apply_detach(value: &mut Attachment, input: &DetachRequest) {
     value.intent = Intent::Detached {
-        request: input.request_id,
+        request_id: input.request_id,
         mode: input.mode,
     };
     if value.execution.grant == Grant::Reserved || value.execution.mount == MountState::Pending {

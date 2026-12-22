@@ -312,7 +312,7 @@ impl Coordinator {
                     if owner.closing()
                         || request.version != capsid_protocol::VERSION
                         || request.attempt_id != intent.id
-                        || request.request_id != intent.request
+                        || request.request_id != intent.request_id
                         || protocol::action_digest(&request.action)? != intent.action_digest
                         || !intent.open_at(UnixMillis::now())
                         || Self::fact(journal, &intent)?.terminated()

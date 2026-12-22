@@ -195,7 +195,7 @@ fn written_by(
     digest: &ContentDigest,
 ) -> bool {
     current.is_some_and(|object| {
-        request.is_some() && object.request == request && object.digest == *digest
+        request.is_some() && object.request_id == request && object.digest == *digest
     })
 }
 
@@ -456,7 +456,7 @@ impl ControllerStore {
             content_type: write.content_type.clone(),
             metadata: write.metadata.clone(),
             written_at: now,
-            request,
+            request_id: request,
         };
         put_object(&tx, &bucket, &object)?;
         holders::record(&tx, bucket.project, &object.digest, object.bytes, holders)?;
@@ -506,7 +506,7 @@ impl ControllerStore {
             content_type: copy.content_type.clone().unwrap_or(source.content_type),
             metadata: copy.metadata.clone().unwrap_or(source.metadata),
             written_at: now,
-            request,
+            request_id: request,
         };
         put_object(&tx, &bucket, &object)?;
         meter_write(&tx, &bucket, now)?;

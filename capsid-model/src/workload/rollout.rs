@@ -147,7 +147,7 @@ pub struct UpdateStatus {
 
     pub revision: RevisionId,
 
-    pub started: UnixMillis,
+    pub started_at: UnixMillis,
 
     // Replicas on the revision when the update last made progress.
     #[serde(default)]
@@ -171,11 +171,11 @@ pub struct UpdateStatus {
 }
 
 impl UpdateStatus {
-    pub fn new(template_generation: u64, revision: RevisionId, started: UnixMillis) -> Self {
+    pub fn new(template_generation: u64, revision: RevisionId, started_at: UnixMillis) -> Self {
         Self {
             template_generation,
             revision,
-            started,
+            started_at,
             updated: 0,
             deadline: None,
             promoted: false,

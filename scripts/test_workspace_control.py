@@ -131,7 +131,7 @@ def main():
         deletion = str(uuid.uuid4())
         remove = ("workspace", "rm", ready["id"], "--request-id", deletion)
         removing = session.json(*remove)
-        assert removing["state"] == {"kind": "deleting", "request": deletion}
+        assert removing["state"] == {"kind": "deleting", "request_id": deletion}
         assert pending(session.json(*remove)) == pending(removing)
         assert session.json(*create)["id"] == ready["id"]
         assert session.json("volume", "inspect", "data")["workspaces"] == [ready["id"]]
@@ -146,7 +146,7 @@ def main():
         removed = wait_workspace(ready["id"], "removed")
         replacement = session.inspect("storage")
         assert replacement["attempt"] != storage["attempt"]
-        assert removed["state"] == {"kind": "removed", "request": deletion}
+        assert removed["state"] == {"kind": "removed", "request_id": deletion}
         session.command("exec", "storage", "--", "/bin/sh", "-c", f"test ! -e {path}")
         report.check(
             "restarted storage finishes the deletion, and a replayed creation doesn't undo it",

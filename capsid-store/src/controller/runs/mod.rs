@@ -638,7 +638,7 @@ impl Creator {
         }
 
         let intent = admit_creation(tx, project, request, &spec, worker, fork)?;
-        let lifetime_ends = instances::lifetime_ends(&spec, now);
+        let lifetime_ends_at = instances::lifetime_ends_at(&spec, now);
         let mut instance = Instance {
             created_by: self.actor.clone(),
             project,
@@ -668,7 +668,7 @@ impl Creator {
             sleep: None,
             saves: Saves::default(),
             sleep_error: None,
-            lifetime_ends,
+            lifetime_ends_at,
             handover: None,
             fault: None,
         };
@@ -763,7 +763,7 @@ fn record_creation(
     let operation = Operation {
         source: OperationSource::Operator,
         id: instance.operation,
-        request,
+        request_id: request,
         instance: instance.id,
         attempt: Some(instance.attempt),
         action: OperationKind::Create,

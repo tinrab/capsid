@@ -55,7 +55,7 @@ class FakeBuckets:
                     return self.error(403, "permission_denied", "read binding")
                 current = objects.get(key)
                 request = headers.get(capsid.constants.REQUEST_HEADER)
-                if current is not None and current["request"] == request:
+                if current is not None and current["request_id"] == request:
                     return 200, self.public(current)
                 expected = headers.get("if-match")
                 if expected and (current is None or self.etag(current) != expected):
@@ -70,7 +70,7 @@ class FakeBuckets:
                         "content-type", "application/octet-stream"
                     ),
                     "written_at": 1,
-                    "request": request,
+                    "request_id": request,
                     "metadata": {
                         header[len(METADATA) :]: value
                         for header, value in headers.items()

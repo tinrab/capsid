@@ -17,7 +17,7 @@ use std::{
 
 use capsid_core::{testing::Result, uuid::Uuid};
 use capsid_host::StateRoot;
-use capsid_model::{DurableClassId, NodeId, private_network::Fencing};
+use capsid_model::{DurableClassId, NodeId, private_network::Fencing, time::UnixMillis};
 use capsid_protocol::durable::Page;
 
 use super::*;
@@ -236,8 +236,8 @@ fn page(version: Version) -> Page {
 
 // The alarm a commit sets, so the alarm index can be checked against the
 // version each replica holds.
-fn alarm_of(version: Version) -> u64 {
-    version.generation * 1_000_000 + version.sequence
+fn alarm_of(version: Version) -> UnixMillis {
+    UnixMillis::from_ms(version.generation * 1_000_000 + version.sequence)
 }
 
 // The commits a file holds, as the writer of each sequence.
@@ -713,7 +713,7 @@ impl World {
                     let indexed = alarms
                         .iter()
                         .find(|alarm| alarm.key == key)
-                        .map(|alarm| alarm.due_at_ms);
+                        .map(|alarm| alarm.due_at);
                     let writer = history(&copy.data)
                         .get(&copy.version.sequence)
                         .copied()
@@ -980,7 +980,7 @@ impl World {
             page_size: PAGE_SIZE,
             size_pages: u32::try_from(version.sequence)?,
             pages: vec![page(version)],
-            alarm_at_ms: Some(alarm_of(version)),
+            alarm_at: Some(alarm_of(version)),
         });
         if node
             .store
@@ -1050,7 +1050,7 @@ impl World {
             page_size: PAGE_SIZE,
             size_pages: u32::try_from(version.sequence)?,
             pages: vec![page(version)],
-            alarm_at_ms: Some(alarm_of(version)),
+            alarm_at: Some(alarm_of(version)),
         });
         let round = CommitRound::new(None, &route.replicas);
         let targets = round.targets();
@@ -1617,7 +1617,7 @@ fn test_messages_round_trip() -> Result {
             claim: 0,
             sequence: 1,
         })],
-        alarm_at_ms: Some(1_700_000_000_000),
+        alarm_at: Some(UnixMillis::from_ms(1_700_000_000_000)),
     });
     let copy = Arc::new(ObjectFile {
         version: Version {
@@ -1627,7 +1627,7 @@ fn test_messages_round_trip() -> Result {
         },
         page_size: PAGE_SIZE,
         key: "k".to_owned(),
-        alarm_at_ms: Some(1_700_000_000_000),
+        alarm_at: Some(UnixMillis::from_ms(1_700_000_000_000)),
         data: vec![5; 1024],
     });
     for request in [

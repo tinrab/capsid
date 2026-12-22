@@ -202,7 +202,7 @@ fn begin(
     let request = protocol::Request {
         instance: parent.id,
         expected_attempt: parent.attempt,
-        request: RequestId::new(),
+        request_id: RequestId::new(),
         action,
         now: UnixMillis::now(),
     };
@@ -331,7 +331,7 @@ fn download(
     let request = copy::Request {
         version: 1,
         attempt_id: intent.id,
-        request_id: intent.request,
+        request_id: intent.request_id,
         action,
     };
     let session = runtime.management().acquire(intent.id, request, cancel)?;
@@ -450,7 +450,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     let request = copy::Request {
         version: 1,
         attempt_id: intent.id,
-        request_id: intent.request,
+        request_id: intent.request_id,
         action,
     };
     let cancel = CancellationToken::new();

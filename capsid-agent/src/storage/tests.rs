@@ -25,7 +25,7 @@ struct Replicas {
 
     failing: bool,
 
-    noted: Vec<Option<u64>>,
+    noted: Vec<Option<UnixMillis>>,
 
     // The statuses the application answers its alarm with, in turn.
     answers: VecDeque<u16>,
@@ -96,8 +96,8 @@ impl Host for FakeHost {
         Ok(())
     }
 
-    fn note_alarm(&self, alarm_at_ms: Option<u64>) -> Result<(), Error> {
-        lock(&self.replicas).noted.push(alarm_at_ms);
+    fn note_alarm(&self, alarm_at: Option<UnixMillis>) -> Result<(), Error> {
+        lock(&self.replicas).noted.push(alarm_at);
         Ok(())
     }
 

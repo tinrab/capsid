@@ -176,7 +176,7 @@ impl Copy<'_> {
         }
 
         let finish = Call::FinishImport {
-            request: RequestId::from_uuid(self.fork.as_uuid()),
+            request_id: RequestId::from_uuid(self.fork.as_uuid()),
         };
         self.operator.send(self.fork, finish, Vec::new()).await?;
         Ok(())

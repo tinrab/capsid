@@ -141,7 +141,7 @@ impl ControllerStore {
         )?;
         Ok(Signed {
             certificate: certificate.line,
-            expires_at_ms: certificate.expires_at.as_ms(),
+            expires_at: certificate.expires_at,
         })
     }
 

@@ -267,8 +267,8 @@ fn apply(
         (State::Creating, StorageState::Ready) => {
             store.observe_workspace_ready(work.workspace.id, work.attempt, now)?;
         }
-        (State::Deleting { request }, StorageState::Removed) => {
-            store.observe_workspace_removed(work.workspace.id, *request, work.attempt, now)?;
+        (State::Deleting { request_id }, StorageState::Removed) => {
+            store.observe_workspace_removed(work.workspace.id, *request_id, work.attempt, now)?;
         }
         _ => {
             return Err(Error::internal(

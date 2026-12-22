@@ -27,7 +27,7 @@ const LEASES: &str = "
 
 const PUT_LEASE: &str = "
     INSERT INTO remote_management (id, instance, request, state, record)
-    VALUES (?1, ?2, json_extract(?3, '$.intent.request'), json_extract(?3, '$.state.kind'), ?3)
+    VALUES (?1, ?2, json_extract(?3, '$.intent.request_id'), json_extract(?3, '$.state.kind'), ?3)
     ON CONFLICT(id) DO UPDATE SET
         request = excluded.request,
         state = excluded.state,
@@ -270,7 +270,7 @@ impl ControllerStore {
             id: AttemptId::new(),
             instance: parent.id,
             source_attempt: parent.attempt,
-            request: request.request,
+            request_id: request.request_id,
             action_digest: protocol::action_digest(&request.action)?,
             created_at: request.now,
             expires_at: request.now + copy::DEADLINE,
@@ -279,7 +279,7 @@ impl ControllerStore {
         intent.validate()?;
         admit(&tx, node, report)?;
         if matches!(request.action, copy::Action::Upload { .. }) {
-            bind_copy_in(&tx, request.request, parent.id, &request.action)?;
+            bind_copy_in(&tx, request.request_id, parent.id, &request.action)?;
         }
 
         let lease = ManagementLease {
@@ -369,7 +369,7 @@ fn existing_lease(
 ) -> Result<Option<ManagementLease>> {
     for lease in existing {
         if lease.intent.instance == parent.id
-            && lease.intent.request == request.request
+            && lease.intent.request_id == request.request_id
             && lease.action != request.action
         {
             return Err(StoreError::conflict(
@@ -377,7 +377,7 @@ fn existing_lease(
             ));
         }
         if lease.intent.instance == parent.id && !lease.state.terminated() {
-            return if lease.intent.request == request.request
+            return if lease.intent.request_id == request.request_id
                 && lease.action == request.action
                 && lease.intent.desired == Desired::Open
                 && request.now < lease.intent.expires_at

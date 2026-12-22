@@ -199,7 +199,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             deadlines: Deadlines {
                 startup: Instant::now() + STARTUP_TIMEOUT,
                 lifetime: config
-                    .lifetime_ends
+                    .lifetime_ends_at
                     .map(|ends| Instant::now() + ends.duration_since(UnixMillis::now())),
                 stop: None,
                 terminal: None,
@@ -438,7 +438,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         };
         let action = GuestAction::Stopping {
             reason: handover.reason.to_string(),
-            deadline_ms: handover.deadline.as_ms(),
+            deadline_at: handover.deadline,
         };
         self.handover_told = self.request(limit, label::STOPPING, action).is_ok();
         Ok(())

@@ -226,7 +226,7 @@ port = 8080
             "a host the CA can't validate fails with its error and waits",
             failed["state"] == "failed"
             and bool(failed.get("error"))
-            and failed.get("next_try") is not None,
+            and failed.get("next_try_at") is not None,
         )
 
         report.check(

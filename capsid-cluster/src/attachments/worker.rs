@@ -383,7 +383,7 @@ fn prepare_managed(
         .get_management_intent(target.attempt)?
         .ok_or_else(|| Error::denied("management attachment has no accepted grant"))?;
     if intent.instance != instance.id
-        || intent.request != request_id
+        || intent.request_id != request_id
         || intent.action_digest != remote::action_digest(action)?
         || !intent.open_at(UnixMillis::now())
     {

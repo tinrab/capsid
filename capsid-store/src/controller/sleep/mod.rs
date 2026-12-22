@@ -57,7 +57,7 @@ fn discard_request(record: &Checkpoint) -> RequestId {
 
 pub(crate) fn lifetime_ended(instance: &Instance, now: UnixMillis) -> bool {
     instance
-        .lifetime_ends
+        .lifetime_ends_at
         .is_some_and(|ends| ends.reached_by(now))
 }
 

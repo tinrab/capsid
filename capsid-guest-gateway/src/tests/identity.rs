@@ -38,7 +38,7 @@ fn test_only_the_current_running_attempt_gets_credentials() -> Result {
     else {
         unreachable!()
     };
-    assert_eq!(token.expires_at_ms, (NOW.as_secs() + 60) * 1000);
+    assert_eq!(token.expires_at, NOW.after(60_000));
 
     let certificate = GuestCall {
         operation: GuestOperation::Certificate(CertificateRequest::default()),

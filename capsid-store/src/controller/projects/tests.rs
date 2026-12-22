@@ -769,7 +769,7 @@ fn test_a_suspended_project_admits_no_compute_until_resumed() -> Result {
     let mut store = testing::store()?;
     let team = store.create_project(&request("team"), UnixMillis::from_ms(1))?;
     let suspension = Suspension {
-        at: UnixMillis::from_ms(2),
+        suspended_at: UnixMillis::from_ms(2),
         reason: None,
         until: None,
         stopped: Vec::new(),

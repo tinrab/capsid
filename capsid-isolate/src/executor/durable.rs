@@ -366,7 +366,7 @@ impl Executor {
                         page_size: database.page_size(),
                         size_pages: frames.size_pages,
                         pages: frames.pages,
-                        alarm_at_ms: database.alarm()?,
+                        alarm_at: database.alarm()?.map(UnixMillis::from_ms),
                     }))
                 })
             } else {
@@ -468,7 +468,7 @@ impl Executor {
         };
         let sequence = commit.sequence;
         object.sending = Some(sequence);
-        object.sending_alarm = commit.alarm_at_ms;
+        object.sending_alarm = commit.alarm_at.map(UnixMillis::as_ms);
         let wakes = self.wakes.clone();
         let name = name.clone();
         task::spawn_local(async move {

@@ -336,7 +336,7 @@ impl ControllerStore {
             certificate: leaf.certificate,
             key: leaf.key.map(|key| key.to_string()),
             bundle: authority.bundle(now),
-            expires_at_ms: leaf.expires_at.as_ms(),
+            expires_at: leaf.expires_at,
         })
     }
 
@@ -382,7 +382,7 @@ impl ControllerStore {
         )?;
         Ok(Signed {
             certificate: certificate.line,
-            expires_at_ms: certificate.expires_at.as_ms(),
+            expires_at: certificate.expires_at,
         })
     }
 

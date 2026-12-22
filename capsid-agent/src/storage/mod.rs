@@ -55,7 +55,7 @@ pub(crate) trait Host: Send + Sync + 'static {
     fn commit(&self, commit: &Commit) -> Result<()>;
 
     // Tells the worker the alarm the storage holds as it opens.
-    fn note_alarm(&self, alarm_at_ms: Option<u64>) -> Result<()>;
+    fn note_alarm(&self, alarm_at: Option<UnixMillis>) -> Result<()>;
 
     // Delivers the due alarm to the sandbox's class port in turn with its
     // requests, and answers with the application's status.
@@ -170,7 +170,7 @@ impl Storage {
             opened
         };
         let alarm = opened.database.alarm().map_err(stored)?;
-        self.host.note_alarm(alarm)?;
+        self.host.note_alarm(alarm.map(UnixMillis::from_ms))?;
         // A database the replicas sent is whole; nothing in it is waiting.
         opened.database.checkpoint().map_err(stored)?;
         Ok(opened)
@@ -195,7 +195,11 @@ impl Storage {
             page_size: opened.database.page_size(),
             size_pages: frames.size_pages,
             pages: frames.pages,
-            alarm_at_ms: opened.database.alarm().map_err(stored)?,
+            alarm_at: opened
+                .database
+                .alarm()
+                .map_err(stored)?
+                .map(UnixMillis::from_ms),
         };
         // A project over its `durable_mib` quota stays 507, so the sandbox
         // sees why; anything else is the replicas'.

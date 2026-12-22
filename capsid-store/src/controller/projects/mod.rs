@@ -526,7 +526,7 @@ impl ControllerStore {
         spent: Option<Spent>,
     ) -> Result<Transition> {
         let suspension = |stopped| Suspension {
-            at: now,
+            suspended_at: now,
             reason: spent.as_ref().map(|spent| spent.reason.clone()),
             until: spent.as_ref().map(|spent| spent.until),
             stopped,

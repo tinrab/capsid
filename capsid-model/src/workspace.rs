@@ -94,9 +94,9 @@ pub enum State {
 
     Ready,
 
-    Deleting { request: RequestId },
+    Deleting { request_id: RequestId },
 
-    Removed { request: RequestId },
+    Removed { request_id: RequestId },
 }
 
 named_enum! {
@@ -152,7 +152,7 @@ pub enum Intent {
     Attached,
 
     Detached {
-        request: RequestId,
+        request_id: RequestId,
 
         mode: DetachMode,
     },

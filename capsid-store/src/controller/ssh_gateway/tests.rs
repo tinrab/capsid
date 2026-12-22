@@ -91,6 +91,6 @@ fn test_a_session_certificate_names_the_session_and_ends_with_it() -> Result {
             .trim_end()
             .ends_with(&session.id.to_string())
     );
-    assert_eq!(signed.expires_at_ms, session.expires_at.as_ms());
+    assert_eq!(signed.expires_at, session.expires_at);
     Ok(())
 }

@@ -106,7 +106,7 @@ impl ControllerStore {
             let saves = &instance.saves;
             if instance.spec.standby == Standby::Always
                 && saves.next.is_none()
-                && saves.due.is_none_or(|at| at.reached_by(now))
+                && saves.due_at.is_none_or(|at| at.reached_by(now))
                 && instance.desired == DesiredState::Running
                 && instance.observed_ready()
                 && instance.sleep.is_none()
@@ -243,7 +243,7 @@ fn advance(tx: &Connection, instance: &mut Instance, now: UnixMillis) -> Result<
             && latest.node != instance.worker
             && placement::refusal(check_save_worker(tx, latest.node))?.is_some()
         {
-            instance.saves.due = None;
+            instance.saves.due_at = None;
         }
     }
 
@@ -286,7 +286,7 @@ fn advance(tx: &Connection, instance: &mut Instance, now: UnixMillis) -> Result<
 
     instance.saves = Saves {
         latest: Some(next),
-        due: Some(now.after(every)),
+        due_at: Some(now.after(every)),
         ..Saves::default()
     };
     Ok(())

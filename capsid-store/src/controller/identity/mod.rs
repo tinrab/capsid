@@ -393,7 +393,7 @@ impl ControllerStore {
         };
         Ok(Token {
             token: workload::sign_token(signer.private.expose(), &signer.id.to_string(), &claims)?,
-            expires_at_ms: UnixMillis::from_secs(expires_at).as_ms(),
+            expires_at: UnixMillis::from_secs(expires_at),
         })
     }
 
@@ -435,7 +435,7 @@ impl ControllerStore {
             certificate: issued.certificate,
             key: issued.key.to_string(),
             bundle: bundle(&self.connection)?,
-            expires_at_ms: issued.expires_at.as_ms(),
+            expires_at: issued.expires_at,
         })
     }
 }

@@ -45,8 +45,8 @@ test('test_a_ledger_keeps_its_claim_retries_a_busy_write_and_reads_frames', asyn
             epoch,
             kind: 'data',
             writer: WRITER,
-            request: 'r',
-            committed_ms: 0,
+            request_id: 'r',
+            committed_at: 0,
             size_bytes: data.byteLength,
           })),
         };

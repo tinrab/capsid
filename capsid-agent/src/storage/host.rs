@@ -4,6 +4,7 @@ use capsid_guest::{Error, Result, transport::Transport};
 use capsid_protocol::{
     durable::{Commit, NotedAlarm, SEQUENCE_HEADER, SandboxSeat},
     guest::{STORAGE_ALARM_PATH, STORAGE_COMMITS_PATH, STORAGE_DATABASE_PATH, STORAGE_SEAT_PATH},
+    time::UnixMillis,
 };
 
 use crate::{
@@ -90,8 +91,8 @@ impl Host for Gateway {
         Ok(())
     }
 
-    fn note_alarm(&self, alarm_at_ms: Option<u64>) -> Result<()> {
-        let body = serde_json::to_vec(&NotedAlarm { alarm_at_ms })?;
+    fn note_alarm(&self, alarm_at: Option<UnixMillis>) -> Result<()> {
+        let body = serde_json::to_vec(&NotedAlarm { alarm_at })?;
         self.request("PUT", STORAGE_ALARM_PATH, &body, "application/json")?
             .success()?;
         Ok(())

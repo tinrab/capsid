@@ -105,7 +105,7 @@ fn test_a_token_names_the_attempt_and_verifies() -> Result {
         claims.exp - claims.iat,
         u64::from(settings.default_lifetime_seconds)
     );
-    assert_eq!(issued.expires_at_ms, claims.exp * 1000);
+    assert_eq!(issued.expires_at, UnixMillis::from_secs(claims.exp));
 
     let too_long = TokenRequest {
         audience: "sts.example".to_owned(),
@@ -256,7 +256,7 @@ fn test_a_certificate_names_the_spiffe_id_with_every_published_authority() -> Re
             .spiffe_id
             .starts_with(&format!("spiffe://{}/", settings.trust_domain))
     );
-    assert_eq!(certificate.expires_at_ms, (NOW.as_secs() + 60) * 1000);
+    assert_eq!(certificate.expires_at, NOW.after(60_000));
     assert_eq!(certificate.bundle.matches("BEGIN CERTIFICATE").count(), 1);
     store.rotate_identity(
         &root,

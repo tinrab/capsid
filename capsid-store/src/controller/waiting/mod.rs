@@ -510,7 +510,7 @@ impl ControllerStore {
             if visible {
                 pending.push(Pending {
                     position: index + 1,
-                    request: entry.request,
+                    request_id: entry.request,
                     project: entry.project,
                     kind: entry.purpose.kind,
                     name: entry.purpose.name.clone(),

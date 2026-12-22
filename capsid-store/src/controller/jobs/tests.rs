@@ -565,7 +565,7 @@ fn test_uncertainty_requires_acknowledgement_even_after_explicit_stop() -> Resul
     unknown.state = State::Unknown {
         attempt: instance.attempt,
         reason: "lost VM".into(),
-        started: now,
+        started_at: now,
     };
     store.observe_job(&run, &unknown, UnixMillis::now())?;
     store.request_operation(
@@ -664,7 +664,7 @@ fn test_deletion_cannot_erase_a_newly_observed_unknown_outcome() -> Result {
     tx.commit()?;
     assert!(matches!(
         store.find_job_run("batch", id)?.state,
-        State::Unknown { started, .. } if started == deleted
+        State::Unknown { started_at, .. } if started_at == deleted
     ));
     Ok(())
 }

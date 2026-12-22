@@ -189,7 +189,7 @@ impl Ledger {
 
     pub async fn append(
         &self,
-        request: RequestId,
+        request_id: RequestId,
         query: AppendQuery,
         headers: &HeaderMap,
         body: Body,
@@ -200,38 +200,38 @@ impl Ledger {
         };
         let call = Call::Append {
             writer: self.writer,
-            request,
+            request_id,
             epoch: query.epoch,
             expect_next: query.expect_next,
         };
         self.write(call, batch).await
     }
 
-    pub async fn claim(&self, request: RequestId, query: ClaimQuery) -> Response {
+    pub async fn claim(&self, request_id: RequestId, query: ClaimQuery) -> Response {
         let call = Call::Claim {
             writer: self.writer,
-            request,
+            request_id,
             expect_next: query.expect_next,
         };
         self.write(call, Vec::new()).await
     }
 
-    pub async fn release(&self, request: RequestId, query: EpochQuery) -> Response {
+    pub async fn release(&self, request_id: RequestId, query: EpochQuery) -> Response {
         let Some(epoch) = query.epoch else {
             return Error::invalid("a release names the epoch it holds").into_response();
         };
         let call = Call::Release {
             writer: self.writer,
-            request,
+            request_id,
             epoch,
         };
         self.write(call, Vec::new()).await
     }
 
-    pub async fn trim(&self, request: RequestId, query: TrimQuery) -> Response {
+    pub async fn trim(&self, request_id: RequestId, query: TrimQuery) -> Response {
         let call = Call::Trim {
             writer: self.writer,
-            request,
+            request_id,
             epoch: query.epoch,
             through: query.through,
         };
@@ -310,14 +310,14 @@ impl Ledger {
     // objects, which the caller kept.
     pub async fn put_snapshot(
         &self,
-        request: RequestId,
+        request_id: RequestId,
         index: u64,
         query: EpochQuery,
         objects: bool,
         body: Body,
     ) -> Response {
         match self
-            .upload(request, index, query.epoch, objects, body)
+            .upload(request_id, index, query.epoch, objects, body)
             .await
         {
             Ok(snapshot) => Json(snapshot).into_response(),
@@ -327,7 +327,7 @@ impl Ledger {
 
     async fn upload(
         &self,
-        request: RequestId,
+        request_id: RequestId,
         index: u64,
         epoch: Option<u64>,
         objects: bool,
@@ -354,7 +354,7 @@ impl Ledger {
             let size = len_u64(part.len());
             let call = Call::PutSnapshot {
                 writer: self.writer,
-                request,
+                request_id,
                 epoch,
                 index,
                 offset,

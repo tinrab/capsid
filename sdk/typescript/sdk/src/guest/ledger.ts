@@ -72,8 +72,8 @@ export interface Entry {
   epoch: number;
   kind: 'data' | 'claim' | 'release';
   writer: Writer;
-  request: string;
-  committed_ms: number;
+  request_id: string;
+  committed_at: number;
   size_bytes: number;
   data: Buffer;
 }

@@ -193,7 +193,7 @@ impl ControllerStore {
         placement::admit_node(&tx, instance.worker)?;
         instance.saves.resuming = false;
         instance.saves.restored = Some(save.checkpoint);
-        instance.saves.due = None;
+        instance.saves.due_at = None;
         instance.saves.error = None;
         update_instance(&tx, &instance, now)?;
         let record = checkpoints::find(&tx, save.checkpoint)?;
@@ -250,7 +250,7 @@ impl ControllerStore {
         steps::change_over(&tx, &record, &mut instance, false, now)?;
         instance.saves.resuming = false;
         instance.saves.restored = Some(save.checkpoint);
-        instance.saves.due = Some(now);
+        instance.saves.due_at = Some(now);
         instance.saves.error = None;
         update_instance(&tx, &instance, now)?;
         checkpoints::restore_filling(&tx, self.home, checkpoint, record.request_id, now)?;

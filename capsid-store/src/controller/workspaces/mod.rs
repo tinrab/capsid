@@ -395,7 +395,9 @@ impl ControllerStore {
             ));
         }
 
-        value.state = State::Deleting { request };
+        value.state = State::Deleting {
+            request_id: request,
+        };
         value.blocked = Some("waiting for storage deletion".into());
         insert_receipt(
             &tx,

@@ -167,7 +167,7 @@ impl Note {
 struct Write {
     writer: Writer,
 
-    request: RequestId,
+    request_id: RequestId,
 
     kind: EntryKind,
 
@@ -180,7 +180,7 @@ struct Write {
 
 impl Write {
     fn key(&self) -> WriteKey {
-        (self.writer.retrying(), self.request)
+        (self.writer.retrying(), self.request_id)
     }
 }
 
@@ -415,16 +415,16 @@ impl Sequencing {
                     .await?
             }
             Call::ImportEntries { entries } => self.import_entries(entries, bodies).await?,
-            Call::FinishImport { request } => self.finish_import(request, now).await?,
+            Call::FinishImport { request_id } => self.finish_import(request_id, now).await?,
             Call::Append {
                 writer,
-                request,
+                request_id,
                 epoch,
                 expect_next,
             } => {
                 let write = Write {
                     writer,
-                    request,
+                    request_id,
                     kind: EntryKind::Data,
                     entries: bodies,
                     epoch,
@@ -440,12 +440,12 @@ impl Sequencing {
             }
             Call::Claim {
                 writer,
-                request,
+                request_id,
                 expect_next,
             } => {
                 let write = Write {
                     writer,
-                    request,
+                    request_id,
                     kind: EntryKind::Claim,
                     entries: vec![Vec::new()],
                     epoch: None,
@@ -459,12 +459,12 @@ impl Sequencing {
             }
             Call::Release {
                 writer,
-                request,
+                request_id,
                 epoch,
             } => {
                 let write = Write {
                     writer,
-                    request,
+                    request_id,
                     kind: EntryKind::Release,
                     entries: vec![Vec::new()],
                     epoch: Some(epoch),
@@ -479,7 +479,7 @@ impl Sequencing {
             Call::Tail { linearizable } => Answer::Tail(self.tail(linearizable).await?),
             Call::PutSnapshot {
                 writer,
-                request,
+                request_id,
                 epoch,
                 index,
                 offset,
@@ -492,7 +492,7 @@ impl Sequencing {
                     last,
                     objects,
                 };
-                self.put_snapshot(writer, request, epoch, part, part_body(bodies)?)
+                self.put_snapshot(writer, request_id, epoch, part, part_body(bodies)?)
                     .await?
             }
             Call::Snapshots => Answer::Snapshots {
@@ -642,8 +642,8 @@ impl Sequencing {
                     epoch: after.epoch,
                     kind,
                     writer: write.writer,
-                    request: write.request,
-                    committed_ms: now.as_ms(),
+                    request_id: write.request_id,
+                    committed_at: now,
                 };
                 let batch = write
                     .entries
@@ -776,7 +776,7 @@ impl Sequencing {
     async fn put_snapshot(
         &self,
         writer: Writer,
-        request: RequestId,
+        request_id: RequestId,
         epoch: Option<u64>,
         part: Part,
         data: Vec<u8>,
@@ -805,7 +805,10 @@ impl Sequencing {
         }
 
         let part_bytes = len_u64(data.len());
-        let Some(done) = self.receive(Uploader::Request(request), part, data).await? else {
+        let Some(done) = self
+            .receive(Uploader::Request(request_id), part, data)
+            .await?
+        else {
             return Ok(Answer::Part {
                 offset: part.offset + part_bytes,
             });
@@ -1003,7 +1006,7 @@ impl Sequencing {
 
     // Ends a fork's copy with a release by the operator, so the fork starts
     // unclaimed.
-    async fn finish_import(&self, request: RequestId, now: UnixMillis) -> Result<Answer> {
+    async fn finish_import(&self, request_id: RequestId, now: UnixMillis) -> Result<Answer> {
         let sequencer = self.sequencer.clone();
         let (window, current) = (Arc::clone(&self.window), Arc::clone(&self.claim));
         let released = task::spawn_blocking(move || {
@@ -1017,8 +1020,8 @@ impl Sequencing {
                 epoch: released.epoch,
                 kind: EntryKind::Release,
                 writer: Writer::Operator,
-                request,
-                committed_ms: now.as_ms(),
+                request_id,
+                committed_at: now,
             };
             let appended =
                 sequencer.append(|_| Ok((released.epoch, vec![entry::encode(&stamp, &[])?])))?;
@@ -1114,19 +1117,19 @@ fn rebuild(store: &SegmentStore, now: UnixMillis) -> Result<(Claim, Window)> {
                 newest = false;
             }
 
-            if now.as_ms().saturating_sub(stamp.committed_ms) >= DEDUPE_WINDOW_MS {
+            if now.as_ms().saturating_sub(stamp.committed_at.as_ms()) >= DEDUPE_WINDOW_MS {
                 older = true;
                 break;
             }
 
-            let key = (stamp.writer.retrying(), stamp.request);
+            let key = (stamp.writer.retrying(), stamp.request_id);
             let written = window.writes.entry(key).or_insert_with(|| Written {
                 digest: ContentDigest::of(&[]),
                 first: read.index,
                 last: read.index,
                 epoch: stamp.epoch,
                 kind: stamp.kind,
-                at: UnixMillis::from_ms(stamp.committed_ms),
+                at: stamp.committed_at,
             });
             written.first = written.first.min(read.index);
         }

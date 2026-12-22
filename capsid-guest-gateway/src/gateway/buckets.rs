@@ -310,7 +310,7 @@ pub(crate) async fn write(
             Err(error) => return Err(error),
         };
         if let Err(error) = description.conditions.admit_write(current.as_ref())
-            && !current.is_some_and(|object| request.is_some() && object.request == request)
+            && !current.is_some_and(|object| request.is_some() && object.request_id == request)
         {
             return Err(error.into());
         }

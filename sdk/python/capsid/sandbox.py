@@ -307,7 +307,7 @@ def _give_up(cli, name, request):
     """Cancel a run that found no place, and say what it waited for."""
     reason = "it took too long to start"
     for waiting in cli.json("pending"):
-        if waiting["request"] == request:
+        if waiting["request_id"] == request:
             reason = waiting["blocked"]["reason"]
             cli.output("cancel", request)
     return f"{name} didn't start within {START_TIMEOUT} s: {reason}"

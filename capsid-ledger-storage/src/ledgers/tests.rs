@@ -208,7 +208,7 @@ impl Fixture {
             .collect();
         let call = Call::Append {
             writer,
-            request: RequestId::new(),
+            request_id: RequestId::new(),
             epoch,
             expect_next: None,
         };
@@ -233,7 +233,7 @@ impl Fixture {
     async fn claim(&self, writer: Writer, expect_next: Option<u64>) -> Result<Claimed> {
         let call = Call::Claim {
             writer,
-            request: RequestId::new(),
+            request_id: RequestId::new(),
             expect_next,
         };
         match self.call(call, Vec::new()).await? {
@@ -319,7 +319,7 @@ async fn test_claims_fence_writers_and_a_release_takes_only_a_claim() -> Result 
     );
     let release = Call::Release {
         writer: second,
-        request: RequestId::new(),
+        request_id: RequestId::new(),
         epoch: 2,
     };
     let (released, _) = fixture.call(release, Vec::new()).await?;
@@ -352,12 +352,12 @@ async fn test_claims_fence_writers_and_a_release_takes_only_a_claim() -> Result 
 async fn test_a_retry_is_answered_from_the_window_even_after_failover() -> Result {
     let mut fixture = Fixture::create(4)?;
     fixture.settle(fixture.route.clone()).await?;
-    let request = RequestId::new();
+    let request_id = RequestId::new();
     let call = |body: &str| {
         (
             Call::Append {
                 writer: Writer::Operator,
-                request,
+                request_id,
                 epoch: None,
                 expect_next: None,
             },
@@ -427,7 +427,7 @@ async fn test_a_snapshot_then_a_trim_then_a_read_from_below_it() -> Result {
                 .call(
                     Call::Trim {
                         writer: Writer::Operator,
-                        request: RequestId::new(),
+                        request_id: RequestId::new(),
                         epoch: None,
                         through: 2,
                     },
@@ -438,10 +438,10 @@ async fn test_a_snapshot_then_a_trim_then_a_read_from_below_it() -> Result {
         Some(Category::Conflict)
     );
 
-    let request = RequestId::new();
+    let request_id = RequestId::new();
     let part = |offset: u64, last: bool| Call::PutSnapshot {
         writer: Writer::Operator,
-        request,
+        request_id,
         epoch: None,
         index: 3,
         offset,
@@ -460,7 +460,7 @@ async fn test_a_snapshot_then_a_trim_then_a_read_from_below_it() -> Result {
         .call(
             Call::Trim {
                 writer: Writer::Operator,
-                request: RequestId::new(),
+                request_id: RequestId::new(),
                 epoch: None,
                 through: 3,
             },
@@ -494,7 +494,7 @@ async fn test_a_snapshot_then_a_trim_then_a_read_from_below_it() -> Result {
             .call(
                 Call::PutSnapshot {
                     writer: Writer::Operator,
-                    request: RequestId::new(),
+                    request_id: RequestId::new(),
                     epoch: None,
                     index,
                     offset: 0,
@@ -510,7 +510,7 @@ async fn test_a_snapshot_then_a_trim_then_a_read_from_below_it() -> Result {
                 .call(
                     Call::Trim {
                         writer: Writer::Operator,
-                        request: RequestId::new(),
+                        request_id: RequestId::new(),
                         epoch: None,
                         through: 4,
                     },
@@ -549,10 +549,10 @@ async fn test_a_retry_of_a_snapshot_waits_for_a_majority_to_hold_it() -> Result 
     let mut fixture = Fixture::create(3)?;
     fixture.settle(fixture.route.clone()).await?;
     fixture.append(Writer::Operator, None, &["1"]).await?;
-    let request = RequestId::new();
+    let request_id = RequestId::new();
     let put = || Call::PutSnapshot {
         writer: Writer::Operator,
-        request,
+        request_id,
         epoch: None,
         index: 1,
         offset: 0,
@@ -750,8 +750,8 @@ async fn test_a_fork_starts_from_a_snapshot_and_takes_only_its_copy_until_done()
         epoch: 2,
         kind: EntryKind::Data,
         writer: holder,
-        request: RequestId::new(),
-        committed_ms: 1,
+        request_id: RequestId::new(),
+        committed_at: UnixMillis::from_ms(1),
         size_bytes: 1,
     };
     let entries = Call::ImportEntries {
@@ -775,7 +775,7 @@ async fn test_a_fork_starts_from_a_snapshot_and_takes_only_its_copy_until_done()
         Some(Category::Conflict)
     );
     let finish = Call::FinishImport {
-        request: RequestId::new(),
+        request_id: RequestId::new(),
     };
     let (answer, _) = fixture.call(finish, Vec::new()).await?;
     assert_eq!(answer, Answer::Claimed(Claimed { epoch: 3, index: 8 }));

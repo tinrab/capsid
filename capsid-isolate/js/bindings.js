@@ -428,7 +428,7 @@
           certificate: issued.certificate,
           key: issued.key ?? null,
           bundle: issued.bundle,
-          expiresAt: issued.expires_at_ms,
+          expiresAt: issued.expires_at,
         };
       },
       bundle: async () => (await guestJson('GET', path('bundle'), undefined, what)).bundle,

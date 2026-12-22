@@ -657,9 +657,7 @@ impl Shards {
                     current.bytes = bytes;
                 }
 
-                self.0
-                    .keys
-                    .alarm(seat, commit.alarm_at_ms.map(UnixMillis::from_ms));
+                self.0.keys.alarm(seat, commit.alarm_at);
                 let meters = self.0.keys.meters();
                 meters.commit(commit.class, commit.shard, started.elapsed());
                 meters.key_size(seat.class, &seat.key, seat.generation, bytes);

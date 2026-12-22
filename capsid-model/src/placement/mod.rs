@@ -345,7 +345,7 @@ pub struct Pending {
     // 1 is next. Work of other projects counts, even if the caller can't see it.
     pub position: usize,
 
-    pub request: RequestId,
+    pub request_id: RequestId,
 
     pub project: ProjectId,
 

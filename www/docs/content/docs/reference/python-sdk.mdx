@@ -624,7 +624,7 @@ A `CertificateAuthority` issues from a [certificate authority](/docs/reference/c
 
 | Method                                        | Does                                                                                         |
 | --------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `issue(names=None, csr=None, lifetime=None)`  | Returns `Issued` with `certificate`, `key` (`None` for a CSR), `bundle`, and `expires_at_ms` |
+| `issue(names=None, csr=None, lifetime=None)`  | Returns `Issued` with `certificate`, `key` (`None` for a CSR), `bundle`, and `expires_at` |
 | `sign_host(public_key, names, lifetime=None)` | Returns an SSH host certificate for the key, a line for `<key>-cert.pub`                     |
 | `bundle()`                                    | Returns the roots in PEM                                                                     |
 

@@ -8,7 +8,9 @@ use crate::{
     claim,
     identity::Delivery,
     lifecycle::{Phase, SidecarStatus},
-    secrets, session, volume, workspace,
+    secrets, session,
+    time::UnixMillis,
+    volume, workspace,
 };
 
 pub const MAX_EXEC_OUTPUT: usize = 4096;
@@ -143,11 +145,11 @@ pub enum GuestAction {
     },
 
     // Tells the programs that the host will stop the sandbox once one of them
-    // answers, or at `deadline_ms`.
+    // answers, or at `deadline_at`.
     Stopping {
         reason: String,
 
-        deadline_ms: u64,
+        deadline_at: UnixMillis,
     },
 
     AckExit,

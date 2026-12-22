@@ -245,7 +245,7 @@ fn test_preparation_survives_controller_reopen_without_spending_attempts_or_time
         fixture.run()?.state,
         State::Watching {
             attempt: fixture.instance.attempt,
-            started: boot_at(121_000)
+            started_at: boot_at(121_000)
         }
     );
     fixture.poll(121_099)?;

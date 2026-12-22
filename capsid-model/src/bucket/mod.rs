@@ -171,7 +171,7 @@ pub struct Object {
     // The request that wrote it, so that a retry of that write knows it
     // succeeded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request: Option<RequestId>,
+    pub request_id: Option<RequestId>,
 }
 
 impl Object {

@@ -151,7 +151,7 @@ impl Project {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Suspension {
-    pub at: UnixMillis,
+    pub suspended_at: UnixMillis,
 
     // Why the controller suspended it; `None` when an operator did.
     #[serde(default, skip_serializing_if = "Option::is_none")]

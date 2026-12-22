@@ -77,7 +77,7 @@ fn grant(journal: &mut WorkerJournal, delivery: &mut Delivery) -> Result<Intent>
         id: AttemptId::new(),
         instance: delivery.command.instance.id,
         source_attempt: delivery.command.instance.attempt,
-        request: RequestId::new(),
+        request_id: RequestId::new(),
         action_digest: protocol::action_digest(&action)?,
         created_at: now,
         expires_at: now.after(300_000),
@@ -94,7 +94,7 @@ fn request(intent: &Intent) -> copy::Request {
     copy::Request {
         version: capsid_protocol::VERSION,
         attempt_id: intent.id,
-        request_id: intent.request,
+        request_id: intent.request_id,
         action: copy::Action::Download {
             path: b"/tmp/result".to_vec(),
         },

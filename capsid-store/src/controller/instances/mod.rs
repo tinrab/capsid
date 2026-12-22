@@ -250,7 +250,7 @@ pub(crate) fn insert_operation(connection: &Connection, operation: &Operation) -
         INSERT_OPERATION,
         params![
             operation.id,
-            operation.request,
+            operation.request_id,
             operation.instance,
             records::encode(operation)?
         ],
@@ -799,7 +799,7 @@ pub(crate) fn request_in_transaction(
     let operation = Operation {
         source: origin.source(),
         id: OperationId::new(),
-        request,
+        request_id: request,
         instance: id,
         attempt: Some(instance.attempt),
         action,
@@ -1065,7 +1065,7 @@ fn begin_attempt(
     instance.handover = None;
     // A wake goes on with the lifetime of the run that fell asleep.
     if instance.sleep.is_none() {
-        instance.lifetime_ends = lifetime_ends(&instance.spec, now);
+        instance.lifetime_ends_at = lifetime_ends_at(&instance.spec, now);
     }
 
     instance.startup_workspaces = workspaces::startup_mounts(connection, id)?;
@@ -1165,7 +1165,7 @@ pub(crate) fn bind_copy_in(
 }
 
 // A run's lifetime counts from when its attempt is asked to start.
-pub(crate) fn lifetime_ends(spec: &InstanceSpec, now: UnixMillis) -> Option<UnixMillis> {
+pub(crate) fn lifetime_ends_at(spec: &InstanceSpec, now: UnixMillis) -> Option<UnixMillis> {
     spec.lifetime_ms.map(|lifetime| now.after(lifetime))
 }
 

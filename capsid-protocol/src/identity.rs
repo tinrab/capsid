@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     error::{Error, Result},
     name::NameRule,
+    time::UnixMillis,
 };
 
 // Where the guest agent writes an attempt's credentials.
@@ -230,14 +231,14 @@ pub struct CertificateRequest {
 pub struct Token {
     pub token: String,
 
-    pub expires_at_ms: u64,
+    pub expires_at: UnixMillis,
 }
 
 impl fmt::Debug for Token {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Token")
-            .field("expires_at_ms", &self.expires_at_ms)
+            .field("expires_at", &self.expires_at)
             .finish_non_exhaustive()
     }
 }
@@ -256,7 +257,7 @@ pub struct Certificate {
 
     pub bundle: String,
 
-    pub expires_at_ms: u64,
+    pub expires_at: UnixMillis,
 }
 
 impl fmt::Debug for Certificate {
@@ -264,7 +265,7 @@ impl fmt::Debug for Certificate {
         formatter
             .debug_struct("Certificate")
             .field("spiffe_id", &self.spiffe_id)
-            .field("expires_at_ms", &self.expires_at_ms)
+            .field("expires_at", &self.expires_at)
             .finish_non_exhaustive()
     }
 }
@@ -299,14 +300,14 @@ pub struct Issued {
 
     pub bundle: String,
 
-    pub expires_at_ms: u64,
+    pub expires_at: UnixMillis,
 }
 
 impl fmt::Debug for Issued {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Issued")
-            .field("expires_at_ms", &self.expires_at_ms)
+            .field("expires_at", &self.expires_at)
             .finish_non_exhaustive()
     }
 }

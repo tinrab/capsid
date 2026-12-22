@@ -228,7 +228,7 @@ impl Controller {
             instance,
             Boot {
                 id: intent.id,
-                request: intent.request,
+                request: intent.request_id,
                 expires_at: intent.expires_at,
             },
             worker,
@@ -302,7 +302,7 @@ impl Controller {
                 instance: instance.id,
                 attempt,
                 spec,
-                lifetime_ends: None,
+                lifetime_ends_at: None,
                 mode: self.mode,
                 runtime: self.drivers.runtime(instance.spec.runtime)?,
                 gpus: None,
@@ -392,7 +392,7 @@ impl Controller {
         self.jobs.get(&intent.id).is_some_and(|job| {
             job.config.instance == intent.instance
                 && job.source_attempt == intent.source_attempt
-                && job.request == intent.request
+                && job.request == intent.request_id
                 && matches!(
                     job.config.purpose,
                     Purpose::Files { expires_at, .. } if expires_at == intent.expires_at

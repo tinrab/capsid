@@ -73,7 +73,7 @@ An event has a `sequence`, numbered from 1 since the sandbox booted, and a `kind
 | `forked`   | It's a fork that just started from a checkpoint                                                                                   |
 | `resumed`  | A checkpoint was taken and the sandbox went on without stopping                                                                   |
 | `restored` | It went back to its [last save](/docs/guides/survive-the-loss-of-a-host), with `lost_ms`, how long before that the save was taken |
-| `stopping` | Capsid will stop the sandbox, with the `reason` and `deadline_ms`, when it stops it anyway; see below                             |
+| `stopping` | Capsid will stop the sandbox, with the `reason` and `deadline_at`, when it stops it anyway; see below                             |
 
 The agent keeps the newest 64 events.
 Saves of a sandbox with `--standby always` cause no events of their own.
@@ -81,7 +81,7 @@ A program waiting for events when the sandbox is about to be captured gets `slee
 After a wake, the clock is set from the host and the kernel's random pool gets fresh bytes from the host.
 
 A replica of a workload with [`handover_ms`](/docs/reference/manifest#disruption) gets `stopping` before Capsid stops it for a scale-down or a preemption (`retire`), an `update`, a `drain`, or a `move`.
-`deadline_ms` is milliseconds since the epoch.
+`deadline_at` is milliseconds since the epoch.
 The replica keeps running and serving; it hands its work over, such as releasing a ledger's claim, then answers with `POST /v1/self/stop`, which the guest gateway takes to the controller.
 `POST /v1/self/stop` answers with the stop's `reason`, `deadline`, and `answered`, and with 409 when Capsid is stopping nothing.
 
@@ -131,7 +131,7 @@ The first is JSON: `next`, the index to read from next, `tail`, `snapshot` when 
 One frame follows for each entry, with its bytes.
 With `follow=true`, pages keep coming as entries are appended, until the sandbox closes the connection.
 
-An entry's header has its `index`, `generation`, `epoch`, `kind` (`data`, `claim`, or `release`), `writer` (an instance and attempt, or the operator), `request` ID, `committed_ms`, and `size_bytes`.
+An entry's header has its `index`, `generation`, `epoch`, `kind` (`data`, `claim`, or `release`), `writer` (an instance and attempt, or the operator), `request_id`, `committed_at`, and `size_bytes`.
 Claims and releases are entries of their own, so a reader sees them in order with the data.
 
 ### Snapshots
@@ -241,8 +241,8 @@ A sandbox issues certificates from the [authorities](/docs/reference/ca) in its 
 
 | Request                      | Does                                                                                                                                                                            |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /v1/ca/NAME/issue`     | Takes `names`, or `csr` in PEM, and optionally `lifetime_seconds`. Returns `certificate`, `key` (without a CSR), `bundle`, and `expires_at_ms`                                  |
-| `POST /v1/ca/NAME/sign-host` | For an SSH authority: takes `public_key`, an `authorized_keys` line, `principals`, the host names, and optionally `lifetime_seconds`. Returns `certificate` and `expires_at_ms` |
+| `POST /v1/ca/NAME/issue`     | Takes `names`, or `csr` in PEM, and optionally `lifetime_seconds`. Returns `certificate`, `key` (without a CSR), `bundle`, and `expires_at`                                  |
+| `POST /v1/ca/NAME/sign-host` | For an SSH authority: takes `public_key`, an `authorized_keys` line, `principals`, the host names, and optionally `lifetime_seconds`. Returns `certificate` and `expires_at` |
 | `GET /v1/ca/NAME/bundle`     | Returns `bundle`, the roots in PEM                                                                                                                                              |
 
 A `trust` binding gets 403 for `issue`.

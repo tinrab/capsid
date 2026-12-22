@@ -144,7 +144,12 @@ impl ControllerStore {
     ) -> Result<bool> {
         let tx = self.connection.write()?;
         let mut value = named::find_id::<Workspace>(&tx, &id)?;
-        if value.state != (State::Deleting { request }) || !current_storage(&tx, &value, attempt)? {
+        if value.state
+            != (State::Deleting {
+                request_id: request,
+            })
+            || !current_storage(&tx, &value, attempt)?
+        {
             return Ok(false);
         }
 
@@ -157,7 +162,9 @@ impl ControllerStore {
             ));
         }
 
-        value.state = State::Removed { request };
+        value.state = State::Removed {
+            request_id: request,
+        };
         value.blocked = None;
         update_workspace(&tx, &value, now)?;
         tx.commit()?;

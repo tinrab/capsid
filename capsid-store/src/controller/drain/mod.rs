@@ -249,7 +249,7 @@ impl ControllerStore {
             .filter(|r| r.run.launch.placement.node == Some(drain.node))
         {
             blockers.push(Blocker::PendingRun {
-                request: run.request_id,
+                request_id: run.request_id,
             });
         }
 

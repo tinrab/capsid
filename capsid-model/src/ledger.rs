@@ -428,9 +428,9 @@ pub struct EntryHeader {
 
     pub writer: Writer,
 
-    pub request: RequestId,
+    pub request_id: RequestId,
 
-    pub committed_ms: u64,
+    pub committed_at: UnixMillis,
 
     pub size_bytes: u64,
 }
@@ -558,7 +558,7 @@ pub enum Call {
     Append {
         writer: Writer,
 
-        request: RequestId,
+        request_id: RequestId,
 
         #[serde(default, skip_serializing_if = "Option::is_none")]
         epoch: Option<u64>,
@@ -570,7 +570,7 @@ pub enum Call {
     Claim {
         writer: Writer,
 
-        request: RequestId,
+        request_id: RequestId,
 
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expect_next: Option<u64>,
@@ -579,7 +579,7 @@ pub enum Call {
     Release {
         writer: Writer,
 
-        request: RequestId,
+        request_id: RequestId,
 
         epoch: u64,
     },
@@ -603,7 +603,7 @@ pub enum Call {
     PutSnapshot {
         writer: Writer,
 
-        request: RequestId,
+        request_id: RequestId,
 
         #[serde(default, skip_serializing_if = "Option::is_none")]
         epoch: Option<u64>,
@@ -657,13 +657,13 @@ pub enum Call {
     // The release by the operator that ends a fork's copy, so it starts
     // unclaimed.
     FinishImport {
-        request: RequestId,
+        request_id: RequestId,
     },
 
     Trim {
         writer: Writer,
 
-        request: RequestId,
+        request_id: RequestId,
 
         #[serde(default, skip_serializing_if = "Option::is_none")]
         epoch: Option<u64>,
@@ -818,7 +818,7 @@ mod tests {
     fn test_calls_and_answers_name_their_kind() -> Result {
         let call = Call::Claim {
             writer: Writer::Operator,
-            request: RequestId::new(),
+            request_id: RequestId::new(),
             expect_next: Some(3),
         };
         let encoded = serde_json::to_value(&call)?;

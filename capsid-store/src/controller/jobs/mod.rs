@@ -163,8 +163,8 @@ fn settle_removal(
         if let ObservedState::Unknown { reason } = &instance.observed
             && matches!(run.state, State::Preparing { .. } | State::Watching { .. })
         {
-            let started = match (&run.state, noticed) {
-                (State::Watching { started, .. }, _) => *started,
+            let started_at = match (&run.state, noticed) {
+                (State::Watching { started_at, .. }, _) => *started_at,
                 (_, Some(noticed)) => {
                     run.attempts = run
                         .attempts
@@ -181,7 +181,7 @@ fn settle_removal(
             run.state = State::Unknown {
                 attempt: instance.attempt,
                 reason: reason.clone(),
-                started,
+                started_at,
             };
         } else if !matches!(run.state, State::Stopping { .. } | State::Retrying { .. })
             && let Some(result) = job::known(&instance)

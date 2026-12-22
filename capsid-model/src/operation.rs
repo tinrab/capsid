@@ -56,7 +56,7 @@ pub struct Operation {
 
     pub id: OperationId,
 
-    pub request: RequestId,
+    pub request_id: RequestId,
 
     pub instance: InstanceId,
 

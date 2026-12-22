@@ -187,7 +187,7 @@ fn write(
                 token.token.as_bytes(),
                 owner,
             )?;
-            Ok(UnixMillis::from_ms(token.expires_at_ms))
+            Ok(token.expires_at)
         }
         Credential::Certificate => {
             let issued: Certificate =
@@ -198,7 +198,7 @@ fn write(
                 bundle: &issued.bundle,
             };
             files.replace(directory, owner)?;
-            Ok(UnixMillis::from_ms(issued.expires_at_ms))
+            Ok(issued.expires_at)
         }
         Credential::Authority(file) => {
             let request = IssueRequest {
@@ -213,7 +213,7 @@ fn write(
                 bundle: &issued.bundle,
             };
             files.replace(&certificate_directory(file), owner)?;
-            Ok(UnixMillis::from_ms(issued.expires_at_ms))
+            Ok(issued.expires_at)
         }
     }
 }

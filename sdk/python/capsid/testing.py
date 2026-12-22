@@ -98,12 +98,12 @@ class FakeLedgers:
         return ledger["first"] + len(ledger["entries"])
 
     def stop(
-        self, sandbox: str, reason: str = "retire", deadline_ms: int = 60_000
+        self, sandbox: str, reason: str = "retire", deadline_at: int = 60_000
     ) -> None:
         """Tell `sandbox` it is stopping, as a workload with `handover_ms` does."""
         with self.lock:
             self.stops[sandbox] = {"reason": reason, "answered": False}
-            self._event(sandbox, "stopping", reason=reason, deadline_ms=deadline_ms)
+            self._event(sandbox, "stopping", reason=reason, deadline_at=deadline_at)
 
     def event(self, sandbox: str, kind: str, **fields: Any) -> None:
         """Add a lifecycle event, such as `woke` or `restored`, for `sandbox`."""
@@ -170,8 +170,8 @@ class FakeLedgers:
                     "epoch": ledger["epoch"],
                     "kind": kind,
                     "writer": dict(writer),
-                    "request": request,
-                    "committed_ms": int(time.time() * 1000),
+                    "request_id": request,
+                    "committed_at": int(time.time() * 1000),
                     "size_bytes": len(data),
                 },
                 "data": data,

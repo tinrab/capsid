@@ -12,6 +12,7 @@ use capsid_core::{sync::lock, testing::Result};
 use capsid_model::{
     durable::{self, METHOD_HEADER, shard_of},
     script::{DurableBinding, HostClass, HostScript, HostView, Limits, LoadedVersion, OwnedShard},
+    time::UnixMillis,
 };
 use capsid_protocol::{
     DurableClassId,
@@ -157,7 +158,7 @@ impl Committer for Memory {
 
             apply(file, &commit).map_err(CommitError::Failed)?;
             *sequence = commit.sequence;
-            lock(&copies.alarms).insert(commit.key.clone(), commit.alarm_at_ms);
+            lock(&copies.alarms).insert(commit.key.clone(), commit.alarm_at.map(UnixMillis::as_ms));
             copies.commits.fetch_add(1, Ordering::SeqCst);
             Ok(commit.sequence)
         })

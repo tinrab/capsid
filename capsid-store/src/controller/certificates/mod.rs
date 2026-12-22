@@ -127,7 +127,7 @@ impl Stored {
                 state: CertificateState::Pending,
                 not_after: None,
                 renew_at: None,
-                next_try: None,
+                next_try_at: None,
                 failures: 0,
                 error: None,
                 used_at: now,
@@ -148,7 +148,7 @@ impl Stored {
 
     fn due(&self, now: UnixMillis) -> Option<Due> {
         let certificate = &self.certificate;
-        if certificate.next_try.is_some_and(|next| now < next) {
+        if certificate.next_try_at.is_some_and(|next| now < next) {
             return None;
         }
 
@@ -397,7 +397,7 @@ impl ControllerStore {
             for (mut stored, envelope) in list(&tx)? {
                 if stored.chain.is_some() {
                     stored.certificate.renew_at = Some(now);
-                    stored.certificate.next_try = None;
+                    stored.certificate.next_try_at = None;
                     stored.certificate.failures = 0;
                     stored.renewal_id = None;
                     stored.check_at = None;
@@ -620,7 +620,7 @@ impl ControllerStore {
                 certificate.state = CertificateState::Ready;
                 certificate.not_after = Some(issued.not_after);
                 certificate.renew_at = Some(renew_by_lifetime(issued.not_before, issued.not_after));
-                certificate.next_try = None;
+                certificate.next_try_at = None;
                 certificate.failures = 0;
                 certificate.error = None;
                 stored.chain = Some(chain.to_owned());
@@ -633,7 +633,7 @@ impl ControllerStore {
             }
             Ordered::Failed(error) => {
                 certificate.failures = certificate.failures.saturating_add(1);
-                certificate.next_try = Some(now.after(RETRY.delay_ms(certificate.failures)));
+                certificate.next_try_at = Some(now.after(RETRY.delay_ms(certificate.failures)));
                 certificate.error = Some(error.to_owned());
                 certificate.state = if stored.chain.is_some() {
                     CertificateState::Renewing

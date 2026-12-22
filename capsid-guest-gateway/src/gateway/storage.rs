@@ -16,7 +16,6 @@ use capsid_model::{
     DurableClassId,
     durable::{ObjectCall, StoredState},
     private_network::Seat,
-    time::UnixMillis,
 };
 use capsid_protocol::{
     durable::{
@@ -124,11 +123,7 @@ pub(crate) async fn note_alarm(
 ) -> Result<StatusCode> {
     let alarm: NotedAlarm = json_body(body, MAX_DEFINITION_BYTES, "invalid alarm").await?;
     let seat = sandbox(&context)?;
-    context
-        .gateway
-        .shards
-        .keys()
-        .alarm(&seat, alarm.alarm_at_ms.map(UnixMillis::from_ms));
+    context.gateway.shards.keys().alarm(&seat, alarm.alarm_at);
     Ok(StatusCode::NO_CONTENT)
 }
 

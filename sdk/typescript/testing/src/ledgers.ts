@@ -40,8 +40,8 @@ interface Header {
   epoch: number;
   kind: 'data' | 'claim' | 'release';
   writer: Json;
-  request: string;
-  committed_ms: number;
+  request_id: string;
+  committed_at: number;
   size_bytes: number;
 }
 
@@ -134,7 +134,7 @@ export class FakeLedgers {
   stop(sandbox: string, options: { reason?: string; deadline?: number } = {}): void {
     const { reason = 'retire', deadline = 60 } = options;
     this.stops.set(sandbox, { reason, answered: false });
-    this.event(sandbox, 'stopping', { reason, deadline_ms: deadline * 1000 });
+    this.event(sandbox, 'stopping', { reason, deadline_at: deadline * 1000 });
   }
 
   // Whether `sandbox` answered its stop.
@@ -211,8 +211,8 @@ export class FakeLedgers {
         epoch: log.epoch,
         kind,
         writer: by,
-        request,
-        committed_ms: Date.now(),
+        request_id: request,
+        committed_at: Date.now(),
         size_bytes: data.byteLength,
       },
       data,

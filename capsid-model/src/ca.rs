@@ -442,7 +442,7 @@ pub struct SignRequest {
 pub struct Signed {
     pub certificate: String,
 
-    pub expires_at_ms: u64,
+    pub expires_at: UnixMillis,
 }
 
 // The roots that verify an authority's certificates: PEM for TLS, and

@@ -199,7 +199,7 @@ pub enum State {
     Watching {
         attempt: AttemptId,
 
-        started: UnixMillis,
+        started_at: UnixMillis,
     },
 
     Unknown {
@@ -207,7 +207,7 @@ pub enum State {
 
         reason: String,
 
-        started: UnixMillis,
+        started_at: UnixMillis,
     },
 
     Stopping {

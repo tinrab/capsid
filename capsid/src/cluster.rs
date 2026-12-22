@@ -506,8 +506,8 @@ fn blockers(out: &mut impl Write, node: NodeId, drain: &Drain) -> io::Result<()>
             Blocker::MovingVolume { volume } => {
                 format!("volume {volume} is moving to another worker")
             }
-            Blocker::PendingRun { request } => {
-                format!("run request {request} remains assigned to this node")
+            Blocker::PendingRun { request_id } => {
+                format!("run request {request_id} remains assigned to this node")
             }
             Blocker::Ledger { name, reason, .. } => format!("ledger {name}: {reason}"),
             Blocker::Edge {

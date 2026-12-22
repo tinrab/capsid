@@ -14,7 +14,6 @@ use capsid_model::{
     api::{SshHostKey, route},
     ca::Signed,
     oidc::{CURRENT_SESSION, Session, SignInLine, SignInRequest, SshCertificateRequest},
-    time::UnixMillis,
 };
 use clap::{Args, Subcommand};
 use url::Url;
@@ -285,7 +284,7 @@ pub(crate) async fn setup(
     output.progress(format_args!(
         "certified {} until {}",
         key.display(),
-        UnixMillis::from_ms(signed.expires_at_ms).timestamp()
+        signed.expires_at.timestamp()
     ));
     let mut stdout = output::stdout();
     writeln!(stdout, "Host {}", args.host)?;

@@ -104,7 +104,7 @@ impl ControllerStore {
             for operation in operations {
                 // An operator's operation is the receipt of its request ID, so
                 // it stays until the reaper ends the receipt window.
-                if operation.request.is_internal() {
+                if operation.request_id.is_internal() {
                     records::execute(&tx, DELETE_OPERATION, [operation.id])?;
                 }
             }

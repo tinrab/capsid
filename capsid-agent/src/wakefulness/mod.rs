@@ -63,7 +63,6 @@ pub(crate) enum EventKind {
     Stopping {
         reason: String,
 
-        #[serde(rename = "deadline_ms")]
         deadline_at: UnixMillis,
     },
 }

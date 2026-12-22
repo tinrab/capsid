@@ -18,7 +18,7 @@ pub struct Request {
 
     pub expected_attempt: AttemptId,
 
-    pub request: RequestId,
+    pub request_id: RequestId,
 
     pub action: copy::Action,
 
@@ -44,7 +44,7 @@ pub struct Intent {
 
     pub source_attempt: AttemptId,
 
-    pub request: RequestId,
+    pub request_id: RequestId,
 
     pub action_digest: ContentDigest,
 
@@ -153,7 +153,7 @@ impl Intent {
 impl Validate for Intent {
     fn validate(&self) -> Result<()> {
         if self.id == self.source_attempt
-            || self.request.is_internal()
+            || self.request_id.is_internal()
             || self.expires_at <= self.created_at
             || self.expires_at.duration_since(self.created_at) > copy::DEADLINE
         {
@@ -177,7 +177,7 @@ impl Observation {
                     .as_ref()
                     .is_some_and(|s| s.chars().count() > reason::MAX_CHARS)
                     || receipt.as_ref().is_some_and(|r| {
-                        r.request_id != intent.request
+                        r.request_id != intent.request_id
                             || r.entries > copy::MAX_ENTRIES
                             || r.bytes > copy::MAX_BYTES
                     })

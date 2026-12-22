@@ -56,7 +56,7 @@ fn test_a_stop_is_told_once_with_its_reason_and_deadline() -> Result {
                 "sequence": 1,
                 "kind": "stopping",
                 "reason": "drain",
-                "deadline_ms": 60_000,
+                "deadline_at": 60_000,
             }],
             "next": 1,
         })

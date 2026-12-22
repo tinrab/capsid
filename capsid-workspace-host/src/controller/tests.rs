@@ -114,7 +114,9 @@ fn test_delayed_creation_receipt_cannot_reverse_removal() -> Result {
     )?;
     assert_eq!(
         store.find_workspace("shared")?.state,
-        State::Deleting { request }
+        State::Deleting {
+            request_id: request
+        }
     );
     let deleting = Work {
         workspace: store.find_workspace("shared")?,
@@ -130,7 +132,9 @@ fn test_delayed_creation_receipt_cannot_reverse_removal() -> Result {
         store
             .find_workspace(deleting.workspace.id.to_string())?
             .state,
-        State::Removed { request }
+        State::Removed {
+            request_id: request
+        }
     );
     Ok(())
 }

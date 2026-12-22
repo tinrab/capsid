@@ -8,6 +8,7 @@ use crate::{
     Name,
     error::{Error, Result},
     name::FILE_NAME,
+    time::UnixMillis,
 };
 
 // Where the guest agent writes each credential's parts, in a directory named
@@ -90,7 +91,7 @@ pub struct CredentialValue {
 
     pub url: String,
 
-    pub valid_until_ms: u64,
+    pub expires_at: UnixMillis,
 }
 
 impl CredentialValue {
@@ -109,7 +110,7 @@ impl fmt::Debug for CredentialValue {
         formatter
             .debug_struct("CredentialValue")
             .field("username", &self.username)
-            .field("valid_until_ms", &self.valid_until_ms)
+            .field("expires_at", &self.expires_at)
             .finish_non_exhaustive()
     }
 }

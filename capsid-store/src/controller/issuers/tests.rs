@@ -144,7 +144,7 @@ fn test_an_attempt_waits_for_its_user_then_gets_it_with_a_url() -> Result {
         )
     );
     assert_eq!(value.password.as_bytes(), password.expose());
-    assert_eq!(value.valid_until_ms, later.as_ms() + 600_000);
+    assert_eq!(value.expires_at, later.after(600_000));
     Ok(())
 }
 

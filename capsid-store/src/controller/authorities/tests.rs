@@ -51,7 +51,7 @@ fn test_an_authority_issues_for_its_domains_only() -> Result {
     )?;
     assert!(issued.key.is_some());
     assert_eq!(issued.bundle, authority.root()?.certificate);
-    assert_eq!(issued.expires_at_ms, NOW.after(DAY_MS).as_ms());
+    assert_eq!(issued.expires_at, NOW.after(DAY_MS));
 
     let outside = store.issue_ca_certificate(
         &keyring,
@@ -191,7 +191,7 @@ fn test_an_ssh_authority_signs_allowed_principals_and_host_names() -> Result {
             .certificate
             .starts_with("ssh-ed25519-cert-v01@openssh.com ")
     );
-    assert_eq!(signed.expires_at_ms, NOW.after(8 * HOUR_MS).as_ms());
+    assert_eq!(signed.expires_at, NOW.after(8 * HOUR_MS));
     let sign = |kind, principals: &[&str]| {
         store
             .sign_ca_ssh_certificate(

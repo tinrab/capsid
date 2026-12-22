@@ -88,8 +88,8 @@ class Entry:
     epoch: int
     kind: str
     writer: dict[str, Any]
-    request: str
-    committed_ms: int
+    request_id: str
+    committed_at: int
     size_bytes: int
     data: bytes
 

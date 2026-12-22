@@ -156,19 +156,19 @@ fn test_a_wake_keeps_the_lifetime_and_one_that_ends_asleep_ends_the_sleep() -> R
         .create_instance(new_instance(RequestId::new(), lived("agent")))?
         .instance;
     let before = observe_running(&mut store, &created)?;
-    let ends = before.lifetime_ends.ok_or("no lifetime")?;
+    let ends = before.lifetime_ends_at.ok_or("no lifetime")?;
     let asleep = store.sleep_instance(before.id, RequestId::new(), SleepReason::Idle, NOW)?;
     captured(&mut store, checkpoint_of(&asleep)?)?;
     store.wake_instance(before.id, ends.before(1))?;
     let waking = store.find_instance(before.id)?;
     assert_ne!(waking.attempt, before.attempt);
-    assert_eq!(waking.lifetime_ends, Some(ends));
+    assert_eq!(waking.lifetime_ends_at, Some(ends));
 
     let created = store
         .create_instance(new_instance(RequestId::new(), lived("expired")))?
         .instance;
     let expired = observe_running(&mut store, &created)?;
-    let ends = expired.lifetime_ends.ok_or("no lifetime")?;
+    let ends = expired.lifetime_ends_at.ok_or("no lifetime")?;
     let asleep = store.sleep_instance(expired.id, RequestId::new(), SleepReason::Idle, NOW)?;
     let checkpoint = checkpoint_of(&asleep)?;
     captured(&mut store, checkpoint)?;

@@ -81,7 +81,7 @@ struct Record {
     key: String,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    alarm_at_ms: Option<u64>,
+    alarm_at: Option<UnixMillis>,
 }
 
 impl Version {
@@ -133,7 +133,7 @@ pub struct ObjectFile {
     pub key: String,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub alarm_at_ms: Option<u64>,
+    pub alarm_at: Option<UnixMillis>,
 
     #[serde(skip)]
     pub data: Vec<u8>,
@@ -387,7 +387,7 @@ impl ShardStore {
             version: record.version(),
             page_size: record.page_size,
             key: record.key,
-            alarm_at_ms: record.alarm_at_ms,
+            alarm_at: record.alarm_at,
             data,
         }))
     }
@@ -444,8 +444,8 @@ impl ShardStore {
         }
 
         self.prepare()?;
-        if held.as_ref().and_then(|record| record.alarm_at_ms) != copy.alarm_at_ms {
-            self.index_alarm(name, &copy.key, copy.alarm_at_ms)?;
+        if held.as_ref().and_then(|record| record.alarm_at) != copy.alarm_at {
+            self.index_alarm(name, &copy.key, copy.alarm_at)?;
         }
 
         fs::remove_file(self.directory.object_record(name)).ignore_not_found()?;
@@ -459,7 +459,7 @@ impl ShardStore {
             sequence: copy.version.sequence,
             page_size: copy.page_size,
             key: copy.key.clone(),
-            alarm_at_ms: copy.alarm_at_ms,
+            alarm_at: copy.alarm_at,
         };
         capsid_host::atomic_json(&self.directory.object_record(name), &record)?;
         Ok(())
@@ -500,7 +500,7 @@ impl ShardStore {
             bytes: self.object_bytes(&name)?,
             generation: record.generation,
             sequence: record.sequence,
-            alarm_at: record.alarm_at_ms.map(UnixMillis::from_ms),
+            alarm_at: record.alarm_at,
         }))
     }
 
@@ -602,8 +602,8 @@ impl ShardStore {
             capsid_host::sync_directory(self.directory.objects())?;
         }
 
-        if held.and_then(|record| record.alarm_at_ms) != commit.alarm_at_ms {
-            self.index_alarm(name, &commit.key, commit.alarm_at_ms)?;
+        if held.and_then(|record| record.alarm_at) != commit.alarm_at {
+            self.index_alarm(name, &commit.key, commit.alarm_at)?;
         }
 
         let record = Record {
@@ -612,7 +612,7 @@ impl ShardStore {
             sequence: commit.sequence,
             page_size: commit.page_size,
             key: commit.key.clone(),
-            alarm_at_ms: commit.alarm_at_ms,
+            alarm_at: commit.alarm_at,
         };
         capsid_host::atomic_json(&self.directory.object_record(name), &record)?;
         Ok(record)
@@ -623,13 +623,13 @@ impl ShardStore {
     }
 
     // Records the alarm of the object `name`, or that it has none.
-    fn index_alarm(&self, name: &str, key: &str, alarm_at_ms: Option<u64>) -> Result<()> {
+    fn index_alarm(&self, name: &str, key: &str, alarm_at: Option<UnixMillis>) -> Result<()> {
         let mut index = self.alarm_index()?;
-        let changed = match alarm_at_ms {
-            Some(due_at_ms) => {
+        let changed = match alarm_at {
+            Some(due_at) => {
                 let entry = StoredAlarm {
                     key: key.to_owned(),
-                    due_at_ms,
+                    due_at,
                 };
                 index.insert(name.to_owned(), entry.clone()) != Some(entry)
             }

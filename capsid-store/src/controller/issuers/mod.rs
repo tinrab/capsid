@@ -209,7 +209,7 @@ fn ended(instance: Option<&Instance>, attempt: AttemptId) -> bool {
 // expires on its own if revocation never comes.
 fn renews(connection: &Connection, credential: &Credential, now: UnixMillis) -> Result<bool> {
     let renew_at = credential
-        .valid_until
+        .expires_at
         .map(|until| until.before(credential.lease_ms / 2));
     if renew_at.is_none_or(|at| at > now) {
         return Ok(false);
@@ -248,7 +248,7 @@ fn reveal(
             issuer.spec.guest_address.as_deref(),
         )?,
         password: password.to_owned(),
-        valid_until_ms: credential.valid_until.map_or(0, UnixMillis::as_ms),
+        expires_at: credential.expires_at.unwrap_or_default(),
         username: credential.username.clone(),
     })
 }

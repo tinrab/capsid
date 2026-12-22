@@ -44,7 +44,7 @@ fn test_a_removed_instance_stays_a_day_then_goes_with_its_operations() -> Result
     let mut store = testing::store()?;
     let (instance, request) = removed(&mut store, "app")?;
     let operation = store.find_operation(instance.operation)?;
-    assert_eq!(operation.request, request);
+    assert_eq!(operation.request_id, request);
     assert_eq!(store.reap_removed(at(0))?, 0);
     assert_eq!(store.reap_removed(at(REMOVED_RETENTION_MS - 1))?, 0);
     assert_eq!(store.find_instance(instance.id)?.id, instance.id);

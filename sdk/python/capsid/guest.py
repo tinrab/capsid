@@ -237,7 +237,7 @@ def certificate(client: Client | None = None) -> dict[str, Any]:
     """An X.509 certificate naming this attempt's SPIFFE ID.
 
     Returns `spiffe_id`, `certificate`, `key`, `bundle` (the CA certificates
-    that verify it), all in PEM, and `expires_at_ms`.
+    that verify it), all in PEM, and `expires_at`.
     """
     return _client(client).call("POST", "/identity/certificate", body={})
 
@@ -302,7 +302,7 @@ def lifecycle(
     `sleeping` comes as it is about to be captured, to sleep or for a checkpoint
     or a move; `woke`, with `slept_ms`, after it continues from a capture;
     `forked` in a fork; `restored`, with `lost_ms`, when it went back to its
-    last save; and `stopping`, with `reason` and `deadline_ms`, when its
+    last save; and `stopping`, with `reason` and `deadline_at`, when its
     workload's `handover_ms` has Capsid wait for `handed_over()` before a stop.
     Each has a `sequence`, numbered from 1 since the sandbox booted, and
     `after` resumes past one.

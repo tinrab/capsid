@@ -351,7 +351,7 @@ export default {
 | `snapshot(index)`                                    | `index`, `digest`, `objects`, and `data`; `index` is `latest` by default    |
 | `snapshots()`                                        | The snapshots the ledger keeps, oldest first                                |
 
-An entry has `index`, `epoch`, `kind`, `writer`, `committed_ms`, and `data`, a `Uint8Array`; `wait` is in seconds, at most 30.
+An entry has `index`, `epoch`, `kind`, `writer`, `committed_at`, and `data`, a `Uint8Array`; `wait` is in seconds, at most 30.
 Every invocation shares the binding, so it keeps no epoch: a write under a claim names the epoch the claim returned.
 A write without `requestId` gets a new one, and a busy ledger's refusal is thrown; the [guest API](/docs/reference/guest-api#retries) says which refusals are safe to retry with the same ID.
 Each call counts as one of the invocation's subrequests.
