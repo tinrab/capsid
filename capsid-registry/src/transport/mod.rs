@@ -2,7 +2,7 @@ use std::{collections::HashSet, path::Path, sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use capsid_core::{
-    len_u64,
+    OCTET_STREAM, len_u64,
     units::{KIB, bytes_usize},
 };
 use capsid_image::Limit;
@@ -198,7 +198,7 @@ impl Payload<'_> {
                 (
                     Body::wrap_stream(ReaderStream::new(file)),
                     *size,
-                    "application/octet-stream".to_owned(),
+                    OCTET_STREAM.to_owned(),
                 )
             }
         })

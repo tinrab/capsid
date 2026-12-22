@@ -17,7 +17,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use capsid_core::{
-    Category, ErrorReport as _, len_u64,
+    Category, ErrorReport as _, OCTET_STREAM, len_u64,
     units::{KIB, MIB, bytes_usize},
 };
 use capsid_error::{Error, Result};
@@ -35,7 +35,7 @@ use capsid_protocol::{
 use futures_util::{StreamExt as _, stream};
 use serde::{Deserialize, Serialize};
 
-use crate::body::{OCTET_STREAM, read_body};
+use crate::body::read_body;
 
 pub type Calling<'a> = Pin<Box<dyn Future<Output = Result<(Answer, Vec<Vec<u8>>)>> + Send + 'a>>;
 

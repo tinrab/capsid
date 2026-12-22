@@ -40,6 +40,9 @@ pub use poll::poll_until;
 pub use report::{ErrorReport, Report, truncate};
 pub use scratch::Scratch;
 
+// The media type of bytes that say nothing more about themselves.
+pub const OCTET_STREAM: &str = "application/octet-stream";
+
 pub fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }

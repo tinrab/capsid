@@ -5,6 +5,7 @@ use axum::{
     http::{HeaderMap, header},
     routing::{get, post},
 };
+use capsid_core::OCTET_STREAM;
 use capsid_error::{Error, Result};
 use capsid_host::{net, secret};
 use capsid_model::{
@@ -16,7 +17,7 @@ use capsid_model::{
 };
 
 use crate::{
-    ApiState, OCTET_STREAM,
+    ApiState,
     access::{Routes, collection, record},
     control::secrets as control,
 };

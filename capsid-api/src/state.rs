@@ -19,6 +19,7 @@ use capsid_authority::{Commits, Leadership};
 use capsid_client::Stream;
 use capsid_cluster::Service;
 use capsid_controller::{self as controller, Request};
+use capsid_core::OCTET_STREAM;
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, net, secret::Keyring};
 use capsid_model::{AttemptId, RuntimeMode, TransferId, api::TRANSFER_HEADER};
@@ -161,8 +162,6 @@ pub(crate) struct ApiState {
 }
 
 const RETURN_POLL_INTERVAL: Duration = Duration::from_millis(100);
-
-pub(crate) const OCTET_STREAM: &str = "application/octet-stream";
 
 pub(crate) fn octet_stream(body: impl IntoResponse) -> Response {
     ([(header::CONTENT_TYPE, OCTET_STREAM)], body).into_response()

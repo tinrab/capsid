@@ -1,7 +1,10 @@
 use std::{convert::Infallible, fs, os::unix::fs::MetadataExt as _, time::Duration};
 
 use capsid_cluster_protocol::MAX_EGRESS_BODY_BYTES;
-use capsid_core::units::{KIB, bytes_usize};
+use capsid_core::{
+    OCTET_STREAM,
+    units::{KIB, bytes_usize},
+};
 use capsid_error::{Error, Result};
 #[cfg(feature = "fault-injection")]
 use capsid_fault as fault;
@@ -102,7 +105,7 @@ async fn request(source: Source, request: HttpRequest<Incoming>) -> Result<Respo
     response.headers_mut().insert(
         CONTENT_TYPE,
         HeaderValue::from_static(if credential {
-            "application/octet-stream"
+            OCTET_STREAM
         } else {
             "application/json"
         }),

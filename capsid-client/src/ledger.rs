@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use capsid_core::OCTET_STREAM;
 use capsid_model::{
     RequestId,
     ledger::{SNAPSHOT_OBJECTS_TYPE, SnapshotRef},
@@ -20,8 +21,6 @@ use crate::{
     call::{Call, LEDGER_SNAPSHOT_TIMEOUT},
     client::header_error,
 };
-
-const OCTET_STREAM: &str = "application/octet-stream";
 
 // The snapshot a read named in its headers.
 #[derive(Debug, Serialize)]

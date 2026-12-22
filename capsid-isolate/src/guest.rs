@@ -1,6 +1,6 @@
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
-use capsid_core::{Category, ErrorReport as _};
+use capsid_core::{Category, ErrorReport as _, OCTET_STREAM};
 use capsid_model::{
     durable::{FAILURE_HEADER, HEADER_PREFIX as DURABLE_HEADER_PREFIX, SHARD_WAIT},
     script::{MAX_WALL_MS, SCRIPT_HEADER},
@@ -258,7 +258,7 @@ async fn send_commit(
 ) -> Result<u64, CommitError> {
     let response = client
         .post(url)
-        .header(CONTENT_TYPE, "application/octet-stream")
+        .header(CONTENT_TYPE, OCTET_STREAM)
         .body(body)
         .send()
         .await

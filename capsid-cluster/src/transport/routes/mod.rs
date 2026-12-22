@@ -14,7 +14,7 @@ use capsid_cluster_protocol::{
     sessions::{Connect, Disconnect, Heartbeat},
 };
 use capsid_cluster_registry::{Moment, Registry};
-use capsid_core::{ErrorReport as _, units::bytes_usize};
+use capsid_core::{ErrorReport as _, OCTET_STREAM, units::bytes_usize};
 use capsid_egress_authority::AuthorityRoute;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
@@ -64,8 +64,6 @@ const UPGRADE_TIMEOUT: Duration = Duration::from_secs(3);
 const CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 const JSON: &str = "application/json";
-
-const BINARY: &str = "application/octet-stream";
 
 // What a registry route knows about its caller.
 struct Member {
@@ -384,7 +382,7 @@ async fn egress(received: Received<'_>) -> Result<Reply> {
         return Ok(typed(StatusCode::OK, body, JSON));
     }
 
-    let mut response = typed(StatusCode::OK, body, BINARY);
+    let mut response = typed(StatusCode::OK, body, OCTET_STREAM);
     response
         .headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -533,7 +531,7 @@ fn json(value: &impl Serialize) -> Result<Reply> {
 }
 
 fn binary(bytes: Vec<u8>) -> Reply {
-    typed(StatusCode::OK, Bytes::from(bytes), BINARY)
+    typed(StatusCode::OK, Bytes::from(bytes), OCTET_STREAM)
 }
 
 fn typed(status: StatusCode, body: Bytes, content_type: &'static str) -> Reply {

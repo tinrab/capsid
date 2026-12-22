@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{Category, io_category, len_u64, sync::lock, units::MIB};
+use capsid_core::{Category, OCTET_STREAM, io_category, len_u64, sync::lock, units::MIB};
 use capsid_host::{
     net::{
         self,
@@ -688,10 +688,7 @@ impl Client {
     ) -> Result<SecretMetadata> {
         let path = route::secret(name);
         let mut headers = HeaderMap::new();
-        headers.insert(
-            CONTENT_TYPE,
-            HeaderValue::from_static("application/octet-stream"),
-        );
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static(OCTET_STREAM));
         headers.insert(
             api::SECRET_REQUEST_HEADER,
             HeaderValue::from_str(&request.to_string()).map_err(header_error)?,

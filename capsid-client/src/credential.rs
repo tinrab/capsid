@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use capsid_core::OCTET_STREAM;
 use capsid_host::with_deadline;
 use capsid_model::api::{CREDENTIAL_VERSION, CREDENTIAL_VERSION_HEADER, route, valid_credential};
 use http_body_util::{BodyExt, Full};
@@ -34,7 +35,7 @@ impl Client {
                 return Err(reply.rejection().await);
             }
 
-            if reply.header(CONTENT_TYPE) != Some("application/octet-stream")
+            if reply.header(CONTENT_TYPE) != Some(OCTET_STREAM)
                 || reply.header(CREDENTIAL_VERSION_HEADER) != Some(CREDENTIAL_VERSION)
                 || reply.response.headers().contains_key(CONTENT_ENCODING)
             {

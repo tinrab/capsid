@@ -8,7 +8,10 @@ use axum::{
     response::Response,
 };
 use capsid_attempt::local_channel;
-use capsid_core::units::{KIB, bytes_usize};
+use capsid_core::{
+    OCTET_STREAM,
+    units::{KIB, bytes_usize},
+};
 use capsid_durable_storage::Caller;
 use capsid_error::{Error, Result};
 use capsid_host::net::Framed;
@@ -29,7 +32,7 @@ use tokio::{fs::File, io, net::UnixStream, task, time};
 use tokio_util::io::ReaderStream;
 
 use crate::{
-    body::{OCTET_STREAM, read_body},
+    body::read_body,
     durables,
     gateway::{
         Context, MAX_DEFINITION_BYTES,

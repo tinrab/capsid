@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use capsid_core::OCTET_STREAM;
 use capsid_guest::{Error, Result, transport::Transport};
 use capsid_protocol::{
     durable::{Commit, NotedAlarm, SEQUENCE_HEADER, SandboxSeat},
@@ -85,7 +86,7 @@ impl Host for Gateway {
             "POST",
             STORAGE_COMMITS_PATH,
             &commit.encode()?,
-            "application/octet-stream",
+            OCTET_STREAM,
         )?
         .success()?;
         Ok(())

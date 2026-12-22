@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use capsid_core::{
-    len_u64,
+    OCTET_STREAM, len_u64,
     units::{KIB, bytes_usize},
 };
 use capsid_image::Limit;
@@ -32,7 +32,7 @@ impl RegistrySession {
         digest: &ContentDigest,
         bytes: &[u8],
     ) -> Result<()> {
-        let payload = Payload::Bytes(bytes, "application/octet-stream");
+        let payload = Payload::Bytes(bytes, OCTET_STREAM);
         self.upload(digest, payload, len_u64(bytes.len())).await
     }
 
