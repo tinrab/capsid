@@ -3,7 +3,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{ErrorReport as _, diagnostic, millis, named_enum};
+use capsid_core::{ErrorReport as _, diagnostic, is_default, millis, named_enum};
 use capsid_model::{
     durable::Limits, event, kind::CustomObject, script::LoadedVersion, time::UnixMillis,
 };
@@ -592,7 +592,7 @@ pub(crate) struct Record<'a> {
     #[serde(skip_serializing_if = "<[LogLine]>::is_empty")]
     logs: &'a [LogLine],
 
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(skip_serializing_if = "is_default")]
     truncated: bool,
 
     #[serde(skip_serializing_if = "Option::is_none")]

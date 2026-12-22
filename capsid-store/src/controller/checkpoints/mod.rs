@@ -62,7 +62,7 @@ enum Receipt {
     },
 }
 
-const ALL: &str = "SELECT record FROM checkpoints ORDER BY rowid";
+const LIST_ALL_CHECKPOINTS: &str = "SELECT record FROM checkpoints ORDER BY rowid";
 
 const WORKER_WORK: &str = "
     SELECT record FROM checkpoints
@@ -537,7 +537,7 @@ pub(crate) fn restore_source(
     instance: InstanceId,
     attempt: AttemptId,
 ) -> Result<Option<RestoreSource>> {
-    let all: Vec<Checkpoint> = records::list(connection, ALL, [])?;
+    let all: Vec<Checkpoint> = records::list(connection, LIST_ALL_CHECKPOINTS, [])?;
     let Some(record) = all
         .into_iter()
         .find(|record| record.restores.contains(&attempt))
@@ -1050,7 +1050,7 @@ impl ControllerStore {
             .into_iter()
             .map(|instance| (instance.attempt, instance.worker))
             .collect();
-        let records: Vec<Checkpoint> = records::list(&tx, ALL, [])?;
+        let records: Vec<Checkpoint> = records::list(&tx, LIST_ALL_CHECKPOINTS, [])?;
         Ok(records
             .into_iter()
             .filter(|record| matches!(record.state, State::Ready | State::Restoring { .. }))

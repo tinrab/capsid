@@ -26,7 +26,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{len_u64, sync::lock, units::SECOND_MS};
+use capsid_core::{is_default, len_u64, sync::lock, units::SECOND_MS};
 use capsid_error::{Error, Result};
 use capsid_model::{
     InstanceId, LedgerId, RequestId,
@@ -150,7 +150,7 @@ struct Note {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     holder: Option<Writer>,
 
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     objects: bool,
 }
 

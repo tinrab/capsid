@@ -14,7 +14,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 const MAX_OUTPUT: u64 = 512 * KIB;
 const MAX_ERROR_OUTPUT: u64 = 4 * KIB;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
-pub(crate) const THREAD_NAMESPACE: &str = "/proc/thread-self/ns/net";
+pub const THREAD_NAMESPACE: &str = "/proc/thread-self/ns/net";
 
 // The namespace a command runs in: the calling thread's, the node namespace
 // that the supervisor left after unsharing its own, or a container's.

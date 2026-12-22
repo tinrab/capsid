@@ -14,7 +14,7 @@ use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_image::Owners;
 use capsid_model::{AttemptId, RuntimeMode};
-use capsid_network::NetworkLease;
+use capsid_network::{NetworkLease, command::THREAD_NAMESPACE};
 use capsid_runtime::{
     DiskSource, LaunchSpec, Launcher,
     gvisor::{self, Sandbox, Writable},
@@ -88,7 +88,7 @@ pub(crate) fn start(
     network: Option<&mut NetworkLease>,
 ) -> Result<Launcher> {
     if let Some(network) = network {
-        let own = namespace(Path::new("/proc/thread-self/ns/net"))?;
+        let own = namespace(Path::new(THREAD_NAMESPACE))?;
         let theirs = format!("/proc/{}/ns/net", launcher.id());
         poll_until(NAMESPACE_TIMEOUT, NAMESPACE_POLL_INTERVAL, || {
             if launcher.exited()? {

@@ -9,6 +9,7 @@ use capsid_attachment::{
 use capsid_cluster_protocol::{Call, Route};
 use capsid_cluster_registry::{Moment, Registry, Worker, check_edge};
 use capsid_controller::{Context, Request};
+use capsid_core::is_default;
 use capsid_dataset::{Key, Output};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::{self as guest, GuestReply, calls::GuestCallRequest};
@@ -111,7 +112,7 @@ pub(crate) struct Polled {
     pub strays: Vec<InstanceId>,
 
     // Asks the worker to report every instance again, after a restore.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub resend: bool,
 }
 

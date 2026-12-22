@@ -80,9 +80,12 @@ const LIST_EVERY_LIVE_CREDENTIAL: &str = "SELECT record FROM credentials WHERE s
 const LIST_UNENDED_CREDENTIALS: &str =
     "SELECT record FROM credentials WHERE state IN ('issuing', 'issued')";
 
+// The credentials of an instance that are listed, the newest first.
+const MAX_LISTED: u32 = 32;
+
 const LIST_INSTANCE_CREDENTIALS: &str = "
     SELECT record FROM credentials WHERE json_extract(record, '$.instance') = ?1
-    ORDER BY json_extract(record, '$.created_at') DESC LIMIT 32";
+    ORDER BY json_extract(record, '$.created_at') DESC LIMIT ?2";
 
 const INSERT_CREDENTIAL: &str = "
     INSERT INTO credentials
@@ -344,7 +347,11 @@ impl ControllerStore {
     }
 
     pub fn list_instance_credentials(&self, instance: InstanceId) -> Result<Vec<Credential>> {
-        records::list(&self.connection, LIST_INSTANCE_CREDENTIALS, [instance])
+        records::list(
+            &self.connection,
+            LIST_INSTANCE_CREDENTIALS,
+            params![instance, MAX_LISTED],
+        )
     }
 
     // The instance's credentials for its current attempt, once every one is

@@ -35,7 +35,7 @@ const PUT_OPERATION: &str = "
         record = excluded.record";
 
 const PENDING_OPERATIONS: &str = "
-    SELECT record FROM egress_operations WHERE grant_id = ?1 AND state != 'closed' LIMIT ?2";
+    SELECT record FROM egress_operations WHERE grant_id = ?1 AND state <> 'closed' LIMIT ?2";
 
 const MAX_PENDING_OPERATIONS: usize = 64;
 

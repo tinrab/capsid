@@ -268,12 +268,13 @@ impl ImageCatalog {
     }
 
     pub fn mark_published(&self, key: &NameKey) -> Result<()> {
-        records::execute(
+        records::update(
             &self.connection,
             MARK_PUBLISHED,
             params![key.project, key.name, key.runtime],
-        )?;
-        Ok(())
+            Resource::Preparation,
+            &key.name,
+        )
     }
 
     pub fn delete_name(&self, key: &NameKey) -> Result<()> {

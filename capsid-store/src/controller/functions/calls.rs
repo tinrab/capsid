@@ -112,8 +112,10 @@ const LIST_SCHEDULED_CALLS: &str = "
     WHERE function = ?1 AND state IN ('queued', 'running')
         AND json_extract(record, '$.scheduled') = 1";
 
+const MAX_LATEST_CALLS: u32 = 100;
+
 const LIST_LATEST_CALLS: &str = "
-    SELECT record FROM function_calls WHERE function = ?1 ORDER BY position DESC LIMIT 100";
+    SELECT record FROM function_calls WHERE function = ?1 ORDER BY position DESC LIMIT ?2";
 
 const LIST_TIMED_OUT_CALLS: &str = "
     SELECT record FROM function_calls WHERE function = ?1 AND state = 'running' AND due_at <= ?2";
@@ -441,7 +443,11 @@ pub(crate) fn running(
 }
 
 pub(crate) fn latest(connection: &Connection, function: FunctionId) -> Result<Vec<Call>> {
-    records::list(connection, LIST_LATEST_CALLS, [function])
+    records::list(
+        connection,
+        LIST_LATEST_CALLS,
+        params![function, MAX_LATEST_CALLS],
+    )
 }
 
 pub(crate) fn scheduled(connection: &Connection, function: FunctionId) -> Result<Vec<Call>> {
