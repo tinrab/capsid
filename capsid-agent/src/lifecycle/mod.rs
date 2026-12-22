@@ -9,10 +9,7 @@ use capsid_protocol::{
     lifecycle::{InitStep, Sidecar, SidecarStatus},
     reason,
 };
-use nix::{
-    sys::signal::{Signal, killpg},
-    unistd::Pid,
-};
+use rustix::process::{Pid, Signal, kill_process_group};
 
 use crate::{
     checks::Check,
@@ -74,7 +71,7 @@ impl Init {
                         };
                     }
                     None if step.deadline.is_some_and(|deadline| now >= deadline) => {
-                        let _ = killpg(step.process.pid, Signal::SIGKILL);
+                        let _ = kill_process_group(step.process.pid, Signal::KILL);
                         return Progress::Failed {
                             step: step.name.clone(),
                             reason: "timed out".to_owned(),
@@ -121,7 +118,7 @@ impl Init {
         if let Some(step) = &self.current
             && step.process.is_running()
         {
-            let _ = killpg(step.process.pid, Signal::SIGKILL);
+            let _ = kill_process_group(step.process.pid, Signal::KILL);
         }
     }
 }
@@ -284,7 +281,7 @@ impl Sidecars {
             if let Some(process) = &member.process
                 && process.is_running()
             {
-                let _ = killpg(process.pid, signal);
+                let _ = kill_process_group(process.pid, signal);
             }
         }
     }

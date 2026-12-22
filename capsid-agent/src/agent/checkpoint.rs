@@ -154,7 +154,9 @@ impl Agent {
 
         if barrier.status().phase == Phase::Preparing {
             let main = match &self.main {
-                MainProcess::Started { process, .. } => Some(process.pid.as_raw().unsigned_abs()),
+                MainProcess::Started { process, .. } => {
+                    Some(process.pid.as_raw_pid().unsigned_abs())
+                }
                 MainProcess::Ready if barrier.before_launch() => None,
                 _ => return Err(Error::not_found("checkpoint has no application process")),
             };

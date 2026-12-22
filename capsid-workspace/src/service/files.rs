@@ -8,13 +8,8 @@ use std::{
 use capsid_core::{IgnoreNotFound, files};
 use capsid_guest::{Error, Result};
 use capsid_protocol::WorkspaceId;
-use nix::{
-    sys::{
-        quota::{self, Dqblk, QuotaType, QuotaValidFlags},
-        stat::{Mode, SFlag, makedev, mknod},
-    },
-    unistd::{Gid, Uid, chown},
-};
+use nix::sys::quota::{self, Dqblk, QuotaType, QuotaValidFlags};
+use rustix::fs::{CWD, FileType, Gid, Mode, Uid, chown, makedev, mknodat};
 
 use crate::{conversion::to_i32, service::Service};
 
@@ -36,11 +31,10 @@ pub(crate) fn directory(path: &Path, mode: u32) -> Result<()> {
 
 impl Service {
     pub(crate) fn materialize(&self, id: WorkspaceId) -> Result<()> {
-        let item = self
-            .journal
-            .workspaces
-            .get(&id)
-            .ok_or_else(|| Error::not_found("unknown workspace"))?;
+        let item =
+            self.journal.workspaces.get(&id).ok_or_else(|| {
+                Error::internal("workspace disappeared before its files were made")
+            })?;
         let root = self.workspace_root(id);
         directory(&root, 0o755)?;
         for name in ["bin", "etc", "dev"] {
@@ -65,10 +59,11 @@ impl Service {
             Some(metadata) if metadata.rdev() == makedev(1, 3) => {}
             Some(_) => return Err(Error::invalid("invalid workspace null device")),
             None => {
-                mknod(
+                mknodat(
+                    CWD,
                     &null,
-                    SFlag::S_IFCHR,
-                    Mode::from_bits_truncate(0o666),
+                    FileType::CharacterDevice,
+                    Mode::from_raw_mode(0o666),
                     makedev(1, 3),
                 )?;
                 fs::set_permissions(&null, fs::Permissions::from_mode(0o666))?;
@@ -84,7 +79,8 @@ impl Service {
             to_i32(item.uid, "storage UID")?,
             &limit,
             QuotaValidFlags::QIF_LIMITS,
-        )?;
+        )
+        .map_err(io::Error::from)?;
         let data = root.join("data");
         match fs::create_dir(&data) {
             Ok(()) => {}

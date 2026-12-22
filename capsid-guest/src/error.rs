@@ -1,7 +1,6 @@
 use std::{io, result};
 
 use capsid_core::{Categorized, Category, Failure, category_of, io_category};
-use nix::errno::Errno;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -41,12 +40,6 @@ impl Error {
 impl Categorized for Error {
     fn category(&self) -> Category {
         Self::category(self)
-    }
-}
-
-impl From<Errno> for Error {
-    fn from(error: Errno) -> Self {
-        Self::Io(error.into())
     }
 }
 

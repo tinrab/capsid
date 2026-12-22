@@ -1,12 +1,11 @@
-use std::{collections::BTreeSet, fs::File, io::Write as _, os::unix::fs::fchown, path::Path};
+use std::{collections::BTreeSet, fs::File, io::Write as _, path::Path};
 
 use capsid_core::{IgnoreNotFound, files};
 use capsid_guest::{Error, Result};
 use capsid_protocol::{AttemptId, boot::Platform, network::RESOLV_CONF, read_bounded};
-use nix::unistd::{Gid, Uid};
 use rustix::{
     fd::OwnedFd,
-    fs::{self, AtFlags, FileType, Mode, OFlags, ResolveFlags},
+    fs::{self, AtFlags, FileType, Gid, Mode, OFlags, ResolveFlags, Uid},
     io::Errno,
 };
 use serde::{Deserialize, Serialize};
@@ -148,7 +147,7 @@ impl ApplicationRoot {
                 Err(error) if error.is_not_found() => {
                     files::ensure_directory_at(&directory, component, 0o755)?;
                     let made = self.open_in_root(&reached, flags)?;
-                    fchown(&made, Some(owner.uid.as_raw()), Some(owner.gid.as_raw()))?;
+                    fs::fchown(&made, Some(owner.uid), Some(owner.gid))?;
                     made
                 }
                 Err(error) => return Err(error),
@@ -162,11 +161,7 @@ impl ApplicationRoot {
             OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
         )?;
-        Ok(fchown(
-            &file,
-            Some(owner.uid.as_raw()),
-            Some(owner.gid.as_raw()),
-        )?)
+        Ok(fs::fchown(&file, Some(owner.uid), Some(owner.gid))?)
     }
 
     fn etc(&self) -> Result<OwnedFd> {
@@ -295,9 +290,9 @@ impl ApplicationRoot {
         };
         supplementary.remove(&gid);
         if supplementary.len() > MAX_SUPPLEMENTARY_GROUPS {
-            return Err(Error::invalid(
-                "image user exceeds 128 supplementary groups",
-            ));
+            return Err(Error::invalid(format!(
+                "image user exceeds {MAX_SUPPLEMENTARY_GROUPS} supplementary groups"
+            )));
         }
         Ok(Identity {
             uid: Uid::from_raw(uid),

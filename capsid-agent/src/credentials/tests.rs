@@ -1,6 +1,6 @@
 use std::{fs, os::unix::fs::MetadataExt};
 
-use nix::unistd::{Gid, Uid};
+use rustix::process::{getgid, getuid};
 
 use super::*;
 
@@ -21,8 +21,8 @@ fn test_files_are_replaced_whole_and_readable_only_by_their_owner() -> Result<()
     let directory = tempfile::tempdir()?;
     let handle = File::open(directory.path())?;
     let owner = Identity {
-        uid: Uid::current(),
-        gid: Gid::current(),
+        uid: getuid(),
+        gid: getgid(),
         groups: Vec::new(),
     };
     replace(&handle, "aws.jwt", b"first", &owner)?;

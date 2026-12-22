@@ -14,15 +14,18 @@ use capsid_guest::{Error, Result, boot};
 use capsid_protocol::{AttemptId, workspace::is_storage_uid};
 use clap::{Parser, Subcommand, ValueEnum};
 use nix::{
-    mount::{MsFlags, mount},
     sched::{CloneFlags, unshare},
-    sys::{
-        resource::{Resource, setrlimit},
-        signal::SigSet,
-    },
-    unistd::{self, Gid, Pid, Uid},
+    sys::signal::SigSet,
 };
-use rustix::process::{Signal, set_parent_process_death_signal};
+use rustix::{
+    mount::{MountPropagationFlags, mount_bind, mount_change},
+    process::{
+        self, Gid, Resource, Rlimit, Signal, Uid, chdir, chroot, getppid,
+        set_parent_process_death_signal, setrlimit,
+    },
+    stdio::dup2_stdin,
+    thread::{set_thread_gid, set_thread_groups, set_thread_uid},
+};
 
 const SFTP_SERVER: &str = "/bin/sftp-server";
 
@@ -80,13 +83,15 @@ impl Role {
 
 fn guest_attempt() -> Result<AttemptId> {
     Ok(boot::load()
-        .map_err(|_| Error::invalid("workspace runtime requires a Capsid guest boot"))?
+        .map_err(|error| {
+            Error::invalid("workspace runtime requires a Capsid guest boot").with_source(error)
+        })?
         .attempt)
 }
 
 fn check_parent(parent: u32, message: &'static str) -> Result<()> {
     set_parent_process_death_signal(Some(Signal::KILL))?;
-    if unistd::getppid().as_raw().unsigned_abs() != parent {
+    if getppid().is_none_or(|pid| pid.as_raw_pid().unsigned_abs() != parent) {
         return Err(Error::conflict(message));
     }
     Ok(())
@@ -108,40 +113,35 @@ fn session(arguments: &SessionArguments) -> Result<()> {
         return Err(Error::invalid("invalid storage session authority"));
     }
 
-    SigSet::empty().thread_set_mask()?;
+    SigSet::empty().thread_set_mask().map_err(io::Error::from)?;
     let socket = io::stdout().as_fd().try_clone_to_owned()?;
-    unistd::dup2_stdin(&socket)?;
+    dup2_stdin(&socket)?;
     // The backing volume retains nodev. This one device is visible only in
     // the session's private namespace, which disappears with the process.
-    unshare(CloneFlags::CLONE_NEWNS)?;
-    mount(
-        None::<&str>,
+    unshare(CloneFlags::CLONE_NEWNS).map_err(io::Error::from)?;
+    mount_change(
         "/",
-        None::<&str>,
-        MsFlags::MS_REC | MsFlags::MS_PRIVATE,
-        None::<&str>,
+        MountPropagationFlags::REC | MountPropagationFlags::PRIVATE,
     )?;
-    mount(
-        Some("/dev/null"),
-        &arguments.root.join("dev/null"),
-        None::<&str>,
-        MsFlags::MS_BIND,
-        None::<&str>,
-    )?;
-    unistd::chroot(&arguments.root)?;
-    unistd::chdir("/data")?;
-    unistd::setgroups(&[])?;
-    unistd::setgid(Gid::from_raw(uid))?;
-    unistd::setuid(Uid::from_raw(uid))?;
+    mount_bind("/dev/null", &arguments.root.join("dev/null"))?;
+    chroot(&arguments.root)?;
+    chdir("/data")?;
+    // A session runs on one thread until it becomes the SFTP server, so the
+    // thread's credentials are the process's.
+    set_thread_groups(&[])?;
+    set_thread_gid(Gid::from_raw(uid))?;
+    set_thread_uid(Uid::from_raw(uid))?;
     // Linux clears the parent-death signal when credentials change.
     check_parent(
         arguments.parent,
         "storage session owner ended during privilege drop",
     )?;
     setrlimit(
-        Resource::RLIMIT_NOFILE,
-        MAX_SESSION_FILES,
-        MAX_SESSION_FILES,
+        Resource::Nofile,
+        Rlimit {
+            current: Some(MAX_SESSION_FILES),
+            maximum: Some(MAX_SESSION_FILES),
+        },
     )?;
     let mut command = Command::new(SFTP_SERVER);
     command.args(["-e", "-d", "/data", "-u", "0077"]);
@@ -153,7 +153,7 @@ fn session(arguments: &SessionArguments) -> Result<()> {
 
 fn run(arguments: Arguments) -> Result<()> {
     let attempt = guest_attempt()?;
-    if unistd::getpid() == Pid::from_raw(1) || !unistd::geteuid().is_root() {
+    if process::getpid().is_init() || !process::geteuid().is_root() {
         return Err(Error::invalid(
             "workspace service must run as a root application inside its guest",
         ));

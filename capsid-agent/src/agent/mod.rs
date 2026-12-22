@@ -24,13 +24,9 @@ use capsid_protocol::{
     session::Options,
     workspace::RequiredMount,
 };
-use nix::{
-    errno::Errno,
-    sys::{
-        signal::{Signal, kill, killpg},
-        wait::{WaitPidFlag, WaitStatus, waitpid},
-    },
-    unistd::Pid,
+use rustix::{
+    io::Errno,
+    process::{Pid, Signal, WaitOptions, WaitStatus, kill_process, kill_process_group, wait},
 };
 
 use crate::{
@@ -269,7 +265,7 @@ impl Agent {
             MainProcess::Started { process, context } => {
                 context.settings.snapshot
                     && !self.continued
-                    && procfs::stat(process.pid.as_raw().unsigned_abs())
+                    && procfs::stat(process.pid.as_raw_pid().unsigned_abs())
                         .is_ok_and(|task| task.stopped())
             }
             _ => false,
@@ -280,7 +276,7 @@ impl Agent {
         if self.is_set_up()
             && let Some(process) = self.main.running()
         {
-            kill(process.pid, Signal::SIGCONT)?;
+            kill_process(process.pid, Signal::CONT)?;
             self.continued = true;
         }
         Ok(self.state_result())
@@ -426,7 +422,7 @@ impl Agent {
                 _ => {
                     let readiness = self.readiness_status();
                     GuestState::Running {
-                        pid: process.pid.as_raw().unsigned_abs(),
+                        pid: process.pid.as_raw_pid().unsigned_abs(),
                         application_ready: readiness.as_ref().is_some_and(|status| status.ready),
                         readiness,
                         sidecars: self
@@ -588,13 +584,14 @@ impl Agent {
 
     fn reap(&mut self) -> Result<()> {
         loop {
-            match waitpid(Pid::from_raw(-1), Some(WaitPidFlag::WNOHANG)) {
-                Ok(WaitStatus::Exited(pid, code)) => self.record_exit(pid, ExitOutcome::Code(code)),
-                Ok(WaitStatus::Signaled(pid, signal, _)) => {
-                    self.record_exit(pid, ExitOutcome::Signal(signal as i32));
+            match wait(WaitOptions::NOHANG) {
+                Ok(Some((pid, status))) => {
+                    if let Some(outcome) = outcome(status) {
+                        self.record_exit(pid, outcome);
+                    }
                 }
-                Ok(WaitStatus::StillAlive) | Err(Errno::ECHILD) => return Ok(()),
-                Err(Errno::EINTR) | Ok(_) => {}
+                Ok(None) | Err(Errno::CHILD) => return Ok(()),
+                Err(Errno::INTR) => {}
                 Err(error) => return Err(error.into()),
             }
         }
@@ -646,9 +643,9 @@ impl Agent {
                 // as a log shipper needs to send the application's last
                 // lines; otherwise the attempt is over.
                 if self.stop_deadline.is_some() && self.sidecars.running() {
-                    self.sidecars.stop(Signal::SIGTERM);
+                    self.sidecars.stop(Signal::TERM);
                 } else {
-                    self.sidecars.stop(Signal::SIGKILL);
+                    self.sidecars.stop(Signal::KILL);
                     kill_all();
                 }
                 return;
@@ -799,10 +796,18 @@ impl Agent {
             && process.is_running()
         {
             let signal = to_signal(context.settings.stop_signal.number())?;
-            let _ = killpg(process.pid, signal);
+            let _ = kill_process_group(process.pid, signal);
         }
         Ok(())
     }
+}
+
+// How a reaped child ended; one that only stopped or went on has not.
+fn outcome(status: WaitStatus) -> Option<ExitOutcome> {
+    status
+        .exit_status()
+        .map(ExitOutcome::Code)
+        .or_else(|| status.terminating_signal().map(ExitOutcome::Signal))
 }
 
 // Starts every sidecar of the launch, each with the context it derives from

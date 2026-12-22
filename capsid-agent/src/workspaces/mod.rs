@@ -18,16 +18,15 @@ use capsid_protocol::{
     workspace::{self, Mount, MountState, MountStatus},
 };
 use clap::ValueEnum;
-use nix::{
-    errno::Errno,
-    mount::{self, MntFlags},
-    sys::signal::{self, Signal},
-    unistd::{self, Pid},
+use rustix::{
+    io::Errno,
+    mount::{UnmountFlags, unmount},
+    process::{Pid, Signal, getppid, kill_process_group, test_kill_process_group},
 };
 
 pub(crate) use client::{ClientArguments, run as run_client};
 
-use crate::{identity::Identity, process::child_pid};
+use crate::identity::Identity;
 
 const AGENT: &str = "/sbin/capsid-agent";
 
@@ -103,7 +102,7 @@ pub(crate) fn run_cleanup(arguments: &CleanupArguments) -> ExitCode {
         Err(error) => {
             eprintln!("workspace cleanup failed: {}", error.report());
             match error {
-                Error::Io(error) if error.raw_os_error() == Some(Errno::EBUSY as i32) => {
+                Error::Io(error) if Errno::from_io_error(&error) == Some(Errno::BUSY) => {
                     ExitCode::from(CLEANUP_BUSY)
                 }
                 _ => ExitCode::FAILURE,
@@ -117,7 +116,7 @@ fn cleanup(arguments: &CleanupArguments) -> Result<()> {
         .path
         .strip_prefix(SESSIONS)
         .is_some_and(|tail| tail.starts_with('/'));
-    if unistd::getppid().as_raw() != 1
+    if getppid().is_none_or(|parent| !parent.is_init())
         || boot::load().is_err()
         || !(arguments.path.starts_with(ROOT_DESCRIPTORS) || session)
     {
@@ -127,10 +126,10 @@ fn cleanup(arguments: &CleanupArguments) -> Result<()> {
     let path = Path::new(&arguments.path);
     if targets::is_fuse(path)? {
         let flags = match arguments.mode {
-            CleanupMode::Force => MntFlags::MNT_DETACH,
-            CleanupMode::Graceful => MntFlags::empty(),
+            CleanupMode::Force => UnmountFlags::DETACH,
+            CleanupMode::Graceful => UnmountFlags::empty(),
         };
-        mount::umount2(path, flags)?;
+        unmount(path, flags)?;
     }
     Ok(())
 }
@@ -166,8 +165,8 @@ fn validate(binding: &Mount) -> Result<()> {
 fn signal_client(pid: Pid) -> Result<()> {
     // Each helper starts a new process group; its SSHFS child inherits it.
     // PID 1 records helper termination before releasing this ownership.
-    match signal::killpg(pid, Signal::SIGKILL) {
-        Ok(()) | Err(Errno::ESRCH) => Ok(()),
+    match kill_process_group(pid, Signal::KILL) {
+        Ok(()) | Err(Errno::SRCH) => Ok(()),
         Err(error) => Err(error.into()),
     }
 }
@@ -232,9 +231,7 @@ impl Mounts {
         let staging = Path::new(SESSIONS).join(binding.grant.to_string());
         fs::create_dir(&staging)?;
         // The agent's one waitpid(-1) loop owns all guest child exits.
-        let spawned = spawn_client(&binding, attempt, identity)
-            .map_err(Error::from)
-            .and_then(|child| child_pid(&child));
+        let spawned = spawn_client(&binding, attempt, identity);
         let mut entry = Entry {
             status: MountStatus {
                 binding,
@@ -252,8 +249,8 @@ impl Mounts {
             cleaned: false,
         };
         match spawned {
-            Ok(pid) => {
-                entry.pid = Some(pid);
+            Ok(child) => {
+                entry.pid = Some(Pid::from_child(&child));
                 entry.group = entry.pid;
             }
             Err(error) => entry.fail(error),
@@ -352,8 +349,8 @@ impl Mounts {
             if entry.pid.is_none()
                 && let Some(group) = entry.group
             {
-                match signal::killpg(group, None) {
-                    Err(Errno::ESRCH) => entry.group = None,
+                match test_kill_process_group(group) {
+                    Err(Errno::SRCH) => entry.group = None,
                     Ok(()) => signal_client(group)?,
                     Err(error) => return Err(error.into()),
                 }
@@ -489,7 +486,7 @@ impl Entry {
                 .process_group(0)
                 .spawn()?;
             self.cleanup = Some(Cleanup {
-                pid: child_pid(&child)?,
+                pid: Pid::from_child(&child),
                 deadline: Instant::now() + CLEANUP_TIMEOUT,
             });
             drop(child);

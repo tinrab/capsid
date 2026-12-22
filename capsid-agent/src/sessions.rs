@@ -17,23 +17,19 @@ use capsid_protocol::{
     write_frame,
 };
 use capsid_relay::{Handshake, StopFlag};
-use nix::{
-    sys::signal::{Signal, killpg},
-    unistd::Pid,
-};
 use rustix::{
     event::{self, PollFlags, Timespec},
-    fs::{self, Gid, Mode, OFlags, Uid},
+    fs::{self, Mode, OFlags},
     io::Errno,
     pipe::{self, PipeFlags},
-    process,
+    process::{self, Pid, Signal, kill_process_group},
     pty::{self, OpenptFlags},
     termios::{self, Winsize},
 };
 
 use crate::{
     conversion::to_usize,
-    process::{Confinement, LaunchContext, child_pid, command, to_signal},
+    process::{Confinement, LaunchContext, command, to_signal},
 };
 
 const INITIAL_ATTACHMENT: Duration = Duration::from_secs(30);
@@ -44,12 +40,7 @@ const MAX_OUTPUT_CHUNKS: usize = 64;
 
 const MAX_READS_PER_TICK: usize = 16;
 
-const FORWARDED_SIGNALS: [Signal; 4] = [
-    Signal::SIGHUP,
-    Signal::SIGINT,
-    Signal::SIGQUIT,
-    Signal::SIGTERM,
-];
+const FORWARDED_SIGNALS: [Signal; 4] = [Signal::HUP, Signal::INT, Signal::QUIT, Signal::TERM];
 
 type SharedState = Arc<Mutex<State>>;
 
@@ -278,14 +269,12 @@ fn deliver_controls(state: &mut State, master: Option<&File>, leader: Pid) {
     for signal in state.signals.drain(..) {
         // Only an unreaped leader's group can be signalled, avoiding PID reuse.
         let group = if let Some(master) = master.filter(|_| tty) {
-            termios::tcgetpgrp(master)
-                .ok()
-                .map(|pid| Pid::from_raw(pid.as_raw_nonzero().get()))
+            termios::tcgetpgrp(master).ok()
         } else {
             Some(leader)
         };
         if let Some(group) = group {
-            let _ = killpg(group, signal);
+            let _ = kill_process_group(group, signal);
         }
     }
 }
@@ -416,7 +405,7 @@ pub(crate) fn spawn(
     }
 
     let child = command.spawn()?;
-    let pid = child_pid(&child)?;
+    let pid = Pid::from_child(&child);
     // PID 1 records the leader before its next reap, independently of attachments.
     drop(child);
     Ok(Session {
@@ -459,8 +448,8 @@ fn terminal_streams(
     // Grant the image user access to its terminal without exposing other PTYs.
     fs::fchown(
         &slave,
-        Some(Uid::from_raw(context.identity.uid.as_raw())),
-        Some(Gid::from_raw(context.identity.gid.as_raw())),
+        Some(context.identity.uid),
+        Some(context.identity.gid),
     )?;
     termios::tcsetwinsize(
         &master,
@@ -710,7 +699,7 @@ mod tests {
     #[test]
     fn test_a_reused_pid_cannot_overwrite_a_retained_exit_result() {
         let previous = Session {
-            pid: Pid::from_raw(42),
+            pid: Pid::INIT,
             state: Arc::new(Mutex::new(empty_state())),
             input: None,
             output: Vec::new(),

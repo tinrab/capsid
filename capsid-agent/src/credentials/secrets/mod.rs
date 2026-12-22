@@ -15,7 +15,7 @@ use capsid_protocol::{
         validate_environment_value,
     },
 };
-use nix::{sys::signal::killpg, unistd::Pid};
+use rustix::process::{Pid, kill_process_group};
 
 use crate::{
     credentials::{RETRY, call, guest_directory, open_directory, prepare, replace},
@@ -214,7 +214,7 @@ fn signal(main: Option<Pid>, signals: &[Signal]) {
     };
     for signal in signals {
         if let Ok(signal) = to_signal(signal.number()) {
-            let _ = killpg(main, signal);
+            let _ = kill_process_group(main, signal);
         }
     }
 }

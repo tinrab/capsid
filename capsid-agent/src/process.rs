@@ -4,7 +4,7 @@ use std::{
     io::{self, Read},
     mem,
     os::unix::process::CommandExt,
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::{Arc, Mutex},
     thread,
 };
@@ -15,32 +15,26 @@ use capsid_protocol::{
     ExecState, ExitOutcome, GuestResult, LOG_RETENTION_BYTES, MAX_EXEC_OUTPUT, MAX_LOG_CHUNK,
     ProcessSettings, boot::Platform, validate_process_input,
 };
-use nix::{
-    sys::signal::{Signal, kill, killpg},
-    unistd::{Pid, chdir, chroot, setgid, setgroups, setuid},
-};
-use rustix::thread::{
-    CapabilitySet, capabilities, remove_capability_from_bounding_set, set_capabilities,
+use nix::{sys::signal, unistd};
+use rustix::{
+    process::{Pid, Signal, chdir, chroot, kill_process_group},
+    thread::{
+        CapabilitySet, capabilities, remove_capability_from_bounding_set, set_capabilities,
+        set_thread_gid, set_thread_groups, set_thread_uid,
+    },
 };
 
-use crate::{
-    conversion::{to_i32, to_usize},
-    identity::Identity,
-    platform,
-};
+use crate::{conversion::to_usize, identity::Identity, platform};
 
 // Kills every process but PID 1 and the caller, which kill(-1) excludes. The
-// PID-1 guard in main keeps this from ever running on a host.
+// PID-1 guard in main keeps this from ever running on a host. rustix has no
+// call that signals every process.
 pub(crate) fn kill_all() {
-    let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
+    let _ = signal::kill(unistd::Pid::from_raw(-1), signal::Signal::SIGKILL);
 }
 
 pub(crate) fn to_signal(number: i32) -> Result<Signal> {
-    Signal::try_from(number).map_err(|_| Error::invalid(format!("unknown signal {number}")))
-}
-
-pub(crate) fn child_pid(child: &Child) -> Result<Pid> {
-    Ok(Pid::from_raw(to_i32(child.id(), "child PID")?))
+    Signal::from_named_raw(number).ok_or_else(|| Error::invalid(format!("unknown signal {number}")))
 }
 
 const CAPTURE_BUFFER_BYTES: usize = 4096;
@@ -235,7 +229,7 @@ pub(crate) struct Confinement {
 impl Confinement {
     pub(crate) fn create(context: &LaunchContext) -> Result<Self> {
         let host = platform::current() == Platform::Host;
-        if host && (!context.identity.uid.is_root() || context.identity.gid.as_raw() != 0) {
+        if host && (!context.identity.uid.is_root() || !context.identity.gid.is_root()) {
             return Err(Error::invalid(
                 "the host runtime maps only root into its namespace; run the process as user 0",
             ));
@@ -246,8 +240,9 @@ impl Confinement {
             identity: context.identity.clone(),
             switch: !host,
             drop_admin: platform::current() == Platform::Gvisor,
-            directory: CString::new(context.settings.working_directory.as_str())
-                .map_err(|_| Error::invalid("working directory contains NUL"))?,
+            directory: CString::new(context.settings.working_directory.as_str()).map_err(
+                |error| Error::invalid("working directory contains NUL").with_source(error),
+            )?,
         })
     }
 
@@ -266,9 +261,11 @@ impl Confinement {
         chroot(self.root)?;
         chdir(c"/")?;
         if self.switch {
-            setgroups(&self.identity.groups)?;
-            setgid(self.identity.gid)?;
-            setuid(self.identity.uid)?;
+            // The forked child has one thread, so its credentials are the
+            // process's.
+            set_thread_groups(&self.identity.groups)?;
+            set_thread_gid(self.identity.gid)?;
+            set_thread_uid(self.identity.uid)?;
         }
 
         chdir(self.directory.as_c_str())?;
@@ -309,7 +306,7 @@ pub(crate) fn spawn(
     }
 
     let mut child = command.spawn()?;
-    let pid = child_pid(&child)?;
+    let pid = Pid::from_child(&child);
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
         return Err(Error::internal("missing child output pipes"));
     };
@@ -319,7 +316,7 @@ pub(crate) fn spawn(
     let captured = capture(stdout, false, Arc::clone(&output), logs.clone())
         .and_then(|()| capture(stderr, true, Arc::clone(&output), logs));
     if let Err(error) = captured {
-        let _ = killpg(pid, Signal::SIGKILL);
+        let _ = kill_process_group(pid, Signal::KILL);
         return Err(error.into());
     }
     Ok(Process {

@@ -15,7 +15,7 @@ use capsid_protocol::{
     volume,
     workspace::{self, Mount},
 };
-use nix::sys::signal::Signal;
+use rustix::process::Signal;
 
 use crate::{
     agent::{
@@ -645,7 +645,7 @@ impl Agent {
             }
             MainProcess::Starting { init, .. } => {
                 init.kill();
-                self.sidecars.stop(Signal::SIGKILL);
+                self.sidecars.stop(Signal::KILL);
                 self.main = MainProcess::Ready;
                 self.exit = Exit::Acknowledged;
             }

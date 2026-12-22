@@ -23,15 +23,19 @@ mod volumes;
 mod wakefulness;
 mod workspaces;
 
-use std::{process::ExitCode, sync::Arc, thread};
+use std::{
+    process::{self, ExitCode},
+    sync::Arc,
+    thread,
+};
 
 use capsid_core::ErrorReport;
 use capsid_guest::{Error, Result, boot, transport::Transport};
 use capsid_protocol::boot::{Network, Platform};
 use clap::{Parser, Subcommand};
-use nix::{
-    sys::resource::{Resource, getrlimit, setrlimit},
-    unistd::{getpid, sync},
+use rustix::{
+    fs::sync,
+    process::{Resource, getrlimit, setrlimit},
 };
 
 use crate::{
@@ -62,7 +66,7 @@ enum Mode {
 }
 
 fn run() -> Result<()> {
-    if getpid().as_raw() != 1 {
+    if process::id() != 1 {
         return Err(Error::invalid(
             "capsid-agent must run as PID 1 inside the guest",
         ));
@@ -105,8 +109,9 @@ fn hold() -> ! {
 // Each stream that the agent carries holds several descriptors, and the kernel
 // starts PID 1 with a soft limit too low for the streams it admits.
 fn raise_file_limit() -> Result<()> {
-    let (_, hard) = getrlimit(Resource::RLIMIT_NOFILE)?;
-    setrlimit(Resource::RLIMIT_NOFILE, hard, hard)?;
+    let mut limit = getrlimit(Resource::Nofile);
+    limit.current = limit.maximum;
+    setrlimit(Resource::Nofile, limit)?;
     Ok(())
 }
 

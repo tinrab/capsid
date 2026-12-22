@@ -12,10 +12,7 @@ use capsid_protocol::{
     check::{CheckResult, Status},
 };
 use capsid_relay::StopFlag;
-use nix::{
-    sys::signal::{Signal, killpg},
-    unistd::Pid,
-};
+use rustix::process::{Pid, Signal, kill_process_group};
 
 use crate::{
     identity::ApplicationRoot,
@@ -297,7 +294,7 @@ impl CommandCheck {
         if let Some(running) = &mut self.running {
             if !running.timed_out && now >= running.deadline {
                 running.timed_out = true;
-                let _ = killpg(running.process.pid, Signal::SIGKILL);
+                let _ = kill_process_group(running.process.pid, Signal::KILL);
                 self.observe(CheckResult::Timeout);
             }
             return;

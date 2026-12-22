@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use capsid_guest::Error;
-use nix::unistd::{Gid, Uid};
+use rustix::process::{Gid, Uid};
 
 use super::*;
 use crate::identity::Identity;
@@ -52,7 +52,7 @@ struct Spawner {
 impl Spawner {
     fn spawn(&mut self, name: &str) -> Process {
         self.next += 1;
-        let pid = Pid::from_raw(PID_MAX + self.next);
+        let pid = Pid::from_raw(PID_MAX + self.next).unwrap_or(Pid::INIT);
         self.started.push((name.to_owned(), pid));
         Process::tracked(pid)
     }
@@ -62,7 +62,7 @@ impl Spawner {
             .iter()
             .rev()
             .find(|(started, _)| started == name)
-            .map_or(Pid::from_raw(0), |(_, pid)| *pid)
+            .map_or(Pid::INIT, |(_, pid)| *pid)
     }
 }
 
@@ -151,7 +151,7 @@ fn test_sidecars_start_again_with_a_growing_backoff_until_the_attempt_stops() ->
     // Once the attempt stops, an exit is final.
     at += FIRST_BACKOFF;
     sidecars.tick(at, |_, _| true, |spec, _| Ok(spawner.spawn(&spec.name)));
-    sidecars.stop(Signal::SIGTERM);
+    sidecars.stop(Signal::TERM);
     assert!(sidecars.exited(spawner.pid("proxy"), ExitOutcome::Signal(15)));
     let restarts = sidecars.tick(at + MAX_BACKOFF, |_, _| true, |_, _| unreachable!());
     assert!(restarts.is_empty());

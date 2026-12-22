@@ -17,7 +17,7 @@ use capsid_protocol::{
     guest::{LOOPBACK, MAX_CONNECTIONS, SOCKET},
     ports,
 };
-use nix::mount::{MsFlags, mount};
+use rustix::mount::{MountFlags, mount};
 
 use crate::{
     connections::{Connections, Entered},
@@ -47,12 +47,12 @@ pub(crate) fn start(transport: &Transport, wakefulness: &Arc<Wakefulness>) -> Re
     // mounts this tmpfs itself.
     if platform::current() == Platform::Vm {
         mount(
-            Some("tmpfs"),
+            "tmpfs",
             directory,
-            Some("tmpfs"),
-            MsFlags::MS_NODEV | MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC,
+            "tmpfs",
+            MountFlags::NODEV | MountFlags::NOSUID | MountFlags::NOEXEC,
             // Sockets, identity files, and up to 16 secret files of 64 KiB.
-            Some("mode=0755,size=2m"),
+            c"mode=0755,size=2m",
         )?;
     }
 

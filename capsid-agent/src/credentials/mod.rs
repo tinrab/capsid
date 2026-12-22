@@ -5,7 +5,7 @@ mod secrets;
 use std::{
     fs::{self, DirBuilder, File},
     io::{Read, Write},
-    os::unix::fs::{DirBuilderExt, PermissionsExt, fchown},
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
     str,
     time::Duration,
@@ -14,7 +14,7 @@ use std::{
 use capsid_core::{Category, files, len_u64};
 use capsid_guest::{Error, Result, transport::Transport};
 use capsid_protocol::{guest::PATH_PREFIX, ports};
-use rustix::fs::{Mode, OFlags, open, openat};
+use rustix::fs::{Mode, OFlags, fchown, open, openat};
 use serde::{Serialize, de::DeserializeOwned};
 
 pub(crate) use self::{issued::Issued, renewal::Renewal, secrets::Secrets};
@@ -58,7 +58,7 @@ fn open_directory(directory: &Path) -> Result<File> {
 }
 
 fn chown(file: &File, owner: &Identity) -> Result<()> {
-    fchown(file, Some(owner.uid.as_raw()), Some(owner.gid.as_raw()))?;
+    fchown(file, Some(owner.uid), Some(owner.gid))?;
     Ok(())
 }
 

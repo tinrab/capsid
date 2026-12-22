@@ -10,7 +10,7 @@ use capsid_guest::{Error, Result, boot};
 use capsid_protocol::boot::{
     BOOT_FILE, BootConfig, CONTAINER_CHANNEL, CONTAINER_DATA, CONTAINER_UPPER, Platform,
 };
-use nix::sys::reboot::{RebootMode, reboot};
+use rustix::system::{RebootCommand, reboot};
 
 // Agent state on the private disk, outside the application's view.
 pub(crate) const COPY_STATE: &str = ".capsid-copy";
@@ -40,9 +40,10 @@ pub(crate) fn boot() -> Result<BootConfig> {
             config
         }
     };
-    PLATFORM
-        .set(config.platform)
-        .map_err(|_| Error::conflict("boot configuration was already loaded"))?;
+    if PLATFORM.set(config.platform).is_err() {
+        return Err(Error::internal("boot configuration was already loaded"));
+    }
+
     Ok(config)
 }
 
@@ -80,7 +81,7 @@ pub(crate) fn application_root_c() -> &'static CStr {
 
 pub(crate) fn shutdown() -> Result<()> {
     match current() {
-        Platform::Vm => reboot(RebootMode::RB_AUTOBOOT).map(|_| ())?,
+        Platform::Vm => reboot(RebootCommand::Restart)?,
         Platform::Container | Platform::Gvisor | Platform::Host => {}
     }
     Ok(())
