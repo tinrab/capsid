@@ -9,7 +9,6 @@ use std::{
 };
 
 use capsid_controller::Context;
-use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
@@ -63,15 +62,16 @@ impl Controller {
         self.histories.retain(|id, _| scaled(*id));
         commits.loads().retain_statuses(scaled);
         for control in &controls {
-            if let Err(error) = self.scale(
+            let scaled = self.scale(
                 context.root,
                 context.store,
                 control,
                 context.wall,
                 context.now,
-            ) {
-                diagnostic::error!("service autoscaling: {}", error.report());
-            }
+            );
+            context
+                .failures
+                .isolate("autoscaling of workload", control.workload, scaled)?;
         }
         Ok(())
     }

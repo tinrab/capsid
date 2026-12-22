@@ -1,6 +1,5 @@
 pub mod autoscale;
 mod controller;
-mod conversion;
 pub mod functions;
 pub mod pool;
 mod private_calls;

@@ -1,5 +1,4 @@
 use capsid_controller::Context;
-use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::Result;
 use capsid_model::{
     Instance,
@@ -14,9 +13,10 @@ use crate::publishers::{self, publishes};
 // or in a private network.
 pub fn poll(context: &mut Context<'_>) -> Result<()> {
     for instance in context.store.list_asleep()? {
-        if let Err(error) = wake_for_callers(context, &instance) {
-            diagnostic::error!("waking {}: {}", instance.id, error.report());
-        }
+        let woken = wake_for_callers(context, &instance);
+        context
+            .failures
+            .isolate("wake of instance", instance.id, woken)?;
     }
     Ok(())
 }

@@ -74,6 +74,7 @@ fn settle(context: &mut Context<'_>, record: &Checkpoint) -> Result<()> {
         | State::Failed { .. }
         | State::Deleted => {}
     }
+
     if next != *record {
         context.store.observe_checkpoint(&next)?;
     }

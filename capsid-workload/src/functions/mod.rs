@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 
 use capsid_authority::Changed;
 use capsid_controller::Context;
-use capsid_core::{ErrorReport as _, diagnostic};
 use capsid_error::Result;
 use capsid_model::{
     DesiredState, FunctionId, Instance, ObservedState, ProjectId,
@@ -13,6 +12,7 @@ use capsid_model::{
     run::State as RunState,
     time::{RetryPolicy, UnixMillis},
 };
+use capsid_protocol::reason;
 use capsid_store::{ControllerStore, Interruption};
 
 pub use self::{
@@ -28,9 +28,10 @@ const START_BACKOFF: RetryPolicy = RetryPolicy {
 
 pub fn poll(context: &mut Context<'_>, due: &Changed<FunctionId>) -> Result<()> {
     for function in in_turns(context.store.functions_due(due)?) {
-        if let Err(error) = poll_function(context, &function) {
-            diagnostic::error!("function {}: {}", function.name, error.report());
-        }
+        let advanced = poll_function(context, &function);
+        context
+            .failures
+            .isolate("function", function.id, advanced)?;
     }
     Ok(())
 }
@@ -193,12 +194,8 @@ fn begin(context: &mut Context<'_>, runner: &Runner) -> Result<()> {
         Ok(()) => Ok(()),
         // The queue of runs has room again soon.
         Err(error) if error.is_busy() => Ok(()),
-        Err(error) => fail(
-            context.store,
-            runner,
-            &error.report().to_string(),
-            context.wall,
-        ),
+        Err(error) if error.is_infrastructure() => Err(error.into()),
+        Err(error) => fail(context.store, runner, &reason::of(&error), context.wall),
     }
 }
 

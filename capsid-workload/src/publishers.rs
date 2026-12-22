@@ -8,7 +8,6 @@ use std::{
 use capsid_authority::{Changed, Commits, Order};
 use capsid_cluster_registry::placement::worker_inventory;
 use capsid_controller::Context;
-use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
@@ -24,7 +23,7 @@ use capsid_store::ControllerStore;
 use capsid_task::{Invocation, Placement, Task, spawn_helper};
 use rustix::process;
 
-const RETRY_INTERVAL: Duration = Duration::from_secs(1);
+const RETRY_DELAY: Duration = Duration::from_secs(1);
 
 // Reconciles each workload's declared publications with a publisher process and its route.
 pub struct Publishers {
@@ -66,9 +65,10 @@ impl Publishers {
                 continue;
             }
 
-            if let Err(error) = self.publish(context.store, &workload, &revision) {
-                diagnostic::error!("service publisher {}: {}", workload.id, error.report());
-            }
+            let published = self.publish(context.store, &workload, &revision);
+            context
+                .failures
+                .isolate("publisher of workload", workload.id, published)?;
         }
         Ok(())
     }
@@ -164,7 +164,7 @@ impl Publishers {
             || self
                 .retries
                 .get(&workload)
-                .is_some_and(|last| last.elapsed() < RETRY_INTERVAL)
+                .is_some_and(|last| last.elapsed() < RETRY_DELAY)
         {
             return Ok(());
         }

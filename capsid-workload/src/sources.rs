@@ -4,7 +4,7 @@ use capsid_controller::Context;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_model::{
-    InstanceSpec, Name, NamedCreation, RequestId, Valid, VolumeMountRequest,
+    InstanceSpec, Name, NamedCreation, RequestId, VolumeMountRequest,
     api::Creation,
     checkpoint::{Checkpoint, State},
     image::PreparedRecord,
@@ -261,8 +261,7 @@ fn seeded(
             .iter()
             .find(|(_, claim)| claim.path == mount.target)
             .ok_or_else(|| Error::conflict("the seed's volumes are not the workload's claims"))?;
-        let backups = claim.backups.clone().map(Valid::create).transpose()?;
-        owners.push((owner.clone(), backups.map(Valid::into_inner)));
+        owners.push((owner.clone(), claim.backups.clone()));
     }
 
     let mut instance = instance.fork(record.id).claimed(owners);

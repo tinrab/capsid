@@ -6,7 +6,7 @@ use std::{
 use capsid_model::autoscale::{Direction, Policy};
 
 // How much the count may change, measured from where it was this long ago.
-const PERIOD: Duration = Duration::from_secs(15);
+const RATE_INTERVAL: Duration = Duration::from_secs(15);
 
 const MIN_RISE: u16 = 4;
 
@@ -99,7 +99,7 @@ impl History {
             self.counts.push_back((now, count));
         }
 
-        trim(&mut self.counts, now, PERIOD);
+        trim(&mut self.counts, now, RATE_INTERVAL);
         if demand.complete {
             self.complete_since.get_or_insert(now);
         } else {
@@ -188,7 +188,7 @@ fn trim(entries: &mut VecDeque<(Instant, u16)>, now: Instant, window: Duration) 
 mod tests {
     use super::*;
 
-    const TICK: Duration = Duration::from_secs(1);
+    const TICK_INTERVAL: Duration = Duration::from_secs(1);
 
     fn policy(min_replicas: u16, max_replicas: u16) -> Policy {
         Policy {
@@ -236,7 +236,7 @@ mod tests {
                     counts.push(count);
                 }
 
-                self.now += TICK;
+                self.now += TICK_INTERVAL;
             }
             counts
         }
