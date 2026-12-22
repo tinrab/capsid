@@ -1,7 +1,9 @@
 use std::io;
 
 use capsid_core::{Category, sync, testing::Result};
-use capsid_model::{AgentId, AgentTag, NodeId, ObservedState, PendingReason, worker::CleanupState};
+use capsid_model::{
+    AgentId, AgentTag, NodeId, ObservedState, PendingReason, time::BootId, worker::CleanupState,
+};
 
 use super::*;
 
@@ -67,7 +69,7 @@ impl Fixture {
             proof: Termination {
                 instance: self.owner.instance,
                 attempt: self.owner.attempt,
-                host_boot_id: "fixture".into(),
+                host_boot_id: BootId::new(),
                 supervisor: None,
                 cleanup: CleanupState::TerminationConfirmed,
             },
@@ -194,7 +196,7 @@ fn test_termination_cancels_inflight_launches_without_cancelling_a_newer_attempt
     let proof = WorkerRecord {
         instance: fixture.owner.instance,
         attempt: fixture.owner.attempt,
-        host_boot_id: "fixture".into(),
+        host_boot_id: BootId::new(),
         supervisor: None,
         observed: ObservedState::Stopped { outcome: None },
         cleanup: CleanupState::TerminationConfirmed,
@@ -240,7 +242,7 @@ fn test_termination_discards_ready_launch_replies_and_retry_backoff_even_without
     let mut proof = WorkerRecord {
         instance: fixture.owner.instance,
         attempt: fixture.owner.attempt,
-        host_boot_id: "fixture".into(),
+        host_boot_id: BootId::new(),
         supervisor: None,
         observed: ObservedState::Stopped { outcome: None },
         cleanup: CleanupState::Pending,

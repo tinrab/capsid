@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use capsid_core::{
-    is_default, named_enum, one,
-    units::{DAY_MS, MINUTE_MS},
+    is_default, named_enum, one, range,
+    units::{DAY_MS, HOUR_MS, MINUTE_MS},
 };
 use capsid_protocol::{ContentDigest, Probe, claim::Settings};
 use serde::{Deserialize, Serialize};
@@ -11,6 +11,7 @@ use crate::{
     AttemptId, EgressPolicy, Instance, InstanceId, InstanceSpec, Launch, LeaseId, Name, NodeId,
     PoolId, ProjectId, PullPolicy, RequestId, Resources, RunSpec, Runtime, Validate,
     access::Principal,
+    ca,
     cluster::Labels,
     dataset,
     error::{Error, Result},
@@ -43,6 +44,10 @@ pub const MAX_BUFFER_PERCENT: u16 = 1000;
 
 pub const MAX_LEASE_MS: u64 = DAY_MS;
 
+const MIN_READY_TIMEOUT_MS: u64 = 100;
+
+const MAX_READY_TIMEOUT_MS: u64 = 5 * MINUTE_MS;
+
 // Consecutive member failures after which replenishment waits for a resume.
 pub const MAX_REPLENISH_FAILURES: u32 = 5;
 
@@ -51,15 +56,15 @@ fn default_max_total() -> u16 {
 }
 
 fn default_lease_ms() -> u64 {
-    900_000
+    15 * MINUTE_MS
 }
 
 fn default_max_lease_ms() -> u64 {
-    3_600_000
+    HOUR_MS
 }
 
 fn default_ready_timeout_ms() -> u64 {
-    60_000
+    MINUTE_MS
 }
 
 named_enum! {
@@ -139,22 +144,24 @@ pub struct Spec {
 
 impl Validate for Spec {
     fn validate(&self) -> Result<()> {
-        if self.max_total == 0
-            || self.max_total > MAX_MEMBERS
-            || self.ready > self.max_total
-            || self
-                .ready_max
-                .is_some_and(|max| !(self.ready..=self.max_total).contains(&max))
-            || self.buffer_percent > MAX_BUFFER_PERCENT
-            || self.lease_ms == 0
-            || self.lease_ms > self.max_lease_ms
-            || self.max_lease_ms > MAX_LEASE_MS
-            || !(100..=300_000).contains(&self.ready_timeout_ms)
-        {
-            return Err(Error::invalid(format!(
-                "pool requires ready <= ready_max <= max_total, max_total 1..{MAX_MEMBERS}, buffer_percent 0..{MAX_BUFFER_PERCENT}, 0 < lease_ms <= max_lease_ms <= {MAX_LEASE_MS}, and ready_timeout_ms 100..300000"
-            )));
+        range::check("max_total", self.max_total, 1..=MAX_MEMBERS)?;
+        range::check("ready", self.ready, 0..=self.max_total)?;
+        if let Some(max) = self.ready_max {
+            range::check("ready_max", max, self.ready..=self.max_total)?;
         }
+
+        range::check(
+            "buffer_percent",
+            self.buffer_percent,
+            0..=MAX_BUFFER_PERCENT,
+        )?;
+        range::check("max_lease_ms", self.max_lease_ms, 1..=MAX_LEASE_MS)?;
+        range::check("lease_ms", self.lease_ms, 1..=self.max_lease_ms)?;
+        range::check(
+            "ready_timeout_ms",
+            self.ready_timeout_ms,
+            MIN_READY_TIMEOUT_MS..=MAX_READY_TIMEOUT_MS,
+        )?;
 
         if self.datasets.iter().any(dataset::Mount::writes) {
             return Err(Error::invalid(

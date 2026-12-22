@@ -1,3 +1,4 @@
+use capsid_core::named_enum;
 use capsid_protocol::{ContentDigest, copy, reason};
 use serde::{Deserialize, Serialize};
 
@@ -24,13 +25,13 @@ pub struct Request {
     pub now: UnixMillis,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Desired {
-    Open,
-
-    Closed,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum Desired {
+        Open = "open",
+        Closed = "closed",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,4 +1,7 @@
-use capsid_core::{named_enum, one, range, units::DAY_MS};
+use capsid_core::{
+    is_default, named_enum, one, range,
+    units::{DAY_MS, MINUTE_MS, SECOND_MS},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -9,7 +12,13 @@ use crate::{
     workload::MAX_REPLICAS,
 };
 
-const MAX_MIN_HEALTHY_MS: u64 = 600_000;
+const MIN_READY_TIMEOUT_MS: u64 = 100;
+
+const MAX_READY_TIMEOUT_MS: u64 = 10 * MINUTE_MS;
+
+const MAX_DRAIN_TIMEOUT_MS: u64 = 5 * MINUTE_MS;
+
+const MAX_MIN_HEALTHY_MS: u64 = 10 * MINUTE_MS;
 
 const MAX_PROGRESS_DEADLINE_MS: u64 = DAY_MS;
 
@@ -21,14 +30,14 @@ pub struct Migration {
     pub request_id: RequestId,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum UpdateStrategy {
-    #[default]
-    Rolling,
-
-    StopBeforeStart,
+named_enum! {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum UpdateStrategy {
+        #[default]
+        Rolling = "rolling",
+        StopBeforeStart = "stop_before_start",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,8 +76,8 @@ impl Default for UpdateSettings {
     fn default() -> Self {
         Self {
             strategy: UpdateStrategy::Rolling,
-            ready_timeout_ms: 60_000,
-            drain_timeout_ms: 5_000,
+            ready_timeout_ms: MINUTE_MS,
+            drain_timeout_ms: 5 * SECOND_MS,
             max_parallel: 1,
             canary: 0,
             canary_traffic: None,
@@ -82,24 +91,26 @@ impl Default for UpdateSettings {
 impl Validate for UpdateSettings {
     fn validate(&self) -> Result<()> {
         range::check(
-            "update ready_timeout_ms",
+            "ready_timeout_ms",
             self.ready_timeout_ms,
-            100..=600_000,
+            MIN_READY_TIMEOUT_MS..=MAX_READY_TIMEOUT_MS,
         )?;
         range::check(
-            "update drain_timeout_ms",
+            "drain_timeout_ms",
             self.drain_timeout_ms,
-            0..=300_000,
+            0..=MAX_DRAIN_TIMEOUT_MS,
         )?;
-        range::check("update max_parallel", self.max_parallel, 1..=MAX_REPLICAS)?;
-        range::check("update canary", self.canary, 0..=MAX_REPLICAS)?;
+        range::check("max_parallel", self.max_parallel, 1..=MAX_REPLICAS)?;
+        range::check("canary", self.canary, 0..=MAX_REPLICAS)?;
 
         if let Some(percent) = self.canary_traffic
             && (self.canary == 0 || !SPLIT_PERCENT.contains(&percent))
         {
-            return Err(Error::invalid(
-                "update canary_traffic must be 1..99 and needs canary above 0",
-            ));
+            return Err(Error::invalid(format!(
+                "canary_traffic must be between {} and {}, and needs canary above 0",
+                SPLIT_PERCENT.start(),
+                SPLIT_PERCENT.end()
+            )));
         }
 
         if self.strategy == UpdateStrategy::StopBeforeStart && self.max_parallel > 1 {
@@ -108,18 +119,18 @@ impl Validate for UpdateSettings {
             ));
         }
 
-        if self.min_healthy_ms > MAX_MIN_HEALTHY_MS {
-            return Err(Error::invalid(format!(
-                "update min_healthy_ms must be at most {MAX_MIN_HEALTHY_MS}"
-            )));
-        }
+        range::check(
+            "min_healthy_ms",
+            self.min_healthy_ms,
+            0..=MAX_MIN_HEALTHY_MS,
+        )?;
 
         let floor = self.ready_timeout_ms + self.min_healthy_ms;
         if self.progress_deadline_ms != 0
             && !(floor..=MAX_PROGRESS_DEADLINE_MS).contains(&self.progress_deadline_ms)
         {
             return Err(Error::invalid(format!(
-                "update progress_deadline_ms must be 0 or {floor}..{MAX_PROGRESS_DEADLINE_MS}, at least the ready timeout plus min_healthy_ms"
+                "progress_deadline_ms must be 0, or between {floor}, which is ready_timeout_ms plus min_healthy_ms, and {MAX_PROGRESS_DEADLINE_MS}"
             )));
         }
         Ok(())
@@ -145,7 +156,7 @@ pub struct UpdateStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline: Option<UnixMillis>,
 
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub promoted: bool,
 
     // The percentage of traffic the canaries take until promotion.

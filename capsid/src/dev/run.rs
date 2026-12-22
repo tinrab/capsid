@@ -17,7 +17,7 @@ use capsid_model::{
     dataset::{Entry, Inspection as DatasetInspection, Mount, Selected, Version},
     gpu,
     job::{
-        RetryPolicy, Settings, State as JobState,
+        Retry, Settings, State as JobState,
         group::{
             CreateRequest, Inspection, MAX_CONCURRENCY, MAX_MEMBERS, Member, Progress,
             Spec as GroupSpec, SubmitRequest,
@@ -511,9 +511,9 @@ async fn fan_out(
             .insert("CAPSID_COUNT".to_owned(), count.clone());
         let settings = Settings {
             retry: if args.retries > 0 {
-                RetryPolicy::OnFailure
+                Retry::OnFailure
             } else {
-                RetryPolicy::Never
+                Retry::Never
             },
             max_attempts: args.retries.saturating_add(1),
             ..Settings::default()

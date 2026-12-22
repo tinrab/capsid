@@ -14,7 +14,7 @@ use capsid_model::{
     profile::{Ceiling, LimitsUpdate, PolicyUpdate, ProfileUpdate},
     project::{CreateRequest, EgressMode, PortRange},
     testing::gpu,
-    time::UnixMillis,
+    time::{BootId, UnixMillis},
 };
 use capsid_placement::{
     Candidate,
@@ -93,7 +93,7 @@ fn worker(labels: &[(&str, &str)]) -> Result<Candidate> {
             capabilities: [Capability::Volumes, Capability::Execution].into(),
             id: node,
             execution_error: None,
-            boot_id: "test".into(),
+            boot_id: BootId::new(),
             architecture: "x86_64".into(),
             operating_system: "linux".into(),
             runtimes: BTreeSet::from([Runtime::Firecracker]),

@@ -1,4 +1,4 @@
-use capsid_core::is_default;
+use capsid_core::{is_default, named_enum};
 use croner::{
     Cron,
     parser::{CronParser, Seconds},
@@ -8,25 +8,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::{error::Result, time::UnixMillis};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Concurrency {
-    #[default]
-    Skip,
-
-    Queue,
-
-    Replace,
-}
-
-impl Concurrency {
-    #[expect(
-        clippy::trivially_copy_pass_by_ref,
-        reason = "serde's `skip_serializing_if` passes the field by reference"
-    )]
-    pub(crate) fn is_skip(&self) -> bool {
-        *self == Self::Skip
+named_enum! {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum Concurrency {
+        #[default]
+        Skip = "skip",
+        Queue = "queue",
+        Replace = "replace",
     }
 }
 

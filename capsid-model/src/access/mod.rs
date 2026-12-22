@@ -1,6 +1,6 @@
 use std::{fmt, str::FromStr};
 
-use capsid_core::{is_default, named_enum, units::DAY_MS};
+use capsid_core::{is_default, named_enum, range, units::DAY_MS};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -729,13 +729,8 @@ pub struct GrantRequest {
 impl Validate for GrantRequest {
     fn validate(&self) -> Result<()> {
         NAME.validate(&self.role)?;
-        if self
-            .ttl_ms
-            .is_some_and(|ttl| ttl == 0 || ttl > MAX_TOKEN_TTL_MS)
-        {
-            return Err(Error::invalid(
-                "a grant lives between 1 millisecond and 365 days",
-            ));
+        if let Some(ttl) = self.ttl_ms {
+            range::check("ttl_ms", ttl, 1..=MAX_TOKEN_TTL_MS)?;
         }
         Ok(())
     }
@@ -801,16 +796,17 @@ impl fmt::Debug for Bearer {
 
 impl Bearer {
     pub fn parse(value: &str) -> Result<Self> {
+        // The answer never says what is wrong with a bearer.
         let invalid = || Error::denied("invalid or expired token");
         if let Some(rest) = value.strip_prefix(SESSION_PREFIX) {
             let (id, secret) = parts(rest).ok_or_else(invalid)?;
-            let id = id.parse::<SessionId>().map_err(|_| invalid())?;
+            let id = id.parse().ok().ok_or_else(invalid)?;
             return Ok(Self::Session { id, secret });
         }
 
         let rest = value.strip_prefix(TOKEN_PREFIX).ok_or_else(invalid)?;
         let (id, secret) = parts(rest).ok_or_else(invalid)?;
-        let id = id.parse::<TokenId>().map_err(|_| invalid())?;
+        let id = id.parse().ok().ok_or_else(invalid)?;
         Ok(Self::Token { id, secret })
     }
 
@@ -891,13 +887,8 @@ pub struct CreateTokenRequest {
 impl Validate for CreateTokenRequest {
     fn validate(&self) -> Result<()> {
         NAME.validate(&self.name)?;
-        if self.ttl_ms == 0 || self.ttl_ms > MAX_TOKEN_TTL_MS {
-            return Err(Error::invalid(
-                "a token lives between 1 millisecond and 365 days",
-            ));
-        }
-
         NAME.validate(&self.role)?;
+        range::check("ttl_ms", self.ttl_ms, 1..=MAX_TOKEN_TTL_MS)?;
         Ok(())
     }
 }

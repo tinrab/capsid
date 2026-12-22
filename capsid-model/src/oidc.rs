@@ -1,8 +1,8 @@
 use std::fmt;
 
 use capsid_core::{
-    Category, is_default, len_u64,
-    units::{DAY_MS, HOUR_MS, KIB, MINUTE_MS},
+    Category, is_default, len_u64, range,
+    units::{DAY_MS, HOUR_MS, KIB, MINUTE_MS, bytes_usize},
 };
 use serde::{Deserialize, Serialize};
 
@@ -39,7 +39,7 @@ const MAX_FIELD_BYTES: usize = 256;
 
 const MAX_URL_BYTES: usize = 2048;
 
-const MAX_SECRET_BYTES: usize = 1024;
+const MAX_SECRET_BYTES: usize = bytes_usize(KIB);
 
 const MAX_ROOTS_BYTES: u64 = 64 * KIB;
 
@@ -328,12 +328,12 @@ fn validate_settings(
         )));
     }
 
-    if session_ttl_ms.is_some_and(|ttl| !(MIN_SESSION_TTL_MS..=MAX_SESSION_TTL_MS).contains(&ttl)) {
-        return Err(Error::invalid(format!(
-            "a session lives between {} minutes and {} days",
-            MIN_SESSION_TTL_MS / MINUTE_MS,
-            MAX_SESSION_TTL_MS / DAY_MS
-        )));
+    if let Some(ttl) = session_ttl_ms {
+        range::check(
+            "session_ttl_ms",
+            ttl,
+            MIN_SESSION_TTL_MS..=MAX_SESSION_TTL_MS,
+        )?;
     }
     Ok(())
 }

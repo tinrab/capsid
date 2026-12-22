@@ -10,7 +10,7 @@ use capsid_model::{
     AttemptId, Instance, Selector,
     api::{FsOperation, FsReply, FsRequest, route},
 };
-use capsid_protocol::fs::{Entry, Kind, MAX_DATA_BYTES};
+use capsid_protocol::fs::{Entry, MAX_DATA_BYTES};
 use clap::{Args, Subcommand};
 use serde::Serialize;
 
@@ -257,7 +257,7 @@ pub(crate) async fn run(args: FsArgs, client: &Client, output: Output) -> Result
                 table.row(format_args!(
                     "{}\t{}\t{}\t{:o}\t{}:{}",
                     entry.name,
-                    kind(entry.kind),
+                    entry.kind.as_str(),
                     entry.size,
                     entry.mode,
                     entry.uid,
@@ -390,15 +390,6 @@ async fn write(files: &Files<'_>, path: &str, append: bool) -> Result<u64> {
 fn done(reply: &FsReply, path: &str, output: Output) -> Result<()> {
     output.show(reply, |out| writeln!(out, "{path}"))?;
     Ok(())
-}
-
-fn kind(kind: Kind) -> &'static str {
-    match kind {
-        Kind::File => "file",
-        Kind::Directory => "directory",
-        Kind::Symlink => "symlink",
-        Kind::Other => "other",
-    }
 }
 
 fn unexpected(reply: &FsReply) -> Error {

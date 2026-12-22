@@ -1,5 +1,6 @@
 use std::str::FromStr;
 
+use capsid_core::units::MIB;
 use capsid_protocol::{ContentDigest, copy, path};
 use serde::{Deserialize, Serialize};
 
@@ -11,7 +12,7 @@ use crate::{
 pub const MAX_BUNDLES: usize = 4;
 
 // Bundles carry code; data belongs in volumes.
-pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_BYTES: u64 = 64 * MIB;
 
 pub const MAX_ENTRIES: usize = copy::MAX_ENTRIES;
 

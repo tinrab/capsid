@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, str::FromStr};
 
 use capsid_core::{
-    len_u64, named_enum,
+    len_u64, named_enum, range,
     units::{DAY_MS, HOUR_MS, KIB, MINUTE_MS, SECOND_MS},
 };
 use capsid_protocol::identity::Delivery;
@@ -36,9 +36,10 @@ const MIN_LIFETIME_MS: u64 = 10 * MINUTE_MS;
 const MIN_MAX_LIFETIME_MS: u64 = HOUR_MS;
 
 named_enum! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Kind {
+        #[default]
         Tls = "tls",
         Ssh = "ssh",
     }
@@ -130,19 +131,12 @@ fn permits(domains: &[String], name: &str) -> bool {
 }
 
 fn validate_lifetimes(kind: Kind, default_ms: u64, max_ms: u64) -> Result<()> {
-    let highest = kind.lifetimes().highest_ms;
-    if !(MIN_MAX_LIFETIME_MS..=highest).contains(&max_ms) {
-        return Err(Error::invalid(format!(
-            "a {kind} authority's maximum lifetime is from an hour to {} hours",
-            highest / HOUR_MS
-        )));
-    }
-
-    if !(MIN_LIFETIME_MS..=max_ms).contains(&default_ms) {
-        return Err(Error::invalid(
-            "an authority's default lifetime is from 10 minutes to its maximum",
-        ));
-    }
+    range::check(
+        "max_lifetime_ms",
+        max_ms,
+        MIN_MAX_LIFETIME_MS..=kind.lifetimes().highest_ms,
+    )?;
+    range::check("default_lifetime_ms", default_ms, MIN_LIFETIME_MS..=max_ms)?;
     Ok(())
 }
 
@@ -152,7 +146,7 @@ fn validate_lifetimes(kind: Kind, default_ms: u64, max_ms: u64) -> Result<()> {
 pub struct AuthoritySpec {
     pub name: Name,
 
-    #[serde(default = "tls")]
+    #[serde(default)]
     pub kind: Kind,
 
     // The names the root may certify, fixed in its name constraints; for
@@ -169,10 +163,6 @@ pub struct AuthoritySpec {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_lifetime_ms: Option<u64>,
-}
-
-fn tls() -> Kind {
-    Kind::Tls
 }
 
 impl Validate for AuthoritySpec {
@@ -231,9 +221,9 @@ fn validate_principals(principals: &[String]) -> Result<()> {
                 .chars()
                 .any(|char| char.is_whitespace() || char.is_control() || char == ',')
         {
-            return Err(Error::invalid(
-                "a principal is 1 to 64 bytes without spaces or commas",
-            ));
+            return Err(Error::invalid(format!(
+                "a principal is 1 to {MAX_PRINCIPAL_BYTES} bytes without spaces or commas"
+            )));
         }
     }
     Ok(())
@@ -466,9 +456,9 @@ pub struct Bundle {
 
 pub fn validate_csr(csr: &str) -> Result<()> {
     if len_u64(csr.len()) > MAX_CSR_BYTES {
-        return Err(Error::invalid(
-            "a certificate signing request is at most 16 KiB",
-        ));
+        return Err(Error::invalid(format!(
+            "a certificate signing request is at most {MAX_CSR_BYTES} bytes"
+        )));
     }
     Ok(())
 }

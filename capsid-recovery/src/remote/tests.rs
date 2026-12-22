@@ -7,7 +7,7 @@ use capsid_host::StateRoot;
 use capsid_model::{
     ObservedState, OperationKind, RequestId, Valid,
     execution::Observation,
-    time::UnixMillis,
+    time::{BootId, UnixMillis},
     volume::{Filesystem, Spec, State},
     worker::{CleanupState, WorkerRecord},
 };
@@ -51,7 +51,7 @@ fn test_requested_stop_requires_accepted_remote_termination_and_retains_disk_dep
             ownership: Some(WorkerRecord {
                 instance: stopped.id,
                 attempt: stopped.attempt,
-                host_boot_id: "worker-boot".into(),
+                host_boot_id: BootId::new(),
                 supervisor: None,
                 observed: stopped.observed.clone(),
                 cleanup: CleanupState::TerminationConfirmed,

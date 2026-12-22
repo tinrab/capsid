@@ -38,7 +38,7 @@ const SERVICE_DESCRIPTORS: u64 = 16_384;
 const OWN_NAMESPACES: &str = "/proc/self/ns";
 
 pub fn boot_id() -> io::Result<BootId> {
-    Ok(BootId::new(procfs::boot_id()?.to_string()))
+    Ok(BootId::from_uuid(procfs::boot_id()?))
 }
 
 // A process and the boot it started on. After a reboot another process may have
@@ -261,7 +261,7 @@ mod tests {
     fn test_a_process_is_live_only_on_its_own_boot() -> Result {
         let current = ProcessOnBoot::current()?;
         assert!(current.is_live(&boot_id()?)?);
-        assert!(!current.is_live(&"another-boot".into())?);
+        assert!(!current.is_live(&BootId::new())?);
         let stored = serde_json::to_vec(&current)?;
         assert_eq!(serde_json::from_slice::<ProcessOnBoot>(&stored)?, current);
         Ok(())

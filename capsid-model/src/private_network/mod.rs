@@ -10,8 +10,12 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{range, string_newtype};
-use capsid_protocol::{forwarding, name::NameRule};
+use capsid_core::{is_default, named_enum, range, string_newtype};
+use capsid_protocol::{
+    forwarding,
+    name::NameRule,
+    network::{PRIVATE_SERVICES, PRIVATE_SERVICES_PREFIX},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -74,14 +78,14 @@ impl FromStr for ServicePort {
         let (name, port) = value
             .split_once(':')
             .ok_or_else(|| Error::invalid("expected private service NAME:PORT"))?;
-        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(Error::invalid("invalid private TCP port"));
+        let invalid = || Error::invalid("a private TCP port is 1 to 65535");
+        // `parse` takes a leading plus sign.
+        if port.starts_with('+') {
+            return Err(invalid());
         }
         Ok(Self {
             service: name.parse()?,
-            port: port
-                .parse()
-                .map_err(|_| Error::invalid("private TCP port must be between 1 and 65535"))?,
+            port: port.parse().map_err(|error| invalid().with_source(error))?,
         })
     }
 }
@@ -169,14 +173,8 @@ impl Attachment {
             .collect()
     }
 
-    // Whether the provided services admit a caller with this instance name
-    // and, for a replica, this workload name.
-    pub fn admits(&self, instance: &Name, workload: Option<&str>) -> bool {
-        self.callers.is_empty()
-            || self.callers.iter().any(|caller| match caller {
-                Caller::Workload(name) => workload == Some(name.as_str()),
-                Caller::Instance(name) => name == instance,
-            })
+    pub fn admits(&self, identity: &Identity) -> bool {
+        self.callers.is_empty() || self.callers.iter().any(|caller| identity.is(caller))
     }
 }
 
@@ -186,9 +184,9 @@ impl Validate for Attachment {
             || self.allow.len() > MAX_PORTS
             || self.callers.len() > MAX_CALLERS
         {
-            return Err(Error::invalid(
-                "private attachment exceeds 16 provided ports, access rules, or callers",
-            ));
+            return Err(Error::invalid(format!(
+                "a private attachment has at most {MAX_PORTS} provided ports, {MAX_PORTS} access rules, and {MAX_CALLERS} callers"
+            )));
         }
 
         if !self.callers.is_empty() && self.provide.is_empty() {
@@ -305,21 +303,23 @@ pub struct ServiceAddresses {
     pub holder: Option<Ipv4Addr>,
 }
 
-// Service addresses are 198.19.0.1 to 198.19.255.254, each number unique
-// within its network.
+// Service addresses are the first and all but the last host of
+// `PRIVATE_SERVICES`, each number unique within its network.
 pub const SERVICE_ADDRESSES: u32 = 65534;
 
 pub fn service_address(number: u32) -> Option<Ipv4Addr> {
     let [_, _, high, low] = number.to_be_bytes();
-    (1..=SERVICE_ADDRESSES)
-        .contains(&number)
-        .then(|| Ipv4Addr::new(198, 19, high, low))
+    (1..=SERVICE_ADDRESSES).contains(&number).then(|| {
+        let [first, second] = PRIVATE_SERVICES_PREFIX;
+        Ipv4Addr::new(first, second, high, low)
+    })
 }
 
 pub fn service_number(address: Ipv4Addr) -> Option<u32> {
-    let [a, b, high, low] = address.octets();
+    let [first, second, high, low] = address.octets();
     let number = u32::from(u16::from_be_bytes([high, low]));
-    ((a, b) == (198, 19) && (1..=SERVICE_ADDRESSES).contains(&number)).then_some(number)
+    ([first, second] == PRIVATE_SERVICES_PREFIX && (1..=SERVICE_ADDRESSES).contains(&number))
+        .then_some(number)
 }
 
 impl NetworkSpec {
@@ -443,9 +443,9 @@ impl Validate for NetworkSpec {
                 .chain(&addresses.holder)
             {
                 if service_number(*address).is_none() {
-                    return Err(Error::invalid(
-                        "service addresses must be within 198.19.0.1 to 198.19.255.254",
-                    ));
+                    return Err(Error::invalid(format!(
+                        "service addresses are hosts of {PRIVATE_SERVICES}"
+                    )));
                 }
 
                 if !taken.insert(*address) {
@@ -496,9 +496,9 @@ impl FromStr for OrdinalNames {
             .ok_or_else(|| Error::invalid("expected ordinal names as SERVICE=COUNT"))?;
         Ok(Self {
             service: service.parse()?,
-            count: count
-                .parse()
-                .map_err(|_| Error::invalid("the ordinal name count is a number"))?,
+            count: count.parse().map_err(|error| {
+                Error::invalid("the ordinal name count is a number").with_source(error)
+            })?,
         })
     }
 }
@@ -564,7 +564,7 @@ pub struct ServiceView {
     pub ready: u16,
 
     // None is ready, and a call waits until one is.
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub wakes: bool,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -692,24 +692,20 @@ pub struct Member {
     pub connections: Vec<ConnectionStatus>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Denial {
-    CallerInactive,
-
-    NoServicePermission,
-
-    NoReadyBackend,
-
-    // Every ready backend lists its callers, and this caller is not one.
-    NotACaller,
-
-    // Every ready backend has broader egress than this caller.
-    BroaderEgress,
-
-    // The service is imported, and the network above no longer shares it.
-    NotShared,
+named_enum! {
+    #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum Denial {
+        CallerInactive = "caller_inactive",
+        NoServicePermission = "no_service_permission",
+        NoReadyBackend = "no_ready_backend",
+        // Every ready backend lists its callers, and this caller is not one.
+        NotACaller = "not_a_caller",
+        // Every ready backend has broader egress than this caller.
+        BroaderEgress = "broader_egress",
+        // The service is imported, and the network above no longer shares it.
+        NotShared = "not_shared",
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -882,22 +878,22 @@ pub struct ServeRoute {
     pub identities: BTreeMap<InstanceId, Identity>,
 }
 
-// How the replicas of a shard fence writers that no longer hold what they
-// write.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Fencing {
-    // A script class: the shard's owner writes every object of the shard,
-    // and the shard's generation fences an old owner.
-    #[default]
-    Shard,
-
-    // An image class: the sandbox of each key writes its own object, and
-    // the key's generation fences an old sandbox of that key. The shard's
-    // generation changes only with its replicas, and its first replica
-    // copies it to new ones.
-    Key,
+named_enum! {
+    // How the replicas of a shard fence writers that no longer hold what they
+    // write.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum Fencing {
+        // A script class: the shard's owner writes every object of the shard,
+        // and the shard's generation fences an old owner.
+        #[default]
+        Shard = "shard",
+        // An image class: the sandbox of each key writes its own object, and
+        // the key's generation fences an old sandbox of that key. The shard's
+        // generation changes only with its replicas, and its first replica
+        // copies it to new ones.
+        Key = "key",
+    }
 }
 
 // One shard of a durable class with storage that a worker owns, keeps a
@@ -938,15 +934,15 @@ pub struct DurableRoute {
     // The worker keeps none of the shard's storage, and has the route only
     // to send its script hosts' calls to the shard's owner, or the commits
     // of its sandboxes to the replicas.
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub call_only: bool,
 
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub fencing: Fencing,
 
     // The project's durables hold more than its `durable_mib` quota, so a
     // commit that would grow an object is refused.
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub storage_full: bool,
 }
 
@@ -1007,7 +1003,7 @@ pub struct LedgerRoute {
 
     // The ledgers of the project, or of a level above it, hold as much as
     // that level's `ledger_mib` quota, so appends and claims are refused.
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub storage_full: bool,
 
     // Why a budget that appends draw on is used up, so appends and claims
@@ -1021,16 +1017,16 @@ pub struct LedgerRoute {
 
     // The controller recorded the segment this generation starts and
     // dropped `previous`, so the sequencer serves.
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub settled: bool,
 
     // The worker keeps none of the ledger's entries, and has the route only
     // to send its sandboxes' calls to the sequencer.
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub call_only: bool,
 
     // The ledger is a fork that the API still copies.
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub copying: bool,
 
     // What the sequencer does to sends to some replicas, for faults.
@@ -1068,7 +1064,7 @@ pub struct Seat {
     // The class port, which requests and alarms reach.
     pub port: NonZeroU16,
 
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub serial: bool,
 
     // The key's shard, when its class keeps storage.

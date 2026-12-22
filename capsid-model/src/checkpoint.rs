@@ -297,15 +297,15 @@ pub struct Copied {
     pub whole: bool,
 }
 
-// A copy of a worker's checkpoint on the controllers, from which any
-// compatible worker can restore it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Export {
-    Requested,
-
-    Ready,
+named_enum! {
+    // A copy of a worker's checkpoint on the controllers, from which any
+    // compatible worker can restore it.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum Export {
+        Requested = "requested",
+        Ready = "ready",
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

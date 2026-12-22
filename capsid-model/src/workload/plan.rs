@@ -1,3 +1,4 @@
+use capsid_core::named_enum;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -35,34 +36,30 @@ impl Expectation {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Action {
-    Create,
-
-    // A new revision of the template, which replaces the replicas.
-    Update,
-
-    // The same template at another replica count, failover policy, or
-    // disruption budget.
-    Scale,
-
-    Unchanged,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum Action {
+        Create = "create",
+        // A new revision of the template, which replaces the replicas.
+        Update = "update",
+        // The same template at another replica count, failover policy, or
+        // disruption budget.
+        Scale = "scale",
+        Unchanged = "unchanged",
+    }
 }
 
-// In the order the scheduler takes them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Change {
-    Keep,
-
-    Launch,
-
-    Replace,
-
-    Retire,
+named_enum! {
+    // In the order the scheduler takes them.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum Change {
+        Keep = "keep",
+        Launch = "launch",
+        Replace = "replace",
+        Retire = "retire",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

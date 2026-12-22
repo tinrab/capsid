@@ -20,7 +20,7 @@ use capsid_model::{
     event,
     profile::{LimitsUpdate, ProfileUpdate},
     project::{CreateRequest, Limit, Project},
-    time::UnixMillis,
+    time::{BootId, UnixMillis},
 };
 use capsid_placement::{
     Candidate,
@@ -205,7 +205,7 @@ pub fn reporting(capabilities: &[Capability]) -> Report {
         scheduling: None,
         execution_error: None,
         id: NodeId::new(),
-        boot_id: "test".into(),
+        boot_id: BootId::new(),
         architecture: "x86_64".into(),
         operating_system: "linux".into(),
         runtimes: BTreeSet::from([Runtime::Firecracker]),

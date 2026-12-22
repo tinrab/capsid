@@ -1,8 +1,9 @@
+use capsid_core::units::SECOND_MS;
 use serde::{Deserialize, Serialize};
 
 use crate::{AttemptId, InstanceId, NodeId, RequestId, VolumeId, time::UnixMillis};
 
-pub const GRACE_MS: u64 = 30_000;
+pub const GRACE_MS: u64 = 30 * SECOND_MS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

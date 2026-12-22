@@ -19,7 +19,7 @@ use crate::{
 pub const MAX_ROUTED_ATTEMPTS: usize = MAX_REPLICAS as usize;
 
 // How old a publisher's connection sample may be before observers ignore it.
-pub const SAMPLE_MAX_AGE_MS: u64 = 5_000;
+pub const SAMPLE_MAX_AGE_MS: u64 = 5 * SECOND_MS;
 
 // The most connections a published service may ask for, and the default for TCP.
 pub const MAX_SERVICE_CONNECTIONS: u32 = 1024;
@@ -75,7 +75,7 @@ impl Default for Tcp {
             max_connections: MAX_SERVICE_CONNECTIONS,
             idle_timeout_ms: MAX_IDLE_MS,
             max_waiting: 32,
-            activation_timeout_ms: 60_000,
+            activation_timeout_ms: MINUTE_MS,
         }
     }
 }

@@ -8,7 +8,10 @@ use capsid_model::{
     private_network::{ConnectRequest, HOLD_TIMEOUT},
 };
 use capsid_network::owned_lease;
-use capsid_protocol::{forwarding, network};
+use capsid_protocol::{
+    forwarding,
+    network::{self, PRIVATE_SERVICES_PREFIX},
+};
 use nix::sys::socket::{getsockopt, sockopt::OriginalDst};
 use tokio::{
     net::{TcpListener, TcpStream, UnixStream},
@@ -17,8 +20,6 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::runtime;
-
-const SERVICE_NETWORK: [u8; 2] = [198, 19];
 
 const CLOSED_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -54,7 +55,7 @@ async fn forward(context: &Context, mut stream: TcpStream) -> Result<()> {
     let address = Ipv4Addr::from(original.sin_addr.s_addr.to_ne_bytes());
     let port = NonZeroU16::new(u16::from_be(original.sin_port))
         .ok_or_else(|| Error::invalid("invalid private TCP destination"))?;
-    if address.octets()[..2] != SERVICE_NETWORK {
+    if address.octets()[..2] != PRIVATE_SERVICES_PREFIX {
         return Err(Error::denied(
             "private service destination is not a service address",
         ));

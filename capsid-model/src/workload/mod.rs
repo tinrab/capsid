@@ -6,7 +6,7 @@ mod rollout;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use capsid_core::{is_default, named_enum, one};
+use capsid_core::{is_default, named_enum, one, range};
 use capsid_protocol::lifecycle::Command;
 use serde::{Deserialize, Serialize};
 
@@ -80,16 +80,15 @@ pub struct ScaleRequest {
     pub replicas: u16,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Kind {
-    Service,
-
-    Job,
-
-    // One replica on every worker its placement rules cover.
-    System,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum Kind {
+        Service = "service",
+        Job = "job",
+        // One replica on every worker its placement rules cover.
+        System = "system",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,14 +110,14 @@ pub struct Spec {
     pub template: Template,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum FailoverPolicy {
-    #[default]
-    Retain,
-
-    ReplaceUnreachable,
+named_enum! {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum FailoverPolicy {
+        #[default]
+        Retain = "retain",
+        ReplaceUnreachable = "replace_unreachable",
+    }
 }
 
 // The flattened launch takes its own fields; what is left over is unknown.
@@ -170,16 +169,16 @@ pub struct Template {
     pub launch: Launch,
 }
 
-// How the replicas of a stateful workload start and stop. Ordered starts
-// ordinal N once N - 1 is ready, and stops and updates the highest first.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Ordering {
-    #[default]
-    Ordered,
-
-    Parallel,
+named_enum! {
+    // How the replicas of a stateful workload start and stop. Ordered starts
+    // ordinal N once N - 1 is ready, and stops and updates the highest first.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum Ordering {
+        #[default]
+        Ordered = "ordered",
+        Parallel = "parallel",
+    }
 }
 
 impl Validate for Spec {
@@ -202,7 +201,7 @@ impl Validate for Spec {
 
         if let Some(policy) = &self.autoscale {
             self.template.validate_autoscale(policy)?;
-            if self.replicas < policy.min_replicas || self.replicas > policy.max_replicas {
+            if !(policy.min_replicas..=policy.max_replicas).contains(&self.replicas) {
                 return Err(Error::invalid(
                     "initial replicas must lie within autoscale bounds",
                 ));
@@ -237,11 +236,7 @@ impl Validate for Spec {
             ));
         }
 
-        if self.replicas > MAX_REPLICAS {
-            return Err(Error::invalid(format!(
-                "service replicas must be 0..{MAX_REPLICAS}"
-            )));
-        }
+        range::check("replicas", self.replicas, 0..=MAX_REPLICAS)?;
 
         if self.replicas > 1 && self.template.launch.has_exclusive_storage() {
             return Err(Error::invalid(
@@ -275,10 +270,6 @@ impl Template {
             ));
         }
 
-        if policy.max_replicas > MAX_REPLICAS {
-            return Err(autoscale::replica_bounds());
-        }
-
         if matches!(policy.source, autoscale::Source::Http { .. })
             && self.launch.exposed_ports.is_empty()
         {
@@ -287,16 +278,23 @@ impl Template {
             ));
         }
 
-        if self.kind != Kind::Service
-            || matches!(policy.source, autoscale::Source::Connections { .. })
-                && self.launch.published_ports.is_empty()
-                && !self.provides_privately()
-                && (policy.cpu_percent.is_none() || policy.min_replicas == 0)
-            || self.launch.has_exclusive_storage()
-            || self.stateful()
+        if self.kind != Kind::Service {
+            return Err(Error::invalid("only a service autoscales"));
+        }
+
+        if self.launch.has_exclusive_storage() || self.stateful() {
+            return Err(Error::invalid(
+                "a service with exclusive storage or volume claims can't autoscale",
+            ));
+        }
+
+        let connects = !self.launch.published_ports.is_empty() || self.provides_privately();
+        if matches!(policy.source, autoscale::Source::Connections { .. })
+            && !connects
+            && (policy.cpu_percent.is_none() || policy.min_replicas == 0)
         {
             return Err(Error::invalid(
-                "autoscaling requires a service without exclusive storage or volume claims; without a port or a private service, it also requires cpu_percent and min_replicas >= 1",
+                "without a published port or a private service, autoscaling requires cpu_percent and min_replicas >= 1",
             ));
         }
         Ok(())

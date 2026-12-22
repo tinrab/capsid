@@ -1,4 +1,5 @@
 use capsid_core::Category;
+use capsid_model::time::BootId;
 
 use super::*;
 use crate::testing::new_instance;
@@ -464,7 +465,7 @@ fn test_worker_journal_is_independent_of_controller_lifetime() -> Result {
     let record = WorkerRecord {
         instance: InstanceId::new(),
         attempt: AttemptId::new(),
-        host_boot_id: "boot".into(),
+        host_boot_id: BootId::new(),
         supervisor: None,
         observed: ObservedState::Pending {
             stage: StartupStage::Boot,

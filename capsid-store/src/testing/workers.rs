@@ -5,7 +5,7 @@ use capsid_model::{
     ClusterId, DesiredState, InstanceId, NodeId, ObservedState, RuntimeMode, StartupStage,
     checkpoint::{Artifact, Checkpoint, Compatibility, Manifest, Modified, State},
     execution::{Command, Observation, Receipt},
-    time::UnixMillis,
+    time::{BootId, UnixMillis},
     volume,
     worker::{CleanupState, WorkerRecord},
 };
@@ -210,7 +210,7 @@ impl Workers {
         let ownership = WorkerRecord {
             instance: instance.id,
             attempt: instance.attempt,
-            host_boot_id: "boot".into(),
+            host_boot_id: BootId::new(),
             supervisor: None,
             observed,
             cleanup,

@@ -5,7 +5,7 @@ use std::{
 
 use capsid_core::{
     is_default, len_u64, named_enum, range,
-    units::{DAY_MS, MINUTE_MS, SECOND_MS},
+    units::{DAY_MS, KIB, MINUTE_MS, SECOND_MS, bytes_usize},
 };
 use capsid_protocol::{ContentDigest, Probe, TcpProbe, Timing, secrets::OnChange};
 use serde::{Deserialize, Serialize};
@@ -82,7 +82,7 @@ pub const MAX_VERSIONS: usize = 16;
 
 pub const MAX_MODULES: usize = 256;
 
-pub const MAX_SOURCE_BYTES: usize = 1024 * 1024;
+pub const MAX_SOURCE_BYTES: usize = bytes_usize(1024 * KIB);
 
 const MAX_MODULE_NAME_BYTES: usize = 256;
 
@@ -92,20 +92,20 @@ const MAX_BINDING_NAME_BYTES: usize = 128;
 // Worker's `env`.
 const MAX_BINDINGS: usize = 128;
 
-const MAX_VAR_BYTES: usize = 5 * 1024;
+const MAX_VAR_BYTES: usize = bytes_usize(5 * KIB);
 
 const MAX_CRONS: usize = 4;
 
 // Names that `env` keeps for the platform.
 const RESERVED_PREFIX: &str = "CAPSID_";
 
-pub(crate) const MAX_CPU_MS: u64 = 300_000;
+pub(crate) const MAX_CPU_MS: u64 = 5 * MINUTE_MS;
 
 pub(crate) const MAX_MEMORY_MIB: u32 = 512;
 
 pub(crate) const MIN_MEMORY_MIB: u32 = 16;
 
-pub const MAX_WALL_MS: u64 = 600_000;
+pub const MAX_WALL_MS: u64 = 10 * MINUTE_MS;
 
 pub(crate) const MAX_SUBREQUESTS: u32 = 10_000;
 
@@ -207,12 +207,12 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            cpu_ms: 30_000,
+            cpu_ms: 30 * SECOND_MS,
             memory_mib: 128,
-            wall_ms: 60_000,
+            wall_ms: MINUTE_MS,
             subrequests: 1000,
-            stream_ms: 600_000,
-            wait_until_ms: 30_000,
+            stream_ms: 10 * MINUTE_MS,
+            wait_until_ms: 30 * SECOND_MS,
         }
     }
 }
@@ -1114,7 +1114,7 @@ pub struct Claimed {
 
 // How long a script host holds the delivery of a script's events after it
 // last asked; another host takes over once it lapses.
-pub const EVENT_LEASE_MS: u64 = 30_000;
+pub const EVENT_LEASE_MS: u64 = 30 * SECOND_MS;
 
 // How far a script's `event` handler has come through its project's events,
 // and which script host attempt delivers them.

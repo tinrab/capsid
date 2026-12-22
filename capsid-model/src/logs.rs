@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use capsid_core::{is_default, len_u64, units::KIB};
+use capsid_core::{is_default, len_u64, named_enum, units::KIB};
 use capsid_protocol::GuestResult;
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -103,14 +103,14 @@ pub struct SinkStatus {
     pub inherited: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum LogStream {
-    #[default]
-    Application,
-
-    Serial,
+named_enum! {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum LogStream {
+        #[default]
+        Application = "application",
+        Serial = "serial",
+    }
 }
 
 impl LogStream {

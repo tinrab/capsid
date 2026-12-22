@@ -2,7 +2,10 @@ pub mod queue;
 
 use std::fmt;
 
-use capsid_core::{named_enum, range, units::DAY_MS};
+use capsid_core::{
+    named_enum, range,
+    units::{DAY_MS, MINUTE_MS, SECOND_MS},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -15,11 +18,13 @@ use crate::{
 
 const MAX_WINDOW_MS: u64 = DAY_MS;
 
-pub(crate) fn replica_bounds() -> Error {
-    Error::invalid(format!(
-        "autoscale replica bounds require 0 <= min_replicas <= max_replicas and 1 <= max_replicas <= {MAX_REPLICAS}"
-    ))
-}
+const MAX_DEMAND_PER_REPLICA: u32 = 1024;
+
+const MAX_QUEUE_CAPACITY: u32 = 1_000_000;
+
+const MAX_REPORT_TTL_MS: u64 = DAY_MS;
+
+const MAX_IDLE_TIMEOUT_MS: u64 = DAY_MS;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -48,21 +53,19 @@ impl Default for Policy {
             max_replicas: 2,
             source: Source::default(),
             cpu_percent: None,
-            scale_up_window_ms: 5_000,
-            scale_down_window_ms: 60_000,
+            scale_up_window_ms: 5 * SECOND_MS,
+            scale_down_window_ms: MINUTE_MS,
         }
     }
 }
 
 impl Validate for Policy {
     fn validate(&self) -> Result<()> {
-        if self.max_replicas == 0 || self.min_replicas > self.max_replicas {
-            return Err(replica_bounds());
-        }
-
+        range::check("max_replicas", self.max_replicas, 1..=MAX_REPLICAS)?;
+        range::check("min_replicas", self.min_replicas, 0..=self.max_replicas)?;
         self.source.validate()?;
         if let Some(percent) = self.cpu_percent {
-            range::check("autoscale cpu_percent", percent, 1..=100)?;
+            range::check("cpu_percent", percent, 1..=100)?;
             if matches!(self.source, Source::Queue { .. }) {
                 return Err(Error::invalid(
                     "cpu_percent does not go with a queue, whose workers stop only when they say that they are idle",
@@ -70,13 +73,16 @@ impl Validate for Policy {
             }
         }
 
-        if self.scale_up_window_ms > MAX_WINDOW_MS
-            || !(1..=MAX_WINDOW_MS).contains(&self.scale_down_window_ms)
-        {
-            return Err(Error::invalid(format!(
-                "autoscale windows last up to {MAX_WINDOW_MS} milliseconds, and the one for scaling down at least 1",
-            )));
-        }
+        range::check(
+            "scale_up_window_ms",
+            self.scale_up_window_ms,
+            0..=MAX_WINDOW_MS,
+        )?;
+        range::check(
+            "scale_down_window_ms",
+            self.scale_down_window_ms,
+            1..=MAX_WINDOW_MS,
+        )?;
         Ok(())
     }
 }
@@ -130,26 +136,36 @@ impl Source {
 
 impl Validate for Source {
     fn validate(&self) -> Result<()> {
-        match self {
-            Self::Connections { .. } | Self::Http { .. }
-                if (1..=1024).contains(&self.per_replica()) =>
-            {
-                Ok(())
-            }
+        match *self {
+            Self::Connections {
+                connections_per_replica,
+            } => range::check(
+                "connections_per_replica",
+                connections_per_replica,
+                1..=MAX_DEMAND_PER_REPLICA,
+            )?,
+            Self::Http {
+                concurrency_per_replica,
+            } => range::check(
+                "concurrency_per_replica",
+                concurrency_per_replica,
+                1..=MAX_DEMAND_PER_REPLICA,
+            )?,
             Self::Queue {
                 capacity_per_replica,
                 report_ttl_ms,
                 idle_timeout_ms,
-            } if (1..=1_000_000).contains(capacity_per_replica)
-                && (1..=86_400_000).contains(report_ttl_ms)
-                && (1..=86_400_000).contains(idle_timeout_ms) =>
-            {
-                Ok(())
+            } => {
+                range::check(
+                    "capacity_per_replica",
+                    capacity_per_replica,
+                    1..=MAX_QUEUE_CAPACITY,
+                )?;
+                range::check("report_ttl_ms", report_ttl_ms, 1..=MAX_REPORT_TTL_MS)?;
+                range::check("idle_timeout_ms", idle_timeout_ms, 1..=MAX_IDLE_TIMEOUT_MS)?;
             }
-            _ => Err(Error::invalid(
-                "invalid autoscale demand thresholds, capacity, or deadlines",
-            )),
         }
+        Ok(())
     }
 }
 
@@ -356,13 +372,13 @@ pub struct Inspection {
     pub http_lifecycle: Option<ExecutionLifecycle>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Action {
-    Pause,
-
-    Resume,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum Action {
+        Pause = "pause",
+        Resume = "resume",
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

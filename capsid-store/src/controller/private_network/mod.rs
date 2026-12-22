@@ -245,8 +245,7 @@ fn refusal(
         return Some(Refusal::BroaderEgress);
     }
 
-    let admits = attachment
-        .is_some_and(|a| a.admits(&caller.instance.spec.name, caller.role.workload.as_deref()));
+    let admits = attachment.is_some_and(|a| a.admits(&caller.identity()));
     (!admits).then_some(Refusal::NotACaller)
 }
 

@@ -10,7 +10,7 @@ use capsid_egress::{
 use capsid_host::StateRoot;
 use capsid_model::{
     EgressPolicy, Instance, InstanceSpec, NamedCreation, OperationKind, PendingReason, Valid,
-    job::RetryPolicy, time::UnixMillis, workload,
+    job::Retry, time::UnixMillis, workload,
 };
 use capsid_placement::node::Capability;
 use capsid_store::{
@@ -465,7 +465,7 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
     let current = fixture.run()?;
     let instance = fixture.core.store.find_instance(fixture.instance.id)?;
     let settings = Settings {
-        retry: RetryPolicy::OnFailure,
+        retry: Retry::OnFailure,
         max_attempts: 3,
         backoff_ms: 100,
         timeout_ms: Some(100),

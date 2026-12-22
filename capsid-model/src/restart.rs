@@ -1,4 +1,7 @@
-use capsid_core::{named_enum, units::MINUTE_MS};
+use capsid_core::{
+    named_enum,
+    units::{MINUTE_MS, SECOND_MS},
+};
 use capsid_protocol::ExitOutcome;
 use serde::{Deserialize, Serialize};
 
@@ -118,7 +121,7 @@ impl Control {
     }
 }
 
-pub const INITIAL_DELAY_MS: u64 = 1_000;
+pub const INITIAL_DELAY_MS: u64 = SECOND_MS;
 
 pub const MAX_DELAY_MS: u64 = MINUTE_MS;
 

@@ -7,8 +7,8 @@ use capsid_attempt::{DiskClaimState, ProcessState, Snapshot};
 use capsid_core::{Category, files, testing::Result};
 use capsid_host::{ProcessOnBoot, StateRoot};
 use capsid_model::{
-    AttemptId, InstanceId, ObservedState, ProcessIdentity, StartupStage, VolumeId, versions,
-    volume::Ownership,
+    AttemptId, InstanceId, ObservedState, ProcessIdentity, StartupStage, VolumeId, time::BootId,
+    versions, volume::Ownership,
 };
 
 use crate::{
@@ -359,7 +359,7 @@ fn test_uncertain_spawn_keeps_ownership_until_a_different_host_boot() -> Result 
     assert!(DiskLease::begin_removal(&state, disk).is_err());
     // Only a changed kernel boot identity proves that an unobserved child
     // cannot still execute. A dead supervisor alone provides no such proof.
-    owner.supervisor.boot = "previous-kernel-boot".into();
+    owner.supervisor.boot = BootId::new();
     let mut lease = DiskLease::locked(&state, disk)?;
     lease.save(State::Grouped { owner })?;
     drop(lease);

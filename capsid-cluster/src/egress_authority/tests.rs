@@ -197,7 +197,7 @@ fn test_original_owner_cleanup_survives_replacement_on_another_node_without_rest
         proof: Termination {
             instance: original.id,
             attempt: original.attempt,
-            host_boot_id: boot.clone(),
+            host_boot_id: boot,
             supervisor: None,
             cleanup: CleanupState::TerminationConfirmed,
         },

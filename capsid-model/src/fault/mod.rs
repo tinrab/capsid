@@ -1,8 +1,8 @@
 use std::{collections::BTreeSet, fmt, str::FromStr};
 
 use capsid_core::{
-    named_enum,
-    units::{DAY_MS, HOUR_MS, MINUTE_MS},
+    named_enum, range,
+    units::{DAY_MS, HOUR_MS},
 };
 use serde::{Deserialize, Serialize};
 
@@ -141,10 +141,7 @@ pub struct Spec {
 }
 
 fn check_delay(ms: u32) -> Result<()> {
-    if !(1..=MAX_DELAY_MS).contains(&ms) {
-        return Err(Error::invalid(format!("a delay is 1 to {MAX_DELAY_MS} ms")));
-    }
-    Ok(())
+    Ok(range::check("ms", ms, 1..=MAX_DELAY_MS)?)
 }
 
 fn check_sides(between: &[Target], and: &[Target]) -> Result<()> {
@@ -160,13 +157,7 @@ fn check_sides(between: &[Target], and: &[Target]) -> Result<()> {
 
 impl Validate for Spec {
     fn validate(&self) -> Result<()> {
-        if !(1..=MAX_DURATION_MS).contains(&self.duration_ms) {
-            return Err(Error::invalid(format!(
-                "a fault lasts 1 ms to {} minutes",
-                MAX_DURATION_MS / MINUTE_MS
-            )));
-        }
-
+        range::check("duration_ms", self.duration_ms, 1..=MAX_DURATION_MS)?;
         match &self.kind {
             Kind::Partition { between, and } => check_sides(between, and),
             Kind::Delay { between, and, ms } => {
@@ -175,9 +166,9 @@ impl Validate for Spec {
             }
             Kind::Clock { offset_ms, .. } => {
                 if *offset_ms == 0 || offset_ms.unsigned_abs() > MAX_CLOCK_OFFSET_MS {
-                    return Err(Error::invalid(
-                        "a clock steps by a nonzero offset of at most a day",
-                    ));
+                    return Err(Error::invalid(format!(
+                        "offset_ms is at most {MAX_CLOCK_OFFSET_MS} either way, and not 0"
+                    )));
                 }
                 Ok(())
             }

@@ -109,7 +109,7 @@ fn test_unknown_outcome_releases_resources_only_after_actual_termination_proof()
             worker.journal.put(&WorkerRecord {
                 instance: instance.id,
                 attempt: instance.attempt,
-                host_boot_id: worker.boot.clone(),
+                host_boot_id: worker.boot,
                 supervisor: Some(snapshot.supervisor.process.clone()),
                 observed: snapshot.observed.clone(),
                 cleanup: CleanupState::Pending,
@@ -234,7 +234,7 @@ fn test_group_cpu_reservation_requires_current_attempt_termination_proof() -> Re
     let mut record = WorkerRecord {
         instance: instance.id,
         attempt: instance.attempt,
-        host_boot_id: worker.boot.clone(),
+        host_boot_id: worker.boot,
         supervisor: None,
         observed: instance.observed.clone(),
         cleanup: CleanupState::Pending,
@@ -316,7 +316,7 @@ fn test_missing_supervisor_metadata_keeps_stop_and_removal_ownership() -> Result
         let mut record = WorkerRecord {
             instance: instance.id,
             attempt: instance.attempt,
-            host_boot_id: worker.boot.clone(),
+            host_boot_id: worker.boot,
             supervisor: Some(capsid_host::process_identity(process.0.id())?),
             observed: ObservedState::Unknown {
                 reason: "supervisor metadata disappeared".into(),
@@ -417,7 +417,7 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
     let mut record = WorkerRecord {
         instance: instance.id,
         attempt: instance.attempt,
-        host_boot_id: worker.boot.clone(),
+        host_boot_id: worker.boot,
         supervisor: None,
         observed: ObservedState::Stopped { outcome: None },
         cleanup: CleanupState::TerminationConfirmed,

@@ -208,7 +208,7 @@ pub enum FsOperation {
     Stat {
         path: String,
 
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[serde(default, skip_serializing_if = "is_default")]
         follow: bool,
     },
 

@@ -1,4 +1,7 @@
-use capsid_core::len_u64;
+use capsid_core::{
+    len_u64,
+    units::{KIB, bytes_usize},
+};
 use capsid_protocol::{ContentDigest, reason};
 use serde::{Deserialize, Serialize};
 
@@ -12,7 +15,7 @@ use crate::{
 // Tombstones remain in the catalogue. Refuse new allocations at the bound;
 // never silently forget an identity merely to reclaim a slot.
 pub const CAPACITY: u64 = 256;
-pub const MAX_BYTES: usize = 512 * 1024;
+pub const MAX_BYTES: usize = bytes_usize(512 * KIB);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

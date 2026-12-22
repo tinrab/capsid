@@ -234,7 +234,7 @@ impl Heartbeats {
         let request = Connect {
             protocol: versions::CLUSTER_PROTOCOL,
             agent: self.tag,
-            boot_id: report.boot_id.clone(),
+            boot_id: report.boot_id,
             last_controller_epoch: self.last_epoch,
         };
         let connected: Connected = self.link.call_as(membership, &request).await?;

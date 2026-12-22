@@ -5,7 +5,7 @@ use std::{
 
 use capsid_core::{
     is_default,
-    units::{GIB, MIB},
+    units::{GIB, MIB, bytes_usize},
 };
 use capsid_protocol::{ContentDigest, path};
 use serde::{Deserialize, Serialize};
@@ -26,7 +26,7 @@ pub const MAX_VERSIONS: u64 = 1_000;
 pub const MAX_ENTRIES: usize = 20_000;
 
 // A manifest with the most entries and paths of usual length.
-pub const MAX_MANIFEST_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_MANIFEST_BYTES: usize = bytes_usize(16 * MIB);
 
 pub const MAX_FILE_BYTES: u64 = 1024 * GIB;
 

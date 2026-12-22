@@ -17,7 +17,7 @@ use capsid_model::{
     private_network::Attachment,
     run::RunSource,
     testing::gpu,
-    time::UnixMillis,
+    time::{BootId, UnixMillis},
     versions,
     workload::{Spec, Workload},
 };
@@ -567,7 +567,7 @@ fn candidate(cpu: usize) -> Candidate {
             capabilities: [Capability::Volumes, Capability::Execution].into(),
             id: node,
             execution_error: None,
-            boot_id: "test".into(),
+            boot_id: BootId::new(),
             architecture: "x86_64".into(),
             operating_system: "linux".into(),
             runtimes: BTreeSet::from([Runtime::Firecracker]),

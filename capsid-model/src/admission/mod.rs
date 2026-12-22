@@ -129,7 +129,7 @@ pub fn validate_url(url: &str) -> Result<Url> {
         return Err(invalid());
     }
 
-    let parsed = Url::parse(url).map_err(|_| invalid())?;
+    let parsed = Url::parse(url).map_err(|error| invalid().with_source(error))?;
     if parsed.scheme() != "https"
         || parsed.host_str().is_none_or(str::is_empty)
         || !parsed.username().is_empty()

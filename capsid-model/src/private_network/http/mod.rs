@@ -1,5 +1,9 @@
 use std::{collections::BTreeMap, fmt};
 
+use capsid_core::{
+    is_default,
+    units::{KIB, bytes_usize},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -9,6 +13,9 @@ use crate::{
 };
 
 pub const MAX_HTTP_RULES: usize = 32;
+
+// The longest path a caller may send.
+const MAX_REQUEST_PATH_BYTES: usize = bytes_usize(8 * KIB);
 
 const MAX_METHODS: usize = 8;
 
@@ -46,7 +53,7 @@ pub struct HttpRule {
     pub headers: BTreeMap<String, String>,
 
     // Admits an `Upgrade` request, after which the connection is spliced.
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub upgrade: bool,
 }
 
@@ -190,9 +197,9 @@ impl Validate for HttpRule {
                     || !value.bytes().all(|b| (0x20..0x7f).contains(&b))
             })
         {
-            return Err(Error::invalid(
-                "HTTP rule headers are at most 8 lowercase names, other than capsid-caller, with printable values",
-            ));
+            return Err(Error::invalid(format!(
+                "HTTP rule headers are at most {MAX_HEADERS} lowercase names, other than {CALLER_HEADER}, with printable values"
+            )));
         }
         Ok(())
     }
@@ -203,12 +210,8 @@ fn unreserved(byte: u8) -> bool {
 }
 
 fn hex(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
+    let digit = char::from(byte).to_digit(16)?;
+    u8::try_from(digit).ok()
 }
 
 // A request path as rules match it and the backend receives it: encoded
@@ -217,7 +220,7 @@ fn hex(byte: u8) -> Option<u8> {
 pub fn normalize_path(path: &str) -> Result<String> {
     let refused = || Error::invalid("refused request path");
     let bytes = path.as_bytes();
-    if bytes.first() != Some(&b'/') || bytes.len() > 8192 {
+    if bytes.first() != Some(&b'/') || bytes.len() > MAX_REQUEST_PATH_BYTES {
         return Err(refused());
     }
 
@@ -257,7 +260,7 @@ pub fn normalize_path(path: &str) -> Result<String> {
         index += 3;
     }
 
-    let decoded = String::from_utf8(decoded).map_err(|_| refused())?;
+    let decoded = String::from_utf8(decoded).map_err(|error| refused().with_source(error))?;
     let segments: Vec<&str> = decoded[1..].split('/').collect();
     let last = segments.len() - 1;
     for (position, segment) in segments.iter().enumerate() {

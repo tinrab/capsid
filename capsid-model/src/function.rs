@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use capsid_core::{
     is_default, named_enum, one, range, string_newtype,
-    units::{DAY_MS, MINUTE_MS, SECOND_MS},
+    units::{DAY_MS, KIB, MINUTE_MS, SECOND_MS, bytes_usize},
 };
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
@@ -77,15 +77,15 @@ pub const KEPT_REVISIONS: u32 = 10;
 
 const MAX_PARAMETERS: usize = 16;
 
-const MAX_PARAMETER_BYTES: usize = 1024;
+const MAX_PARAMETER_BYTES: usize = bytes_usize(KIB);
 
 const MAX_PARAMETER_SETS: u16 = 256;
 
 // The part of a traceback that says why a setup failed.
-pub const MAX_SETUP_ERROR_BYTES: usize = 8 * 1024;
+pub const MAX_SETUP_ERROR_BYTES: usize = bytes_usize(8 * KIB);
 
 // How much of a stream a worker holds for a reader that is behind.
-pub const MAX_STREAM_BYTES: usize = 1024 * 1024;
+pub const MAX_STREAM_BYTES: usize = bytes_usize(1024 * KIB);
 
 // What a sandbox that has parameters finds in its environment, as JSON.
 pub const PARAMETERS_VARIABLE: &str = "CAPSID_PARAMETERS";

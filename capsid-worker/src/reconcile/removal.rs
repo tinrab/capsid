@@ -29,7 +29,7 @@ impl Worker {
         let mut record = journal.unwrap_or_else(|| WorkerRecord {
             instance: instance.id,
             attempt: instance.attempt,
-            host_boot_id: self.boot.clone(),
+            host_boot_id: self.boot,
             supervisor: snapshot.map(|s| s.supervisor.process.clone()),
             observed: instance.observed.clone(),
             cleanup: CleanupState::Pending,

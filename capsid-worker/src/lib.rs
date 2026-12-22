@@ -296,7 +296,7 @@ impl Worker {
             }),
             execution_error: None,
             id: self.journal.node_id()?,
-            boot_id: self.boot.clone(),
+            boot_id: self.boot,
             architecture: ARCH.to_owned(),
             operating_system: OS.to_owned(),
             runtimes: self.drivers.runtimes(),

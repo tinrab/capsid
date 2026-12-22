@@ -603,6 +603,8 @@ impl ControllerStore {
     // Plays the worker's report that the attempt ended and its resources went.
     #[cfg(any(test, feature = "testing"))]
     pub fn end_attempt(&mut self, instance: &Instance, observed: ObservedState) -> Result<()> {
+        use capsid_model::time::BootId;
+
         self.observe_instance(instance.id, instance.attempt, observed.clone())?;
         let sequence = NonZeroU64::MIN;
         let tx = self.connection.write()?;
@@ -624,7 +626,7 @@ impl ControllerStore {
                     ownership: Some(WorkerRecord {
                         instance: instance.id,
                         attempt: instance.attempt,
-                        host_boot_id: "test".into(),
+                        host_boot_id: BootId::new(),
                         supervisor: None,
                         observed,
                         cleanup: CleanupState::ResourcesRemoved,

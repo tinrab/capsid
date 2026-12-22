@@ -499,7 +499,7 @@ impl ControllerStore {
                             ..
                         } => reason.to_string(),
                         ObservedState::Pending { stage, .. } => {
-                            format!("a sandbox is starting: {stage}")
+                            format!("a sandbox is starting: {}", stage.describe())
                         }
                         _ => "a sandbox is being set up".to_owned(),
                     }),

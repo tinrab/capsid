@@ -155,7 +155,10 @@ impl FromStr for Priority {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
-        value.parse::<u8>().map_err(|_| Self::invalid())?.try_into()
+        value
+            .parse::<u8>()
+            .map_err(|error| Self::invalid().with_source(error))?
+            .try_into()
     }
 }
 

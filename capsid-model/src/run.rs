@@ -1,4 +1,7 @@
-use capsid_core::named_enum;
+use capsid_core::{
+    named_enum,
+    units::{KIB, bytes_usize},
+};
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
@@ -8,7 +11,7 @@ use crate::{
 };
 
 // Larger outputs belong in a volume or a ledger.
-pub const MAX_RESULT_BYTES: usize = 1024 * 1024;
+pub const MAX_RESULT_BYTES: usize = bytes_usize(1024 * KIB);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

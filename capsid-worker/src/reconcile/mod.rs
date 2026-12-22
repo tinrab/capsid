@@ -333,7 +333,7 @@ impl Worker {
         self.journal.put(&WorkerRecord {
             instance: instance.id,
             attempt: instance.attempt,
-            host_boot_id: self.boot.clone(),
+            host_boot_id: self.boot,
             supervisor: Some(snapshot.supervisor.process.clone()),
             observed: observed.clone(),
             cleanup: journal.map_or(CleanupState::Pending, |record| record.cleanup),

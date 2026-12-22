@@ -10,41 +10,34 @@ use crate::{
     relocation::VolumeMove, restart::Control, standby::Saves, time::UnixMillis, workload::Handover,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum DesiredState {
-    Running,
-
-    Stopped,
-
-    Absent,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum DesiredState {
+        Running = "running",
+        Stopped = "stopped",
+        Absent = "absent",
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum StartupStage {
-    Admission,
-
-    Preparation,
-
-    Boot,
-
-    Workspaces,
-
-    Credentials,
-
-    Init,
-
-    Sidecars,
-
-    Application,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum StartupStage {
+        Admission = "admission",
+        Preparation = "preparation",
+        Boot = "boot",
+        Workspaces = "workspaces",
+        Credentials = "credentials",
+        Init = "init",
+        Sidecars = "sidecars",
+        Application = "application",
+    }
 }
 
-impl fmt::Display for StartupStage {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
+impl StartupStage {
+    pub fn describe(self) -> &'static str {
+        match self {
             Self::Admission => "resource admission",
             Self::Preparation => "disk preparation",
             Self::Boot => "guest boot",
@@ -53,7 +46,7 @@ impl fmt::Display for StartupStage {
             Self::Init => "init steps",
             Self::Sidecars => "sidecar readiness",
             Self::Application => "application launch",
-        })
+        }
     }
 }
 
@@ -183,7 +176,7 @@ impl fmt::Display for ObservedState {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Pending { stage, reason } => {
-                write!(formatter, "waiting for {stage}")?;
+                write!(formatter, "waiting for {}", stage.describe())?;
                 if let Some(reason) = reason {
                     write!(formatter, ": {reason}")?;
                 }
@@ -234,7 +227,9 @@ impl fmt::Display for ObservedState {
             Self::Stopped { outcome: None } => {
                 formatter.write_str("application stopped; exit status is unknown")
             }
-            Self::Failed { stage, reason, .. } => write!(formatter, "{stage} failed: {reason}"),
+            Self::Failed { stage, reason, .. } => {
+                write!(formatter, "{} failed: {reason}", stage.describe())
+            }
             Self::Unknown { reason } => write!(formatter, "execution outcome is unknown: {reason}"),
             Self::Deleting => formatter.write_str("removal is waiting for resource cleanup"),
             Self::Removed => formatter.write_str("resources removed"),

@@ -1059,7 +1059,8 @@ impl<'a, 'b> Monitor<'a, 'b> {
                 category: None,
                 stage,
                 reason: reason::truncate(&format!(
-                    "startup deadline expired waiting for {stage}: {reason}"
+                    "startup deadline expired waiting for {}: {reason}",
+                    stage.describe()
                 )),
             }
         } else if self.application_attempted {

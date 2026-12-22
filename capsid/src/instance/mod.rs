@@ -603,7 +603,7 @@ fn startup_failure(stage: StartupStage, reason: &str) -> String {
     match stage {
         StartupStage::Application => format!("application launch failed: {reason}"),
         StartupStage::Boot => format!("guest boot failed: {reason}"),
-        _ => format!("instance launch failed at {stage}: {reason}"),
+        _ => format!("instance launch failed at {}: {reason}", stage.describe()),
     }
 }
 

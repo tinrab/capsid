@@ -85,7 +85,7 @@ impl FromStr for Endpoint {
     fn from_str(value: &str) -> Result<Self> {
         value
             .parse::<SocketAddr>()
-            .map_err(|_| Error::invalid("invalid cluster endpoint"))?
+            .map_err(|error| Error::invalid("invalid cluster endpoint").with_source(error))?
             .try_into()
     }
 }
@@ -179,9 +179,9 @@ impl TryFrom<BTreeMap<String, String>> for Labels {
                     || value.chars().any(char::is_control)
             });
         if invalid {
-            return Err(Error::invalid(
-                "labels require at most 32 nonempty KEY=VALUE pairs; keys use letters, digits, . _ - /",
-            ));
+            return Err(Error::invalid(format!(
+                "labels are at most {MAX_LABELS} KEY=VALUE pairs, with keys of up to {MAX_LABEL_KEY_BYTES} letters, digits, or any of `._-/`, and values of 1 to {MAX_LABEL_VALUE_BYTES} bytes"
+            )));
         }
         Ok(Self(labels))
     }

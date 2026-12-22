@@ -61,7 +61,7 @@ fn stopped() -> Result<(
     worker.journal.put(&WorkerRecord {
         instance: instance.id,
         attempt: instance.attempt,
-        host_boot_id: worker.boot.clone(),
+        host_boot_id: worker.boot,
         supervisor: None,
         observed: outcome.clone(),
         cleanup: CleanupState::TerminationConfirmed,

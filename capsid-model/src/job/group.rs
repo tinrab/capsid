@@ -1,11 +1,11 @@
 use std::num::NonZeroU16;
 
-use capsid_core::named_enum;
+use capsid_core::{named_enum, range};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, InstanceId, JobGroupId, Name, NodeId, ProjectId, RequestId, Validate, WorkloadId,
-    error::{Error, Result},
+    error::Result,
     job::Run,
     placement::Blocked,
     workload::{self, MAX_REPLICAS},
@@ -39,11 +39,7 @@ pub struct Spec {
 
 impl Validate for Spec {
     fn validate(&self) -> Result<()> {
-        if self.concurrency.get() > MAX_CONCURRENCY {
-            return Err(Error::invalid(format!(
-                "group concurrency must be 1..{MAX_CONCURRENCY}"
-            )));
-        }
+        range::check("concurrency", self.concurrency.get(), 1..=MAX_CONCURRENCY)?;
         Ok(())
     }
 }

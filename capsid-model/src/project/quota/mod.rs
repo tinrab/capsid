@@ -345,7 +345,9 @@ impl FromStr for Budget {
         };
         Ok(Self {
             measure: measure.parse()?,
-            amount: amount.parse().map_err(|_| invalid())?,
+            amount: amount
+                .parse()
+                .map_err(|error| invalid().with_source(error))?,
             period: Period::from_name(period).ok_or_else(invalid)?,
             overrun: overrun
                 .map(|overrun| Overrun::from_name(overrun).ok_or_else(invalid))

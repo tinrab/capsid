@@ -171,7 +171,7 @@ impl Cluster {
                         id: AgentId::new(),
                         generation: NonZeroU64::MIN,
                     },
-                    boot_id: report.boot_id.clone(),
+                    boot_id: report.boot_id,
                     last_controller_epoch: 0,
                 },
                 epoch,

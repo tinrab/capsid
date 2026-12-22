@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use capsid_core::{
-    is_default, len_u64, named_enum,
+    is_default, len_u64, named_enum, range,
     units::{KIB, MIB},
 };
 use capsid_protocol::name::NameRule;
@@ -276,9 +276,9 @@ impl Validate for Ceilings {
 pub fn parse_setting(value: &str) -> Result<(Ceiling, Option<u64>)> {
     match value.split_once('=') {
         Some((ceiling, value)) => {
-            let value = value
-                .parse()
-                .map_err(|_| Error::invalid("a ceiling value is a whole number"))?;
+            let value = value.parse().map_err(|error| {
+                Error::invalid("a ceiling's value is a whole number").with_source(error)
+            })?;
             Ok((ceiling.parse()?, Some(value)))
         }
         None => Ok((value.parse()?, None)),
@@ -357,12 +357,7 @@ impl Validate for Profile {
     fn validate(&self) -> Result<()> {
         PROFILE_NAME.validate(&self.name)?;
         validate_destinations(&self.policy.destinations)?;
-        if !(1..=MAX_NETWORK_MIB).contains(&self.policy.network_mib) {
-            return Err(Error::invalid(format!(
-                "a network speed is 1 MiB to {MAX_NETWORK_MIB} MiB a second"
-            )));
-        }
-
+        range::check("network_mib", self.policy.network_mib, 1..=MAX_NETWORK_MIB)?;
         validate_every(self.policy.standby_every_ms)?;
         self.quota.validate_budgets()?;
         self.ceilings.validate()?;

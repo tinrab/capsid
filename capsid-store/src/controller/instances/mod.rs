@@ -180,7 +180,7 @@ impl events::Evented for Instance {
                     outcome: Some(outcome),
                 } => Some(format!("ended with {outcome}")),
                 ObservedState::Failed { stage, reason, .. } => {
-                    Some(format!("{stage} failed: {reason}"))
+                    Some(format!("{} failed: {reason}", stage.describe()))
                 }
                 _ => None,
             };

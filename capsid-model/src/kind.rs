@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, fmt};
 
 use capsid_core::{
     len_u64, range,
-    units::{DAY_MS, KIB, MINUTE_MS},
+    units::{DAY_MS, KIB, MINUTE_MS, SECOND_MS},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -39,10 +39,10 @@ pub const MAX_WORK_OBJECTS: usize = 100;
 
 // How long a reconciler holds a kind after it last asked for work; another
 // takes over once it lapses.
-pub const RECONCILE_LEASE_MS: u64 = 30_000;
+pub const RECONCILE_LEASE_MS: u64 = 30 * SECOND_MS;
 
 // The longest one ask for work waits for a change.
-pub const MAX_WORK_WAIT_MS: u64 = 10_000;
+pub const MAX_WORK_WAIT_MS: u64 = 10 * SECOND_MS;
 
 // Names the object that owns what a request of the kind's script creates.
 pub const OWNER_HEADER: &str = "x-capsid-owner";

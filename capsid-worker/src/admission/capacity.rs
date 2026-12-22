@@ -95,7 +95,7 @@ impl Worker {
             .put(&WorkerRecord {
                 instance: instance.id,
                 attempt: instance.attempt,
-                host_boot_id: self.boot.clone(),
+                host_boot_id: self.boot,
                 supervisor: None,
                 observed: ObservedState::Pending {
                     stage: StartupStage::Preparation,

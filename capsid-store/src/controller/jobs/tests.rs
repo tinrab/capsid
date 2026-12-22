@@ -3,8 +3,11 @@ use std::num;
 use capsid_authority::Authority;
 use capsid_core::{Category, len_u64, testing::Result};
 use capsid_model::{
-    Instance, OperationKind, OperationState, StartupStage, Valid, drain, execution, job::group,
-    time::UnixMillis, worker, workload::Spec,
+    Instance, OperationKind, OperationState, StartupStage, Valid, drain, execution,
+    job::group,
+    time::{BootId, UnixMillis},
+    worker,
+    workload::Spec,
 };
 use capsid_placement::node::Capability;
 
@@ -63,7 +66,7 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
                 ownership: Some(worker::WorkerRecord {
                     instance: instance.id,
                     attempt: instance.attempt,
-                    host_boot_id: "boot".into(),
+                    host_boot_id: BootId::new(),
                     supervisor: None,
                     observed: command.instance.observed.clone(),
                     cleanup: worker::CleanupState::TerminationConfirmed,

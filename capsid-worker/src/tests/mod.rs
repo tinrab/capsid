@@ -169,7 +169,7 @@ fn uncreated_attempt(
                 pid: process::id(),
                 start_ticks: 0,
             },
-            boot: worker.boot.clone(),
+            boot: worker.boot,
         },
         runtime: ProcessState::NotStarted,
         disk_claims: capsid_attempt::DiskClaimState::Unclaimed,

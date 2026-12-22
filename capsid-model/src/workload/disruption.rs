@@ -1,6 +1,6 @@
 use std::fmt;
 
-use capsid_core::{is_default, named_enum, units::MINUTE_MS};
+use capsid_core::{is_default, named_enum, range, units::MINUTE_MS};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -53,11 +53,7 @@ impl Validate for Disruption {
             budget.validate()?;
         }
 
-        if self.handover_ms > MAX_HANDOVER_MS {
-            return Err(Error::invalid(format!(
-                "handover_ms must be 0..{MAX_HANDOVER_MS}"
-            )));
-        }
+        range::check("handover_ms", self.handover_ms, 0..=MAX_HANDOVER_MS)?;
         Ok(())
     }
 }
@@ -116,11 +112,11 @@ pub enum Budget {
 
 impl Validate for Budget {
     fn validate(&self) -> Result<()> {
-        let (Self::MinReady(count) | Self::MaxUnavailable(count)) = *self;
-        if count > MAX_REPLICAS {
-            return Err(Error::invalid(format!(
-                "disruption budget counts must be 0..{MAX_REPLICAS}"
-            )));
+        match *self {
+            Self::MinReady(count) => range::check("min_ready", count, 0..=MAX_REPLICAS)?,
+            Self::MaxUnavailable(count) => {
+                range::check("max_unavailable", count, 0..=MAX_REPLICAS)?;
+            }
         }
         Ok(())
     }

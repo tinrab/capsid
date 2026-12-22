@@ -12,6 +12,7 @@ use capsid_model::{
     cluster::Role,
     execution::Observation,
     logs::RetainedLog,
+    time::BootId,
     versions,
     volume::{self, Source, Volume, remote::Snapshot},
     worker::{CleanupState, WorkerRecord},
@@ -332,7 +333,7 @@ fn test_a_new_attempt_requires_termination_proof_and_cannot_resurrect_an_older_a
     f.journal.put(&WorkerRecord {
         instance: original.id,
         attempt: original.attempt,
-        host_boot_id: "boot".into(),
+        host_boot_id: BootId::new(),
         supervisor: None,
         observed: ObservedState::Stopped { outcome: None },
         cleanup: CleanupState::TerminationConfirmed,
@@ -389,7 +390,7 @@ fn test_an_unknown_outcome_restarts_once_termination_is_confirmed() -> Result {
     f.journal.put(&WorkerRecord {
         instance: original.id,
         attempt: original.attempt,
-        host_boot_id: "boot".into(),
+        host_boot_id: BootId::new(),
         supervisor: None,
         observed: killed,
         cleanup: CleanupState::TerminationConfirmed,
@@ -468,7 +469,7 @@ fn test_unrecognized_live_or_terminated_attempts_remain_fenced_until_owned_resou
     let mut record = WorkerRecord {
         instance: InstanceId::new(),
         attempt: AttemptId::new(),
-        host_boot_id: "boot".into(),
+        host_boot_id: BootId::new(),
         supervisor: None,
         observed: ObservedState::Stopped { outcome: None },
         cleanup: CleanupState::Pending,
@@ -492,7 +493,7 @@ fn test_termination_proof_updates_the_outbox_even_when_application_state_is_unch
     let mut record = WorkerRecord {
         instance: instance.id,
         attempt: instance.attempt,
-        host_boot_id: "boot".into(),
+        host_boot_id: BootId::new(),
         supervisor: None,
         observed: ObservedState::Stopped { outcome: None },
         cleanup: CleanupState::Pending,
@@ -531,7 +532,7 @@ fn test_removed_execution_ownership_cannot_be_reused_by_a_new_command() -> Resul
     f.journal.put(&WorkerRecord {
         instance: InstanceId::new(),
         attempt: f.delivery.command.instance.attempt,
-        host_boot_id: "previous-boot".into(),
+        host_boot_id: BootId::new(),
         supervisor: None,
         observed: ObservedState::Removed,
         cleanup: CleanupState::ResourcesRemoved,
@@ -571,7 +572,7 @@ fn test_an_instance_comes_back_to_a_worker_only_after_that_removed_it() -> Resul
         let mut removed = WorkerRecord {
             instance: left.id,
             attempt: left.attempt,
-            host_boot_id: "boot".into(),
+            host_boot_id: BootId::new(),
             supervisor: None,
             observed: ObservedState::Removed,
             cleanup: CleanupState::ResourcesRemoved,

@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, fmt};
 
 use capsid_core::{
-    named_enum,
+    is_default, named_enum, range,
     units::{DAY_MS, HOUR_MS, MINUTE_MS},
 };
 use percent_encoding::percent_decode_str;
@@ -121,20 +121,13 @@ impl Validate for IssuerSpec {
             })
             || postgres.roles.iter().collect::<BTreeSet<_>>().len() != postgres.roles.len()
         {
-            return Err(Error::invalid(
-                "an issuer takes at most 8 distinct roles of up to 63 letters, digits, '_', or '-'",
-            ));
+            return Err(Error::invalid(format!(
+                "an issuer takes at most {MAX_ROLES} distinct roles of up to {MAX_ROLE_BYTES} letters, digits, '_', or '-'"
+            )));
         }
 
-        if !(MIN_LEASE_MS..=MAX_LEASE_MS).contains(&postgres.lease_ms) {
-            return Err(Error::invalid(
-                "an issuer's lease_ms is 300000 to 86400000 (5 minutes to a day)",
-            ));
-        }
-
-        if !(1..=MAX_LIVE).contains(&postgres.max_live) {
-            return Err(Error::invalid("an issuer's max_live is 1 to 1000"));
-        }
+        range::check("lease_ms", postgres.lease_ms, MIN_LEASE_MS..=MAX_LEASE_MS)?;
+        range::check("max_live", postgres.max_live, 1..=MAX_LIVE)?;
 
         if let Some(address) = &postgres.guest_address {
             split_address(address)?;
@@ -217,7 +210,7 @@ pub struct Credential {
     pub state: CredentialState,
 
     // Failed tries of the current operation, and when the next one is due.
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub failures: u32,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -260,7 +253,7 @@ impl PostgresUrl {
                 "an issuer's admin secret is a URL such as postgres://USER:PASSWORD@HOST:5432/DATABASE",
             )
         };
-        let url = Url::parse(value).map_err(|_| invalid())?;
+        let url = Url::parse(value).map_err(|error| invalid().with_source(error))?;
         if !matches!(url.scheme(), "postgres" | "postgresql")
             || url.username().is_empty()
             || url.password().is_none()
@@ -302,7 +295,8 @@ impl PostgresUrl {
             .map_err(|()| Error::invalid("the admin URL takes no login"))?;
         if let Some(address) = address {
             let (host, port) = split_address(address)?;
-            url.set_host(Some(host)).map_err(|_| invalid_address())?;
+            url.set_host(Some(host))
+                .map_err(|error| invalid_address().with_source(error))?;
             url.set_port(Some(port)).map_err(|()| invalid_address())?;
         }
         Ok(url.into())

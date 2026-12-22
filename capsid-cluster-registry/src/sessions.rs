@@ -228,7 +228,6 @@ impl Registry {
             ));
         }
 
-        request.boot_id.validate()?;
         if request.last_controller_epoch > epoch.get() {
             return Err(Error::conflict(
                 "controller incarnation is older than the worker's retained history",
@@ -272,7 +271,7 @@ impl Registry {
             member.node,
             &Stored {
                 agent: request.agent,
-                boot_id: request.boot_id.clone(),
+                boot_id: request.boot_id,
                 controller_epoch: epoch,
                 phase: Phase::Connected { last: None },
                 previous,

@@ -11,8 +11,8 @@ use capsid_model::{
     job::{Outcome, Run, State as JobState},
     placement::Blocked,
     workload::{
-        AcquisitionState, Action, Change, DeployPlan, Inspection, Lifecycle, RevisionInspection,
-        State, UpdatePhase, UpdateSettings, UpdateState, UpdateStatus, UpdateStrategy, Workload,
+        AcquisitionState, Change, DeployPlan, Inspection, Lifecycle, RevisionInspection, State,
+        UpdatePhase, UpdateSettings, UpdateState, UpdateStatus, Workload,
     },
 };
 use capsid_protocol::ExitOutcome;
@@ -32,19 +32,14 @@ pub(crate) fn plan(plan: &DeployPlan, file: &Path, output: Output) -> Result<()>
 }
 
 fn describe_plan(out: &mut impl Write, plan: &DeployPlan, file: &Path) -> io::Result<()> {
-    let action = match plan.action {
-        Action::Create => "create",
-        Action::Update => "update",
-        Action::Scale => "scale",
-        Action::Unchanged => "unchanged",
-    };
     let generation = plan
         .generation
         .map_or_else(|| "new".to_owned(), |generation| generation.to_string());
     writeln!(
         out,
-        "{}\t{action}\tgeneration={generation}\treplicas={}->{}\t{}",
+        "{}\t{}\tgeneration={generation}\treplicas={}->{}\t{}",
         plan.name,
+        plan.action,
         plan.replicas_before,
         plan.replicas_after,
         update_settings(&plan.update)
@@ -65,14 +60,11 @@ fn describe_plan(out: &mut impl Write, plan: &DeployPlan, file: &Path) -> io::Re
     let mut canaries = usize::from(plan.update.canary);
     for replica in &plan.replicas {
         let change = match replica.change {
-            Change::Keep => "keep",
-            Change::Launch => "launch",
             Change::Replace if canaries > 0 => {
                 canaries -= 1;
                 "replace\tcanary"
             }
-            Change::Replace => "replace",
-            Change::Retire => "retire",
+            change => change.as_str(),
         };
         write!(out, "replica\t{}\t{change}", replica.ordinal)?;
         if let Some(instance) = replica.instance {
@@ -149,11 +141,7 @@ fn describe_update(
 
 // The update settings, leaving out those at their defaults.
 fn update_settings(settings: &UpdateSettings) -> String {
-    let strategy = match settings.strategy {
-        UpdateStrategy::Rolling => "rolling",
-        UpdateStrategy::StopBeforeStart => "stop_before_start",
-    };
-    let mut fields = vec![format!("strategy={strategy}")];
+    let mut fields = vec![format!("strategy={}", settings.strategy)];
     if settings.max_parallel > 1 {
         fields.push(format!("max_parallel={}", settings.max_parallel));
     }

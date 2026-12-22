@@ -151,14 +151,17 @@ pub enum Operation {
 
 #[cfg(test)]
 mod tests {
-    use capsid_core::testing::Result;
+    use capsid_core::{
+        testing::Result,
+        units::{KIB, bytes_usize},
+    };
 
     use super::*;
     use crate::{AttemptId, InstanceId, RevisionId, workload::MAX_REPLICAS};
 
     #[test]
     fn test_a_report_of_the_most_workers_fits_an_api_request() -> Result {
-        const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024;
+        const MAX_REQUEST_BODY_BYTES: usize = bytes_usize(64 * KIB);
         let report = Report {
             authority: Authority {
                 reporter: ReporterId::new(),

@@ -23,7 +23,7 @@ impl Leases {
     // `attempts`. The leader takes the worker for silent from a later moment on.
     pub fn new(sent: &BootTime, attempts: Vec<AttemptId>) -> Self {
         Self {
-            boot_id: sent.boot_id.clone(),
+            boot_id: sent.boot_id,
             until_ms: sent.ms.saturating_add(LEASE_MS),
             attempts,
         }
@@ -64,7 +64,7 @@ mod tests {
         assert_eq!(leases.left(other, &sent), Duration::ZERO);
 
         let rebooted = BootTime {
-            boot_id: "another boot".into(),
+            boot_id: BootId::new(),
             ms: 0,
         };
         assert_eq!(leases.left(named, &rebooted), Duration::ZERO);

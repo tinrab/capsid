@@ -1,6 +1,6 @@
 use capsid_core::{
     is_default, named_enum, range,
-    units::{DAY_MS, MINUTE_MS},
+    units::{DAY_MS, MINUTE_MS, SECOND_MS},
 };
 use serde::{Deserialize, Serialize};
 
@@ -18,11 +18,11 @@ pub const STANDBY_AFTER_MS: u64 = MINUTE_MS;
 // How long an attempt that another worker may take over runs on after its
 // worker last sent a heartbeat that the leader answered. Its supervisor pauses
 // it then.
-pub const LEASE_MS: u64 = 20_000;
+pub const LEASE_MS: u64 = 20 * SECOND_MS;
 
 // What can be late between the end of a lease and the take-over: clocks that
 // run at different speeds, and a supervisor that gets no CPU.
-const LEASE_MARGIN_MS: u64 = 10_000;
+const LEASE_MARGIN_MS: u64 = 10 * SECOND_MS;
 
 // No worker is found unavailable sooner than this after the last heartbeat
 // that renewed a lease.

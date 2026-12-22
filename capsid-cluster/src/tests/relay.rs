@@ -51,7 +51,7 @@ impl Fixture {
             Capability::DirectAttachments,
             Capability::Execution,
         ]);
-        report.boot_id = BootId::from(RequestId::new().to_string());
+        report.boot_id = BootId::new();
         report.ingress = Some(Ingress::Direct {
             version: versions::CLUSTER_PROTOCOL,
             endpoint: "127.0.0.1:45556".parse()?,

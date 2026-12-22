@@ -88,7 +88,7 @@ impl Fixture {
         Connect {
             protocol: versions::CLUSTER_PROTOCOL,
             agent: self.tag,
-            boot_id: RequestId::new().to_string().into(),
+            boot_id: BootId::new(),
             last_controller_epoch: 0,
         }
     }
@@ -118,7 +118,7 @@ impl Fixture {
             sequence: NonZeroU64::new(sequence)
                 .ok_or_else(|| Error::invalid("test sequence is zero"))?,
             report: Report {
-                boot_id: boot.clone(),
+                boot_id: *boot,
                 ..report(self.node)
             },
         })

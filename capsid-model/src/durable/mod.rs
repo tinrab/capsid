@@ -54,7 +54,7 @@ const MAX_IDLE_MS: u64 = DAY_MS;
 
 const MIN_READY_TIMEOUT_MS: u64 = 100;
 
-pub const MAX_READY_TIMEOUT_MS: u64 = 600_000;
+pub const MAX_READY_TIMEOUT_MS: u64 = 10 * MINUTE_MS;
 
 // How long an image class's sandbox stays up without a request.
 const DEFAULT_SANDBOX_IDLE_MS: u64 = 5 * MINUTE_MS;
@@ -123,7 +123,7 @@ pub const FAILURE_HEADER: &str = "x-capsid-durable-failure";
 pub const SHARD_WAIT: Duration = Duration::from_secs(10);
 
 fn default_ready_timeout_ms() -> u64 {
-    60_000
+    MINUTE_MS
 }
 
 // What one durable may do at a time under its project's ceilings; the
@@ -185,7 +185,7 @@ pub struct ClassSpec {
     pub storage_mib: Option<u32>,
 
     // A sandbox takes one request at a time; its worker queues the rest.
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub serial: bool,
 
     // A sandbox with no request for this long stops, and an object with no
@@ -193,7 +193,7 @@ pub struct ClassSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_ms: Option<u64>,
 
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub idle: Idle,
 
     // How long a request waits for a sandbox to start and become ready.
@@ -202,16 +202,16 @@ pub struct ClassSpec {
 
     // Where its sandboxes may start. Each key gets a worker of its own, and
     // keeps it while its volume is there.
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub placement: Rules,
 
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub runtime: Runtime,
 
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub resources: Resources,
 
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub egress: EgressPolicy,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -251,16 +251,16 @@ pub enum Backing<'a> {
     Script { script: &'a Name, export: &'a str },
 }
 
-// What an idle sandbox does. A checkpointed one resumes with its memory on the
-// next request; when a capture or a restore fails, it stops or boots instead.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Idle {
-    #[default]
-    Stop,
-
-    Checkpoint,
+named_enum! {
+    // What an idle sandbox does. A checkpointed one resumes with its memory on the
+    // next request; when a capture or a restore fails, it stops or boots instead.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum Idle {
+        #[default]
+        Stop = "stop",
+        Checkpoint = "checkpoint",
+    }
 }
 
 impl Validate for ClassSpec {
@@ -508,7 +508,7 @@ pub struct DurableClass {
     // after its removal starts past it, so that the replicas of a class
     // with storage, which fence each key by its generation, take its
     // sandbox's commits.
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub last_generation: u64,
 
     pub spec: ClassSpec,
@@ -568,7 +568,7 @@ pub struct Durable {
 
     // Its first generation: storage of an older one belongs to a removed
     // key of the same name, and reads as nothing.
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub since: u64,
 
     // How many times its instance has started again after a stop or a
@@ -599,7 +599,7 @@ pub struct Durable {
     pub state: State,
 
     // Replace the instance at the next stop, whatever its revision.
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub replace: bool,
 
     // The sandbox stays up until this time; its worker's reports of
@@ -657,11 +657,11 @@ pub struct Shard {
 
     // What its objects hold together, as the worker that keeps it last
     // reported.
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub stored_bytes: u64,
 
     // The WebSockets open to its objects, as its owner last reported.
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub sockets: u64,
 }
 
@@ -714,11 +714,11 @@ pub struct ShardUse {
     pub shard: u16,
 
     // Requests to the shard's sandboxes that the worker passed on.
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub requests: u64,
 
     // Commits acknowledged at a majority of the shard's replicas.
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub commits: u64,
 
     // What the shard's objects hold, from the worker that keeps it.
@@ -825,7 +825,7 @@ pub struct Activity {
 
     pub requests: u64,
 
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub open: bool,
 }
 

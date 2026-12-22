@@ -189,14 +189,20 @@ fn test_callers_name_a_workload_or_an_instance_of_a_providing_attachment() -> Re
     attachment.callers.push(caller);
     assert!(attachment.validate().is_err());
     attachment.callers = vec!["instance/tools".parse()?];
-    let tools: Name = "tools".parse()?;
-    let web: Name = "web-1".parse()?;
-    assert!(attachment.admits(&tools, None));
-    assert!(!attachment.admits(&web, Some("web")));
+    let tools = Identity {
+        instance: "tools".parse()?,
+        workload: None,
+    };
+    let web = Identity {
+        instance: "web-1".parse()?,
+        workload: Some("web".into()),
+    };
+    assert!(attachment.admits(&tools));
+    assert!(!attachment.admits(&web));
     attachment.callers.push("workload/web".parse()?);
-    assert!(attachment.admits(&web, Some("web")));
+    assert!(attachment.admits(&web));
     attachment.callers.clear();
-    assert!(attachment.admits(&web, None));
+    assert!(attachment.admits(&web));
     Ok(())
 }
 

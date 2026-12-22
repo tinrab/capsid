@@ -68,13 +68,13 @@ impl WorkerJournal {
         if !records::exists(
             &self.connection,
             UNSEEN,
-            params![boot.as_str(), now.before(SEE_INTERVAL_MS)],
+            params![boot, now.before(SEE_INTERVAL_MS)],
         )? {
             return Ok(());
         }
 
         let tx = self.connection.write()?;
-        records::execute(&tx, SEE, params![boot.as_str(), now])?;
+        records::execute(&tx, SEE, params![boot, now])?;
         tx.commit()?;
         Ok(())
     }

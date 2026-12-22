@@ -34,9 +34,9 @@ impl FromStr for PublishedPort {
         let (address, host, guest) = match fields.as_slice() {
             [host, guest] => (Ipv4Addr::LOCALHOST, *host, *guest),
             [address, host, guest] => (
-                address
-                    .parse()
-                    .map_err(|_| Error::invalid("publish address must be an IPv4 literal"))?,
+                address.parse().map_err(|error| {
+                    Error::invalid("a publish address is an IPv4 literal").with_source(error)
+                })?,
                 *host,
                 *guest,
             ),
@@ -46,21 +46,28 @@ impl FromStr for PublishedPort {
                 ));
             }
         };
-        if address.is_multicast() || address == Ipv4Addr::BROADCAST {
-            return Err(Error::invalid(
-                "publish address cannot be multicast or broadcast",
-            ));
-        }
+        check_address(address)?;
         Ok(Self {
             bind_address: address,
-            host_port: host
-                .parse()
-                .map_err(|_| Error::invalid("host TCP port must be 1..65535"))?,
-            guest_port: guest
-                .parse()
-                .map_err(|_| Error::invalid("guest TCP port must be 1..65535"))?,
+            host_port: parse_port("host", host)?,
+            guest_port: parse_port("guest", guest)?,
         })
     }
+}
+
+fn check_address(address: Ipv4Addr) -> Result<()> {
+    if address.is_multicast() || address == Ipv4Addr::BROADCAST {
+        return Err(Error::invalid(
+            "a publish address is not multicast or broadcast",
+        ));
+    }
+    Ok(())
+}
+
+fn parse_port(side: &str, value: &str) -> Result<NonZeroU16> {
+    value.parse().map_err(|error| {
+        Error::invalid(format!("a {side} TCP port is 1 to 65535")).with_source(error)
+    })
 }
 
 impl fmt::Display for PublishedPort {
@@ -87,19 +94,15 @@ impl PublishedPort {
 
     pub fn validate_all(ports: &[Self]) -> Result<()> {
         if ports.len() > forwarding::MAX_PORTS {
-            return Err(Error::invalid("at most 16 TCP publications are supported"));
+            return Err(Error::invalid(format!(
+                "at most {} TCP publications are supported",
+                forwarding::MAX_PORTS
+            )));
         }
 
         for (index, port) in ports.iter().enumerate() {
-            if port.bind_address.is_multicast() || port.bind_address == Ipv4Addr::BROADCAST {
-                return Err(Error::invalid("invalid TCP publication address"));
-            }
-            if ports[..index].iter().any(|other| {
-                other.host_port == port.host_port
-                    && (other.bind_address == port.bind_address
-                        || other.bind_address.is_unspecified()
-                        || port.bind_address.is_unspecified())
-            }) {
+            check_address(port.bind_address)?;
+            if ports[..index].iter().any(|other| other.collides(port)) {
                 return Err(Error::invalid("duplicate or overlapping TCP publications"));
             }
         }

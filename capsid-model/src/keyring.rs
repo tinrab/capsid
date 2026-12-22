@@ -1,4 +1,4 @@
-use capsid_core::named_enum;
+use capsid_core::{is_default, named_enum};
 use serde::{Deserialize, Serialize};
 
 use crate::{ProjectId, time::UnixMillis};
@@ -48,7 +48,7 @@ pub struct Status {
     pub sealed: bool,
 
     // Shamir shares this controller holds toward unsealing.
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub shares_held: u8,
 
     pub seals: Vec<Seal>,

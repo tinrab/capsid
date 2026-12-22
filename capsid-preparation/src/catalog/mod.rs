@@ -221,7 +221,7 @@ impl Controller {
                     assets,
                     mode: self.mode,
                     firecracker: self.drivers.firecracker.clone(),
-                    host_boot_id: self.boot.clone(),
+                    host_boot_id: self.boot,
                     storage_version: versions::PREPARATION_STORAGE,
                 },
             )?;

@@ -9,11 +9,12 @@ pub(crate) fn parse(value: &str, kind: &str) -> Result<(Uuid, NonZeroU64)> {
     let (id, revision) = value
         .split_once(':')
         .ok_or_else(|| Error::invalid("expected UUID:REVISION"))?;
-    let id = Uuid::parse_str(id)
-        .map_err(|_| Error::invalid(format!("invalid {kind} reference identity")))?;
-    let revision = revision
-        .parse::<NonZeroU64>()
-        .map_err(|_| Error::invalid(format!("invalid {kind} reference revision")))?;
+    let id = Uuid::parse_str(id).map_err(|error| {
+        Error::invalid(format!("invalid {kind} reference identity")).with_source(error)
+    })?;
+    let revision = revision.parse::<NonZeroU64>().map_err(|error| {
+        Error::invalid(format!("invalid {kind} reference revision")).with_source(error)
+    })?;
     if !is_valid(id, revision) {
         return Err(Error::invalid(format!("invalid {kind} reference")));
     }

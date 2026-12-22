@@ -8,7 +8,7 @@ use capsid_model::{
     execution::Observation,
     logs::{LOG_CAPACITY, LogStream},
     project::Limit,
-    time::UnixMillis,
+    time::{BootId, UnixMillis},
     worker::{CleanupState, WorkerRecord},
 };
 
@@ -55,7 +55,7 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
         ownership: Some(WorkerRecord {
             instance: first.id,
             attempt: first.attempt,
-            host_boot_id: "test".into(),
+            host_boot_id: BootId::new(),
             supervisor: None,
             observed: instance.observed.clone(),
             cleanup: CleanupState::Pending,

@@ -7,6 +7,7 @@ use capsid_model::{
     Attempt, AttemptId, InstanceSpec, NodeId, ObservedState, OperationKind, RequestId,
     cluster::WorkerSession,
     execution::{Command, Delivery, HISTORY_CAPACITY},
+    time::BootId,
     versions,
     worker::{CleanupState, WorkerRecord},
 };
@@ -250,7 +251,7 @@ fn test_collection_without_grant_or_for_current_or_predecessor_is_rejected() -> 
         assert!(f.journal.accept_execution(&f.delivery(command)).is_err());
     }
     let mut record = f.journal.get(current.attempt)?.ok_or("no current")?;
-    record.host_boot_id = "changed-test-observation".into();
+    record.host_boot_id = BootId::new();
     f.journal.put(&record)?;
     let base = f.journal.list_execution_observations()?.remove(0);
     for candidate in [

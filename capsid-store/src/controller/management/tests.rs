@@ -6,7 +6,7 @@ use capsid_host::StateRoot;
 use capsid_model::{
     OperationKind, RequestId,
     execution::{self, Command},
-    time::UnixMillis,
+    time::{BootId, UnixMillis},
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_placement::{Candidate, node::Capability};
@@ -519,7 +519,7 @@ fn test_stale_application_and_unproven_cleanup_are_rejected_before_a_grant_or_up
     f.worker.put(&WorkerRecord {
         instance: parent.id,
         attempt: parent.attempt,
-        host_boot_id: "test".into(),
+        host_boot_id: BootId::new(),
         supervisor: None,
         observed: parent.observed.clone(),
         cleanup: CleanupState::Pending,

@@ -15,7 +15,7 @@ include.workspace = true
 [features]
 schema = ["dep:schemars", "capsid-core/schema", "capsid-protocol/schema"]
 testing = []
-sql = ["dep:rusqlite", "capsid-core/sql", "capsid-protocol/sql"]
+sql = ["capsid-core/sql", "capsid-protocol/sql"]
 
 [dependencies]
 capsid-core.workspace = true
@@ -25,7 +25,6 @@ croner.workspace = true
 ipnet = { workspace = true, features = ["serde"] }
 jiff.workspace = true
 percent-encoding.workspace = true
-rusqlite = { workspace = true, optional = true }
 schemars = { workspace = true, optional = true, features = ["uuid1"] }
 serde.workspace = true
 serde_json.workspace = true

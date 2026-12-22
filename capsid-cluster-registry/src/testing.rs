@@ -51,7 +51,7 @@ pub fn silent_worker(
         None => registry.next_controller_epoch()?,
     };
     let node = report.id;
-    let boot_id = report.boot_id.clone();
+    let boot_id = report.boot_id;
     let last = Some(Receipt {
         sequence: NonZeroU64::MIN,
         sha: ContentDigest::of(b"report"),

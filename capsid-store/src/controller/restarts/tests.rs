@@ -6,7 +6,7 @@ use capsid_host::StateRoot;
 use capsid_model::{
     Instance, InstanceSpec, ObservedState, RequestId, Runtime, RuntimeMode,
     restart::{Policy, delay_ms},
-    time::UnixMillis,
+    time::{BootId, UnixMillis},
 };
 
 use crate::{
@@ -160,7 +160,7 @@ fn worker(node: capsid_model::NodeId) -> Candidate {
             capabilities: [Capability::Execution].into(),
             id: node,
             execution_error: None,
-            boot_id: "test".into(),
+            boot_id: BootId::new(),
             architecture: "x86_64".into(),
             operating_system: "linux".into(),
             runtimes: BTreeSet::from([Runtime::Firecracker]),
@@ -246,7 +246,7 @@ fn test_a_remote_instance_restarts_on_its_own_worker_after_it_reports_terminatio
             ownership: Some(WorkerRecord {
                 instance: first.id,
                 attempt: first.attempt,
-                host_boot_id: "boot".into(),
+                host_boot_id: BootId::new(),
                 supervisor: None,
                 observed: failed,
                 cleanup: CleanupState::TerminationConfirmed,

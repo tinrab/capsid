@@ -1,3 +1,4 @@
+use capsid_core::{named_enum, units::MIB};
 pub use capsid_protocol::workspace::{Access, Quota};
 use serde::{Deserialize, Serialize};
 
@@ -23,7 +24,7 @@ pub const MAX_NEW_REQUESTS: u64 = 4096;
 
 pub const MAX_REQUESTS: u64 = 3 * MAX_NEW_REQUESTS;
 
-pub const METADATA_BYTES: u64 = 4 * 1024 * 1024;
+pub const METADATA_BYTES: u64 = 4 * MIB;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -53,13 +54,13 @@ pub struct AttachRequest {
     pub access: Access,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum DetachMode {
-    Graceful,
-
-    Revoke,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum DetachMode {
+        Graceful = "graceful",
+        Revoke = "revoke",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

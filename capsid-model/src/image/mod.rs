@@ -281,14 +281,14 @@ pub struct NameKey {
     pub runtime: Runtime,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Availability {
-    #[default]
-    Available,
-
-    Evicted,
+named_enum! {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum Availability {
+        #[default]
+        Available = "available",
+        Evicted = "evicted",
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]

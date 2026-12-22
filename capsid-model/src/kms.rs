@@ -1,7 +1,7 @@
 use std::str::FromStr;
 
 use capsid_core::{
-    is_default, len_u64, named_enum,
+    is_default, len_u64, named_enum, range,
     units::{DAY_MS, KIB},
 };
 use serde::{Deserialize, Serialize};
@@ -112,10 +112,12 @@ impl Validate for KeySpec {
 }
 
 fn validate_rotation(every_ms: Option<u64>) -> Result<()> {
-    if every_ms.is_some_and(|ms| !(MIN_ROTATION_MS..=MAX_ROTATION_MS).contains(&ms)) {
-        return Err(Error::invalid(
-            "a KMS key rotates at most once a day and at least once in ten years",
-        ));
+    if let Some(every_ms) = every_ms {
+        range::check(
+            "rotate_every_ms",
+            every_ms,
+            MIN_ROTATION_MS..=MAX_ROTATION_MS,
+        )?;
     }
     Ok(())
 }

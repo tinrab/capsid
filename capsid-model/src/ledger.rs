@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, str::FromStr};
 
 use capsid_core::{
-    named_enum, string_newtype,
+    is_default, named_enum, range, string_newtype,
     units::{MIB, SECOND_MS},
 };
 use serde::{Deserialize, Serialize};
@@ -156,22 +156,12 @@ pub struct Spec {
 
 impl Validate for Spec {
     fn validate(&self) -> Result<()> {
-        if self
-            .keep_snapshots
-            .is_some_and(|keep| !(1..=MAX_KEEP_SNAPSHOTS).contains(&keep))
-        {
-            return Err(Error::invalid(format!(
-                "a ledger keeps 1 to {MAX_KEEP_SNAPSHOTS} snapshots"
-            )));
+        if let Some(keep) = self.keep_snapshots {
+            range::check("keep_snapshots", keep, 1..=MAX_KEEP_SNAPSHOTS)?;
         }
 
-        if self
-            .max_mib
-            .is_some_and(|mib| !(1..=MAX_MAX_MIB).contains(&mib))
-        {
-            return Err(Error::invalid(format!(
-                "a ledger stores 1 to {MAX_MAX_MIB} MiB"
-            )));
+        if let Some(mib) = self.max_mib {
+            range::check("max_mib", mib, 1..=MAX_MAX_MIB)?;
         }
 
         if self.spread.as_deref().is_some_and(|key| !valid_key(key)) {
@@ -224,7 +214,7 @@ pub struct SnapshotRef {
     pub holder: Option<Writer>,
 
     // The snapshot is a JSON list of `SnapshotObject`s.
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub objects: bool,
 }
 
@@ -244,7 +234,7 @@ impl SnapshotObject {
     // Reads and checks a snapshot's list of objects.
     pub fn parse_list(body: &[u8]) -> Result<Vec<Self>> {
         let objects: Vec<Self> = serde_json::from_slice(body).map_err(|error| {
-            Error::invalid(format!("a snapshot of objects is a JSON list: {error}"))
+            Error::invalid("a snapshot of objects is a JSON list").with_source(error)
         })?;
         if objects.is_empty() || objects.len() > MAX_SNAPSHOT_OBJECTS {
             return Err(Error::invalid(format!(
@@ -465,15 +455,14 @@ named_enum! {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum HolderState {
-    Running,
-
-    Stopped,
-
-    Unknown,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum HolderState {
+        Running = "running",
+        Stopped = "stopped",
+        Unknown = "unknown",
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -625,7 +614,7 @@ pub enum Call {
 
         last: bool,
 
-        #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+        #[serde(default, skip_serializing_if = "is_default")]
         objects: bool,
     },
 
@@ -655,7 +644,7 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         holder: Option<Writer>,
 
-        #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+        #[serde(default, skip_serializing_if = "is_default")]
         objects: bool,
     },
 
@@ -755,10 +744,10 @@ pub struct LedgerUse {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub snapshots: Vec<SnapshotRef>,
 
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub appends: u64,
 
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub append_bytes: u64,
 }
 

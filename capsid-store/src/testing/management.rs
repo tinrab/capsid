@@ -7,7 +7,7 @@ use capsid_model::{
     InstanceSpec, ObservedState, OperationKind, RequestId, Runtime, RuntimeMode,
     execution::{Command, Delivery},
     management as protocol,
-    time::UnixMillis,
+    time::{BootId, UnixMillis},
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_placement::node::{Capability, Capacity, Report, Scheduling};
@@ -55,7 +55,7 @@ impl Fixture {
         worker.put(&WorkerRecord {
             instance: parent.id,
             attempt: parent.attempt,
-            host_boot_id: "test".into(),
+            host_boot_id: BootId::new(),
             supervisor: None,
             observed: ObservedState::Stopped {
                 outcome: Some(capsid_protocol::ExitOutcome::Code(7)),
@@ -85,7 +85,7 @@ impl Fixture {
             .into(),
             execution_error: None,
             id: node,
-            boot_id: "test".into(),
+            boot_id: BootId::new(),
             architecture: "x86_64".into(),
             operating_system: "linux".into(),
             runtimes: BTreeSet::from([Runtime::Firecracker]),

@@ -1,19 +1,17 @@
-use capsid_core::{Category, is_default};
+use capsid_core::{Category, is_default, named_enum};
 use serde::{Deserialize, Serialize};
 
 use crate::{AttemptId, InstanceId, OperationId, RequestId};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum OperationKind {
-    Create,
-
-    Start,
-
-    Stop,
-
-    Remove,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum OperationKind {
+        Create = "create",
+        Start = "start",
+        Stop = "stop",
+        Remove = "remove",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,18 +30,16 @@ pub enum OperationState {
     },
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum OperationSource {
-    #[default]
-    Operator,
-
-    Restart,
-
-    Rollout,
-
-    Job,
+named_enum! {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum OperationSource {
+        #[default]
+        Operator = "operator",
+        Restart = "restart",
+        Rollout = "rollout",
+        Job = "job",
+    }
 }
 
 impl OperationSource {

@@ -8,7 +8,7 @@ use capsid_model::{
     AttemptId, DesiredState, OperationKind, RequestId,
     execution::{ACTIVE_CAPACITY, Completion},
     logs::{LogStream, RetainedLog},
-    time::UnixMillis,
+    time::{BootId, UnixMillis},
     worker::WorkerRecord,
 };
 
@@ -157,7 +157,7 @@ fn observation(
     let ownership = Some(WorkerRecord {
         instance: instance.id,
         attempt: instance.attempt,
-        host_boot_id: "boot".into(),
+        host_boot_id: BootId::new(),
         supervisor: None,
         observed: state,
         cleanup,
