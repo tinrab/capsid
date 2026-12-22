@@ -6,10 +6,10 @@ use capsid_model::{
     Valid, VolumeId, VolumeMount, VolumeMountRequest,
     drain::{self, DrainRequest},
     project,
-    relocation::VolumeMove,
+    relocation::{Restored, VolumeMove},
     restart::Policy,
     time::UnixMillis,
-    volume::{self, Volume},
+    volume::{self, Volume, backup},
     worker::CleanupState,
 };
 
@@ -646,6 +646,56 @@ fn test_a_sandbox_with_volumes_on_a_lost_worker_recovers_once_for_each_loss() ->
     let request = to(None);
     c.store.create_relocation(source.id, &request, Some(loss))?;
     assert_eq!(c.store.recovery_moves()?, []);
+    Ok(())
+}
+
+#[test]
+fn test_a_sandbox_starts_from_a_backup_only_once_it_mounts_what_that_filled() -> Result {
+    let mut c = Cluster::create()?;
+    let volume = c.volume("data")?;
+    let source = c.running("stateful", &[volume.id])?;
+    let backup = backup::CreateRequest {
+        request_id: RequestId::new(),
+        name: None,
+    };
+    let backup = c.store.create_backup(volume.id, &backup, NOW)?;
+    c.store.finish_backup(backup.id, NOW)?;
+    let loss = RequestId::new();
+    c.store.forget_worker(c.from, loss, NOW)?;
+    let record = c
+        .store
+        .create_relocation(source.id, &to(None), Some(loss))?;
+    let record = c.depart(&record, None, true)?;
+
+    let mut next = record.clone();
+    let request_id = next.volumes[0].request_id;
+    let request = backup::RestoreRequest {
+        request_id,
+        backup: backup.id.to_string(),
+        node: Some(c.to),
+    };
+    let filled = c
+        .store
+        .restore_volume(volume.id, &request, c.to, Some(source.id))?;
+    next.volumes[0].to = Some(filled.id);
+    next.volumes[0].restored = Some(Restored {
+        backup: backup.id,
+        taken_at: Some(NOW),
+    });
+    assert!(c.store.advance_relocation(&record, &next)?);
+    let record = c.store.copy_for_relocation(&next)?;
+    assert!(!c.store.relocation_copied(&record)?);
+
+    // The worker has filled the volume, and no sweep has come by since.
+    c.store.observe_volume(filled.id, volume::State::Ready)?;
+    assert!(!c.store.relocation_copied(&record)?);
+    c.store.advance_volume_moves()?;
+    assert!(c.store.relocation_copied(&record)?);
+    c.handed_over(&record)?;
+    let landed = c.store.find_instance(source.id)?;
+    assert_eq!(landed.worker, c.to);
+    assert_eq!(landed.desired, DesiredState::Running);
+    assert_eq!(landed.spec.mounts[0].volume, filled.id);
     Ok(())
 }
 
