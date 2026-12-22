@@ -11,12 +11,7 @@
       "README.md": "e7603e5249f44ef40b5432d3be346e70f7ae644092af3351ff1255049b84eb3e",
       "RELEASES.md": "49fc3a2251e378b2dd64ba16f12fd1077849b7fddabec7d417acb3d3b9459276",
       "content-negotiation.md": "38c54464135f29a5e7d0b3065d3b8d85e0df6970f8b05cf221d5bc6687d937ed",
-      "spec.md": "360b29820869bfaac5f73ebfa30669c9172c069ef619f8c6689acc3bcef6f719",
-      "specs-go/v1/error.go": "adaba74bca7100fbf40fe4c3b0ff965bd5a39aecf43a43b81c0d10aef9daa7b8",
-      "specs-go/v1/extensions/ext.go": "a29d647055039c82a2982a91b687c354d951f643c20fa9d096439145b4bb1aaf",
-      "specs-go/v1/repository.go": "89be50bf9cde3ea9ddfc3e1636c9bc088eb15cd27e9a7066a83c47d97d9867fd",
-      "specs-go/v1/tags.go": "f51b247d0dfbca43c07fecfa2c3f0f72ba8b55d3661ed57e5a2f1c66782391e6",
-      "specs-go/version.go": "2e33df93ca6966dcb43290191020b40c21b8846e593c1a64a152ca5b8612e88d"
+      "spec.md": "360b29820869bfaac5f73ebfa30669c9172c069ef619f8c6689acc3bcef6f719"
     },
     "url": "https://github.com/opencontainers/distribution-spec/tree/a139cc423184af6078077b9b7ee336eddbd03f8f"
   },

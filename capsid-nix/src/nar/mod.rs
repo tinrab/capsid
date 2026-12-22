@@ -9,7 +9,7 @@ use lzma_rust2::XzReader;
 use ruzstd::decoding::StreamingDecoder;
 use tar::{Builder, EntryType, Header};
 
-use crate::{Error, Result};
+use crate::{Error, Result, conversion::to_usize};
 
 const MAGIC: &[u8] = b"nix-archive-1";
 
@@ -21,6 +21,14 @@ const MAX_DEPTH: usize = 256;
 const STORE_DIRECTORIES: [&str; 2] = ["nix", "nix/store"];
 
 const STORE_DIRECTORY_MODE: u32 = 0o755;
+
+const DIRECTORY_MODE: u32 = 0o555;
+
+const FILE_MODE: u32 = 0o444;
+
+const EXECUTABLE_MODE: u32 = 0o555;
+
+const SYMLINK_MODE: u32 = 0o777;
 
 // What a NAR's tree becomes. Paths are relative to the root, which is "".
 pub trait Sink {
@@ -57,7 +65,7 @@ pub fn decompress<'a>(compression: &str, source: impl Read + 'a) -> Result<Box<d
         "none" => Ok(Box::new(source)),
         "xz" => Ok(Box::new(XzReader::new(source, true))),
         "zstd" => Ok(Box::new(StreamingDecoder::new(source).map_err(
-            |error| Error::invalid(format!("the zstd archive: {error}")),
+            |error| Error::invalid("the zstd archive does not open").with_source(error),
         )?)),
         other => Err(Error::invalid(format!(
             "compression {other} is not supported; caches that serve xz or zstd are"
@@ -95,9 +103,7 @@ impl<R: Read> Reader<R> {
             )));
         }
 
-        let size = usize::try_from(length)
-            .map_err(|error| Error::out_of_range("a string's length").with_source(error))?;
-        let mut bytes = vec![0; size];
+        let mut bytes = vec![0; to_usize(length, "a string's length")?];
         self.source.read_exact(&mut bytes)?;
         self.padding(length)?;
         Ok(bytes)
@@ -116,9 +122,9 @@ impl<R: Read> Reader<R> {
     }
 
     fn text(&mut self) -> Result<String> {
-        // no-slop-allow: no-discarded-error -- the bytes are the name, which the message is about
-        String::from_utf8(self.token()?)
-            .map_err(|_| Error::invalid("a name or a link target is not UTF-8"))
+        String::from_utf8(self.token()?).map_err(|error| {
+            Error::invalid("a name or a link target is not UTF-8").with_source(error)
+        })
     }
 
     fn object(&mut self, path: &str, depth: usize, sink: &mut impl Sink) -> Result<()> {
@@ -129,29 +135,7 @@ impl<R: Read> Reader<R> {
         self.expect(b"(")?;
         self.expect(b"type")?;
         match self.token()?.as_slice() {
-            b"regular" => {
-                let mut tag = self.token()?;
-                let executable = tag == b"executable";
-                if executable {
-                    self.expect(b"")?;
-                    tag = self.token()?;
-                }
-
-                if tag != b"contents" {
-                    return Err(Error::invalid("a regular file without contents"));
-                }
-
-                let size = self.length()?;
-                let mut contents = (&mut self.source).take(size);
-                sink.file(path, executable, size, &mut contents)?;
-                // What the sink left unread still belongs to the file.
-                io::copy(&mut contents, &mut io::sink())?;
-                if contents.limit() != 0 {
-                    return Err(Error::invalid("the archive ends inside a file"));
-                }
-
-                self.padding(size)?;
-            }
+            b"regular" => self.file(path, sink),
             b"symlink" => {
                 self.expect(b"target")?;
                 let target = self.text()?;
@@ -160,50 +144,76 @@ impl<R: Read> Reader<R> {
                 }
 
                 sink.symlink(path, &target)?;
+                self.expect(b")")
             }
-            b"directory" => {
-                sink.directory(path)?;
-                let mut previous: Option<String> = None;
-                loop {
-                    match self.token()?.as_slice() {
-                        b")" => return Ok(()),
-                        b"entry" => {}
-                        _ => return Err(Error::invalid("expected an entry in a directory")),
-                    }
+            b"directory" => self.directory(path, depth, sink),
+            other => Err(Error::invalid(format!(
+                "an object of type {:?}",
+                String::from_utf8_lossy(other)
+            ))),
+        }
+    }
 
-                    self.expect(b"(")?;
-                    self.expect(b"name")?;
-                    let name = self.text()?;
-                    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0'])
-                    {
-                        return Err(Error::invalid(format!("an entry named {name:?}")));
-                    }
+    // The rest of a file after its type, up to the end of the object.
+    fn file(&mut self, path: &str, sink: &mut impl Sink) -> Result<()> {
+        let mut tag = self.token()?;
+        let executable = tag == b"executable";
+        if executable {
+            self.expect(b"")?;
+            tag = self.token()?;
+        }
 
-                    if previous.as_ref().is_some_and(|previous| *previous >= name) {
-                        return Err(Error::invalid(format!(
-                            "entry {name:?} is out of order or repeated"
-                        )));
-                    }
+        if tag != b"contents" {
+            return Err(Error::invalid("a regular file without contents"));
+        }
 
-                    self.expect(b"node")?;
-                    let child = if path.is_empty() {
-                        name.clone()
-                    } else {
-                        format!("{path}/{name}")
-                    };
-                    self.object(&child, depth + 1, sink)?;
-                    self.expect(b")")?;
-                    previous = Some(name);
-                }
+        let size = self.length()?;
+        let mut contents = (&mut self.source).take(size);
+        sink.file(path, executable, size, &mut contents)?;
+        // What the sink left unread still belongs to the file.
+        io::copy(&mut contents, &mut io::sink())?;
+        if contents.limit() != 0 {
+            return Err(Error::invalid("the archive ends inside a file"));
+        }
+
+        self.padding(size)?;
+        self.expect(b")")
+    }
+
+    // As `file`, for a directory and everything in it.
+    fn directory(&mut self, path: &str, depth: usize, sink: &mut impl Sink) -> Result<()> {
+        sink.directory(path)?;
+        let mut previous: Option<String> = None;
+        loop {
+            match self.token()?.as_slice() {
+                b")" => return Ok(()),
+                b"entry" => {}
+                _ => return Err(Error::invalid("expected an entry in a directory")),
             }
-            other => {
+
+            self.expect(b"(")?;
+            self.expect(b"name")?;
+            let name = self.text()?;
+            if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
+                return Err(Error::invalid(format!("an entry named {name:?}")));
+            }
+
+            if previous.as_ref().is_some_and(|previous| *previous >= name) {
                 return Err(Error::invalid(format!(
-                    "an object of type {:?}",
-                    String::from_utf8_lossy(other)
+                    "entry {name:?} is out of order or repeated"
                 )));
             }
+
+            self.expect(b"node")?;
+            let child = if path.is_empty() {
+                name.clone()
+            } else {
+                format!("{path}/{name}")
+            };
+            self.object(&child, depth + 1, sink)?;
+            self.expect(b")")?;
+            previous = Some(name);
         }
-        self.expect(b")")
     }
 }
 
@@ -255,7 +265,7 @@ pub fn write_store_directories<W: Write>(builder: &mut Builder<W>) -> Result<()>
 
 impl<W: Write> Sink for TarSink<'_, W> {
     fn directory(&mut self, path: &str) -> Result<()> {
-        let mut header = header(EntryType::Directory, 0o555, 0);
+        let mut header = header(EntryType::Directory, DIRECTORY_MODE, 0);
         let path = self.path(path);
         self.builder.append_data(&mut header, path, io::empty())?;
         Ok(())
@@ -268,7 +278,11 @@ impl<W: Write> Sink for TarSink<'_, W> {
         size: u64,
         contents: &mut dyn Read,
     ) -> Result<()> {
-        let mode = if executable { 0o555 } else { 0o444 };
+        let mode = if executable {
+            EXECUTABLE_MODE
+        } else {
+            FILE_MODE
+        };
         let mut header = header(EntryType::Regular, mode, size);
         let path = self.path(path);
         self.builder.append_data(&mut header, path, contents)?;
@@ -276,7 +290,7 @@ impl<W: Write> Sink for TarSink<'_, W> {
     }
 
     fn symlink(&mut self, path: &str, target: &str) -> Result<()> {
-        let mut header = header(EntryType::Symlink, 0o777, 0);
+        let mut header = header(EntryType::Symlink, SYMLINK_MODE, 0);
         let path = self.path(path);
         self.builder.append_link(&mut header, path, target)?;
         Ok(())

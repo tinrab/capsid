@@ -6,8 +6,6 @@ use capsid_protocol::{
     stream::{Frame, HEADER_BYTES, MAX_DATA_BYTES, WINDOW_BYTES},
 };
 
-capsid_core::checked_conversions!(Error { to_usize -> usize });
-
 // What this side sends: the bytes that the other side hasn't taken yet, kept for
 // a connection that is cut.
 #[derive(Default)]

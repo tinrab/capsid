@@ -3,7 +3,7 @@ use std::{fs, path::Path};
 
 #[cfg(feature = "image")]
 use capsid_oci_spec::Validate;
-#[cfg(any(feature = "image", feature = "distribution"))]
+#[cfg(feature = "image")]
 use capsid_oci_spec::json;
 use capsid_oci_spec::{DescriptorSize, Digest, DigestAlgorithm};
 use serde_json::Value;
@@ -228,7 +228,7 @@ mod images {
 
 #[cfg(feature = "distribution")]
 mod distribution {
-    use capsid_oci_spec::distribution::*;
+    use capsid_oci_spec::distribution::{Reference, Selector, Tag};
 
     use super::*;
 
@@ -290,20 +290,6 @@ mod distribution {
         );
         assert!("a".repeat(128).parse::<Tag>().is_ok());
         assert!("a".repeat(129).parse::<Tag>().is_err());
-    }
-
-    #[test]
-    fn test_registry_responses_preserve_json_details_and_future_codes() {
-        let response: ErrorResponse =
-            json::from_slice(br#"{"errors":[{"code":"FUTURE_ERROR","detail":{"retry":true}}]}"#)
-                .unwrap();
-        assert_eq!(response.errors[0].code.as_str(), "FUTURE_ERROR");
-        assert_eq!(response.errors[0].detail, Some(json!({"retry":true})));
-        assert!("future-error".parse::<ErrorCode>().is_err());
-        assert!("FUTURE ERROR".parse::<ErrorCode>().is_err());
-        let tags: TagList = json::from_slice(br#"{"name":"repo","tags":null}"#).unwrap();
-        assert_eq!(tags.tags, [] as [String; 0]);
-        assert_eq!(serde_json::to_value(tags).unwrap()["tags"], json!([]));
     }
 
     #[test]

@@ -1,19 +1,21 @@
-mod annotations;
 mod models;
 mod vocabulary;
 
 use std::collections::BTreeMap;
 
-pub use annotations::*;
-pub use models::*;
-pub use vocabulary::*;
+pub use models::{
+    Descriptor, History, ImageConfig, ImageConfiguration, ImageIndex, ImageManifest, OciLayout,
+    Platform, RootFs,
+};
+pub use vocabulary::{Arch, MediaType, Os};
 
 use base64::engine::general_purpose;
 use capsid_core::len_u64;
 
 use crate::{ValidationError, validation::timestamp};
 
-pub const SPEC_VERSION: &str = "1.1.1";
+// The name of a manifest in the index of a layout.
+pub const ANNOTATION_REF_NAME: &str = "org.opencontainers.image.ref.name";
 
 pub const LAYOUT_VERSION: &str = "1.0.0";
 
@@ -32,12 +34,6 @@ impl Descriptor {
             artifact_type: None,
             extensions: Default::default(),
         }
-    }
-
-    pub fn same_target(&self, other: &Self) -> bool {
-        self.media_type == other.media_type
-            && self.digest == other.digest
-            && self.size == other.size
     }
 }
 
@@ -139,6 +135,7 @@ fn validate_descriptor(value: &Descriptor) -> Result<(), ValidationError> {
 
     if let Some(data) = &value.data {
         use base64::Engine;
+        // no-slop-allow: no-discarded-error -- the decoder says only where it stopped, and the path names the field
         let decoded = general_purpose::STANDARD
             .decode(data)
             .map_err(|_| ValidationError::invalid("expected RFC 4648 base64").at("data"))?;
@@ -167,14 +164,14 @@ fn annotations_valid(value: &BTreeMap<String, String>) -> Result<(), ValidationE
 
 fn validate_image_configuration(value: &ImageConfiguration) -> Result<(), ValidationError> {
     if let Some(created) = &value.created {
-        timestamp(created).map_err(|e| e.at("created"))?;
+        timestamp(created).map_err(|error| error.at("created"))?;
     }
     Ok(())
 }
 
 fn validate_history(value: &History) -> Result<(), ValidationError> {
     if let Some(created) = &value.created {
-        timestamp(created).map_err(|e| e.at("created"))?;
+        timestamp(created).map_err(|error| error.at("created"))?;
     }
     Ok(())
 }

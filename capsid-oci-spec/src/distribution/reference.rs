@@ -146,6 +146,7 @@ fn registry_valid(value: &str) -> Result<(), ValidationError> {
         let end = value
             .find(']')
             .ok_or_else(|| ValidationError::invalid("invalid bracketed registry address"))?;
+        // no-slop-allow: no-discarded-error -- the parser says no more than that it is no address
         value[1..end]
             .parse::<Ipv6Addr>()
             .map_err(|_| ValidationError::invalid("invalid IPv6 registry address"))?;
