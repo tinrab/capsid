@@ -195,6 +195,15 @@ fn protocol(peer: IpAddr) -> String {
     format!("peer_{}", peer.to_string().replace(['.', ':'], "_"))
 }
 
+// Whether `birdc configure` says that BIRD follows its file now, or will once an
+// earlier change is through.
+pub(crate) fn reconfigured(answer: &str) -> bool {
+    answer.lines().any(|line| {
+        line.starts_with("Reconfigured")
+            || line.starts_with("Reconfiguration") && !line.contains("ignored")
+    })
+}
+
 // The state of the session with each peer, from `birdc show protocols`: a line
 // has the name, the protocol, its table, its state, since when, and for BGP
 // what the session does.
@@ -279,6 +288,27 @@ mod tests {
         config.serve(web);
         assert_eq!(config.to_string(), include_str!("testdata/bird.conf"));
         Ok(())
+    }
+
+    #[test]
+    fn test_bird_says_whether_it_follows_its_file() {
+        let read = "BIRD 2.19.4 ready.\nReading configuration from bird.conf\n";
+        for (answer, followed) in [
+            ("Reconfigured", true),
+            ("Reconfiguration in progress", true),
+            (
+                "Reconfiguration already in progress, queueing new config",
+                true,
+            ),
+            ("Reconfiguration ignored, shutting down", false),
+            ("bird.conf:7:3 syntax error, unexpected '}'", false),
+        ] {
+            assert_eq!(
+                reconfigured(&format!("{read}{answer}\n")),
+                followed,
+                "{answer}"
+            );
+        }
     }
 
     #[test]

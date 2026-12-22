@@ -189,7 +189,7 @@ pub(crate) fn default_gateway() -> Result<Option<IpAddr>> {
 
 // What the helper changed on the host, kept in a file before each change, so
 // that the next one can undo it.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Changes {
     // On the loopback interface.
@@ -220,6 +220,10 @@ impl Applied {
 
     fn save(&self) -> Result<()> {
         Ok(capsid_host::atomic_json(&self.file, &self.changes)?)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.changes == Changes::default()
     }
 
     // Whether the helper put `address` on an interface through keepalived.

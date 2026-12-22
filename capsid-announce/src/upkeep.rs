@@ -176,7 +176,8 @@ impl Upkeep {
 
     fn follow(&mut self, plan: &Plan) -> Result<AddressReport> {
         if plan.addresses.is_empty() {
-            if self.rules.is_some() {
+            // A plan that failed on its way has changes but no rules yet.
+            if self.rules.is_some() || !self.applied.is_empty() {
                 self.stop()?;
             }
             return Ok(AddressReport::new());
@@ -371,6 +372,7 @@ impl Upkeep {
         let config = config.to_string();
         let changed = config != self.bird_config;
         if changed {
+            self.bird_config.clear();
             self.write(BIRD_CONFIG, &config)?;
         }
 
@@ -380,22 +382,38 @@ impl Upkeep {
             return Ok(String::new());
         }
 
-        if changed && !started {
-            self.ask_bird(&["configure"])?;
+        // BIRD opens its socket shortly after its start, so it is asked again
+        // the next time.
+        if !changed || started || self.configure_bird()? {
+            self.bird_config = config;
         }
-
-        self.bird_config = config;
-        // It opens its socket shortly after its start.
-        self.ask_bird(&["show", "protocols"])
+        Ok(self.ask_bird(&["show", "protocols"])?.unwrap_or_default())
     }
 
-    fn ask_bird(&self, command: &[&str]) -> Result<String> {
+    // Whether BIRD took the configuration in its file; `false` if it can't be
+    // asked yet.
+    fn configure_bird(&self) -> Result<bool> {
+        let Some(answer) = self.ask_bird(&["configure"])? else {
+            return Ok(false);
+        };
+        if !bird::reconfigured(&answer) {
+            return Err(Error::internal(format!(
+                "BIRD refused its configuration: {}",
+                answer.lines().last().unwrap_or_default()
+            )));
+        }
+        Ok(true)
+    }
+
+    // `None` if BIRD doesn't listen, which `birdc` says only on standard error.
+    fn ask_bird(&self, command: &[&str]) -> Result<Option<String>> {
         let output = Command::new("birdc")
             .current_dir(&self.directory)
             .args(["-s", BIRD_SOCKET])
             .args(command)
             .output()?;
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        Ok((!output.stdout.is_empty())
+            .then(|| String::from_utf8_lossy(&output.stdout).into_owned()))
     }
 
     fn float(
@@ -523,7 +541,8 @@ impl Upkeep {
     fn stop(&mut self) -> Result<()> {
         self.stop_daemons()?;
         Rules::new(0).apply(&BTreeMap::new())?;
+        self.applied.undo()?;
         self.rules = None;
-        self.applied.undo()
+        Ok(())
     }
 }
