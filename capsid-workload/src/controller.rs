@@ -63,7 +63,7 @@ pub fn inspect(
         .transpose()?;
     let disruption = store.workload_allowance(&workload)?;
     Ok(Inspection {
-        owner: store.owner_of(Owned::Workload(workload.id))?,
+        owner: store.get_owner(Owned::Workload(workload.id))?,
         autoscale,
         disruption,
         source: store.find_revision_source(workload.revision)?,

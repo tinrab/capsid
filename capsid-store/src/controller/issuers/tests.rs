@@ -77,10 +77,10 @@ fn running() -> ObservedState {
 fn work(
     store: &mut ControllerStore,
     key: &secret::Keyring,
-    wall: UnixMillis,
+    now: UnixMillis,
     error: Option<&str>,
 ) -> Result<Vec<CredentialStep>> {
-    let due = store.credential_work(key, wall, &Default::default(), 8)?;
+    let due = store.credential_work(key, now, &Default::default(), 8)?;
     let steps = due.iter().map(|work| work.step).collect();
     for work in due {
         store.observe_credential(
@@ -88,7 +88,7 @@ fn work(
             work.step,
             work.valid_until,
             error.map(str::to_owned),
-            wall,
+            now,
         )?;
     }
     Ok(steps)
@@ -98,15 +98,15 @@ fn work(
 fn test_an_attempt_waits_for_its_user_then_gets_it_with_a_url() -> Result {
     let (mut store, key) = setup(10)?;
     let instance = bound(&mut store, "web")?;
-    let wall = UnixMillis::now();
+    let now = UnixMillis::now();
 
-    let waiting = store.deliver_credentials(&key, &instance, wall)?;
+    let waiting = store.deliver_credentials(&key, &instance, now)?;
     assert!(waiting.values.is_empty());
     assert_eq!(waiting.pending.as_deref(), Some("issuing credential db"));
 
     // A retried issue, as after a controller failover, sets the same password.
-    let first = store.credential_work(&key, wall, &Default::default(), 8)?;
-    let again = store.credential_work(&key, wall, &Default::default(), 8)?;
+    let first = store.credential_work(&key, now, &Default::default(), 8)?;
+    let again = store.credential_work(&key, now, &Default::default(), 8)?;
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].step, CredentialStep::Issue);
     assert_eq!(first[0].roles, ["readers"]);
@@ -116,18 +116,18 @@ fn test_an_attempt_waits_for_its_user_then_gets_it_with_a_url() -> Result {
     assert_eq!(password.expose(), retried.expose());
 
     assert_eq!(
-        work(&mut store, &key, wall, Some("connection refused"))?,
+        work(&mut store, &key, now, Some("connection refused"))?,
         [CredentialStep::Issue]
     );
-    let failing = store.deliver_credentials(&key, &instance, wall)?;
+    let failing = store.deliver_credentials(&key, &instance, now)?;
     assert_eq!(
         failing.pending.as_deref(),
         Some("credential db: connection refused")
     );
     // Not due again until the backoff passes.
-    assert_eq!(work(&mut store, &key, wall, None)?, []);
+    assert_eq!(work(&mut store, &key, now, None)?, []);
 
-    let later = UnixMillis::from_ms(wall.as_ms() + 10_000);
+    let later = UnixMillis::from_ms(now.as_ms() + 10_000);
     assert_eq!(
         work(&mut store, &key, later, None)?,
         [CredentialStep::Issue]
@@ -152,13 +152,13 @@ fn test_an_attempt_waits_for_its_user_then_gets_it_with_a_url() -> Result {
 fn test_a_running_attempt_renews_and_an_ended_one_is_revoked_with_retries() -> Result {
     let (mut store, key) = setup(10)?;
     let instance = bound(&mut store, "web")?;
-    let wall = UnixMillis::now();
-    store.deliver_credentials(&key, &instance, wall)?;
-    work(&mut store, &key, wall, None)?;
+    let now = UnixMillis::now();
+    store.deliver_credentials(&key, &instance, now)?;
+    work(&mut store, &key, now, None)?;
 
     // Half the lease later a running attempt's user is renewed, and a
     // pending one's is not.
-    let half = UnixMillis::from_ms(wall.as_ms() + 300_000);
+    let half = UnixMillis::from_ms(now.as_ms() + 300_000);
     assert_eq!(work(&mut store, &key, half, None)?, []);
     run(&mut store, &instance, running())?;
     assert_eq!(work(&mut store, &key, half, None)?, [CredentialStep::Renew]);
@@ -213,10 +213,10 @@ fn test_issuers_cap_their_users_and_hold_their_secret_and_bindings() -> Result {
     let (mut store, key) = setup(1)?;
     let first = bound(&mut store, "first")?;
     let second = bound(&mut store, "second")?;
-    let wall = UnixMillis::now();
-    store.deliver_credentials(&key, &first, wall)?;
+    let now = UnixMillis::now();
+    store.deliver_credentials(&key, &first, now)?;
     let refused = store
-        .deliver_credentials(&key, &second, wall)
+        .deliver_credentials(&key, &second, now)
         .err()
         .ok_or("a second user was issued")?;
     assert!(
@@ -255,13 +255,13 @@ fn test_issuers_cap_their_users_and_hold_their_secret_and_bindings() -> Result {
 fn test_renewals_that_wait_for_their_attempt_leave_room_for_other_work() -> Result {
     let (mut store, key) = setup(10)?;
     let stalled = bound(&mut store, "stalled")?;
-    let wall = UnixMillis::now();
-    store.deliver_credentials(&key, &stalled, wall)?;
-    work(&mut store, &key, wall, None)?;
+    let now = UnixMillis::now();
+    store.deliver_credentials(&key, &stalled, now)?;
+    work(&mut store, &key, now, None)?;
 
     // Half the lease later the stalled attempt's user is due for renewal but
     // its attempt is not running, so a new attempt's issue goes first.
-    let half = wall.after(300_000);
+    let half = now.after(300_000);
     let fresh = bound(&mut store, "fresh")?;
     store.deliver_credentials(&key, &fresh, half)?;
     let due = store.credential_work(&key, half, &Default::default(), 1)?;

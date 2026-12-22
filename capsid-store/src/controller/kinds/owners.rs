@@ -1,32 +1,32 @@
 use capsid_core::Category;
-use capsid_database::{Result, StoreError, records};
+use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
     CustomObjectId, Name, ProjectId, RequestId, ScriptId,
-    kind::{CustomObject, Owned, Reconciler},
+    kind::{CustomObject, Kind, Owned, Reconciler},
     time::UnixMillis,
 };
 use rusqlite::{Connection, params};
 
-use crate::controller::{
-    ControllerStore,
-    kinds::{find_kind, object_by_id},
-    projects,
+use crate::{
+    controller::{ControllerStore, kinds::find_object_id, projects},
+    named,
 };
 
-const SCRIPT: &str = "SELECT project, name FROM scripts WHERE id = ?1 AND state <> 'removed'";
+const LIVE_SCRIPT_BY_ID: &str =
+    "SELECT project, name FROM scripts WHERE id = ?1 AND state <> 'removed'";
 
-const OWN: &str = "
+const PUT_OWNED: &str = "
     INSERT INTO owned (resource, id, project, object) VALUES (?1, ?2, ?3, ?4)
     ON CONFLICT(resource, id) DO UPDATE SET object = excluded.object";
 
-const OWNER: &str = "SELECT object FROM owned WHERE resource = ?1 AND id = ?2";
+const OWNER_BY_RECORD: &str = "SELECT object FROM owned WHERE resource = ?1 AND id = ?2";
 
-const GONE: &str = "
+const LIST_OWNED_BY_GONE: &str = "
     SELECT resource, id FROM owned
     WHERE object NOT IN (SELECT id FROM custom_objects)
     ORDER BY CASE resource WHEN 'workload' THEN 0 WHEN 'volume' THEN 1 ELSE 2 END, id";
 
-const FORGET: &str = "DELETE FROM owned WHERE resource = ?1 AND id = ?2";
+const DELETE_OWNED: &str = "DELETE FROM owned WHERE resource = ?1 AND id = ?2";
 
 impl ControllerStore {
     // The object that `script` may name as the owner of a record of the
@@ -35,7 +35,8 @@ impl ControllerStore {
     // be in a project below the record's, as a tenant's object owns what the
     // platform's script runs for it in the platform's project.
     pub fn check_owner(&self, script: ScriptId, owner: CustomObjectId) -> Result<CustomObject> {
-        check(&self.connection, script, owner, self.project())
+        let tx = self.connection.snapshot()?;
+        check(&tx, script, owner, self.project())
     }
 
     pub fn own(&mut self, script: ScriptId, owner: CustomObjectId, owned: Owned) -> Result<()> {
@@ -43,20 +44,20 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         check(&tx, script, owner, project)?;
         let (resource, id) = key(owned);
-        records::execute(&tx, OWN, params![resource, id, project, owner])?;
+        records::execute(&tx, PUT_OWNED, params![resource, id, project, owner])?;
         tx.commit()
     }
 
-    pub fn owner_of(&self, owned: Owned) -> Result<Option<CustomObjectId>> {
+    pub fn get_owner(&self, owned: Owned) -> Result<Option<CustomObjectId>> {
         let (resource, id) = key(owned);
-        records::value(&self.connection, OWNER, params![resource, id])
+        records::value(&self.connection, OWNER_BY_RECORD, params![resource, id])
     }
 
     // Removes what objects that are gone owned: workloads first, then the
     // volumes they may have mounted, then buckets. A record that can't go yet
     // stays owned and is tried again on the next sweep.
     pub fn remove_owned_by_gone(&mut self, now: UnixMillis) -> Result<()> {
-        let gone = records::rows(&self.connection, GONE, [], |row| {
+        let gone = records::rows(&self.connection, LIST_OWNED_BY_GONE, [], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
         let mut first = None;
@@ -76,7 +77,7 @@ impl ControllerStore {
                 _ => {
                     let (resource, id) = key(owned);
                     let tx = self.connection.write()?;
-                    records::execute(&tx, FORGET, params![resource, id])?;
+                    records::execute(&tx, DELETE_OWNED, params![resource, id])?;
                     tx.commit()?;
                 }
             }
@@ -92,11 +93,12 @@ fn check(
     project: ProjectId,
 ) -> Result<CustomObject> {
     let (script_project, script_name): (ProjectId, Name) =
-        records::one_row(connection, SCRIPT, [script], |row| {
+        records::row(connection, LIVE_SCRIPT_BY_ID, [script], |row| {
             Ok((row.get(0)?, row.get(1)?))
-        })?;
-    let object = object_by_id(connection, owner)?;
-    let kind = find_kind(connection, object.kind)?;
+        })?
+        .ok_or_else(|| StoreError::missing(Resource::Script, script.to_string()))?;
+    let object = find_object_id(connection, owner)?;
+    let kind: Kind = named::find_id(connection, &object.kind)?;
     if kind.project != script_project || kind.spec.reconciler()? != Reconciler::Script(&script_name)
     {
         return Err(StoreError::denied(format!(

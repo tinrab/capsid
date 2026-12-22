@@ -88,6 +88,7 @@ pub use functions::{Followed, Interruption, Readable};
 pub use issuers::{CredentialStep, CredentialWork};
 pub use job_groups::{Membership, Observation};
 pub use keyring::NewSeal;
+pub use kinds::Finalizers;
 pub use log_sinks::{LogSource, OpenSink};
 pub use management::ManagementLease;
 pub use measures::{

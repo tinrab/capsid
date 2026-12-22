@@ -625,7 +625,8 @@ impl ControllerStore {
             )));
         }
 
-        if let Some(kind) = kinds::kind_of_script(&tx, script.project, script.name.as_str())? {
+        let mut reconciled = kinds::kinds_of_script(&tx, script.project, script.name.as_str())?;
+        if let Some(kind) = reconciled.pop_first() {
             return Err(StoreError::conflict(format!(
                 "kind {kind} is reconciled by script {}; remove the kind first",
                 script.name

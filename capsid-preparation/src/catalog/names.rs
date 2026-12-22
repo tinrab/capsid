@@ -55,7 +55,7 @@ impl Controller {
         }
 
         let mut shared: BTreeMap<NameKey, NamedImage> = store
-            .named_images()?
+            .list_named_images()?
             .into_iter()
             .map(|named| (named.key.clone(), named))
             .collect();

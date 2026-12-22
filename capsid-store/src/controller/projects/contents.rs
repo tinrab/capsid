@@ -209,7 +209,7 @@ const CONTENTS: &[Content] = &[
             purge.each(
                 store,
                 ids!("kinds", "id", "TRUE"),
-                |store, id: KindId, _| store.remove_kind_by_id(id),
+                |store, id: KindId, _| store.remove_kind(id),
             )
         },
     },

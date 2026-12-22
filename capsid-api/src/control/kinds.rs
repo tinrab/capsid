@@ -1,11 +1,11 @@
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
-    CustomObjectId, Name, RequestId, ScriptId,
+    CustomObjectId, Name, RequestId, ScriptId, Valid,
     access::{Action, Object, ObjectKind, Verb},
     kind::{self, ApplyObjectRequest, CustomObject, Kind, KindName, Owned, PutKindRequest},
 };
-use capsid_store::ControllerStore;
+use capsid_store::{ControllerStore, Finalizers};
 
 use crate::tokens::Caller;
 
@@ -48,9 +48,8 @@ impl Request for Put {
     type Reply = Kind;
 
     fn run(self, context: Context<'_>) -> Result<Kind> {
-        Ok(context
-            .store
-            .put_kind(&self.name, self.request.spec, context.wall)?)
+        let spec = Valid::create(self.request.spec)?;
+        Ok(context.store.put_kind(&self.name, spec, context.wall)?)
     }
 }
 
@@ -104,12 +103,10 @@ impl Request for Apply {
     }
 
     fn run(self, context: Context<'_>) -> Result<CustomObject> {
-        Ok(context.store.apply_custom_object(
-            &self.kind,
-            &self.name,
-            &self.request,
-            context.wall,
-        )?)
+        let request = Valid::create(self.request)?;
+        Ok(context
+            .store
+            .apply_custom_object(&self.kind, &self.name, request, context.wall)?)
     }
 }
 
@@ -155,8 +152,7 @@ impl Request for RemoveObject {
     // Dropping the finalizers is for the platform whose script is gone, so it
     // takes `kind.write` on the kind in the project that declares it.
     fn run(self, context: Context<'_>) -> Result<CustomObject> {
-        let force = self.request.force;
-        if force {
+        let finalizers = if self.request.force {
             let kind = context.store.find_kind(&self.kind)?;
             let object = Object {
                 kind: ObjectKind::Kind,
@@ -170,10 +166,12 @@ impl Request for RemoveObject {
                 Some(kind.project),
                 context.wall,
             )?;
-        }
-
+            Finalizers::Drop
+        } else {
+            Finalizers::Await
+        };
         Ok(context
             .store
-            .remove_custom_object(&self.kind, &self.name, force, context.wall)?)
+            .remove_custom_object(&self.kind, &self.name, finalizers, context.wall)?)
     }
 }

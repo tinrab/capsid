@@ -1,6 +1,6 @@
 use std::{str, time::Duration};
 
-use capsid_database::{Result, StoreError, records};
+use capsid_database::{Resource, Result, StoreError, records};
 use capsid_host::secret::{Context, SealingKey, Value};
 use capsid_identity::workload::{self, NewKey};
 use capsid_model::{
@@ -37,35 +37,29 @@ const PUT_SETTINGS: &str = "
     INSERT INTO identity_settings (id, record) VALUES (1, ?1)
     ON CONFLICT(id) DO UPDATE SET record = excluded.record";
 
-const KEYS: &str = "
+const LIST_IDENTITY_KEYS: &str = "
     SELECT id, kind, state, created_at, changed_at, until FROM identity_keys
     ORDER BY kind, created_at";
 
-const PUBLISHED: &str = "SELECT id, public FROM identity_keys WHERE kind = ?1 ORDER BY created_at";
+const LIST_PUBLISHED_KEYS: &str =
+    "SELECT id, public FROM identity_keys WHERE kind = ?1 ORDER BY created_at";
 
 const ACTIVE_IDENTITY_KEY: &str = "
     SELECT id, public, envelope FROM identity_keys WHERE kind = ?1 AND state = 'active'";
 
-const INSERT_KEY: &str = "
+const INSERT_IDENTITY_KEY: &str = "
     INSERT INTO identity_keys (id, kind, state, public, envelope, created_at, changed_at)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)";
 
-const RETIRE: &str = "
+const RETIRE_ACTIVE_KEY: &str = "
     UPDATE identity_keys SET state = 'retired', changed_at = ?2, until = ?3
     WHERE kind = ?1 AND state = 'active'";
 
-const ACTIVATE: &str = "UPDATE identity_keys SET state = 'active', changed_at = ?2 WHERE id = ?1";
+const ACTIVATE_KEY: &str =
+    "UPDATE identity_keys SET state = 'active', changed_at = ?2 WHERE id = ?1";
 
-const DROP_RETIRED: &str = "DELETE FROM identity_keys WHERE state = 'retired' AND until <= ?1";
-
-struct Row {
-    id: Uuid,
-    kind: KeyKind,
-    state: KeyState,
-    created_at: UnixMillis,
-    changed_at: UnixMillis,
-    until: Option<UnixMillis>,
-}
+const DELETE_RETIRED_KEYS: &str =
+    "DELETE FROM identity_keys WHERE state = 'retired' AND until <= ?1";
 
 // A key's ID, stored as text.
 fn key_id(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Uuid> {
@@ -75,9 +69,9 @@ fn key_id(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Uuid> {
     })
 }
 
-fn rows(connection: &Connection) -> Result<Vec<Row>> {
-    let rows = records::rows(connection, KEYS, [], |row| {
-        Ok(Row {
+fn list_keys(connection: &Connection) -> Result<Vec<Key>> {
+    records::rows(connection, LIST_IDENTITY_KEYS, [], |row| {
+        Ok(Key {
             id: key_id(row, 0)?,
             kind: row.get(1)?,
             state: row.get(2)?,
@@ -85,8 +79,7 @@ fn rows(connection: &Connection) -> Result<Vec<Row>> {
             changed_at: row.get(4)?,
             until: row.get(5)?,
         })
-    })?;
-    Ok(rows)
+    })
 }
 
 fn settings(connection: &Connection, authority: Uuid) -> Result<Settings> {
@@ -95,16 +88,16 @@ fn settings(connection: &Connection, authority: Uuid) -> Result<Settings> {
 }
 
 fn published(connection: &Connection, kind: KeyKind) -> Result<Vec<(Uuid, Vec<u8>)>> {
-    let keys = records::rows(connection, PUBLISHED, [kind], |row| {
+    records::rows(connection, LIST_PUBLISHED_KEYS, [kind], |row| {
         Ok((key_id(row, 0)?, row.get(1)?))
-    })?;
-    Ok(keys)
+    })
 }
 
 // A workload CA certificate, which is published as PEM text.
 fn pem(public: &[u8]) -> Result<&str> {
-    str::from_utf8(public)
-        .map_err(|_| StoreError::corrupt("stored workload CA certificate is corrupt"))
+    str::from_utf8(public).map_err(|error| {
+        StoreError::corrupt("stored workload CA certificate is corrupt").with_source(error)
+    })
 }
 
 // The workload CA certificates that verify workload certificates.
@@ -137,7 +130,9 @@ fn signer(
         .ok_or_else(|| StoreError::busy("workload identity keys are not created yet"))?;
     let private = root
         .open(Context::identity_key(authority, id)?, &envelope)
-        .map_err(|_| StoreError::corrupt("stored identity key is corrupt"))?;
+        .map_err(|error| {
+            StoreError::corrupt("stored identity key is corrupt").with_source(error)
+        })?;
     Ok(Signer {
         id,
         public,
@@ -165,7 +160,7 @@ fn insert_key(
     let envelope = root.seal(Context::identity_key(authority, id)?, &key.private)?;
     records::execute(
         connection,
-        INSERT_KEY,
+        INSERT_IDENTITY_KEY,
         params![id.to_string(), kind, state, key.public, envelope, now],
     )?;
     Ok(id)
@@ -174,9 +169,32 @@ fn insert_key(
 // Retires the active key of `kind` and puts `id` in its place.
 fn activate(connection: &Connection, kind: KeyKind, id: Uuid, now: UnixMillis) -> Result<()> {
     let until = now + PASS_TTL + RETIRED_MARGIN;
-    records::execute(connection, RETIRE, params![kind, now, until])?;
-    records::execute(connection, ACTIVATE, params![id.to_string(), now])?;
-    Ok(())
+    records::execute(connection, RETIRE_ACTIVE_KEY, params![kind, now, until])?;
+    records::update(
+        connection,
+        ACTIVATE_KEY,
+        params![id.to_string(), now],
+        Resource::IdentityKey,
+        id,
+    )
+}
+
+fn attempt_claims(connection: &Connection, instance: &Instance) -> Result<AttemptClaims> {
+    let project = projects::find(connection, instance.project)?;
+    Ok(AttemptClaims {
+        project: project.id,
+        project_path: project.path,
+        // Its environment would say whatever its spec does.
+        workload: workloads::get_owner(connection, instance.id)?
+            .map(|workload| workload.name.to_string()),
+        function: functions::owning_runner(connection, instance.id)?
+            .map(|runner| functions::name(connection, runner.function))
+            .transpose()?,
+        instance: instance.id,
+        instance_name: instance.spec.name.as_str().to_owned(),
+        attempt: instance.attempt,
+        node: Some(instance.worker),
+    })
 }
 
 // What the leader changes about the keys at `now`.
@@ -185,24 +203,24 @@ struct Plan {
     create: Vec<KeyKind>,
     rotate: Vec<KeyKind>,
     activate: Vec<(KeyKind, Uuid)>,
-    drop_retired: bool,
+    delete_retired: bool,
 }
 
 impl Plan {
-    fn of(rows: &[Row], now: UnixMillis) -> Self {
+    fn of(keys: &[Key], now: UnixMillis) -> Self {
         let mut plan = Self {
-            drop_retired: rows
+            delete_retired: keys
                 .iter()
-                .any(|row| row.until.is_some_and(|until| until <= now)),
+                .any(|key| key.until.is_some_and(|until| until <= now)),
             ..Self::default()
         };
         for kind in KINDS {
-            let active = rows
+            let active = keys
                 .iter()
-                .find(|row| row.kind == kind && row.state == KeyState::Active);
-            let next = rows
+                .find(|key| key.kind == kind && key.state == KeyState::Active);
+            let next = keys
                 .iter()
-                .find(|row| row.kind == kind && row.state == KeyState::Next);
+                .find(|key| key.kind == kind && key.state == KeyState::Next);
             match (active, next) {
                 (None, None) => plan.create.push(kind),
                 (None, Some(next)) => plan.activate.push((kind, next.id)),
@@ -222,16 +240,12 @@ impl Plan {
         self.create.is_empty()
             && self.rotate.is_empty()
             && self.activate.is_empty()
-            && !self.drop_retired
+            && !self.delete_retired
     }
 }
 
 impl ControllerStore {
-    pub fn identity_settings(&self) -> Result<Settings> {
-        settings(&self.connection, self.authority_epoch().uuid())
-    }
-
-    pub fn set_identity_settings(&mut self, update: &SettingsUpdate) -> Result<Settings> {
+    pub fn put_identity_settings(&mut self, update: &SettingsUpdate) -> Result<Settings> {
         let authority = self.authority_epoch().uuid();
         let tx = self.connection.write()?;
         let settings = update.apply(settings(&tx, authority)?)?;
@@ -240,20 +254,11 @@ impl ControllerStore {
         Ok(settings)
     }
 
-    pub fn identity_status(&self) -> Result<Status> {
+    pub fn inspect_identity(&self) -> Result<Status> {
+        let tx = self.connection.snapshot()?;
         Ok(Status {
-            settings: self.identity_settings()?,
-            keys: rows(&self.connection)?
-                .into_iter()
-                .map(|row| Key {
-                    id: row.id,
-                    kind: row.kind,
-                    state: row.state,
-                    created_at: row.created_at,
-                    changed_at: row.changed_at,
-                    until: row.until,
-                })
-                .collect(),
+            settings: settings(&tx, self.authority_epoch().uuid())?,
+            keys: list_keys(&tx)?,
         })
     }
 
@@ -269,7 +274,7 @@ impl ControllerStore {
     }
 
     pub fn identity_discovery(&self) -> Result<Discovery> {
-        let settings = self.identity_settings()?;
+        let settings = settings(&self.connection, self.authority_epoch().uuid())?;
         let issuer = settings.issuer.ok_or_else(|| {
             StoreError::conflict(
                 "no issuer URL is set; set one with `capsid identity set --issuer`",
@@ -282,7 +287,7 @@ impl ControllerStore {
     // keys once published long enough, and drops retired keys nothing can
     // need. Writes only when something changes.
     pub fn maintain_identity(&mut self, root: &SealingKey, now: UnixMillis) -> Result<bool> {
-        let plan = Plan::of(&rows(&self.connection)?, now);
+        let plan = Plan::of(&list_keys(&self.connection)?, now);
         if plan.is_empty() {
             return Ok(false);
         }
@@ -301,8 +306,8 @@ impl ControllerStore {
             activate(&tx, kind, id, now)?;
         }
 
-        if plan.drop_retired {
-            records::execute(&tx, DROP_RETIRED, [now])?;
+        if plan.delete_retired {
+            records::execute(&tx, DELETE_RETIRED_KEYS, [now])?;
         }
 
         tx.commit()?;
@@ -319,7 +324,7 @@ impl ControllerStore {
     ) -> Result<Status> {
         let authority = self.authority_epoch().uuid();
         let tx = self.connection.write()?;
-        let existing = rows(&tx)?;
+        let existing = list_keys(&tx)?;
         for kind in KINDS {
             if request.kind.is_some_and(|named| named != kind) {
                 continue;
@@ -327,8 +332,8 @@ impl ControllerStore {
 
             let next = existing
                 .iter()
-                .find(|row| row.kind == kind && row.state == KeyState::Next)
-                .map(|row| row.id);
+                .find(|key| key.kind == kind && key.state == KeyState::Next)
+                .map(|key| key.id);
             let id = match next {
                 Some(id) if request.now => id,
                 Some(_) => {
@@ -344,25 +349,7 @@ impl ControllerStore {
         }
 
         tx.commit()?;
-        self.identity_status()
-    }
-
-    fn attempt_claims(&self, instance: &Instance) -> Result<AttemptClaims> {
-        let project = projects::find(&self.connection, instance.project)?;
-        Ok(AttemptClaims {
-            project: project.id,
-            project_path: project.path,
-            // Its environment would say whatever its spec does.
-            workload: workloads::get_owner(&self.connection, instance.id)?
-                .map(|workload| workload.name.to_string()),
-            function: functions::owning_runner(&self.connection, instance.id)?
-                .map(|runner| functions::name(&self.connection, runner.function))
-                .transpose()?,
-            instance: instance.id,
-            instance_name: instance.spec.name.as_str().to_owned(),
-            attempt: instance.attempt,
-            node: Some(instance.worker),
-        })
+        self.inspect_identity()
     }
 
     // A token naming the instance's current attempt, for `request.audience`.
@@ -375,10 +362,11 @@ impl ControllerStore {
     ) -> Result<Token> {
         request.validate()?;
         let authority = self.authority_epoch().uuid();
-        let settings = settings(&self.connection, authority)?;
+        let tx = self.connection.snapshot()?;
+        let settings = settings(&tx, authority)?;
         let lifetime = settings.lifetime_seconds(request.lifetime_seconds)?;
-        let attempt = self.attempt_claims(instance)?;
-        let signer = signer(&self.connection, root, authority, KeyKind::Token)?;
+        let attempt = attempt_claims(&tx, instance)?;
+        let signer = signer(&tx, root, authority, KeyKind::Token)?;
         let issued_at = now.as_secs();
         let expires_at = issued_at + u64::from(lifetime);
         let claims = Claims {
@@ -417,12 +405,11 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<Certificate> {
         let authority = self.authority_epoch().uuid();
-        let settings = settings(&self.connection, authority)?;
+        let tx = self.connection.snapshot()?;
+        let settings = settings(&tx, authority)?;
         let lifetime = settings.lifetime_seconds(request.lifetime_seconds)?;
-        let spiffe_id = self
-            .attempt_claims(instance)?
-            .spiffe_id(&settings.trust_domain);
-        let signer = signer(&self.connection, root, authority, KeyKind::Certificate)?;
+        let spiffe_id = attempt_claims(&tx, instance)?.spiffe_id(&settings.trust_domain);
+        let signer = signer(&tx, root, authority, KeyKind::Certificate)?;
         let issued = workload::issue_certificate(
             pem(&signer.public)?,
             signer.private.expose(),
@@ -434,7 +421,7 @@ impl ControllerStore {
             spiffe_id,
             certificate: issued.certificate,
             key: issued.key.to_string(),
-            bundle: bundle(&self.connection)?,
+            bundle: bundle(&tx)?,
             expires_at: issued.expires_at,
         })
     }

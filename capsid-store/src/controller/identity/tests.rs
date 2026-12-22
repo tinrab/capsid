@@ -35,7 +35,7 @@ fn token(
 }
 
 fn verify(store: &ControllerStore, token: &Token, at: UnixMillis) -> Result<Claims> {
-    let settings = store.identity_settings()?;
+    let settings = store.inspect_identity()?.settings;
     let issuer = settings.token_issuer();
     let expected = Expected {
         issuer: Some(&issuer),
@@ -56,7 +56,7 @@ fn header(token: &Token) -> &str {
 
 fn states(store: &ControllerStore, kind: KeyKind) -> Result<Vec<KeyState>> {
     Ok(store
-        .identity_status()?
+        .inspect_identity()?
         .keys
         .into_iter()
         .filter(|key| key.kind == kind)
@@ -85,7 +85,7 @@ fn test_a_token_names_the_attempt_and_verifies() -> Result {
     store.maintain_identity(&root, NOW)?;
     let issued = token(&store, &root, &instance, NOW)?;
     let claims = verify(&store, &issued, NOW)?;
-    let settings = store.identity_settings()?;
+    let settings = store.inspect_identity()?.settings;
     assert_eq!(
         settings.trust_domain,
         store.authority_epoch().uuid().to_string()
@@ -135,10 +135,10 @@ fn test_settings_change_the_issuer_and_trust_domain() -> Result {
             issuer: Some(invalid.to_owned()),
             ..SettingsUpdate::default()
         };
-        assert!(store.set_identity_settings(&update).is_err(), "{invalid}");
+        assert!(store.put_identity_settings(&update).is_err(), "{invalid}");
     }
 
-    store.set_identity_settings(&SettingsUpdate {
+    store.put_identity_settings(&SettingsUpdate {
         issuer: Some("https://issuer.example".to_owned()),
         trust_domain: Some("prod.example".to_owned()),
         default_lifetime_seconds: Some(60),
@@ -158,7 +158,7 @@ fn test_settings_change_the_issuer_and_trust_domain() -> Result {
         default_lifetime_seconds: Some(MAX_LIFETIME_SECONDS + 1),
         ..SettingsUpdate::default()
     };
-    assert!(store.set_identity_settings(&longer_default).is_err());
+    assert!(store.put_identity_settings(&longer_default).is_err());
     Ok(())
 }
 
@@ -249,7 +249,7 @@ fn test_a_certificate_names_the_spiffe_id_with_every_published_authority() -> Re
         },
         NOW,
     )?;
-    let settings = store.identity_settings()?;
+    let settings = store.inspect_identity()?.settings;
     assert!(certificate.spiffe_id.ends_with("/instance/api-1"));
     assert!(
         certificate

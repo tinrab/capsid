@@ -14,13 +14,13 @@ use crate::{
     scope::Scope,
 };
 
-const PUT: &str = "
+const PUT_LOG_SINK: &str = "
     INSERT INTO log_sinks (project, record) VALUES (?1, ?2)
     ON CONFLICT(project) DO UPDATE SET record = excluded.record";
 
-const REMOVE: &str = "DELETE FROM log_sinks WHERE project = ?1";
+const DELETE_LOG_SINK: &str = "DELETE FROM log_sinks WHERE project = ?1";
 
-const SINK: &str = "SELECT record FROM log_sinks WHERE project = ?1";
+const LOG_SINK_BY_PROJECT: &str = "SELECT record FROM log_sinks WHERE project = ?1";
 
 // Where the logs of an instance go, and what they are labelled with.
 pub struct LogSource {
@@ -48,7 +48,7 @@ pub struct OpenSink {
 // The sink of the nearest project from `project` upwards.
 fn nearest(connection: &Connection, project: ProjectId) -> Result<Option<(ProjectId, Sink)>> {
     for level in projects::path_ids(connection, project)?.into_iter().rev() {
-        if let Some(sink) = records::get(connection, SINK, [level])? {
+        if let Some(sink) = records::get(connection, LOG_SINK_BY_PROJECT, [level])? {
             return Ok(Some((level, sink)));
         }
     }
@@ -63,7 +63,7 @@ fn below(owner: &str, path: &str) -> String {
 }
 
 impl ControllerStore {
-    pub fn set_log_sink(&mut self, sink: Option<Valid<Sink>>) -> Result<()> {
+    pub fn put_log_sink(&mut self, sink: Option<Valid<Sink>>) -> Result<()> {
         let project = self.project();
         let tx = self.connection.write()?;
         match sink {
@@ -76,10 +76,14 @@ impl ControllerStore {
                     }
                 }
 
-                records::execute(&tx, PUT, params![project, records::encode(&*sink)?])?;
+                records::execute(
+                    &tx,
+                    PUT_LOG_SINK,
+                    params![project, records::encode(&*sink)?],
+                )?;
             }
             None => {
-                records::execute(&tx, REMOVE, [project])?;
+                records::execute(&tx, DELETE_LOG_SINK, [project])?;
             }
         }
 
@@ -87,9 +91,10 @@ impl ControllerStore {
     }
 
     // Says whether a project above has a sink, but not which: that is its own.
-    pub fn log_sink(&self) -> Result<SinkStatus> {
+    pub fn inspect_log_sink(&self) -> Result<SinkStatus> {
         let project = self.project();
-        Ok(match nearest(&self.connection, project)? {
+        let tx = self.connection.snapshot()?;
+        Ok(match nearest(&tx, project)? {
             Some((owner, sink)) if owner == project => SinkStatus {
                 sink: Some(sink),
                 inherited: false,
@@ -102,35 +107,37 @@ impl ControllerStore {
     }
 
     // For the instances of a worker, also those that ended.
-    pub fn log_source(&self, node: NodeId, id: InstanceId) -> Result<Option<LogSource>> {
-        let Some(instance) = instances::get(&self.connection, id)? else {
+    pub fn get_log_source(&self, node: NodeId, id: InstanceId) -> Result<Option<LogSource>> {
+        let tx = self.connection.snapshot()?;
+        let Some(instance) = instances::get(&tx, id)? else {
             return Ok(None);
         };
         if instance.worker != node {
             return Ok(None);
         }
 
-        let Some((sink, _)) = nearest(&self.connection, instance.project)? else {
+        let Some((sink, _)) = nearest(&tx, instance.project)? else {
             return Ok(None);
         };
         Ok(Some(LogSource {
             sink,
             project: below(
-                &projects::find(&self.connection, sink)?.path,
-                &projects::find(&self.connection, instance.project)?.path,
+                &projects::find(&tx, sink)?.path,
+                &projects::find(&tx, instance.project)?.path,
             ),
-            owner: Owner::of(&self.connection, &instance)?.name,
+            owner: Owner::of(&tx, &instance)?.name,
             instance: instance.spec.name.to_string(),
         }))
     }
 
     pub fn open_log_sink(&self, keyring: &Keyring, project: ProjectId) -> Result<Option<OpenSink>> {
-        let Some(sink) = records::get::<Sink>(&self.connection, SINK, [project])? else {
+        let tx = self.connection.snapshot()?;
+        let Some(sink) = records::get::<Sink>(&tx, LOG_SINK_BY_PROJECT, [project])? else {
             return Ok(None);
         };
         let mut headers = BTreeMap::new();
         for (name, secret) in sink.headers {
-            let reference = secrets::get(&self.connection, project, &secret)?
+            let reference = secrets::get(&tx, project, &secret)?
                 .ok_or_else(|| StoreError::conflict(format!("secret {secret} does not exist")))?
                 .reference;
             let value = self.resolve_secret(keyring, Scope::Project(project), reference)?;
@@ -139,7 +146,7 @@ impl ControllerStore {
         Ok(Some(OpenSink {
             url: sink.url,
             headers,
-            policy: projects::terms(&self.connection, project)?.policy(),
+            policy: projects::terms(&tx, project)?.policy(),
         }))
     }
 }
@@ -185,21 +192,21 @@ mod tests {
         let node = NodeId::new();
         let new = new_instance(RequestId::new(), small_spec("web")).on(node);
         let instance = store.create_instance(new)?.instance;
-        assert!(store.log_source(node, instance.id)?.is_none());
+        assert!(store.get_log_source(node, instance.id)?.is_none());
 
         store.set_scope(Scope::Project(acme));
         let headers = [("x-api-key", "otel")];
-        assert!(store.set_log_sink(Some(sink(&headers)?)).is_err());
+        assert!(store.put_log_sink(Some(sink(&headers)?)).is_err());
         let put = |store: &mut ControllerStore| {
             let now = UnixMillis::now();
             store.put_secret(RequestId::new(), &key, "otel", None, b"word", now)
         };
         put(&mut store)?;
-        store.set_log_sink(Some(sink(&headers)?))?;
+        store.put_log_sink(Some(sink(&headers)?))?;
         assert!(store.remove_secret("otel").is_err());
 
         let source = store
-            .log_source(node, instance.id)?
+            .get_log_source(node, instance.id)?
             .ok_or("no log source")?;
         assert_eq!(
             (
@@ -210,23 +217,23 @@ mod tests {
             (acme, "acme/shop", "web")
         );
         // Another worker learns nothing about it.
-        assert!(store.log_source(NodeId::new(), instance.id)?.is_none());
+        assert!(store.get_log_source(NodeId::new(), instance.id)?.is_none());
         let open = store.open_log_sink(&key, acme)?.ok_or("no sink")?;
         assert_eq!(open.headers["x-api-key"].expose(), b"word");
 
         // The project below learns that there is one, and no more.
         store.set_scope(Scope::Project(shop));
-        let status = store.log_sink()?;
+        let status = store.inspect_log_sink()?;
         assert!(status.inherited && status.sink.is_none());
-        store.set_log_sink(Some(sink(&[])?))?;
-        let source = store.log_source(node, instance.id)?;
+        store.put_log_sink(Some(sink(&[])?))?;
+        let source = store.get_log_source(node, instance.id)?;
         assert_eq!(source.map(|source| source.sink), Some(shop));
 
-        store.set_log_sink(None)?;
+        store.put_log_sink(None)?;
         store.set_scope(Scope::Project(acme));
-        store.set_log_sink(None)?;
+        store.put_log_sink(None)?;
         store.remove_secret("otel")?;
-        assert_eq!(store.log_sink()?, SinkStatus::default());
+        assert_eq!(store.inspect_log_sink()?, SinkStatus::default());
         Ok(())
     }
 }

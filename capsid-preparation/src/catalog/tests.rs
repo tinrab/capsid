@@ -330,7 +330,7 @@ fn test_image_names_follow_the_lead() -> Result {
     let tool = finish_import(&first_root, &mut first, "tool", b"tool")?;
     first.share(ProjectId::DEFAULT, "app", Share::Cluster)?;
     first.reconcile_names(&mut store)?;
-    assert_eq!(store.named_images()?.len(), 2);
+    assert_eq!(store.list_named_images()?.len(), 2);
     assert!(
         store
             .referenced_images()?
@@ -359,7 +359,7 @@ fn test_image_names_follow_the_lead() -> Result {
     second.share(ProjectId::DEFAULT, "app", Share::Private)?;
     finish_import(&second_root, &mut second, "extra", b"extra")?;
     second.reconcile_names(&mut store)?;
-    assert_eq!(store.named_images()?.len(), 2);
+    assert_eq!(store.list_named_images()?.len(), 2);
 
     // The first leader comes back and keeps what it imported meanwhile.
     store.commits().lead();
@@ -375,7 +375,7 @@ fn test_image_names_follow_the_lead() -> Result {
     first.lookup(&own, "extra", None)?;
     first.lookup(&own, "late", None)?;
     first.reconcile_names(&mut store)?;
-    assert_eq!(store.named_images()?.len(), 3);
+    assert_eq!(store.list_named_images()?.len(), 3);
     Ok(())
 }
 
@@ -401,13 +401,13 @@ fn test_a_removed_project_takes_its_image_names_with_it() -> Result {
     finish_import(&root, &mut images, "app", b"app")?;
     finish_import_in(team, &root, &mut images, "tool", b"tool")?;
     images.reconcile_names(&mut store)?;
-    assert_eq!(store.named_images()?.len(), 2);
+    assert_eq!(store.list_named_images()?.len(), 2);
 
     store.remove_project(team)?;
     images.reconcile_names(&mut store)?;
     images.reconcile_names(&mut store)?;
     let names: Vec<_> = store
-        .named_images()?
+        .list_named_images()?
         .into_iter()
         .map(|named| named.key.name)
         .collect();

@@ -795,9 +795,14 @@ fn kind(
         KindOperation::Work { claim, .. } => {
             GuestReply::Work(store.kind_work(kind.id, caller.instance.attempt, claim, now)?)
         }
-        KindOperation::Status { object, status, .. } => GuestReply::CustomObject(Box::new(
-            store.put_custom_object_status(kind.id, *object, status, now)?,
-        )),
+        KindOperation::Status { object, status, .. } => {
+            GuestReply::CustomObject(Box::new(store.put_custom_object_status(
+                kind.id,
+                *object,
+                Valid::create(status.clone())?,
+                now,
+            )?))
+        }
         KindOperation::Finalizer {
             object, finalizer, ..
         } => GuestReply::CustomObject(Box::new(

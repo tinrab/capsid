@@ -2,9 +2,9 @@ mod owners;
 
 use std::collections::BTreeSet;
 
-use capsid_database::{Resource, Result, StoreError, records};
+use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    AttemptId, CustomObjectId, KindId, Name, ProjectId, Validate,
+    AttemptId, CustomObjectId, KindId, Name, ProjectId, Valid,
     event::{Detail, Event, Kind as EventKind},
     kind::{
         ApplyObjectRequest, CustomObject, Kind, KindName, KindSpec, MAX_FINALIZERS, MAX_KINDS,
@@ -19,20 +19,20 @@ use rusqlite::{Connection, params};
 use serde_json::Value;
 
 use crate::{
-    controller::{ControllerStore, events, projects},
+    controller::{
+        ControllerStore, events,
+        projects::{self, quota},
+    },
+    named,
     scope::{Scope, in_projects, in_scope},
 };
 
-const KIND_IN: &str = "SELECT record FROM kinds WHERE project = ?1 AND name = ?2";
-
-const KIND_BY_ID: &str = "SELECT record FROM kinds WHERE id = ?1";
-
-const KINDS_IN: &str = "SELECT record FROM kinds WHERE project = ?1 ORDER BY name";
+const LIST_KINDS: &str = "SELECT record FROM kinds WHERE project = ?1 ORDER BY name";
 
 const COUNT_KINDS: &str = "SELECT COUNT(*) FROM kinds WHERE project = ?1";
 
 // A kind of the same name in the project or a project below it.
-const NAMED_BELOW: &str = concat!(
+const KIND_NAMED_BELOW: &str = concat!(
     "SELECT EXISTS(SELECT 1 FROM kinds WHERE name = ?1 AND ",
     in_projects!("?2"),
     ")"
@@ -44,10 +44,7 @@ const PUT_KIND: &str = "
 
 const DELETE_KIND: &str = "DELETE FROM kinds WHERE id = ?1";
 
-const KIND_OF_SCRIPT: &str =
-    "SELECT name FROM kinds WHERE project = ?1 AND json_extract(record, '$.spec.script') = ?2";
-
-const KINDS_OF_SCRIPT: &str = "
+const LIST_KINDS_OF_SCRIPT: &str = "
     SELECT name FROM kinds WHERE project = ?1 AND json_extract(record, '$.spec.script') = ?2
     ORDER BY name";
 
@@ -57,12 +54,12 @@ const LIVE_SCRIPT: &str = "
 const LIVE_WORKLOAD: &str = "
     SELECT EXISTS(SELECT 1 FROM workloads WHERE project = ?1 AND name = ?2 AND state = 'active')";
 
-const OBJECT_IN: &str = "
+const OBJECT_BY_NAME: &str = "
     SELECT record FROM custom_objects WHERE project = ?1 AND kind = ?2 AND (name = ?3 OR id = ?3)";
 
 const OBJECT_BY_ID: &str = "SELECT record FROM custom_objects WHERE id = ?1";
 
-const OBJECTS: &str = concat!(
+const LIST_OBJECTS: &str = concat!(
     "
     SELECT record FROM custom_objects
     WHERE kind = ?1 AND (",
@@ -71,13 +68,13 @@ const OBJECTS: &str = concat!(
     ORDER BY name"
 );
 
-const OBJECTS_OF_KIND: &str = "SELECT record FROM custom_objects WHERE kind = ?1 ORDER BY id";
+const LIST_OBJECTS_OF_KIND: &str = "SELECT record FROM custom_objects WHERE kind = ?1 ORDER BY id";
 
-const COUNT_OF_KIND: &str = "SELECT COUNT(*) FROM custom_objects WHERE kind = ?1";
+const COUNT_OBJECTS_OF_KIND: &str = "SELECT COUNT(*) FROM custom_objects WHERE kind = ?1";
 
 const COUNT_OBJECTS: &str = "SELECT COUNT(*) FROM custom_objects WHERE project = ?1 AND kind = ?2";
 
-const OBJECTS_OF_PROJECT: &str = "SELECT record FROM custom_objects WHERE project = ?1";
+const LIST_OBJECTS_OF_PROJECT: &str = "SELECT record FROM custom_objects WHERE project = ?1";
 
 const PUT_OBJECT: &str = "
     INSERT INTO custom_objects (id, project, kind, name, record) VALUES (?1, ?2, ?3, ?4, ?5)
@@ -86,7 +83,7 @@ const PUT_OBJECT: &str = "
 const DELETE_OBJECT: &str = "DELETE FROM custom_objects WHERE id = ?1";
 
 // The events of a kind's objects after a sequence, oldest first.
-const OBJECT_EVENTS: &str = "
+const LIST_OBJECT_EVENTS: &str = "
     SELECT sequence, record FROM events
     WHERE sequence > ?1 AND kind = 'object' AND object LIKE ?2
     ORDER BY sequence LIMIT ?3";
@@ -95,6 +92,22 @@ const TRIMMED_THROUGH: &str = "SELECT COALESCE(MAX(sequence), 0) FROM event_trim
 
 // How many events one answer to a reconciler reads.
 const WORK_EVENTS: usize = 1_000;
+
+// What a removal does about the names that hold an object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Finalizers {
+    // The object goes once its reconciler has let go of every name.
+    Await,
+
+    // For an object whose reconciler is gone.
+    Drop,
+}
+
+named::named!(Kind {
+    id: KindId,
+    resource: Kind,
+    table: "kinds"
+});
 
 impl events::Evented for CustomObject {
     const KIND: EventKind = EventKind::Object;
@@ -150,7 +163,7 @@ fn wants_reconcile(event: &Event) -> bool {
             .any(|detail| !matches!(detail, Detail::Status | Detail::Finalizers { .. }))
 }
 
-fn save_kind(connection: &Connection, kind: &Kind) -> Result<()> {
+fn put_kind(connection: &Connection, kind: &Kind) -> Result<()> {
     records::execute(
         connection,
         PUT_KIND,
@@ -159,7 +172,19 @@ fn save_kind(connection: &Connection, kind: &Kind) -> Result<()> {
     Ok(())
 }
 
-fn save_object(connection: &Connection, object: &CustomObject) -> Result<()> {
+// Writes an object and its event, or deletes it once its removal has nothing
+// left to wait for.
+fn put_object(connection: &Connection, object: &CustomObject, now: UnixMillis) -> Result<()> {
+    let before: Option<CustomObject> = records::get(connection, OBJECT_BY_ID, [object.id])?;
+    if before.as_ref() == Some(object) {
+        return Ok(());
+    }
+
+    if object.removing_since.is_some() && object.finalizers.is_empty() {
+        records::execute(connection, DELETE_OBJECT, [object.id])?;
+        return events::removed(connection, object, now);
+    }
+
     records::execute(
         connection,
         PUT_OBJECT,
@@ -171,54 +196,45 @@ fn save_object(connection: &Connection, object: &CustomObject) -> Result<()> {
             records::encode(object)?
         ],
     )?;
-    Ok(())
+    events::record(connection, before.as_ref(), object, now)
 }
 
-// Writes an object and its event, or deletes it once its removal has nothing
-// left to wait for.
-fn write_object(
+// The kind that `project` may use: its own, or one of a project above it.
+fn usable(
     connection: &Connection,
-    before: Option<&CustomObject>,
-    after: &CustomObject,
-    now: UnixMillis,
-) -> Result<()> {
-    if after.removing_since.is_some() && after.finalizers.is_empty() {
-        records::execute(connection, DELETE_OBJECT, [after.id])?;
-        return events::removed(connection, after, now);
-    }
-
-    save_object(connection, after)?;
-    events::record(connection, before, after, now)
-}
-
-// The kind of this name that `project` may use: its own, or one of a project
-// above it.
-fn usable(connection: &Connection, project: ProjectId, name: &str) -> Result<Kind> {
+    project: ProjectId,
+    target: impl Into<Target<KindId>>,
+) -> Result<Kind> {
+    let target = target.into();
     for on in projects::path_ids(connection, project)?.into_iter().rev() {
-        if let Some(kind) = records::get(connection, KIND_IN, params![on, name])? {
+        if let Some(kind) = named::get_named(connection, Scope::Project(on), &target)? {
             return Ok(kind);
         }
     }
-    Err(StoreError::missing(Resource::Kind, name))
+    Err(StoreError::missing(Resource::Kind, target.to_string()))
 }
 
-pub(crate) fn find_kind(connection: &Connection, id: KindId) -> Result<Kind> {
-    records::get(connection, KIND_BY_ID, [id])?
-        .ok_or_else(|| StoreError::missing(Resource::Kind, id.to_string()))
-}
-
-fn object_in(
+fn get_object(
     connection: &Connection,
     project: ProjectId,
     kind: KindId,
     name: &str,
 ) -> Result<Option<CustomObject>> {
-    records::get(connection, OBJECT_IN, params![project, kind, name])
+    records::get(connection, OBJECT_BY_NAME, params![project, kind, name])
 }
 
-pub(crate) fn object_by_id(connection: &Connection, id: CustomObjectId) -> Result<CustomObject> {
-    records::get(connection, OBJECT_BY_ID, [id])?
-        .ok_or_else(|| StoreError::missing(Resource::CustomObject, id.to_string()))
+fn find_object(
+    connection: &Connection,
+    project: ProjectId,
+    kind: &Kind,
+    name: &str,
+) -> Result<CustomObject> {
+    get_object(connection, project, kind.id, name)?
+        .ok_or_else(|| StoreError::missing(Resource::CustomObject, format!("{}/{name}", kind.name)))
+}
+
+fn find_object_id(connection: &Connection, id: CustomObjectId) -> Result<CustomObject> {
+    records::find(connection, OBJECT_BY_ID, [id], Resource::CustomObject, id)
 }
 
 // Checks a spec against the kind's schema, with the first reasons it fails.
@@ -249,8 +265,13 @@ fn compile(schema: &Value) -> Result<Validator> {
 }
 
 impl ControllerStore {
-    pub fn put_kind(&mut self, name: &KindName, spec: KindSpec, now: UnixMillis) -> Result<Kind> {
-        spec.validate()?;
+    pub fn put_kind(
+        &mut self,
+        name: &KindName,
+        spec: Valid<KindSpec>,
+        now: UnixMillis,
+    ) -> Result<Kind> {
+        let spec = spec.into_inner();
         compile(&spec.schema)?;
         let project = self.project();
         let tx = self.connection.write()?;
@@ -262,29 +283,28 @@ impl ControllerStore {
             return Err(StoreError::missing(resource, reconciler));
         }
 
-        let current: Option<Kind> = records::get(&tx, KIND_IN, params![project, name])?;
-        if current.is_none() {
-            records::ensure_capacity(&tx, COUNT_KINDS, [project], MAX_KINDS, || {
-                StoreError::quota_exceeded(format!("a project declares at most {MAX_KINDS} kinds"))
-            })?;
-            let path = projects::path_ids(&tx, project)?;
-            for above in path.iter().filter(|above| **above != project) {
-                if records::get::<Kind>(&tx, KIND_IN, params![above, name])?.is_some() {
-                    return Err(StoreError::conflict(format!(
-                        "a project above declares kind {name} already"
-                    )));
-                }
+        let current = match usable(&tx, project, Target::Name(name.to_string())) {
+            Ok(kind) if kind.project == project => Some(kind),
+            Ok(_) => {
+                return Err(StoreError::conflict(format!(
+                    "a project above declares kind {name} already"
+                )));
             }
-
+            Err(error) if error.is_not_found() => None,
+            Err(error) => return Err(error),
+        };
+        if current.is_none() {
             if records::exists(
                 &tx,
-                NAMED_BELOW,
+                KIND_NAMED_BELOW,
                 params![name, Scope::Subtree(project).glob()],
             )? {
                 return Err(StoreError::conflict(format!(
                     "a project below declares kind {name} already"
                 )));
             }
+
+            quota::admit_counted(&tx, self.home, project, COUNT_KINDS, MAX_KINDS, "kinds")?;
         }
 
         let kind = Kind {
@@ -299,7 +319,7 @@ impl ControllerStore {
                 .and_then(|current| current.delivery.clone()),
             created_at: current.map_or(now, |current| current.created_at),
         };
-        save_kind(&tx, &kind)?;
+        put_kind(&tx, &kind)?;
         tx.commit()?;
         Ok(kind)
     }
@@ -309,23 +329,23 @@ impl ControllerStore {
         let tx = self.connection.snapshot()?;
         let mut kinds = Vec::new();
         for on in projects::path_ids(&tx, self.project())? {
-            kinds.extend(records::list::<Kind>(&tx, KINDS_IN, [on])?);
+            kinds.extend(records::list::<Kind>(&tx, LIST_KINDS, [on])?);
         }
         Ok(kinds)
     }
 
-    pub fn find_kind(&self, name: &str) -> Result<Kind> {
-        usable(&self.connection, self.project(), name)
+    pub fn find_kind(&self, target: impl Into<Target<KindId>>) -> Result<Kind> {
+        let tx = self.connection.snapshot()?;
+        usable(&tx, self.project(), target)
     }
 
-    pub fn remove_kind(&mut self, name: &str) -> Result<Kind> {
-        let project = self.project();
+    pub fn remove_kind(&mut self, target: impl Into<Target<KindId>>) -> Result<Kind> {
         let tx = self.connection.write()?;
-        let kind: Kind = records::get(&tx, KIND_IN, params![project, name])?
-            .ok_or_else(|| StoreError::missing(Resource::Kind, name))?;
-        if records::count(&tx, COUNT_OF_KIND, [kind.id])? > 0 {
+        let kind: Kind = named::find_named(&tx, self.scope, target)?;
+        if records::count(&tx, COUNT_OBJECTS_OF_KIND, [kind.id])? > 0 {
             return Err(StoreError::conflict(format!(
-                "kind {name} has objects; remove them first"
+                "kind {} has objects; remove them first",
+                kind.name
             )));
         }
 
@@ -339,17 +359,21 @@ impl ControllerStore {
         &mut self,
         kind: &str,
         name: &Name,
-        request: &ApplyObjectRequest,
+        request: Valid<ApplyObjectRequest>,
         now: UnixMillis,
     ) -> Result<CustomObject> {
-        request.validate()?;
+        let ApplyObjectRequest {
+            request_id: _,
+            spec,
+            if_revision,
+        } = request.into_inner();
         let project = self.project();
         let tx = self.connection.write()?;
         let kind = usable(&tx, project, kind)?;
-        check_spec(&kind, &request.spec)?;
-        let current = object_in(&tx, project, kind.id, name.as_str())?;
-        let object = if let Some(current) = &current {
-            check_revision(current, request.if_revision)?;
+        check_spec(&kind, &spec)?;
+        let current = get_object(&tx, project, kind.id, name.as_str())?;
+        let object = if let Some(current) = current {
+            check_revision(&current, if_revision)?;
             if current.removing_since.is_some() {
                 return Err(StoreError::conflict(format!(
                     "{}/{} is being removed",
@@ -357,19 +381,19 @@ impl ControllerStore {
                 )));
             }
 
-            if current.spec == request.spec {
-                return Ok(current.clone());
+            if current.spec == spec {
+                return Ok(current);
             }
 
             CustomObject {
-                spec: request.spec.clone(),
+                spec,
                 generation: current.generation + 1,
                 revision: current.revision + 1,
                 updated_at: now,
-                ..current.clone()
+                ..current
             }
         } else {
-            if request.if_revision.is_some_and(|revision| revision != 0) {
+            if if_revision.is_some_and(|revision| revision != 0) {
                 return Err(StoreError::conflict(format!(
                     "{}/{name} doesn't exist",
                     kind.name
@@ -393,7 +417,7 @@ impl ControllerStore {
                 kind_name: kind.name.clone(),
                 project,
                 name: name.clone(),
-                spec: request.spec.clone(),
+                spec,
                 status: Value::Null,
                 generation: 1,
                 revision: 1,
@@ -403,49 +427,38 @@ impl ControllerStore {
                 updated_at: now,
             }
         };
-        write_object(&tx, current.as_ref(), &object, now)?;
+        put_object(&tx, &object, now)?;
         tx.commit()?;
         Ok(object)
     }
 
     pub fn find_custom_object(&self, kind: &str, name: &str) -> Result<CustomObject> {
         let project = self.project();
-        let kind = usable(&self.connection, project, kind)?;
-        object_in(&self.connection, project, kind.id, name)?.ok_or_else(|| {
-            StoreError::missing(Resource::CustomObject, format!("{}/{name}", kind.name))
-        })
+        let tx = self.connection.snapshot()?;
+        let kind = usable(&tx, project, kind)?;
+        find_object(&tx, project, &kind, name)
     }
 
     // The objects of a kind in the projects in scope.
     pub fn list_custom_objects(&self, kind: &str) -> Result<Vec<CustomObject>> {
-        let kind = usable(&self.connection, self.project(), kind)?;
-        records::list(
-            &self.connection,
-            OBJECTS,
-            params![kind.id, self.scope.glob()],
-        )
+        let tx = self.connection.snapshot()?;
+        let kind = usable(&tx, self.project(), kind)?;
+        records::list(&tx, LIST_OBJECTS, params![kind.id, self.scope.glob()])
     }
 
-    // Starts removing an object, which goes once its finalizers are gone;
-    // `force` drops them.
+    // Starts removing an object, which goes once its finalizers are gone.
     pub fn remove_custom_object(
         &mut self,
         kind: &str,
         name: &str,
-        force: bool,
+        finalizers: Finalizers,
         now: UnixMillis,
     ) -> Result<CustomObject> {
         let project = self.project();
         let tx = self.connection.write()?;
         let kind = usable(&tx, project, kind)?;
-        let current = object_in(&tx, project, kind.id, name)?.ok_or_else(|| {
-            StoreError::missing(Resource::CustomObject, format!("{}/{name}", kind.name))
-        })?;
-        let object = removing(&current, force, now);
-        if object != current {
-            write_object(&tx, Some(&current), &object, now)?;
-        }
-
+        let object = removing(find_object(&tx, project, &kind, name)?, finalizers, now);
+        put_object(&tx, &object, now)?;
         tx.commit()?;
         Ok(object)
     }
@@ -461,7 +474,7 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<Work> {
         let tx = self.connection.write()?;
-        let mut kind = find_kind(&tx, kind)?;
+        let mut kind: Kind = named::find_id(&tx, &kind)?;
         let resync_every_ms = kind.spec.resync_every_ms();
         let delivery = match &mut kind.delivery {
             Some(delivery) => delivery,
@@ -496,10 +509,10 @@ impl ControllerStore {
         }
 
         let renewed = *delivery != before;
-        let trimmed: u64 = records::one_row(&tx, TRIMMED_THROUGH, [], |row| row.get(0))?;
+        let trimmed: u64 = records::one(&tx, TRIMMED_THROUGH, [])?;
         let all = claim.all || !mine || delivery.after < trimmed;
         let (objects, next, more) = if all {
-            let objects: Vec<CustomObject> = records::list(&tx, OBJECTS_OF_KIND, [kind.id])?;
+            let objects: Vec<CustomObject> = records::list(&tx, LIST_OBJECTS_OF_KIND, [kind.id])?;
             (objects, events::last_sequence(&tx)?, false)
         } else {
             changed(&tx, kind.id, delivery.after)?
@@ -512,7 +525,7 @@ impl ControllerStore {
             resync_every_ms,
         };
         if renewed {
-            save_kind(&tx, &kind)?;
+            put_kind(&tx, &kind)?;
             tx.commit()?;
         }
         Ok(work)
@@ -522,10 +535,9 @@ impl ControllerStore {
         &mut self,
         kind: KindId,
         object: CustomObjectId,
-        request: &PutStatusRequest,
+        request: Valid<PutStatusRequest>,
         now: UnixMillis,
     ) -> Result<CustomObject> {
-        request.validate()?;
         let tx = self.connection.write()?;
         let current = object_of(&tx, kind, object)?;
         check_revision(&current, request.if_revision)?;
@@ -534,12 +546,12 @@ impl ControllerStore {
         }
 
         let changed = CustomObject {
-            status: request.status.clone(),
+            status: request.into_inner().status,
             revision: current.revision + 1,
             updated_at: now,
-            ..current.clone()
+            ..current
         };
-        write_object(&tx, Some(&current), &changed, now)?;
+        put_object(&tx, &changed, now)?;
         tx.commit()?;
         Ok(changed)
     }
@@ -582,41 +594,22 @@ impl ControllerStore {
             finalizers,
             revision: current.revision + 1,
             updated_at: now,
-            ..current.clone()
+            ..current
         };
-        write_object(&tx, Some(&current), &changed, now)?;
+        put_object(&tx, &changed, now)?;
         tx.commit()?;
         Ok(changed)
     }
 
     // The kind of the scope's project whose objects `reconciler` reconciles.
     pub fn reconciled_kind(&self, reconciler: Reconciler<'_>, name: &str) -> Result<Kind> {
-        let kind: Kind = records::get(&self.connection, KIND_IN, params![self.project(), name])?
-            .ok_or_else(|| StoreError::missing(Resource::Kind, name))?;
+        let own = Scope::Project(self.project());
+        let kind: Kind = named::find_named(&self.connection, own, name)?;
         if kind.spec.reconciler()? != reconciler {
             return Err(StoreError::denied(format!(
                 "{reconciler} doesn't reconcile kind {name}"
             )));
         }
-        Ok(kind)
-    }
-
-    pub fn find_kind_by_id(&self, kind: KindId) -> Result<Kind> {
-        find_kind(&self.connection, kind)
-    }
-
-    pub(crate) fn remove_kind_by_id(&mut self, kind: KindId) -> Result<Kind> {
-        let tx = self.connection.write()?;
-        let kind = find_kind(&tx, kind)?;
-        if records::count(&tx, COUNT_OF_KIND, [kind.id])? > 0 {
-            return Err(StoreError::conflict(format!(
-                "kind {} has objects; remove them first",
-                kind.name
-            )));
-        }
-
-        records::execute(&tx, DELETE_KIND, [kind.id])?;
-        tx.commit()?;
         Ok(kind)
     }
 
@@ -628,15 +621,12 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<()> {
         let tx = self.connection.write()?;
-        let objects: Vec<CustomObject> = records::list(&tx, OBJECTS_OF_PROJECT, [project])?;
+        let objects: Vec<CustomObject> = records::list(&tx, LIST_OBJECTS_OF_PROJECT, [project])?;
         let mut held = 0;
         for object in objects {
-            let changed = removing(&object, false, now);
-            if changed != object {
-                write_object(&tx, Some(&object), &changed, now)?;
-            }
-
-            if !changed.finalizers.is_empty() {
+            let object = removing(object, Finalizers::Await, now);
+            put_object(&tx, &object, now)?;
+            if !object.finalizers.is_empty() {
                 held += 1;
             }
         }
@@ -651,15 +641,6 @@ impl ControllerStore {
     }
 }
 
-// The kind that names the script, which then can't be removed.
-pub(crate) fn kind_of_script(
-    connection: &Connection,
-    project: ProjectId,
-    script: &str,
-) -> Result<Option<String>> {
-    records::value(connection, KIND_OF_SCRIPT, params![project, script])
-}
-
 // The kinds of a project whose objects the script reconciles.
 pub(crate) fn kinds_of_script(
     connection: &Connection,
@@ -668,7 +649,7 @@ pub(crate) fn kinds_of_script(
 ) -> Result<BTreeSet<String>> {
     records::rows(
         connection,
-        KINDS_OF_SCRIPT,
+        LIST_KINDS_OF_SCRIPT,
         params![project, script],
         |row| row.get(0),
     )
@@ -680,7 +661,7 @@ fn object_of(
     kind: KindId,
     object: CustomObjectId,
 ) -> Result<CustomObject> {
-    let object = object_by_id(connection, object)?;
+    let object = find_object_id(connection, object)?;
     if object.kind != kind {
         return Err(StoreError::missing(
             Resource::CustomObject,
@@ -700,21 +681,23 @@ fn check_revision(object: &CustomObject, expected: Option<u64>) -> Result<()> {
     }
 }
 
-fn removing(object: &CustomObject, force: bool, now: UnixMillis) -> CustomObject {
-    let mut changed = object.clone();
-    if changed.removing_since.is_none() {
-        changed.removing_since = Some(now);
+fn removing(object: CustomObject, finalizers: Finalizers, now: UnixMillis) -> CustomObject {
+    let drops = finalizers == Finalizers::Drop && !object.finalizers.is_empty();
+    if object.removing_since.is_some() && !drops {
+        return object;
     }
 
-    if force {
-        changed.finalizers.clear();
+    CustomObject {
+        removing_since: object.removing_since.or(Some(now)),
+        finalizers: if drops {
+            BTreeSet::new()
+        } else {
+            object.finalizers
+        },
+        revision: object.revision + 1,
+        updated_at: now,
+        ..object
     }
-
-    if changed != *object {
-        changed.revision += 1;
-        changed.updated_at = now;
-    }
-    changed
 }
 
 // The objects of a kind whose events after `after` ask for a look, with the
@@ -726,7 +709,7 @@ fn changed(
 ) -> Result<(Vec<CustomObject>, u64, bool)> {
     let rows = records::rows(
         connection,
-        OBJECT_EVENTS,
+        LIST_OBJECT_EVENTS,
         params![after, format!("{kind}/%"), WORK_EVENTS],
         |row| Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?)),
     )?;

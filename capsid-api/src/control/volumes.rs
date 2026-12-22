@@ -109,7 +109,7 @@ impl Request for Get {
             _ => None,
         };
         Ok(Inspection {
-            owner: context.store.owner_of(Owned::Volume(volume.id))?,
+            owner: context.store.get_owner(Owned::Volume(volume.id))?,
             backups: context.store.list_backups(Some(volume.id))?,
             restored_from,
             workspaces: references.workspaces,

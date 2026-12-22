@@ -759,7 +759,7 @@ fn poll(worker: Worker<'_>, request: &WorkerPoll, keyring: &Keyring) -> Result<H
             commands: store.worker_commands(node, request.receipt.as_ref())?,
             volumes: None,
             private_networks: None,
-            withdrawn_gpus: Some(store.withdrawn_gpus(node)?)
+            withdrawn_gpus: Some(store.list_withdrawn_gpus(node)?)
                 .filter(|withdrawn| *withdrawn != request.withdrawn_gpus),
             private_routes: None,
             edge: None,

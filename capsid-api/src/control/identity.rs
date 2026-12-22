@@ -8,7 +8,7 @@ impl Request for Get {
     type Reply = Status;
 
     fn run(self, context: Context<'_>) -> Result<Status> {
-        Ok(context.store.identity_status()?)
+        Ok(context.store.inspect_identity()?)
     }
 }
 
@@ -20,7 +20,7 @@ impl Request for Set {
     type Reply = Settings;
 
     fn run(self, context: Context<'_>) -> Result<Settings> {
-        Ok(context.store.set_identity_settings(&self.update)?)
+        Ok(context.store.put_identity_settings(&self.update)?)
     }
 }
 

@@ -122,7 +122,7 @@ pub(crate) fn find(
 
     let mut found = LogSinks::default();
     for instance in &request.instances {
-        if let Some(source) = store.log_source(request.session.node, *instance)? {
+        if let Some(source) = store.get_log_source(request.session.node, *instance)? {
             found.sources.insert(
                 *instance,
                 Source {

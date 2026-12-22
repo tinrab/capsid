@@ -57,12 +57,12 @@ const LIST_FAULTS: &str = concat!(
     ORDER BY rowid"
 );
 
-const ACTIVE_FAULTS: &str = "
+const LIST_ACTIVE_FAULTS: &str = "
     SELECT record FROM faults
     WHERE json_extract(record, '$.state.kind') = 'active'
     ORDER BY rowid";
 
-const TRIM_ENDED: &str = "
+const DELETE_ENDED_FAULTS: &str = "
     DELETE FROM faults
     WHERE json_extract(record, '$.state.kind') = 'ended'
         AND json_extract(record, '$.state.at') < ?1";
@@ -72,7 +72,7 @@ const TRIM_ENDED: &str = "
 struct Receipt {
     spec: Spec,
 
-    fault: Fault,
+    fault: FaultId,
 }
 
 impl events::Evented for Fault {
@@ -141,16 +141,31 @@ fn describe(kind: &Kind) -> String {
     }
 }
 
-fn insert(connection: &Connection, fault: &Fault) -> Result<()> {
+fn find(connection: &Connection, scope: Scope, id: FaultId) -> Result<Fault> {
+    records::find(
+        connection,
+        FAULT_BY_ID,
+        params![id, scope.glob()],
+        Resource::Fault,
+        id,
+    )
+}
+
+fn insert(connection: &Connection, fault: &Fault, now: UnixMillis) -> Result<()> {
     records::execute(
         connection,
         INSERT_FAULT,
         params![fault.id, fault.project, records::encode(fault)?],
     )?;
-    events::record(connection, None, fault, fault.created_at)
+    events::record(connection, None, fault, now)
 }
 
-fn save(connection: &Connection, before: &Fault, fault: &Fault, now: UnixMillis) -> Result<()> {
+fn update(connection: &Connection, fault: &Fault, now: UnixMillis) -> Result<()> {
+    let before = find(connection, Scope::All, fault.id)?;
+    if before == *fault {
+        return Ok(());
+    }
+
     records::update(
         connection,
         UPDATE_FAULT,
@@ -158,11 +173,11 @@ fn save(connection: &Connection, before: &Fault, fault: &Fault, now: UnixMillis)
         Resource::Fault,
         fault.id,
     )?;
-    events::record(connection, Some(before), fault, now)
+    events::record(connection, Some(&before), fault, now)
 }
 
 fn active(connection: &Connection) -> Result<Vec<Fault>> {
-    records::list(connection, ACTIVE_FAULTS, [])
+    records::list(connection, LIST_ACTIVE_FAULTS, [])
 }
 
 // The instances a target names in `project`: one by its name or ID, the
@@ -395,15 +410,14 @@ fn undo(connection: &Connection, fault: &Fault, now: UnixMillis) -> Result<()> {
 
 fn end(
     connection: &Connection,
-    fault: &Fault,
+    mut fault: Fault,
     reason: EndReason,
     now: UnixMillis,
 ) -> Result<Fault> {
-    let mut ended = fault.clone();
-    ended.state = State::Ended { at: now, reason };
-    undo(connection, &ended, now)?;
-    save(connection, fault, &ended, now)?;
-    Ok(ended)
+    fault.state = State::Ended { at: now, reason };
+    undo(connection, &fault, now)?;
+    update(connection, &fault, now)?;
+    Ok(fault)
 }
 
 // Why an active fault ends now, if it does.
@@ -446,14 +460,14 @@ impl ControllerStore {
         let project = self.project();
         let spec = spec.into_inner();
         let tx = self.connection.write()?;
-        if let Some(fault) = receipts::replay(
+        if let Some(id) = receipts::replay(
             &tx,
             self.scope,
             RequestKind::Fault,
             request,
             |old: Receipt| (old.spec == spec).then_some(old.fault),
         )? {
-            return Ok(fault);
+            return find(&tx, self.scope, id);
         }
 
         let id = FaultId::new();
@@ -467,16 +481,13 @@ impl ControllerStore {
             created_at: now,
             state,
         };
-        insert(&tx, &fault)?;
+        insert(&tx, &fault, now)?;
         receipts::insert(
             &tx,
             self.scope,
             RequestKind::Fault,
             request,
-            &Receipt {
-                spec,
-                fault: fault.clone(),
-            },
+            &Receipt { spec, fault: id },
             now,
         )?;
         tx.commit()?;
@@ -488,24 +499,18 @@ impl ControllerStore {
     }
 
     pub fn find_fault(&self, id: FaultId) -> Result<Fault> {
-        records::get(
-            &self.connection,
-            FAULT_BY_ID,
-            params![id, self.scope.glob()],
-        )?
-        .ok_or_else(|| StoreError::missing(Resource::Fault, id.to_string()))
+        find(&self.connection, self.scope, id)
     }
 
     // Ends a fault before its time; one that has ended stays as it was.
     pub fn remove_fault(&mut self, id: FaultId, now: UnixMillis) -> Result<Fault> {
         let tx = self.connection.write()?;
-        let fault: Fault = records::get(&tx, FAULT_BY_ID, params![id, self.scope.glob()])?
-            .ok_or_else(|| StoreError::missing(Resource::Fault, id.to_string()))?;
+        let fault = find(&tx, self.scope, id)?;
         if !fault.active() {
             return Ok(fault);
         }
 
-        let ended = end(&tx, &fault, EndReason::Removed, now)?;
+        let ended = end(&tx, fault, EndReason::Removed, now)?;
         tx.commit()?;
         Ok(ended)
     }
@@ -517,11 +522,11 @@ impl ControllerStore {
         let mut ended = Vec::new();
         for fault in active(&tx)? {
             if let Some(reason) = ending(&tx, &fault, now)? {
-                ended.push(end(&tx, &fault, reason, now)?);
+                ended.push(end(&tx, fault, reason, now)?);
             }
         }
 
-        records::execute(&tx, TRIM_ENDED, [now.before(RETENTION_MS)])?;
+        records::execute(&tx, DELETE_ENDED_FAULTS, [now.before(RETENTION_MS)])?;
         tx.commit()?;
         Ok(ended)
     }

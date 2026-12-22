@@ -11,7 +11,7 @@ impl Request for Get {
     type Reply = SinkStatus;
 
     fn run(self, context: Context<'_>) -> Result<SinkStatus> {
-        Ok(context.store.log_sink()?)
+        Ok(context.store.inspect_log_sink()?)
     }
 }
 
@@ -24,7 +24,7 @@ impl Request for Set {
 
     fn run(self, context: Context<'_>) -> Result<SinkStatus> {
         let sink = self.sink.map(Valid::create).transpose()?;
-        context.store.set_log_sink(sink)?;
-        Ok(context.store.log_sink()?)
+        context.store.put_log_sink(sink)?;
+        Ok(context.store.inspect_log_sink()?)
     }
 }

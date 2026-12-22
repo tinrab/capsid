@@ -38,7 +38,7 @@ fn script(store: &mut ControllerStore, project: ProjectId, name: &str) -> Result
     Ok(id)
 }
 
-fn spec() -> KindSpec {
+fn unchecked_spec() -> KindSpec {
     KindSpec {
         script: Some(valid_name("operator")),
         workload: None,
@@ -51,12 +51,20 @@ fn spec() -> KindSpec {
     }
 }
 
-fn apply(version: &str) -> ApplyObjectRequest {
-    ApplyObjectRequest {
+fn spec() -> Result<Valid<KindSpec>> {
+    Ok(Valid::create(unchecked_spec())?)
+}
+
+fn apply_at(version: &str, if_revision: Option<u64>) -> Result<Valid<ApplyObjectRequest>> {
+    Ok(Valid::create(ApplyObjectRequest {
         request_id: RequestId::new(),
         spec: json!({"version": version}),
-        if_revision: None,
-    }
+        if_revision,
+    })?)
+}
+
+fn apply(version: &str) -> Result<Valid<ApplyObjectRequest>> {
+    apply_at(version, None)
 }
 
 // A platform with a kind, and a tenant below it.
@@ -65,7 +73,7 @@ fn platform(store: &mut ControllerStore) -> Result<(ProjectId, ProjectId, Kind)>
     let tenant = project(store, "platform/tenant")?;
     script(store, platform, "operator")?;
     store.set_scope(Scope::Project(platform));
-    let kind = store.put_kind(&"postgres".parse()?, spec(), UnixMillis::now())?;
+    let kind = store.put_kind(&"postgres".parse()?, spec()?, UnixMillis::now())?;
     Ok((platform, tenant, kind))
 }
 
@@ -76,7 +84,7 @@ fn test_a_kind_is_used_below_and_declared_nowhere_else_on_its_path() -> Result {
     script(&mut store, tenant, "operator")?;
     store.set_scope(Scope::Project(tenant));
     assert_eq!(store.find_kind("postgres")?.project, platform);
-    let Err(error) = store.put_kind(&"postgres".parse()?, spec(), UnixMillis::now()) else {
+    let Err(error) = store.put_kind(&"postgres".parse()?, spec()?, UnixMillis::now()) else {
         return Err("a tenant shadows the platform's kind".into());
     };
     assert!(error.category() == Category::Conflict, "{error}");
@@ -92,7 +100,7 @@ fn test_a_kind_needs_its_script_and_a_schema_that_compiles() -> Result {
     let mut store = testing::store()?;
     let platform = project(&mut store, "platform")?;
     store.set_scope(Scope::Project(platform));
-    let Err(missing) = store.put_kind(&"postgres".parse()?, spec(), UnixMillis::now()) else {
+    let Err(missing) = store.put_kind(&"postgres".parse()?, spec()?, UnixMillis::now()) else {
         return Err("no script".into());
     };
     assert!(missing.is_not_found(), "{missing}");
@@ -100,20 +108,28 @@ fn test_a_kind_needs_its_script_and_a_schema_that_compiles() -> Result {
     script(&mut store, platform, "operator")?;
     let broken = KindSpec {
         schema: json!({"type": "nothing"}),
-        ..spec()
+        ..unchecked_spec()
     };
     assert!(
         store
-            .put_kind(&"postgres".parse()?, broken, UnixMillis::now())
+            .put_kind(
+                &"postgres".parse()?,
+                Valid::create(broken)?,
+                UnixMillis::now()
+            )
             .is_err()
     );
     let remote = KindSpec {
         schema: json!({"$ref": "https://schemas.example/postgres.json"}),
-        ..spec()
+        ..unchecked_spec()
     };
     assert!(
         store
-            .put_kind(&"postgres".parse()?, remote, UnixMillis::now())
+            .put_kind(
+                &"postgres".parse()?,
+                Valid::create(remote)?,
+                UnixMillis::now()
+            )
             .is_err()
     );
     Ok(())
@@ -127,7 +143,7 @@ fn test_an_object_matches_its_schema_and_counts_its_generations() -> Result {
     let Err(error) = store.apply_custom_object(
         "postgres",
         &valid_name("main"),
-        &apply("9"),
+        apply("9")?,
         UnixMillis::now(),
     ) else {
         return Err("not in the schema".into());
@@ -137,31 +153,28 @@ fn test_an_object_matches_its_schema_and_counts_its_generations() -> Result {
     let first = store.apply_custom_object(
         "postgres",
         &valid_name("main"),
-        &apply("16"),
+        apply("16")?,
         UnixMillis::now(),
     )?;
     assert_eq!((first.generation, first.revision), (1, 1));
     let same = store.apply_custom_object(
         "postgres",
         &valid_name("main"),
-        &apply("16"),
+        apply("16")?,
         UnixMillis::now(),
     )?;
     assert_eq!(same, first);
     let changed = store.apply_custom_object(
         "postgres",
         &valid_name("main"),
-        &apply("17"),
+        apply("17")?,
         UnixMillis::now(),
     )?;
     assert_eq!((changed.generation, changed.revision), (2, 2));
 
-    let stale = ApplyObjectRequest {
-        if_revision: Some(1),
-        ..apply("16")
-    };
+    let stale = apply_at("16", Some(1))?;
     let Err(error) =
-        store.apply_custom_object("postgres", &valid_name("main"), &stale, UnixMillis::now())
+        store.apply_custom_object("postgres", &valid_name("main"), stale, UnixMillis::now())
     else {
         return Err("someone wrote first".into());
     };
@@ -178,7 +191,7 @@ fn test_a_finalizer_holds_a_removal_until_it_is_let_go_or_forced() -> Result {
     let object = store.apply_custom_object(
         "postgres",
         &valid_name("main"),
-        &apply("16"),
+        apply("16")?,
         UnixMillis::now(),
     )?;
     let hold = |held| PutFinalizerRequest {
@@ -187,14 +200,15 @@ fn test_a_finalizer_holds_a_removal_until_it_is_let_go_or_forced() -> Result {
     };
     store.put_custom_object_finalizer(kind.id, object.id, &hold(true), UnixMillis::now())?;
 
-    let removing = store.remove_custom_object("postgres", "main", false, UnixMillis::now())?;
+    let removing =
+        store.remove_custom_object("postgres", "main", Finalizers::Await, UnixMillis::now())?;
     assert!(removing.removing_since.is_some());
     assert!(
         store
             .apply_custom_object(
                 "postgres",
                 &valid_name("main"),
-                &apply("17"),
+                apply("17")?,
                 UnixMillis::now()
             )
             .is_err()
@@ -214,13 +228,13 @@ fn test_reconcilers_take_turns_and_see_what_changed() -> Result {
     store.apply_custom_object(
         "postgres",
         &valid_name("main"),
-        &apply("16"),
+        apply("16")?,
         UnixMillis::now(),
     )?;
     store.apply_custom_object(
         "postgres",
         &valid_name("spare"),
-        &apply("16"),
+        apply("16")?,
         UnixMillis::now(),
     )?;
     let first = AttemptId::new();
@@ -233,14 +247,14 @@ fn test_reconcilers_take_turns_and_see_what_changed() -> Result {
     let other = store.kind_work(kind.id, second, &WorkClaim::default(), now)?;
     assert!(!other.held);
 
-    let changed = store.apply_custom_object("postgres", &valid_name("main"), &apply("17"), now)?;
+    let changed = store.apply_custom_object("postgres", &valid_name("main"), apply("17")?, now)?;
     store.put_custom_object_status(
         kind.id,
         changed.id,
-        &PutStatusRequest {
+        Valid::create(PutStatusRequest {
             status: json!({"ready": true}),
             if_revision: None,
-        },
+        })?,
         now,
     )?;
     let claim = WorkClaim {
@@ -306,13 +320,13 @@ fn test_only_the_kinds_script_reconciles_it_and_a_fresh_lease_is_not_written_aga
     let attempt = AttemptId::new();
     let now = UnixMillis::now();
     store.kind_work(kind.id, attempt, &WorkClaim::default(), now)?;
-    let taken = store.find_kind_by_id(kind.id)?.delivery;
+    let taken = store.find_kind(kind.id)?.delivery;
     store.kind_work(kind.id, attempt, &WorkClaim::default(), now.after(1_000))?;
-    assert_eq!(store.find_kind_by_id(kind.id)?.delivery, taken);
+    assert_eq!(store.find_kind(kind.id)?.delivery, taken);
 
     let half = now.after(RECONCILE_LEASE_MS / 2 + 1);
     store.kind_work(kind.id, attempt, &WorkClaim::default(), half)?;
-    let renewed = store.find_kind_by_id(kind.id)?.delivery;
+    let renewed = store.find_kind(kind.id)?.delivery;
     assert_eq!(
         renewed.map(|delivery| delivery.held_until),
         Some(half.after(RECONCILE_LEASE_MS))
@@ -328,18 +342,18 @@ fn test_a_kind_with_objects_stays_and_so_does_its_script() -> Result {
     store.apply_custom_object(
         "postgres",
         &valid_name("main"),
-        &apply("16"),
+        apply("16")?,
         UnixMillis::now(),
     )?;
     store.set_scope(Scope::Project(platform));
     assert!(store.remove_kind("postgres").is_err());
     assert_eq!(
-        kind_of_script(&store.connection, platform, "operator")?.as_deref(),
-        Some("postgres")
+        kinds_of_script(&store.connection, platform, "operator")?,
+        BTreeSet::from(["postgres".to_owned()])
     );
 
     store.set_scope(Scope::Project(tenant));
-    store.remove_custom_object("postgres", "main", false, UnixMillis::now())?;
+    store.remove_custom_object("postgres", "main", Finalizers::Await, UnixMillis::now())?;
     store.set_scope(Scope::Project(platform));
     store.remove_kind("postgres")?;
     Ok(())
@@ -354,14 +368,14 @@ fn test_a_grant_on_a_kind_reaches_its_objects_in_the_granting_project_and_below(
     let mine = store.apply_custom_object(
         "postgres",
         &valid_name("main"),
-        &apply("16"),
+        apply("16")?,
         UnixMillis::now(),
     )?;
     store.set_scope(Scope::Project(other));
     let theirs = store.apply_custom_object(
         "postgres",
         &valid_name("main"),
-        &apply("16"),
+        apply("16")?,
         UnixMillis::now(),
     )?;
 
@@ -416,7 +430,7 @@ fn test_a_kinds_script_owns_records_below_its_kind_and_they_go_with_it() -> Resu
     let stranger = script(&mut store, platform, "stranger")?;
     store.set_scope(Scope::Project(tenant));
     let now = UnixMillis::now();
-    let object = store.apply_custom_object("postgres", &valid_name("main"), &apply("16"), now)?;
+    let object = store.apply_custom_object("postgres", &valid_name("main"), apply("16")?, now)?;
     let bucket = store.create_bucket(RequestId::new(), &"data".parse()?, now)?;
 
     let refused = store
@@ -446,14 +460,14 @@ fn test_a_kinds_script_owns_records_below_its_kind_and_they_go_with_it() -> Resu
 
     store.set_scope(Scope::Project(tenant));
     store.own(operator, object.id, Owned::Bucket(bucket.id))?;
-    assert_eq!(store.owner_of(Owned::Bucket(bucket.id))?, Some(object.id));
+    assert_eq!(store.get_owner(Owned::Bucket(bucket.id))?, Some(object.id));
     store.remove_owned_by_gone(now)?;
     assert!(store.find_bucket(bucket.id).is_ok());
 
-    store.remove_custom_object("postgres", "main", false, now)?;
+    store.remove_custom_object("postgres", "main", Finalizers::Await, now)?;
     store.set_scope(Scope::All);
     store.remove_owned_by_gone(now)?;
-    assert_eq!(store.owner_of(Owned::Bucket(bucket.id))?, None);
+    assert_eq!(store.get_owner(Owned::Bucket(bucket.id))?, None);
     store.set_scope(Scope::Project(tenant));
     assert!(store.find_bucket(bucket.id).is_err());
     store.set_scope(Scope::Project(platform));

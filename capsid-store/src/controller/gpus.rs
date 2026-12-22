@@ -15,17 +15,18 @@ use crate::controller::{
 };
 
 // A GPU that is back keeps its row, so that the change names its worker.
-const PUT: &str = "
+const PUT_WITHDRAWAL: &str = "
     INSERT INTO gpu_withdrawals (uuid, node, reason) VALUES (?1, ?2, ?3)
     ON CONFLICT(uuid) DO UPDATE SET node = excluded.node, reason = excluded.reason";
 
-const WITHDRAWN: &str = "
+const LIST_WITHDRAWN_GPUS: &str = "
     SELECT uuid, reason FROM gpu_withdrawals
     WHERE node = ?1 AND reason IS NOT NULL ORDER BY uuid";
 
-const OBSERVED: &str = "SELECT record FROM gpu_states WHERE node = ?1 AND uuid = ?2";
+const GPU_STATE: &str = "SELECT record FROM gpu_states WHERE node = ?1 AND uuid = ?2";
 
-const OBSERVE: &str = "INSERT OR REPLACE INTO gpu_states (node, uuid, record) VALUES (?1, ?2, ?3)";
+const PUT_GPU_STATE: &str =
+    "INSERT OR REPLACE INTO gpu_states (node, uuid, record) VALUES (?1, ?2, ?3)";
 
 // What the last report said about a GPU.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,7 +97,7 @@ impl ControllerStore {
                 state: gpu.state.clone(),
             };
             let before: Option<Observed> =
-                records::get(&self.connection, OBSERVED, params![node, gpu.uuid])?;
+                records::get(&self.connection, GPU_STATE, params![node, gpu.uuid])?;
             let holder = match (&gpu.state, gpu.holder) {
                 (State::Unhealthy { .. }, Some(holder)) => {
                     instances::get(&self.connection, holder)?
@@ -116,7 +117,7 @@ impl ControllerStore {
             if before.as_ref() != Some(&seen) {
                 records::execute(
                     &tx,
-                    OBSERVE,
+                    PUT_GPU_STATE,
                     params![node, gpu.uuid, records::encode(&seen)?],
                 )?;
                 events::record(&tx, before.as_ref(), &seen, now)?;
@@ -136,15 +137,17 @@ impl ControllerStore {
     // runs on it goes on.
     pub fn withdraw_gpu(&mut self, node: NodeId, uuid: &str, reason: Option<&str>) -> Result<()> {
         let tx = self.connection.write()?;
-        records::execute(&tx, PUT, params![uuid, node, reason])?;
+        records::execute(&tx, PUT_WITHDRAWAL, params![uuid, node, reason])?;
         tx.commit()
     }
 
-    pub fn withdrawn_gpus(&self, node: NodeId) -> Result<BTreeMap<String, String>> {
-        Ok(records::rows(&self.connection, WITHDRAWN, [node], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })?
-        .into_iter()
-        .collect())
+    pub fn list_withdrawn_gpus(&self, node: NodeId) -> Result<BTreeMap<String, String>> {
+        Ok(
+            records::rows(&self.connection, LIST_WITHDRAWN_GPUS, [node], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .into_iter()
+            .collect(),
+        )
     }
 }

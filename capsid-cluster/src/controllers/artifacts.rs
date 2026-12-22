@@ -207,7 +207,7 @@ fn missing(root: &StateRoot, store: &ControllerStore, sweep: bool) -> Result<Vec
     // copy, so that `commit` and `push` work once it leads.
     if !store.is_leader() {
         let archives: BTreeSet<_> = store
-            .named_images()?
+            .list_named_images()?
             .into_iter()
             .map(|named| named.preparation.request.archive)
             .collect();
