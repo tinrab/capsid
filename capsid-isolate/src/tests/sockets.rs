@@ -1,7 +1,10 @@
 use std::{sync::Arc, time::Duration};
 
-use capsid_core::testing::Result;
-use capsid_model::durable::{CLASS_HEADER, KEY_HEADER};
+use capsid_core::{sync::lock, testing::Result};
+use capsid_model::{
+    DurableClassId,
+    durable::{CLASS_HEADER, KEY_HEADER},
+};
 use futures_util::{SinkExt as _, StreamExt as _};
 use tokio::{
     net::{TcpListener, TcpStream},
@@ -17,8 +20,9 @@ use tokio_tungstenite::{
 };
 
 use crate::{
-    invocation::{Answer, ObjectEvent},
+    invocation::{Answer, ObjectEvent, ObjectName},
     server,
+    sockets::{Accepted, MAX_MESSAGE_BYTES, Outgoing, Sockets},
     tests::durables::{Host, get, host, key},
 };
 
@@ -237,6 +241,39 @@ async fn test_a_request_without_an_upgrade_is_not_a_socket() -> Result {
     assert!(
         !matches!(answer, Answer::Response(ref response) if response.status == 101),
         "a plain request was accepted as a socket"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_client_that_does_not_read_loses_its_socket_at_the_byte_limit() -> Result {
+    let sockets = Sockets::default();
+    let class = DurableClassId::new();
+    let name = ObjectName {
+        class: "rooms".to_owned(),
+        key: "room".to_owned(),
+    };
+    let accepted = Accepted {
+        tags: Vec::new(),
+        attachment: None,
+    };
+    let id = sockets.accept(class, &name, 0, 1, accepted)?;
+    let mut attached = sockets.attach(id, class, "room").ok_or("no socket")?;
+    let message = || Outgoing::Binary(vec![0; MAX_MESSAGE_BYTES]);
+    for _ in 0..8 {
+        sockets.send(id, message());
+    }
+    assert!(sockets.owns(&name, id));
+
+    // Reading one message makes room for one more.
+    drop(attached.outgoing.recv().await);
+    sockets.send(id, message());
+    assert!(sockets.owns(&name, id));
+    sockets.send(id, message());
+    assert!(!sockets.owns(&name, id));
+    assert_eq!(
+        lock(&attached.closing).as_ref().map(|(code, _)| *code),
+        Some(1008)
     );
     Ok(())
 }

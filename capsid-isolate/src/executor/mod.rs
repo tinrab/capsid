@@ -5,6 +5,7 @@ mod durable_ops;
 mod failure;
 mod heap;
 mod isolate;
+mod kept;
 mod limits;
 mod modules;
 pub(crate) mod objects;
@@ -13,6 +14,7 @@ mod state;
 
 use std::{
     collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
+    fs,
     hash::{DefaultHasher, Hash, Hasher},
     mem,
     path::PathBuf,
@@ -21,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::{ErrorReport, diagnostic, len_u64, sync::lock};
+use capsid_core::{ErrorReport, IgnoreNotFound as _, diagnostic, len_u64, sync::lock};
 use capsid_model::script::LoadedVersion;
 use capsid_protocol::{ContentDigest, DurableClassId};
 pub(crate) use failure::LoadError;
@@ -47,7 +49,7 @@ use crate::{
         clients::Clients,
         isolate::{Input, ScriptIsolate},
         limits::Watchdog,
-        objects::{Object, Objects, Queued},
+        objects::{DATABASES, Object, Objects, Queued},
         state::{AlarmMark, Completion, Links, Signal, State, Wake},
     },
     guest::Api,
@@ -163,6 +165,8 @@ impl Pool {
             V8::initialize_platform(platform);
             V8::initialize();
         });
+        // What an earlier process kept is no one's to count or remove later.
+        fs::remove_dir_all(durables.root.join(DATABASES)).ignore_not_found()?;
         let watchdog = Watchdog::start(executors)?;
         let heap = Arc::new(heap);
         let meters = Arc::new(Meters::new());
@@ -349,7 +353,7 @@ impl Executor {
             tokio::select! {
                 order = orders.recv() => match order {
                     Some(Order::Run(job)) => self.job(*job),
-                    Some(Order::Keep(owned)) => lock(&self.objects).keep(&owned),
+                    Some(Order::Keep(owned)) => lock(&self.objects).keep(owned),
                     None => break,
                 },
                 Some(wake) = woken.recv() => self.wake(wake),

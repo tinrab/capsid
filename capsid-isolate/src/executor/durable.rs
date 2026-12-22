@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::{ErrorReport as _, diagnostic, len_u64, sync::lock};
+use capsid_core::{ErrorReport as _, IgnoreNotFound as _, diagnostic, len_u64, sync::lock};
 use capsid_model::time::UnixMillis;
 use capsid_protocol::{
     ContentDigest,
@@ -20,8 +20,9 @@ use tokio::{
 use crate::{
     alarms::Note,
     executor::{
-        Breach, Executor, Forgotten, Job,
+        Breach, Executor, Forgotten, Job, Shard,
         isolate::Input,
+        kept,
         objects::{EXCLUSIVE_TIMEOUT, MOVE_GRACE, Object, Phase, Queued, Reset, RunningAlarm},
         state::{AlarmMark, EndedAlarm, Wake},
     },
@@ -68,17 +69,41 @@ impl Cause {
     }
 }
 
+// What a reset leaves of an object.
+struct Broken {
+    version: ContentDigest,
+
+    incarnation: u64,
+
+    shard: Shard,
+
+    // The events that waited for it.
+    queue: VecDeque<Queued>,
+
+    // Whether its storage had opened.
+    opened: bool,
+}
+
+// What the next event of an object asks of the instance it has.
+enum Next {
+    // To run it.
+    Run,
+
+    // To make way for a new instance, as nothing holds it any more, or once
+    // it is quiet.
+    Replace,
+
+    Wait,
+}
+
 // The local copy of an object's database, when it can be trusted: closed
 // cleanly, so no log is left that may hold an unacknowledged commit, and
 // last written under the shard's current generation, so no other host wrote
 // the object since.
 fn local(path: &Path, storage_mib: u32, generation: u64) -> Option<(Database, Meta)> {
-    if !path.exists() {
-        return None;
-    }
-
     let [_, wal, _] = files(path);
-    if fs::metadata(&wal).is_ok_and(|metadata| metadata.len() > 0) {
+    let log = fs::metadata(&wal).ignore_not_found().ok()?;
+    if log.is_some_and(|log| log.len() > 0) {
         return None;
     }
 
@@ -196,13 +221,16 @@ impl Executor {
     fn open(&self, name: &ObjectName) {
         let mut guard = lock(&self.objects);
         let objects = &mut *guard;
-        let path = objects.path(name);
         let committer = Arc::clone(&objects.committer);
         let alarms = objects.alarms.clone();
+        let Some(address) = objects.address(name) else {
+            return;
+        };
+        let path = objects.path(&address);
+        objects.kept.take(&path);
         let Some(object) = objects.table.get_mut(name) else {
             return;
         };
-        let address = object.address.clone();
         if let Some((database, meta)) = local(&path, address.storage_mib, address.generation)
             && let Ok(alarm) = database.alarm()
         {
@@ -247,8 +275,11 @@ impl Executor {
         let created = {
             let mut guard = lock(&self.objects);
             let objects = &mut *guard;
-            let path = objects.path(name);
             let alarms = objects.alarms.clone();
+            let Some(address) = objects.address(name) else {
+                return;
+            };
+            let path = objects.path(&address);
             let Some(object) = objects.table.get_mut(name) else {
                 return;
             };
@@ -515,7 +546,7 @@ impl Executor {
     // instance.
     fn pump(&mut self, name: &ObjectName) {
         loop {
-            let (version, busy) = {
+            let (version, next) = {
                 let objects = lock(&self.objects);
                 let Some(object) = objects.table.get(name) else {
                     return;
@@ -529,9 +560,21 @@ impl Executor {
                 };
                 let moving = front.version.id != object.version
                     || matches!(front.event, ObjectEvent::Delete);
-                (object.version.clone(), moving.then(|| !object.quiet()))
+                let next = if !moving {
+                    Next::Run
+                } else if object.quiet() {
+                    Next::Replace
+                } else {
+                    Next::Wait
+                };
+                (object.version.clone(), next)
             };
-            if busy == Some(true) || (busy == Some(false) && self.running_on(&version, name)) {
+            let waits = match next {
+                Next::Run => false,
+                Next::Replace => self.running_on(&version, name),
+                Next::Wait => true,
+            };
+            if waits {
                 if let Some(object) = lock(&self.objects).table.get_mut(name) {
                     object.moving.get_or_insert_with(Instant::now);
                 }
@@ -541,11 +584,7 @@ impl Executor {
             let queued = {
                 let mut guard = lock(&self.objects);
                 let objects = &mut *guard;
-                let incarnation = if busy.is_some() {
-                    Some(objects.incarnation())
-                } else {
-                    None
-                };
+                let incarnation = matches!(next, Next::Replace).then(|| objects.incarnation());
                 let Some(object) = objects.table.get_mut(name) else {
                     return;
                 };
@@ -747,9 +786,9 @@ impl Executor {
         {
             let mut guard = lock(&self.objects);
             let objects = &mut *guard;
-            let path = objects.path(name);
             let sockets = Arc::clone(&objects.sockets);
-            let Some(object) = objects.table.get_mut(name) else {
+            let path = objects.address(name).map(|address| objects.path(&address));
+            let (Some(path), Some(object)) = (path, objects.table.get_mut(name)) else {
                 let _ = reply.send(Answer::Unavailable(format!(
                     "{} closed before it was deleted",
                     name.describe()
@@ -814,69 +853,73 @@ impl Executor {
             .unwrap_or_default()
     }
 
+    // Fails what the gates of a broken object hold and closes its database,
+    // with what the reset then does without the objects' lock. The object
+    // stays while a commit is on its way.
+    fn close_broken(&self, name: &ObjectName, cause: &Cause, reason: &str) -> Option<Broken> {
+        let mut guard = lock(&self.objects);
+        let objects = &mut *guard;
+        let alarms = objects.alarms.clone();
+        let sockets = Arc::clone(&objects.sockets);
+        let object = objects.table.get_mut(name)?;
+        object.fail_gates(reason, || cause.answer());
+        let opened = !matches!(object.phase, Phase::Opening);
+        object.running_alarm = None;
+        // The worker holds the alarm of the last acknowledged commit, which
+        // the next instance starts from.
+        if opened {
+            note(&alarms, object, object.alarm, true);
+        }
+
+        sockets.close_object(name, CLOSE_ERROR, "the durable was reset");
+        let doubtful = matches!(cause, Cause::Reset(_) | Cause::Full(_)) || object.gate_closed();
+        // Dropping the database closes it, which rolls back an open
+        // transaction, before its files go.
+        object.phase = Phase::Broken;
+        object.unsent.clear();
+        object.exclusive = None;
+        let version = object.version.clone();
+        let incarnation = object.incarnation;
+        let address = object.address.clone();
+        let queue = if object.sending.is_some() {
+            VecDeque::new()
+        } else {
+            objects
+                .table
+                .remove(name)
+                .map_or_else(VecDeque::new, |object| object.queue)
+        };
+        if doubtful {
+            kept::remove(&objects.path(&address));
+        } else {
+            objects.closed(&address);
+        }
+
+        Some(Broken {
+            version,
+            incarnation,
+            shard: (address.class, address.shard),
+            queue,
+            opened,
+        })
+    }
+
     // Resets an object: fails what its gates hold and what runs on it, closes
     // its database, and runs its waiting requests again on a new instance.
     fn break_object(&mut self, name: &ObjectName, cause: &Cause) {
         let reason = cause.reason();
-        let (version, incarnation, queue, discarded, opened, address) = {
-            let mut guard = lock(&self.objects);
-            let objects = &mut *guard;
-            let path = objects.path(name);
-            let alarms = objects.alarms.clone();
-            let sockets = Arc::clone(&objects.sockets);
-            let Some(object) = objects.table.get_mut(name) else {
-                return;
-            };
-            object.fail_gates(&reason, || cause.answer());
-            let opened = !matches!(object.phase, Phase::Opening);
-            object.running_alarm = None;
-            // The worker holds the alarm of the last acknowledged commit,
-            // which the next instance starts from.
-            if opened {
-                note(&alarms, object, object.alarm, true);
-            }
-
-            sockets.close_object(name, CLOSE_ERROR, "the durable was reset");
-            let discarded =
-                matches!(cause, Cause::Reset(_) | Cause::Full(_)) || object.gate_closed();
-            // Dropping the database closes it, which rolls back an open
-            // transaction, before its files go.
-            object.phase = Phase::Broken;
-            object.unsent.clear();
-            object.exclusive = None;
-            let version = object.version.clone();
-            let incarnation = object.incarnation;
-            let address = (object.address.class, object.address.shard);
-            let queue = if object.sending.is_some() {
-                VecDeque::new()
-            } else {
-                objects
-                    .table
-                    .remove(name)
-                    .map_or_else(VecDeque::new, |object| object.queue)
-            };
-            (
-                version,
-                incarnation,
-                queue,
-                discarded.then_some(path),
-                opened,
-                address,
-            )
+        let Some(broken) = self.close_broken(name, cause, &reason) else {
+            return;
         };
+        let Broken {
+            version,
+            incarnation,
+            shard: (class, shard),
+            queue,
+            opened,
+        } = broken;
         diagnostic::warning!("capsid-isolate: {} was reset: {reason}", name.describe());
-        let (class, shard) = address;
         self.meters.reset(class, shard, &name.key, &reason);
-        if let Some(path) = discarded
-            && let Err(error) = discard(&path)
-        {
-            diagnostic::warning!(
-                "capsid-isolate: removing the database of {} failed: {}",
-                name.describe(),
-                error.report()
-            );
-        }
-
         if let Some(isolate) = self.isolates.get(&version) {
             isolate.with_state(|state| {
                 let running: Vec<u32> = state
@@ -1014,15 +1057,18 @@ impl Executor {
                 continue;
             }
 
-            // Closing the database moves its log into the file, which the
-            // worker's copy matches.
-            let removed = lock(&self.objects).table.remove(&name);
-            if let Some(object) = removed {
+            let mut objects = lock(&self.objects);
+            if let Some(object) = objects.table.remove(&name) {
                 self.forgotten.push(Forgotten {
                     version,
                     name,
                     incarnation: object.incarnation,
                 });
+                let address = object.address.clone();
+                // Closing the database moves its log into the file, which the
+                // worker's copy matches.
+                drop(object);
+                objects.closed(&address);
             }
         }
 

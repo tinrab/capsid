@@ -17,6 +17,9 @@ Each shard has up to three **replicas**: workers that keep a copy of every objec
 The first is the worker of the owner's host, and `capsid durable shards CLASS` lists them under `REPLICAS`.
 A copy lives under the worker's state directory, in `durables/CLASS/SHARD/`, as one database file per object, named by the SHA-256 of its key, and a record of the last commit it holds.
 
+The script host also keeps the database of an object that left its memory, so the object opens again without reading it from the worker.
+Each of the host's executor threads keeps up to 512 MiB of them and removes the longest unused first, and a host removes those of a shard it no longer owns.
+
 ## How a commit is acknowledged
 
 ```mermaid

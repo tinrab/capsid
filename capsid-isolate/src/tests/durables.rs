@@ -477,6 +477,27 @@ async fn test_a_caller_gets_the_message_of_a_method_that_threw() -> Result {
 }
 
 #[tokio::test]
+async fn test_a_shard_that_leaves_the_host_takes_its_local_databases() -> Result {
+    let host = host(COUNTER)?;
+    host.text(&key("room", true)?, "/").await?;
+    let shards = host.data.path().join("durables").join(host.id.to_string());
+    let databases = || -> Result<usize> {
+        let mut files = 0;
+        for shard in fs::read_dir(&shards)? {
+            files += fs::read_dir(shard?.path())?.count();
+        }
+        Ok(files)
+    };
+    time::sleep(EVICTION_DELAY).await;
+    assert_eq!(databases()?, 1);
+
+    host.disown()?;
+    time::sleep(EVICTION_DELAY).await;
+    assert_eq!(databases()?, 0);
+    Ok(())
+}
+
+#[tokio::test]
 async fn test_the_writes_of_one_turn_make_one_commit() -> Result {
     let host = host(COUNTER)?;
     let room = key("room", true)?;

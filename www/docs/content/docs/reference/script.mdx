@@ -747,7 +747,7 @@ A socket has `id`, `tags`, `attachment`, `setAttachment(value)`, `send(data)`, a
 | One message                      | 1 MiB                                                                        |
 | One attachment, as JSON          | 16 KiB                                                                       |
 | Tags of one socket               | 10, of up to 256 bytes each                                                  |
-| Messages waiting to be sent      | 1,024; past that, the socket closes with 1008                                |
+| Messages waiting to be sent      | 1,024, or 8 MiB of them; past that, the socket closes with 1008              |
 
 Messages reach the object one at a time, as turns, in the order the client sent them.
 A message the object sends waits for the commits of the turns before it.

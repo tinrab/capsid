@@ -2211,14 +2211,14 @@
       // Holds new events for the object until `callback` settles; one that
       // fails resets the object.
       exclusive(callback) {
-        ops.exclusive(true, false);
+        ops.exclusiveBegin();
         const run = (async () => {
           try {
             const value = await callback();
-            ops.exclusive(false, false);
+            ops.exclusiveEnd();
             return value;
           } catch (error) {
-            ops.exclusive(false, true);
+            ops.exclusiveFail();
             throw error;
           }
         })();

@@ -4,7 +4,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use capsid_core::sync::lock;
+use capsid_core::{ErrorReport as _, sync::lock};
 use capsid_protocol::DurableClassId;
 use futures_util::{SinkExt as _, StreamExt as _};
 use hyper::upgrade::OnUpgrade;
@@ -21,7 +21,7 @@ use tokio_tungstenite::{
 use crate::{
     catalog::Catalog,
     invocation::{Message, SocketEvent},
-    sockets::{Attached, CLOSE_NORMAL, MAX_MESSAGE_BYTES, Outgoing},
+    sockets::{Attached, CLOSE_NORMAL, MAX_MESSAGE_BYTES, Outgoing, Waiting},
 };
 
 // The code a close event reports when the client closed without one, and
@@ -66,8 +66,8 @@ pub(crate) async fn serve(
         closing,
     } = attached;
     let mut writer = tokio::spawn(async move {
-        while let Some(message) = outgoing.recv().await {
-            let (frame, last) = match message {
+        while let Some(Waiting { outgoing, room }) = outgoing.recv().await {
+            let (frame, last) = match outgoing {
                 Outgoing::Text(text) => (Frame::text(text), false),
                 Outgoing::Binary(data) => (Frame::binary(data), false),
                 Outgoing::Close { code, reason } => (close_frame(code, reason), true),
@@ -75,6 +75,8 @@ pub(crate) async fn serve(
             if sink.send(frame).await.is_err() || last {
                 return;
             }
+
+            drop(room);
         }
 
         // The host closed the socket, and sends why last.
@@ -124,7 +126,7 @@ pub(crate) async fn serve(
                 };
             }
             Ok(Frame::Ping(_) | Frame::Pong(_) | Frame::Frame(_)) => continue,
-            Err(error) => break SocketEvent::Error(error.to_string()),
+            Err(error) => break SocketEvent::Error(error.report().to_string()),
         };
         catalog
             .socket_event(class, &key, id, None, SocketEvent::Message(message))

@@ -22,11 +22,17 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::{
     alarms::Note,
-    executor::Shard,
+    executor::{
+        Shard,
+        kept::{self, Kept},
+    },
     invocation::{Address, Answer, ObjectEvent, ObjectName},
     sockets::{Outgoing, Sockets},
     storage::{Committer, Database, StorageError},
 };
+
+// The directory of the objects' databases, under the host's data directory.
+pub(crate) const DATABASES: &str = "durables";
 
 // How long `ctx.exclusive` may hold an object's events back before the
 // object is reset, as workerd limits `blockConcurrencyWhile`.
@@ -51,6 +57,12 @@ pub(crate) struct Objects {
     pub(crate) alarms: mpsc::UnboundedSender<Note>,
 
     pub(crate) table: HashMap<ObjectName, Object>,
+
+    // The shards this host owns, and the databases of their objects that left
+    // memory.
+    owned: Arc<HashSet<Shard>>,
+
+    pub(crate) kept: Kept,
 
     // Objects whose transaction the current turn opened.
     pub(crate) touched: Vec<ObjectName>,
@@ -191,19 +203,40 @@ impl Objects {
             sockets,
             alarms,
             table: HashMap::new(),
+            owned: Arc::default(),
+            kept: Kept::default(),
             touched: Vec::new(),
             attention: HashSet::new(),
             next_incarnation: 0,
         }
     }
 
-    // `<root>/durables/<class>/<hex SHA-256 of the key>.db`; class names are
-    // already safe as path components, keys are hashed to be.
-    pub(crate) fn path(&self, name: &ObjectName) -> PathBuf {
-        self.root.join("durables").join(&name.class).join(format!(
-            "{}.db",
+    // `<root>/durables/<class ID>/<shard>/<hex SHA-256 of the key>.db`; keys
+    // are hashed to be safe as path components.
+    pub(crate) fn path(&self, address: &Address) -> PathBuf {
+        let Address {
+            class, name, shard, ..
+        } = address;
+        self.root.join(DATABASES).join(format!(
+            "{class}/{shard}/{}.db",
             ContentDigest::of(name.key.as_bytes()).hex()
         ))
+    }
+
+    pub(crate) fn address(&self, name: &ObjectName) -> Option<Address> {
+        self.table.get(name).map(|object| object.address.clone())
+    }
+
+    // Keeps the database of an object that left memory while this host owns
+    // its shard.
+    pub(crate) fn closed(&mut self, address: &Address) {
+        let path = self.path(address);
+        let shard = (address.class, address.shard);
+        if self.owned.contains(&shard) {
+            self.kept.keep(path, shard);
+        } else {
+            kept::remove(&path);
+        }
     }
 
     pub(crate) fn incarnation(&mut self) -> u64 {
@@ -244,14 +277,18 @@ impl Objects {
         result
     }
 
-    // Marks the objects of shards that are not in `owned` as moving.
-    pub(crate) fn keep(&mut self, owned: &HashSet<Shard>) {
+    // Marks the objects of shards that are not in `owned` as moving, and
+    // removes the databases of those that left memory.
+    pub(crate) fn keep(&mut self, owned: Arc<HashSet<Shard>>) {
         for object in self.table.values_mut() {
             let Address { class, shard, .. } = object.address;
             if !owned.contains(&(class, shard)) {
                 object.moving.get_or_insert_with(Instant::now);
             }
         }
+
+        self.kept.retain(&owned);
+        self.owned = owned;
     }
 
     // A wait for the object's output gate, released after the current turn
@@ -308,26 +345,24 @@ impl Objects {
         }
     }
 
-    // Starts or ends a `ctx.exclusive` section; one that failed resets the
-    // object, as a failed `blockConcurrencyWhile` breaks workerd's input
-    // gate.
-    pub(crate) fn exclusive(&mut self, name: &ObjectName, begin: bool, failed: bool) {
+    // Starts a `ctx.exclusive` section, which may run inside another.
+    pub(crate) fn begin_exclusive(&mut self, name: &ObjectName) {
         let Some(object) = self.table.get_mut(name) else {
             return;
         };
-        if begin {
-            match &mut object.exclusive {
-                Some(exclusive) => exclusive.depth += 1,
-                None => {
-                    object.exclusive = Some(Exclusive {
-                        depth: 1,
-                        deadline: Instant::now() + EXCLUSIVE_TIMEOUT,
-                    });
-                }
-            }
-            return;
-        }
+        object
+            .exclusive
+            .get_or_insert_with(|| Exclusive {
+                depth: 0,
+                deadline: Instant::now() + EXCLUSIVE_TIMEOUT,
+            })
+            .depth += 1;
+    }
 
+    pub(crate) fn end_exclusive(&mut self, name: &ObjectName) {
+        let Some(object) = self.table.get_mut(name) else {
+            return;
+        };
         if let Some(exclusive) = &mut object.exclusive {
             exclusive.depth = exclusive.depth.saturating_sub(1);
             if exclusive.depth == 0 {
@@ -335,11 +370,16 @@ impl Objects {
             }
         }
 
-        if failed {
+        self.attention.insert(name.clone());
+    }
+
+    // Ends a section that failed, which resets the object, as a failed
+    // `blockConcurrencyWhile` breaks workerd's input gate.
+    pub(crate) fn fail_exclusive(&mut self, name: &ObjectName) {
+        self.end_exclusive(name);
+        if let Some(object) = self.table.get_mut(name) {
             object.failure = Some("its exclusive section failed".to_owned());
         }
-
-        self.attention.insert(name.clone());
     }
 }
 

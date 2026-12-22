@@ -37,7 +37,9 @@ pub(crate) fn install(scope: &mut v8::PinScope<'_, '_>, ops: v8::Local<v8::Objec
     set(scope, ops, "stepGet", step_get)?;
     set(scope, ops, "stepPut", step_put)?;
     set(scope, ops, "stepDelete", step_delete)?;
-    set(scope, ops, "exclusive", exclusive)?;
+    set(scope, ops, "exclusiveBegin", exclusive_begin)?;
+    set(scope, ops, "exclusiveEnd", exclusive_end)?;
+    set(scope, ops, "exclusiveFail", exclusive_fail)?;
     set(scope, ops, "alarmGet", alarm_get)?;
     set(scope, ops, "alarmSet", alarm_set)?;
     set(scope, ops, "socketAccept", socket_accept)?;
@@ -321,21 +323,24 @@ fn step_delete(
     }
 }
 
-// `exclusive(true)` closes the object's input gate, and `exclusive(false,
-// failed)` opens it again.
-fn exclusive(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue) {
-    let begin = args.get(0).boolean_value(scope);
-    let failed = args.get(1).boolean_value(scope);
-    let Some((objects, name)) = object(scope) else {
-        if begin {
-            throw_error(
-                scope,
-                "ctx.exclusive runs only while a request to its durable runs",
-            );
-        }
-        return;
-    };
-    lock(&objects).exclusive(&name, begin, failed);
+// `exclusiveBegin()` closes the object's input gate, `exclusiveEnd()` opens it
+// again, and `exclusiveFail()` ends a section that threw.
+fn exclusive_begin(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, _: v8::ReturnValue) {
+    if let Some((objects, name)) = running(scope, "ctx.exclusive") {
+        lock(&objects).begin_exclusive(&name);
+    }
+}
+
+fn exclusive_end(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, _: v8::ReturnValue) {
+    if let Some((objects, name)) = object(scope) {
+        lock(&objects).end_exclusive(&name);
+    }
+}
+
+fn exclusive_fail(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, _: v8::ReturnValue) {
+    if let Some((objects, name)) = object(scope) {
+        lock(&objects).fail_exclusive(&name);
+    }
 }
 
 fn alarm_get(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
@@ -452,12 +457,7 @@ fn socket_send(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _:
             _ => return throw(scope, "a socket sends a string or bytes"),
         }
     };
-    let length = match &outgoing {
-        Outgoing::Text(text) => text.len(),
-        Outgoing::Binary(data) => data.len(),
-        Outgoing::Close { .. } => 0,
-    };
-    if length > MAX_MESSAGE_BYTES {
+    if outgoing.length() > MAX_MESSAGE_BYTES {
         return throw(
             scope,
             &format!("a socket message is at most {MAX_MESSAGE_BYTES} bytes"),

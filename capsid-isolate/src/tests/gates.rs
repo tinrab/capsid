@@ -197,16 +197,16 @@ fn test_a_wait_whose_holder_left_is_dropped() -> Result {
 #[test]
 fn test_exclusive_sections_nest_and_a_failed_one_resets_the_object() -> Result {
     let mut objects = objects();
-    objects.exclusive(&name(), true, false);
-    objects.exclusive(&name(), true, false);
-    objects.exclusive(&name(), false, false);
+    objects.begin_exclusive(&name());
+    objects.begin_exclusive(&name());
+    objects.end_exclusive(&name());
     assert!(object(&mut objects)?.exclusive.is_some());
-    objects.exclusive(&name(), false, false);
+    objects.end_exclusive(&name());
     assert!(object(&mut objects)?.exclusive.is_none());
     assert!(object(&mut objects)?.failure.is_none());
 
-    objects.exclusive(&name(), true, false);
-    objects.exclusive(&name(), false, true);
+    objects.begin_exclusive(&name());
+    objects.fail_exclusive(&name());
     assert!(object(&mut objects)?.exclusive.is_none());
     assert!(object(&mut objects)?.failure.is_some());
     Ok(())
