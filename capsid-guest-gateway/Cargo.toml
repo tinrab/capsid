@@ -32,13 +32,11 @@ capsid-model.workspace = true
 capsid-protocol.workspace = true
 capsid-runtime.workspace = true
 capsid-store.workspace = true
-capsid-worker.workspace = true
 capsid-workload.workspace = true
 capsid-workspace-host.workspace = true
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["server", "http1"] }
 hyper-util = { workspace = true, features = ["service", "tokio"] }
-rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = [

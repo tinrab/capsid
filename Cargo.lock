@@ -1482,7 +1482,6 @@ dependencies = [
  "capsid-protocol",
  "capsid-runtime",
  "capsid-store",
- "capsid-worker",
  "capsid-workload",
  "capsid-workspace-host",
  "futures-util",
@@ -1490,7 +1489,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "percent-encoding",
- "rustix 1.1.5",
  "serde",
  "serde_json",
  "tempfile",
@@ -1629,19 +1627,16 @@ dependencies = [
  "capsid-cluster-registry",
  "capsid-controller",
  "capsid-core",
- "capsid-database",
  "capsid-egress",
  "capsid-error",
  "capsid-fault",
  "capsid-host",
  "capsid-image-catalog",
  "capsid-model",
- "capsid-network",
  "capsid-placement",
  "capsid-preparation",
  "capsid-protocol",
  "capsid-store",
- "capsid-worker",
  "serde_json",
  "tempfile",
 ]
@@ -1969,7 +1964,6 @@ dependencies = [
  "capsid-proxy",
  "capsid-publication",
  "capsid-store",
- "capsid-volume",
  "capsid-worker",
  "capsid-worker-journal",
  "rusqlite",
@@ -2022,7 +2016,6 @@ dependencies = [
  "capsid-cluster-registry",
  "capsid-controller",
  "capsid-core",
- "capsid-database",
  "capsid-error",
  "capsid-fault",
  "capsid-host",
@@ -2251,7 +2244,6 @@ name = "capsid-workload"
 version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-artifact",
- "capsid-attempt",
  "capsid-authority",
  "capsid-cluster-protocol",
  "capsid-cluster-registry",
@@ -2273,7 +2265,6 @@ dependencies = [
  "rustix 1.1.5",
  "serde_json",
  "tempfile",
- "uuid",
 ]
 
 [[package]]

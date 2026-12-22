@@ -25,7 +25,6 @@ capsid-protocol.workspace = true
 capsid-proxy.workspace = true
 capsid-publication.workspace = true
 capsid-store.workspace = true
-capsid-volume.workspace = true
 capsid-worker.workspace = true
 capsid-worker-journal.workspace = true
 rustix = { workspace = true, features = ["process"] }

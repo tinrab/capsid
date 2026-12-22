@@ -14,7 +14,6 @@ include.workspace = true
 
 [dependencies]
 capsid-artifact.workspace = true
-capsid-attempt.workspace = true
 capsid-authority.workspace = true
 capsid-cluster-protocol.workspace = true
 capsid-cluster-registry.workspace = true
@@ -43,7 +42,6 @@ capsid-host = { workspace = true, features = ["testing"] }
 capsid-store = { workspace = true, features = ["testing"] }
 serde_json.workspace = true
 tempfile.workspace = true
-uuid = { workspace = true, features = ["v4", "serde"] }
 
 [lints]
 workspace = true
