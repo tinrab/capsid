@@ -81,31 +81,31 @@ pub struct SnapshotMeta {
 // What a replica stores of a log besides its entries.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct State {
+pub(crate) struct State {
     // The newest generation this replica took a request of.
-    pub accepted: u64,
+    pub(crate) accepted: u64,
 
     // The generation whose sequencer last made this replica's log a prefix of
     // its own. A claim adopts the log with the greatest (log generation, last
     // index).
-    pub log_generation: u64,
+    pub(crate) log_generation: u64,
 
     // Entries through this index are committed; it may lag after a restart.
-    pub committed: u64,
+    pub(crate) committed: u64,
 
     // The position before the first retained entry: the trim point, or the
     // snapshot a replica that was behind installed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub base: Option<Position>,
+    pub(crate) base: Option<Position>,
 
     // The snapshots kept, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub snapshots: Vec<SnapshotMeta>,
+    pub(crate) snapshots: Vec<SnapshotMeta>,
 
     // Set before the entries after it are cut; the cut is finished on open,
     // or before the log changes again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub truncate_after: Option<u64>,
+    pub(crate) truncate_after: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -130,7 +130,7 @@ struct End {
 
 // What an append at a generation came to on this replica.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Appended {
+pub(crate) enum Appended {
     // The replica holds the log through `through`.
     Through(u64),
 
@@ -197,7 +197,7 @@ impl SegmentStore {
         Ok(store)
     }
 
-    pub fn state(&self) -> &State {
+    pub(crate) fn state(&self) -> &State {
         &self.state
     }
 
@@ -490,7 +490,7 @@ impl SegmentStore {
     // Takes the snapshot whose parts were written, once its size and digest
     // check, as the newest, and keeps the newest `keep`. A replica whose log
     // doesn't hold the snapshot's position starts its log after it.
-    pub fn finish_snapshot(&mut self, meta: &SnapshotMeta, keep: usize) -> Result<()> {
+    pub(crate) fn finish_snapshot(&mut self, meta: &SnapshotMeta, keep: usize) -> Result<()> {
         let partial = self.directory.join(PARTIAL_SNAPSHOT);
         let mut file = File::open(&partial)?;
         file.sync_all()?;
@@ -571,7 +571,7 @@ impl SegmentStore {
     // kept if that is older, so every index from that snapshot on can be
     // rebuilt, and the chunks that hold only those. Answers the first index
     // kept.
-    pub fn trim(&mut self, through: u64) -> Result<u64> {
+    pub(crate) fn trim(&mut self, through: u64) -> Result<u64> {
         let limit = self
             .state
             .snapshots

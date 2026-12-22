@@ -1441,7 +1441,7 @@ fn test_a_copy_for_an_old_sandboxs_commit_is_fenced_by_the_new_one() -> Result {
         .network
         .iter()
         .position(|envelope| matches!(envelope.body, Body::Request(Request::Install { .. })))
-        .ok_or("B got no copy")?;
+        .ok_or("no copy went to the replica that is behind")?;
     let copy = world.network.swap_remove(copy);
     assert_eq!(copy.to, b);
 

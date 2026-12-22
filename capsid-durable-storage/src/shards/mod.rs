@@ -1089,13 +1089,21 @@ type Answer = (NodeId, Result<Reply>);
 // owner's worker, or for a key's sandbox from a replica that took the commit.
 struct Follow {
     shards: Shards,
+
     route: DurableRoute,
+
     key: String,
+
     writer: Writer,
+
     round: CommitRound,
+
     sent: mpsc::UnboundedSender<Answer>,
+
     replies: mpsc::UnboundedReceiver<Answer>,
+
     outstanding: usize,
+
     behind: Vec<NodeId>,
 }
 

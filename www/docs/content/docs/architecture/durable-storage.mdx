@@ -52,7 +52,7 @@ The host holds each piece until the commits before it are acknowledged, so a cli
 If one of those commits fails, the object resets, and the answer breaks off before that piece.
 It doesn't wait for the third.
 
-Each commit names the version of the object it follows: the generation of the owner that wrote that version, and its sequence number.
+Each commit names the version of the object it follows: the writer of that version, by its generation, and its sequence number.
 A replica whose copy is another version, because it was down or a message was lost, answers that it is behind.
 The owner's worker then sends it the object's whole file, which counts as having the commit.
 It does this even after the host has its answer, so a slow replica catches up with the next file it gets.
@@ -127,9 +127,17 @@ sequenceDiagram
 ```
 
 The leader gives the key's durable a new generation every time a new instance serves it, as after a failover or a class update.
-A replica records the highest generation it saw for each object, and refuses a claim or a commit at a lower one.
+A replica records the highest generation it saw for each object, and refuses a claim, a commit, or a whole copy sent for a commit at a lower one.
 So once the new sandbox's worker has claimed the key at a majority, the old sandbox, wherever it still runs, can't get a commit acknowledged.
 A generation never goes back for a key name: one removed and made again starts above the class's highest generation, and its database starts empty, past what the removed key left on the replicas.
+
+A sandbox whose commit failed opens its storage again, which claims the object again at the same generation.
+The failed commit may still sit on a replica that the claim didn't reach, while the sandbox writes another commit with the same sequence number.
+So each claim also has a number, higher than the one before it, and a version is the generation, the claim's number, and the sequence, compared in that order.
+The replica with the failed commit is then behind and takes the newer one, and no later claim can mistake one for the other.
+The number starts at the worker's clock, so it grows across a restart of the worker too.
+
+A claim of one object goes on 250 ms after a majority of the replicas answered, since the next commit brings the others up to date.
 
 The sandbox's worker doesn't need to be a replica.
 It sends each commit to every replica and answers once a majority applied it.
@@ -236,6 +244,7 @@ Since the sizes are up to 30 seconds old, a project can pass its quota by what i
 | Crate                    | What it holds                                                                                                                                                                                                                                                     |
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `capsid-durable-storage` | A shard's files and their crash order in `src/shard/`, the replica protocol and its simulation in `src/replica/`, a worker's shards in `src/shards/`, the requests and alarms of its sandboxes in `src/keys/`, and what it reports to the leader in `src/meters/` |
+| `capsid-quorum`          | The generations, majorities, claims, and requests that durables and ledgers share                                                                                                                                                                                 |
 | `capsid-isolate`         | The host's side: an object's turns, gates, and commits in `src/executor/durable.rs`, alarms in `src/alarms/`, and WebSockets in `src/sockets.rs`                                                                                                                  |
 | `capsid-durable-sqlite`  | The SQLite database of one durable and the pages of each commit, which the script host and the guest agent share                                                                                                                                                  |
 | `capsid-agent`           | A durable sandbox's storage and alarm, in `src/storage/`                                                                                                                                                                                                          |
