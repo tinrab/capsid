@@ -194,6 +194,22 @@ fn update_class(connection: &Connection, class: &DurableClass) -> Result<()> {
     )
 }
 
+fn insert(connection: &Connection, durable: &Durable, now: UnixMillis) -> Result<()> {
+    records::execute(
+        connection,
+        INSERT_DURABLE,
+        params![
+            durable.id,
+            durable.project,
+            durable.class,
+            durable.key,
+            durable.state.as_str(),
+            records::encode(durable)?
+        ],
+    )?;
+    events::record(connection, None, durable, now)
+}
+
 fn update(connection: &Connection, durable: &Durable, now: UnixMillis) -> Result<()> {
     let before: Option<Durable> = records::get(connection, DURABLE_BY_ID, [durable.id])?;
     if before.as_ref() == Some(durable) {
@@ -654,19 +670,7 @@ impl ControllerStore {
                 blocked: None,
                 created_at: now,
             };
-            records::execute(
-                &tx,
-                INSERT_DURABLE,
-                params![
-                    durable.id,
-                    durable.project,
-                    durable.class,
-                    durable.key,
-                    durable.state.as_str(),
-                    records::encode(&durable)?
-                ],
-            )?;
-            events::record(&tx, None, &durable, now)?;
+            insert(&tx, &durable, now)?;
             durable
         };
         if durable.state == State::Removing {

@@ -24,8 +24,9 @@ use crate::{
     agent::{self, AgentState},
     check_journal,
     execution::remapped,
+    fixture::Fixture,
     node::check_worker_cluster,
-    testing::{Fixture, enrolled_journal},
+    testing::enrolled_journal,
 };
 
 fn next(sequence: NonZeroU64) -> Result<NonZeroU64> {

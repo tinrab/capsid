@@ -12,6 +12,9 @@ keywords = ["capsid", "worker", "journal", "sqlite"]
 categories = ["database"]
 include.workspace = true
 
+[features]
+testing = []
+
 [dependencies]
 capsid-core.workspace = true
 capsid-database.workspace = true

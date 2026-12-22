@@ -6,7 +6,7 @@ use capsid_model::{
 };
 use capsid_protocol::claim::Settings;
 
-use crate::{execution::*, testing::Fixture};
+use crate::{execution::*, fixture::Fixture};
 
 fn record(state: State, export: Option<Export>) -> Checkpoint {
     Checkpoint {

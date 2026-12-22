@@ -1,11 +1,13 @@
 mod agent;
 mod execution;
+#[cfg(test)]
+mod fixture;
 mod gpu;
 mod held;
 mod management;
 mod node;
-#[cfg(test)]
-mod testing;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 mod volumes;
 
 use std::{num::NonZeroU64, path::Path};

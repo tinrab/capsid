@@ -20,6 +20,34 @@ use crate::controller::{
     },
 };
 
+// State and outcome indexes keep closed history out of open and uncertain
+// queries, and ID ranges avoid rescanning preceding pages. The index is named
+// so ORDER BY does not choose a full history scan for the sparse open set;
+// there are at most 64 outstanding operations to sort.
+const ALL_OPERATIONS: &str = "
+    SELECT record FROM egress_operations INDEXED BY egress_operations_grant_id
+    WHERE grant_id = ?1 AND id > COALESCE(?2, '')
+    ORDER BY id
+    LIMIT 65";
+
+const OPEN_OPERATIONS: &str = "
+    SELECT record FROM egress_operations INDEXED BY egress_operations_state
+    WHERE grant_id = ?1 AND id > COALESCE(?2, '') AND state IN ('admitted', 'dispatched')
+    ORDER BY id
+    LIMIT 65";
+
+const CLOSED_OPERATIONS: &str = "
+    SELECT record FROM egress_operations INDEXED BY egress_operations_state
+    WHERE grant_id = ?1 AND id > COALESCE(?2, '') AND state = 'closed'
+    ORDER BY id
+    LIMIT 65";
+
+const UNCERTAIN_OPERATIONS: &str = "
+    SELECT record FROM egress_operations INDEXED BY egress_operations_outcome
+    WHERE grant_id = ?1 AND id > COALESCE(?2, '') AND outcome = 'uncertain'
+    ORDER BY id
+    LIMIT 65";
+
 fn balances(limits: &Limits, usage: &Usage) -> Allowance {
     Allowance {
         concurrent: limits.concurrent.saturating_sub(usage.active),
@@ -54,34 +82,6 @@ fn page(
     };
     Ok(OperationPage { operations, next })
 }
-
-// State and outcome indexes keep closed history out of open and uncertain
-// queries, and ID ranges avoid rescanning preceding pages. The index is named
-// so ORDER BY does not choose a full history scan for the sparse open set;
-// there are at most 64 outstanding operations to sort.
-const ALL_OPERATIONS: &str = "
-    SELECT record FROM egress_operations INDEXED BY egress_operations_grant_id
-    WHERE grant_id = ?1 AND id > COALESCE(?2, '')
-    ORDER BY id
-    LIMIT 65";
-
-const OPEN_OPERATIONS: &str = "
-    SELECT record FROM egress_operations INDEXED BY egress_operations_state
-    WHERE grant_id = ?1 AND id > COALESCE(?2, '') AND state IN ('admitted', 'dispatched')
-    ORDER BY id
-    LIMIT 65";
-
-const CLOSED_OPERATIONS: &str = "
-    SELECT record FROM egress_operations INDEXED BY egress_operations_state
-    WHERE grant_id = ?1 AND id > COALESCE(?2, '') AND state = 'closed'
-    ORDER BY id
-    LIMIT 65";
-
-const UNCERTAIN_OPERATIONS: &str = "
-    SELECT record FROM egress_operations INDEXED BY egress_operations_outcome
-    WHERE grant_id = ?1 AND id > COALESCE(?2, '') AND outcome = 'uncertain'
-    ORDER BY id
-    LIMIT 65";
 
 pub(crate) fn operation_query(filter: OperationFilter) -> &'static str {
     match filter {

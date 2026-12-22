@@ -17,10 +17,11 @@ use capsid_model::{
 };
 
 use crate::{
-    ControllerStore, EventFilter, NewInstance, WorkerContact,
+    ControllerStore, EventFilter, NewInstance,
     scope::Scope,
     testing::{
-        limited_project, new_instance, node, scripts::script_host_replica, small_spec, store,
+        contact, limited_project, new_instance, node, online, scripts::script_host_replica, silent,
+        small_spec, store,
     },
 };
 
@@ -93,31 +94,6 @@ fn endpoint(instance: &Instance) -> Endpoint {
         instance: instance.id,
         attempt: instance.attempt,
         node: instance.worker,
-    }
-}
-
-// The workers the leader hears from.
-fn contact(node: NodeId) -> WorkerContact {
-    WorkerContact {
-        node,
-        online: true,
-        silent_ms: 0,
-        labels: Default::default(),
-        ingress: true,
-    }
-}
-
-fn online(nodes: &[NodeId]) -> Vec<WorkerContact> {
-    nodes.iter().map(|node| contact(*node)).collect()
-}
-
-fn silent(node: NodeId, silent_ms: u64) -> WorkerContact {
-    WorkerContact {
-        node,
-        online: false,
-        silent_ms,
-        labels: Default::default(),
-        ingress: true,
     }
 }
 

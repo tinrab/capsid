@@ -7,16 +7,15 @@ pub mod sleepers;
 pub mod workers;
 pub mod workspace;
 
-use std::{collections::BTreeSet, num::NonZeroU64, path::Path};
+use std::collections::BTreeSet;
 
 use capsid_authority::Authority;
 use capsid_core::{testing::Result, units::GIB};
 use capsid_host::secret::{Keyring, SealingKey};
 pub use capsid_model::testing::{image_id, valid_name};
 use capsid_model::{
-    ClusterId, InstanceSpec, NodeId, ProjectId, RequestId, Resources, Runtime, RuntimeMode,
-    Standby,
-    cluster::{Labels, Role, WorkerSession},
+    InstanceSpec, NodeId, ProjectId, RequestId, Resources, Runtime, RuntimeMode, Standby,
+    cluster::Labels,
     event,
     profile::{LimitsUpdate, ProfileUpdate},
     project::{CreateRequest, Limit, Project},
@@ -26,11 +25,10 @@ use capsid_placement::{
     Candidate,
     node::{Capability, Capacity, Report, Scheduling},
 };
-use capsid_protocol::ContentDigest;
-use capsid_worker_journal::WorkerJournal;
+pub use capsid_worker_journal::testing::enrolled_journal;
 use uuid::Uuid;
 
-use crate::{ControllerStore, EventFilter, NewInstance, NewSeal, scope::Scope};
+use crate::{ControllerStore, EventFilter, NewInstance, NewSeal, WorkerContact, scope::Scope};
 
 // The worker that has a fixture's instances and volumes, unless a test names
 // another.
@@ -175,21 +173,27 @@ pub fn keyed_project() -> Result<(ControllerStore, Keyring, ProjectId)> {
     Ok((store, keyring, project))
 }
 
-// Opens the worker journal at `path` as a worker enrolled in a new cluster
-// that has accepted the first controller epoch, and returns its session.
-pub fn enrolled_journal(path: &Path) -> capsid_database::Result<(WorkerJournal, WorkerSession)> {
-    let mut journal = WorkerJournal::open(path)?;
-    let cluster = ClusterId::new();
-    journal.join_cluster(cluster, &ContentDigest::of(b"cluster CA"), Role::Worker)?;
-    let agent = journal.begin_agent()?.tag;
-    journal.accept_controller_epoch(NonZeroU64::MIN)?;
-    let session = WorkerSession {
-        cluster,
-        node: journal.node_id()?,
-        agent,
-        controller_epoch: NonZeroU64::MIN,
-    };
-    Ok((journal, session))
+// A worker the leader hears from.
+pub fn contact(node: NodeId) -> WorkerContact {
+    WorkerContact {
+        node,
+        online: true,
+        silent_ms: 0,
+        labels: Labels::default(),
+        ingress: true,
+    }
+}
+
+pub fn online(nodes: &[NodeId]) -> Vec<WorkerContact> {
+    nodes.iter().map(|node| contact(*node)).collect()
+}
+
+pub fn silent(node: NodeId, silent_ms: u64) -> WorkerContact {
+    WorkerContact {
+        online: false,
+        silent_ms,
+        ..contact(node)
+    }
 }
 
 // A node report with the given capabilities and ample capacity.

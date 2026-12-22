@@ -9,7 +9,6 @@ use capsid_database::records;
 use capsid_host::secret::Keyring;
 use capsid_model::{
     InstanceSpec, LedgerId, NodeId, RequestId, Runtime, Standby, Valid,
-    cluster::Labels,
     drain::{Blocker, DrainRequest},
     event::{Detail, Kind},
     ledger::{
@@ -27,7 +26,7 @@ use crate::{
     ControllerStore, EventFilter, WorkerContact,
     controller::ledgers::*,
     scope::Scope,
-    testing::{self, limited_project, new_instance, valid_name},
+    testing::{self, contact, limited_project, new_instance, online, silent, valid_name},
 };
 
 fn spec(name: &str) -> Spec {
@@ -49,35 +48,11 @@ fn workers(count: usize) -> Vec<NodeId> {
     nodes
 }
 
-fn contact(node: NodeId) -> WorkerContact {
-    WorkerContact {
-        node,
-        online: true,
-        silent_ms: 0,
-        labels: Labels::default(),
-        ingress: true,
-    }
-}
-
 fn zoned(node: NodeId, zone: &str) -> Result<WorkerContact> {
     Ok(WorkerContact {
         labels: format!("zone={zone}").parse()?,
         ..contact(node)
     })
-}
-
-fn online(nodes: &[NodeId]) -> Vec<WorkerContact> {
-    nodes.iter().map(|node| contact(*node)).collect()
-}
-
-fn silent(node: NodeId, silent_ms: u64) -> WorkerContact {
-    WorkerContact {
-        node,
-        online: false,
-        silent_ms,
-        labels: Labels::default(),
-        ingress: true,
-    }
 }
 
 fn create(store: &mut ControllerStore, name: &str) -> Result<Ledger> {

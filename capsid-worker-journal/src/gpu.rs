@@ -188,7 +188,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::testing::Fixture;
+    use crate::fixture::Fixture;
 
     fn wanting(runtime: Runtime, count: u8) -> Result<Fixture> {
         let mut fixture = Fixture::create()?;

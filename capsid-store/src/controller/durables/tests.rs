@@ -13,9 +13,12 @@ use capsid_model::{
 use capsid_protocol::{ContentDigest, guest::DURABLE_KEY_VARIABLE};
 
 use crate::{
-    ControllerStore, WorkerContact,
+    ControllerStore,
     controller::durables::{ClassSource, durable_routes},
-    testing::{candidate, image_id, new_instance, node, store, valid_name, workers::Workers},
+    testing::{
+        candidate, contact, image_id, new_instance, node, silent, store, valid_name,
+        workers::Workers,
+    },
 };
 
 const IDLE_MS: u64 = 5000;
@@ -132,26 +135,6 @@ impl Fixture {
 
 fn other_node() -> NodeId {
     NodeId::from_uuid(uuid::Uuid::from_u128(2))
-}
-
-fn silent(node: NodeId) -> WorkerContact {
-    WorkerContact {
-        node,
-        online: false,
-        silent_ms: 3_600_000,
-        labels: Default::default(),
-        ingress: true,
-    }
-}
-
-fn online(node: NodeId) -> WorkerContact {
-    WorkerContact {
-        node,
-        online: true,
-        silent_ms: 0,
-        labels: Default::default(),
-        ingress: true,
-    }
 }
 
 #[test]
@@ -571,10 +554,7 @@ fn test_a_sandbox_with_storage_starts_elsewhere_when_its_worker_is_gone() -> Res
     assert_eq!(seats[0].shard, Some(durable::shard_of("room-1", 4)));
 
     // A worker out of contact for less than its lease keeps the sandbox.
-    let briefly = WorkerContact {
-        silent_ms: 1000,
-        ..silent(node())
-    };
+    let briefly = silent(node(), 1000);
     fixture.store.advance_durables(
         UnixMillis::from_ms(20),
         &[candidate(other_node())],
@@ -592,7 +572,7 @@ fn test_a_sandbox_with_storage_starts_elsewhere_when_its_worker_is_gone() -> Res
     fixture.store.advance_durables(
         UnixMillis::from_ms(30),
         &[candidate(other_node())],
-        &[silent(node())],
+        &[silent(node(), 3_600_000)],
     )?;
     let old = fixture.store.find_instance(instance.id)?;
     assert!(
@@ -649,7 +629,7 @@ fn test_an_idle_sandbox_on_a_gone_worker_waits_for_its_next_request() -> Result 
     fixture.store.advance_durables(
         UnixMillis::from_ms(IDLE_MS + 10),
         &[candidate(other_node())],
-        &[silent(node())],
+        &[silent(node(), 3_600_000)],
     )?;
     let stopped = fixture.store.inspect_durable("chat", "room-1")?;
     assert_eq!(stopped.durable.state, State::Stopped);
@@ -795,7 +775,7 @@ fn test_the_shards_of_a_class_with_storage_get_replicas_and_no_owner() -> Result
     let mut fixture = Fixture::with(serde_json::json!({"storage_mib": 8, "shards": 2}))?;
     let [a, b, c, d] = [1, 2, 3, 4].map(|id| NodeId::from_uuid(uuid::Uuid::from_u128(id)));
     let store = &mut fixture.store;
-    store.assign_durable_shards(UnixMillis::from_ms(10), &[a, b, c].map(online))?;
+    store.assign_durable_shards(UnixMillis::from_ms(10), &[a, b, c].map(contact))?;
     for shard in store.list_durable_shards("chat")? {
         assert_eq!(shard.owner, None);
         assert_eq!(shard.replicas, vec![a, b, c]);
@@ -812,7 +792,7 @@ fn test_the_shards_of_a_class_with_storage_get_replicas_and_no_owner() -> Result
 
     // The first replica's worker is gone: the second keeps the shard, and
     // copies it to a new worker from the replicas before.
-    let contacts = [silent(a), online(b), online(c), online(d)];
+    let contacts = [silent(a, 3_600_000), contact(b), contact(c), contact(d)];
     store.assign_durable_shards(UnixMillis::from_ms(20), &contacts)?;
     let shards = store.list_durable_shards("chat")?;
     for shard in &shards {

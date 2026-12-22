@@ -13,7 +13,12 @@ categories = ["database"]
 include.workspace = true
 
 [features]
-testing = ["capsid-authority/testing", "capsid-model/testing", "dep:tempfile"]
+testing = [
+    "capsid-authority/testing",
+    "capsid-model/testing",
+    "capsid-worker-journal/testing",
+    "dep:tempfile",
+]
 
 [dependencies]
 capsid-core = { workspace = true, features = ["sql"] }
@@ -40,6 +45,7 @@ capsid-authority = { workspace = true, features = ["testing"] }
 capsid-identity = { workspace = true, features = ["testing"] }
 capsid-model = { workspace = true, features = ["sql", "testing"] }
 capsid-p2p.workspace = true
+capsid-worker-journal = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 
 [lints]
