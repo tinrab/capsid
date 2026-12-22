@@ -11,7 +11,7 @@ use capsid_cluster_protocol::{Call, REQUEST_TIMEOUT, Route, WorkerProtocol, rela
 use capsid_core::{len_u64, sync};
 use capsid_error::{Error, Result};
 use capsid_host::net::{SESSION_TTL, read_frame, write_frame};
-use capsid_identity::{Credentials, Identity, Info, PeerDigest, ScopedGrant, grant_live};
+use capsid_identity::{Identity, Info, Issued, PeerDigest, ScopedGrant, grant_live};
 use capsid_membership::p2p::Origin;
 use capsid_model::{
     AttemptId, ClusterId, InstanceId, NodeId, TicketId, cluster::WorkerSession, time::UnixMillis,
@@ -52,9 +52,7 @@ pub struct Delegation {
 
     pub ticket: Ticket,
 
-    pub certificate: String,
-
-    pub key: String,
+    pub issued: Issued,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -142,15 +140,8 @@ impl ScopedGrant for DirectGrant {
 }
 
 impl Delegation {
-    pub fn credentials(&self) -> Credentials<'_> {
-        Credentials {
-            certificate: &self.certificate,
-            key: &self.key,
-        }
-    }
-
     pub fn validate(&self) -> Result<()> {
-        let (grant, expires_at) = DirectGrant::read_leaf(&self.certificate)?;
+        let (grant, expires_at) = DirectGrant::read_leaf(&self.issued.certificate)?;
         if self.version != versions::CLUSTER_PROTOCOL
             || grant != DirectGrant::create(self.cluster.id, &self.ticket, self.proxy)?
             || !grant_live(expires_at, UnixMillis::now(), GRANT_TTL)
@@ -299,8 +290,7 @@ impl Broker {
             proxy: plan.proxy,
             destination: plan.destination,
             ticket,
-            certificate: issued.certificate,
-            key: issued.key,
+            issued,
         };
         let id = delegation.ticket.id;
         let mut entries = sync::lock(&self.entries);
@@ -451,7 +441,7 @@ pub async fn connect(delegation: &Delegation, socket: Attachment) -> Result<TlsS
     let handshake = async {
         let mut stream = capsid_cluster_protocol::connect_worker(
             &delegation.cluster,
-            delegation.credentials(),
+            delegation.issued.credentials(),
             delegation.ticket.target.node(),
             WorkerProtocol::Attachment,
             socket,

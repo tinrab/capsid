@@ -158,7 +158,7 @@ impl Fixture {
     }
 
     fn request(&self, value: &Delegation) -> Result<DirectRequest> {
-        let leaf = capsid_identity::certificates(&value.certificate)?.remove(0);
+        let leaf = capsid_identity::certificates(&value.issued.certificate)?.remove(0);
         Ok(DirectRequest {
             session: WorkerSession {
                 cluster: self.cluster.identity.info.id,
@@ -220,7 +220,7 @@ async fn test_delegation_certificate_binds_cluster_worker_instance_attempt_ticke
         }
         assert!(changed.validate().is_err(), "changed {field} accepted");
     }
-    let der = capsid_identity::certificates(&value.certificate)?.remove(0);
+    let der = capsid_identity::certificates(&value.issued.certificate)?.remove(0);
     let cert = capsid_identity::inspect(der.as_ref())?;
     assert!(cert.client_auth && !cert.server_auth);
     let ordinary = capsid_identity::sign(
