@@ -396,8 +396,14 @@ impl ControllerStore {
             return Ok(record);
         }
 
-        for volume in &expected.volumes {
-            let old = self.find_volume(volume.from)?;
+        let tx = self.connection.write()?;
+        let mut record = unchanged(&tx, expected)?;
+        if let Some(id) = record.checkpoint {
+            checkpoints::copy_to(&tx, id, Some(node))?;
+        }
+
+        for volume in &mut record.volumes {
+            let old = volumes::find(&tx, volume.from)?;
             if volume.to.is_some() || old.state != volume::State::Ready {
                 continue;
             }
@@ -409,25 +415,14 @@ impl ControllerStore {
                 )));
             }
 
-            if !references::movable(&self.connection, &old, Some(expected.instance))? {
+            if !references::movable(&tx, &old, Some(record.instance))? {
                 return Err(StoreError::conflict(format!(
                     "something else uses volume {}",
                     old.spec.name
                 )));
             }
-        }
 
-        let tx = self.connection.write()?;
-        let mut record = unchanged(&tx, expected)?;
-        if let Some(id) = record.checkpoint {
-            checkpoints::copy_to(&tx, id, Some(node))?;
-        }
-
-        for volume in &mut record.volumes {
-            let old = volumes::find(&tx, volume.from)?;
-            if volume.to.is_none() && old.state == volume::State::Ready {
-                volume.to = Some(spares::prepare(&tx, old, volume.request_id, node, now)?.id);
-            }
+            volume.to = Some(spares::prepare(&tx, old, volume.request_id, node, now)?.id);
         }
 
         update_relocation(&tx, &record)?;
@@ -533,17 +528,17 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<Relocation> {
         let node = target(expected)?;
-        for (from, _) in copied_volumes(expected)? {
-            if !references::unshared(&self.connection, from, Some(expected.instance))? {
+        let tx = self.connection.write()?;
+        let mut record = unchanged(&tx, expected)?;
+        for (from, _) in copied_volumes(&record)? {
+            if !references::unshared(&tx, from, Some(record.instance))? {
                 return Err(StoreError::conflict(format!(
                     "something else uses volume {} now",
-                    self.find_volume(from)?.spec.name
+                    volumes::find(&tx, from)?.spec.name
                 )));
             }
         }
 
-        let tx = self.connection.write()?;
-        let mut record = unchanged(&tx, expected)?;
         if let Some(workload) = workloads::get_owner(&tx, record.instance)? {
             moves::check_bound(&workload, record.instance)?;
         }
