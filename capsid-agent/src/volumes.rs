@@ -292,14 +292,20 @@ impl Mounted {
         // A host that never thaws, such as one that crashed mid-copy, must not
         // leave the guest's writes blocked.
         let shared = Arc::clone(&self.frozen);
-        thread::spawn(move || {
-            thread::sleep(thaw_after);
-            let mut frozen = lock(&shared);
-            if frozen.get(&device) == Some(&freeze) {
-                let _ = set_frozen(&root, false);
-                frozen.remove(&device);
-            }
-        });
+        let timer = thread::Builder::new()
+            .name("volume-thaw".into())
+            .spawn(move || {
+                thread::sleep(thaw_after);
+                let mut frozen = lock(&shared);
+                if frozen.get(&device) == Some(&freeze) {
+                    let _ = set_frozen(&root, false);
+                    frozen.remove(&device);
+                }
+            });
+        if let Err(error) = timer {
+            self.thaw(device)?;
+            return Err(error.into());
+        }
         Ok(())
     }
 

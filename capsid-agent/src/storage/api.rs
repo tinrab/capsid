@@ -4,7 +4,7 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use capsid_core::Category;
+use capsid_core::{Category, ErrorReport, diagnostic};
 use capsid_durable_sqlite::Value;
 use capsid_guest::{Error, Result};
 use capsid_protocol::guest::{ALARM_PATH, PATH_PREFIX, STORAGE_KV_PATH, STORAGE_SQL_PATH};
@@ -48,8 +48,10 @@ pub(crate) fn serve(storage: &Arc<Storage>, head: &Head, local: &mut (impl Read 
     let answer = body(head, local, MAX_BODY_BYTES).and_then(|body| handle(storage, head, &body));
     // Storage that answered belongs to a durable sandbox, so its alarm is
     // delivered from now on.
-    if answer.is_ok() {
-        storage.start_alarms();
+    if answer.is_ok()
+        && let Err(error) = storage.start_alarms()
+    {
+        diagnostic::warning!("durable alarm: {}", error.report());
     }
 
     reply(local, answer);

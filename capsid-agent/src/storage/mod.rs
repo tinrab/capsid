@@ -108,14 +108,21 @@ impl Storage {
     }
 
     // Starts the thread that opens the storage and delivers its alarm when it
-    // is due; once is enough.
-    pub(crate) fn start_alarms(self: &Arc<Self>) {
+    // is due; once is enough, and a start that failed may be tried again.
+    pub(crate) fn start_alarms(self: &Arc<Self>) -> Result<()> {
         if self.alarms_started.swap(true, Ordering::AcqRel) {
-            return;
+            return Ok(());
         }
 
         let storage = Arc::clone(self);
-        thread::spawn(move || storage.run_alarms());
+        let started = thread::Builder::new()
+            .name("durable-alarms".into())
+            .spawn(move || storage.run_alarms());
+        if let Err(error) = started {
+            self.alarms_started.store(false, Ordering::Release);
+            return Err(error.into());
+        }
+        Ok(())
     }
 
     fn opened<'a>(&self, state: &'a mut MutexGuard<'_, Option<Opened>>) -> Result<&'a mut Opened> {

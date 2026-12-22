@@ -178,8 +178,7 @@ impl Sidecars {
     ) -> Result<Self> {
         let mut members = Vec::with_capacity(sidecars.len());
         for (spec, context) in sidecars {
-            let readiness = spec.readiness.as_ref().map(Check::start).transpose()?;
-            let process = spawn(&spec, &context)?;
+            let (process, readiness) = launch(&spec, &context, &mut spawn)?;
             members.push(Member {
                 ready_once: readiness.is_none(),
                 spec,
@@ -241,12 +240,10 @@ impl Sidecars {
                 member.restart_at = None;
                 member.restarts = member.restarts.saturating_add(1);
                 member.started_at = now;
-                match spawn(&member.spec, &member.context) {
-                    Ok(process) => {
+                match launch(&member.spec, &member.context, &mut spawn) {
+                    Ok((process, readiness)) => {
                         member.process = Some(process);
-                        if let Some(probe) = &member.spec.readiness {
-                            member.readiness = Check::start(probe).ok();
-                        }
+                        member.readiness = readiness;
                     }
                     Err(error) => {
                         let reason = format!("could not start: {}", reason::of(&error));
@@ -309,6 +306,17 @@ impl Sidecars {
             })
             .collect()
     }
+}
+
+// Starts a sidecar and its readiness check. The check goes first, since a
+// process without one could never become ready.
+fn launch(
+    spec: &Sidecar,
+    context: &LaunchContext,
+    spawn: &mut impl FnMut(&Sidecar, &LaunchContext) -> Result<Process>,
+) -> Result<(Process, Option<Check>)> {
+    let readiness = spec.readiness.as_ref().map(Check::start).transpose()?;
+    Ok((spawn(spec, context)?, readiness))
 }
 
 fn backoff(failures: u32) -> Duration {

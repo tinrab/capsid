@@ -48,7 +48,9 @@ impl Issued {
         let progress = Arc::new(Mutex::new(Progress::default()));
         let shared = Arc::clone(&progress);
         let owner = owner.clone();
-        thread::spawn(move || deliver(&transport, &bindings, &directory, &owner, &shared));
+        thread::Builder::new()
+            .name("credentials".into())
+            .spawn(move || deliver(&transport, &bindings, &directory, &owner, &shared))?;
         Ok(Self { progress })
     }
 

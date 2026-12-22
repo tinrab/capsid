@@ -54,11 +54,13 @@ impl Renewal {
         let (refresh, refreshed) = mpsc::channel();
         let shared = Arc::clone(&progress);
         let owner = owner.clone();
-        thread::spawn(move || {
-            renew(
-                &transport, &delivery, &directory, &owner, &shared, &refreshed,
-            );
-        });
+        thread::Builder::new()
+            .name("identity-renewal".into())
+            .spawn(move || {
+                renew(
+                    &transport, &delivery, &directory, &owner, &shared, &refreshed,
+                );
+            })?;
         Ok(Self { progress, refresh })
     }
 

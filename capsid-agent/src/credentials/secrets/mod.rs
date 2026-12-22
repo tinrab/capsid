@@ -57,7 +57,9 @@ impl Secrets {
         let progress = Arc::new(Mutex::new(Progress::default()));
         let shared = Arc::clone(&progress);
         let owner = owner.clone();
-        thread::spawn(move || deliver(&transport, &delivery, &directory, &owner, &shared));
+        thread::Builder::new()
+            .name("secrets".into())
+            .spawn(move || deliver(&transport, &delivery, &directory, &owner, &shared))?;
         Ok(Self { progress })
     }
 

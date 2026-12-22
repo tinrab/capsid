@@ -16,7 +16,7 @@ use capsid_protocol::{
     ProcessSettings, boot::Platform, validate_process_input,
 };
 use nix::{
-    sys::signal::{Signal, kill},
+    sys::signal::{Signal, kill, killpg},
     unistd::{Pid, chdir, chroot, setgid, setgroups, setuid},
 };
 use rustix::thread::{
@@ -314,10 +314,14 @@ pub(crate) fn spawn(
         return Err(Error::internal("missing child output pipes"));
     };
     let output = Arc::new(Mutex::new(Output::default()));
-    capture(stdout, false, Arc::clone(&output), logs.clone());
-    capture(stderr, true, Arc::clone(&output), logs);
     // One PID-1 event loop owns all reaping, including orphaned grandchildren.
     drop(child);
+    let captured = capture(stdout, false, Arc::clone(&output), logs.clone())
+        .and_then(|()| capture(stderr, true, Arc::clone(&output), logs));
+    if let Err(error) = captured {
+        let _ = killpg(pid, Signal::SIGKILL);
+        return Err(error.into());
+    }
     Ok(Process {
         pid,
         outcome: None,
@@ -330,44 +334,47 @@ fn capture(
     stderr: bool,
     output: Arc<Mutex<Output>>,
     logs: Option<Sink>,
-) {
-    thread::spawn(move || {
-        let mut buffer = [0; CAPTURE_BUFFER_BYTES];
-        let mut lines = logs
-            .as_ref()
-            .and_then(|sink| sink.prefix.as_deref())
-            .map(Lines::new);
-        loop {
-            let bytes = match reader.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(count) => &buffer[..count],
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
-            };
-            if let Some(sink) = &logs {
-                match &mut lines {
-                    Some(lines) => lines.push(bytes, &sink.buffer),
-                    None => lock(&sink.buffer).append(bytes),
+) -> io::Result<()> {
+    thread::Builder::new()
+        .name("output".into())
+        .spawn(move || {
+            let mut buffer = [0; CAPTURE_BUFFER_BYTES];
+            let mut lines = logs
+                .as_ref()
+                .and_then(|sink| sink.prefix.as_deref())
+                .map(Lines::new);
+            loop {
+                let bytes = match reader.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(count) => &buffer[..count],
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                };
+                if let Some(sink) = &logs {
+                    match &mut lines {
+                        Some(lines) => lines.push(bytes, &sink.buffer),
+                        None => lock(&sink.buffer).append(bytes),
+                    }
                 }
+
+                let mut output = lock(&output);
+                let target = if stderr {
+                    &mut output.stderr
+                } else {
+                    &mut output.stdout
+                };
+                let keep = bytes
+                    .len()
+                    .min(MAX_EXEC_OUTPUT.saturating_sub(target.len()));
+                target.extend_from_slice(&bytes[..keep]);
+                output.truncated |= keep < bytes.len();
             }
 
-            let mut output = lock(&output);
-            let target = if stderr {
-                &mut output.stderr
-            } else {
-                &mut output.stdout
-            };
-            let keep = bytes
-                .len()
-                .min(MAX_EXEC_OUTPUT.saturating_sub(target.len()));
-            target.extend_from_slice(&bytes[..keep]);
-            output.truncated |= keep < bytes.len();
-        }
+            if let (Some(lines), Some(sink)) = (&mut lines, &logs) {
+                lines.finish(&sink.buffer);
+            }
 
-        if let (Some(lines), Some(sink)) = (&mut lines, &logs) {
-            lines.finish(&sink.buffer);
-        }
-
-        lock(&output).drained += 1;
-    });
+            lock(&output).drained += 1;
+        })?;
+    Ok(())
 }
