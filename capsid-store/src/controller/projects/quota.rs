@@ -41,20 +41,21 @@ const IS_CHILD_INSTANCE: &str = "
 
 fn compute(resources: &Resources, children: Option<&ChildBudget>) -> Usage {
     let (vcpus, memory_mib) = children.map_or((0, 0), |budget| (budget.vcpus, budget.memory_mib));
-    Usage {
-        vcpus: u64::from(resources.vcpus) + u64::from(vcpus),
-        memory_mib: u64::from(resources.memory_mib) + u64::from(memory_mib),
-        gpus: u64::from(resources.gpu_count()),
-        ..Usage::default()
-    }
+    Usage::from([
+        (Limit::Vcpus, u64::from(resources.vcpus) + u64::from(vcpus)),
+        (
+            Limit::MemoryMib,
+            u64::from(resources.memory_mib) + u64::from(memory_mib),
+        ),
+        (Limit::Gpus, u64::from(resources.gpu_count())),
+    ])
 }
 
 fn created(resources: &Resources, children: Option<&ChildBudget>) -> Usage {
-    Usage {
-        instances: 1,
-        disk_mib: u64::from(resources.writable_mib),
-        ..compute(resources, children)
-    }
+    let mut usage = compute(resources, children);
+    usage.set(Limit::Instances, 1);
+    usage.set(Limit::DiskMib, u64::from(resources.writable_mib));
+    usage
 }
 
 // The compute an instance holds while it runs, including its children's budget.
@@ -81,51 +82,51 @@ pub(crate) fn replicas(launch: &Launch, count: u16) -> Usage {
 // A checkpoint before its capture finishes: at most the guest's memory, its
 // writable disk, and copies of `volumes`.
 pub(crate) fn capture_estimate(spec: &InstanceSpec, volumes: &[volume::Spec]) -> Usage {
-    Usage {
-        snapshot_mib: volumes.iter().fold(
-            u64::from(spec.resources.memory_mib) + u64::from(spec.resources.writable_mib),
-            |total, volume| total.saturating_add(volume.size_mib),
-        ),
-        ..Usage::default()
-    }
+    let guest = u64::from(spec.resources.memory_mib) + u64::from(spec.resources.writable_mib);
+    let snapshot_mib = volumes
+        .iter()
+        .fold(guest, |total, volume| total.saturating_add(volume.size_mib));
+    Usage::from([(Limit::SnapshotMib, snapshot_mib)])
 }
 
 // A save before its capture finishes, with the copy on a second worker.
 pub(crate) fn save_estimate(spec: &InstanceSpec, volumes: &[volume::Spec]) -> Usage {
     let mut usage = capture_estimate(spec, volumes);
-    usage.snapshot_mib = usage.snapshot_mib.saturating_mul(2);
+    usage.raise(Limit::SnapshotMib, usage.get(Limit::SnapshotMib));
     usage
 }
 
 // Copies on a second worker of the checkpoint that a sandbox sleeps in and of
 // its volumes.
 pub(crate) fn standby(record: &Checkpoint, volumes: &[Volume]) -> Usage {
-    Usage {
-        snapshot_mib: record
-            .manifest
-            .as_ref()
-            .map_or(0, |manifest| manifest.size_bytes().div_ceil(MIB)),
-        disk_mib: volumes.iter().map(|volume| volume.spec.size_mib).sum(),
-        ..Usage::default()
-    }
+    let snapshot_mib = record
+        .manifest
+        .as_ref()
+        .map_or(0, |manifest| manifest.size_bytes().div_ceil(MIB));
+    let disk_mib = volumes.iter().map(|volume| volume.spec.size_mib).sum();
+    Usage::from([
+        (Limit::SnapshotMib, snapshot_mib),
+        (Limit::DiskMib, disk_mib),
+    ])
 }
 
 // What an instance still holds once it stopped: a container keeps its GPUs until
 // it is removed.
 pub(crate) fn kept(spec: &InstanceSpec) -> Usage {
-    Usage {
-        gpus: match spec.runtime {
-            Runtime::Docker => u64::from(spec.resources.gpu_count()),
-            Runtime::Firecracker | Runtime::Gvisor | Runtime::Host => 0,
-        },
-        ..Usage::default()
-    }
+    let gpus = match spec.runtime {
+        Runtime::Docker => u64::from(spec.resources.gpu_count()),
+        Runtime::Firecracker | Runtime::Gvisor | Runtime::Host => 0,
+    };
+    Usage::from([(Limit::Gpus, gpus)])
 }
 
 // What a stopped instance takes when it starts.
 pub(crate) fn started(spec: &InstanceSpec) -> Usage {
     let mut usage = running(spec);
-    usage.gpus -= kept(spec).gpus;
+    usage.set(
+        Limit::Gpus,
+        usage.get(Limit::Gpus) - kept(spec).get(Limit::Gpus),
+    );
     usage
 }
 

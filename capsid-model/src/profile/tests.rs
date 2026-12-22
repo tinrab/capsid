@@ -130,8 +130,8 @@ fn test_restriction_budgets_and_rates_add_to_the_profile() -> Result {
     let mut profile = free();
     profile.quota.budgets = vec!["vcpu_seconds=100/day".parse()?];
     profile.quota.requests_per_minute = Some(600);
-    profile.quota.vcpus = Some(8);
-    restriction.quota.vcpus = Some(4);
+    profile.quota.set(Limit::Vcpus, Some(8))?;
+    restriction.quota.set(Limit::Vcpus, Some(4))?;
     let terms = restricted(profile, restriction);
     let layers: Vec<Layer> = terms.budgets().map(|(_, layer, _)| layer).collect();
     assert_eq!(layers, [Layer::Profile, Layer::Restriction]);
@@ -140,14 +140,8 @@ fn test_restriction_budgets_and_rates_add_to_the_profile() -> Result {
         terms.limit_from(Limit::Vcpus),
         Some(Bound::at(4, Layer::Restriction, 0))
     );
-    let used = Usage {
-        vcpus: 4,
-        ..Usage::default()
-    };
-    let needed = Usage {
-        vcpus: 1,
-        ..Usage::default()
-    };
+    let used = Usage::from([(Limit::Vcpus, 4)]);
+    let needed = Usage::from([(Limit::Vcpus, 1)]);
     let shortfall = used.exceeds(&needed, &terms, 0).ok_or("within the quota")?;
     assert!(
         terms
@@ -210,13 +204,13 @@ fn test_a_job_timeout_takes_the_default_and_is_cut_to_the_ceiling() {
 // The provider gives X `gold`; X gives acme `free`; acme restricts itself.
 fn three_levels(caller_sees_top: bool) -> Result<Terms> {
     let mut gold = Profile::named(valid_name("gold"));
-    gold.quota.vcpus = Some(64);
+    gold.quota.set(Limit::Vcpus, Some(64))?;
     gold.quota.requests_per_minute = Some(1000);
     gold.ceilings.set(Ceiling::InstanceMemoryMib, Some(4096));
     gold.policy.gpu_kinds = "h100-80gb,l4-24gb".parse()?;
     gold.quota.gpu_kinds = BTreeMap::from([(Kind::create("h100-80gb")?, 2)]);
     let mut free = Profile::named(valid_name("free"));
-    free.quota.vcpus = Some(128);
+    free.quota.set(Limit::Vcpus, Some(128))?;
     free.ceilings.set(Ceiling::InstanceMemoryMib, Some(8192));
     free.policy.gpu_kinds = "a100-80gb,h100-80gb".parse()?;
     free.quota.gpu_kinds = BTreeMap::from([(Kind::create("h100-80gb")?, 8)]);
@@ -276,19 +270,9 @@ fn test_a_level_above_the_caller_is_never_named() -> Result {
         .to_string();
     assert!(refused.contains("a parent project limits"), "{refused}");
     assert!(!refused.contains("gold"), "{refused}");
-    let shortfall = Usage {
-        vcpus: 64,
-        ..Usage::default()
-    }
-    .exceeds(
-        &Usage {
-            vcpus: 1,
-            ..Usage::default()
-        },
-        &terms,
-        0,
-    )
-    .ok_or("within the quota")?;
+    let shortfall = Usage::from([(Limit::Vcpus, 64)])
+        .exceeds(&Usage::from([(Limit::Vcpus, 1)]), &terms, 0)
+        .ok_or("within the quota")?;
     let described = terms.describe(&shortfall);
     assert!(
         described.starts_with("a parent project has no room"),

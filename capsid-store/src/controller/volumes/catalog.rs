@@ -3,7 +3,7 @@ use capsid_model::{
     AttemptId, BackupId, CheckpointId, InstanceSpec, Name, NodeId, ProjectId, RequestId, Runtime,
     Valid, VolumeId, VolumeMount, VolumeMountRequest,
     access::Principal,
-    project::Usage,
+    project::{Limit, Usage},
     relocation::MoveRequest,
     time::UnixMillis,
     volume::{
@@ -234,10 +234,7 @@ fn admit_size(
     project: ProjectId,
     size_mib: u64,
 ) -> Result<()> {
-    let usage = Usage {
-        disk_mib: size_mib,
-        ..Usage::default()
-    };
+    let usage = Usage::from([(Limit::DiskMib, size_mib)]);
     quota::admit(connection, home, project, &usage)
 }
 

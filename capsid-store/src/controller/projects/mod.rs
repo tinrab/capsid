@@ -6,8 +6,8 @@ use capsid_model::{
     access::{ADMIN, Object, Principal, Relationship, Subject},
     profile::{self, Level, LimitsUpdate, Terms},
     project::{
-        CreateRequest, Lineage, MAX_DEPTH, MAX_PROJECTS, Project, Removal, Skipped, Suspension,
-        Transition, UpdateRequest, Usage, path_names,
+        CreateRequest, Limit, Lineage, MAX_DEPTH, MAX_PROJECTS, Project, Removal, Skipped,
+        Suspension, Transition, UpdateRequest, Usage, path_names,
     },
     time::UnixMillis,
 };
@@ -390,15 +390,7 @@ impl ControllerStore {
             StoreError::quota_exceeded("the cluster holds the maximum number of projects")
         })?;
         if let Some(parent) = parent_id {
-            quota::admit(
-                &tx,
-                self.home,
-                parent,
-                &Usage {
-                    projects: 1,
-                    ..Usage::default()
-                },
-            )?;
+            quota::admit(&tx, self.home, parent, &Usage::from([(Limit::Projects, 1)]))?;
         }
 
         let project = Project {

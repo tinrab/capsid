@@ -89,6 +89,7 @@ fn counted(limit: Limit) -> Option<&'static str> {
         Limit::ApiKeys => count_named!("api_keys"),
         Limit::Ledgers => count_named!("ledgers"),
         Limit::Buckets => count_named!("buckets"),
+        Limit::Secrets => count_named!("managed_secrets"),
         Limit::Datasets => count_named!("datasets"),
         Limit::Pools => count_named!("sandbox_pools"),
         Limit::Functions => count_named!("functions"),
@@ -134,8 +135,11 @@ pub(crate) fn count(connection: &Connection, scope: Scope, limit: Limit) -> Resu
 }
 
 fn instance_usage(usage: &mut Usage, instance: &Instance) {
-    usage.instances += 1;
-    usage.disk_mib += u64::from(instance.spec.resources.writable_mib);
+    usage.raise(Limit::Instances, 1);
+    usage.raise(
+        Limit::DiskMib,
+        u64::from(instance.spec.resources.writable_mib),
+    );
     if quota::counts_running(instance) {
         usage.add(&quota::running(&instance.spec));
     } else {
@@ -146,7 +150,7 @@ fn instance_usage(usage: &mut Usage, instance: &Instance) {
 pub(crate) fn held_gpus(instance: &Instance) -> u64 {
     let mut usage = Usage::default();
     instance_usage(&mut usage, instance);
-    usage.gpus
+    usage.get(Limit::Gpus)
 }
 
 // The GPUs of each kind that a subtree has, without those of one instance.
@@ -213,20 +217,23 @@ pub(crate) fn usage_except(
         }
     }
 
-    usage.dataset_mib = datasets::stored_mib(connection, scope)?;
-    usage.log_mib = kept_logs::held_bytes(connection, scope)?.div_ceil(MIB);
-    usage.durable_mib = durables::stored_mib(connection, scope)?;
-    usage.ledger_mib = ledgers::stored_mib(connection, scope)?;
-    usage.bucket_mib = buckets::stored_mib(connection, scope)?;
+    usage.set(Limit::DatasetMib, datasets::stored_mib(connection, scope)?);
+    usage.set(
+        Limit::LogMib,
+        kept_logs::held_bytes(connection, scope)?.div_ceil(MIB),
+    );
+    usage.set(Limit::DurableMib, durables::stored_mib(connection, scope)?);
+    usage.set(Limit::LedgerMib, ledgers::stored_mib(connection, scope)?);
+    usage.set(Limit::BucketMib, buckets::stored_mib(connection, scope)?);
 
     for volume in records::list::<Volume>(connection, LIST_VOLUMES, [glob])? {
         if !matches!(volume.state, volume::State::Removed | volume::State::Lost) {
-            usage.disk_mib += volume.spec.size_mib;
+            usage.raise(Limit::DiskMib, volume.spec.size_mib);
         }
     }
 
     for backup in records::list::<Backup>(connection, LIST_BACKUPS, [glob])? {
-        usage.snapshot_mib += backup.spec.size_mib;
+        usage.raise(Limit::SnapshotMib, backup.spec.size_mib);
     }
 
     for checkpoint in records::list::<Checkpoint>(connection, LIST_CHECKPOINTS, [glob])? {
@@ -234,13 +241,18 @@ pub(crate) fn usage_except(
         match (&checkpoint.state, &checkpoint.manifest) {
             (checkpoint::State::Deleted | checkpoint::State::Failed { .. }, _) => {}
             (_, Some(manifest)) => {
-                usage.snapshot_mib += places * manifest.size_bytes().div_ceil(MIB);
+                usage.raise(
+                    Limit::SnapshotMib,
+                    places * manifest.size_bytes().div_ceil(MIB),
+                );
             }
             (_, None) => {
                 if let Some(instance) = instances::get(connection, checkpoint.instance)? {
-                    let mut estimate = quota::capture_estimate(&instance.spec, &checkpoint.volumes);
-                    estimate.snapshot_mib *= places;
-                    usage.add(&estimate);
+                    let estimate = quota::capture_estimate(&instance.spec, &checkpoint.volumes);
+                    usage.raise(
+                        Limit::SnapshotMib,
+                        places * estimate.get(Limit::SnapshotMib),
+                    );
                 }
             }
         }

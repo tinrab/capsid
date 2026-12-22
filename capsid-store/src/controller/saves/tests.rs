@@ -1,7 +1,9 @@
 use std::slice;
 
 use capsid_core::testing::Result;
-use capsid_model::{InstanceSpec, OperationKind, RequestId, failure::GRACE_MS, time::UnixMillis};
+use capsid_model::{
+    InstanceSpec, OperationKind, RequestId, failure::GRACE_MS, project::Limit, time::UnixMillis,
+};
 
 use super::*;
 use crate::{
@@ -132,9 +134,9 @@ fn test_an_operator_cannot_use_a_save() -> Result {
 fn test_a_save_counts_on_both_workers() -> Result {
     let mut store = testing::store()?;
     let instance = running(&mut store, Standby::Always)?;
-    let once = quota::capture_estimate(&instance.spec, &[]).snapshot_mib;
+    let once = quota::capture_estimate(&instance.spec, &[]).get(Limit::SnapshotMib);
     store.take_save(instance.id, NodeId::new(), NOW)?;
     let usage = store.project_usage(instance.project)?;
-    assert_eq!(usage.snapshot_mib, 2 * once);
+    assert_eq!(usage.get(Limit::SnapshotMib), 2 * once);
     Ok(())
 }

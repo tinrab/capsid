@@ -29,23 +29,11 @@ fn terms(name: &str, quota: Quota) -> Terms {
 
 #[test]
 fn test_a_shortfall_names_the_first_exceeded_limit() -> Result {
-    let terms = terms(
-        "ci",
-        Quota {
-            vcpus: Some(16),
-            ..Quota::default()
-        },
-    );
-    let used = Usage {
-        vcpus: 14,
-        memory_mib: 100_000,
-        ..Usage::default()
-    };
-    let needed = Usage {
-        vcpus: 4,
-        memory_mib: 512,
-        ..Usage::default()
-    };
+    let mut quota = Quota::default();
+    quota.set(Limit::Vcpus, Some(16))?;
+    let terms = terms("ci", quota);
+    let used = Usage::from([(Limit::Vcpus, 14), (Limit::MemoryMib, 100_000)]);
+    let needed = Usage::from([(Limit::Vcpus, 4), (Limit::MemoryMib, 512)]);
     let shortfall = used.exceeds(&needed, &terms, 0).ok_or("within the quota")?;
     assert_eq!(shortfall.limit, Limit::Vcpus);
     assert_eq!(
@@ -77,16 +65,8 @@ fn test_unset_cluster_limits_default_to_a_share_except_in_default() -> Result {
     quota.set(Limit::Pools, None)?;
     assert_eq!(terms("team", quota).limit(Limit::Pools), Some(4));
 
-    let used = Usage {
-        pools: 4,
-        functions: 4,
-        ..Usage::default()
-    };
-    let needed = Usage {
-        pools: 1,
-        functions: 1,
-        ..Usage::default()
-    };
+    let used = Usage::from([(Limit::Pools, 4), (Limit::Functions, 4)]);
+    let needed = Usage::from([(Limit::Pools, 1), (Limit::Functions, 1)]);
     let shortfall = used
         .exceeds(&needed, &team, 0)
         .ok_or("within the default share")?;

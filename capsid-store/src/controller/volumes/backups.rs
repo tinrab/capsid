@@ -5,7 +5,7 @@ use capsid_model::{
     BackupId, DesiredState, InstanceId, NAME, NodeId, ProjectId, RequestId, Runtime, Valid,
     VolumeId,
     event::{Detail, Kind as EventKind},
-    project::Usage,
+    project::{Limit, Usage},
     time::UnixMillis,
     volume::{
         Export, Purpose, Source, State, Volume,
@@ -212,10 +212,7 @@ fn insert_backup(
         connection,
         by.home,
         volume.project,
-        &Usage {
-            snapshot_mib: volume.spec.size_mib,
-            ..Usage::default()
-        },
+        &Usage::from([(Limit::SnapshotMib, volume.spec.size_mib)]),
     )?;
 
     let (request_id, name, scheduled) = match occasion {

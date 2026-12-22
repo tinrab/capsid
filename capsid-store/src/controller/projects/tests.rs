@@ -140,7 +140,7 @@ fn test_a_restriction_only_lowers_the_profile() -> Result {
         ceilings: vec![(Ceiling::JobAttempts, Some(3))],
         ..LimitsUpdate::default()
     })?;
-    assert_eq!(restricted.restriction.quota.vcpus, Some(2));
+    assert_eq!(restricted.restriction.quota.get(Limit::Vcpus), Some(2));
     let terms = store.project_terms(team.id)?;
     assert_eq!(terms.limit(Limit::Vcpus), Some(2));
     assert_eq!(terms.ceiling(Ceiling::JobAttempts), 3);

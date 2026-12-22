@@ -66,6 +66,9 @@ struct QuotaArgs {
     bucket_size: Option<u64>,
 
     #[arg(long)]
+    secrets: Option<u64>,
+
+    #[arg(long)]
     datasets: Option<u64>,
 
     #[arg(
@@ -149,6 +152,7 @@ impl QuotaArgs {
             (Limit::Ledgers, self.ledgers),
             (Limit::Buckets, self.buckets),
             (Limit::BucketMib, self.bucket_size),
+            (Limit::Secrets, self.secrets),
             (Limit::Datasets, self.datasets),
             (Limit::DatasetMib, self.dataset_size),
             (Limit::LogMib, self.logs),

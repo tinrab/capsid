@@ -11,7 +11,8 @@ use capsid_model::{
     keyring::ProjectKey,
     profile::{LimitsUpdate, Terms},
     project::{
-        CreateRequest, Inspection, ListQuery, Project, RemoveRequest, Transition, UpdateRequest,
+        CreateRequest, Inspection, Limit, ListQuery, Project, RemoveRequest, Transition,
+        UpdateRequest,
     },
 };
 
@@ -36,7 +37,10 @@ async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Ins
     let caller = state.caller()?.clone();
     let mut inspection = state.call(control::Get { caller, target }).await?;
     // Sessions live in this daemon, not in the store.
-    inspection.usage.sessions = state.open_sessions.open(inspection.project.id);
+    inspection.usage.set(
+        Limit::Sessions,
+        state.open_sessions.open(inspection.project.id),
+    );
     Ok(Json(inspection))
 }
 

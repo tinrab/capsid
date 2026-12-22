@@ -17,6 +17,9 @@ use crate::{
     revision,
 };
 
+// Named secrets in the whole cluster.
+pub const MAX_SECRETS: u64 = 16_384;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]

@@ -1,6 +1,9 @@
 use std::{collections::BTreeMap, fmt, str::FromStr};
 
-use capsid_core::{is_default, len_u64, named_enum, units::DAY_MS};
+use capsid_core::{
+    is_default, len_u64, named_enum,
+    units::{DAY_MS, GIB, MIB, TIB},
+};
 use capsid_protocol::{session, workspace};
 use jiff::{civil::Time, tz::Offset};
 use serde::{Deserialize, Serialize};
@@ -15,6 +18,7 @@ use crate::{
     ledger, logs, pool, private_network,
     profile::Terms,
     script,
+    secrets::MAX_SECRETS,
     time::UnixMillis,
     usage::{Item, Meter},
     workload,
@@ -26,98 +30,12 @@ use crate::{
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub struct Quota {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub vcpus: Option<u32>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub memory_mib: Option<u64>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub gpus: Option<u32>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    limits: BTreeMap<Limit, u64>,
 
     // The most GPUs of one kind.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub gpu_kinds: BTreeMap<Kind, u32>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub instances: Option<u32>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub disk_mib: Option<u64>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub snapshot_mib: Option<u64>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sessions: Option<u32>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub networks: Option<u32>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub routes: Option<u32>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub api_keys: Option<u32>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ledgers: Option<u32>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub buckets: Option<u32>,
-
-    // What buckets hold together, equal objects of one project once.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bucket_mib: Option<u64>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub datasets: Option<u32>,
-
-    // What datasets hold together, equal files of one project once.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub dataset_mib: Option<u64>,
-
-    // What the logs of ended instances hold together; the oldest go first.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub log_mib: Option<u64>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pools: Option<u32>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub functions: Option<u32>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub durable_classes: Option<u32>,
-
-    // What the durables of its classes store together, as their shards'
-    // workers report it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub durable_mib: Option<u64>,
-
-    // What its ledgers store, snapshots included, as their sequencers'
-    // workers report it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ledger_mib: Option<u64>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub scripts: Option<u32>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub workloads: Option<u32>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub job_groups: Option<u32>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub workspaces: Option<u32>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tokens: Option<u32>,
-
-    // Projects below, counted through every level.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub projects: Option<u32>,
 
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub budgets: Vec<Budget>,
@@ -201,27 +119,31 @@ impl Measure {
     // Whether work that needs this much adds to what the budget counts. The
     // kind of a GPU is known only once a worker is chosen.
     pub fn drawn_by(&self, needed: &Usage) -> bool {
-        let compute = needed.vcpus > 0 || needed.memory_mib > 0;
+        let needs = |limit| needed.get(limit) > 0;
+        let compute = needs(Limit::Vcpus) || needs(Limit::MemoryMib);
         match self {
             Self::Cost => {
                 compute
-                    || needed.gpus > 0
-                    || needed.disk_mib > 0
-                    || needed.snapshot_mib > 0
-                    || needed.dataset_mib > 0
-                    || needed.durable_mib > 0
-                    || needed.ledger_mib > 0
-                    || needed.bucket_mib > 0
+                    || needs(Limit::Gpus)
+                    || needs(Limit::DiskMib)
+                    || needs(Limit::SnapshotMib)
+                    || needs(Limit::DatasetMib)
+                    || needs(Limit::DurableMib)
+                    || needs(Limit::LedgerMib)
+                    || needs(Limit::BucketMib)
             }
             Self::Item(Item { gpu: Some(_), .. }) => false,
             Self::Item(Item { meter, gpu: None }) => match meter {
-                Meter::VcpuSeconds => needed.vcpus > 0,
-                Meter::MemoryMibSeconds => needed.memory_mib > 0,
-                Meter::GpuSeconds => needed.gpus > 0,
+                Meter::VcpuSeconds => needs(Limit::Vcpus),
+                Meter::MemoryMibSeconds => needs(Limit::MemoryMib),
+                Meter::GpuSeconds => needs(Limit::Gpus),
                 Meter::InstanceSeconds => compute,
-                Meter::DiskMibSeconds => needed.disk_mib > 0,
-                Meter::SnapshotMibSeconds => needed.snapshot_mib > 0,
-                Meter::DatasetMibSeconds => needed.dataset_mib > 0,
+                Meter::DiskMibSeconds => needs(Limit::DiskMib),
+                Meter::SnapshotMibSeconds => needs(Limit::SnapshotMib),
+                Meter::DatasetMibSeconds => needs(Limit::DatasetMib),
+                Meter::DurableMibSeconds => needs(Limit::DurableMib),
+                Meter::LedgerMibSeconds => needs(Limit::LedgerMib),
+                Meter::BucketMibSeconds => needs(Limit::BucketMib),
                 Meter::ScriptInvocations
                 | Meter::ScriptCpuMs
                 | Meter::FunctionCalls
@@ -231,9 +153,6 @@ impl Measure {
                 | Meter::LedgerAppendMib
                 | Meter::LedgerAppends
                 | Meter::BucketWrites => false,
-                Meter::DurableMibSeconds => needed.durable_mib > 0,
-                Meter::LedgerMibSeconds => needed.ledger_mib > 0,
-                Meter::BucketMibSeconds => needed.bucket_mib > 0,
             },
         }
     }
@@ -387,20 +306,29 @@ named_enum! {
         ApiKeys = "api_keys",
         Ledgers = "ledgers",
         Buckets = "buckets",
+        // What buckets hold together, equal objects of one project once.
         BucketMib = "bucket_mib",
+        Secrets = "secrets",
         Datasets = "datasets",
+        // What datasets hold together, equal files of one project once.
         DatasetMib = "dataset_mib",
+        // What the logs of ended instances hold together; the oldest go first.
         LogMib = "log_mib",
         Pools = "pools",
         Functions = "functions",
         DurableClasses = "durable_classes",
+        // What the durables of its classes store together, as their shards'
+        // workers report it.
         DurableMib = "durable_mib",
+        // What its ledgers store, snapshots included, as their sequencers'
+        // workers report it.
         LedgerMib = "ledger_mib",
         Scripts = "scripts",
         Workloads = "workloads",
         JobGroups = "job_groups",
         Workspaces = "workspaces",
         Tokens = "tokens",
+        // Projects below, counted through every level.
         Projects = "projects",
     }
 }
@@ -456,6 +384,7 @@ impl Limit {
             Self::ApiKeys => "API keys",
             Self::Ledgers => "ledgers",
             Self::Buckets => "buckets",
+            Self::Secrets => "secrets",
             Self::Datasets => "datasets",
             Self::Pools => "pools",
             Self::Functions => "functions",
@@ -485,6 +414,7 @@ impl Limit {
             Self::Ledgers => "ledgers",
             Self::Buckets => "buckets",
             Self::BucketMib => "bucket-size",
+            Self::Secrets => "secrets",
             Self::Datasets => "datasets",
             Self::DatasetMib => "dataset-size",
             Self::LogMib => "logs",
@@ -510,6 +440,7 @@ impl Limit {
             Self::ApiKeys => Some(edge::MAX_API_KEYS),
             Self::Ledgers => Some(ledger::MAX_LEDGERS),
             Self::Buckets => Some(bucket::MAX_BUCKETS),
+            Self::Secrets => Some(MAX_SECRETS),
             Self::Datasets => Some(dataset::MAX_DATASETS),
             Self::LogMib => Some(logs::MAX_KEPT_MIB),
             Self::Pools => Some(pool::MAX_POOLS),
@@ -547,35 +478,25 @@ impl Limit {
 
 impl Quota {
     pub fn get(&self, limit: Limit) -> Option<u64> {
-        match limit {
-            Limit::Vcpus => self.vcpus.map(u64::from),
-            Limit::MemoryMib => self.memory_mib,
-            Limit::Gpus => self.gpus.map(u64::from),
-            Limit::Instances => self.instances.map(u64::from),
-            Limit::DiskMib => self.disk_mib,
-            Limit::SnapshotMib => self.snapshot_mib,
-            Limit::Sessions => self.sessions.map(u64::from),
-            Limit::Networks => self.networks.map(u64::from),
-            Limit::Routes => self.routes.map(u64::from),
-            Limit::ApiKeys => self.api_keys.map(u64::from),
-            Limit::Ledgers => self.ledgers.map(u64::from),
-            Limit::Buckets => self.buckets.map(u64::from),
-            Limit::BucketMib => self.bucket_mib,
-            Limit::Datasets => self.datasets.map(u64::from),
-            Limit::DatasetMib => self.dataset_mib,
-            Limit::LogMib => self.log_mib,
-            Limit::Pools => self.pools.map(u64::from),
-            Limit::Functions => self.functions.map(u64::from),
-            Limit::DurableClasses => self.durable_classes.map(u64::from),
-            Limit::DurableMib => self.durable_mib,
-            Limit::LedgerMib => self.ledger_mib,
-            Limit::Scripts => self.scripts.map(u64::from),
-            Limit::Workloads => self.workloads.map(u64::from),
-            Limit::JobGroups => self.job_groups.map(u64::from),
-            Limit::Workspaces => self.workspaces.map(u64::from),
-            Limit::Tokens => self.tokens.map(u64::from),
-            Limit::Projects => self.projects.map(u64::from),
+        self.limits.get(&limit).copied()
+    }
+
+    pub fn set(&mut self, limit: Limit, value: Option<u64>) -> Result<()> {
+        let Some(value) = value else {
+            self.limits.remove(&limit);
+            return Ok(());
+        };
+        if let Some(cap) = limit.cluster_cap()
+            && value > cap
+        {
+            return Err(Error::invalid(format!(
+                "the cluster holds at most {cap} {}",
+                limit.unit()
+            )));
         }
+
+        self.limits.insert(limit, value);
+        Ok(())
     }
 
     pub fn validate_budgets(&self) -> Result<()> {
@@ -586,188 +507,44 @@ impl Quota {
         }
         Ok(())
     }
+}
 
-    pub fn set(&mut self, limit: Limit, value: Option<u64>) -> Result<()> {
-        let narrow = |value: Option<u64>| {
-            value
-                .map(u32::try_from)
-                .transpose()
-                .map_err(|_| Error::invalid("quota limit is too large"))
-        };
-        if let (Some(value), Some(cap)) = (value, limit.cluster_cap())
-            && value > cap
-        {
-            return Err(Error::invalid(format!(
-                "the cluster holds at most {cap} {}",
-                limit.unit()
-            )));
-        }
+// How much of every limit a project holds, or a change needs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(transparent)]
+pub struct Usage(BTreeMap<Limit, u64>);
 
-        match limit {
-            Limit::Vcpus => self.vcpus = narrow(value)?,
-            Limit::MemoryMib => self.memory_mib = value,
-            Limit::Gpus => self.gpus = narrow(value)?,
-            Limit::Instances => self.instances = narrow(value)?,
-            Limit::DiskMib => self.disk_mib = value,
-            Limit::SnapshotMib => self.snapshot_mib = value,
-            Limit::Sessions => self.sessions = narrow(value)?,
-            Limit::Networks => self.networks = narrow(value)?,
-            Limit::Routes => self.routes = narrow(value)?,
-            Limit::ApiKeys => self.api_keys = narrow(value)?,
-            Limit::Ledgers => self.ledgers = narrow(value)?,
-            Limit::Buckets => self.buckets = narrow(value)?,
-            Limit::BucketMib => self.bucket_mib = value,
-            Limit::Datasets => self.datasets = narrow(value)?,
-            Limit::DatasetMib => self.dataset_mib = value,
-            Limit::LogMib => self.log_mib = value,
-            Limit::Pools => self.pools = narrow(value)?,
-            Limit::Functions => self.functions = narrow(value)?,
-            Limit::DurableClasses => self.durable_classes = narrow(value)?,
-            Limit::DurableMib => self.durable_mib = value,
-            Limit::LedgerMib => self.ledger_mib = value,
-            Limit::Scripts => self.scripts = narrow(value)?,
-            Limit::Workloads => self.workloads = narrow(value)?,
-            Limit::JobGroups => self.job_groups = narrow(value)?,
-            Limit::Workspaces => self.workspaces = narrow(value)?,
-            Limit::Tokens => self.tokens = narrow(value)?,
-            Limit::Projects => self.projects = narrow(value)?,
-        }
-        Ok(())
+impl Default for Usage {
+    fn default() -> Self {
+        Self(Limit::ALL.iter().map(|&limit| (limit, 0)).collect())
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct Usage {
-    pub vcpus: u64,
-
-    pub memory_mib: u64,
-
-    pub gpus: u64,
-
-    pub instances: u64,
-
-    pub disk_mib: u64,
-
-    pub snapshot_mib: u64,
-
-    pub sessions: u64,
-
-    pub networks: u64,
-
-    pub routes: u64,
-
-    pub api_keys: u64,
-
-    pub ledgers: u64,
-
-    pub buckets: u64,
-
-    pub bucket_mib: u64,
-
-    pub datasets: u64,
-
-    pub dataset_mib: u64,
-
-    pub log_mib: u64,
-
-    pub pools: u64,
-
-    pub functions: u64,
-
-    pub durable_classes: u64,
-
-    pub durable_mib: u64,
-
-    pub ledger_mib: u64,
-
-    pub scripts: u64,
-
-    pub workloads: u64,
-
-    pub job_groups: u64,
-
-    pub workspaces: u64,
-
-    pub tokens: u64,
-
-    pub projects: u64,
+impl<const N: usize> From<[(Limit, u64); N]> for Usage {
+    fn from(amounts: [(Limit, u64); N]) -> Self {
+        let mut usage = Self::default();
+        usage.0.extend(amounts);
+        usage
+    }
 }
 
 impl Usage {
-    fn slot(&mut self, limit: Limit) -> &mut u64 {
-        match limit {
-            Limit::Vcpus => &mut self.vcpus,
-            Limit::MemoryMib => &mut self.memory_mib,
-            Limit::Gpus => &mut self.gpus,
-            Limit::Instances => &mut self.instances,
-            Limit::DiskMib => &mut self.disk_mib,
-            Limit::SnapshotMib => &mut self.snapshot_mib,
-            Limit::Sessions => &mut self.sessions,
-            Limit::Networks => &mut self.networks,
-            Limit::Routes => &mut self.routes,
-            Limit::ApiKeys => &mut self.api_keys,
-            Limit::Ledgers => &mut self.ledgers,
-            Limit::Buckets => &mut self.buckets,
-            Limit::BucketMib => &mut self.bucket_mib,
-            Limit::Datasets => &mut self.datasets,
-            Limit::DatasetMib => &mut self.dataset_mib,
-            Limit::LogMib => &mut self.log_mib,
-            Limit::Pools => &mut self.pools,
-            Limit::Functions => &mut self.functions,
-            Limit::DurableClasses => &mut self.durable_classes,
-            Limit::DurableMib => &mut self.durable_mib,
-            Limit::LedgerMib => &mut self.ledger_mib,
-            Limit::Scripts => &mut self.scripts,
-            Limit::Workloads => &mut self.workloads,
-            Limit::JobGroups => &mut self.job_groups,
-            Limit::Workspaces => &mut self.workspaces,
-            Limit::Tokens => &mut self.tokens,
-            Limit::Projects => &mut self.projects,
-        }
-    }
-
-    pub fn set(&mut self, limit: Limit, value: u64) {
-        *self.slot(limit) = value;
-    }
-
     pub fn get(&self, limit: Limit) -> u64 {
-        match limit {
-            Limit::Vcpus => self.vcpus,
-            Limit::MemoryMib => self.memory_mib,
-            Limit::Gpus => self.gpus,
-            Limit::Instances => self.instances,
-            Limit::DiskMib => self.disk_mib,
-            Limit::SnapshotMib => self.snapshot_mib,
-            Limit::Sessions => self.sessions,
-            Limit::Networks => self.networks,
-            Limit::Routes => self.routes,
-            Limit::ApiKeys => self.api_keys,
-            Limit::Ledgers => self.ledgers,
-            Limit::Buckets => self.buckets,
-            Limit::BucketMib => self.bucket_mib,
-            Limit::Datasets => self.datasets,
-            Limit::DatasetMib => self.dataset_mib,
-            Limit::LogMib => self.log_mib,
-            Limit::Pools => self.pools,
-            Limit::Functions => self.functions,
-            Limit::DurableClasses => self.durable_classes,
-            Limit::DurableMib => self.durable_mib,
-            Limit::LedgerMib => self.ledger_mib,
-            Limit::Scripts => self.scripts,
-            Limit::Workloads => self.workloads,
-            Limit::JobGroups => self.job_groups,
-            Limit::Workspaces => self.workspaces,
-            Limit::Tokens => self.tokens,
-            Limit::Projects => self.projects,
-        }
+        self.0.get(&limit).copied().unwrap_or_default()
+    }
+
+    pub fn set(&mut self, limit: Limit, amount: u64) {
+        self.0.insert(limit, amount);
+    }
+
+    pub fn raise(&mut self, limit: Limit, amount: u64) {
+        self.set(limit, self.get(limit).saturating_add(amount));
     }
 
     pub fn add(&mut self, other: &Self) {
-        for &limit in Limit::ALL {
-            let slot = self.slot(limit);
-            *slot = slot.saturating_add(other.get(limit));
+        for (&limit, &amount) in &other.0 {
+            self.raise(limit, amount);
         }
     }
 
@@ -807,7 +584,7 @@ pub struct Shortfall {
 // A quota size: a bare number of MiB, or a number with MiB, GiB, or TiB.
 pub fn parse_mib(value: &str) -> Result<u64> {
     let invalid = || Error::invalid("a size is an integer with MiB, GiB, or TiB, such as 32GiB");
-    let (number, multiplier) = [("MiB", 1), ("GiB", 1024), ("TiB", 1024 * 1024)]
+    let (number, multiplier) = [("MiB", 1), ("GiB", GIB / MIB), ("TiB", TIB / MIB)]
         .into_iter()
         .find_map(|(unit, multiplier)| value.strip_suffix(unit).map(|number| (number, multiplier)))
         .unwrap_or((value, 1));

@@ -384,8 +384,11 @@ fn test_children_draw_on_their_parents_budget_not_the_project_quota() -> Result 
     let bound = bind(&mut store, &workload, None)?;
     assert_eq!(bound.project, team.id);
     let usage = store.project_usage(team.id)?;
-    assert_eq!(usage.instances, 1);
-    assert_eq!(usage.vcpus, u64::from(parent.spec.resources.vcpus) + 2);
+    assert_eq!(usage.get(project::Limit::Instances), 1);
+    assert_eq!(
+        usage.get(project::Limit::Vcpus),
+        u64::from(parent.spec.resources.vcpus) + 2
+    );
     Ok(())
 }
 

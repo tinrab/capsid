@@ -4,6 +4,8 @@ pub const MIB: u64 = 1024 * KIB;
 
 pub const GIB: u64 = 1024 * MIB;
 
+pub const TIB: u64 = 1024 * GIB;
+
 pub const SECOND_MS: u64 = 1000;
 
 pub const SECOND_NANOS: u64 = 1_000_000_000;
