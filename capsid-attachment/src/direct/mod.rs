@@ -100,9 +100,7 @@ impl DirectGrant {
             proxy,
         })
     }
-}
 
-impl DirectGrant {
     // Reads the grant a client presented and checks that the authenticated data
     // peer, when there is one, is the proxy the grant delegates to.
     pub fn read_from(origin: Option<&Origin>, certificate: &[u8]) -> Result<(Self, UnixMillis)> {
@@ -406,10 +404,6 @@ impl Broker {
             .direct
             .as_mut()
             .ok_or_else(|| Error::internal("attachment grant missing"))?;
-        if entry.deadline <= Instant::now() {
-            return Err(Error::denied("attachment grant expired"));
-        }
-
         match request.action {
             Action::Claim => {
                 if state.claim != ClaimState::Pending {
@@ -456,22 +450,21 @@ impl Broker {
 
 pub async fn connect(delegation: &Delegation, socket: Attachment) -> Result<TlsStream<Attachment>> {
     delegation.validate()?;
-    let mut stream = capsid_host::with_deadline(
-        HANDSHAKE_TIMEOUT,
-        "worker attachment TLS handshake",
-        capsid_cluster_protocol::connect_worker(
+    let handshake = async {
+        let mut stream = capsid_cluster_protocol::connect_worker(
             &delegation.cluster,
             delegation.credentials(),
             delegation.ticket.target.node(),
             ALPN,
             socket,
-        ),
-    )
-    .await??;
-    write_frame(&mut stream, &delegation.ticket).await?;
-    let handshake: Handshake = read_frame(&mut stream).await?;
-    if let Some(failure) = handshake.failure {
-        return Err(failure.error());
-    }
-    Ok(stream)
+        )
+        .await?;
+        write_frame(&mut stream, &delegation.ticket).await?;
+        let answer: Handshake = read_frame(&mut stream).await?;
+        match answer.failure {
+            Some(failure) => Err(failure.error()),
+            None => Ok(stream),
+        }
+    };
+    capsid_host::with_deadline(HANDSHAKE_TIMEOUT, "worker attachment handshake", handshake).await?
 }
