@@ -699,10 +699,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
     }
 
     fn runtime_exited(&mut self, status: &Exit) {
-        if matches!(
-            self.observed(),
-            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-        ) {
+        if self.observed().ended() {
             return;
         }
 

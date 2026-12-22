@@ -52,10 +52,8 @@ use std::{
 
 use capsid_core::{ErrorReport as _, len_u64, retry::Backoff, sync::lock};
 use capsid_error::{Error, Result};
-use capsid_model::NodeId;
-use capsid_quorum::{
-    CLAIM_GRACE, ClaimAnswers, Peers, Quorum, REQUEST_TIMEOUT, ask, majority, send,
-};
+use capsid_model::{NodeId, cluster::majority};
+use capsid_quorum::{CLAIM_GRACE, ClaimAnswers, Peers, Quorum, REQUEST_TIMEOUT, ask, send};
 #[cfg(not(test))]
 use tokio::task::spawn_blocking;
 use tokio::{

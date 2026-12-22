@@ -240,10 +240,7 @@ impl Status {
     }
 
     pub(crate) fn publish(&self, publications: &mut TcpPorts) -> Result<()> {
-        if matches!(
-            self.snapshot.observed,
-            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-        ) {
+        if self.snapshot.observed.ended() {
             publications.close();
         }
         self.write()

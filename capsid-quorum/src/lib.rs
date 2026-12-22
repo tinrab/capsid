@@ -4,7 +4,7 @@ mod peers;
 mod pending;
 mod slots;
 
-pub use claim::{ClaimAnswers, Quorum, majority};
+pub use claim::{ClaimAnswers, Quorum};
 pub use fence::{Fence, fence};
 pub use peers::{CLAIM_GRACE, Peers, REQUEST_TIMEOUT, Sending, ask, send};
 pub use pending::Pending;

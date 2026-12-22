@@ -1,11 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use capsid_error::{Error, Result};
-use capsid_model::NodeId;
-
-pub fn majority(replicas: usize) -> usize {
-    replicas / 2 + 1
-}
+use capsid_model::{NodeId, cluster::majority};
 
 // The replicas a claim asks: a majority of `replicas` must answer, and while
 // a change of them is unsettled one of `previous`, those before the change.

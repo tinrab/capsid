@@ -250,10 +250,7 @@ impl Controller {
         }
 
         if instance.desired == DesiredState::Absent
-            || !matches!(
-                instance.observed,
-                ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-            )
+            || !instance.observed.ended()
             || !worker.instance_terminated(instance)?
         {
             return Err(Error::busy(
@@ -577,19 +574,15 @@ impl Controller {
                 return Err(Error::internal("management garbage identity collision"));
             }
 
-            fs::rename(active, &garbage)?;
-            capsid_host::sync_directory(self.root.management())?;
-            capsid_host::sync_directory(self.root.management_garbage())?;
+            capsid_host::rename_durable(&active, &garbage)?;
         }
 
         if fault::blocked(&self.root, "management_gc_renamed", job.request)? {
             return Ok(false);
         }
 
-        if garbage.try_exists()? {
-            fs::remove_dir_all(garbage)?;
-        }
-
+        fs::remove_dir_all(garbage).ignore_not_found()?;
+        // A discard before this one may have crashed ahead of its syncs.
         capsid_host::sync_directory(self.root.management())?;
         capsid_host::sync_directory(self.root.management_garbage())?;
         Ok(true)

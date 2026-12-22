@@ -11,6 +11,7 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     NodeId, ProjectId, UploadId,
     bucket::{self, NO_HOLDERS},
+    cluster::majority,
 };
 use capsid_protocol::ContentDigest;
 use futures_util::stream;
@@ -116,11 +117,6 @@ pub trait Holders: Send + Sync {
     fn step(&self, holder: NodeId, request: HolderRequest) -> Stepping<'_>;
 }
 
-// The holders that a majority of `chosen` makes.
-fn majority(chosen: &[NodeId]) -> usize {
-    chosen.len() / 2 + 1
-}
-
 // Waits until a majority of `chosen` holds a blob that the first of them
 // has, the others copying it from that one, and answers those that do.
 pub async fn spread(
@@ -158,7 +154,7 @@ pub async fn spread(
             }
         }
 
-        if holding.len() >= majority(chosen) {
+        if holding.len() >= majority(chosen.len()) {
             return Ok(holding);
         }
 

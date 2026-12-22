@@ -61,11 +61,6 @@ fn label<'a>(candidate: &'a Candidate, spread: Option<&str>) -> Option<&'a str> 
     candidate.labels.get(spread?)
 }
 
-// The replicas that must answer for a set of them to decide.
-pub fn majority(replicas: usize) -> usize {
-    replicas / 2 + 1
-}
-
 // Whether two lists of replicas name the same workers, in any order.
 pub fn same_set(a: &[NodeId], b: &[NodeId]) -> bool {
     let a: BTreeSet<NodeId> = a.iter().copied().collect();

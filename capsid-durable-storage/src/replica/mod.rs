@@ -92,9 +92,9 @@ use std::{
 };
 
 use capsid_error::{Error, Result};
-use capsid_model::{DurableClassId, NodeId, private_network::Fencing};
+use capsid_model::{DurableClassId, NodeId, cluster::majority, private_network::Fencing};
 use capsid_protocol::durable::Commit;
-use capsid_quorum::{ClaimAnswers, Fence, Quorum, majority};
+use capsid_quorum::{ClaimAnswers, Fence, Quorum};
 use serde::{Deserialize, Serialize};
 
 use crate::shard::{Applied, ObjectFile, ShardStore, Version, Writer, object_name};

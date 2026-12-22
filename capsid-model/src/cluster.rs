@@ -96,6 +96,11 @@ impl fmt::Display for Endpoint {
     }
 }
 
+// How many of `replicas` have to agree for all of them to be bound.
+pub fn majority(replicas: usize) -> usize {
+    replicas / 2 + 1
+}
+
 // The label whose value says which workers are near each other.
 pub const REGION_LABEL: &str = "region";
 

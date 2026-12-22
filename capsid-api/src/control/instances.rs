@@ -454,12 +454,7 @@ pub(crate) fn start(
         }
     }
 
-    if instance.desired != DesiredState::Stopped
-        || !matches!(
-            instance.observed,
-            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-        )
-    {
+    if instance.desired != DesiredState::Stopped || !instance.observed.ended() {
         return Err(Error::conflict(
             "start requires a stopped or failed instance; stop and confirm termination first",
         ));
@@ -588,12 +583,7 @@ fn stopped_copy_target(
     }
 
     let node = instance.worker;
-    if instance.desired != DesiredState::Stopped
-        || !matches!(
-            instance.observed,
-            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-        )
-    {
+    if instance.desired != DesiredState::Stopped || !instance.observed.ended() {
         return Err(Error::conflict(
             "copy requires a running or confirmed stopped instance",
         ));

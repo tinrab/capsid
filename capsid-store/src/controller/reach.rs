@@ -3,8 +3,11 @@
 use std::collections::BTreeMap;
 
 use capsid_database::Result;
-use capsid_model::{NodeId, cluster::Labels};
-use capsid_placement::replicas::{Candidate, majority};
+use capsid_model::{
+    NodeId,
+    cluster::{Labels, majority},
+};
+use capsid_placement::replicas::Candidate;
 use rusqlite::Connection;
 
 use crate::controller::{drain, failure};

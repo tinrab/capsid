@@ -307,10 +307,7 @@ impl Worker {
         }
 
         let observed = if !matches!(snapshot.runtime, ProcessState::Exited { .. })
-            && !matches!(
-                snapshot.observed,
-                ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-            )
+            && !snapshot.observed.ended()
             && (!snapshot.supervisor.is_live(&self.boot)? || !owned_service)
         {
             ObservedState::Unknown {
@@ -338,28 +335,23 @@ impl Worker {
     }
 
     fn terminal(&self, instance: &Instance, snapshot: Option<&Snapshot>) -> Result<bool> {
-        let terminal = matches!(
-            instance.observed,
-            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-        ) || snapshot.is_some_and(|snapshot| {
-            matches!(instance.observed, ObservedState::Unknown { .. })
-                || matches!(
-                    snapshot.observed,
-                    ObservedState::Stopped { .. }
-                        | ObservedState::Failed { .. }
-                        | ObservedState::Unknown { .. }
-                )
-        });
+        let terminal = instance.observed.ended()
+            || snapshot.is_some_and(|snapshot| {
+                matches!(instance.observed, ObservedState::Unknown { .. })
+                    || matches!(
+                        snapshot.observed,
+                        ObservedState::Stopped { .. }
+                            | ObservedState::Failed { .. }
+                            | ObservedState::Unknown { .. }
+                    )
+            });
         Ok(terminal && !self.live(snapshot)?)
     }
 
     // Returns whether the finished attempt and its logs are recorded.
     fn complete(&mut self, instance: &Instance, directory: &AttemptDir) -> Result<bool> {
         let current = self.journal.find_execution_instance(instance.id)?;
-        if matches!(
-            current.observed,
-            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-        ) {
+        if current.observed.ended() {
             let read = |stream: LogStream| -> Result<RetainedLog> {
                 let log: RetainedLog =
                     capsid_host::read_json_optional(&directory.log(stream))?.unwrap_or_default();
@@ -409,10 +401,7 @@ impl Worker {
             self.finish_egress(instance)?;
         }
 
-        if !matches!(
-            instance.observed,
-            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-        ) {
+        if !instance.observed.ended() {
             self.journal.observe_execution(
                 instance.id,
                 instance.attempt,
