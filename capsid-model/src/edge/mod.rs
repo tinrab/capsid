@@ -427,9 +427,9 @@ pub struct ApiKey {
     pub created_at: UnixMillis,
 }
 
+// no-slop-allow: require-deny-unknown-fields -- `#[serde(flatten)]` embeds it in the types of an API key
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
 pub struct KeyGrant {
     // Every route of the project if it names none.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]

@@ -4,7 +4,12 @@
 // `reconcile` once at a time for each object, again after a failure.
 
 import { NotFound } from '../errors.ts';
-import type { CustomObject, PutFinalizerRequest, PutStatusRequest, Work } from '../generated/api.ts';
+import type {
+  CustomObject,
+  PutFinalizerRequest,
+  PutStatusRequest,
+  Work,
+} from '../generated/api.ts';
 import { MAX_WORK_WAIT_MS } from '../generated/constants.ts';
 import { segment } from '../route.ts';
 import { deadline, sleep } from '../time.ts';

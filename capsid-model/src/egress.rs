@@ -9,6 +9,32 @@ use crate::{
     revision,
 };
 
+// What a grant, or one of its broker routes, has used.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "EgressUsage"))]
+#[serde(deny_unknown_fields)]
+pub struct Usage {
+    pub requests: u64,
+
+    pub bytes: u64,
+
+    pub active: u16,
+}
+
+// What a grant, or one of its broker routes, still allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "EgressAllowance"))]
+#[serde(deny_unknown_fields)]
+pub struct Allowance {
+    pub concurrent: u16,
+
+    pub requests: u64,
+
+    pub bytes: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]

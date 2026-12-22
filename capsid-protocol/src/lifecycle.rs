@@ -114,6 +114,7 @@ named_enum! {
     // What holds the application back once the launch is accepted.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    #[cfg_attr(feature = "schema", schemars(rename = "LifecyclePhase"))]
     pub enum Phase {
         Init = "init",
         Sidecars = "sidecars",

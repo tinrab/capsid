@@ -5,6 +5,15 @@
 
 import { InvalidInput, TimedOut } from '../errors.ts';
 import { decodeFrames, encodeFrames } from '../frame.ts';
+import type {
+  Appended,
+  Claimed,
+  SnapshotObject,
+  SnapshotRef,
+  Tail,
+  Trimmed,
+  Writer,
+} from '../generated/api.ts';
 import {
   LEDGER_ENTRIES_TYPE,
   MAX_LEDGER_WAIT_MS,
@@ -24,47 +33,13 @@ const PASSING = new Set([503, 504]);
 
 const RETRY_TIMEOUT = 30;
 
+export type { Appended, Claimed, SnapshotObject, SnapshotRef, Tail, Trimmed, Writer };
+
 // The longest a read waits for entries.
 export const MAX_WAIT = MAX_LEDGER_WAIT_MS / 1000;
 
 // A write whose retries ran out: the ledger may or may not hold it.
 export class UnknownOutcome extends TimedOut {}
-
-export type Writer = { kind: 'operator' } | { kind: 'attempt'; instance: string; attempt: string };
-
-export interface Appended {
-  start: number;
-  end: number;
-  tail: number;
-  epoch: number;
-}
-
-// A claim or a release: the epoch it began, and its entry's index.
-export interface Claimed {
-  epoch: number;
-  index: number;
-}
-
-export interface Trimmed {
-  // The first index the ledger keeps.
-  first: number;
-}
-
-export interface SnapshotRef {
-  index: number;
-  size_bytes: number;
-  digest: string;
-  epoch: number;
-  holder?: Writer;
-  objects?: boolean;
-}
-
-// A bucket object a snapshot names, at the ETag it had.
-export interface SnapshotObject {
-  bucket: string;
-  key: string;
-  etag: string;
-}
 
 export interface Entry {
   index: number;
@@ -85,14 +60,6 @@ export interface Page {
   // snapshot's index.
   snapshot: SnapshotRef | null;
   entries: Entry[];
-}
-
-export interface Tail {
-  first: number;
-  next: number;
-  epoch: number;
-  holder?: { writer: Writer; state: 'running' | 'stopped' | 'unknown' };
-  snapshot?: SnapshotRef;
 }
 
 export interface Snapshot {

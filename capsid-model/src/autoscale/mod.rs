@@ -28,6 +28,7 @@ const MAX_IDLE_TIMEOUT_MS: u64 = DAY_MS;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "AutoscalePolicy"))]
 #[serde(default, deny_unknown_fields)]
 pub struct Policy {
     pub min_replicas: u16,
@@ -254,6 +255,7 @@ impl fmt::Display for Progress {
 // What the leader last saw. It is not stored, and another controller has none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "AutoscaleStatus"))]
 #[serde(deny_unknown_fields)]
 pub struct Status {
     // At least this much, while reporters are missing.
@@ -280,6 +282,7 @@ impl Status {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "AutoscaleDecision"))]
 #[serde(deny_unknown_fields)]
 pub struct Decision {
     pub request_id: RequestId,

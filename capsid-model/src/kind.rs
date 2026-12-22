@@ -169,6 +169,7 @@ pub struct KindFile {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "ReconcilerKind"))]
 #[serde(deny_unknown_fields)]
 pub struct Kind {
     pub id: KindId,

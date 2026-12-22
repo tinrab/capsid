@@ -1120,6 +1120,7 @@ pub const EVENT_LEASE_MS: u64 = 30 * SECOND_MS;
 // and which script host attempt delivers them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "ScriptDelivery"))]
 #[serde(deny_unknown_fields)]
 pub struct Delivery {
     // The sequence of the last event the handler took or skipped.

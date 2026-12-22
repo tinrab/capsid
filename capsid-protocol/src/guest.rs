@@ -1,5 +1,9 @@
 use std::net::{Ipv4Addr, SocketAddrV4};
 
+use serde::Serialize;
+
+use crate::time::UnixMillis;
+
 pub const SOCKET: &str = "/run/capsid/capsid.sock";
 
 pub const LOOPBACK: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 7377);
@@ -82,3 +86,58 @@ pub const ALARM_DELIVERY_PATH: &str = "/__capsid/alarm";
 // A script host sends a request to an object whose shard another host owns
 // under this path, by class and key, followed by the object's own path.
 pub const DURABLES_PATH: &str = "/durables";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LifecycleEventKind {
+    // About to be captured: it falls asleep, or a checkpoint or a move takes it.
+    Sleeping,
+
+    Woke {
+        // How long the sandbox was captured, by the host's clock.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        slept_ms: Option<u64>,
+    },
+
+    Forked,
+
+    // A checkpoint was taken and the sandbox went on without stopping.
+    Resumed,
+
+    // The sandbox went back to what it was at its last save, since it ended or
+    // its host was lost.
+    Restored {
+        // How long before the restore the save was taken, which is what the
+        // sandbox did since and no longer knows.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        lost_ms: Option<u64>,
+    },
+
+    // The host will stop the sandbox once a program answers `POST
+    // /v1/self/stop`, or at the deadline.
+    Stopping {
+        reason: String,
+
+        deadline_at: UnixMillis,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct LifecycleEvent {
+    // Numbered from 1 within the boot.
+    pub sequence: u64,
+
+    #[serde(flatten)]
+    pub kind: LifecycleEventKind,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct LifecyclePage {
+    pub events: Vec<LifecycleEvent>,
+
+    // The sequence to read after next time.
+    pub next: u64,
+}

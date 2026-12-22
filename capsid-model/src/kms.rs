@@ -56,6 +56,7 @@ impl KeyType {
 named_enum! {
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    #[cfg_attr(feature = "schema", schemars(rename = "KmsAccess"))]
     pub enum Access {
         // Only what reveals nothing: encrypt, data keys, rewrap, verify, and
         // the public key.
@@ -68,6 +69,7 @@ named_enum! {
 // A key that an instance's launch or a script may use.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "KmsBinding"))]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
     pub name: Name,

@@ -101,6 +101,7 @@ named_enum! {
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    #[cfg_attr(feature = "schema", schemars(rename = "EventPhase"))]
     pub enum Phase {
         Preparing = "preparing",
         Starting = "starting",

@@ -58,6 +58,7 @@ pub struct RequiredMount {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "GuestWorkspaceMount"))]
 #[serde(deny_unknown_fields)]
 pub struct Mount {
     pub attachment: WorkspaceAttachmentId,
@@ -280,6 +281,7 @@ pub enum DataResponse {
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    #[cfg_attr(feature = "schema", schemars(rename = "WorkspaceAccess"))]
     pub enum Access {
         ReadOnly = "read_only",
         ReadWrite = "read_write",

@@ -92,6 +92,7 @@ pub struct CreateRequest {
 // Backups on a cron schedule, of which the newest `keep` stay.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "BackupPolicy"))]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
     pub schedule: String,

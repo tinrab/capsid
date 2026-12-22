@@ -91,6 +91,7 @@ const MIN_QUOTA_SIZE_MIB: u64 = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "VolumeSpec"))]
 #[serde(deny_unknown_fields)]
 pub struct Spec {
     pub name: Name,

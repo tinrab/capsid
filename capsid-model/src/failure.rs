@@ -33,6 +33,7 @@ pub struct Loss {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "FailureRetirement"))]
 #[serde(deny_unknown_fields)]
 pub struct Retirement {
     pub node: NodeId,

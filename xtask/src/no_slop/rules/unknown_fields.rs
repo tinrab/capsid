@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{iter, path::Path};
 
 use proc_macro2::Ident;
 use syn::{
@@ -48,7 +48,7 @@ pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
 
     impl<'ast> Visit<'ast> for Check<'_> {
         fn visit_item_struct(&mut self, item: &'ast ItemStruct) {
-            self.container(&item.ident, &item.attrs, [&item.fields].into_iter());
+            self.container(&item.ident, &item.attrs, iter::once(&item.fields));
             visit::visit_item_struct(self, item);
         }
 

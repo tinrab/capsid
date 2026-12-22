@@ -141,6 +141,7 @@ impl FromStr for SecretBinding {
 // variables set before the process starts, and files under `DIRECTORY`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "SecretsDelivery"))]
 #[serde(deny_unknown_fields)]
 pub struct Delivery {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

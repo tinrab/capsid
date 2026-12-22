@@ -103,6 +103,7 @@ impl Handover {
 // moves, preemption, and rollouts that stop a replica before replacing it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "DisruptionBudget"))]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Budget {
     MinReady(u16),

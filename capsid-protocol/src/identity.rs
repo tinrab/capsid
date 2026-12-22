@@ -49,6 +49,7 @@ pub fn issue_path(name: &str) -> String {
 // The credentials an attempt asks to have written for it, and renewed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "IdentityDelivery"))]
 #[serde(deny_unknown_fields)]
 pub struct Delivery {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

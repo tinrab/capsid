@@ -7,10 +7,10 @@ use capsid_model::{
     IdempotentRequest, Instance, InstanceSpec, Operation, RunSpec, access, api, bucket, bundle,
     checkpoint, durable, event,
     files::{FsReply, FsRequest},
-    function, kind, ledger, project, run, usage,
+    function, guest_api, kind, ledger, project, run, usage,
 };
 use capsid_protocol::{
-    GuestResult, MAX_FRAME_BYTES, VERSION, entries, fs as files, guest, session,
+    GuestResult, MAX_FRAME_BYTES, VERSION, entries, fs as files, guest, identity, session,
 };
 use schemars::{JsonSchema, SchemaGenerator, generate::SchemaSettings};
 use serde_json::{Value, json};
@@ -36,7 +36,7 @@ pub(crate) fn run(args: &[OsString]) -> ExitCode {
 }
 
 fn write(check: bool) -> Result<()> {
-    let mut schema = serde_json::to_string_pretty(&schema())?;
+    let mut schema = serde_json::to_string_pretty(&schema()?)?;
     schema.push('\n');
     output(SCHEMA, &schema, check)?;
     output(TYPESCRIPT_CONSTANTS, &typescript_constants()?, check)?;
@@ -129,7 +129,7 @@ fn constants() -> Vec<(&'static str, Value)> {
     ]
 }
 
-fn schema() -> Value {
+fn schema() -> Result<Value> {
     let mut generator = SchemaSettings::draft2020_12().into_generator();
     roots(&mut generator);
     let definitions: BTreeMap<String, Value> = generator
@@ -137,10 +137,19 @@ fn schema() -> Value {
         .iter()
         .map(|(name, schema)| (name.clone(), schema.clone()))
         .collect();
-    json!({
+    // Schemars numbers types that share a name, in the order it meets them.
+    if let Some(name) = definitions.keys().find(|name| {
+        definitions.contains_key(name.trim_end_matches(|end: char| end.is_ascii_digit()))
+            && name.ends_with(|end: char| end.is_ascii_digit())
+    }) {
+        bail!(
+            "two types share the name of `{name}`; give one another with `schemars(rename = \"..\")`"
+        );
+    }
+    Ok(json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$defs": definitions,
-    })
+    }))
 }
 
 fn root<T: JsonSchema>(generator: &mut SchemaGenerator) {
@@ -210,4 +219,11 @@ fn roots(generator: &mut SchemaGenerator) {
     root::<ledger::SnapshotObject>(generator);
     root::<ledger::Tail>(generator);
     root::<ledger::Trimmed>(generator);
+    root::<guest_api::Identity>(generator);
+    root::<guest_api::Broker>(generator);
+    root::<guest_api::Child>(generator);
+    root::<guest_api::ChildLogs>(generator);
+    root::<guest_api::CommandStatus>(generator);
+    root::<guest::LifecyclePage>(generator);
+    root::<identity::Certificate>(generator);
 }

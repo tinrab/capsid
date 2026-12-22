@@ -78,9 +78,9 @@ impl AcquisitionState {
     }
 }
 
+// no-slop-allow: require-deny-unknown-fields -- `#[serde(flatten)]` embeds it in a child's inspection
 #[derive(Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
 pub struct Inspection {
     #[serde(default)]
     pub autoscale: Option<autoscale::Inspection>,

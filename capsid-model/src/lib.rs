@@ -17,7 +17,7 @@ pub mod dev;
 pub mod drain;
 pub mod durable;
 pub mod edge;
-mod egress;
+pub mod egress;
 mod error;
 pub mod event;
 pub mod execution;
@@ -26,6 +26,7 @@ pub mod fault;
 pub mod files;
 pub mod function;
 pub mod gpu;
+pub mod guest_api;
 pub mod identity;
 mod ids;
 pub mod image;
@@ -121,9 +122,9 @@ pub struct IdempotentRequest {
     pub request_id: RequestId,
 }
 
+// no-slop-allow: require-deny-unknown-fields -- `#[serde(flatten)]` embeds it in `ProcessOnBoot`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
 pub struct ProcessIdentity {
     pub pid: u32,
 

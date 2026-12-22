@@ -168,6 +168,7 @@ impl Validate for Parameters {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "FunctionSpec"))]
 #[serde(deny_unknown_fields)]
 pub struct Spec {
     pub name: Name,
@@ -437,6 +438,7 @@ pub struct Stored {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "FunctionContent"))]
 #[serde(rename_all = "snake_case")]
 pub enum Content {
     Inline(
@@ -473,6 +475,7 @@ impl Validate for DeployRequest {
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    #[cfg_attr(feature = "schema", schemars(rename = "FunctionState"))]
     pub enum State {
         Active = "active",
         Removing = "removing",
@@ -1215,6 +1218,7 @@ pub struct RunnerInspection {
 // Why a call is out of its sandbox until a time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "FunctionWaiting"))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Waiting {
     Sleep { name: StepName, until: UnixMillis },

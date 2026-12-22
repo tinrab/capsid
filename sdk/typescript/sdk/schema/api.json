@@ -1,39 +1,252 @@
 {
   "$defs": {
-    "Access": {
-      "enum": [
-        "read_only",
-        "read_write"
+    "Acquisition": {
+      "additionalProperties": false,
+      "properties": {
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "revision": {
+          "$ref": "#/$defs/RevisionId"
+        },
+        "state": {
+          "$ref": "#/$defs/AcquisitionState"
+        }
+      },
+      "required": [
+        "revision",
+        "request_id",
+        "state"
       ],
-      "type": "string"
+      "type": "object"
     },
-    "Access2": {
-      "enum": [
-        "read",
-        "append"
-      ],
-      "type": "string"
+    "AcquisitionState": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "deferred",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "queued",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "acquiring",
+              "type": "string"
+            },
+            "source": {
+              "$ref": "#/$defs/RunSource"
+            },
+            "stage": {
+              "$ref": "#/$defs/RunStage"
+            }
+          },
+          "required": [
+            "kind",
+            "source",
+            "stage"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "ready",
+              "type": "string"
+            },
+            "manifest": {
+              "type": "string"
+            },
+            "resolved": {
+              "$ref": "#/$defs/InstanceSpec"
+            }
+          },
+          "required": [
+            "kind",
+            "manifest",
+            "resolved"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "failed",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
     },
-    "Access3": {
-      "enum": [
-        "read",
-        "write"
+    "Activity": {
+      "additionalProperties": false,
+      "properties": {
+        "active": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "target": {
+          "$ref": "#/$defs/PublicationTarget"
+        }
+      },
+      "required": [
+        "target",
+        "active"
       ],
-      "type": "string"
+      "type": "object"
     },
-    "Access4": {
-      "enum": [
-        "encrypt",
-        "all"
-      ],
-      "type": "string"
+    "AdmissionDecision": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "allowed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "changed",
+              "type": "string"
+            },
+            "paths": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "paths"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "refused",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "allowed": {
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "failed",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason",
+            "allowed"
+          ],
+          "type": "object"
+        }
+      ]
     },
-    "Access5": {
-      "enum": [
-        "trust",
-        "issue"
+    "AdmissionOutcome": {
+      "additionalProperties": false,
+      "properties": {
+        "decision": {
+          "$ref": "#/$defs/AdmissionDecision"
+        },
+        "hook": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "hook",
+        "project",
+        "decision"
       ],
-      "type": "string"
+      "type": "object"
+    },
+    "Allowance": {
+      "additionalProperties": false,
+      "properties": {
+        "budget": {
+          "$ref": "#/$defs/DisruptionBudget"
+        },
+        "ready": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "required": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "budget",
+        "ready",
+        "required"
+      ],
+      "type": "object"
     },
     "Answer": {
       "additionalProperties": false,
@@ -116,7 +329,39 @@
       "format": "uuid",
       "type": "string"
     },
-    "ApplyObject": {
+    "Appended": {
+      "additionalProperties": false,
+      "properties": {
+        "end": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "epoch": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tail": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end",
+        "tail",
+        "epoch"
+      ],
+      "type": "object"
+    },
+    "ApplyObjectRequest": {
       "additionalProperties": false,
       "properties": {
         "if_revision": {
@@ -142,7 +387,7 @@
       "additionalProperties": false,
       "properties": {
         "digest": {
-          "$ref": "#/$defs/ContentDigest"
+          "type": "string"
         },
         "size_bytes": {
           "format": "uint64",
@@ -161,13 +406,13 @@
       "properties": {
         "allow": {
           "items": {
-            "$ref": "#/$defs/ServicePort"
+            "type": "string"
           },
           "type": "array"
         },
         "callers": {
           "items": {
-            "$ref": "#/$defs/Caller"
+            "type": "string"
           },
           "type": "array"
         },
@@ -182,7 +427,7 @@
         },
         "provide": {
           "items": {
-            "$ref": "#/$defs/ServicePort"
+            "type": "string"
           },
           "type": "array"
         }
@@ -193,6 +438,7 @@
       "type": "object"
     },
     "Attempt": {
+      "additionalProperties": false,
       "properties": {
         "id": {
           "$ref": "#/$defs/AttemptId"
@@ -215,95 +461,186 @@
       "format": "uuid",
       "type": "string"
     },
+    "Authority": {
+      "additionalProperties": false,
+      "properties": {
+        "epoch": {
+          "$ref": "#/$defs/ReporterEpoch"
+        },
+        "policy_generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reporter": {
+          "$ref": "#/$defs/ReporterId"
+        }
+      },
+      "required": [
+        "reporter",
+        "epoch",
+        "policy_generation"
+      ],
+      "type": "object"
+    },
     "AuthorityId": {
       "format": "uuid",
       "type": "string"
+    },
+    "AutoscaleDecision": {
+      "additionalProperties": false,
+      "properties": {
+        "accepted_at": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "desired_replicas": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "measured": {
+          "$ref": "#/$defs/Measured"
+        },
+        "policy_generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "previous_replicas": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "workload_generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "request_id",
+        "accepted_at",
+        "policy_generation",
+        "workload_generation",
+        "previous_replicas",
+        "desired_replicas",
+        "measured"
+      ],
+      "type": "object"
+    },
+    "AutoscalePolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "cpu_percent": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_replicas": {
+          "default": 2,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "min_replicas": {
+          "default": 1,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "scale_down_window_ms": {
+          "default": 60000,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "scale_up_window_ms": {
+          "default": 5000,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/Source",
+          "default": {
+            "connections_per_replica": 8,
+            "kind": "connections"
+          }
+        }
+      },
+      "type": "object"
+    },
+    "AutoscaleStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "measured": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Measured"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "missing": {
+          "items": {
+            "$ref": "#/$defs/Reporter"
+          },
+          "type": "array"
+        },
+        "progress": {
+          "$ref": "#/$defs/Progress"
+        },
+        "target": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "missing",
+        "progress"
+      ],
+      "type": "object"
     },
     "BackupId": {
       "format": "uuid",
       "type": "string"
     },
-    "Binding": {
+    "BackupPolicy": {
       "additionalProperties": false,
       "properties": {
-        "access": {
-          "$ref": "#/$defs/Access2"
+        "keep": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
         },
-        "ledger": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LedgerId"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "name": {
+        "schedule": {
           "type": "string"
         }
       },
       "required": [
-        "name",
-        "access"
-      ],
-      "type": "object"
-    },
-    "Binding2": {
-      "additionalProperties": false,
-      "properties": {
-        "access": {
-          "$ref": "#/$defs/Access3"
-        },
-        "bucket": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/BucketId"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "name": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "name",
-        "access"
-      ],
-      "type": "object"
-    },
-    "Binding3": {
-      "additionalProperties": false,
-      "properties": {
-        "access": {
-          "$ref": "#/$defs/Access4",
-          "default": "all"
-        },
-        "name": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "name"
-      ],
-      "type": "object"
-    },
-    "Binding4": {
-      "additionalProperties": false,
-      "properties": {
-        "access": {
-          "$ref": "#/$defs/Access5",
-          "default": "issue"
-        },
-        "name": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "name"
+        "schedule",
+        "keep"
       ],
       "type": "object"
     },
@@ -325,32 +662,155 @@
       ],
       "type": "object"
     },
+    "BoundLedger": {
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/LedgerAccess"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "access"
+      ],
+      "type": "object"
+    },
+    "Broker": {
+      "additionalProperties": false,
+      "properties": {
+        "methods": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "remaining": {
+          "$ref": "#/$defs/EgressAllowance"
+        },
+        "upstream": {
+          "$ref": "#/$defs/BrokerUpstream"
+        },
+        "url": {
+          "type": "string"
+        },
+        "usage": {
+          "$ref": "#/$defs/EgressUsage"
+        }
+      },
+      "required": [
+        "name",
+        "url",
+        "upstream",
+        "methods",
+        "paths",
+        "usage",
+        "remaining"
+      ],
+      "type": "object"
+    },
+    "BrokerUpstream": {
+      "additionalProperties": false,
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "host",
+        "port"
+      ],
+      "type": "object"
+    },
+    "BucketAccess": {
+      "enum": [
+        "read",
+        "write"
+      ],
+      "type": "string"
+    },
+    "BucketBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/BucketAccess"
+        },
+        "bucket": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BucketId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "access"
+      ],
+      "type": "object"
+    },
     "BucketId": {
       "format": "uuid",
       "type": "string"
     },
-    "Budget": {
+    "BundleMount": {
       "additionalProperties": false,
       "properties": {
-        "amount": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
+        "bundle": {
+          "type": "string"
         },
-        "measure": {
-          "$ref": "#/$defs/Measure"
-        },
-        "overrun": {
-          "$ref": "#/$defs/Overrun"
-        },
-        "period": {
-          "$ref": "#/$defs/Period"
+        "target": {
+          "type": "string"
         }
       },
       "required": [
-        "measure",
-        "amount",
-        "period"
+        "bundle",
+        "target"
+      ],
+      "type": "object"
+    },
+    "CaAccess": {
+      "enum": [
+        "trust",
+        "issue"
+      ],
+      "type": "string"
+    },
+    "CaBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/CaAccess",
+          "default": "issue"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
       ],
       "type": "object"
     },
@@ -450,7 +910,7 @@
         "waiting": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Waiting2"
+              "$ref": "#/$defs/FunctionWaiting"
             },
             {
               "type": "null"
@@ -478,6 +938,7 @@
     "CallState": {
       "oneOf": [
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "queued",
@@ -498,6 +959,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "running",
@@ -516,6 +978,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "finished_at": {
               "format": "uint64",
@@ -538,6 +1001,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "expired_at": {
               "format": "uint64",
@@ -556,9 +1020,6 @@
           "type": "object"
         }
       ]
-    },
-    "Caller": {
-      "type": "string"
     },
     "CancelRequest": {
       "additionalProperties": false,
@@ -592,6 +1053,36 @@
         "internal"
       ],
       "type": "string"
+    },
+    "Certificate": {
+      "additionalProperties": false,
+      "properties": {
+        "bundle": {
+          "type": "string"
+        },
+        "certificate": {
+          "type": "string"
+        },
+        "expires_at": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "key": {
+          "type": "string"
+        },
+        "spiffe_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "spiffe_id",
+        "certificate",
+        "key",
+        "bundle",
+        "expires_at"
+      ],
+      "type": "object"
     },
     "CertificateFile": {
       "additionalProperties": false,
@@ -777,6 +1268,42 @@
         }
       ]
     },
+    "CheckStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "failures": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CheckResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ready": {
+          "type": "boolean"
+        },
+        "successes": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "ready",
+        "successes",
+        "failures"
+      ],
+      "type": "object"
+    },
     "Checkpoint": {
       "additionalProperties": false,
       "properties": {
@@ -890,7 +1417,7 @@
         },
         "volumes": {
           "items": {
-            "$ref": "#/$defs/Spec"
+            "$ref": "#/$defs/VolumeSpec"
           },
           "type": "array"
         }
@@ -934,6 +1461,15 @@
     },
     "CheckpointId": {
       "format": "uuid",
+      "type": "string"
+    },
+    "CheckpointPhase": {
+      "enum": [
+        "preparing",
+        "quiesced",
+        "bound",
+        "running"
+      ],
       "type": "string"
     },
     "CheckpointState": {
@@ -1050,6 +1586,36 @@
         }
       ]
     },
+    "CheckpointStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "attempt": {
+          "$ref": "#/$defs/AttemptId"
+        },
+        "checkpoint": {
+          "$ref": "#/$defs/CheckpointId"
+        },
+        "phase": {
+          "$ref": "#/$defs/CheckpointPhase"
+        },
+        "source_attempt": {
+          "$ref": "#/$defs/AttemptId"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "checkpoint",
+        "source_attempt",
+        "attempt",
+        "phase"
+      ],
+      "type": "object"
+    },
     "ChildBudget": {
       "additionalProperties": false,
       "properties": {
@@ -1085,6 +1651,323 @@
       ],
       "type": "object"
     },
+    "ChildInspection": {
+      "properties": {
+        "acquisition": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Acquisition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "autoscale": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Inspection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "candidate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Instance"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "disruption": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Allowance"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "instance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Instance"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "job": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Run"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "job_submission": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Run"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "owner": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CustomObjectId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "publication": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Publication"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "replicas": {
+          "items": {
+            "$ref": "#/$defs/ReplicaInspection"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        },
+        "source": {
+          "$ref": "#/$defs/Acquisition"
+        },
+        "submission": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DesiredSelection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "workload": {
+          "$ref": "#/$defs/Workload"
+        }
+      },
+      "required": [
+        "name",
+        "source",
+        "replicas",
+        "workload",
+        "revision"
+      ],
+      "type": "object"
+    },
+    "ChildLogs": {
+      "additionalProperties": false,
+      "properties": {
+        "attempt": {
+          "$ref": "#/$defs/AttemptId"
+        },
+        "next_offset": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "attempt",
+        "offset",
+        "next_offset",
+        "truncated",
+        "text"
+      ],
+      "type": "object"
+    },
+    "Claim": {
+      "additionalProperties": false,
+      "properties": {
+        "backups": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BackupPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "gid": {
+          "default": 0,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "size_mib": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "uid": {
+          "default": 0,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "size_mib",
+        "path"
+      ],
+      "type": "object"
+    },
+    "Claimed": {
+      "additionalProperties": false,
+      "properties": {
+        "epoch": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "index": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "epoch",
+        "index"
+      ],
+      "type": "object"
+    },
+    "Command": {
+      "additionalProperties": false,
+      "properties": {
+        "argv": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "environment": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "user": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "working_directory": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "argv"
+      ],
+      "type": "object"
+    },
+    "CommandStatus": {
+      "oneOf": [
+        {
+          "properties": {
+            "attempt": {
+              "$ref": "#/$defs/AttemptId"
+            },
+            "state": {
+              "const": "running",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "attempt"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "attempt": {
+              "$ref": "#/$defs/AttemptId"
+            },
+            "outcome": {
+              "$ref": "#/$defs/ExitOutcome"
+            },
+            "state": {
+              "const": "exited",
+              "type": "string"
+            },
+            "stderr": {
+              "type": "string"
+            },
+            "stdout": {
+              "type": "string"
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "state",
+            "attempt",
+            "outcome",
+            "stdout",
+            "stderr",
+            "truncated"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "request_id"
+      ],
+      "type": "object"
+    },
     "Compatibility": {
       "additionalProperties": false,
       "properties": {
@@ -1092,7 +1975,7 @@
           "type": "string"
         },
         "cpu_digest": {
-          "$ref": "#/$defs/ContentDigest"
+          "type": "string"
         },
         "firecracker": {
           "$ref": "#/$defs/Artifact"
@@ -1116,6 +1999,7 @@
       "type": "object"
     },
     "Completion": {
+      "additionalProperties": false,
       "properties": {
         "application_end": {
           "format": "uint64",
@@ -1146,77 +2030,8 @@
       ],
       "type": "string"
     },
-    "Content": {
-      "additionalProperties": false,
-      "properties": {
-        "manifest": {
-          "$ref": "#/$defs/ContentDigest"
-        },
-        "mib": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "number": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "number",
-        "manifest",
-        "mib"
-      ],
-      "type": "object"
-    },
-    "Content2": {
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "inline": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "inline"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "file": {
-              "$ref": "#/$defs/ContentDigest"
-            }
-          },
-          "required": [
-            "file"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "parts": {
-              "items": {
-                "$ref": "#/$defs/ContentDigest"
-              },
-              "type": "array"
-            }
-          },
-          "required": [
-            "parts"
-          ],
-          "type": "object"
-        }
-      ]
-    },
-    "ContentDigest": {
-      "type": "string"
-    },
     "Control": {
+      "additionalProperties": false,
       "properties": {
         "consecutive": {
           "format": "uint32",
@@ -1224,7 +2039,7 @@
           "type": "integer"
         },
         "phase": {
-          "$ref": "#/$defs/Phase"
+          "$ref": "#/$defs/RestartPhase"
         },
         "restarts": {
           "format": "uint64",
@@ -1323,6 +2138,7 @@
       "type": "object"
     },
     "Creation": {
+      "additionalProperties": false,
       "properties": {
         "instance": {
           "$ref": "#/$defs/Instance"
@@ -1437,158 +2253,63 @@
       "format": "uuid",
       "type": "string"
     },
+    "DatasetContent": {
+      "additionalProperties": false,
+      "properties": {
+        "manifest": {
+          "type": "string"
+        },
+        "mib": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "number": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "number",
+        "manifest",
+        "mib"
+      ],
+      "type": "object"
+    },
     "DatasetId": {
       "format": "uuid",
       "type": "string"
     },
-    "Decision": {
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "allowed",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "changed",
-              "type": "string"
-            },
-            "paths": {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            }
-          },
-          "required": [
-            "kind",
-            "paths"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "refused",
-              "type": "string"
-            },
-            "reason": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "reason"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "allowed": {
-              "type": "boolean"
-            },
-            "kind": {
-              "const": "failed",
-              "type": "string"
-            },
-            "reason": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "reason",
-            "allowed"
-          ],
-          "type": "object"
-        }
-      ]
-    },
-    "Delivery": {
+    "DatasetMount": {
       "additionalProperties": false,
       "properties": {
-        "credentials": {
-          "additionalProperties": {
-            "$ref": "#/$defs/CredentialBinding"
-          },
-          "type": "object"
+        "dataset": {
+          "type": "string"
         },
-        "environment": {
-          "additionalProperties": {
-            "$ref": "#/$defs/SecretBinding"
-          },
-          "type": "object"
-        },
-        "files": {
-          "additionalProperties": {
-            "$ref": "#/$defs/SecretBinding"
-          },
-          "type": "object"
-        }
-      },
-      "type": "object"
-    },
-    "Delivery2": {
-      "additionalProperties": false,
-      "properties": {
-        "certificate": {
-          "default": false,
-          "type": "boolean"
-        },
-        "certificates": {
-          "items": {
-            "$ref": "#/$defs/CertificateFile"
-          },
-          "type": "array"
-        },
-        "tokens": {
-          "items": {
-            "$ref": "#/$defs/TokenFile"
-          },
-          "type": "array"
-        }
-      },
-      "type": "object"
-    },
-    "Delivery3": {
-      "additionalProperties": false,
-      "properties": {
-        "after": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "held_until": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "holder": {
+        "pinned": {
           "anyOf": [
             {
-              "$ref": "#/$defs/AttemptId"
+              "$ref": "#/$defs/Pinned"
             },
             {
               "type": "null"
             }
           ]
+        },
+        "target": {
+          "type": "string"
+        },
+        "version": {
+          "$ref": "#/$defs/Selected"
+        },
+        "writable": {
+          "type": "boolean"
         }
       },
       "required": [
-        "after",
-        "held_until"
+        "dataset",
+        "target"
       ],
       "type": "object"
     },
@@ -1604,11 +2325,42 @@
           ]
         },
         "spec": {
-          "$ref": "#/$defs/Spec2"
+          "$ref": "#/$defs/FunctionSpec"
         }
       },
       "required": [
         "spec"
+      ],
+      "type": "object"
+    },
+    "DesiredSelection": {
+      "additionalProperties": false,
+      "properties": {
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "replicas": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "revision": {
+          "$ref": "#/$defs/RevisionId"
+        },
+        "template_generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "revision",
+        "replicas",
+        "generation",
+        "template_generation"
       ],
       "type": "object"
     },
@@ -1859,7 +2611,7 @@
               "type": "integer"
             },
             "phase": {
-              "$ref": "#/$defs/Phase4"
+              "$ref": "#/$defs/EventPhase"
             },
             "replica": {
               "$ref": "#/$defs/ReplicaId"
@@ -2012,7 +2764,7 @@
               "type": "string"
             },
             "outcome": {
-              "$ref": "#/$defs/Outcome"
+              "$ref": "#/$defs/AdmissionOutcome"
             }
           },
           "required": [
@@ -2287,6 +3039,109 @@
         }
       ]
     },
+    "Direction": {
+      "enum": [
+        "up",
+        "down"
+      ],
+      "type": "string"
+    },
+    "Disruption": {
+      "additionalProperties": false,
+      "properties": {
+        "handover_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ledger": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "max_unavailable": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "min_ready": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "DisruptionBudget": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "min_ready": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "min_ready"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "max_unavailable": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "max_unavailable"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "EgressAllowance": {
+      "additionalProperties": false,
+      "properties": {
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "concurrent": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "requests": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "concurrent",
+        "requests",
+        "bytes"
+      ],
+      "type": "object"
+    },
     "EgressPolicy": {
       "oneOf": [
         {
@@ -2321,6 +3176,33 @@
           "type": "object"
         }
       ]
+    },
+    "EgressUsage": {
+      "additionalProperties": false,
+      "properties": {
+        "active": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "requests": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "requests",
+        "bytes",
+        "active"
+      ],
+      "type": "object"
     },
     "Entry": {
       "additionalProperties": false,
@@ -2373,6 +3255,56 @@
         "uid",
         "gid",
         "modified_ms"
+      ],
+      "type": "object"
+    },
+    "EntryHeader": {
+      "additionalProperties": false,
+      "properties": {
+        "committed_at": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "epoch": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "index": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/LedgerEntryKind"
+        },
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "size_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "writer": {
+          "$ref": "#/$defs/Writer"
+        }
+      },
+      "required": [
+        "index",
+        "generation",
+        "epoch",
+        "kind",
+        "writer",
+        "request_id",
+        "committed_at",
+        "size_bytes"
       ],
       "type": "object"
     },
@@ -2450,11 +3382,15 @@
         "job_run",
         "run",
         "volume",
+        "checkpoint",
+        "backup",
+        "workspace",
         "durable",
         "durable_shard",
-        "ledger_segment",
+        "ledger",
         "job_group",
         "function",
+        "script_version",
         "pool",
         "route",
         "gpu",
@@ -2462,6 +3398,19 @@
         "admission",
         "object",
         "fault"
+      ],
+      "type": "string"
+    },
+    "EventPhase": {
+      "enum": [
+        "preparing",
+        "starting",
+        "switching",
+        "draining",
+        "retiring",
+        "aborting",
+        "succeeded",
+        "failed"
       ],
       "type": "string"
     },
@@ -2503,7 +3452,7 @@
         },
         "bundles": {
           "items": {
-            "$ref": "#/$defs/Mount"
+            "$ref": "#/$defs/BundleMount"
           },
           "type": "array"
         },
@@ -2646,6 +3595,146 @@
         }
       ]
     },
+    "ExecutionLifecycle": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "paused",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "removing",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "removed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "quiescing",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "cancelling",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "retiring",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "draining",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "asleep",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "blocked": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "waking",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "running",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ExitOutcome": {
       "oneOf": [
         {
@@ -2703,6 +3792,13 @@
       ],
       "type": "string"
     },
+    "FailoverPolicy": {
+      "enum": [
+        "retain",
+        "replace_unreachable"
+      ],
+      "type": "string"
+    },
     "FailureBody": {
       "properties": {
         "failure": {
@@ -2715,6 +3811,22 @@
       "required": [
         "failure",
         "reason"
+      ],
+      "type": "object"
+    },
+    "FailureRetirement": {
+      "additionalProperties": false,
+      "properties": {
+        "incident": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "node": {
+          "$ref": "#/$defs/NodeId"
+        }
+      },
+      "required": [
+        "node",
+        "incident"
       ],
       "type": "object"
     },
@@ -3171,7 +4283,7 @@
         "schedule": {
           "anyOf": [
             {
-              "$ref": "#/$defs/State2"
+              "$ref": "#/$defs/ScheduleState"
             },
             {
               "type": "null"
@@ -3182,7 +4294,7 @@
           "type": "boolean"
         },
         "state": {
-          "$ref": "#/$defs/State"
+          "$ref": "#/$defs/FunctionState"
         },
         "warm": {
           "format": "uint16",
@@ -3202,9 +4314,451 @@
       ],
       "type": "object"
     },
+    "FunctionContent": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "inline": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "inline"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "file": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "file"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "parts": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "parts"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "FunctionId": {
       "format": "uuid",
       "type": "string"
+    },
+    "FunctionSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "argv": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "buckets": {
+          "items": {
+            "$ref": "#/$defs/BucketBinding"
+          },
+          "type": "array"
+        },
+        "bundles": {
+          "items": {
+            "$ref": "#/$defs/BundleMount"
+          },
+          "type": "array"
+        },
+        "ca": {
+          "items": {
+            "$ref": "#/$defs/CaBinding"
+          },
+          "type": "array"
+        },
+        "calls_per_sandbox": {
+          "default": 1,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "children": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChildBudget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "datasets": {
+          "items": {
+            "$ref": "#/$defs/DatasetMount"
+          },
+          "type": "array"
+        },
+        "durables": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "egress": {
+          "$ref": "#/$defs/EgressPolicy",
+          "default": "none"
+        },
+        "entrypoint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "environment": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "events": {
+          "items": {
+            "$ref": "#/$defs/EventKind"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "exposed_ports": {
+          "items": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "functions": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "identity": {
+          "$ref": "#/$defs/IdentityDelivery"
+        },
+        "idle_ms": {
+          "default": 60000,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "image": {
+          "type": "string"
+        },
+        "init": {
+          "items": {
+            "$ref": "#/$defs/InitStep"
+          },
+          "type": "array"
+        },
+        "kms": {
+          "items": {
+            "$ref": "#/$defs/KmsBinding"
+          },
+          "type": "array"
+        },
+        "ledgers": {
+          "items": {
+            "$ref": "#/$defs/LedgerBinding"
+          },
+          "type": "array"
+        },
+        "lifetime_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "liveness": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Probe"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "max_age_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_parameter_sets": {
+          "default": 8,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_sandboxes": {
+          "default": 32,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mounts": {
+          "items": {
+            "$ref": "#/$defs/VolumeMountRequest"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "placement": {
+          "$ref": "#/$defs/Rules"
+        },
+        "pre_stop": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "preemptible": {
+          "type": "boolean"
+        },
+        "priority": {
+          "$ref": "#/$defs/Priority"
+        },
+        "private_network": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Attachment"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "published_ports": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "pull_policy": {
+          "$ref": "#/$defs/PullPolicy"
+        },
+        "readiness": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Probe"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resources": {
+          "$ref": "#/$defs/Resources",
+          "default": {
+            "memory_mib": 512,
+            "vcpus": 1,
+            "writable_mib": 2048
+          }
+        },
+        "restart": {
+          "$ref": "#/$defs/RestartPolicy"
+        },
+        "retries": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reuse": {
+          "type": "boolean"
+        },
+        "runtime": {
+          "$ref": "#/$defs/Runtime",
+          "default": "firecracker"
+        },
+        "schedule": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Schedule"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "secrets": {
+          "$ref": "#/$defs/SecretsDelivery"
+        },
+        "setup_timeout_ms": {
+          "default": 300000,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "shared": {
+          "type": "boolean"
+        },
+        "sidecars": {
+          "items": {
+            "$ref": "#/$defs/Sidecar"
+          },
+          "type": "array"
+        },
+        "snapshot": {
+          "type": "boolean"
+        },
+        "stop_grace_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "stop_signal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Signal"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tags": {
+          "$ref": "#/$defs/Labels"
+        },
+        "target_calls": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "timeout_ms": {
+          "default": 300000,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "user": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "warm": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "working_directory": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspaces": {
+          "items": {
+            "$ref": "#/$defs/WorkspaceMountRequest"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "image"
+      ],
+      "type": "object"
+    },
+    "FunctionState": {
+      "enum": [
+        "active",
+        "removing",
+        "removed"
+      ],
+      "type": "string"
+    },
+    "FunctionWaiting": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "sleep",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "until": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "until"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "message",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "until": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "until"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "GpuRoom": {
       "additionalProperties": false,
@@ -3262,6 +4816,75 @@
       ],
       "type": "object"
     },
+    "GuestIdentity": {
+      "properties": {
+        "attempt": {
+          "$ref": "#/$defs/AttemptId"
+        },
+        "children": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChildBudget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "egress": {
+          "$ref": "#/$defs/EgressPolicy"
+        },
+        "instance": {
+          "$ref": "#/$defs/InstanceId"
+        },
+        "ledgers": {
+          "items": {
+            "$ref": "#/$defs/BoundLedger"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "node": {
+          "$ref": "#/$defs/NodeId"
+        },
+        "ordinal": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "replica": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resources": {
+          "$ref": "#/$defs/Resources"
+        },
+        "workload": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "instance",
+        "attempt",
+        "name",
+        "node",
+        "resources",
+        "egress",
+        "ledgers"
+      ],
+      "type": "object"
+    },
     "GuestResult": {
       "oneOf": [
         {
@@ -3289,7 +4912,7 @@
               "type": "string"
             },
             "status": {
-              "$ref": "#/$defs/Status2"
+              "$ref": "#/$defs/CheckpointStatus"
             }
           },
           "required": [
@@ -3601,7 +5224,7 @@
               "type": "string"
             },
             "phase": {
-              "$ref": "#/$defs/Phase3"
+              "$ref": "#/$defs/LifecyclePhase"
             }
           },
           "required": [
@@ -3628,7 +5251,7 @@
             "readiness": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/Status"
+                  "$ref": "#/$defs/CheckStatus"
                 },
                 {
                   "type": "null"
@@ -3705,6 +5328,40 @@
         }
       ]
     },
+    "GuestWorkspaceMount": {
+      "additionalProperties": false,
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/WorkspaceAccess"
+        },
+        "attachment": {
+          "$ref": "#/$defs/WorkspaceAttachmentId"
+        },
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "grant": {
+          "$ref": "#/$defs/WorkspaceGrantId"
+        },
+        "target": {
+          "type": "string"
+        },
+        "user": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "attachment",
+        "grant",
+        "generation",
+        "target",
+        "access",
+        "user"
+      ],
+      "type": "object"
+    },
     "Handover": {
       "additionalProperties": false,
       "properties": {
@@ -3725,6 +5382,30 @@
         "deadline"
       ],
       "type": "object"
+    },
+    "Holder": {
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/HolderState"
+        },
+        "writer": {
+          "$ref": "#/$defs/Writer"
+        }
+      },
+      "required": [
+        "writer",
+        "state"
+      ],
+      "type": "object"
+    },
+    "HolderState": {
+      "enum": [
+        "running",
+        "stopped",
+        "unknown"
+      ],
+      "type": "string"
     },
     "HostSettings": {
       "additionalProperties": false,
@@ -3772,7 +5453,7 @@
       "properties": {
         "callers": {
           "items": {
-            "$ref": "#/$defs/Caller"
+            "type": "string"
           },
           "type": "array"
         },
@@ -3792,7 +5473,7 @@
           "type": "string"
         },
         "service": {
-          "$ref": "#/$defs/ServicePort"
+          "type": "string"
         },
         "upgrade": {
           "type": "boolean"
@@ -3814,6 +5495,28 @@
       "required": [
         "request_id"
       ],
+      "type": "object"
+    },
+    "IdentityDelivery": {
+      "additionalProperties": false,
+      "properties": {
+        "certificate": {
+          "default": false,
+          "type": "boolean"
+        },
+        "certificates": {
+          "items": {
+            "$ref": "#/$defs/CertificateFile"
+          },
+          "type": "array"
+        },
+        "tokens": {
+          "items": {
+            "$ref": "#/$defs/TokenFile"
+          },
+          "type": "array"
+        }
+      },
       "type": "object"
     },
     "InitStep": {
@@ -3861,7 +5564,83 @@
       ],
       "type": "object"
     },
+    "Inspection": {
+      "properties": {
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "http_lifecycle": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExecutionLifecycle"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_decision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutoscaleDecision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mode": {
+          "$ref": "#/$defs/Mode"
+        },
+        "policy": {
+          "$ref": "#/$defs/AutoscalePolicy"
+        },
+        "queue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QueueState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "queue_lifecycle": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExecutionLifecycle"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutoscaleStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "workload": {
+          "$ref": "#/$defs/WorkloadId"
+        }
+      },
+      "required": [
+        "workload",
+        "generation",
+        "policy",
+        "mode"
+      ],
+      "type": "object"
+    },
     "Instance": {
+      "additionalProperties": false,
       "properties": {
         "arrived": {
           "type": "boolean"
@@ -3942,7 +5721,7 @@
             }
           ]
         },
-        "lifetime_ends": {
+        "lifetime_ends_at": {
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -4164,19 +5943,19 @@
         },
         "buckets": {
           "items": {
-            "$ref": "#/$defs/Binding2"
+            "$ref": "#/$defs/BucketBinding"
           },
           "type": "array"
         },
         "bundles": {
           "items": {
-            "$ref": "#/$defs/Mount"
+            "$ref": "#/$defs/BundleMount"
           },
           "type": "array"
         },
         "ca": {
           "items": {
-            "$ref": "#/$defs/Binding4"
+            "$ref": "#/$defs/CaBinding"
           },
           "type": "array"
         },
@@ -4192,7 +5971,7 @@
         },
         "datasets": {
           "items": {
-            "$ref": "#/$defs/Mount2"
+            "$ref": "#/$defs/DatasetMount"
           },
           "type": "array"
         },
@@ -4237,10 +6016,10 @@
           "uniqueItems": true
         },
         "identity": {
-          "$ref": "#/$defs/Delivery2"
+          "$ref": "#/$defs/IdentityDelivery"
         },
         "image": {
-          "$ref": "#/$defs/ContentDigest"
+          "type": "string"
         },
         "image_mib": {
           "format": "uint64",
@@ -4249,13 +6028,13 @@
         },
         "kms": {
           "items": {
-            "$ref": "#/$defs/Binding3"
+            "$ref": "#/$defs/KmsBinding"
           },
           "type": "array"
         },
         "ledgers": {
           "items": {
-            "$ref": "#/$defs/Binding"
+            "$ref": "#/$defs/LedgerBinding"
           },
           "type": "array"
         },
@@ -4307,7 +6086,7 @@
         },
         "published_ports": {
           "items": {
-            "$ref": "#/$defs/PublishedPort"
+            "type": "string"
           },
           "type": "array"
         },
@@ -4315,14 +6094,14 @@
           "$ref": "#/$defs/Resources"
         },
         "restart": {
-          "$ref": "#/$defs/Policy"
+          "$ref": "#/$defs/RestartPolicy"
         },
         "runtime": {
           "$ref": "#/$defs/Runtime",
           "default": "firecracker"
         },
         "secrets": {
-          "$ref": "#/$defs/Delivery"
+          "$ref": "#/$defs/SecretsDelivery"
         },
         "sleep_after_ms": {
           "format": "uint64",
@@ -4366,55 +6145,278 @@
       "format": "uuid",
       "type": "string"
     },
+    "JobOutcome": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "attempt": {
+              "$ref": "#/$defs/AttemptId"
+            },
+            "kind": {
+              "const": "exited",
+              "type": "string"
+            },
+            "outcome": {
+              "$ref": "#/$defs/ExitOutcome"
+            }
+          },
+          "required": [
+            "kind",
+            "attempt",
+            "outcome"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "attempt": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AttemptId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "category": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Category"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "const": "failed",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "attempt": {
+              "$ref": "#/$defs/AttemptId"
+            },
+            "kind": {
+              "const": "timed_out",
+              "type": "string"
+            },
+            "observed": {
+              "$ref": "#/$defs/ObservedState"
+            }
+          },
+          "required": [
+            "kind",
+            "attempt",
+            "observed"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "attempt": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AttemptId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "const": "cancelled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "JobRunId": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "JobState": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "pending",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "attempt": {
+              "$ref": "#/$defs/AttemptId"
+            },
+            "kind": {
+              "const": "preparing",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "attempt"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "attempt": {
+              "$ref": "#/$defs/AttemptId"
+            },
+            "kind": {
+              "const": "watching",
+              "type": "string"
+            },
+            "started_at": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "attempt",
+            "started_at"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "attempt": {
+              "$ref": "#/$defs/AttemptId"
+            },
+            "kind": {
+              "const": "unknown",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "started_at": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "attempt",
+            "reason",
+            "started_at"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "attempt": {
+              "$ref": "#/$defs/AttemptId"
+            },
+            "kind": {
+              "const": "stopping",
+              "type": "string"
+            },
+            "stop": {
+              "$ref": "#/$defs/RequestId"
+            },
+            "timed_out": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "attempt",
+            "stop",
+            "timed_out"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "blocked": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Blocked"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "const": "retrying",
+              "type": "string"
+            },
+            "plan": {
+              "$ref": "#/$defs/RetryPlan"
+            }
+          },
+          "required": [
+            "kind",
+            "plan"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "finished",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/$defs/JobOutcome"
+            }
+          },
+          "required": [
+            "kind",
+            "result"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "KeptPart": {
       "additionalProperties": false,
       "properties": {
         "digest": {
-          "$ref": "#/$defs/ContentDigest"
+          "type": "string"
         }
       },
       "required": [
         "digest"
-      ],
-      "type": "object"
-    },
-    "Kind": {
-      "additionalProperties": false,
-      "properties": {
-        "created_at": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "delivery": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Delivery3"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "id": {
-          "$ref": "#/$defs/KindId"
-        },
-        "name": {
-          "type": "string"
-        },
-        "project": {
-          "$ref": "#/$defs/ProjectId"
-        },
-        "spec": {
-          "$ref": "#/$defs/KindSpec"
-        }
-      },
-      "required": [
-        "id",
-        "project",
-        "name",
-        "spec",
-        "created_at"
       ],
       "type": "object"
     },
@@ -4452,6 +6454,29 @@
       ],
       "type": "object"
     },
+    "KmsAccess": {
+      "enum": [
+        "encrypt",
+        "all"
+      ],
+      "type": "string"
+    },
+    "KmsBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/KmsAccess",
+          "default": "all"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
     "Labels": {
       "additionalProperties": {
         "type": "string"
@@ -4478,8 +6503,229 @@
       ],
       "type": "object"
     },
+    "LedgerAccess": {
+      "enum": [
+        "read",
+        "append"
+      ],
+      "type": "string"
+    },
+    "LedgerBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/LedgerAccess"
+        },
+        "ledger": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LedgerId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "access"
+      ],
+      "type": "object"
+    },
+    "LedgerEntryKind": {
+      "enum": [
+        "data",
+        "claim",
+        "release"
+      ],
+      "type": "string"
+    },
     "LedgerId": {
       "format": "uuid",
+      "type": "string"
+    },
+    "Lifecycle": {
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "active",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "deleting",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "removed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "LifecycleEvent": {
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "sleeping",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "woke",
+              "type": "string"
+            },
+            "slept_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "forked",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "resumed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "restored",
+              "type": "string"
+            },
+            "lost_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "deadline_at": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "stopping",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason",
+            "deadline_at"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "sequence": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "sequence"
+      ],
+      "type": "object"
+    },
+    "LifecyclePage": {
+      "properties": {
+        "events": {
+          "items": {
+            "$ref": "#/$defs/LifecycleEvent"
+          },
+          "type": "array"
+        },
+        "next": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "events",
+        "next"
+      ],
+      "type": "object"
+    },
+    "LifecyclePhase": {
+      "enum": [
+        "init",
+        "sidecars"
+      ],
       "type": "string"
     },
     "Limits": {
@@ -4637,8 +6883,33 @@
       ],
       "type": "object"
     },
-    "Measure": {
-      "type": "string"
+    "Measured": {
+      "additionalProperties": false,
+      "properties": {
+        "active": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cpu_percent": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "waiting": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "waiting",
+        "active"
+      ],
+      "type": "object"
     },
     "Meter": {
       "enum": [
@@ -4664,6 +6935,56 @@
       ],
       "type": "string"
     },
+    "Migration": {
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "$ref": "#/$defs/NodeId"
+        },
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "node",
+        "request_id"
+      ],
+      "type": "object"
+    },
+    "Mode": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "active",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "paused",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Modified": {
       "additionalProperties": false,
       "properties": {
@@ -4682,91 +7003,6 @@
       ],
       "type": "object"
     },
-    "Money": {
-      "type": "string"
-    },
-    "Mount": {
-      "additionalProperties": false,
-      "properties": {
-        "bundle": {
-          "$ref": "#/$defs/ContentDigest"
-        },
-        "target": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "bundle",
-        "target"
-      ],
-      "type": "object"
-    },
-    "Mount2": {
-      "additionalProperties": false,
-      "properties": {
-        "dataset": {
-          "type": "string"
-        },
-        "pinned": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Pinned"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "target": {
-          "type": "string"
-        },
-        "version": {
-          "$ref": "#/$defs/Selected"
-        },
-        "writable": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "dataset",
-        "target"
-      ],
-      "type": "object"
-    },
-    "Mount3": {
-      "additionalProperties": false,
-      "properties": {
-        "access": {
-          "$ref": "#/$defs/Access"
-        },
-        "attachment": {
-          "$ref": "#/$defs/WorkspaceAttachmentId"
-        },
-        "generation": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "grant": {
-          "$ref": "#/$defs/WorkspaceGrantId"
-        },
-        "target": {
-          "type": "string"
-        },
-        "user": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "attachment",
-        "grant",
-        "generation",
-        "target",
-        "access",
-        "user"
-      ],
-      "type": "object"
-    },
     "MountState": {
       "enum": [
         "mounting",
@@ -4782,7 +7018,7 @@
       "additionalProperties": false,
       "properties": {
         "binding": {
-          "$ref": "#/$defs/Mount3"
+          "$ref": "#/$defs/GuestWorkspaceMount"
         },
         "message": {
           "type": [
@@ -4813,7 +7049,7 @@
       "additionalProperties": false,
       "properties": {
         "manifest": {
-          "$ref": "#/$defs/ContentDigest"
+          "type": "string"
         },
         "run": {
           "$ref": "#/$defs/RunSpec"
@@ -4937,9 +7173,28 @@
       ],
       "type": "object"
     },
+    "Observation": {
+      "additionalProperties": false,
+      "properties": {
+        "received_at": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "report": {
+          "$ref": "#/$defs/Report"
+        }
+      },
+      "required": [
+        "report",
+        "received_at"
+      ],
+      "type": "object"
+    },
     "ObservedState": {
       "oneOf": [
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "pending",
@@ -4966,6 +7221,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "application_ready": {
               "type": "boolean"
@@ -4977,7 +7233,7 @@
             "readiness": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/Status"
+                  "$ref": "#/$defs/CheckStatus"
                 },
                 {
                   "type": "null"
@@ -4998,6 +7254,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "stopped",
@@ -5020,6 +7277,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "category": {
               "anyOf": [
@@ -5050,6 +7308,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "unknown",
@@ -5066,6 +7325,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "deleting",
@@ -5078,6 +7338,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "removed",
@@ -5096,6 +7357,7 @@
       "type": "string"
     },
     "Operation": {
+      "additionalProperties": false,
       "properties": {
         "action": {
           "$ref": "#/$defs/OperationKind"
@@ -5116,7 +7378,7 @@
         "instance": {
           "$ref": "#/$defs/InstanceId"
         },
-        "request": {
+        "request_id": {
           "$ref": "#/$defs/RequestId"
         },
         "source": {
@@ -5128,7 +7390,7 @@
       },
       "required": [
         "id",
-        "request",
+        "request_id",
         "instance",
         "action",
         "state"
@@ -5160,6 +7422,7 @@
     "OperationState": {
       "oneOf": [
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "pending",
@@ -5172,6 +7435,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "complete",
@@ -5184,6 +7448,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "category": {
               "anyOf": [
@@ -5227,25 +7492,12 @@
       ],
       "type": "object"
     },
-    "Outcome": {
-      "additionalProperties": false,
-      "properties": {
-        "decision": {
-          "$ref": "#/$defs/Decision"
-        },
-        "hook": {
-          "type": "string"
-        },
-        "project": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "hook",
-        "project",
-        "decision"
+    "Ordering": {
+      "enum": [
+        "ordered",
+        "parallel"
       ],
-      "type": "object"
+      "type": "string"
     },
     "Overrun": {
       "enum": [
@@ -5299,6 +7551,43 @@
       ],
       "type": "object"
     },
+    "PageHeader": {
+      "additionalProperties": false,
+      "properties": {
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/EntryHeader"
+          },
+          "type": "array"
+        },
+        "next": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "snapshot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SnapshotRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tail": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "next",
+        "tail",
+        "entries"
+      ],
+      "type": "object"
+    },
     "Part": {
       "additionalProperties": false,
       "properties": {
@@ -5340,7 +7629,7 @@
         },
         "parts": {
           "items": {
-            "$ref": "#/$defs/ContentDigest"
+            "type": "string"
           },
           "type": "array"
         }
@@ -5353,6 +7642,7 @@
     "PayloadOutcome": {
       "oneOf": [
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "returned",
@@ -5369,6 +7659,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "error": {
               "$ref": "#/$defs/Payload"
@@ -5385,6 +7676,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "timed_out",
@@ -5403,6 +7695,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "failed",
@@ -5419,6 +7712,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "cancelled",
@@ -5458,144 +7752,13 @@
       ],
       "type": "string"
     },
-    "Phase": {
-      "oneOf": [
-        {
-          "properties": {
-            "kind": {
-              "const": "disabled",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "kind": {
-              "const": "watching",
-              "type": "string"
-            },
-            "running_since": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "kind": {
-              "const": "backoff",
-              "type": "string"
-            },
-            "plan": {
-              "$ref": "#/$defs/Plan"
-            },
-            "waiting": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/Waiting"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            }
-          },
-          "required": [
-            "kind",
-            "plan"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "kind": {
-              "const": "suspended",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "kind": {
-              "const": "finished",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "kind": {
-              "const": "blocked",
-              "type": "string"
-            },
-            "reason": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "reason"
-          ],
-          "type": "object"
-        }
-      ]
-    },
-    "Phase2": {
-      "enum": [
-        "preparing",
-        "quiesced",
-        "bound",
-        "running"
-      ],
-      "type": "string"
-    },
-    "Phase3": {
-      "enum": [
-        "init",
-        "sidecars"
-      ],
-      "type": "string"
-    },
-    "Phase4": {
-      "enum": [
-        "preparing",
-        "starting",
-        "switching",
-        "draining",
-        "retiring",
-        "aborting",
-        "succeeded",
-        "failed"
-      ],
-      "type": "string"
-    },
     "Pinned": {
       "additionalProperties": false,
       "properties": {
         "content": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Content"
+              "$ref": "#/$defs/DatasetContent"
             },
             {
               "type": "null"
@@ -5646,6 +7809,7 @@
       "type": "object"
     },
     "Plan": {
+      "additionalProperties": false,
       "properties": {
         "attempt": {
           "$ref": "#/$defs/AttemptId"
@@ -5673,14 +7837,6 @@
         "not_before"
       ],
       "type": "object"
-    },
-    "Policy": {
-      "enum": [
-        "never",
-        "on_failure",
-        "unless_stopped"
-      ],
-      "type": "string"
     },
     "PolicyReference": {
       "additionalProperties": false,
@@ -6071,6 +8227,25 @@
         }
       ]
     },
+    "ProcessIdentity": {
+      "properties": {
+        "pid": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start_ticks": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pid",
+        "start_ticks"
+      ],
+      "type": "object"
+    },
     "ProcessSettings": {
       "additionalProperties": false,
       "properties": {
@@ -6137,6 +8312,130 @@
         "stop_signal"
       ],
       "type": "object"
+    },
+    "Progress": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "paused",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "blocked",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "balanced",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "direction": {
+              "$ref": "#/$defs/Direction"
+            },
+            "kind": {
+              "const": "at_limit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "direction"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "direction": {
+              "$ref": "#/$defs/Direction"
+            },
+            "kind": {
+              "const": "observing",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "direction"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "direction": {
+              "$ref": "#/$defs/Direction"
+            },
+            "kind": {
+              "const": "limited",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "direction"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "incomplete",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "scaling",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "Project": {
       "additionalProperties": false,
@@ -6268,8 +8567,91 @@
       "format": "uuid",
       "type": "string"
     },
-    "PublishedPort": {
-      "type": "string"
+    "Publication": {
+      "additionalProperties": false,
+      "properties": {
+        "bound": {
+          "type": "boolean"
+        },
+        "connections": {
+          "additionalProperties": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "object"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "process": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProcessIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sampled_at": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "targets": {
+          "items": {
+            "$ref": "#/$defs/PublicationTarget"
+          },
+          "type": "array"
+        },
+        "waiting": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "targets",
+        "bound",
+        "waiting",
+        "connections"
+      ],
+      "type": "object"
+    },
+    "PublicationTarget": {
+      "additionalProperties": false,
+      "properties": {
+        "attempt": {
+          "$ref": "#/$defs/AttemptId"
+        },
+        "instance": {
+          "$ref": "#/$defs/InstanceId"
+        },
+        "revision": {
+          "$ref": "#/$defs/RevisionId"
+        }
+      },
+      "required": [
+        "revision",
+        "instance",
+        "attempt"
+      ],
+      "type": "object"
     },
     "PullPolicy": {
       "enum": [
@@ -6288,7 +8670,7 @@
       ],
       "type": "string"
     },
-    "PutFinalizer": {
+    "PutFinalizerRequest": {
       "additionalProperties": false,
       "properties": {
         "held": {
@@ -6304,7 +8686,7 @@
       ],
       "type": "object"
     },
-    "PutKind": {
+    "PutKindRequest": {
       "additionalProperties": false,
       "properties": {
         "spec": {
@@ -6316,7 +8698,7 @@
       ],
       "type": "object"
     },
-    "PutStatus": {
+    "PutStatusRequest": {
       "additionalProperties": false,
       "properties": {
         "if_revision": {
@@ -6334,86 +8716,182 @@
       ],
       "type": "object"
     },
+    "QueuePhase": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "deadline": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "quiescing",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "deadline"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "idle",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "cancelling",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "cancelled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "decision": {
+              "$ref": "#/$defs/RequestId"
+            },
+            "kind": {
+              "const": "retiring",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "decision"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "completed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "QueueRetirement": {
+      "additionalProperties": false,
+      "properties": {
+        "authority": {
+          "$ref": "#/$defs/Authority"
+        },
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "phase": {
+          "$ref": "#/$defs/QueuePhase"
+        },
+        "policy_generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "target": {
+          "$ref": "#/$defs/PublicationTarget"
+        },
+        "workload_generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "target",
+        "policy_generation",
+        "workload_generation",
+        "authority",
+        "phase"
+      ],
+      "type": "object"
+    },
+    "QueueState": {
+      "additionalProperties": false,
+      "properties": {
+        "authority": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Authority"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Observation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retirement": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QueueRetirement"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
     "Quota": {
       "additionalProperties": false,
       "properties": {
-        "api_keys": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "bucket_mib": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "buckets": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
         "budgets": {
           "items": {
-            "$ref": "#/$defs/Budget"
+            "$ref": "#/$defs/QuotaBudget"
           },
           "type": "array"
-        },
-        "dataset_mib": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "datasets": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "disk_mib": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "durable_classes": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "durable_mib": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "functions": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
         },
         "gpu_kinds": {
           "additionalProperties": {
@@ -6423,120 +8901,154 @@
           },
           "type": "object"
         },
-        "gpus": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "instances": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "job_groups": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "ledger_mib": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "ledgers": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "log_mib": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "memory_mib": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "networks": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "pools": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "projects": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
+        "limits": {
+          "additionalProperties": false,
+          "properties": {
+            "api_keys": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "bucket_mib": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "buckets": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "dataset_mib": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "datasets": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "disk_mib": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "durable_classes": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "durable_mib": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "functions": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "gpus": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "instances": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "job_groups": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ledger_mib": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ledgers": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "log_mib": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "memory_mib": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "networks": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "pools": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "projects": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "routes": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "scripts": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "secrets": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sessions": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "snapshot_mib": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "tokens": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "vcpus": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "workloads": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "workspaces": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "type": "object"
         },
         "requests_per_minute": {
           "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "routes": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "scripts": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "sessions": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "snapshot_mib": {
-          "format": "uint64",
           "minimum": 0,
           "type": [
             "integer",
@@ -6550,48 +9062,79 @@
             "integer",
             "null"
           ]
-        },
-        "tokens": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "vcpus": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "workloads": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "workspaces": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
         }
       },
       "type": "object"
     },
-    "RegistryReference": {
-      "type": "string"
+    "QuotaBudget": {
+      "additionalProperties": false,
+      "properties": {
+        "amount": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "measure": {
+          "type": "string"
+        },
+        "overrun": {
+          "$ref": "#/$defs/Overrun"
+        },
+        "period": {
+          "$ref": "#/$defs/Period"
+        }
+      },
+      "required": [
+        "measure",
+        "amount",
+        "period"
+      ],
+      "type": "object"
+    },
+    "ReconcilerKind": {
+      "additionalProperties": false,
+      "properties": {
+        "created_at": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScriptDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/KindId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "spec": {
+          "$ref": "#/$defs/KindSpec"
+        }
+      },
+      "required": [
+        "id",
+        "project",
+        "name",
+        "spec",
+        "created_at"
+      ],
+      "type": "object"
     },
     "Rejection": {
       "oneOf": [
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "capacity",
@@ -6608,6 +9151,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "held",
@@ -6620,6 +9164,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "max_per_worker",
@@ -6632,6 +9177,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "avoided",
@@ -6644,6 +9190,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "host_port",
@@ -6656,6 +9203,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "restricted_egress",
@@ -6668,6 +9216,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "public_egress",
@@ -6680,6 +9229,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "private_network",
@@ -6692,6 +9242,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "ingress",
@@ -6704,6 +9255,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "workspaces",
@@ -6716,6 +9268,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "storage",
@@ -6728,6 +9281,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "execution",
@@ -6740,6 +9294,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "runtime",
@@ -6752,6 +9307,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "gpus",
@@ -6764,6 +9320,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "gpu_room",
@@ -6776,6 +9333,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "taint",
@@ -6788,6 +9346,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "labels",
@@ -6800,6 +9359,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "node",
@@ -6812,6 +9372,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "unavailable",
@@ -6909,7 +9470,7 @@
       ],
       "type": "object"
     },
-    "RemoveObject": {
+    "RemoveObjectRequest": {
       "additionalProperties": false,
       "properties": {
         "force": {
@@ -6919,9 +9480,132 @@
       },
       "type": "object"
     },
+    "Replica": {
+      "additionalProperties": false,
+      "properties": {
+        "blocked": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Blocked"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "failure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FailureRetirement"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "generation": {
+          "default": 1,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "$ref": "#/$defs/ReplicaId"
+        },
+        "node": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ordinal": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "revision": {
+          "$ref": "#/$defs/RevisionId"
+        },
+        "rollout": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rollout"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "run_request": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "state": {
+          "$ref": "#/$defs/WorkloadState"
+        }
+      },
+      "required": [
+        "id",
+        "ordinal",
+        "run_request",
+        "revision",
+        "state"
+      ],
+      "type": "object"
+    },
     "ReplicaId": {
       "format": "uuid",
       "type": "string"
+    },
+    "ReplicaInspection": {
+      "additionalProperties": false,
+      "properties": {
+        "acquisition": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Acquisition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "candidate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Instance"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "instance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Instance"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "replica": {
+          "$ref": "#/$defs/Replica"
+        },
+        "source": {
+          "$ref": "#/$defs/Acquisition"
+        }
+      },
+      "required": [
+        "replica",
+        "source"
+      ],
+      "type": "object"
     },
     "ReplicaOf": {
       "additionalProperties": false,
@@ -6941,6 +9625,110 @@
         "ordinal"
       ],
       "type": "object"
+    },
+    "Report": {
+      "additionalProperties": false,
+      "properties": {
+        "active": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "authority": {
+          "$ref": "#/$defs/Authority"
+        },
+        "oldest_waiting_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "queued": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sequence": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "workers": {
+          "items": {
+            "$ref": "#/$defs/Activity"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "authority",
+        "sequence",
+        "queued",
+        "active",
+        "workers"
+      ],
+      "type": "object"
+    },
+    "Reporter": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "publisher",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "proxy",
+              "type": "string"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            }
+          },
+          "required": [
+            "kind",
+            "node"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "worker",
+              "type": "string"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            }
+          },
+          "required": [
+            "kind",
+            "node"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ReporterEpoch": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "ReporterId": {
+      "format": "uuid",
+      "type": "string"
     },
     "Request": {
       "additionalProperties": false,
@@ -6973,7 +9761,7 @@
       "additionalProperties": false,
       "properties": {
         "access": {
-          "$ref": "#/$defs/Access"
+          "$ref": "#/$defs/WorkspaceAccess"
         },
         "attachment": {
           "$ref": "#/$defs/WorkspaceAttachmentId"
@@ -7042,7 +9830,171 @@
       },
       "type": "object"
     },
+    "RestartPhase": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "disabled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "watching",
+              "type": "string"
+            },
+            "running_since": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "backoff",
+              "type": "string"
+            },
+            "plan": {
+              "$ref": "#/$defs/Plan"
+            },
+            "waiting": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RestartWaiting"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "plan"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "suspended",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "finished",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "blocked",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "RestartPolicy": {
+      "enum": [
+        "never",
+        "on_failure",
+        "unless_stopped"
+      ],
+      "type": "string"
+    },
+    "RestartWaiting": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "history",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "termination",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "capacity",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "RestoreReply": {
+      "additionalProperties": false,
       "properties": {
         "checkpoint": {
           "$ref": "#/$defs/Checkpoint"
@@ -7263,6 +10215,147 @@
       },
       "type": "object"
     },
+    "RetirementPhase": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "withdrawing",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "deadline": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "draining",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "deadline"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Retry": {
+      "enum": [
+        "never",
+        "on_failure"
+      ],
+      "type": "string"
+    },
+    "RetryPlan": {
+      "additionalProperties": false,
+      "properties": {
+        "accepted_operation": {
+          "$ref": "#/$defs/OperationId"
+        },
+        "attempt": {
+          "$ref": "#/$defs/AttemptId"
+        },
+        "not_before": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "previous": {
+          "$ref": "#/$defs/ObservedState"
+        },
+        "start": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "stop": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "attempt",
+        "previous",
+        "accepted_operation",
+        "stop",
+        "start",
+        "not_before"
+      ],
+      "type": "object"
+    },
+    "Revert": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "revision": {
+          "$ref": "#/$defs/RevisionId"
+        },
+        "template_generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "template_generation",
+        "revision",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "Revision": {
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/RevisionId"
+        },
+        "mounts": {
+          "items": {
+            "$ref": "#/$defs/VolumeMount"
+          },
+          "type": "array"
+        },
+        "seed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CheckpointId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "spec": {
+          "$ref": "#/$defs/Template"
+        },
+        "workload": {
+          "$ref": "#/$defs/WorkloadId"
+        },
+        "workspaces": {
+          "items": {
+            "$ref": "#/$defs/WorkspaceMount"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "workload",
+        "spec",
+        "mounts"
+      ],
+      "type": "object"
+    },
     "RevisionId": {
       "format": "uuid",
       "type": "string"
@@ -7284,6 +10377,72 @@
         "role",
         "object",
         "subject"
+      ],
+      "type": "object"
+    },
+    "Rollout": {
+      "additionalProperties": false,
+      "properties": {
+        "cancel_remove": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "cancel_stop": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "generation": {
+          "default": 1,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "migration": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Migration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "phase": {
+          "$ref": "#/$defs/UpdatePhase"
+        },
+        "previous": {
+          "$ref": "#/$defs/Selection"
+        },
+        "previous_generation": {
+          "default": 0,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "previous_instance": {
+          "$ref": "#/$defs/InstanceId"
+        },
+        "remove": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "selection": {
+          "$ref": "#/$defs/Selection"
+        },
+        "settings": {
+          "$ref": "#/$defs/UpdateSettings"
+        },
+        "stop": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "selection",
+        "previous",
+        "previous_instance",
+        "settings",
+        "phase",
+        "stop",
+        "remove",
+        "cancel_stop",
+        "cancel_remove"
       ],
       "type": "object"
     },
@@ -7339,6 +10498,57 @@
           "$ref": "#/$defs/Labels"
         }
       },
+      "type": "object"
+    },
+    "Run": {
+      "additionalProperties": false,
+      "properties": {
+        "attempts": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "$ref": "#/$defs/JobRunId"
+        },
+        "last_failure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "revision": {
+          "$ref": "#/$defs/RevisionId"
+        },
+        "state": {
+          "$ref": "#/$defs/JobState"
+        },
+        "unavailability": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Uncertainty"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "workload": {
+          "$ref": "#/$defs/WorkloadId"
+        }
+      },
+      "required": [
+        "id",
+        "workload",
+        "revision",
+        "attempts",
+        "state"
+      ],
       "type": "object"
     },
     "RunIntent": {
@@ -7417,7 +10627,7 @@
               "type": "string"
             },
             "manifest": {
-              "$ref": "#/$defs/ContentDigest"
+              "type": "string"
             },
             "spec": {
               "$ref": "#/$defs/InstanceSpec"
@@ -7441,7 +10651,7 @@
               "$ref": "#/$defs/RequestId"
             },
             "reference": {
-              "$ref": "#/$defs/RegistryReference"
+              "type": "string"
             }
           },
           "required": [
@@ -7484,19 +10694,19 @@
         },
         "buckets": {
           "items": {
-            "$ref": "#/$defs/Binding2"
+            "$ref": "#/$defs/BucketBinding"
           },
           "type": "array"
         },
         "bundles": {
           "items": {
-            "$ref": "#/$defs/Mount"
+            "$ref": "#/$defs/BundleMount"
           },
           "type": "array"
         },
         "ca": {
           "items": {
-            "$ref": "#/$defs/Binding4"
+            "$ref": "#/$defs/CaBinding"
           },
           "type": "array"
         },
@@ -7512,7 +10722,7 @@
         },
         "datasets": {
           "items": {
-            "$ref": "#/$defs/Mount2"
+            "$ref": "#/$defs/DatasetMount"
           },
           "type": "array"
         },
@@ -7563,7 +10773,7 @@
           "uniqueItems": true
         },
         "identity": {
-          "$ref": "#/$defs/Delivery2"
+          "$ref": "#/$defs/IdentityDelivery"
         },
         "image": {
           "type": "string"
@@ -7576,13 +10786,13 @@
         },
         "kms": {
           "items": {
-            "$ref": "#/$defs/Binding3"
+            "$ref": "#/$defs/KmsBinding"
           },
           "type": "array"
         },
         "ledgers": {
           "items": {
-            "$ref": "#/$defs/Binding"
+            "$ref": "#/$defs/LedgerBinding"
           },
           "type": "array"
         },
@@ -7640,7 +10850,7 @@
         },
         "published_ports": {
           "items": {
-            "$ref": "#/$defs/PublishedPort"
+            "type": "string"
           },
           "type": "array"
         },
@@ -7666,14 +10876,14 @@
           }
         },
         "restart": {
-          "$ref": "#/$defs/Policy"
+          "$ref": "#/$defs/RestartPolicy"
         },
         "runtime": {
           "$ref": "#/$defs/Runtime",
           "default": "firecracker"
         },
         "secrets": {
-          "$ref": "#/$defs/Delivery"
+          "$ref": "#/$defs/SecretsDelivery"
         },
         "sidecars": {
           "items": {
@@ -7760,6 +10970,7 @@
     "RunState": {
       "oneOf": [
         {
+          "additionalProperties": false,
           "properties": {
             "blocked": {
               "anyOf": [
@@ -7786,6 +10997,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "instance": {
               "$ref": "#/$defs/InstanceId"
@@ -7802,6 +11014,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "failed",
@@ -7818,6 +11031,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "cancelled",
@@ -7872,7 +11086,7 @@
     "Saves": {
       "additionalProperties": false,
       "properties": {
-        "due": {
+        "due_at": {
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -7954,12 +11168,106 @@
       ],
       "type": "object"
     },
+    "ScheduleState": {
+      "additionalProperties": false,
+      "properties": {
+        "blocked": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_slot": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "next_slot": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pending": {
+          "type": "boolean"
+        },
+        "skipped": {
+          "default": 0,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "started": {
+          "default": 0,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "last_slot"
+      ],
+      "type": "object"
+    },
+    "ScriptDelivery": {
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "held_until": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "holder": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AttemptId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "after",
+        "held_until"
+      ],
+      "type": "object"
+    },
     "ScriptId": {
       "format": "uuid",
       "type": "string"
     },
-    "SecretBinding": {
-      "type": "string"
+    "SecretsDelivery": {
+      "additionalProperties": false,
+      "properties": {
+        "credentials": {
+          "additionalProperties": {
+            "$ref": "#/$defs/CredentialBinding"
+          },
+          "type": "object"
+        },
+        "environment": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "files": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
     },
     "SegmentReason": {
       "enum": [
@@ -7984,8 +11292,21 @@
         }
       ]
     },
-    "ServicePort": {
-      "type": "string"
+    "Selection": {
+      "additionalProperties": false,
+      "properties": {
+        "revision": {
+          "$ref": "#/$defs/RevisionId"
+        },
+        "run_request": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "revision",
+        "run_request"
+      ],
+      "type": "object"
     },
     "SessionEvent": {
       "oneOf": [
@@ -8182,6 +11503,53 @@
       ],
       "type": "string"
     },
+    "Settings": {
+      "additionalProperties": false,
+      "properties": {
+        "backoff_ms": {
+          "default": 1000,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "concurrency": {
+          "$ref": "#/$defs/Concurrency"
+        },
+        "max_attempts": {
+          "default": 1,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "retry": {
+          "$ref": "#/$defs/Retry",
+          "default": "never"
+        },
+        "schedule": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeout_ms": {
+          "default": null,
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "timezone": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "Sidecar": {
       "additionalProperties": false,
       "properties": {
@@ -8354,384 +11722,141 @@
       ],
       "type": "string"
     },
-    "Spec": {
+    "SnapshotObject": {
       "additionalProperties": false,
       "properties": {
-        "filesystem": {
-          "$ref": "#/$defs/Filesystem",
-          "default": "ext4"
-        },
-        "gid": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "name": {
+        "bucket": {
           "type": "string"
         },
-        "runtime": {
-          "$ref": "#/$defs/Runtime",
-          "default": "firecracker"
+        "etag": {
+          "type": "string"
         },
-        "size_mib": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "uid": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
+        "key": {
+          "type": "string"
         }
       },
       "required": [
-        "name",
-        "size_mib",
-        "uid",
-        "gid"
+        "bucket",
+        "key",
+        "etag"
       ],
       "type": "object"
     },
-    "Spec2": {
+    "SnapshotRef": {
       "additionalProperties": false,
       "properties": {
-        "argv": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "buckets": {
-          "items": {
-            "$ref": "#/$defs/Binding2"
-          },
-          "type": "array"
-        },
-        "bundles": {
-          "items": {
-            "$ref": "#/$defs/Mount"
-          },
-          "type": "array"
-        },
-        "ca": {
-          "items": {
-            "$ref": "#/$defs/Binding4"
-          },
-          "type": "array"
-        },
-        "calls_per_sandbox": {
-          "default": 1,
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "children": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ChildBudget"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "datasets": {
-          "items": {
-            "$ref": "#/$defs/Mount2"
-          },
-          "type": "array"
-        },
-        "durables": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array",
-          "uniqueItems": true
-        },
-        "egress": {
-          "$ref": "#/$defs/EgressPolicy",
-          "default": "none"
-        },
-        "entrypoint": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "environment": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "type": "object"
-        },
-        "events": {
-          "items": {
-            "$ref": "#/$defs/EventKind"
-          },
-          "type": "array",
-          "uniqueItems": true
-        },
-        "exposed_ports": {
-          "items": {
-            "format": "uint16",
-            "maximum": 65535,
-            "minimum": 1,
-            "type": "integer"
-          },
-          "type": "array"
-        },
-        "functions": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array",
-          "uniqueItems": true
-        },
-        "identity": {
-          "$ref": "#/$defs/Delivery2"
-        },
-        "idle_ms": {
-          "default": 60000,
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "image": {
+        "digest": {
           "type": "string"
         },
-        "init": {
-          "items": {
-            "$ref": "#/$defs/InitStep"
-          },
-          "type": "array"
-        },
-        "kms": {
-          "items": {
-            "$ref": "#/$defs/Binding3"
-          },
-          "type": "array"
-        },
-        "ledgers": {
-          "items": {
-            "$ref": "#/$defs/Binding"
-          },
-          "type": "array"
-        },
-        "lifetime_ms": {
+        "epoch": {
           "format": "uint64",
           "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
+          "type": "integer"
         },
-        "liveness": {
+        "holder": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Probe"
+              "$ref": "#/$defs/Writer"
             },
             {
               "type": "null"
             }
           ]
         },
-        "max_age_ms": {
+        "index": {
           "format": "uint64",
           "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "max_parameter_sets": {
-          "default": 8,
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 0,
           "type": "integer"
         },
-        "max_sandboxes": {
-          "default": 32,
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "mounts": {
-          "items": {
-            "$ref": "#/$defs/VolumeMountRequest"
-          },
-          "type": "array"
-        },
-        "name": {
-          "type": "string"
-        },
-        "placement": {
-          "$ref": "#/$defs/Rules"
-        },
-        "pre_stop": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "preemptible": {
+        "objects": {
           "type": "boolean"
         },
-        "priority": {
-          "$ref": "#/$defs/Priority"
-        },
-        "private_network": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Attachment"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "published_ports": {
-          "items": {
-            "$ref": "#/$defs/PublishedPort"
-          },
-          "type": "array"
-        },
-        "pull_policy": {
-          "$ref": "#/$defs/PullPolicy"
-        },
-        "readiness": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Probe"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "resources": {
-          "$ref": "#/$defs/Resources",
-          "default": {
-            "memory_mib": 512,
-            "vcpus": 1,
-            "writable_mib": 2048
-          }
-        },
-        "restart": {
-          "$ref": "#/$defs/Policy"
-        },
-        "retries": {
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "reuse": {
-          "type": "boolean"
-        },
-        "runtime": {
-          "$ref": "#/$defs/Runtime",
-          "default": "firecracker"
-        },
-        "schedule": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Schedule"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "secrets": {
-          "$ref": "#/$defs/Delivery"
-        },
-        "setup_timeout_ms": {
-          "default": 300000,
+        "size_bytes": {
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
-        },
-        "shared": {
-          "type": "boolean"
-        },
-        "sidecars": {
-          "items": {
-            "$ref": "#/$defs/Sidecar"
-          },
-          "type": "array"
-        },
-        "snapshot": {
-          "type": "boolean"
-        },
-        "stop_grace_ms": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "stop_signal": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Signal"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "tags": {
-          "$ref": "#/$defs/Labels"
-        },
-        "target_calls": {
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "timeout_ms": {
-          "default": 300000,
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "user": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "warm": {
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "working_directory": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "workspaces": {
-          "items": {
-            "$ref": "#/$defs/WorkspaceMountRequest"
-          },
-          "type": "array"
         }
       },
       "required": [
-        "name",
-        "image"
+        "index",
+        "size_bytes",
+        "digest",
+        "epoch"
       ],
       "type": "object"
+    },
+    "Source": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "connections_per_replica": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "connections",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "connections_per_replica"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "concurrency_per_replica": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "http",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "concurrency_per_replica"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "capacity_per_replica": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "idle_timeout_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "queue",
+              "type": "string"
+            },
+            "report_ttl_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "capacity_per_replica",
+            "report_ttl_ms",
+            "idle_timeout_ms"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "Standby": {
       "enum": [
@@ -8754,123 +11879,6 @@
       ],
       "type": "string"
     },
-    "State": {
-      "enum": [
-        "active",
-        "removing",
-        "removed"
-      ],
-      "type": "string"
-    },
-    "State2": {
-      "additionalProperties": false,
-      "properties": {
-        "blocked": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "last_slot": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "next_slot": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "pending": {
-          "type": "boolean"
-        },
-        "skipped": {
-          "default": 0,
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "started": {
-          "default": 0,
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "last_slot"
-      ],
-      "type": "object"
-    },
-    "Status": {
-      "additionalProperties": false,
-      "properties": {
-        "failures": {
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "last_result": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/CheckResult"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "ready": {
-          "type": "boolean"
-        },
-        "successes": {
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "ready",
-        "successes",
-        "failures"
-      ],
-      "type": "object"
-    },
-    "Status2": {
-      "additionalProperties": false,
-      "properties": {
-        "attempt": {
-          "$ref": "#/$defs/AttemptId"
-        },
-        "checkpoint": {
-          "$ref": "#/$defs/CheckpointId"
-        },
-        "phase": {
-          "$ref": "#/$defs/Phase2"
-        },
-        "source_attempt": {
-          "$ref": "#/$defs/AttemptId"
-        },
-        "version": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "version",
-        "checkpoint",
-        "source_attempt",
-        "attempt",
-        "phase"
-      ],
-      "type": "object"
-    },
     "StopReason": {
       "enum": [
         "retire",
@@ -8884,7 +11892,7 @@
       "additionalProperties": false,
       "properties": {
         "content": {
-          "$ref": "#/$defs/Content2"
+          "$ref": "#/$defs/FunctionContent"
         },
         "format": {
           "$ref": "#/$defs/Format"
@@ -8899,6 +11907,7 @@
     "StoredOutcome": {
       "oneOf": [
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "returned",
@@ -8915,6 +11924,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "error": {
               "$ref": "#/$defs/Stored"
@@ -8931,6 +11941,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "timed_out",
@@ -8949,6 +11960,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "failed",
@@ -8965,6 +11977,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "cancelled",
@@ -9176,11 +12189,6 @@
     "Suspension": {
       "additionalProperties": false,
       "properties": {
-        "at": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
         "reason": {
           "type": [
             "string",
@@ -9193,6 +12201,11 @@
           },
           "type": "array"
         },
+        "suspended_at": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "until": {
           "format": "uint64",
           "minimum": 0,
@@ -9203,8 +12216,405 @@
         }
       },
       "required": [
-        "at",
+        "suspended_at",
         "stopped"
+      ],
+      "type": "object"
+    },
+    "Tail": {
+      "additionalProperties": false,
+      "properties": {
+        "epoch": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "first": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "holder": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Holder"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "next": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "snapshot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SnapshotRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "first",
+        "next",
+        "epoch"
+      ],
+      "type": "object"
+    },
+    "Tcp": {
+      "additionalProperties": false,
+      "properties": {
+        "activation_timeout_ms": {
+          "default": 60000,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "idle_timeout_ms": {
+          "default": 300000,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_connections": {
+          "default": 1024,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_waiting": {
+          "default": 32,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "Template": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Command"
+          },
+          "type": "object"
+        },
+        "argv": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "buckets": {
+          "items": {
+            "$ref": "#/$defs/BucketBinding"
+          },
+          "type": "array"
+        },
+        "bundles": {
+          "items": {
+            "$ref": "#/$defs/BundleMount"
+          },
+          "type": "array"
+        },
+        "ca": {
+          "items": {
+            "$ref": "#/$defs/CaBinding"
+          },
+          "type": "array"
+        },
+        "children": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChildBudget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "datasets": {
+          "items": {
+            "$ref": "#/$defs/DatasetMount"
+          },
+          "type": "array"
+        },
+        "durables": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "egress": {
+          "$ref": "#/$defs/EgressPolicy",
+          "default": "none"
+        },
+        "entrypoint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "environment": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "events": {
+          "items": {
+            "$ref": "#/$defs/EventKind"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "exposed_ports": {
+          "items": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "functions": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "identity": {
+          "$ref": "#/$defs/IdentityDelivery"
+        },
+        "image": {
+          "type": "string"
+        },
+        "init": {
+          "items": {
+            "$ref": "#/$defs/InitStep"
+          },
+          "type": "array"
+        },
+        "job": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Settings"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/WorkloadKind"
+        },
+        "kms": {
+          "items": {
+            "$ref": "#/$defs/KmsBinding"
+          },
+          "type": "array"
+        },
+        "ledgers": {
+          "items": {
+            "$ref": "#/$defs/LedgerBinding"
+          },
+          "type": "array"
+        },
+        "lifetime_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "liveness": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Probe"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mounts": {
+          "items": {
+            "$ref": "#/$defs/VolumeMountRequest"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "ordering": {
+          "$ref": "#/$defs/Ordering"
+        },
+        "placement": {
+          "$ref": "#/$defs/Rules"
+        },
+        "pre_stop": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "preemptible": {
+          "type": "boolean"
+        },
+        "priority": {
+          "$ref": "#/$defs/Priority"
+        },
+        "private_network": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Attachment"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "published_ports": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "pull_policy": {
+          "$ref": "#/$defs/PullPolicy"
+        },
+        "readiness": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Probe"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resources": {
+          "$ref": "#/$defs/Resources",
+          "default": {
+            "memory_mib": 512,
+            "vcpus": 1,
+            "writable_mib": 2048
+          }
+        },
+        "restart": {
+          "$ref": "#/$defs/RestartPolicy"
+        },
+        "runtime": {
+          "$ref": "#/$defs/Runtime",
+          "default": "firecracker"
+        },
+        "secrets": {
+          "$ref": "#/$defs/SecretsDelivery"
+        },
+        "seed": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sidecars": {
+          "items": {
+            "$ref": "#/$defs/Sidecar"
+          },
+          "type": "array"
+        },
+        "sleep_after_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "standby": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Standby"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "standby_every_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "stop_grace_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "stop_signal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Signal"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tags": {
+          "$ref": "#/$defs/Labels"
+        },
+        "tcp": {
+          "$ref": "#/$defs/Tcp"
+        },
+        "update": {
+          "$ref": "#/$defs/UpdateSettings"
+        },
+        "user": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "volumes": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Claim"
+          },
+          "type": "object"
+        },
+        "working_directory": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspaces": {
+          "items": {
+            "$ref": "#/$defs/WorkspaceMountRequest"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "image"
       ],
       "type": "object"
     },
@@ -9314,13 +12724,9 @@
       "additionalProperties": false,
       "properties": {
         "cost": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Money"
-            },
-            {
-              "type": "null"
-            }
+          "type": [
+            "string",
+            "null"
           ]
         },
         "hour": {
@@ -9355,6 +12761,392 @@
         "milli"
       ],
       "type": "object"
+    },
+    "Trimmed": {
+      "additionalProperties": false,
+      "properties": {
+        "first": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "first"
+      ],
+      "type": "object"
+    },
+    "Uncertainty": {
+      "additionalProperties": false,
+      "properties": {
+        "attempt": {
+          "$ref": "#/$defs/AttemptId"
+        },
+        "loss": {
+          "$ref": "#/$defs/FailureRetirement"
+        }
+      },
+      "required": [
+        "attempt",
+        "loss"
+      ],
+      "type": "object"
+    },
+    "UpdatePhase": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "blocked": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "preparing",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "deadline": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "starting",
+              "type": "string"
+            },
+            "ready_since": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "deadline"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "switching",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "deadline": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "draining",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "deadline"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "retiring",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "aborting",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "succeeded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "failed",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "UpdateSettings": {
+      "additionalProperties": false,
+      "properties": {
+        "auto_revert": {
+          "default": false,
+          "type": "boolean"
+        },
+        "canary": {
+          "default": 0,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "canary_traffic": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "drain_timeout_ms": {
+          "default": 5000,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_parallel": {
+          "default": 1,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "min_healthy_ms": {
+          "default": 0,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "progress_deadline_ms": {
+          "default": 0,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ready_timeout_ms": {
+          "default": 60000,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "strategy": {
+          "$ref": "#/$defs/UpdateStrategy",
+          "default": "rolling"
+        }
+      },
+      "type": "object"
+    },
+    "UpdateState": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "progressing",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "paused",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "succeeded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "failed",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "reverting",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "revision": {
+              "$ref": "#/$defs/RevisionId"
+            }
+          },
+          "required": [
+            "kind",
+            "reason",
+            "revision"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "UpdateStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "deadline": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "promoted": {
+          "type": "boolean"
+        },
+        "reverts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Revert"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "revision": {
+          "$ref": "#/$defs/RevisionId"
+        },
+        "started_at": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/UpdateState"
+        },
+        "template_generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "traffic": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "updated": {
+          "default": 0,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "template_generation",
+        "revision",
+        "started_at",
+        "state"
+      ],
+      "type": "object"
+    },
+    "UpdateStrategy": {
+      "enum": [
+        "rolling",
+        "stop_before_start"
+      ],
+      "type": "string"
     },
     "VolumeId": {
       "format": "uuid",
@@ -9436,99 +13228,43 @@
       ],
       "type": "object"
     },
-    "Waiting": {
-      "oneOf": [
-        {
-          "properties": {
-            "kind": {
-              "const": "history",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
+    "VolumeSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "filesystem": {
+          "$ref": "#/$defs/Filesystem",
+          "default": "ext4"
         },
-        {
-          "properties": {
-            "kind": {
-              "const": "termination",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
+        "gid": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
         },
-        {
-          "properties": {
-            "kind": {
-              "const": "capacity",
-              "type": "string"
-            },
-            "reason": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "reason"
-          ],
-          "type": "object"
+        "name": {
+          "type": "string"
+        },
+        "runtime": {
+          "$ref": "#/$defs/Runtime",
+          "default": "firecracker"
+        },
+        "size_mib": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "uid": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
         }
-      ]
-    },
-    "Waiting2": {
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "sleep",
-              "type": "string"
-            },
-            "name": {
-              "type": "string"
-            },
-            "until": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            }
-          },
-          "required": [
-            "kind",
-            "name",
-            "until"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "message",
-              "type": "string"
-            },
-            "name": {
-              "type": "string"
-            },
-            "until": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            }
-          },
-          "required": [
-            "kind",
-            "name",
-            "until"
-          ],
-          "type": "object"
-        }
-      ]
+      },
+      "required": [
+        "name",
+        "size_mib",
+        "uid",
+        "gid"
+      ],
+      "type": "object"
     },
     "Whoami": {
       "additionalProperties": false,
@@ -9665,8 +13401,278 @@
       ],
       "type": "object"
     },
+    "Workload": {
+      "additionalProperties": false,
+      "properties": {
+        "created_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Principal"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "desired_replicas": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "disruption": {
+          "$ref": "#/$defs/Disruption"
+        },
+        "failover": {
+          "$ref": "#/$defs/FailoverPolicy"
+        },
+        "generation": {
+          "default": 1,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "healthy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RevisionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/WorkloadId"
+        },
+        "job": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobRunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "remove_volumes": {
+          "type": "boolean"
+        },
+        "replicas": {
+          "items": {
+            "$ref": "#/$defs/Replica"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "$ref": "#/$defs/RevisionId"
+        },
+        "schedule": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScheduleState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "script_host": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostSettings"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/Lifecycle"
+        },
+        "system": {
+          "type": "boolean"
+        },
+        "template_generation": {
+          "default": 1,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "update": {
+          "$ref": "#/$defs/UpdateSettings",
+          "default": {
+            "auto_revert": false,
+            "canary": 0,
+            "drain_timeout_ms": 5000,
+            "max_parallel": 1,
+            "min_healthy_ms": 0,
+            "progress_deadline_ms": 0,
+            "ready_timeout_ms": 60000,
+            "strategy": "rolling"
+          }
+        },
+        "update_status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UpdateStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "replicas",
+        "desired_replicas",
+        "id",
+        "project",
+        "name",
+        "revision",
+        "state"
+      ],
+      "type": "object"
+    },
     "WorkloadId": {
       "format": "uuid",
+      "type": "string"
+    },
+    "WorkloadKind": {
+      "enum": [
+        "service",
+        "job",
+        "system"
+      ],
+      "type": "string"
+    },
+    "WorkloadState": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "pending",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "instance": {
+              "$ref": "#/$defs/InstanceId"
+            },
+            "kind": {
+              "const": "bound",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "instance"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "failed",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "drain_timeout_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "retiring",
+              "type": "string"
+            },
+            "phase": {
+              "$ref": "#/$defs/RetirementPhase"
+            },
+            "remove": {
+              "$ref": "#/$defs/RequestId"
+            },
+            "stop": {
+              "$ref": "#/$defs/RequestId"
+            }
+          },
+          "required": [
+            "kind",
+            "stop",
+            "remove",
+            "drain_timeout_ms",
+            "phase"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "deleting",
+              "type": "string"
+            },
+            "remove": {
+              "$ref": "#/$defs/RequestId"
+            },
+            "stop": {
+              "$ref": "#/$defs/RequestId"
+            }
+          },
+          "required": [
+            "kind",
+            "stop",
+            "remove"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "removed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "WorkspaceAccess": {
+      "enum": [
+        "read_only",
+        "read_write"
+      ],
       "type": "string"
     },
     "WorkspaceAttachmentId": {
@@ -9685,7 +13691,7 @@
       "additionalProperties": false,
       "properties": {
         "access": {
-          "$ref": "#/$defs/Access"
+          "$ref": "#/$defs/WorkspaceAccess"
         },
         "target": {
           "type": "string"
@@ -9705,7 +13711,7 @@
       "additionalProperties": false,
       "properties": {
         "access": {
-          "$ref": "#/$defs/Access",
+          "$ref": "#/$defs/WorkspaceAccess",
           "default": "read_only"
         },
         "target": {
@@ -9720,6 +13726,44 @@
         "target"
       ],
       "type": "object"
+    },
+    "Writer": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "operator",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "attempt": {
+              "$ref": "#/$defs/AttemptId"
+            },
+            "instance": {
+              "$ref": "#/$defs/InstanceId"
+            },
+            "kind": {
+              "const": "attempt",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "instance",
+            "attempt"
+          ],
+          "type": "object"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema"

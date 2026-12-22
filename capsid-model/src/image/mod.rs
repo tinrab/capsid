@@ -295,9 +295,9 @@ named_enum! {
     }
 }
 
+// no-slop-allow: require-deny-unknown-fields -- `#[serde(flatten)]` embeds it in the answer that names a host
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
 pub struct CatalogEntry {
     // The project that holds the name.
     pub project: ProjectId,

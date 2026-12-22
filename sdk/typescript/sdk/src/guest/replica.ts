@@ -258,7 +258,7 @@ export class Replica {
   }
 
   private vacant(tail: Tail): boolean {
-    const holder = tail.holder;
+    const holder = tail.holder ?? undefined;
     if (holder === undefined || holder.state === 'stopped') {
       return true;
     }
@@ -278,7 +278,7 @@ export class Replica {
 
   async currentHolder(): Promise<Holder | undefined> {
     try {
-      return (await this.ledger.tail()).holder;
+      return (await this.ledger.tail()).holder ?? undefined;
     } catch {
       return undefined;
     }
@@ -289,7 +289,7 @@ export class Replica {
       return;
     }
     const tail = await this.ledger.tail({ linearizable: true });
-    if (tail.epoch !== this.ledger.epoch || !this.mine(tail.holder)) {
+    if (tail.epoch !== this.ledger.epoch || !this.mine(tail.holder ?? undefined)) {
       this.ledger.epoch = undefined;
     }
   }

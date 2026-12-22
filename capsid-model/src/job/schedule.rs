@@ -21,6 +21,7 @@ named_enum! {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "ScheduleState"))]
 #[serde(deny_unknown_fields)]
 pub struct State {
     pub last_slot: UnixMillis,

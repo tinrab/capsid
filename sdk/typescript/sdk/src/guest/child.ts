@@ -1,4 +1,5 @@
 import { Internal, NotFound } from '../errors.ts';
+import type { ChildInspection, ChildLogs, CommandStatus } from '../generated/api.ts';
 import { segment } from '../route.ts';
 import { milliseconds } from '../time.ts';
 import type { Request, Transport } from '../transport.ts';
@@ -49,7 +50,7 @@ export class Child {
 
   // The child's inspection; for a job, waits up to `wait` seconds for its
   // result.
-  inspect(options: { wait?: number } = {}): Promise<Record<string, unknown>> {
+  inspect(options: { wait?: number } = {}): Promise<ChildInspection> {
     return this.call('GET', '', { query: { wait_ms: milliseconds(options.wait) } });
   }
 
@@ -58,7 +59,7 @@ export class Child {
   async logs(
     options: { replica?: number; attempt?: string; offset?: number; wait?: number } = {},
   ): Promise<{ text: string; next: number }> {
-    const page = await this.call<{ text: string; next_offset: number }>('GET', '/logs', {
+    const page = await this.call<ChildLogs>('GET', '/logs', {
       query: {
         replica: options.replica ?? 0,
         offset: options.offset ?? 0,
@@ -86,7 +87,7 @@ export class Child {
   exec(
     argv: string[],
     options: { replica?: number; wait?: number } & Retried = {},
-  ): Promise<Record<string, unknown>> {
+  ): Promise<CommandStatus> {
     return this.call('POST', '/exec', {
       query: { wait_ms: milliseconds(options.wait ?? MAX_WAIT) },
       body: { argv, replica: options.replica ?? 0 },
@@ -95,11 +96,10 @@ export class Child {
   }
 
   // Waits for a job child's final result and returns its inspection.
-  async wait(): Promise<Record<string, unknown>> {
+  async wait(): Promise<ChildInspection> {
     while (true) {
       const child = await this.inspect({ wait: MAX_WAIT });
-      const job = child.job as { state?: { kind?: string } } | undefined;
-      if (job?.state?.kind === 'finished') {
+      if (child.job?.state.kind === 'finished') {
         return child;
       }
     }

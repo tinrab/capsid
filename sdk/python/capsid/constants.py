@@ -1,7 +1,7 @@
 # Written by `cargo xtask api-schema` from the model; don't edit by hand.
 
 API_VERSION = 2
-GUEST_PROTOCOL_VERSION = 12
+GUEST_PROTOCOL_VERSION = 13
 EXEC_PROTOCOL = "capsid-exec-v1"
 VERSION_HEADER = "x-capsid-api"
 PROJECT_HEADER = "x-capsid-project"

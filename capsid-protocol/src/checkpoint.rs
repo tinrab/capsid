@@ -51,6 +51,7 @@ pub enum Action {
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    #[cfg_attr(feature = "schema", schemars(rename = "CheckpointPhase"))]
     pub enum Phase {
         Preparing = "preparing",
         Quiesced = "quiesced",
@@ -61,6 +62,7 @@ named_enum! {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "CheckpointStatus"))]
 #[serde(deny_unknown_fields)]
 pub struct Status {
     pub version: u32,

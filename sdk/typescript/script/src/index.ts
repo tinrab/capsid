@@ -2,6 +2,10 @@
 // host's runtime gives them. A script imports only types from here, so its
 // bundle carries nothing of this package.
 
+import type { Appended, SnapshotObject, SnapshotRef, Tail, Writer } from './generated/api.ts';
+
+export type { Appended, SnapshotObject, SnapshotRef, Tail as LedgerTail, Writer };
+
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
 export interface ExecutionContext {
@@ -155,9 +159,6 @@ export interface KmsKey {
   publicKey(): Promise<{ publicKey: string; version: number }>;
 }
 
-// Who wrote an entry: the operator, or an attempt of a sandbox.
-export type Writer = { kind: 'operator' } | { kind: 'attempt'; instance: string; attempt: string };
-
 export interface LedgerEntry {
   index: number;
   generation: number;
@@ -170,43 +171,12 @@ export interface LedgerEntry {
   data: Uint8Array;
 }
 
-export interface SnapshotRef {
-  index: number;
-  size_bytes: number;
-  digest: string;
-  epoch: number;
-  holder?: Writer;
-  objects?: boolean;
-}
-
-// A bucket object a snapshot names, at the ETag it had.
-export interface SnapshotObject {
-  bucket: string;
-  key: string;
-  etag: string;
-}
-
 export interface LedgerPage {
   next: number;
   tail: number;
   // Set when the read started below the trim point.
   snapshot: SnapshotRef | null;
   entries: LedgerEntry[];
-}
-
-export interface Appended {
-  start: number;
-  end: number;
-  tail: number;
-  epoch: number;
-}
-
-export interface LedgerTail {
-  first: number;
-  next: number;
-  epoch: number;
-  holder?: { writer: Writer; state: 'running' | 'stopped' | 'unknown' };
-  snapshot?: SnapshotRef;
 }
 
 // A ledger that `[ledgers]` binds. The binding keeps no epoch, since every
@@ -219,7 +189,7 @@ export interface Ledger {
   ): Promise<Appended>;
   read(options?: { from?: number; limit?: number; wait?: number }): Promise<LedgerPage>;
   follow(options?: { from?: number }): AsyncIterable<LedgerEntry | { snapshot: SnapshotRef }>;
-  tail(options?: { linearizable?: boolean }): Promise<LedgerTail>;
+  tail(options?: { linearizable?: boolean }): Promise<Tail>;
   claim(options?: {
     expectNext?: number;
     requestId?: string;

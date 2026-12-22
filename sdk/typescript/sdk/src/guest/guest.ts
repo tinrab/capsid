@@ -1,7 +1,16 @@
 import { existsSync } from 'node:fs';
 
 import { NotFound } from '../errors.ts';
-import type { Event, EventKind, Handover } from '../generated/api.ts';
+import type {
+  Broker,
+  Certificate,
+  ChildInspection,
+  Event,
+  EventKind,
+  GuestIdentity,
+  Handover,
+  LifecycleEvent,
+} from '../generated/api.ts';
 import { GUEST_SOCKET } from '../generated/constants.ts';
 import { segment } from '../route.ts';
 import { milliseconds } from '../time.ts';
@@ -50,7 +59,7 @@ export class Guest {
   }
 
   // This sandbox's identity: instance, attempt, workload, replica, and grants.
-  identity(): Promise<Record<string, unknown>> {
+  identity(): Promise<GuestIdentity> {
     return this.transport.call('GET', '/self');
   }
 
@@ -65,7 +74,7 @@ export class Guest {
 
   // An X.509 certificate of this attempt's SPIFFE ID, with its key and the CA
   // certificates that verify it, in PEM.
-  certificate(): Promise<Record<string, unknown>> {
+  certificate(): Promise<Certificate> {
     return this.transport.call('POST', '/identity/certificate', { body: {} });
   }
 
@@ -74,9 +83,8 @@ export class Guest {
     await this.transport.call('POST', '/result', { raw: Buffer.from(data) });
   }
 
-  // The broker routes of this sandbox: `name`, `url`, `methods`, `paths`, and
-  // `remaining`.
-  brokers(): Promise<Record<string, unknown>[]> {
+  // The broker routes of this sandbox, with what each may still use.
+  brokers(): Promise<Broker[]> {
     return this.transport.call('GET', '/brokers');
   }
 
@@ -86,7 +94,7 @@ export class Guest {
     if (found === undefined) {
       throw new NotFound(`no broker route ${name}`);
     }
-    return String(found.url);
+    return found.url;
   }
 
   private async *pages<T>(route: string, query: Query, after?: number): AsyncGenerator<T> {
@@ -116,9 +124,7 @@ export class Guest {
 
   // This sandbox's own lifecycle events, such as `sleeping`, `woke`, and
   // `forked`, forever.
-  lifecycle(
-    options: { after?: number; wait?: number } = {},
-  ): AsyncGenerator<Record<string, unknown>> {
+  lifecycle(options: { after?: number; wait?: number } = {}): AsyncGenerator<LifecycleEvent> {
     return this.pages(
       '/self/events',
       { wait_ms: milliseconds(options.wait ?? MAX_WAIT) },
@@ -179,7 +185,7 @@ export class Guest {
   }
 
   // Inspections of this sandbox's current children.
-  children(): Promise<Record<string, unknown>[]> {
+  children(): Promise<ChildInspection[]> {
     return this.transport.call('GET', '/children');
   }
 

@@ -226,6 +226,7 @@ impl fmt::Display for Measure {
 // `cost=500/month`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "QuotaBudget"))]
 #[serde(deny_unknown_fields)]
 pub struct Budget {
     pub measure: Measure,

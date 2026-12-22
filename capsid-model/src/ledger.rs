@@ -97,6 +97,7 @@ impl Target {
 named_enum! {
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    #[cfg_attr(feature = "schema", schemars(rename = "LedgerAccess"))]
     pub enum Access {
         Read = "read",
         #[default]
@@ -106,6 +107,7 @@ named_enum! {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "LedgerBinding"))]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
     pub name: Name,
@@ -407,6 +409,7 @@ impl Writer {
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    #[cfg_attr(feature = "schema", schemars(rename = "LedgerEntryKind"))]
     pub enum EntryKind {
         Data = "data",
         Claim = "claim",

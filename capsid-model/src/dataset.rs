@@ -366,6 +366,7 @@ pub struct Pinned {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "DatasetContent"))]
 #[serde(deny_unknown_fields)]
 pub struct Content {
     pub number: u32,
@@ -379,6 +380,7 @@ pub struct Content {
 // `:rw` after the target makes a version writable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "DatasetMount"))]
 #[serde(deny_unknown_fields)]
 pub struct Mount {
     pub dataset: Name,

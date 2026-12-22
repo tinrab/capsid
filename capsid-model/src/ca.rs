@@ -75,6 +75,7 @@ impl Kind {
 named_enum! {
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    #[cfg_attr(feature = "schema", schemars(rename = "CaAccess"))]
     pub enum Access {
         // Only the bundle of roots, to verify what the authority issued.
         Trust = "trust",
@@ -86,6 +87,7 @@ named_enum! {
 // An authority that an instance's launch or a script may use.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "CaBinding"))]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
     pub name: Name,
