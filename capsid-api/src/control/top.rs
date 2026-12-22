@@ -37,7 +37,7 @@ impl Request for Get {
 
         let mut groups = context
             .store
-            .resident_groups(&gpus, Instant::now(), context.wall)?;
+            .resident_groups(&gpus, context.wall, Instant::now())?;
         let mut held: BTreeMap<NodeId, Held> = BTreeMap::new();
         for group in &groups {
             for (node, part) in &group.workers {

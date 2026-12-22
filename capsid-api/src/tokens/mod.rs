@@ -267,7 +267,7 @@ impl Request for AuthorizeSsh {
         }
 
         let authority = store
-            .find_ssh_authority(&self.signing_key, now)?
+            .get_ssh_authority(&self.signing_key, now)?
             .ok_or_else(|| {
                 Error::unauthenticated("no SSH authority of the cluster signed the certificate")
             })?;

@@ -104,6 +104,7 @@ pub use scripts::{HostChange, ScriptSource};
 pub use sleep::Wake;
 pub use ssh_gateway::GatewayKey;
 pub use volumes::{ClaimedVolume, VolumeInput, VolumeReferences};
+pub use waiting::GpuWait;
 pub use workloads::{ActionRun, claims::ClaimVolumes};
 pub use workspaces::GrantReport;
 

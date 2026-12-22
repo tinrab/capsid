@@ -41,8 +41,17 @@ const AGING_MS: u64 = 30 * SECOND_MS;
 // After this long, batch work counts as urgent.
 const PATIENCE_MS: u64 = 10 * MINUTE_MS;
 
-const PENDING_RUN: &str =
+const PENDING_RUN_EXISTS: &str =
     "SELECT EXISTS(SELECT 1 FROM run_intents WHERE request = ?1 AND name IS NOT NULL)";
+
+// Requests that wait for GPUs of one kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpuWait {
+    pub requests: u64,
+
+    // When the first of them came.
+    pub since: UnixMillis,
+}
 
 // What a request would start, and how much it matters.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -440,7 +449,7 @@ pub(crate) fn purpose(
     }
 
     Ok(
-        records::exists(connection, PENDING_RUN, [request])?.then(|| Purpose {
+        records::exists(connection, PENDING_RUN_EXISTS, [request])?.then(|| Purpose {
             kind: Kind::Run,
             name: name.to_string(),
             class: Class::Urgent,
@@ -467,17 +476,19 @@ fn short(connection: &Connection, workload: &Workload) -> Result<bool> {
 }
 
 impl ControllerStore {
-    // How many wait for each kind of GPU that they ask for, and since when the
-    // first of them does.
-    pub fn gpu_waits(&self, now: UnixMillis) -> BTreeMap<String, (u64, UnixMillis)> {
+    // The requests that wait for each kind of GPU that they ask for.
+    pub fn gpu_waits(&self, now: UnixMillis) -> BTreeMap<String, GpuWait> {
         let mut waits = BTreeMap::new();
         for (_, entry) in self.waiting.ranked(&self.waiting.shares, now) {
             let Some(gpu) = &entry.demand.resources.gpu else {
                 continue;
             };
-            let (count, since) = waits.entry(gpu.wanted()).or_insert((0, entry.since));
-            *count += 1;
-            *since = (*since).min(entry.since);
+            let wait = waits.entry(gpu.wanted()).or_insert(GpuWait {
+                requests: 0,
+                since: entry.since,
+            });
+            wait.requests += 1;
+            wait.since = wait.since.min(entry.since);
         }
         waits
     }

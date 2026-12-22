@@ -15,16 +15,16 @@ use uuid::Uuid;
 
 use crate::controller::ControllerStore;
 
-const KEY: &str = "SELECT key, public_key, envelope FROM ssh_gateway_keys WHERE role = ?1";
+const GET_KEY: &str = "SELECT key, public_key, envelope FROM ssh_gateway_keys WHERE role = ?1";
 
-const PUBLIC_KEY: &str = "SELECT public_key FROM ssh_gateway_keys WHERE role = ?1";
+const GET_PUBLIC_KEY: &str = "SELECT public_key FROM ssh_gateway_keys WHERE role = ?1";
 
-const HAS_KEY: &str = "SELECT EXISTS(SELECT 1 FROM ssh_gateway_keys WHERE role = ?1)";
+const KEY_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM ssh_gateway_keys WHERE role = ?1)";
 
-const PUT_KEY: &str =
+const INSERT_KEY: &str =
     "INSERT INTO ssh_gateway_keys (role, key, public_key, envelope) VALUES (?1, ?2, ?3, ?4)";
 
-const AUTHORITIES: &str = "SELECT record FROM authorities ORDER BY id";
+const LIST_AUTHORITIES: &str = "SELECT record FROM authorities ORDER BY id";
 
 // The keys of the SSH gateway: the host key every controller presents, and
 // the authority key that certifies people's sessions.
@@ -73,7 +73,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let mut made = false;
         for &role in Role::ALL {
-            if records::exists(&tx, HAS_KEY, [role.as_str()])? {
+            if records::exists(&tx, KEY_EXISTS, [role.as_str()])? {
                 continue;
             }
 
@@ -82,7 +82,7 @@ impl ControllerStore {
             let envelope = root.seal(role.context(authority, id)?, &key.key)?;
             records::execute(
                 &tx,
-                PUT_KEY,
+                INSERT_KEY,
                 params![
                     role.as_str(),
                     id.to_string(),
@@ -104,12 +104,6 @@ impl ControllerStore {
     // `None` until the leader has made it.
     pub fn ssh_host_key(&self, keyring: &Keyring) -> Result<Option<GatewayKey>> {
         self.gateway_key(keyring, Role::Host)
-    }
-
-    // The key of the authority that certifies sessions, as an OpenSSH public
-    // key line.
-    pub fn sign_in_ssh_public_key(&self) -> Result<Option<String>> {
-        self.gateway_public_key(Role::SignIn)
     }
 
     // Whether `signing_key`, an OpenSSH public key line, is the sign-in
@@ -152,11 +146,11 @@ impl ControllerStore {
     }
 
     fn gateway_public_key(&self, role: Role) -> Result<Option<String>> {
-        records::value(&self.connection, PUBLIC_KEY, [role.as_str()])
+        records::value(&self.connection, GET_PUBLIC_KEY, [role.as_str()])
     }
 
     fn gateway_key(&self, keyring: &Keyring, role: Role) -> Result<Option<GatewayKey>> {
-        let stored = records::row(&self.connection, KEY, [role.as_str()], |row| {
+        let stored = records::row(&self.connection, GET_KEY, [role.as_str()], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -181,7 +175,7 @@ impl ControllerStore {
 
     // The SSH authority, in any project, of which a root still trusted at
     // `now` has `signing_key`, an OpenSSH public key line.
-    pub fn find_ssh_authority(
+    pub fn get_ssh_authority(
         &self,
         signing_key: &str,
         now: UnixMillis,
@@ -189,7 +183,7 @@ impl ControllerStore {
         let Some(wanted) = key_of(signing_key) else {
             return Ok(None);
         };
-        let authorities: Vec<Authority> = records::list(&self.connection, AUTHORITIES, [])?;
+        let authorities: Vec<Authority> = records::list(&self.connection, LIST_AUTHORITIES, [])?;
         Ok(authorities.into_iter().find(|authority| {
             authority.kind == Kind::Ssh
                 && authority

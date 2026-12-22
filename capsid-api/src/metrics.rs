@@ -508,8 +508,12 @@ fn render_cluster(
         "gauge",
         "Instances that wait for a worker, by the kinds of GPU they ask for.",
     );
-    for (kinds, (count, _)) in &gauges.gpu_waits {
-        text.sample("capsid_gpu_waiting", &vec![("kinds", kinds.clone())], count);
+    for (kinds, wait) in &gauges.gpu_waits {
+        text.sample(
+            "capsid_gpu_waiting",
+            &vec![("kinds", kinds.clone())],
+            wait.requests,
+        );
     }
 
     text.family(
@@ -517,11 +521,11 @@ fn render_cluster(
         "gauge",
         "How long the first of them has waited.",
     );
-    for (kinds, (_, since)) in &gauges.gpu_waits {
+    for (kinds, wait) in &gauges.gpu_waits {
         text.sample(
             "capsid_gpu_oldest_wait_seconds",
             &vec![("kinds", kinds.clone())],
-            now.duration_since(*since).as_secs(),
+            now.duration_since(wait.since).as_secs(),
         );
     }
 
@@ -578,6 +582,7 @@ mod tests {
     use std::time::Duration;
 
     use capsid_model::{testing, usage::Meter};
+    use capsid_store::GpuWait;
 
     use super::*;
 
@@ -636,7 +641,14 @@ mod tests {
             workers: [(NodeId::new(), true)].into(),
             addresses: Vec::new(),
             gpus: vec![(NodeId::new(), gpu)],
-            gpu_waits: [("any".to_owned(), (4, UnixMillis::from_secs(5)))].into(),
+            gpu_waits: [(
+                "any".to_owned(),
+                GpuWait {
+                    requests: 4,
+                    since: UnixMillis::from_secs(5),
+                },
+            )]
+            .into(),
         };
         let requests = BTreeMap::from([((route::INSTANCES.to_owned(), 200), 3)]);
         let (mut text, now) = (Text::default(), UnixMillis::from_secs(25));

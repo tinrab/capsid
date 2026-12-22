@@ -1,19 +1,8 @@
 use capsid_core::{Category, testing::Result};
-use capsid_model::{access::Principal, project::CreateRequest};
+use capsid_model::access::Principal;
 
 use super::*;
 use crate::{scope::Scope, testing};
-
-fn team(store: &mut ControllerStore) -> Result<ProjectId> {
-    let request = CreateRequest {
-        request_id: RequestId::new(),
-        path: "team".into(),
-        kind: None,
-        profile: None,
-        labels: Default::default(),
-    };
-    Ok(store.create_project(&request, UnixMillis::from_ms(0))?.id)
-}
 
 fn token(project: Option<ProjectId>, name: &str, expires_at: u64) -> Token {
     Token {
@@ -31,7 +20,7 @@ fn token(project: Option<ProjectId>, name: &str, expires_at: u64) -> Token {
 #[test]
 fn test_a_token_authenticates_only_with_its_digest_until_expiry_or_revocation() -> Result {
     let mut store = testing::store()?;
-    let project = team(&mut store)?;
+    let project = testing::project(&mut store, "team")?;
     let issued = token(Some(project), "ci", 1000);
     store.create_token(RequestId::new(), &issued, "aa", None)?;
     let now = UnixMillis::from_ms(10);

@@ -14,7 +14,7 @@ use crate::{
     scope::{Scope, in_scope},
 };
 
-const DIGEST: &str = "SELECT secret_sha256, record FROM api_tokens WHERE id = ?1";
+const GET_DIGEST: &str = "SELECT secret_sha256, record FROM api_tokens WHERE id = ?1";
 
 // A cluster token has no project, so only a request across every project
 // sees it.
@@ -38,10 +38,10 @@ const INSERT_TOKEN: &str =
 
 const UPDATE_TOKEN: &str = "UPDATE api_tokens SET record = ?2 WHERE id = ?1";
 
-const DELETE_PROJECT: &str = "DELETE FROM api_tokens WHERE project = ?1";
+const DELETE_PROJECT_TOKENS: &str = "DELETE FROM api_tokens WHERE project = ?1";
 
 pub(crate) fn remove_project_tokens(connection: &Connection, project: ProjectId) -> Result<()> {
-    records::execute(connection, DELETE_PROJECT, [project])?;
+    records::execute(connection, DELETE_PROJECT_TOKENS, [project])?;
     Ok(())
 }
 
@@ -98,7 +98,14 @@ impl ControllerStore {
             access::put(&tx, relationship, token.created_at)?;
         }
 
-        receipts::insert(&tx, self.scope, RequestKind::Token, request, &token.id)?;
+        receipts::insert(
+            &tx,
+            self.scope,
+            RequestKind::Token,
+            request,
+            &token.id,
+            token.created_at,
+        )?;
         tx.commit()
     }
 
@@ -109,9 +116,10 @@ impl ControllerStore {
         secret_sha256: &str,
         now: UnixMillis,
     ) -> Result<Option<Token>> {
-        let row: Option<(String, String)> = records::row(&self.connection, DIGEST, [id], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })?;
+        let row: Option<(String, String)> =
+            records::row(&self.connection, GET_DIGEST, [id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
         let Some((digest, record)) = row else {
             return Ok(None);
         };

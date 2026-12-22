@@ -70,7 +70,7 @@ fn test_sandboxes_count_for_what_they_belong_to() -> Result {
             memory_mib: 4096,
         },
     )]);
-    let groups = store.resident_groups(&gpus, now, UnixMillis::now())?;
+    let groups = store.resident_groups(&gpus, UnixMillis::now(), now)?;
     let held: u32 = groups.iter().map(|group| group.held().gpus.count).sum();
     assert_eq!(held, 2);
     let seen: Vec<_> = groups

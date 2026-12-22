@@ -269,7 +269,7 @@ impl ControllerStore {
         if !current {
             if session.revoked_at.is_none() {
                 session.revoked_at = Some(now);
-                sessions::put(&tx, &session, None)?;
+                sessions::update_session(&tx, &session, None)?;
             }
 
             tx.commit()?;
@@ -285,7 +285,7 @@ impl ControllerStore {
         }
 
         session.access_expires_at = Some(rotation.access_expires_at.min(session.expires_at));
-        sessions::put(&tx, &session, Some(rotation.secret_sha256))?;
+        sessions::update_session(&tx, &session, Some(rotation.secret_sha256))?;
         records::execute(&tx, RETIRE_REFRESH_TOKENS, [id])?;
         add_refresh(&tx, id, rotation.refresh_sha256)?;
         tx.commit()?;

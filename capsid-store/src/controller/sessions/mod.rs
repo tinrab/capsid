@@ -11,23 +11,23 @@ use crate::{
     scope::in_scope,
 };
 
-const INSERT: &str = "
+const INSERT_SESSION: &str = "
     INSERT INTO sessions (id, provider, project, person, secret_sha256, expires_at, record)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
 
-const DIGEST: &str = "SELECT secret_sha256, record FROM sessions WHERE id = ?1";
+const GET_DIGEST: &str = "SELECT secret_sha256, record FROM sessions WHERE id = ?1";
 
-const BY_ID: &str = "SELECT record FROM sessions WHERE id = ?1";
+const GET_SESSION: &str = "SELECT record FROM sessions WHERE id = ?1";
 
-const UPDATE: &str =
+const UPDATE_SESSION: &str =
     "UPDATE sessions SET record = ?2, secret_sha256 = IFNULL(?3, secret_sha256) WHERE id = ?1";
 
 // A person's sessions, the oldest first.
-const OF_PERSON: &str = "
+const LIST_PERSON_SESSIONS: &str = "
     SELECT record FROM sessions WHERE provider = ?1 AND person = ?2
     ORDER BY json_extract(record, '$.created_at'), id";
 
-const LIST: &str = concat!(
+const LIST_SESSIONS: &str = concat!(
     "
     SELECT record FROM sessions
     WHERE ",
@@ -36,34 +36,38 @@ const LIST: &str = concat!(
     ORDER BY json_extract(record, '$.created_at') DESC, id"
 );
 
-const PRUNE: &str = "DELETE FROM sessions WHERE expires_at <= ?1";
+const DELETE_EXPIRED_SESSIONS: &str = "DELETE FROM sessions WHERE expires_at <= ?1";
 
-const REMOVE_PROVIDER: &str = "DELETE FROM sessions WHERE provider = ?1";
+const DELETE_PROVIDER_SESSIONS: &str = "DELETE FROM sessions WHERE provider = ?1";
 
 // The refresh tokens of sessions that are gone.
-const PRUNE_REFRESH: &str =
+const DELETE_ORPHANED_REFRESH_TOKENS: &str =
     "DELETE FROM oauth_refresh_tokens WHERE session NOT IN (SELECT id FROM sessions)";
 
 pub(crate) fn remove_provider(connection: &Connection, provider: OidcId) -> Result<()> {
-    records::execute(connection, REMOVE_PROVIDER, [provider])?;
-    records::execute(connection, PRUNE_REFRESH, [])?;
+    records::execute(connection, DELETE_PROVIDER_SESSIONS, [provider])?;
+    records::execute(connection, DELETE_ORPHANED_REFRESH_TOKENS, [])?;
     Ok(())
 }
 
 pub(crate) fn get(connection: &Connection, id: SessionId) -> Result<Option<Session>> {
-    records::get(connection, BY_ID, [id])
+    records::get(connection, GET_SESSION, [id])
+}
+
+pub(crate) fn find(connection: &Connection, id: SessionId) -> Result<Session> {
+    get(connection, id)?.ok_or_else(|| StoreError::missing(Resource::Session, id))
 }
 
 // Writes a session's record, and with `secret_sha256` the digest of its new
 // bearer.
-pub(crate) fn put(
+pub(crate) fn update_session(
     connection: &Connection,
     session: &Session,
     secret_sha256: Option<&str>,
 ) -> Result<()> {
     records::update(
         connection,
-        UPDATE,
+        UPDATE_SESSION,
         params![session.id, records::encode(session)?, secret_sha256],
         Resource::Session,
         session.id,
@@ -82,11 +86,11 @@ impl ControllerStore {
     ) -> Result<Vec<Session>> {
         let now = session.created_at;
         let tx = self.connection.write()?;
-        records::execute(&tx, PRUNE, [now])?;
-        records::execute(&tx, PRUNE_REFRESH, [])?;
+        records::execute(&tx, DELETE_EXPIRED_SESSIONS, [now])?;
+        records::execute(&tx, DELETE_ORPHANED_REFRESH_TOKENS, [])?;
         records::execute(
             &tx,
-            INSERT,
+            INSERT_SESSION,
             params![
                 session.id,
                 session.provider,
@@ -101,15 +105,18 @@ impl ControllerStore {
             oauth::add_refresh(&tx, session.id, refresh)?;
         }
 
-        let live: Vec<Session> =
-            records::list(&tx, OF_PERSON, params![session.provider, session.person])?
-                .into_iter()
-                .filter(|old: &Session| old.usable(now))
-                .collect();
+        let live: Vec<Session> = records::list(
+            &tx,
+            LIST_PERSON_SESSIONS,
+            params![session.provider, session.person],
+        )?
+        .into_iter()
+        .filter(|old: &Session| old.usable(now))
+        .collect();
         let mut revoked = Vec::new();
         for mut old in live.into_iter().rev().skip(MAX_SESSIONS_PER_PERSON) {
             old.revoked_at = Some(now);
-            put(&tx, &old, None)?;
+            update_session(&tx, &old, None)?;
             revoked.push(old);
         }
 
@@ -125,9 +132,10 @@ impl ControllerStore {
         secret_sha256: &str,
         now: UnixMillis,
     ) -> Result<Option<Session>> {
-        let row: Option<(String, String)> = records::row(&self.connection, DIGEST, [id], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })?;
+        let row: Option<(String, String)> =
+            records::row(&self.connection, GET_DIGEST, [id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
         let Some((digest, record)) = row else {
             return Ok(None);
         };
@@ -147,24 +155,27 @@ impl ControllerStore {
     // The sessions of the projects in scope, with the cluster providers'
     // for `Scope::All`, the newest first.
     pub fn list_sessions(&self) -> Result<Vec<Session>> {
-        records::list(&self.connection, LIST, [self.scope.glob()])
+        records::list(&self.connection, LIST_SESSIONS, [self.scope.glob()])
     }
 
     pub fn person_sessions(&self, provider: OidcId, person: &str) -> Result<Vec<Session>> {
-        records::list(&self.connection, OF_PERSON, params![provider, person])
+        records::list(
+            &self.connection,
+            LIST_PERSON_SESSIONS,
+            params![provider, person],
+        )
     }
 
     pub fn find_session(&self, id: SessionId) -> Result<Session> {
-        get(&self.connection, id)?.ok_or_else(|| StoreError::missing(Resource::Session, id))
+        find(&self.connection, id)
     }
 
     pub fn revoke_session(&mut self, id: SessionId, now: UnixMillis) -> Result<Session> {
         let tx = self.connection.write()?;
-        let mut session =
-            get(&tx, id)?.ok_or_else(|| StoreError::missing(Resource::Session, id))?;
+        let mut session = find(&tx, id)?;
         if session.revoked_at.is_none() {
             session.revoked_at = Some(now);
-            put(&tx, &session, None)?;
+            update_session(&tx, &session, None)?;
         }
 
         tx.commit()?;
