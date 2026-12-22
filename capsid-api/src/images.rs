@@ -31,6 +31,7 @@ use crate::{
     ApiState,
     access::{CLUSTER_WIDE, Routes, collection},
     control::{images as control, instances::ReserveUpload},
+    registry::open_push,
     scratch,
     sessions::Permit,
 };
@@ -142,17 +143,8 @@ async fn export(state: ApiState, Path(name): Path<String>) -> Result<Response> {
 // Uploads an image's configuration and layers, then its manifest under the
 // reference's tag.
 async fn push(state: ApiState, Json(request): Json<PushRequest>) -> Result<Json<PushReceipt>> {
-    if request.reference.digest().is_some() {
-        return Err(Error::invalid("push an image to a tag, not a digest"));
-    }
-
-    let _permit = state.session(&state.uploads, "image push")?;
-    let control::PushSource { source, access } = state
-        .call(control::Push {
-            name: request.name,
-            reference: request.reference.clone(),
-        })
-        .await?;
+    let source = state.call(control::Archive { name: request.name }).await?;
+    let mut push = open_push(&state, &request.reference, "image").await?;
     let scratch = scratch::create(&state.root, "push")?;
     let layout = scratch.path().join(LAYOUT_DIRECTORY);
     let archive = state.root.artifact(&source.archive.digest);
@@ -164,16 +156,14 @@ async fn push(state: ApiState, Json(request): Json<PushRequest>) -> Result<Json<
     })
     .await??;
 
-    let mut session = access
-        .client
-        .push_session(request.reference.clone(), access.credentials.as_ref())?;
     for (digest, size) in &image.blobs {
-        session
+        push.session
             .push_blob(digest, &blob_path(&layout, digest), *size)
             .await?;
     }
 
-    let manifest = session
+    let manifest = push
+        .session
         .push_manifest(&image.manifest, &image.media_type)
         .await?;
     Ok(Json(PushReceipt {

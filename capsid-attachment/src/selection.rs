@@ -19,9 +19,7 @@ pub enum Selection {
 
 pub fn check_expected(instance: &Instance, expected: Option<AttemptId>) -> Result<()> {
     if expected.is_some_and(|attempt| attempt != instance.attempt) {
-        return Err(Error::conflict(
-            "selected VM attempt changed; command was not rerun",
-        ));
+        return Err(Error::conflict("the instance's attempt changed"));
     }
     Ok(())
 }

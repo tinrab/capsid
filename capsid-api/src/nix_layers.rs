@@ -99,7 +99,7 @@ fn write_layer(
         let mut nar = HashingReader::new(decompress(&path.compression, file)?);
         let prefix = format!("{store}/{}", store_path.base_name());
         read_nar(&mut nar, &mut TarSink::new(&mut builder, &prefix)).map_err(|error| {
-            Error::invalid(format!("{}: {error}", path.path)).with_source(error)
+            Error::invalid(format!("the archive of {} can't be read", path.path)).with_source(error)
         })?;
         if nar.digest() != path.nar_hash || nar.length() != path.nar_size {
             return Err(Error::invalid(format!(

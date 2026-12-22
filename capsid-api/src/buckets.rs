@@ -60,7 +60,7 @@ async fn receive(
     Query(piece): Query<Piece>,
     body: Body,
 ) -> Result<Json<u64>> {
-    let (bucket, holders) = state
+    let control::Admitted { project, holders } = state
         .call(control::Admit {
             target,
             digest: piece.digest.clone(),
@@ -84,7 +84,7 @@ async fn receive(
 
         for data in pieces {
             let request = HolderRequest {
-                project: bucket.project,
+                project,
                 most: piece.bytes,
                 step: BlobStep::Receive {
                     digest: piece.digest.clone(),
@@ -113,7 +113,7 @@ async fn put_object(
     let write = &request.write;
     // The blob spreads to its holders before the object is written.
     write.validate()?;
-    let (bucket, chosen) = state
+    let control::Admitted { project, holders } = state
         .call(control::Admit {
             target: target.clone(),
             digest: write.digest.clone(),
@@ -122,8 +122,8 @@ async fn put_object(
         .await?;
     let holders = blobs::spread(
         state.cluster.blob_holders().as_ref(),
-        bucket.project,
-        &chosen,
+        project,
+        &holders,
         &write.digest,
         write.bytes,
     )
@@ -175,7 +175,11 @@ async fn get_object(
     Query(query): Query<KeyQuery>,
     headers: HeaderMap,
 ) -> Result<Response> {
-    let (bucket, object, sources) = state
+    let control::Located {
+        project,
+        object,
+        holders,
+    } = state
         .call(control::Head {
             target,
             key: query.key,
@@ -205,8 +209,8 @@ async fn get_object(
     };
     let body = blobs::body(
         state.cluster.blob_holders(),
-        bucket.project,
-        sources,
+        project,
+        holders,
         object.digest.clone(),
         start,
         start + length,
@@ -219,7 +223,7 @@ async fn head_object(
     Path(target): Path<String>,
     Query(query): Query<KeyQuery>,
 ) -> Result<Json<Object>> {
-    let (_, object, _) = state
+    let control::Located { object, .. } = state
         .call(control::Head {
             target,
             key: query.key,

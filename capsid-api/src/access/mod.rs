@@ -327,6 +327,7 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Result<Option<Bearer>> {
         .ok()
         .and_then(|value| value.strip_prefix("Bearer "))
         .ok_or_else(Error::invalid_token)?;
+    // no-slop-allow: no-discarded-error -- the answer never says what is wrong with a bearer
     Bearer::parse(value.trim())
         .map(Some)
         .map_err(|_| Error::invalid_token())

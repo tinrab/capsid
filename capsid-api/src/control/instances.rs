@@ -465,12 +465,7 @@ pub(crate) fn start(
         ));
     }
 
-    if request
-        .expected_attempt
-        .is_some_and(|id| id != instance.attempt)
-    {
-        return Err(Error::conflict("instance attempt changed"));
-    }
+    selection::check_expected(&instance, request.expected_attempt)?;
 
     if !context.store.restart_ready(&instance)? {
         return Ok(StartReply::Waiting {
@@ -514,16 +509,9 @@ fn mutate(
         return Ok(operation);
     }
 
-    if request
-        .expected_attempt
-        .is_some_and(|id| id != instance.attempt)
-    {
-        return Err(Error::conflict("instance attempt changed"));
-    }
+    selection::check_expected(&instance, request.expected_attempt)?;
 
-    if matches!(action, OperationKind::Stop | OperationKind::Remove) {
-        store.discard_sleep(instance.id, context.wall)?;
-    }
+    store.discard_sleep(instance.id, context.wall)?;
     Ok(store.request_operation(instance.id, request.request_id, action)?)
 }
 
@@ -532,12 +520,8 @@ fn sleep(context: &mut Context<'_>, target: &str, request: &InstanceRequest) -> 
     let wall = context.wall;
     let store = &mut *context.store;
     let instance = store.find_instance(target)?;
-    if instance.sleep.is_none()
-        && request
-            .expected_attempt
-            .is_some_and(|id| id != instance.attempt)
-    {
-        return Err(Error::conflict("instance attempt changed"));
+    if instance.sleep.is_none() {
+        selection::check_expected(&instance, request.expected_attempt)?;
     }
 
     let instance = store.sleep_instance(

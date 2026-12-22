@@ -14,7 +14,7 @@ use axum::{
 use capsid_core::len_u64;
 use capsid_error::{Error, Result};
 use capsid_file::{Node, Root, Snapshot};
-use capsid_image::{artifact::ArtifactKind, selection::check_descriptor};
+use capsid_image::artifact::ArtifactKind;
 use capsid_model::{
     access::ObjectKind,
     api::route,
@@ -31,7 +31,8 @@ use tokio::task;
 use crate::{
     ApiState,
     access::{Routes, collection, record},
-    control::{registry, scripts as control},
+    control::scripts as control,
+    registry::{open_push, pull_layer},
     scratch,
 };
 
@@ -53,32 +54,26 @@ async fn deploy(state: ApiState, Json(request): Json<DeployRequest>) -> Result<J
 // Pushes a version as a script artifact: its spec as the config and its
 // modules as a canonical tar layer.
 async fn push(state: ApiState, Json(request): Json<PushRequest>) -> Result<Json<PushReceipt>> {
-    if request.reference.digest().is_some() {
-        return Err(Error::invalid("push a script to a tag, not a digest"));
-    }
-
-    let _permit = state.session(&state.uploads, "script push")?;
     let ScriptSource { spec, modules } = state
         .call(control::Source {
             target: request.name,
             version: request.version,
         })
         .await?;
-    let access = state
-        .call(registry::Access {
-            reference: request.reference.clone(),
-        })
-        .await?;
+    let mut push = open_push(&state, &request.reference, "script").await?;
     let scratch = scratch::create(&state.root, "script-push")?;
     let directory = scratch.path().to_owned();
-    let (layer, digest, size) =
-        task::spawn_blocking(move || module_archive(&modules, &directory)).await??;
+    let archive = task::spawn_blocking(move || module_archive(&modules, &directory)).await??;
     let config = serde_json::to_vec(&spec)?;
-    let mut session = access
-        .client
-        .push_session(request.reference.clone(), access.credentials.as_ref())?;
-    let manifest = session
-        .push_artifact(ArtifactKind::Script, &config, &layer, &digest, size)
+    let manifest = push
+        .session
+        .push_artifact(
+            ArtifactKind::Script,
+            &config,
+            &archive.path,
+            &archive.digest,
+            archive.bytes,
+        )
         .await?;
     Ok(Json(PushReceipt {
         reference: request.reference,
@@ -88,23 +83,16 @@ async fn push(state: ApiState, Json(request): Json<PushRequest>) -> Result<Json<
 
 // Deploys the version a script artifact holds into the project.
 async fn pull(state: ApiState, Json(request): Json<PullRequest>) -> Result<Json<Version>> {
-    let _permit = state.session(&state.uploads, "script pull")?;
-    let access = state
-        .call(registry::Access {
-            reference: request.reference.clone(),
-        })
-        .await?;
-    let mut session = access
-        .client
-        .session(request.reference, access.credentials.as_ref())?;
-    let max = len_u64(MAX_ARCHIVE_BYTES);
-    let artifact = session.resolve_artifact(ArtifactKind::Script, max).await?;
-    let expected = check_descriptor(&artifact.layer, max)?;
-    let spec: Spec = serde_json::from_slice(&artifact.config)?;
-    let scratch = scratch::create(&state.root, "script-pull")?;
-    let layer = scratch.path().join("layer.tar");
-    session.download(&artifact.layer, &layer).await?;
-    let directory = scratch.path().to_owned();
+    let pulled = pull_layer(
+        &state,
+        request.reference,
+        ArtifactKind::Script,
+        len_u64(MAX_ARCHIVE_BYTES),
+    )
+    .await?;
+    let spec: Spec = serde_json::from_slice(&pulled.config)?;
+    let (layer, expected) = (pulled.path.clone(), pulled.digest.clone());
+    let directory = pulled.scratch.path().to_owned();
     let modules =
         task::spawn_blocking(move || read_modules(&layer, &expected, &directory)).await??;
     state
@@ -181,9 +169,17 @@ pub(crate) fn routes() -> Routes {
         )
 }
 
-// Writes the modules as files under `scratch` with fixed modes and returns the
-// canonical tar of that tree, with its digest and size.
-fn module_archive(modules: &[Module], scratch: &FilePath) -> Result<(PathBuf, ContentDigest, u64)> {
+struct ModuleArchive {
+    path: PathBuf,
+
+    digest: ContentDigest,
+
+    bytes: u64,
+}
+
+// Writes the modules as files under `scratch` with fixed modes, and the
+// canonical tar of that tree beside them.
+fn module_archive(modules: &[Module], scratch: &FilePath) -> Result<ModuleArchive> {
     let tree = scratch.join("modules");
     let mut directories = DirBuilder::new();
     directories.mode(DIRECTORY_MODE);
@@ -209,11 +205,13 @@ fn module_archive(modules: &[Module], scratch: &FilePath) -> Result<(PathBuf, Co
     }
 
     let snapshot = Snapshot::capture(&Root::open(&tree)?, b"/.", scratch)?;
-    let layer = scratch.join("layer.tar");
-    snapshot.write_archive(&mut File::create(&layer)?)?;
-    let size = fs::metadata(&layer)?.len();
-    let digest = ContentDigest::read(File::open(&layer)?)?;
-    Ok((layer, digest, size))
+    let path = scratch.join("layer.tar");
+    snapshot.write_archive(&mut File::create(&path)?)?;
+    Ok(ModuleArchive {
+        digest: ContentDigest::read(File::open(&path)?)?,
+        bytes: fs::metadata(&path)?.len(),
+        path,
+    })
 }
 
 // Reads a script artifact's layer back into modules; it must be the canonical

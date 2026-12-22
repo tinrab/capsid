@@ -47,6 +47,7 @@ mod profiles;
 mod project_api;
 mod projects;
 mod rates;
+mod registry;
 mod registry_logins;
 mod relocations;
 mod scratch;

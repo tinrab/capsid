@@ -128,7 +128,7 @@ impl Text {
             let (labels, times) = of(item);
             let mut count = 0;
             let ends = BOUNDS_MS
-                .map(seconds)
+                .map(decimal)
                 .into_iter()
                 .chain(["+Inf".to_owned()]);
             for (end, more) in ends.zip(times.counts) {
@@ -138,7 +138,7 @@ impl Text {
                 self.sample(&format!("{name}_bucket"), &labels, count);
             }
 
-            self.sample(&format!("{name}_sum"), &labels, seconds(times.sum_ms));
+            self.sample(&format!("{name}_sum"), &labels, decimal(times.sum_ms));
             self.sample(&format!("{name}_count"), &labels, count);
         }
     }
@@ -153,10 +153,6 @@ fn decimal(thousandths: u64) -> String {
     format!("{whole}.{rest:03}")
         .trim_end_matches('0')
         .to_owned()
-}
-
-fn seconds(ms: u64) -> String {
-    decimal(ms)
 }
 
 fn each<'a, K: ToString + 'a>(

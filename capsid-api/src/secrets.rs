@@ -27,11 +27,8 @@ async fn put(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<SecretMetadata>> {
-    if headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        != Some(OCTET_STREAM)
-    {
+    let content_type: Option<String> = net::header(&headers, header::CONTENT_TYPE, "Content-Type")?;
+    if content_type.as_deref() != Some(OCTET_STREAM) {
         return Err(Error::invalid(
             "secret input requires application/octet-stream",
         ));

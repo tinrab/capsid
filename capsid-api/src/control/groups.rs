@@ -6,9 +6,8 @@ use capsid_model::{
     job::group::{self, Inspection},
     workload,
 };
-use capsid_workload::inspect;
 
-use crate::control::secrets::require_no_restart;
+use crate::control::{secrets::require_no_restart, workloads::submission};
 
 pub(crate) struct Create {
     pub request: group::CreateRequest,
@@ -91,13 +90,7 @@ impl Request for Submit {
                 .store
                 .submit_group_job(&target, request_id, spec, context.wall)?
         };
-        let (root, store) = (context.root, &*context.store);
-        let mut inspection = inspect(root, store, workload)?;
-        inspection.job_submission = store
-            .get_job_submission(request_id)?
-            .map(|id| store.find_job_run(inspection.workload.id, id))
-            .transpose()?;
-        Ok(inspection)
+        submission(context.root, context.store, workload, request_id)
     }
 }
 

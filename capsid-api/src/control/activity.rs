@@ -56,13 +56,12 @@ mod tests {
     use capsid_core::testing::Result;
     use capsid_host::StateRoot;
     use capsid_model::{
-        ProjectId, RequestId,
+        ProjectId,
         access::{ADMIN, MEMBER, Principal},
         activity::{Entry, Query},
-        project::CreateRequest,
         time::UnixMillis,
     };
-    use capsid_store::Scope;
+    use capsid_store::{Scope, testing::project};
 
     use super::List;
     use crate::{
@@ -107,19 +106,7 @@ mod tests {
     fn test_activity_shows_readers_everything_and_others_their_own() -> Result {
         let root_directory = tempfile::tempdir()?;
         let mut core = testing::core(&StateRoot::new(root_directory.path().join("node")))?;
-        let team = core
-            .store
-            .create_project(
-                &CreateRequest {
-                    request_id: RequestId::new(),
-                    path: "team-a".into(),
-                    kind: None,
-                    profile: None,
-                    labels: Default::default(),
-                },
-                UnixMillis::from_ms(1),
-            )?
-            .id;
+        let team = project(&mut core.store, "team-a")?;
         let member = caller(&mut core.store, "member", team, MEMBER)?;
         let admin = caller(&mut core.store, "admin", team, ADMIN)?;
         core.store

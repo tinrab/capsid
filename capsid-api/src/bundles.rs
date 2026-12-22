@@ -7,11 +7,8 @@ use axum::{
     routing::{get, post, put},
 };
 use capsid_bundle as bundle;
-use capsid_error::{Error, Result};
-use capsid_image::{
-    artifact::{ArtifactKind, EMPTY_CONFIG},
-    selection::check_descriptor,
-};
+use capsid_error::Result;
+use capsid_image::artifact::{ArtifactKind, EMPTY_CONFIG};
 use capsid_model::{
     access::ObjectKind,
     api::route,
@@ -26,8 +23,8 @@ use crate::{
     ApiState,
     access::{Routes, collection},
     body::read_body,
-    control::{bundles as control, registry},
-    scratch,
+    control::bundles as control,
+    registry::{open_push, pull_layer},
 };
 
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
@@ -51,27 +48,16 @@ async fn import(
 // Pushes a stored bundle's canonical tar as the one layer of a bundle
 // artifact, under the reference's tag.
 async fn push(state: ApiState, Json(request): Json<PushRequest>) -> Result<Json<PushReceipt>> {
-    if request.reference.digest().is_some() {
-        return Err(Error::invalid("push a bundle to a tag, not a digest"));
-    }
-
-    let _permit = state.session(&state.uploads, "bundle push")?;
     state
         .call(control::Held {
             id: request.bundle.clone(),
         })
         .await?;
-    let access = state
-        .call(registry::Access {
-            reference: request.reference.clone(),
-        })
-        .await?;
+    let mut push = open_push(&state, &request.reference, "bundle").await?;
     let path = state.root.bundle(&request.bundle);
     let size = fs::metadata(&path).await?.len();
-    let mut session = access
-        .client
-        .push_session(request.reference.clone(), access.credentials.as_ref())?;
-    let manifest = session
+    let manifest = push
+        .session
         .push_artifact(
             ArtifactKind::Bundle,
             EMPTY_CONFIG,
@@ -89,22 +75,14 @@ async fn push(state: ApiState, Json(request): Json<PushRequest>) -> Result<Json<
 // Pulls a bundle artifact into the project; its layer must be a canonical
 // tar, whose digest becomes the bundle's ID.
 async fn pull(state: ApiState, Json(request): Json<PullRequest>) -> Result<Json<Bundle>> {
-    let _permit = state.session(&state.uploads, "bundle pull")?;
-    let access = state
-        .call(registry::Access {
-            reference: request.reference.clone(),
-        })
-        .await?;
-    let mut session = access
-        .client
-        .session(request.reference, access.credentials.as_ref())?;
-    let artifact = session
-        .resolve_artifact(ArtifactKind::Bundle, bundle::MAX_ARCHIVE_BYTES)
-        .await?;
-    let id = check_descriptor(&artifact.layer, bundle::MAX_ARCHIVE_BYTES)?;
-    let scratch = scratch::create(&state.root, "bundle-pull")?;
-    let layer = scratch.path().join("layer.tar");
-    session.download(&artifact.layer, &layer).await?;
+    let pulled = pull_layer(
+        &state,
+        request.reference,
+        ArtifactKind::Bundle,
+        bundle::MAX_ARCHIVE_BYTES,
+    )
+    .await?;
+    let (id, layer) = (pulled.digest.clone(), pulled.path.clone());
     let root = Arc::clone(&state.root);
     let bundle =
         task::spawn_blocking(move || bundle::store(&root, &id, &mut File::open(&layer)?)).await??;

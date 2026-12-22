@@ -246,7 +246,7 @@ async fn script_fetch(
 ) -> Result<HyperResponse<Incoming>> {
     let deadline = Instant::now() + SHARD_WAIT;
     loop {
-        let (id, owner) = state
+        let control::Owned { class: id, owner } = state
             .call(control::ScriptOwner {
                 class: class.to_owned(),
                 key: key.to_owned(),

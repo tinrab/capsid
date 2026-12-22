@@ -1,7 +1,7 @@
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    NodeId, RequestId,
+    NodeId, ProjectId, RequestId,
     bucket::{
         Bucket, Conditions, CopyRequest, CreateRequest, Inspection, ListQuery, Listing, Object,
         PutRequest,
@@ -80,10 +80,17 @@ pub(crate) struct Admit {
     pub bytes: u64,
 }
 
-impl Request for Admit {
-    type Reply = (Bucket, Vec<NodeId>);
+// Where the blob of an object goes, once the quota allows it.
+pub(crate) struct Admitted {
+    pub project: ProjectId,
 
-    fn run(self, context: Context<'_>) -> Result<(Bucket, Vec<NodeId>)> {
+    pub holders: Vec<NodeId>,
+}
+
+impl Request for Admit {
+    type Reply = Admitted;
+
+    fn run(self, context: Context<'_>) -> Result<Admitted> {
         let (bucket, _) = context.store.admit_bucket_object(
             &self.target,
             Some(&self.digest),
@@ -92,7 +99,10 @@ impl Request for Admit {
         let holders = context
             .store
             .blob_holders(bucket.project, Some(&self.digest), None)?;
-        Ok((bucket, holders))
+        Ok(Admitted {
+            project: bucket.project,
+            holders,
+        })
     }
 }
 
@@ -143,22 +153,33 @@ impl Request for Duplicate {
     }
 }
 
-// The object with its bucket, whose project holds the blob.
 pub(crate) struct Head {
     pub target: String,
 
     pub key: String,
 }
 
-impl Request for Head {
-    // With the workers that hold the object's blob.
-    type Reply = (Bucket, Object, Vec<NodeId>);
+// An object, with the project and the workers that hold its blob.
+pub(crate) struct Located {
+    pub project: ProjectId,
 
-    fn run(self, context: Context<'_>) -> Result<(Bucket, Object, Vec<NodeId>)> {
+    pub object: Object,
+
+    pub holders: Vec<NodeId>,
+}
+
+impl Request for Head {
+    type Reply = Located;
+
+    fn run(self, context: Context<'_>) -> Result<Located> {
         let bucket = context.store.find_bucket(&self.target)?;
         let object = context.store.find_object(bucket.id, &self.key)?;
-        let sources = context.store.blob_sources(bucket.project, &object.digest)?;
-        Ok((bucket, object, sources))
+        let holders = context.store.blob_sources(bucket.project, &object.digest)?;
+        Ok(Located {
+            project: bucket.project,
+            object,
+            holders,
+        })
     }
 }
 

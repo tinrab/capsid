@@ -48,10 +48,9 @@ mod tests {
         RequestId, Valid,
         access::{OPERATOR, VIEWER},
         event::{self, Kind, Query},
-        project::CreateRequest,
         time::UnixMillis,
     };
-    use capsid_store::Scope;
+    use capsid_store::{Scope, testing::project};
     use serde_json::json;
 
     use super::List;
@@ -61,19 +60,7 @@ mod tests {
     fn test_a_reader_sees_only_the_kinds_its_role_may_read() -> Result {
         let directory = tempfile::tempdir()?;
         let mut core = testing::core(&StateRoot::new(directory.path().join("node")))?;
-        let team = core
-            .store
-            .create_project(
-                &CreateRequest {
-                    request_id: RequestId::new(),
-                    path: "team-a".into(),
-                    kind: None,
-                    profile: None,
-                    labels: Default::default(),
-                },
-                UnixMillis::from_ms(1),
-            )?
-            .id;
+        let team = project(&mut core.store, "team-a")?;
         core.store.set_scope(Scope::Project(team));
         core.store.deploy_workload(
             RequestId::new(),

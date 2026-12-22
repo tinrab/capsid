@@ -171,7 +171,7 @@ impl Drop for ManagementScope {
     }
 }
 
-fn management_scope(state: ApiState, id: AttemptId) -> Result<ManagementScope> {
+fn management_scope(state: &ApiState, id: AttemptId) -> Result<ManagementScope> {
     if !sync::lock(&state.management_attachments).insert(id) {
         return Err(Error::busy(
             "copy request already has an active attachment; retry its original identity after it ends",
@@ -190,7 +190,7 @@ async fn managed(
     client: Client,
     permit: Permit,
 ) -> Result<Response> {
-    let scope = management_scope(state.clone(), target.attempt)?;
+    let scope = management_scope(&state, target.attempt)?;
     if let Some(plan) = state.relay_plan(target.node, client.proxy).await? {
         let operation = Operation::ManagedCopy {
             request_id: request.request_id,

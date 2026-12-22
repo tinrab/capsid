@@ -20,7 +20,7 @@ use capsid_workload::{inspect, reconcile_system};
 use crate::control::{kinds::Owner, secrets::require_no_restart};
 
 // The inspection a mutation answers with, carrying what its request selected.
-fn submission(
+pub(crate) fn submission(
     root: &StateRoot,
     store: &ControllerStore,
     workload: Workload,
@@ -266,9 +266,7 @@ impl Request for Rollback {
             request.revision,
             context.wall,
         )?;
-        let mut inspection = inspect(context.root, context.store, workload)?;
-        inspection.submission = context.store.get_workload_selection(request.request_id)?;
-        Ok(inspection)
+        submission(context.root, context.store, workload, request.request_id)
     }
 }
 
@@ -384,9 +382,7 @@ impl Request for Scale {
                 context.wall,
             )?,
         };
-        let mut inspection = inspect(context.root, context.store, workload)?;
-        inspection.submission = context.store.get_workload_selection(request.request_id)?;
-        Ok(inspection)
+        submission(context.root, context.store, workload, request.request_id)
     }
 }
 

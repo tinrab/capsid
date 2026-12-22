@@ -28,20 +28,10 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         ),
     );
     cases.hidden(
-        &[route::IMAGE_ARCHIVE],
+        &[route::IMAGE_ARCHIVE, route::IMAGE_PUSHES],
         dispatch(
             images::Archive {
                 name: "local".into(),
-            },
-            &mut world.core,
-        ),
-    );
-    cases.hidden(
-        &[route::IMAGE_PUSHES],
-        dispatch(
-            images::Push {
-                name: "local".into(),
-                reference: "registry.example/team/app:1".parse()?,
             },
             &mut world.core,
         ),

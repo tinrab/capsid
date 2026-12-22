@@ -41,28 +41,15 @@ pub(crate) fn require_parent(
     )
 }
 
-fn writes_parent(
+fn holds_on_parent(
     context: &Context<'_>,
     caller: &Caller,
+    action: Action,
     parent: Option<ProjectId>,
 ) -> Result<bool> {
     caller.holds(
         context.store,
-        WRITE,
-        &Object::scope(parent),
-        parent,
-        context.wall,
-    )
-}
-
-fn acts_on_parent(
-    context: &Context<'_>,
-    caller: &Caller,
-    parent: Option<ProjectId>,
-) -> Result<bool> {
-    caller.holds(
-        context.store,
-        ACT,
+        action,
         &Object::scope(parent),
         parent,
         context.wall,
@@ -98,8 +85,8 @@ pub(crate) fn changed(context: &Context<'_>, caller: &Caller, target: &str) -> R
 fn removed(context: &Context<'_>, caller: &Caller, target: &str) -> Result<Project> {
     let (project, parent) = visible(context, caller, target)?;
     let own = Some(project.id);
-    if writes_parent(context, caller, parent)?
-        || acts_on_parent(context, caller, parent)?
+    if holds_on_parent(context, caller, WRITE, parent)?
+        || holds_on_parent(context, caller, ACT, parent)?
             && caller.holds(context.store, WRITE, &Object::scope(own), own, context.wall)?
     {
         return Ok(project);
@@ -239,7 +226,7 @@ impl Request for Create {
             Some((parent, _)) => Some(context.store.find_project(parent)?.id),
             None => None,
         };
-        if writes_parent(&context, &self.caller, parent)? {
+        if holds_on_parent(&context, &self.caller, WRITE, parent)? {
             return Ok(context.store.create_project_by(
                 &self.request,
                 context.wall,
@@ -251,7 +238,7 @@ impl Request for Create {
         // With `project.act`, the creator administers what it creates, under
         // its parent's terms.
         let subject = match &self.caller.subject {
-            Some(subject) if acts_on_parent(&context, &self.caller, parent)? => subject,
+            Some(subject) if holds_on_parent(&context, &self.caller, ACT, parent)? => subject,
             _ => return Err(self.caller.denied(WRITE, &Object::scope(parent))),
         };
         if self.request.profile.is_some() {

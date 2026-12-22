@@ -266,7 +266,6 @@ async fn start(
         .await?;
     match started {
         GuestResult::ExecSession { version } if version == VERSION => {}
-        GuestResult::Error { category, message } => return Err(Error::failure(category, message)),
         _ => return Err(Error::unsupported("unsupported streaming exec response")),
     }
 

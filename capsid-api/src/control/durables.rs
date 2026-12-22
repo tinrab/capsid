@@ -203,25 +203,34 @@ impl Request for Remove {
     }
 }
 
-// The host attempt that owns the shard of a script durable's key now, as an
-// attachment reaches it; none while the shard has no owner.
 pub(crate) struct ScriptOwner {
     pub class: String,
 
     pub key: String,
 }
 
-impl Request for ScriptOwner {
-    type Reply = (DurableClassId, Option<Target>);
+pub(crate) struct Owned {
+    pub class: DurableClassId,
 
-    fn run(self, context: Context<'_>) -> Result<(DurableClassId, Option<Target>)> {
+    // The host attempt that owns the shard of the key now, as an attachment
+    // reaches it; none while the shard has no owner.
+    pub owner: Option<Target>,
+}
+
+impl Request for ScriptOwner {
+    type Reply = Owned;
+
+    fn run(self, context: Context<'_>) -> Result<Owned> {
         let (class, shard) = context.store.durable_owner(&self.class, &self.key)?;
-        let target = shard.owner.map(|owner| Target {
+        let owner = shard.owner.map(|owner| Target {
             project: class.project,
             node: owner.node,
             instance: owner.instance,
             attempt: owner.attempt,
         });
-        Ok((class.id, target))
+        Ok(Owned {
+            class: class.id,
+            owner,
+        })
     }
 }
