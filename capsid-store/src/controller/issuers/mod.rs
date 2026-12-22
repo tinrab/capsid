@@ -595,8 +595,7 @@ impl ControllerStore {
             events::credential(&tx, instance.as_ref(), &credential, wall)?;
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 }
 

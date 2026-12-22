@@ -169,8 +169,7 @@ impl ControllerStore {
             }
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     // Takes word from worker `node` that it sequences these ledgers at their
@@ -199,8 +198,7 @@ impl ControllerStore {
             update(&tx, &ledger, now)?;
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 }
 

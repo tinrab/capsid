@@ -289,7 +289,7 @@ impl Request for Remove {
         // A restore or fork clones the checkpoint's files while it starts; once
         // its VMM runs from the clones, the checkpoint can go.
         if !matches!(record.state, State::Deleted) {
-            for instance in context.store.all_instances()? {
+            for instance in context.store.list_all_instances()? {
                 if record.restores.contains(&instance.attempt)
                     && matches!(instance.observed, ObservedState::Pending { .. })
                     && !context.store.restart_ready(&instance)?

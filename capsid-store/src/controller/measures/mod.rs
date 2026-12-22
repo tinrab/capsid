@@ -310,7 +310,7 @@ impl ControllerStore {
             );
         }
 
-        for instance in instances::live(&tx, scope)? {
+        for instance in instances::list_live(&tx, scope)? {
             if let Some(measures) = by_project.get_mut(&instance.project) {
                 instances_of(measures, &instance);
             }

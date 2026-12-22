@@ -28,30 +28,30 @@ use crate::{
     scope::Scope,
 };
 
-const UPDATE_RUN: &str =
+const UPDATE_JOB_RUN: &str =
     "UPDATE job_runs SET state = json_extract(?1, '$.state.kind'), record = ?1 WHERE id = ?2";
 
-const RUN: &str = "SELECT record FROM job_runs WHERE id = ?1";
+const JOB_RUN_BY_ID: &str = "SELECT record FROM job_runs WHERE id = ?1";
 
 const INSERT_JOB_RUN: &str = "
     INSERT INTO job_runs (id, workload, state, record)
     VALUES (?1, ?2, json_extract(?3, '$.state.kind'), ?3)";
 
-const JOB_RUNS_BY_WORKLOAD: &str = "SELECT record FROM job_runs WHERE workload = ?1 ORDER BY rowid";
+const LIST_JOB_RUNS: &str = "SELECT record FROM job_runs WHERE workload = ?1 ORDER BY rowid";
 
 pub(crate) fn find(connection: &Connection, id: JobRunId) -> Result<Run> {
-    records::find(connection, RUN, [id], Resource::JobRun, id)
+    records::find(connection, JOB_RUN_BY_ID, [id], Resource::JobRun, id)
 }
 
 pub(crate) fn update_run(connection: &Connection, run: &Run, now: UnixMillis) -> Result<()> {
-    let before: Option<Run> = records::get(connection, RUN, [run.id])?;
+    let before: Option<Run> = records::get(connection, JOB_RUN_BY_ID, [run.id])?;
     if before.as_ref() == Some(run) {
         return Ok(());
     }
 
     records::update(
         connection,
-        UPDATE_RUN,
+        UPDATE_JOB_RUN,
         params![records::encode(run)?, run.id],
         Resource::JobRun,
         run.id,
@@ -203,11 +203,11 @@ fn settle_removal(
     update_run(connection, &run, now)
 }
 
-fn selected(tx: &Connection, expected: &Run) -> Result<Option<Workload>> {
-    let workload = workloads::find(tx, expected.workload)?;
+fn selected(connection: &Connection, expected: &Run) -> Result<Option<Workload>> {
+    let workload = workloads::find(connection, expected.workload)?;
     if workload.job != Some(expected.id)
         || matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed)
-        || find(tx, expected.id)? != *expected
+        || find(connection, expected.id)? != *expected
     {
         return Ok(None);
     }
@@ -338,8 +338,9 @@ fn retry_run(workload: &Workload, current: &Run, instance: &Instance, now: UnixM
 
 impl ControllerStore {
     pub fn find_job_run(&self, target: impl Into<Target<WorkloadId>>, id: JobRunId) -> Result<Run> {
-        let workload = named::find_named::<Workload>(&self.connection, self.scope, target)?;
-        let run = find(&self.connection, id)?;
+        let tx = self.connection.snapshot()?;
+        let workload = named::find_named::<Workload>(&tx, self.scope, target)?;
+        let run = find(&tx, id)?;
         // A run of another workload, perhaps another project's, reads as missing.
         if run.workload != workload.id {
             return Err(StoreError::missing(Resource::JobRun, id.to_string()));
@@ -356,7 +357,7 @@ impl ControllerStore {
             ));
         }
 
-        records::list(&tx, JOB_RUNS_BY_WORKLOAD, [workload.id])
+        records::list(&tx, LIST_JOB_RUNS, [workload.id])
     }
 
     pub fn get_job_submission(&self, id: RequestId) -> Result<Option<JobRunId>> {
@@ -393,7 +394,7 @@ impl ControllerStore {
         &mut self,
         target: impl Into<Target<WorkloadId>>,
         request: &RetryRequest,
-        wall: UnixMillis,
+        now: UnixMillis,
     ) -> Result<Workload> {
         let target = target.into();
         let tx = self.connection.write()?;
@@ -417,8 +418,8 @@ impl ControllerStore {
             ));
         }
 
-        let next = start_next(&tx, &mut workload, &current, &instance, wall)?;
-        workloads::update_workload(&tx, &workload, wall)?;
+        let next = start_next(&tx, &mut workload, &current, &instance, now)?;
+        workloads::update_workload(&tx, &workload, now)?;
         receipts::insert(
             &tx,
             self.scope,
@@ -430,7 +431,7 @@ impl ControllerStore {
                 job: next,
                 allow_unknown: request.allow_unknown,
             },
-            wall,
+            now,
         )?;
         tx.commit()?;
         Ok(workload)
@@ -438,7 +439,7 @@ impl ControllerStore {
 
     // Starts the run a schedule makes due, once: the slot is recorded in the
     // same transaction, so a controller that takes over sees it handled.
-    pub fn schedule_job(&mut self, workload: WorkloadId, wall: UnixMillis) -> Result<()> {
+    pub fn schedule_job(&mut self, workload: WorkloadId, now: UnixMillis) -> Result<()> {
         let current = workloads::find(&self.connection, workload)?;
         let settings = workloads::revision(&self.connection, current.revision)?
             .spec
@@ -460,7 +461,7 @@ impl ControllerStore {
         };
         let Some(schedule) = settings.scheduled()? else {
             if workload.schedule.take().is_some() {
-                workloads::update_workload(&tx, &workload, wall)?;
+                workloads::update_workload(&tx, &workload, now)?;
                 tx.commit()?;
             }
             return Ok(());
@@ -468,12 +469,12 @@ impl ControllerStore {
 
         let before = workload.schedule.clone();
         let mut state = before.clone().unwrap_or_else(|| schedule::State {
-            last_slot: wall,
+            last_slot: now,
             ..Default::default()
         });
         let current = find(&tx, id)?;
         let finished = matches!(current.state, State::Finished { .. });
-        if let Some(slot) = schedule.due(state.last_slot, wall) {
+        if let Some(slot) = schedule.due(state.last_slot, now) {
             state.last_slot = slot;
             if finished || settings.concurrency != Concurrency::Skip {
                 state.pending = true;
@@ -485,7 +486,7 @@ impl ControllerStore {
         if state.pending && finished {
             match retry_instance(&tx, &workload, &current) {
                 Ok(instance) => {
-                    start_next(&tx, &mut workload, &current, &instance, wall)?;
+                    start_next(&tx, &mut workload, &current, &instance, now)?;
                     state.pending = false;
                     state.started += 1;
                     state.blocked = None;
@@ -494,10 +495,10 @@ impl ControllerStore {
             }
         }
 
-        state.next_slot = schedule.next_after(state.last_slot.max(wall));
+        state.next_slot = schedule.next_after(state.last_slot.max(now));
         if before.as_ref() != Some(&state) {
             workload.schedule = Some(state);
-            workloads::update_workload(&tx, &workload, wall)?;
+            workloads::update_workload(&tx, &workload, now)?;
             tx.commit()?;
         }
         Ok(())
@@ -562,8 +563,7 @@ impl ControllerStore {
             Origin::Job { previous: None },
             now,
         )?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     pub fn start_job(
@@ -571,8 +571,8 @@ impl ControllerStore {
         run: &Run,
         instance: InstanceId,
         plan: &RetryPlan,
-        now: UnixMillis,
         candidates: &[Candidate],
+        now: UnixMillis,
     ) -> Result<bool> {
         let tx = self.connection.write()?;
         if selected(&tx, run)?.is_none() || !plan.not_before.reached_by(now) {

@@ -506,7 +506,7 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
         fixture
             .core
             .store
-            .start_job(&retry, instance.id, plan, boot_at(1100), &[worker])?
+            .start_job(&retry, instance.id, plan, &[worker], boot_at(1100))?
     );
     let next = fixture.core.store.find_instance(instance.id)?;
     assert_ne!(next.attempt, instance.attempt);

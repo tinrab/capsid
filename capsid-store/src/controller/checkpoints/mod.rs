@@ -1046,7 +1046,7 @@ impl ControllerStore {
     // them, and those that `node` has a copy of.
     pub fn checkpoint_routes(&self, node: NodeId) -> Result<Vec<CheckpointRoute>> {
         let tx = self.connection.snapshot()?;
-        let workers: BTreeMap<AttemptId, NodeId> = instances::live(&tx, Scope::All)?
+        let workers: BTreeMap<AttemptId, NodeId> = instances::list_live(&tx, Scope::All)?
             .into_iter()
             .map(|instance| (instance.attempt, instance.worker))
             .collect();

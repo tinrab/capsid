@@ -428,7 +428,7 @@ impl ControllerStore {
     // Every attached instance that is not removed, in a stable order, in
     // every project, since a backend of an imported service is in another.
     fn parties(&self) -> Result<Vec<Party>> {
-        let mut instances = self.all_instances()?;
+        let mut instances = self.list_all_instances()?;
         instances.sort_by_key(|instance| instance.id);
         instances
             .into_iter()

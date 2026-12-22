@@ -465,7 +465,7 @@ const CONTENTS: &[Content] = &[
                         StoreError::corrupt("a stored egress policy does not parse")
                             .with_source(error)
                     })?;
-                    store.remove_egress(request, reference)
+                    store.remove_egress(request, reference, now)
                 },
             )
         },

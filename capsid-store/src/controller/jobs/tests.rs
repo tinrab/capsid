@@ -141,7 +141,7 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
             return Err("missing retry plan".into());
         };
         assert!(matches!(
-            store.start_job(&run, instance.id, plan, now, &candidates),
+            store.start_job(&run, instance.id, plan, &candidates, now),
             Err(StoreError::Unplaced(_))
         ));
         assert_eq!(store.find_instance(instance.id)?.attempt, instance.attempt);
@@ -164,7 +164,7 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
             ObservedState::Removed,
             UnixMillis::now(),
         )?;
-        assert!(store.start_job(&run, instance.id, plan, now, &candidates)?);
+        assert!(store.start_job(&run, instance.id, plan, &candidates, now)?);
         assert_eq!(
             store.find_job_run("batch", run.id)?.attempts,
             prior_attempts

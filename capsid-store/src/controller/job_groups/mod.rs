@@ -12,13 +12,13 @@ use capsid_model::{
     Instance, JobGroupId, JobRunId, ObservedState, ProjectId, RequestId, WorkloadId,
     event::{Detail, Kind as EventKind},
     job::{
-        self,
+        self, Run,
         group::{self, Group, State},
     },
     time::UnixMillis,
     workload::{Spec, Workload},
 };
-use rusqlite::{Connection, Params, Row, params};
+use rusqlite::{Connection, Row, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -30,9 +30,6 @@ use crate::{
 
 pub use self::dispatch::Observation;
 
-const MEMBERSHIP_BY_WORKLOAD: &str =
-    "SELECT group_id, slot_run FROM job_group_members WHERE workload = ?1";
-
 const COUNT_JOB_RUNS_BY_WORKLOAD: &str = "SELECT COUNT(*) FROM job_runs WHERE workload = ?1";
 
 const UPDATE_JOB_GROUP_MEMBER_SLOT_RUN: &str =
@@ -43,7 +40,7 @@ const UPDATE_JOB_GROUP_MEMBER_QUEUE_ORDER: &str =
 
 const LAST_QUEUE_ORDER: &str = "SELECT COALESCE(MAX(queue_order), 0) FROM job_group_members";
 
-const PAGE: &str = concat!(
+const PAGE_JOB_GROUPS: &str = concat!(
     "
     SELECT id, record FROM job_groups
     WHERE name IS NOT NULL
@@ -52,15 +49,6 @@ const PAGE: &str = concat!(
     in_scope!("?1"),
     ")
     ORDER BY id"
-);
-
-const LIST_JOB_GROUPS: &str = concat!(
-    "SELECT record FROM job_groups
-            WHERE name IS NOT NULL
-                AND (",
-    in_scope!("?1"),
-    ")
-            ORDER BY rowid"
 );
 
 #[derive(Debug, Clone)]
@@ -98,7 +86,7 @@ enum Request {
     },
 }
 
-const RESERVED_RECEIPTS: &str = "
+const COUNT_RESERVED_RECEIPTS: &str = "
     SELECT COALESCE(SUM(
         CASE json_extract(record, '$.state')
             WHEN 'active' THEN 2
@@ -109,12 +97,29 @@ const RESERVED_RECEIPTS: &str = "
     ), 0)
     FROM job_groups WHERE project = ?1";
 
-const MEMBERS: &str = "
+macro_rules! members {
+    ($filter:literal) => {
+        concat!(
+            "
     SELECT group_id, workload, submission, queue_order, slot_run, slot_order, cancel_request,
         remove_request
-    FROM job_group_members";
+    FROM job_group_members
+    WHERE ",
+            $filter,
+            "
+    ORDER BY queue_order"
+        )
+    };
+}
 
-const LAUNCH_GROUP: &str = "
+const LIST_MEMBERS: &str = members!("group_id = ?1");
+
+const LIST_LIVE_MEMBERS: &str =
+    members!("EXISTS(SELECT 1 FROM job_groups g WHERE g.id = group_id AND g.name IS NOT NULL)");
+
+const MEMBER_BY_WORKLOAD: &str = members!("workload = ?1");
+
+const GROUP_BY_LAUNCH: &str = "
     SELECT m.group_id FROM job_group_members m
     JOIN workload_launches l ON l.workload = m.workload
     WHERE l.request = ?1";
@@ -137,11 +142,11 @@ const RETRYING: &str = "
         WHERE i.id = ?1 AND m.group_id = ?2 AND j.state = 'retrying'
     )";
 
-const MEMBER_RECEIPTS: &str = "
+const COUNT_MEMBER_RECEIPTS: &str = "
     SELECT COUNT(*) FROM requests
     WHERE kind = ?1 AND json_extract(record, '$.workload') = ?2 AND created >= ?3";
 
-const DISPATCH_ORDER: &str = "
+const LIST_WORKLOADS_TO_DISPATCH: &str = "
     SELECT w.record FROM workload_records w
     LEFT JOIN job_group_members m ON m.workload = w.id
     WHERE w.name IS NOT NULL
@@ -155,7 +160,12 @@ const DISPATCH_ORDER: &str = "
         m.slot_order,
         w.rowid";
 
-const INSERT_MEMBER: &str = "
+const INSERT_JOB_GROUP: &str =
+    "INSERT INTO job_groups (id, project, name, record) VALUES (?1, ?2, ?3, ?4)";
+
+const UPDATE_JOB_GROUP: &str = "UPDATE job_groups SET name = ?1, record = ?2 WHERE id = ?3";
+
+const INSERT_JOB_GROUP_MEMBER: &str = "
     INSERT INTO job_group_members
         (workload, group_id, submission, queue_order, cancel_request, remove_request)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
@@ -201,7 +211,11 @@ fn insert_receipt(
     // removal. The caller changes group intent in this same transaction before
     // writing its receipt, so those operations consume their reserved room.
     // Repeated new mutation IDs cannot spend another group's cleanup budget.
-    let reserved = records::count(connection, RESERVED_RECEIPTS, [receipts::owner(scope)])?;
+    let reserved = records::count(
+        connection,
+        COUNT_RESERVED_RECEIPTS,
+        [receipts::owner(scope)],
+    )?;
     receipts::ensure_capacity(
         connection,
         RequestKind::JobGroup,
@@ -217,9 +231,21 @@ pub(crate) fn find(connection: &Connection, id: JobGroupId) -> Result<Group> {
     named::find_id::<Group>(connection, &id)
 }
 
-const UPDATE_GROUP: &str = "UPDATE job_groups SET name = ?1, record = ?2 WHERE id = ?3";
+fn insert(connection: &Connection, group: &Group, now: UnixMillis) -> Result<()> {
+    records::execute(
+        connection,
+        INSERT_JOB_GROUP,
+        params![
+            group.id,
+            group.project,
+            group.spec.name,
+            records::encode(group)?
+        ],
+    )?;
+    events::record(connection, None, group, now)
+}
 
-pub(crate) fn update_group(connection: &Connection, group: &Group, now: UnixMillis) -> Result<()> {
+fn update(connection: &Connection, group: &Group, now: UnixMillis) -> Result<()> {
     let before: Option<Group> = named::get_id(connection, &group.id)?;
     if before.as_ref() == Some(group) {
         return Ok(());
@@ -227,7 +253,7 @@ pub(crate) fn update_group(connection: &Connection, group: &Group, now: UnixMill
 
     records::update(
         connection,
-        UPDATE_GROUP,
+        UPDATE_JOB_GROUP,
         params![
             (group.state != State::Removed).then_some(&group.spec.name),
             records::encode(group)?,
@@ -252,77 +278,47 @@ fn member(row: &Row<'_>) -> rusqlite::Result<Membership> {
     })
 }
 
-fn read_members(
-    connection: &Connection,
-    filter: &str,
-    parameters: impl Params,
-) -> Result<Vec<Membership>> {
-    records::rows(
-        connection,
-        &format!("{MEMBERS} {filter} ORDER BY queue_order"),
-        parameters,
-        member,
-    )
-}
-
-pub(crate) fn members(
-    connection: &Connection,
-    group: Option<JobGroupId>,
-) -> Result<Vec<Membership>> {
-    match group {
-        Some(group) => read_members(connection, "WHERE group_id = ?1", [group]),
-        None => read_members(
-            connection,
-            "WHERE EXISTS(
-                SELECT 1 FROM job_groups g WHERE g.id = group_id AND g.name IS NOT NULL
-            )",
-            params![],
-        ),
-    }
+fn members(connection: &Connection, group: JobGroupId) -> Result<Vec<Membership>> {
+    records::rows(connection, LIST_MEMBERS, [group], member)
 }
 
 pub(crate) fn membership(
     connection: &Connection,
     workload: WorkloadId,
 ) -> Result<Option<Membership>> {
-    Ok(read_members(connection, "WHERE workload = ?1", [workload])?.pop())
+    records::row(connection, MEMBER_BY_WORKLOAD, [workload], member)
+}
+
+fn member_run(connection: &Connection, member: &Membership) -> Result<(Workload, Run)> {
+    let workload = workloads::find(connection, member.workload)?;
+    let run = workload
+        .job
+        .ok_or_else(|| StoreError::conflict("group member is not a finite job"))?;
+    Ok((workload, jobs::find(connection, run)?))
 }
 
 pub(crate) fn admitted(connection: &Connection, workload: WorkloadId) -> Result<bool> {
-    let row: Option<(JobGroupId, Option<JobRunId>)> =
-        records::row(connection, MEMBERSHIP_BY_WORKLOAD, [workload], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })?;
-    let Some((group, slot)) = row else {
+    let Some(member) = membership(connection, workload)? else {
         return Ok(true);
     };
-    let workload = workloads::find(connection, workload)?;
-    Ok(find(connection, group)?.state == State::Active
-        && slot.is_some_and(|slot| workload.job == Some(slot))
-        && workload
-            .job
-            .map(|run| jobs::find(connection, run))
-            .transpose()?
-            .is_some_and(|run| {
-                matches!(run.state, job::State::Pending | job::State::Retrying { .. })
-            }))
+    let (_, run) = member_run(connection, &member)?;
+    Ok(member.slot == Some(run.id)
+        && matches!(run.state, job::State::Pending | job::State::Retrying { .. })
+        && find(connection, member.group)?.state == State::Active)
 }
 
 pub(crate) fn group_for_launch(
     connection: &Connection,
     request: RequestId,
 ) -> Result<Option<JobGroupId>> {
-    records::value(connection, LAUNCH_GROUP, [request])
+    records::value(connection, GROUP_BY_LAUNCH, [request])
 }
 
 pub(crate) fn dormant(connection: &Connection, instance: &Instance) -> Result<bool> {
     let Some(group) = instance.job_group else {
         return Ok(false);
     };
-    if !matches!(
-        instance.observed,
-        ObservedState::Stopped { .. } | ObservedState::Failed { .. } | ObservedState::Removed
-    ) {
+    if !instance.observed.ended() && instance.observed != ObservedState::Removed {
         return Ok(false);
     }
 
@@ -359,21 +355,31 @@ pub(crate) fn retry_member(
         ));
     }
 
-    if member.slot.is_some() {
-        records::execute(
-            connection,
-            UPDATE_JOB_GROUP_MEMBER_SLOT_RUN,
-            params![run, workload],
-        )?;
-    } else {
-        let order = next_order(connection)?;
-        records::execute(
-            connection,
-            UPDATE_JOB_GROUP_MEMBER_QUEUE_ORDER,
-            params![order, workload],
-        )?;
+    if member.slot.is_none() {
+        requeue(connection, workload)?;
+        return Ok(());
     }
-    Ok(())
+
+    records::update(
+        connection,
+        UPDATE_JOB_GROUP_MEMBER_SLOT_RUN,
+        params![run, workload],
+        Resource::Workload,
+        workload,
+    )
+}
+
+// Puts a member behind every other, and answers its new place.
+fn requeue(connection: &Connection, workload: WorkloadId) -> Result<u64> {
+    let order = next_order(connection)?;
+    records::update(
+        connection,
+        UPDATE_JOB_GROUP_MEMBER_QUEUE_ORDER,
+        params![order, workload],
+        Resource::Workload,
+        workload,
+    )?;
+    Ok(order)
 }
 
 pub(crate) fn admit_member_removal(
@@ -387,7 +393,7 @@ pub(crate) fn admit_member_removal(
 
     records::ensure_capacity(
         connection,
-        MEMBER_RECEIPTS,
+        COUNT_MEMBER_RECEIPTS,
         params![RequestKind::Workload, workload, receipts::horizon(now)],
         group::MAX_MEMBER_REQUESTS,
         || {
@@ -411,11 +417,11 @@ impl ControllerStore {
             Changed::Only(due) if due.is_empty() => return Ok(Vec::new()),
             Changed::Only(due) => Some(records::encode(due)?),
         };
-        records::list(&self.connection, DISPATCH_ORDER, [due])
+        records::list(&self.connection, LIST_WORKLOADS_TO_DISPATCH, [due])
     }
 
     pub fn list_group_memberships(&self) -> Result<Vec<Membership>> {
-        members(&self.connection, None)
+        records::rows(&self.connection, LIST_LIVE_MEMBERS, [], member)
     }
 
     pub fn group_launch_admitted(&self, workload: WorkloadId) -> Result<bool> {
@@ -427,11 +433,11 @@ impl ControllerStore {
     }
 
     pub fn page_job_groups(&self, after: Option<&str>) -> Result<Page<Group>> {
-        records::page(&self.connection, PAGE, params![self.scope.glob(), after])
-    }
-
-    pub fn list_job_groups(&self) -> Result<Vec<Group>> {
-        records::list(&self.connection, LIST_JOB_GROUPS, [self.scope.glob()])
+        records::page(
+            &self.connection,
+            PAGE_JOB_GROUPS,
+            params![self.scope.glob(), after],
+        )
     }
 }
 

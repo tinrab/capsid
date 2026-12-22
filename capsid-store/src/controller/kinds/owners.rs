@@ -44,8 +44,7 @@ impl ControllerStore {
         check(&tx, script, owner, project)?;
         let (resource, id) = key(owned);
         records::execute(&tx, OWN, params![resource, id, project, owner])?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     pub fn owner_of(&self, owned: Owned) -> Result<Option<CustomObjectId>> {

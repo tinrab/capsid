@@ -300,8 +300,7 @@ impl ControllerStore {
             records::get(&tx, LEASE_BY_ID, [id])?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
         lease.intent.desired = Desired::Closed;
         put_lease(&tx, &lease)?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     pub fn expire_management(&mut self, now: UnixMillis) -> Result<()> {
@@ -317,8 +316,7 @@ impl ControllerStore {
             }
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     pub fn management_accepted(&self, id: AttemptId) -> Result<bool> {

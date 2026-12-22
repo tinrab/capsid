@@ -160,7 +160,6 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let ledger: Ledger = named::find_named(&tx, self.scope, ledger)?;
         keep(&tx, &ledger, index, objects, now)?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 }

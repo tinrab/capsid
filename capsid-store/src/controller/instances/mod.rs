@@ -34,7 +34,7 @@ use crate::{
 pub(crate) const INSTANCE_BY_CREATION: &str =
     "SELECT record FROM instances WHERE creation_request = ?1";
 
-const PAGE: &str = concat!(
+const PAGE_INSTANCES: &str = concat!(
     "
     SELECT id, record FROM instances
     WHERE name IS NOT NULL
@@ -45,7 +45,7 @@ const PAGE: &str = concat!(
     ORDER BY id"
 );
 
-const LIVE_INSTANCES: &str = concat!(
+const LIST_LIVE_INSTANCES: &str = concat!(
     "
     SELECT record FROM instances
     WHERE name IS NOT NULL
@@ -56,7 +56,7 @@ const LIVE_INSTANCES: &str = concat!(
 );
 
 // The instances that ended and have a restart to decide or to wait for.
-const ENDED: &str = "
+const LIST_ENDED_INSTANCES: &str = "
     SELECT record FROM instances
     WHERE state IN ('stopped', 'failed', 'unknown')
         AND name IS NOT NULL
@@ -82,12 +82,12 @@ const INSERT_OPERATION: &str = "
     INSERT INTO operations (id, request, instance, state, record)
     VALUES (?1, ?2, ?3, json_extract(?4, '$.state.kind'), ?4)";
 
-const UPDATE_INTENT: &str = "UPDATE run_intents SET name = ?1, record = ?2 WHERE request = ?3";
+const UPDATE_RUN_INTENT: &str = "UPDATE run_intents SET name = ?1, record = ?2 WHERE request = ?3";
 
 const UPDATE_OPERATION: &str =
     "UPDATE operations SET state = json_extract(?2, '$.state.kind'), record = ?2 WHERE id = ?1";
 
-const PENDING_OPERATIONS: &str =
+const LIST_PENDING_OPERATIONS: &str =
     "SELECT record FROM operations WHERE instance = ?1 AND state = 'pending'";
 
 const INSERT_COMPLETION_LOG: &str = "
@@ -104,14 +104,14 @@ const OPERATION_IN_SCOPE: &str = concat!(
     "))"
 );
 
-const ATTEMPT_HISTORY_BY_INSTANCE: &str =
+const LIST_ATTEMPT_HISTORY: &str =
     "SELECT record FROM attempt_history WHERE instance = ?1 ORDER BY rowid";
 
 const APPLICATION_LOG: &str = "SELECT application FROM completion_logs WHERE instance = ?1";
 
 const SERIAL_LOG: &str = "SELECT serial FROM completion_logs WHERE instance = ?1";
 
-const DELETE_ATTEMPT_HISTORY_BY_INSTANCE: &str = "DELETE FROM attempt_history WHERE instance = ?1";
+const DELETE_ATTEMPT_HISTORY: &str = "DELETE FROM attempt_history WHERE instance = ?1";
 
 pub(crate) const INSERT_ATTEMPT_HISTORY: &str =
     "INSERT INTO attempt_history (id, instance, record) VALUES (?1, ?2, ?3)";
@@ -323,10 +323,7 @@ impl Capture {
             Self::AutoRemove => {
                 instance.spec.auto_remove
                     && instance.desired != DesiredState::Absent
-                    && matches!(
-                        instance.observed,
-                        ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-                    )
+                    && instance.observed.ended()
             }
         }
     }
@@ -412,7 +409,7 @@ pub(crate) fn update_intent(
     let name = matches!(intent.state, run::State::Pending { .. }).then_some(&intent.run.name);
     records::update(
         connection,
-        UPDATE_INTENT,
+        UPDATE_RUN_INTENT,
         params![name, records::encode(intent)?, intent.request_id],
         Resource::Run,
         intent.request_id,
@@ -420,8 +417,20 @@ pub(crate) fn update_intent(
     events::record(connection, before.as_ref(), intent, now)
 }
 
-pub(crate) fn live(connection: &Connection, scope: Scope) -> Result<Vec<Instance>> {
-    records::list(connection, LIVE_INSTANCES, [scope.glob()])
+pub(crate) fn list_live(connection: &Connection, scope: Scope) -> Result<Vec<Instance>> {
+    records::list(connection, LIST_LIVE_INSTANCES, [scope.glob()])
+}
+
+// The attempts that are kept, the current one last.
+fn list_attempts(connection: &Connection, instance: Instance) -> Result<Vec<Attempt>> {
+    let mut attempts: Vec<Attempt> =
+        records::list(connection, LIST_ATTEMPT_HISTORY, [instance.id])?;
+    attempts.push(Attempt {
+        id: instance.attempt,
+        instance: instance.id,
+        observed: instance.observed,
+    });
+    Ok(attempts)
 }
 
 impl ControllerStore {
@@ -433,8 +442,7 @@ impl ControllerStore {
     ) -> Result<()> {
         let tx = self.connection.write()?;
         bind_copy_in(&tx, request, instance, action)?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     pub fn find_instance(&self, target: impl Into<Target<InstanceId>>) -> Result<Instance> {
@@ -442,21 +450,25 @@ impl ControllerStore {
     }
 
     pub fn page_instances(&self, after: Option<&str>) -> Result<Page<Instance>> {
-        records::page(&self.connection, PAGE, params![self.scope.glob(), after])
+        records::page(
+            &self.connection,
+            PAGE_INSTANCES,
+            params![self.scope.glob(), after],
+        )
     }
 
     pub fn list_instances(&self) -> Result<Vec<Instance>> {
-        live(&self.connection, self.scope)
+        list_live(&self.connection, self.scope)
     }
 
     // Every project's live instances, for capacity and reference checks that a
     // request must not narrow to its own project.
-    pub fn all_instances(&self) -> Result<Vec<Instance>> {
-        live(&self.connection, Scope::All)
+    pub fn list_all_instances(&self) -> Result<Vec<Instance>> {
+        list_live(&self.connection, Scope::All)
     }
 
     pub fn list_ended_instances(&self) -> Result<Vec<Instance>> {
-        records::list(&self.connection, ENDED, [])
+        records::list(&self.connection, LIST_ENDED_INSTANCES, [])
     }
 
     pub fn find_operation(&self, id: OperationId) -> Result<Operation> {
@@ -501,9 +513,10 @@ impl ControllerStore {
 
     pub fn list_attempts(&self, target: impl Into<Target<InstanceId>>) -> Result<Vec<Attempt>> {
         let target = target.into();
-        let instance = self.find_instance(target.clone())?;
-        if let Some(completion) = instance.completion {
-            return Ok(vec![completion.attempt]);
+        let tx = self.connection.snapshot()?;
+        let instance: Instance = named::find_named(&tx, self.scope, &target)?;
+        if let Some(completion) = &instance.completion {
+            return Ok(vec![completion.attempt.clone()]);
         }
 
         if matches!(instance.observed, ObservedState::Removed) {
@@ -512,20 +525,12 @@ impl ControllerStore {
                 format!("{target} data has been removed"),
             ));
         }
-        self.list_execution_attempts(instance.id)
+        list_attempts(&tx, instance)
     }
 
     pub fn list_execution_attempts(&self, id: InstanceId) -> Result<Vec<Attempt>> {
         let tx = self.connection.snapshot()?;
-        let instance = find(&tx, id)?;
-        let mut history: Vec<Attempt> =
-            records::list(&tx, ATTEMPT_HISTORY_BY_INSTANCE, [instance.id])?;
-        history.push(Attempt {
-            id: instance.attempt,
-            instance: instance.id,
-            observed: instance.observed,
-        });
-        Ok(history)
+        list_attempts(&tx, find(&tx, id)?)
     }
 
     pub fn find_attempt(
@@ -639,10 +644,7 @@ impl ControllerStore {
         }
 
         let observation = observed.clone();
-        let desired = if matches!(
-            observed,
-            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-        ) {
+        let desired = if observed.ended() {
             DesiredState::Stopped
         } else {
             instance.desired
@@ -661,7 +663,7 @@ impl ControllerStore {
         instance.observed = observed;
         let tx = self.connection.write()?;
         if observation == ObservedState::Removed {
-            records::execute(&tx, DELETE_ATTEMPT_HISTORY_BY_INSTANCE, [id])?;
+            records::execute(&tx, DELETE_ATTEMPT_HISTORY, [id])?;
         }
 
         update_instance(&tx, &instance, now)?;
@@ -672,12 +674,12 @@ impl ControllerStore {
 }
 
 fn settle_operations(
-    tx: &Connection,
+    connection: &Connection,
     id: InstanceId,
     attempt: AttemptId,
     observation: &ObservedState,
 ) -> Result<()> {
-    let pending: Vec<Operation> = records::list(tx, PENDING_OPERATIONS, [id])?;
+    let pending: Vec<Operation> = records::list(connection, LIST_PENDING_OPERATIONS, [id])?;
     for mut operation in pending {
         if operation
             .attempt
@@ -688,7 +690,7 @@ fn settle_operations(
 
         if let Some(state) = settled_state(operation.action, observation) {
             operation.state = state;
-            update_operation(tx, &operation)?;
+            update_operation(connection, &operation)?;
         }
     }
     Ok(())
@@ -700,7 +702,7 @@ fn settles_any(
     attempt: AttemptId,
     observation: &ObservedState,
 ) -> Result<bool> {
-    let pending: Vec<Operation> = records::list(connection, PENDING_OPERATIONS, [id])?;
+    let pending: Vec<Operation> = records::list(connection, LIST_PENDING_OPERATIONS, [id])?;
     Ok(pending.into_iter().any(|operation| {
         operation.attempt.is_none_or(|selected| selected == attempt)
             && settled_state(operation.action, observation).is_some()
@@ -736,7 +738,7 @@ fn settled_state(action: OperationKind, observation: &ObservedState) -> Option<O
 }
 
 pub(crate) fn request_in_transaction(
-    tx: &Connection,
+    connection: &Connection,
     home: Option<ProjectId>,
     id: InstanceId,
     request: RequestId,
@@ -744,25 +746,35 @@ pub(crate) fn request_in_transaction(
     origin: Origin<'_>,
     now: UnixMillis,
 ) -> Result<Operation> {
-    check_request(tx, id, request, action, origin)?;
-    if let Some(old) = replayed_operation(tx, id, request, action, origin)? {
+    check_request(request, action, origin)?;
+    if let Some(old) = replayed_operation(connection, id, request, action, origin)? {
         return Ok(old);
     }
 
-    let mut instance = find(tx, id)?;
+    if get_intent(connection, request)?.is_some() {
+        return Err(StoreError::conflict(
+            "request ID was already used for a run request",
+        ));
+    }
+
+    if matches!(origin, Origin::Operator) {
+        pools::access(connection, id, PoolAccess::Lifecycle)?;
+    }
+
+    let mut instance = find(connection, id)?;
     // A capture, a move, and a restore are for going on; anything else starts
     // the sandbox afresh or ends it.
     if action == OperationKind::Remove || !matches!(origin, Origin::Rollout) {
-        saves::discard(tx, &mut instance)?;
+        saves::discard(connection, &mut instance)?;
     } else {
-        saves::give_way(tx, &mut instance)?;
+        saves::give_way(connection, &mut instance)?;
     }
 
-    admit_owners(tx, &instance, action, origin)?;
-    admit_execution(tx, home, &instance, action, origin)?;
+    admit_owners(connection, &instance, action, origin)?;
+    admit_execution(connection, home, &instance, action, origin)?;
     let stopped = check_lifecycle(&instance, action)?;
     if action == OperationKind::Start {
-        begin_attempt(tx, &mut instance, origin, stopped, now)?;
+        begin_attempt(connection, &mut instance, origin, stopped, now)?;
     }
 
     let operation = Operation {
@@ -778,38 +790,22 @@ pub(crate) fn request_in_transaction(
             OperationState::Pending
         },
     };
-    apply_operation(tx, &mut instance, &operation, origin, now)?;
-    update_instance(tx, &instance, now)?;
-    insert_operation(tx, &operation)?;
+    apply_operation(connection, &mut instance, &operation, origin, now)?;
+    update_instance(connection, &instance, now)?;
+    insert_operation(connection, &operation)?;
     Ok(operation)
 }
 
-fn check_request(
-    tx: &Connection,
-    id: InstanceId,
-    request: RequestId,
-    action: OperationKind,
-    origin: Origin<'_>,
-) -> Result<()> {
+fn check_request(request: RequestId, action: OperationKind, origin: Origin<'_>) -> Result<()> {
     if action == OperationKind::Create {
         return Err(StoreError::conflict(
             "use create with an instance specification",
         ));
     }
 
-    if matches!(origin, Origin::Operator) {
-        pools::access(tx, id, PoolAccess::Lifecycle)?;
-    }
-
     if matches!(origin, Origin::Operator) && request.is_internal() {
         return Err(StoreError::conflict(
             "request ID belongs to an automatic restart operation",
-        ));
-    }
-
-    if get_intent(tx, request)?.is_some() {
-        return Err(StoreError::conflict(
-            "request ID was already used for a run request",
         ));
     }
     Ok(())
@@ -840,13 +836,13 @@ pub(crate) fn find_operation_for_request(
 }
 
 fn replayed_operation(
-    tx: &Connection,
+    connection: &Connection,
     id: InstanceId,
     request: RequestId,
     action: OperationKind,
     origin: Origin<'_>,
 ) -> Result<Option<Operation>> {
-    let Some(old) = get_operation_for_request(tx, request)? else {
+    let Some(old) = get_operation_for_request(connection, request)? else {
         return Ok(None);
     };
     if old.source != origin.source() {
@@ -865,26 +861,26 @@ fn replayed_operation(
 }
 
 fn admit_owners(
-    tx: &Connection,
+    connection: &Connection,
     instance: &Instance,
     action: OperationKind,
     origin: Origin<'_>,
 ) -> Result<()> {
     let id = instance.id;
-    if checkpoints::operation_busy(tx, id)? {
+    if checkpoints::operation_busy(connection, id)? {
         return Err(StoreError::conflict(
             "instance is owned by an active checkpoint capture",
         ));
     }
 
-    if action == OperationKind::Remove && checkpoints::pins_instance(tx, id)? {
+    if action == OperationKind::Remove && checkpoints::pins_instance(connection, id)? {
         return Err(StoreError::conflict(
             "remove retained checkpoints before removing their instance",
         ));
     }
 
     if action == OperationKind::Remove {
-        workspaces::instance_removing(tx, id)?;
+        workspaces::instance_removing(connection, id)?;
     }
 
     if instance.job_group.is_some()
@@ -893,7 +889,7 @@ fn admit_owners(
             OperationKind::Stop => {
                 instance.desired == DesiredState::Absent
                     || instance.desired == DesiredState::Stopped
-                        && !jobs::needs_operator_stop(tx, instance)?
+                        && !jobs::needs_operator_stop(connection, instance)?
             }
             OperationKind::Remove => instance.desired == DesiredState::Absent,
             _ => false,
@@ -907,7 +903,7 @@ fn admit_owners(
 }
 
 fn admit_execution(
-    tx: &Connection,
+    connection: &Connection,
     home: Option<ProjectId>,
     instance: &Instance,
     action: OperationKind,
@@ -915,10 +911,12 @@ fn admit_execution(
 ) -> Result<()> {
     let id = instance.id;
     if action == OperationKind::Start && matches!(origin, Origin::Operator) {
-        placement::admit_node(tx, instance.worker)?;
+        placement::admit_node(connection, instance.worker)?;
     }
 
-    if matches!(action, OperationKind::Start | OperationKind::Remove) && management::busy(tx, id)? {
+    if matches!(action, OperationKind::Start | OperationKind::Remove)
+        && management::busy(connection, id)?
+    {
         return Err(StoreError::busy(
             "instance disk is reserved by a management operation",
         ));
@@ -929,14 +927,16 @@ fn admit_execution(
     }
 
     if !matches!(origin, Origin::Job { .. })
-        && workloads::owner(tx, id)?.is_some_and(|workload| workload.job.is_some())
+        && workloads::owner(connection, id)?.is_some_and(|workload| workload.job.is_some())
     {
         return Err(StoreError::conflict(
             "finite job instances require workload retry; direct start would bypass run results and retry budgets",
         ));
     }
 
-    if workloads::owner(tx, id)?.is_some_and(|workload| !workload_admits_start(&workload, id)) {
+    if workloads::owner(connection, id)?
+        .is_some_and(|workload| !workload_admits_start(&workload, id))
+    {
         return Err(StoreError::conflict(
             "instance belongs to a workload being removed, a retired revision, or a managed replacement",
         ));
@@ -952,9 +952,14 @@ fn admit_execution(
     // stopped instance takes compute again.
     if matches!(origin, Origin::Operator)
         && !quota::counts_running(instance)
-        && !quota::is_child_instance(tx, instance.id)?
+        && !quota::is_child_instance(connection, instance.id)?
     {
-        quota::admit(tx, home, instance.project, &quota::started(&instance.spec))?;
+        quota::admit(
+            connection,
+            home,
+            instance.project,
+            &quota::started(&instance.spec),
+        )?;
     }
     Ok(())
 }
@@ -971,10 +976,7 @@ fn workload_admits_start(workload: &Workload, id: InstanceId) -> bool {
 }
 
 fn check_lifecycle(instance: &Instance, action: OperationKind) -> Result<bool> {
-    let stopped = matches!(
-        instance.observed,
-        ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-    );
+    let stopped = instance.observed.ended();
     if instance.desired == DesiredState::Absent {
         return Err(StoreError::conflict(
             "instance removal is already in progress or complete",
@@ -990,14 +992,14 @@ fn check_lifecycle(instance: &Instance, action: OperationKind) -> Result<bool> {
 }
 
 fn begin_attempt(
-    tx: &Connection,
+    connection: &Connection,
     instance: &mut Instance,
     origin: Origin<'_>,
     stopped: bool,
     now: UnixMillis,
 ) -> Result<()> {
     let id = instance.id;
-    if retention::history_count(tx, id)? >= HISTORY_CAPACITY {
+    if retention::history_count(connection, id)? >= HISTORY_CAPACITY {
         return Err(StoreError::busy(
             "attempt history collection is pending; stop and removal remain available",
         ));
@@ -1032,7 +1034,7 @@ fn begin_attempt(
         instance.arrived = false;
     } else {
         records::execute(
-            tx,
+            connection,
             INSERT_ATTEMPT_HISTORY,
             params![previous.id, id, records::encode(&previous)?],
         )?;
@@ -1048,7 +1050,7 @@ fn begin_attempt(
         instance.lifetime_ends = lifetime_ends(&instance.spec, now);
     }
 
-    instance.startup_workspaces = workspaces::startup_mounts(tx, id)?;
+    instance.startup_workspaces = workspaces::startup_mounts(connection, id)?;
     instance.observed = ObservedState::Pending {
         stage: StartupStage::Admission,
         reason: None,
@@ -1071,7 +1073,7 @@ fn begin_attempt(
 }
 
 fn apply_operation(
-    tx: &Connection,
+    connection: &Connection,
     instance: &mut Instance,
     operation: &Operation,
     origin: Origin<'_>,
@@ -1085,7 +1087,7 @@ fn apply_operation(
         OperationKind::Stop | OperationKind::Create => DesiredState::Stopped,
     };
     if action == OperationKind::Remove {
-        jobs::instance_removing(tx, instance, now)?;
+        jobs::instance_removing(connection, instance, now)?;
         instance.observed = ObservedState::Deleting;
     }
 

@@ -83,8 +83,7 @@ impl ControllerStore {
             }
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     // Says whether a project above has a sink, but not which: that is its own.

@@ -287,7 +287,7 @@ fn roots(
     }
 
     roots.images.extend(store.list_workload_images()?);
-    for instance in store.all_instances()? {
+    for instance in store.list_all_instances()? {
         roots.images.insert(instance.spec.image);
     }
 

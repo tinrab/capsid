@@ -347,8 +347,7 @@ impl ControllerStore {
             ));
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     // Opens the root key with a seal file, if the keyring has a file seal.

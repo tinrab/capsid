@@ -110,7 +110,6 @@ impl ControllerStore {
         }
 
         meters.write(&tx)?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 }

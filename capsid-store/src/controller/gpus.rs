@@ -137,8 +137,7 @@ impl ControllerStore {
     pub fn withdraw_gpu(&mut self, node: NodeId, uuid: &str, reason: Option<&str>) -> Result<()> {
         let tx = self.connection.write()?;
         records::execute(&tx, PUT, params![uuid, node, reason])?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     pub fn withdrawn_gpus(&self, node: NodeId) -> Result<BTreeMap<String, String>> {

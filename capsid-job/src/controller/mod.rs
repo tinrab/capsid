@@ -496,7 +496,7 @@ fn retry(
     };
     match context
         .store
-        .start_job(run, instance.id, plan, context.wall, &candidates)
+        .start_job(run, instance.id, plan, &candidates, context.wall)
     {
         Ok(_) => Ok(()),
         Err(error) if error.is_temporary_refusal() => {

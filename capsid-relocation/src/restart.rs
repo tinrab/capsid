@@ -21,7 +21,7 @@ const UNKNOWN_OUTCOME: &str = "application outcome is unknown; on-failure does n
 // whose failures are forgotten after a while.
 pub fn poll(context: &mut Context<'_>, sweep: bool) -> Result<()> {
     let instances = if sweep {
-        context.store.all_instances()?
+        context.store.list_all_instances()?
     } else {
         context.store.list_ended_instances()?
     };
