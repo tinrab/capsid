@@ -42,23 +42,6 @@ fn validate(group: &str, file: &str, value: &Value) {
             );
         }
     }
-    let corrections: Value =
-        serde_json::from_str(include_str!("spec/schema-corrections.json")).unwrap();
-    for correction in corrections
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|c| c["repository"] == group)
-    {
-        let document = schemas
-            .get_mut(correction["file"].as_str().unwrap())
-            .unwrap();
-        let slot = document
-            .pointer_mut(correction["pointer"].as_str().unwrap())
-            .unwrap();
-        assert_eq!(*slot, correction["before"]);
-        *slot = correction["after"].clone();
-    }
     let schema = schemas.get(file).unwrap().clone();
     let validator = jsonschema::options()
         .with_draft(jsonschema::Draft::Draft4)
