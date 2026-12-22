@@ -98,7 +98,19 @@ pub(crate) struct Config {
 
     pub host_boot_id: BootId,
 
-    pub storage_version: u32,
+    pub schema_version: u32,
+}
+
+impl Config {
+    pub(crate) fn load(root: &StateRoot, id: PreparationId) -> Result<Self> {
+        let config: Self = capsid_host::read_record(&root.preparation(id).config())?;
+        if config.id != id {
+            return Err(Error::corrupt(
+                "the preparation's configuration names another preparation",
+            ));
+        }
+        Ok(config)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -121,7 +133,10 @@ pub(crate) struct Snapshot {
     pub resolution: Option<ResolvedSource>,
 }
 
-capsid_host::versioned!(Snapshot => versions::PREPARATION_STORAGE);
+capsid_host::versioned!(
+    Config => versions::PREPARATION_STORAGE,
+    Snapshot => versions::PREPARATION_STORAGE
+);
 
 impl Snapshot {
     // What the executor of a preparation wrote last, or nothing before its
@@ -212,10 +227,8 @@ pub(crate) fn runtime_dir(root: &StateRoot, config: &Config) -> PathBuf {
 pub fn run_executor(root: &StateRoot, id: PreparationId, owner: ProcessIdentity) -> Result<()> {
     let authorized_attempt = guard::authorize_worker(root, id, &owner)?;
     let directory = root.preparation(id);
-    let config: Config = capsid_host::read_json(&directory.config())?;
-    if config.storage_version != versions::PREPARATION_STORAGE
-        || config.id != id
-        || config.attempt != authorized_attempt
+    let config = Config::load(root, id)?;
+    if config.attempt != authorized_attempt
         || config.host_boot_id != capsid_host::boot_id()?
         || directory.status().try_exists()?
     {

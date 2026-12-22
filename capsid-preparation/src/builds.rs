@@ -69,8 +69,7 @@ impl Controller {
             .iter()
             .filter(|job| matches!(job.state, State::Preparing { .. } | State::Unknown { .. }))
             .try_fold(Reservations::default(), |reserved, job| {
-                let config: Config =
-                    capsid_host::read_json(&self.root.preparation(job.id).config())?;
+                let config = Config::load(&self.root, job.id)?;
                 Ok(reserved
                     + Reservations {
                         memory_mib: BUILDER_MEMORY_MIB,
@@ -176,7 +175,7 @@ impl Controller {
     }
 
     fn remove_resources(&self, job: &mut Preparation, directory: &PreparationDir) -> Result<()> {
-        let config: Config = capsid_host::read_json(&directory.config())?;
+        let config = Config::load(&self.root, job.id)?;
         if let Some(units) = &self.drivers.systemd
             && units.cgroup_directory(config.attempt).try_exists()?
         {
@@ -209,7 +208,7 @@ impl Controller {
                 &self.root,
                 shared,
                 builders,
-                &capsid_host::read_json::<Config>(&directory.config())?,
+                &Config::load(&self.root, job.id)?,
             )?
         {
             return Ok(());

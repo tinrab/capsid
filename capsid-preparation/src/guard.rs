@@ -163,10 +163,8 @@ pub fn run_guard(root: &StateRoot, id: PreparationId) -> Result<()> {
     let directory = root.preparation(id);
     let _lock = capsid_host::try_lock_file(&directory.lock())?
         .ok_or_else(|| Error::busy("image preparation is already supervised"))?;
-    let config: Config = capsid_host::read_json(&directory.config())?;
-    if config.storage_version != versions::PREPARATION_STORAGE
-        || config.id != id
-        || config.host_boot_id != capsid_host::boot_id()?
+    let config = Config::load(root, id)?;
+    if config.host_boot_id != capsid_host::boot_id()?
         || directory.status().try_exists()?
         || directory.guard().try_exists()?
     {

@@ -231,7 +231,7 @@ impl Controller {
                     mode: self.mode,
                     firecracker: self.drivers.firecracker.clone(),
                     host_boot_id: self.boot,
-                    storage_version: versions::PREPARATION_STORAGE,
+                    schema_version: versions::PREPARATION_STORAGE,
                 },
             )?;
             transaction.insert_preparation(job.id, &cache_key, &job)?;
