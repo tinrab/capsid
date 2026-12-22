@@ -44,7 +44,7 @@ impl Gateway {
 fn sequence(reply: &Reply) -> Result<Option<u64>> {
     reply
         .header(SEQUENCE_HEADER)
-        .map(str::parse)
+        .map(str::parse::<u64>)
         .transpose()
         .map_err(|error| Error::internal("invalid commit sequence").with_source(error))
 }
