@@ -4,7 +4,7 @@ use capsid_client::{Client, forward::Forwarder};
 use capsid_core::units::{MIB, bytes_usize};
 use capsid_error::{Error, Result};
 use capsid_host::net::{self, hop::Switch};
-use http_body_util::{BodyExt as _, Either, Full, Limited};
+use http_body_util::{BodyExt as _, Either, Full, LengthLimitError, Limited};
 use hyper::{
     Request, Response,
     body::{Bytes, Incoming},
@@ -95,7 +95,16 @@ async fn pass(request: Request<Incoming>, forwarder: &Forwarder) -> Result<Respo
     let bytes = Limited::new(body, MAX_REQUEST_BYTES)
         .collect()
         .await
-        .map_err(|error| Error::invalid("request body exceeds its size limit").with_source(error))?
+        .map_err(|error| {
+            let refusal = if error.is::<LengthLimitError>() {
+                Error::quota_exceeded(format!(
+                    "a request body holds at most {MAX_REQUEST_BYTES} bytes"
+                ))
+            } else {
+                Error::invalid("the request body broke off")
+            };
+            refusal.with_source(error)
+        })?
         .to_bytes();
     Ok(forwarder.forward(Request::from_parts(parts, bytes)).await?)
 }
