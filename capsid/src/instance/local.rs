@@ -23,7 +23,8 @@ use tokio::{
 };
 
 use crate::{
-    exit, image,
+    exit,
+    image::{self, PREPARATION_TIMEOUT},
     instance::{
         Change, change,
         create::{self, RunArgs},
@@ -143,6 +144,7 @@ async fn serve(
             name: image,
             reference: None,
             runtime: args.runtime.unwrap_or(Runtime::Firecracker),
+            timeout: PREPARATION_TIMEOUT,
         };
         image::import(&client, import, output).await?;
     }

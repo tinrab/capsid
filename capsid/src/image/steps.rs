@@ -1,6 +1,5 @@
 use std::{
     fs::{self, File},
-    io::Write,
     path::{Component, Path, PathBuf},
     process::ExitCode,
     time::Duration,
@@ -23,7 +22,7 @@ use globset::GlobBuilder;
 use serde::Serialize;
 
 use crate::{
-    image::{fetch, wait_preparation},
+    image::{PREPARATION_TIMEOUT, PULL_TIMEOUT, fetch, wait_preparation},
     instance::{create, exec, shell},
     output::Output,
 };
@@ -105,7 +104,7 @@ pub(crate) async fn build_steps(
     client: &Client,
     args: BuildStepsArgs,
     output: Output,
-) -> Result<ExitCode> {
+) -> Result<()> {
     let steps: Steps = capsid_host::read_toml(&args.steps, MAX_STEPS_FILE_BYTES)?;
     steps.validate()?;
     let directory = fs::canonicalize(&args.steps)?
@@ -122,8 +121,8 @@ pub(crate) async fn build_steps(
         runtime: args.runtime,
     };
     let built = build(client, chain, output).await?;
-    output.show(&built, |out| writeln!(out, "{}", built.image))?;
-    Ok(ExitCode::SUCCESS)
+    output.line(&built, &built.image)?;
+    Ok(())
 }
 
 // Builds what no image holds yet, from the last step that has one, and
@@ -203,7 +202,8 @@ pub(crate) async fn base_manifest(
         .with_source(error)
     })?;
     let normalized = reference.to_string();
-    fetch(client, reference, runtime, RequestId::new(), output).await?;
+    let request = RequestId::new();
+    fetch(client, &reference, runtime, request, PULL_TIMEOUT, output).await?;
     let catalog: Vec<CatalogEntry> = client.get(route::IMAGE_CATALOG).await?;
     ready(&catalog, base, runtime)
         .or_else(|| ready(&catalog, &normalized, runtime))
@@ -396,7 +396,7 @@ async fn commit_step(
     let preparation: Preparation = client
         .post(&route::instance_commit(sandbox.id), &request)
         .await?;
-    wait_preparation(client, preparation, output).await?;
+    wait_preparation(client, preparation, PREPARATION_TIMEOUT, output).await?;
     Ok(())
 }
 

@@ -15,7 +15,7 @@ use clap::Subcommand;
 use crate::{
     cli::{RequestArgs, TargetArgs},
     dataset::Audience,
-    output::Output,
+    output::{Output, Table},
 };
 
 #[derive(Subcommand)]
@@ -108,7 +108,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 },
             };
             let request = CreateRequest {
-                request_id: request.announce("network", output),
+                request_id: request.announce("network creation", output),
                 spec,
             };
             request.spec.validate()?;
@@ -116,7 +116,20 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
         Command::Ls => {
             let networks: Vec<Network> = client.get(route::NETWORKS).await?;
-            output.describe(&networks)?;
+            let mut table = Table::listing(client, "NAME\tSERVICES").await?;
+            for network in &networks {
+                let services: Vec<&str> = network
+                    .services
+                    .iter()
+                    .map(|service| service.name.as_str())
+                    .collect();
+                table.project_row(
+                    network.project,
+                    format_args!("{}\t{}", network.name, services.join(",")),
+                );
+            }
+
+            output.table(&networks, table)?;
             return Ok(ExitCode::SUCCESS);
         }
         Command::Inspect(args) => {
@@ -144,6 +157,6 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 .await?
         }
     };
-    output.describe(&network)?;
+    output.line(&network, &network.name)?;
     Ok(ExitCode::SUCCESS)
 }

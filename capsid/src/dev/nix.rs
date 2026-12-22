@@ -24,7 +24,7 @@ use tokio::task;
 use crate::{
     dataset::{newest_manifest, publish, send_file},
     dev::snapshot::ensure_dataset,
-    image::wait_preparation,
+    image::{PREPARATION_TIMEOUT, wait_preparation},
     output::Output,
 };
 
@@ -390,6 +390,6 @@ pub(crate) async fn layer(
         paths,
     };
     let preparation: Preparation = client.post(route::NIX_LAYERS, &body).await?;
-    wait_preparation(client, preparation, output).await?;
+    wait_preparation(client, preparation, PREPARATION_TIMEOUT, output).await?;
     Ok(())
 }

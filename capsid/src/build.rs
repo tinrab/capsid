@@ -13,7 +13,8 @@ use clap::Args;
 
 use crate::{
     cli::parse,
-    egress, image,
+    egress,
+    image::{self, PREPARATION_TIMEOUT},
     instance::{create, exec},
     output::Output,
 };
@@ -93,7 +94,7 @@ pub(crate) async fn run(mut args: BuildArgs, client: &Client, output: Output) ->
             },
         )
         .await?;
-    image::wait_preparation(client, preparation, output).await?;
+    image::wait_preparation(client, preparation, PREPARATION_TIMEOUT, output).await?;
 
     let mut launch = Launch::new(BUILD_IMAGE.to_owned());
     launch.bundles = vec![Mount {
@@ -167,12 +168,13 @@ async fn build(
             name: args.name.clone(),
             reference: None,
             runtime: Runtime::Firecracker,
+            timeout: PREPARATION_TIMEOUT,
         },
         output,
     )
     .await?;
-    match &args.push {
-        Some(reference) => image::push(client, args.name.clone(), reference.clone(), output).await,
-        None => Ok(ExitCode::SUCCESS),
+    if let Some(reference) = &args.push {
+        image::push(client, args.name.clone(), reference.clone(), output).await?;
     }
+    Ok(ExitCode::SUCCESS)
 }
