@@ -59,7 +59,7 @@ impl ControllerStore {
     pub fn put_registry_login(&mut self, login: &Valid<RegistryLogin>) -> Result<()> {
         let project = self.project();
         let tx = self.connection.write()?;
-        if secrets::get(&tx, project, &login.secret)?.is_none() {
+        if secrets::get(&tx, project, login.secret.as_str())?.is_none() {
             return Err(StoreError::conflict(format!(
                 "secret {} does not exist",
                 login.secret
@@ -117,7 +117,7 @@ impl ControllerStore {
         let Some(login) = get_login(&self.connection, project, registry)? else {
             return Ok(None);
         };
-        let reference = secrets::get(&self.connection, project, &login.secret)?
+        let reference = secrets::get(&self.connection, project, login.secret.as_str())?
             .ok_or_else(|| StoreError::conflict(format!("secret {} does not exist", login.secret)))?
             .reference;
         Ok(Some((

@@ -78,7 +78,7 @@ fn refuse(terms: &Terms, what: &str, change: &str) -> StoreError {
     if let [(Some(_), profile)] = profiles.as_slice() {
         let profile = &profile.name;
         // The built-in profile cannot change, so the only way is another one.
-        if profile == profile::UNRESTRICTED {
+        if *profile == profile::UNRESTRICTED {
             return StoreError::denied(format!(
                 "project {}'s profile {profile} {what}; the provider can make a profile that allows it, as `capsid profile set NAME {change}` does, and give it to the project with `capsid project set {} --profile NAME`",
                 terms.project, terms.project

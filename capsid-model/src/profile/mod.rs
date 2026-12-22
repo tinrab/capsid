@@ -4,11 +4,10 @@ use capsid_core::{
     is_default, len_u64, named_enum, range,
     units::{KIB, MIB},
 };
-use capsid_protocol::name::NameRule;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ProjectId, Runtime, Standby, Validate,
+    Name, ProjectId, Runtime, Standby, Validate,
     cluster::Labels,
     conversion::{to_u16, to_u32},
     durable,
@@ -45,8 +44,6 @@ const MAX_DATASET_MIB: u64 = 16 * MIB;
 
 // The largest object of a bucket, 1 TiB, as large as a file of a dataset.
 const MAX_OBJECT_MIB: u64 = MIB;
-
-pub const PROFILE_NAME: NameRule = NameRule::dns_label("a profile name");
 
 named_enum! {
     // The largest single object of a kind that a project may create.
@@ -290,7 +287,7 @@ pub fn parse_setting(value: &str) -> Result<(Ceiling, Option<u64>)> {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
-    pub name: String,
+    pub name: Name,
 
     // The project whose children may name it; `None` for the cluster's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -324,7 +321,7 @@ impl Profile {
             Some(u64::from(Priority::default().get())),
         );
         Self {
-            name: DEFAULT.to_owned(),
+            name: Name::built_in(DEFAULT),
             owner: None,
             quota: Quota::default(),
             policy: Policy::default(),
@@ -336,7 +333,7 @@ impl Profile {
 
     pub fn unrestricted() -> Self {
         Self {
-            name: UNRESTRICTED.to_owned(),
+            name: Name::built_in(UNRESTRICTED),
             policy: Policy::unrestricted(),
             ceilings: Ceilings::default(),
             ..Self::built_in_default()
@@ -344,9 +341,9 @@ impl Profile {
     }
 
     // A new profile starts from `default` as Capsid ships it.
-    pub fn named(name: &str) -> Self {
+    pub fn named(name: Name) -> Self {
         Self {
-            name: name.to_owned(),
+            name,
             built_in: false,
             ..Self::built_in_default()
         }
@@ -355,7 +352,6 @@ impl Profile {
 
 impl Validate for Profile {
     fn validate(&self) -> Result<()> {
-        PROFILE_NAME.validate(&self.name)?;
         validate_destinations(&self.policy.destinations)?;
         range::check("network_mib", self.policy.network_mib, 1..=MAX_NETWORK_MIB)?;
         validate_every(self.policy.standby_every_ms)?;

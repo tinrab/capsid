@@ -251,7 +251,7 @@ fn test_a_replica_ceiling_refuses_deploys_and_scales_and_holds_the_autoscaler() 
         },
         ..ProfileUpdate::default()
     };
-    store.put_profile(None, "team", &plan)?;
+    store.put_profile(None, &testing::valid_name("team"), &plan)?;
     store.set_scope(Scope::Project(team.id));
     // The policy may grow to two replicas, past the ceiling.
     assert!(
@@ -267,7 +267,7 @@ fn test_a_replica_ceiling_refuses_deploys_and_scales_and_holds_the_autoscaler() 
         },
         ..ProfileUpdate::default()
     };
-    store.put_profile(None, "team", &raised)?;
+    store.put_profile(None, &testing::valid_name("team"), &raised)?;
     let original =
         store.deploy_workload(RequestId::new(), Valid::create(spec()?)?, UnixMillis::now())?;
     store.restrict_project(&LimitsUpdate {

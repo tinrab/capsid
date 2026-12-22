@@ -48,7 +48,7 @@ fn store() -> Result<(ControllerStore, Keyring, ProjectId)> {
     store.put_acme_account(&keyring, spec()?, NOW)?;
     store.put_profile(
         None,
-        "customer",
+        &testing::valid_name("customer"),
         &ProfileUpdate {
             policy: PolicyUpdate {
                 hosts: Some("any".parse()?),
@@ -64,7 +64,7 @@ fn store() -> Result<(ControllerStore, Keyring, ProjectId)> {
                 request_id: RequestId::new(),
                 path: "acme".into(),
                 kind: None,
-                profile: Some("customer".into()),
+                profile: Some(testing::valid_name("customer")),
                 labels: Default::default(),
             },
             NOW,

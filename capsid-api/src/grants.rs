@@ -6,6 +6,7 @@ use axum::{
 };
 use capsid_error::Result;
 use capsid_model::{
+    Name,
     access::{
         AccessQuery, GrantRequest, OwnerQuery, PutRoleRequest, Relationship, RevokeRequest, Role,
     },
@@ -49,7 +50,7 @@ async fn roles(state: ApiState, Query(query): Query<OwnerQuery>) -> Result<Json<
 
 async fn role(
     state: ApiState,
-    Path(name): Path<String>,
+    Path(name): Path<Name>,
     Query(query): Query<OwnerQuery>,
 ) -> Result<Json<Role>> {
     let caller = state.caller()?.clone();
@@ -64,7 +65,7 @@ async fn role(
 
 async fn put_role(
     state: ApiState,
-    Path(name): Path<String>,
+    Path(name): Path<Name>,
     Query(query): Query<OwnerQuery>,
     Json(request): Json<PutRoleRequest>,
 ) -> Result<Json<Role>> {
@@ -81,7 +82,7 @@ async fn put_role(
 
 async fn remove_role(
     state: ApiState,
-    Path(name): Path<String>,
+    Path(name): Path<Name>,
     Query(query): Query<OwnerQuery>,
 ) -> Result<Json<Role>> {
     let caller = state.caller()?.clone();

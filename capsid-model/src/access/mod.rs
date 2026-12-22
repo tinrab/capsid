@@ -4,7 +4,7 @@ use capsid_core::{is_default, named_enum, range, units::DAY_MS};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ApiKeyId, AuthorityId, InstanceId, NAME, NodeId, OidcId, ProjectId, RequestId, RouteId,
+    ApiKeyId, AuthorityId, InstanceId, Name, NodeId, OidcId, ProjectId, RequestId, RouteId,
     ScriptId, SessionId, TokenId, Validate, WorkloadId,
     error::{Error, Result},
     time::UnixMillis,
@@ -306,7 +306,7 @@ pub const CLUSTER_ADMIN: &str = "cluster-admin";
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Role {
-    pub name: String,
+    pub name: Name,
 
     // The project whose subtree may grant it; `None` for the cluster's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -400,7 +400,7 @@ impl Role {
         ]
         .into_iter()
         .map(|(name, actions)| Self {
-            name: name.to_owned(),
+            name: Name::built_in(name),
             owner: None,
             actions,
             built_in: true,
@@ -641,7 +641,7 @@ pub struct Relationship {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub object_name: Option<String>,
 
-    pub role: String,
+    pub role: Name,
 
     pub subject: Subject,
 
@@ -715,7 +715,7 @@ impl FromStr for SubjectTarget {
 pub struct GrantRequest {
     pub request_id: RequestId,
 
-    pub role: String,
+    pub role: Name,
 
     pub object: ObjectTarget,
 
@@ -727,7 +727,6 @@ pub struct GrantRequest {
 
 impl Validate for GrantRequest {
     fn validate(&self) -> Result<()> {
-        NAME.validate(&self.role)?;
         if let Some(ttl) = self.ttl_ms {
             range::check("ttl_ms", ttl, 1..=MAX_TOKEN_TTL_MS)?;
         }
@@ -739,7 +738,7 @@ impl Validate for GrantRequest {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RevokeRequest {
-    pub role: String,
+    pub role: Name,
 
     pub object: ObjectTarget,
 
@@ -840,7 +839,7 @@ fn parts(rest: &str) -> Option<(&str, String)> {
 pub struct Token {
     pub id: TokenId,
 
-    pub name: String,
+    pub name: Name,
 
     // The project the token belongs to and counts against; `None` for a
     // cluster token. What it may do is in its relationships.
@@ -872,10 +871,10 @@ impl Token {
 pub struct CreateTokenRequest {
     pub request_id: RequestId,
 
-    pub name: String,
+    pub name: Name,
 
     // The role the new token holds, on `on` or on the selected project.
-    pub role: String,
+    pub role: Name,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<ObjectTarget>,
@@ -885,10 +884,7 @@ pub struct CreateTokenRequest {
 
 impl Validate for CreateTokenRequest {
     fn validate(&self) -> Result<()> {
-        NAME.validate(&self.name)?;
-        NAME.validate(&self.role)?;
-        range::check("ttl_ms", self.ttl_ms, 1..=MAX_TOKEN_TTL_MS)?;
-        Ok(())
+        range::check("ttl_ms", self.ttl_ms, 1..=MAX_TOKEN_TTL_MS)
     }
 }
 

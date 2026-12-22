@@ -8,7 +8,7 @@ fn login(registry: &str) -> Result<Valid<RegistryLogin>> {
     Ok(Valid::create(RegistryLogin {
         registry: registry.to_owned(),
         username: "robot".to_owned(),
-        secret: "registry".to_owned(),
+        secret: "registry".parse()?,
     })?)
 }
 

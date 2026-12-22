@@ -77,12 +77,12 @@ pub fn limited_project(
         },
         ..ProfileUpdate::default()
     };
-    store.put_profile(None, name, &profile)?;
+    store.put_profile(None, &valid_name(name), &profile)?;
     let request = CreateRequest {
         request_id: RequestId::new(),
         path: name.into(),
         kind: None,
-        profile: Some(name.into()),
+        profile: Some(valid_name(name)),
         labels: Default::default(),
     };
     Ok(store.create_project(&request, UnixMillis::from_ms(1))?)

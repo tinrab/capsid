@@ -1,7 +1,7 @@
 use capsid_core::testing::Result;
 use capsid_error::Error;
 use capsid_model::{
-    Instance, ProjectId, RequestId, ScriptId, TokenId, Valid,
+    Instance, Name, ProjectId, RequestId, ScriptId, TokenId, Valid,
     access::{
         Action, Bearer, CLUSTER_ADMIN, MEMBER, OPERATOR, Object, ObjectKind, Principal,
         Relationship, Subject, Token, Verb,
@@ -9,6 +9,7 @@ use capsid_model::{
     ledger,
     project::CreateRequest,
     script::{Module, ModuleKind, Spec},
+    testing::valid_name,
     time::UnixMillis,
 };
 use capsid_store::{
@@ -64,7 +65,7 @@ fn issue(
     };
     let token = Token {
         id,
-        name: "ci".into(),
+        name: valid_name("ci"),
         project,
         project_name: None,
         created_at: UnixMillis::from_ms(0),
@@ -76,7 +77,7 @@ fn issue(
         object: project.map_or_else(Object::cluster, Object::project),
         project,
         object_name: None,
-        role: role.into(),
+        role: valid_name(role),
         subject: Subject::Token { id },
         subject_name: None,
         created_at: UnixMillis::from_ms(0),
@@ -256,7 +257,7 @@ fn test_a_script_acts_with_only_the_roles_granted_to_it_in_its_project_and_below
         object: Object::project(platform),
         project: Some(platform),
         object_name: None,
-        role: OPERATOR.into(),
+        role: Name::built_in(OPERATOR),
         subject: Subject::Script { id },
         subject_name: None,
         created_at: NOW,
@@ -313,7 +314,7 @@ fn test_a_sandbox_acts_with_its_workloads_roles_until_the_workload_goes() -> Res
         object: Object::project(ProjectId::DEFAULT),
         project: Some(ProjectId::DEFAULT),
         object_name: None,
-        role: OPERATOR.into(),
+        role: Name::built_in(OPERATOR),
         subject,
         subject_name: None,
         created_at: NOW,

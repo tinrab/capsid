@@ -11,6 +11,7 @@ use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_host::atomic_json;
 use capsid_model::{
+    Name,
     access::{
         CreateTokenRequest, Created, DEFAULT_TOKEN_TTL_MS, MEMBER, ObjectTarget, Token, Whoami,
     },
@@ -29,10 +30,10 @@ pub(crate) enum Command {
         about = "Creates a token that holds a role on an object: the selected project by default, or `cluster`, `project/NAME`, or `KIND/NAME`"
     )]
     Create {
-        name: String,
+        name: Name,
 
         #[arg(long, default_value = MEMBER)]
-        role: String,
+        role: Name,
 
         #[arg(long)]
         on: Option<ObjectTarget>,

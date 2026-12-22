@@ -2,7 +2,10 @@ use std::{io::Write, process::ExitCode};
 
 use capsid_client::Client;
 use capsid_error::Result;
-use capsid_model::api::{RegistryLogin, RegistryLogoutRequest, route};
+use capsid_model::{
+    SecretName,
+    api::{RegistryLogin, RegistryLogoutRequest, route},
+};
 use clap::Subcommand;
 
 use crate::output::{Output, Table};
@@ -16,7 +19,7 @@ pub(crate) enum Command {
         username: String,
 
         #[arg(long)]
-        secret: String,
+        secret: SecretName,
     },
 
     Logout {

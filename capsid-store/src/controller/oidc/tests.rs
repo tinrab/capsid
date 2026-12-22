@@ -2,7 +2,7 @@ use std::slice;
 
 use capsid_core::{Category, testing::Result};
 use capsid_model::{
-    RequestId,
+    Name, RequestId,
     access::{
         Action, MEMBER, Object, ObjectKind, Principal, Relationship, Subject, SubjectKind,
         SubjectTarget, Verb,
@@ -69,7 +69,7 @@ fn test_a_provider_keeps_its_secret_sealed_and_names_people_and_groups() -> Resu
             object: Object::project(project),
             project: Some(project),
             object_name: None,
-            role: MEMBER.into(),
+            role: Name::built_in(MEMBER),
             subject: platform.clone(),
             subject_name: Some("okta/platform".to_owned()),
             created_at: NOW,

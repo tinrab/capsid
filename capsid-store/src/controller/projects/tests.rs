@@ -86,7 +86,7 @@ fn test_a_project_takes_its_profile_and_a_used_profile_stays() -> Result {
         Some("default")
     );
     let missing = UpdateRequest {
-        profile: Some(Some("pro".into())),
+        profile: Some(Some(testing::valid_name("pro"))),
         ..UpdateRequest::default()
     };
     assert!(
@@ -102,7 +102,7 @@ fn test_a_project_takes_its_profile_and_a_used_profile_stays() -> Result {
         },
         ..ProfileUpdate::default()
     };
-    store.put_profile(None, "pro", &pro)?;
+    store.put_profile(None, &testing::valid_name("pro"), &pro)?;
     store.update_project("team-a", &missing, UnixMillis::from_ms(1))?;
     let terms = store.project_terms("team-a")?;
     assert_eq!(terms.limit(Limit::Vcpus), Some(8));
@@ -111,7 +111,11 @@ fn test_a_project_takes_its_profile_and_a_used_profile_stays() -> Result {
         Err(ref error) if error.category() == Category::Conflict
     ));
     assert!(store.remove_profile(None, "default").is_err());
-    assert!(store.put_profile(None, "unrestricted", &pro).is_err());
+    assert!(
+        store
+            .put_profile(None, &testing::valid_name("unrestricted"), &pro)
+            .is_err()
+    );
 
     store.remove_project("team-a")?;
     assert!(store.find_project("team-a").is_err());
@@ -339,7 +343,7 @@ fn set_limits(
         },
         ..ProfileUpdate::default()
     };
-    store.put_profile(None, name, &update)?;
+    store.put_profile(None, &testing::valid_name(name), &update)?;
     Ok(())
 }
 
@@ -1002,7 +1006,7 @@ fn test_a_project_with_only_keys_is_not_empty_and_a_purge_removes_what_names_sec
     store.put_registry_login(&Valid::create(RegistryLogin {
         registry: "registry.example".into(),
         username: "robot".into(),
-        secret: "registry".into(),
+        secret: "registry".parse()?,
     })?)?;
     store.set_scope(Scope::All);
     store.begin_project_removal(project, RequestId::new(), UnixMillis::from_ms(2))?;
@@ -1014,7 +1018,7 @@ fn test_a_project_with_only_keys_is_not_empty_and_a_purge_removes_what_names_sec
 
 fn child(store: &mut ControllerStore, path: &str, profile: Option<&str>) -> Result<Project> {
     let request = CreateRequest {
-        profile: profile.map(str::to_owned),
+        profile: profile.map(testing::valid_name),
         ..request(path)
     };
     Ok(store.create_project(&request, UnixMillis::from_ms(1))?)
@@ -1105,7 +1109,7 @@ fn test_a_project_sells_profiles_to_its_children_within_its_own_terms() -> Resul
         },
         ..ProfileUpdate::default()
     };
-    store.put_profile(Some(x.id), "small", &small)?;
+    store.put_profile(Some(x.id), &testing::valid_name("small"), &small)?;
     let big = ProfileUpdate {
         limits: LimitsUpdate {
             limits: vec![(Limit::Vcpus, Some(16))],
@@ -1113,7 +1117,11 @@ fn test_a_project_sells_profiles_to_its_children_within_its_own_terms() -> Resul
         },
         ..ProfileUpdate::default()
     };
-    assert!(store.put_profile(Some(x.id), "big", &big).is_err());
+    assert!(
+        store
+            .put_profile(Some(x.id), &testing::valid_name("big"), &big)
+            .is_err()
+    );
 
     // A child names a profile of its parent, never one of the cluster's.
     assert!(child(&mut store, "x/acme", Some("x")).is_err());

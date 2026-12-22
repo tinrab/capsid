@@ -1,6 +1,6 @@
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    ProjectId,
+    Name, ProjectId,
     profile::{self, Ceiling, MAX_PROFILES, Profile, ProfileList, ProfileUpdate},
     project::Limit,
 };
@@ -136,17 +136,17 @@ impl ControllerStore {
     pub fn put_profile(
         &mut self,
         owner: Option<ProjectId>,
-        name: &str,
+        name: &Name,
         update: &ProfileUpdate,
     ) -> Result<Profile> {
-        if owner.is_none() && name == profile::UNRESTRICTED {
+        if owner.is_none() && *name == profile::UNRESTRICTED {
             return Err(StoreError::conflict(format!(
                 "{name} is a built-in profile and cannot change"
             )));
         }
 
         let tx = self.connection.write()?;
-        let mut profile = if let Some(profile) = get(&tx, owner, name)? {
+        let mut profile = if let Some(profile) = get(&tx, owner, name.as_str())? {
             profile
         } else {
             match owner {
@@ -173,7 +173,7 @@ impl ControllerStore {
 
             Profile {
                 owner,
-                ..Profile::named(name)
+                ..Profile::named(name.clone())
             }
         };
         update.apply(&mut profile)?;

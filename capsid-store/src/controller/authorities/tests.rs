@@ -5,6 +5,7 @@ use capsid_core::{
 };
 use capsid_identity::testing::signing_request;
 use capsid_model::{
+    Name,
     access::{MEMBER, Object, Principal, Relationship, Subject, SubjectKind, SubjectTarget},
     ca::{CertificateKind, Kind},
 };
@@ -276,7 +277,7 @@ fn test_grants_to_an_ssh_principal_resolve_and_leave_with_the_authority() -> Res
             object: Object::project(project),
             project: Some(project),
             object_name: None,
-            role: MEMBER.into(),
+            role: Name::built_in(MEMBER),
             subject: subject.clone(),
             subject_name: Some(name),
             created_at: NOW,

@@ -240,7 +240,7 @@ impl Roles {
             Role::built_in()
                 .into_iter()
                 .chain(custom)
-                .map(|role| ((role.owner, role.name.clone()), role))
+                .map(|role| ((role.owner, role.name.to_string()), role))
                 .collect(),
         ))
     }
@@ -357,7 +357,9 @@ fn patterns(
     Ok(held(connection, holder, now)?
         .iter()
         .filter(|relationship| reaches(relationship, object, &path))
-        .filter_map(|relationship| roles.named(&relationship.role, granted_in(relationship, &path)))
+        .filter_map(|relationship| {
+            roles.named(relationship.role.as_str(), granted_in(relationship, &path))
+        })
         .flat_map(|role| role.actions.iter().copied())
         .collect())
 }
@@ -394,7 +396,7 @@ pub(crate) fn put(
     now: UnixMillis,
 ) -> Result<()> {
     prune(connection, now)?;
-    find_role(connection, relationship.project, &relationship.role)?;
+    find_role(connection, relationship.project, relationship.role.as_str())?;
     let exists = records::exists(
         connection,
         RELATIONSHIP_EXISTS,
@@ -507,7 +509,7 @@ impl ControllerStore {
         let path = path(&tx, project)?;
         let allows = |relationship: &Relationship| {
             roles
-                .named(&relationship.role, granted_in(relationship, &path))
+                .named(relationship.role.as_str(), granted_in(relationship, &path))
                 .is_some_and(|role| role.allows(action))
         };
         let mut objects = BTreeSet::new();
@@ -1034,7 +1036,7 @@ impl ControllerStore {
             ..role.clone()
         };
         let tx = self.connection.write()?;
-        if Role::get_built_in(&role.name).is_some() {
+        if Role::get_built_in(role.name.as_str()).is_some() {
             return Err(StoreError::conflict(format!(
                 "{} is a built-in role and cannot change",
                 role.name

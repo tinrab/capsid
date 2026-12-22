@@ -2,12 +2,12 @@ use std::collections::BTreeSet;
 
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    Instance, OperationKind, ProjectId, RequestId, Validate,
+    Instance, Name, OperationKind, ProjectId, RequestId, Validate,
     access::{ADMIN, Object, Principal, Relationship, Subject},
     profile::{self, Level, LimitsUpdate, Terms},
     project::{
-        CreateRequest, Lineage, MAX_DEPTH, MAX_PROJECTS, PROJECT_KIND, Project, Removal, Skipped,
-        Suspension, Transition, UpdateRequest, Usage, path_names,
+        CreateRequest, Lineage, MAX_DEPTH, MAX_PROJECTS, Project, Removal, Skipped, Suspension,
+        Transition, UpdateRequest, Usage, path_names,
     },
     time::UnixMillis,
 };
@@ -329,10 +329,6 @@ impl ControllerStore {
         owner: Option<&Subject>,
     ) -> Result<Project> {
         let names = path_names(&request.path)?;
-        if let Some(kind) = &request.kind {
-            PROJECT_KIND.validate(kind)?;
-        }
-
         let home = self.home_path()?;
         let (name, parents) = names
             .split_last()
@@ -383,11 +379,11 @@ impl ControllerStore {
         let parent_id = parent.as_ref().map(|parent| parent.id);
         let profile = match (&request.profile, parent_id) {
             (Some(profile), _) => Some(profile.clone()),
-            (None, None) => Some(profile::DEFAULT.to_owned()),
+            (None, None) => Some(Name::built_in(profile::DEFAULT)),
             (None, Some(_)) => None,
         };
         if let Some(profile) = &profile {
-            profiles::find(&tx, parent_id, profile)?;
+            profiles::find(&tx, parent_id, profile.as_str())?;
         }
 
         records::ensure_capacity(&tx, COUNT_PROJECTS, [], MAX_PROJECTS, || {
@@ -429,7 +425,7 @@ impl ControllerStore {
                     object: Object::project(project.id),
                     project: Some(project.id),
                     object_name: Some(project.path.clone()),
-                    role: ADMIN.to_owned(),
+                    role: Name::built_in(ADMIN),
                     subject: subject.clone(),
                     subject_name: None,
                     created_at: now,
@@ -468,7 +464,7 @@ impl ControllerStore {
 
         match &update.profile {
             Some(Some(profile)) => {
-                profiles::find(&tx, project.parent, profile)?;
+                profiles::find(&tx, project.parent, profile.as_str())?;
             }
             Some(None) if project.parent.is_none() => {
                 return Err(StoreError::invalid(

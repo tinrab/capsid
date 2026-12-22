@@ -156,7 +156,7 @@ pub(crate) fn authenticate(
             Identity {
                 principal: Principal::Token {
                     id: token.id,
-                    name: token.name,
+                    name: token.name.to_string(),
                 },
                 subject: Some(Subject::Token { id: token.id }),
                 groups: Vec::new(),

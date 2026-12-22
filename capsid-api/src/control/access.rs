@@ -1,7 +1,7 @@
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    NAME, RequestId, Valid,
+    Name, RequestId, Valid,
     access::{
         AccessQuery, Action, GrantRequest, Object, ObjectKind, ObjectTarget, PutRoleRequest,
         Relationship, RevokeRequest, Role, SubjectTarget, Verb,
@@ -74,7 +74,7 @@ impl Request for Grant {
         let now = context.wall;
         let resolved = resolve(store, &caller, &request.object, now)?;
         let (subject, subject_name) = store.resolve_subject(&request.subject)?;
-        granted(store, &caller, &resolved, &request.role, now)?;
+        granted(store, &caller, &resolved, request.role.as_str(), now)?;
         let relationship = Relationship {
             object: resolved.object,
             project: resolved.project,
@@ -105,8 +105,8 @@ impl Request for Revoke {
         let now = context.wall;
         let resolved = resolve(store, &caller, &request.object, now)?;
         let (subject, _) = store.resolve_subject(&request.subject)?;
-        granted(store, &caller, &resolved, &request.role, now)?;
-        Ok(store.revoke(&resolved.object, &request.role, &subject, now)?)
+        granted(store, &caller, &resolved, request.role.as_str(), now)?;
+        Ok(store.revoke(&resolved.object, request.role.as_str(), &subject, now)?)
     }
 }
 
@@ -189,7 +189,7 @@ pub(crate) struct GetRole {
 
     pub owner: Option<String>,
 
-    pub name: String,
+    pub name: Name,
 }
 
 impl Request for GetRole {
@@ -197,7 +197,7 @@ impl Request for GetRole {
 
     fn run(self, context: Context<'_>) -> Result<Role> {
         let owner = owner(&context, &self.caller, self.owner.as_deref())?;
-        Ok(context.store.find_role(owner, &self.name)?)
+        Ok(context.store.find_role(owner, self.name.as_str())?)
     }
 }
 
@@ -206,7 +206,7 @@ pub(crate) struct PutRole {
 
     pub owner: Option<String>,
 
-    pub name: String,
+    pub name: Name,
 
     pub request: PutRoleRequest,
 }
@@ -215,7 +215,6 @@ impl Request for PutRole {
     type Reply = Role;
 
     fn run(self, context: Context<'_>) -> Result<Role> {
-        NAME.validate(&self.name)?;
         let request = Valid::create(self.request)?.into_inner();
         let owner = owner_for(&context, &self.caller, self.owner.as_deref(), ROLE_WRITE)?;
         let role = Role {
@@ -233,7 +232,7 @@ pub(crate) struct RemoveRole {
 
     pub owner: Option<String>,
 
-    pub name: String,
+    pub name: Name,
 }
 
 impl Request for RemoveRole {
@@ -241,6 +240,6 @@ impl Request for RemoveRole {
 
     fn run(self, context: Context<'_>) -> Result<Role> {
         let owner = owner_for(&context, &self.caller, self.owner.as_deref(), ROLE_WRITE)?;
-        Ok(context.store.remove_role(owner, &self.name)?)
+        Ok(context.store.remove_role(owner, self.name.as_str())?)
     }
 }

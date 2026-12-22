@@ -2,7 +2,7 @@ use capsid_client::{Client, Credentials, Result as ClientResult, Server};
 use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    RequestId,
+    Name, RequestId,
     access::{CreateTokenRequest, Created, DEFAULT_TOKEN_TTL_MS, Whoami},
     api::route,
     cluster_file::ClusterFile,
@@ -40,8 +40,8 @@ async fn create_token(leader: &Client) -> Result<String> {
     let request = CreateTokenRequest {
         request_id: RequestId::new(),
         // The operator may have several machines, and each gets its own.
-        name: format!("cluster-up-{:.8}", RequestId::new().to_string()),
-        role: ROLE.to_owned(),
+        name: Name::create(format!("cluster-up-{:.8}", RequestId::new().to_string()))?,
+        role: Name::built_in(ROLE),
         on: Some(CLUSTER.parse()?),
         ttl_ms: DEFAULT_TOKEN_TTL_MS,
     };

@@ -200,7 +200,7 @@ fn dispatch<R: Request>(request: R, core: &mut Core) -> Result<R::Reply, Error> 
 fn project(core: &mut Core, name: &str) -> Result<project::Project> {
     core.store.put_profile(
         None,
-        "routed",
+        &valid_name("routed"),
         &ProfileUpdate {
             policy: PolicyUpdate {
                 hosts: Some(Hosts::Any),
@@ -214,7 +214,7 @@ fn project(core: &mut Core, name: &str) -> Result<project::Project> {
             request_id: RequestId::new(),
             path: name.into(),
             kind: None,
-            profile: Some("routed".into()),
+            profile: Some(valid_name("routed")),
             labels: Default::default(),
         },
         UnixMillis::from_ms(1),
@@ -645,7 +645,7 @@ impl World {
             .put_registry_login(&Valid::create(RegistryLogin {
                 registry: "registry.example".into(),
                 username: "operator".into(),
-                secret: "token".into(),
+                secret: "token".parse()?,
             })?)?;
         core.store.put_hook(
             &"policy".parse()?,
@@ -741,8 +741,8 @@ impl World {
                 caller: root(),
                 request: CreateTokenRequest {
                     request_id: RequestId::new(),
-                    name: "deploy".into(),
-                    role: MEMBER.into(),
+                    name: valid_name("deploy"),
+                    role: Name::built_in(MEMBER),
                     on: Some(ObjectTarget {
                         kind: ObjectKind::Project,
                         name: Some("team-a".into()),

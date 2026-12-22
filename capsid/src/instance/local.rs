@@ -192,7 +192,7 @@ async fn prepare_project(client: &Client) -> Result<()> {
             request_id: RequestId::new(),
             path: PROJECT.to_owned(),
             kind: None,
-            profile: Some(PROFILE.to_owned()),
+            profile: Some(Name::built_in(PROFILE)),
             labels: Default::default(),
         };
         let _: Project = client.post(route::PROJECTS, &request).await?;

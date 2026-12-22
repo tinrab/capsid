@@ -38,7 +38,7 @@ pub(crate) enum Command {
             long,
             help = "What the project stands for in the platform that makes it, such as `customer` or `team`; Capsid only stores it"
         )]
-        kind: Option<String>,
+        kind: Option<Name>,
 
         #[arg(
             long,
@@ -93,7 +93,7 @@ pub(crate) enum Command {
         no_profile: bool,
 
         #[arg(long, conflicts_with = "no_kind")]
-        kind: Option<String>,
+        kind: Option<Name>,
 
         #[arg(long)]
         no_kind: bool,
@@ -193,7 +193,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 request_id: request.announce("project creation", output),
                 path,
                 kind,
-                profile: profile.map(|profile| profile.to_string()),
+                profile,
                 labels: Labels::from_pairs(labels)?,
             };
             let project: Project = client.post(route::PROJECTS, &request).await?;
@@ -227,7 +227,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 .chain(unlabels.into_iter().map(|key| (key, None)))
                 .collect();
             let request = UpdateRequest {
-                profile: change(profile.map(|profile| profile.to_string()), no_profile),
+                profile: change(profile, no_profile),
                 kind: change(kind, no_kind),
                 domains: given.chain(taken).collect(),
                 labels,

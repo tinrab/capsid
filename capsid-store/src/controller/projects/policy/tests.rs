@@ -24,13 +24,17 @@ use capsid_placement::{
 use crate::{ControllerStore, scope::Scope, testing, testing::new_instance};
 
 fn project(store: &mut ControllerStore) -> Result {
-    store.put_profile(None, "plan", &ProfileUpdate::default())?;
+    store.put_profile(
+        None,
+        &testing::valid_name("plan"),
+        &ProfileUpdate::default(),
+    )?;
     let team = store.create_project(
         &CreateRequest {
             request_id: RequestId::new(),
             path: "team-a".into(),
             kind: None,
-            profile: Some("plan".into()),
+            profile: Some(testing::valid_name("plan")),
             labels: Default::default(),
         },
         UnixMillis::from_ms(1),
@@ -42,7 +46,7 @@ fn project(store: &mut ControllerStore) -> Result {
 fn update(store: &mut ControllerStore, policy: PolicyUpdate) -> Result {
     store.put_profile(
         None,
-        "plan",
+        &testing::valid_name("plan"),
         &ProfileUpdate {
             policy,
             ..ProfileUpdate::default()
@@ -263,7 +267,7 @@ fn test_instance_ceilings_refuse_larger_instances_and_name_the_layer() -> Result
 
     store.put_profile(
         None,
-        "plan",
+        &testing::valid_name("plan"),
         &ProfileUpdate {
             limits: LimitsUpdate {
                 ceilings: vec![(Ceiling::InstanceVcpus, Some(2))],
@@ -344,7 +348,7 @@ fn test_the_priority_ceiling_refuses_higher_priorities() -> Result {
     project(&mut store)?;
     store.put_profile(
         None,
-        "plan",
+        &testing::valid_name("plan"),
         &ProfileUpdate {
             limits: LimitsUpdate {
                 ceilings: vec![(Ceiling::InstancePriority, Some(40))],
@@ -368,7 +372,7 @@ fn test_a_kind_that_a_project_has_enough_of_gives_way_to_its_next_choice() -> Re
     project(&mut store)?;
     store.put_profile(
         None,
-        "plan",
+        &testing::valid_name("plan"),
         &ProfileUpdate {
             limits: LimitsUpdate {
                 gpu_kinds: vec![(Kind::create("h100-80gb")?, Some(1))],

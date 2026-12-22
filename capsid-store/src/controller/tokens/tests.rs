@@ -7,7 +7,7 @@ use crate::{scope::Scope, testing};
 fn token(project: Option<ProjectId>, name: &str, expires_at: u64) -> Token {
     Token {
         id: TokenId::new(),
-        name: name.into(),
+        name: testing::valid_name(name),
         project,
         project_name: None,
         created_at: UnixMillis::from_ms(0),

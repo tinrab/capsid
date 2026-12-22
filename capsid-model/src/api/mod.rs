@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, Error, Instance, InstanceSpec, NodeId, Operation, ProjectId, RequestId, Result,
-    RunSpec, Runtime, RuntimeMode, SECRET_NAME, SecretReference, Selector, TransferId, Validate,
+    RunSpec, Runtime, RuntimeMode, SecretName, SecretReference, Selector, TransferId, Validate,
     bundle, execution, function, job::group, pool, time::UnixMillis, workload,
 };
 
@@ -487,7 +487,7 @@ pub struct RegistryLogin {
 
     pub username: String,
 
-    pub secret: String,
+    pub secret: SecretName,
 }
 
 impl Validate for RegistryLogin {
@@ -498,7 +498,7 @@ impl Validate for RegistryLogin {
         {
             return Err(Error::invalid("invalid registry username"));
         }
-        SECRET_NAME.validate(&self.secret)
+        Ok(())
     }
 }
 

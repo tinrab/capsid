@@ -39,7 +39,7 @@ fn profile_of(
     };
     store.put_profile(
         owner,
-        "customer",
+        &testing::valid_name("customer"),
         &ProfileUpdate {
             policy,
             ..ProfileUpdate::default()
@@ -55,7 +55,7 @@ fn project(store: &mut ControllerStore, path: &str, profile: Option<&str>) -> Re
             request_id: RequestId::new(),
             path: path.into(),
             kind: None,
-            profile: profile.map(Into::into),
+            profile: profile.map(testing::valid_name),
             labels: Default::default(),
         },
         NOW,
@@ -358,7 +358,7 @@ fn test_a_budget_of_money_closes_routes_if_requests_cost_any() -> Result {
         },
         ..ProfileUpdate::default()
     };
-    store.put_profile(None, "customer", &update)?;
+    store.put_profile(None, &testing::valid_name("customer"), &update)?;
     let acme = project(&mut store, "acme", Some("customer"))?;
     put(&mut store, acme, "web", spec(None, "/")?)??;
     let route = store.list_routes()?.remove(0).id;
@@ -409,7 +409,7 @@ fn test_traffic_is_counted_once_and_closes_routes_when_a_budget_is_used_up() -> 
         limits,
         ..ProfileUpdate::default()
     };
-    store.put_profile(None, "customer", &update)?;
+    store.put_profile(None, &testing::valid_name("customer"), &update)?;
     let acme = project(&mut store, "acme", Some("customer"))?;
     put(&mut store, acme, "web", spec(None, "/")?)??;
     let route = store.list_routes()?.remove(0).id;

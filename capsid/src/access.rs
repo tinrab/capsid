@@ -4,6 +4,7 @@ use capsid_client::{Client, Query};
 use capsid_core::millis;
 use capsid_error::Result;
 use capsid_model::{
+    Name,
     access::{
         ActionPattern, GrantRequest, ObjectKind, ObjectTarget, PutRoleRequest, Relationship,
         RevokeRequest, Role, SubjectTarget,
@@ -24,7 +25,7 @@ pub(crate) enum Command {
         about = "Grants a role on an object: `cluster`, `project`, `project/NAME`, or `KIND/NAME`, such as `instance/web`"
     )]
     Grant {
-        role: String,
+        role: Name,
 
         #[arg(long, default_value = "project")]
         on: ObjectTarget,
@@ -44,7 +45,7 @@ pub(crate) enum Command {
     },
 
     Revoke {
-        role: String,
+        role: Name,
 
         #[arg(long, default_value = "project")]
         on: ObjectTarget,
@@ -84,7 +85,7 @@ enum RoleCommand {
         about = "Creates or replaces a custom role from action patterns such as `instance.read`, `volume.*`, or `*.output`"
     )]
     Create {
-        name: String,
+        name: Name,
 
         #[arg(long = "action", required = true)]
         actions: Vec<ActionPattern>,
@@ -93,11 +94,11 @@ enum RoleCommand {
     Ls,
 
     Inspect {
-        name: String,
+        name: Name,
     },
 
     Rm {
-        name: String,
+        name: Name,
     },
 }
 

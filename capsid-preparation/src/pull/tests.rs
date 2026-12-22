@@ -156,7 +156,7 @@ async fn test_a_private_image_one_project_pulled_is_refused_to_a_project_without
     store.put_registry_login(&Valid::create(RegistryLogin {
         registry: reference.registry().to_owned(),
         username: USERNAME.into(),
-        secret: "registry".into(),
+        secret: "registry".parse()?,
     })?)?;
     let client = RegistryClient::create(registry_options(vec![registry], &[])?)?;
 

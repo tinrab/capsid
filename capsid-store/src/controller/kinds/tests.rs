@@ -1,6 +1,6 @@
 use capsid_core::{Category, testing::Result};
 use capsid_model::{
-    RequestId, ScriptId, TokenId,
+    Name, RequestId, ScriptId, TokenId,
     access::{Action, MEMBER, Object, ObjectKind, Principal, Relationship, Subject, Verb},
     kind::{Owned, Reconciler},
     project::CreateRequest,
@@ -377,7 +377,7 @@ fn test_a_grant_on_a_kind_reaches_its_objects_in_the_granting_project_and_below(
             object: on_kind,
             project: Some(tenant),
             object_name: Some("postgres".to_owned()),
-            role: MEMBER.to_owned(),
+            role: Name::built_in(MEMBER),
             subject: subject.clone(),
             subject_name: None,
             created_at: UnixMillis::now(),

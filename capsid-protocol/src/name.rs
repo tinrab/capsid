@@ -113,6 +113,11 @@ impl Name {
         Ok(Self(value))
     }
 
+    // A name written in Capsid's own code, such as a built-in role's.
+    pub fn built_in(value: &'static str) -> Self {
+        Self(value.to_owned())
+    }
+
     pub fn workload_run(id: Uuid) -> Self {
         Self(format!("wl-{id}"))
     }
@@ -138,6 +143,8 @@ string_newtype! {
     pub struct SecretName(String);
     error = Error;
 }
+
+capsid_core::sql_text!(SecretName);
 
 impl SecretName {
     pub fn create(value: impl Into<String>) -> Result<Self> {

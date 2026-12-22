@@ -608,7 +608,11 @@ fn test_a_caller_reads_only_the_calls_it_sent() -> Result {
 fn test_calls_wait_with_a_reason_while_the_project_may_not_run_them() -> Result {
     let mut store = testing::store()?;
     let now = UnixMillis::now();
-    store.put_profile(None, "plan", &ProfileUpdate::default())?;
+    store.put_profile(
+        None,
+        &testing::valid_name("plan"),
+        &ProfileUpdate::default(),
+    )?;
     let request = serde_json::from_value(serde_json::json!({
         "request_id": RequestId::new(), "path": "team", "profile": "plan",
     }))?;
@@ -629,7 +633,7 @@ fn test_calls_wait_with_a_reason_while_the_project_may_not_run_them() -> Result 
         };
         store.put_profile(
             None,
-            "plan",
+            &testing::valid_name("plan"),
             &ProfileUpdate {
                 policy,
                 ..ProfileUpdate::default()

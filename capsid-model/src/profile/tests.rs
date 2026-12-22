@@ -4,6 +4,7 @@ use super::*;
 use crate::{
     ProjectId,
     project::{Policy, Usage, validate_destinations},
+    testing::valid_name,
 };
 
 fn level(path: Option<&str>, profile: Option<Profile>, restriction: Restriction) -> Level {
@@ -28,7 +29,7 @@ fn restricted(profile: Profile, restriction: Restriction) -> Terms {
 }
 
 fn free() -> Profile {
-    let mut profile = Profile::named("free");
+    let mut profile = Profile::named(valid_name("free"));
     profile.ceilings.set(Ceiling::ScriptCpuMs, Some(50));
     profile.ceilings.set(Ceiling::InstanceMemoryMib, Some(2048));
     profile
@@ -208,13 +209,13 @@ fn test_a_job_timeout_takes_the_default_and_is_cut_to_the_ceiling() {
 
 // The provider gives X `gold`; X gives acme `free`; acme restricts itself.
 fn three_levels(caller_sees_top: bool) -> Result<Terms> {
-    let mut gold = Profile::named("gold");
+    let mut gold = Profile::named(valid_name("gold"));
     gold.quota.vcpus = Some(64);
     gold.quota.requests_per_minute = Some(1000);
     gold.ceilings.set(Ceiling::InstanceMemoryMib, Some(4096));
     gold.policy.gpu_kinds = "h100-80gb,l4-24gb".parse()?;
     gold.quota.gpu_kinds = BTreeMap::from([(Kind::create("h100-80gb")?, 2)]);
-    let mut free = Profile::named("free");
+    let mut free = Profile::named(valid_name("free"));
     free.quota.vcpus = Some(128);
     free.ceilings.set(Ceiling::InstanceMemoryMib, Some(8192));
     free.policy.gpu_kinds = "a100-80gb,h100-80gb".parse()?;
@@ -383,7 +384,7 @@ fn test_destinations_narrow_to_what_both_levels_allow() {
 
 #[test]
 fn test_a_durable_class_takes_the_defaults_and_its_durables_the_ceilings() -> Result {
-    let mut profile = Profile::named("small");
+    let mut profile = Profile::named(valid_name("small"));
     profile.ceilings.set(Ceiling::DurableShards, Some(16));
     profile.defaults.set(Ceiling::DurableStorageMib, Some(64));
     profile.ceilings.set(Ceiling::DurableSockets, Some(100));

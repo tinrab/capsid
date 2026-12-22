@@ -286,7 +286,7 @@ fn test_a_version_takes_the_profile_defaults_and_hosts_see_lower_ceilings() -> R
         defaults: vec![(Ceiling::ScriptCpuMs, Some(10))],
         ..ProfileUpdate::default()
     };
-    store.put_profile(None, "team", &free)?;
+    store.put_profile(None, &testing::valid_name("team"), &free)?;
     store.set_scope(Scope::Project(team.id));
     let version = deploy(&mut store, "one")?;
     assert_eq!(version.limits.cpu_ms, 10);

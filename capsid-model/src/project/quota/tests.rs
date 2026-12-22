@@ -4,6 +4,7 @@ use super::*;
 use crate::{
     profile::{Level, Profile, Restriction},
     project::DEFAULT,
+    testing::valid_name,
 };
 
 fn level(project: ProjectId, path: &str, profile: Profile) -> Level {
@@ -18,7 +19,7 @@ fn level(project: ProjectId, path: &str, profile: Profile) -> Level {
 fn terms(name: &str, quota: Quota) -> Terms {
     let profile = Profile {
         quota,
-        ..Profile::named("plan")
+        ..Profile::named(valid_name("plan"))
     };
     Terms {
         project: name.to_owned(),

@@ -1,6 +1,6 @@
 use capsid_core::{Category, testing::Result};
 use capsid_model::{
-    Valid,
+    Name, Valid,
     access::{ADMIN, CLUSTER_ADMIN, DEVELOPER, MEMBER, OPERATOR, Principal, Token, VIEWER},
     private_network::{Network, NetworkSpec},
     project::CreateRequest,
@@ -14,7 +14,7 @@ const NOW: UnixMillis = UnixMillis::from_ms(10);
 fn token(store: &mut ControllerStore, name: &str, project: Option<ProjectId>) -> Result<Subject> {
     let token = Token {
         id: TokenId::new(),
-        name: name.into(),
+        name: testing::valid_name(name),
         project,
         project_name: None,
         created_at: UnixMillis::from_ms(0),
@@ -36,7 +36,7 @@ fn relationship(
         object,
         project,
         object_name: None,
-        role: role.into(),
+        role: testing::valid_name(role),
         subject: subject.clone(),
         subject_name: None,
         created_at: NOW,
@@ -326,7 +326,7 @@ fn test_a_full_cluster_still_changes_a_grant_it_has() -> Result {
 fn test_custom_roles_replace_and_leave_only_when_ungranted() -> Result {
     let mut store = testing::store()?;
     let reader = Role {
-        name: "reader".into(),
+        name: testing::valid_name("reader"),
         owner: None,
         actions: vec!["instance.read".parse()?, "*.output".parse()?],
         built_in: false,
@@ -337,7 +337,7 @@ fn test_custom_roles_replace_and_leave_only_when_ungranted() -> Result {
         store.put_role(
             None,
             &Role {
-                name: MEMBER.into(),
+                name: Name::built_in(MEMBER),
                 owner: None,
                 ..reader.clone()
             }
@@ -378,7 +378,7 @@ fn test_a_role_on_a_project_reaches_the_projects_below_it() -> Result {
 
     // A role owned by `x` is named by grants in its subtree only.
     let reader = Role {
-        name: "reader".into(),
+        name: testing::valid_name("reader"),
         owner: None,
         actions: vec![ActionPattern::exact(ObjectKind::Instance, Verb::Read)],
         built_in: false,
