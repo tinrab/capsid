@@ -5,7 +5,6 @@ mod deadline;
 mod error;
 mod files;
 mod layout;
-mod lock_file;
 mod mode;
 pub mod net;
 pub mod output;
@@ -21,6 +20,7 @@ pub mod userfault;
 pub mod verified;
 
 pub use boot_time::BootTime;
+pub use capsid_core::lock_file::{FileLock, lock_file, try_lock_file, try_lock_file_shared};
 pub use copy::{copy_exact, create_private};
 pub use deadline::{poll_until_async, timed_out, with_deadline};
 pub use error::{Error, Result};
@@ -34,9 +34,8 @@ pub use files::{
 pub use layout::{
     AttemptDir, BucketsDir, CacheDir, CheckpointDir, ClusterDir, DatasetsDir, DurableShardDir,
     FETCHED, IMAGE_MANIFEST, ImageDir, InstanceDir, MANIFEST, PeerDir, PreparationDir,
-    PublisherDir, StateRoot, VolumeDir, VolumeExportDir,
+    PublisherDir, StateRoot, VolumeDir, VolumeExportDir, lock_state,
 };
-pub use lock_file::{FileLock, lock_file, lock_state, try_lock_file, try_lock_file_shared};
 pub use mode::{outer_uid, runtime_mode};
 pub use process::{
     bind_to_owner, boot_id, boot_time, detach_supervisor_session, effective_capabilities,

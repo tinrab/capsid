@@ -11,7 +11,7 @@ use capsid_model::{
     DesiredState, FunctionId, Instance, ObservedState, ProjectId,
     function::{Function, MAX_START_FAILURES, Runner, RunnerState, State},
     run::State as RunState,
-    time::{Backoff, UnixMillis},
+    time::{RetryPolicy, UnixMillis},
 };
 use capsid_store::{ControllerStore, Interruption};
 
@@ -21,7 +21,7 @@ pub use self::{
 };
 use crate::updates;
 
-const START_BACKOFF: Backoff = Backoff {
+const START_BACKOFF: RetryPolicy = RetryPolicy {
     initial_ms: 1_000,
     max_ms: 30_000,
 };

@@ -30,7 +30,6 @@ named_enum! {
     }
 }
 
-#[cfg(feature = "sql")]
 capsid_core::sql_text!(Role);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

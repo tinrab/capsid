@@ -13,18 +13,6 @@ capsid_core::uuid_id!(
     WorkspaceId,
 );
 
-#[cfg(feature = "sql")]
-capsid_core::sql_text!(
-    AttemptId,
-    CheckpointId,
-    DurableClassId,
-    InstanceId,
-    RequestId,
-    WorkspaceAttachmentId,
-    WorkspaceGrantId,
-    WorkspaceId,
-);
-
 impl RequestId {
     pub fn internal() -> Self {
         Self::tagged(*Uuid::new_v4().as_bytes())

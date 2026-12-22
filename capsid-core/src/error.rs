@@ -222,13 +222,24 @@ pub fn io_category(error: &io::Error) -> Category {
 }
 
 // Declares the constructors every crate error shares, for an enum with a
-// `Failure(capsid_core::Failure)` variant and a `category(&self)` method.
+// `Failure(capsid_core::Failure)` variant and a `category(&self)` method. An
+// enum with no `Io(io::Error)` variant says `failure_constructors!(no Io)`.
 #[macro_export]
 macro_rules! failure_constructors {
     () => {
         $crate::failure_constructors!(pub);
     };
-    ($vis:vis) => {
+    (no Io) => {
+        $crate::failure_constructors!(@shared pub);
+
+        pub fn into_io(self) -> ::std::io::Error {
+            match self {
+                Self::Failure(failure) => failure.into_io(),
+                error => $crate::Failure::wrap(error).into_io(),
+            }
+        }
+    };
+    (@shared $vis:vis) => {
         $vis fn failure(
             category: $crate::Category,
             message: impl ::core::convert::Into<::std::borrow::Cow<'static, str>>,
@@ -313,6 +324,11 @@ macro_rules! failure_constructors {
             Self::failure($crate::Category::Internal, message)
         }
 
+        // A peer's reply that doesn't belong to the request it was sent.
+        $vis fn unexpected_reply(who: impl ::core::fmt::Display) -> Self {
+            Self::internal(::std::format!("{who} gave an unexpected reply"))
+        }
+
         $vis fn out_of_range(name: &str) -> Self {
             Self::internal(::std::format!("{name} is out of range"))
         }
@@ -344,6 +360,53 @@ macro_rules! failure_constructors {
         $vis fn is_busy(&self) -> bool {
             self.category() == $crate::Category::Busy
         }
+
+        // Whether a later attempt may succeed although nobody changes the
+        // request: the target was busy, had no room, or was over its quota.
+        $vis fn is_temporary_refusal(&self) -> bool {
+            ::core::matches!(
+                self.category(),
+                $crate::Category::Busy | $crate::Category::QuotaExceeded
+            )
+        }
+    };
+    ($vis:vis) => {
+        $crate::failure_constructors!(@shared $vis);
+
+        // An I/O error that keeps the category for `category_of` on the other
+        // side of an `io::Result` API.
+        $vis fn into_io(self) -> ::std::io::Error {
+            match self {
+                Self::Io(error) => error,
+                Self::Failure(failure) => failure.into_io(),
+                error => $crate::Failure::wrap(error).into_io(),
+            }
+        }
+    };
+}
+
+// Lets `?` turn the errors of this crate's checks into a crate error, which
+// keeps each as its source.
+#[macro_export]
+macro_rules! failure_conversions {
+    ($error:ty) => {
+        impl ::core::convert::From<$crate::range::OutOfRange> for $error {
+            fn from(error: $crate::range::OutOfRange) -> Self {
+                Self::Failure($crate::Failure::wrap(error))
+            }
+        }
+
+        impl ::core::convert::From<$crate::UnknownName> for $error {
+            fn from(error: $crate::UnknownName) -> Self {
+                Self::Failure($crate::Failure::wrap(error))
+            }
+        }
+
+        impl ::core::convert::From<$crate::thread::Panicked> for $error {
+            fn from(error: $crate::thread::Panicked) -> Self {
+                Self::Failure($crate::Failure::wrap(error))
+            }
+        }
     };
 }
 
@@ -363,12 +426,15 @@ macro_rules! errno_conversion {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ErrorReport;
+    use crate::{ErrorReport, range, testing::Result};
 
     #[derive(Debug, thiserror::Error)]
     enum Error {
         #[error(transparent)]
         Failure(Failure),
+
+        #[error(transparent)]
+        Io(#[from] io::Error),
 
         #[error("parse")]
         Parse,
@@ -384,10 +450,19 @@ mod tests {
         fn category(&self) -> Category {
             match self {
                 Self::Failure(failure) => failure.category(),
+                Self::Io(error) => io_category(error),
                 Self::Parse => Category::InvalidInput,
             }
         }
     }
+
+    impl Categorized for Error {
+        fn category(&self) -> Category {
+            Self::category(self)
+        }
+    }
+
+    crate::failure_conversions!(Error);
 
     #[test]
     fn test_the_chain_walk_finds_a_failure_inside_io_errors() {
@@ -407,5 +482,35 @@ mod tests {
         assert_eq!(error.report().to_string(), "parse: leaf");
         assert!(Error::not_found("gone").is_not_found());
         assert!(Error::busy("later").is_busy());
+    }
+
+    #[test]
+    fn test_an_error_keeps_its_category_and_its_io_error_through_io() {
+        assert_eq!(io_category(&Error::Parse.into_io()), Category::InvalidInput);
+        assert_eq!(io_category(&Error::busy("later").into_io()), Category::Busy);
+        let reset = Error::from(io::Error::from(io::ErrorKind::ConnectionReset));
+        assert_eq!(reset.into_io().kind(), io::ErrorKind::ConnectionReset);
+    }
+
+    #[test]
+    fn test_a_failed_check_stays_the_source_of_its_error() -> Result {
+        let error = range::check("count", 9, 1..=3)
+            .map_err(Error::from)
+            .err()
+            .ok_or("the check passed")?;
+        assert_eq!(error.category(), Category::InvalidInput);
+        assert_eq!(error.report().to_string(), "count must be between 1 and 3");
+        let Error::Failure(failure) = &error else {
+            return Err("not a failure".into());
+        };
+        assert!(find::<range::OutOfRange>(failure).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn test_a_busy_target_or_a_full_quota_is_a_temporary_refusal() {
+        assert!(Error::busy("later").is_temporary_refusal());
+        assert!(Error::quota_exceeded("full").is_temporary_refusal());
+        assert!(!Error::conflict("taken").is_temporary_refusal());
     }
 }

@@ -15,7 +15,7 @@ use sha2::{Digest as _, Sha256};
 use crate::{
     CheckpointId, DURABLE_KEY, DurableClassId, DurableId, EgressPolicy, Instance, InstanceId,
     InstanceSpec, Launch, Name, NodeId, ProjectId, PullPolicy, RequestId, Resources, RunSpec,
-    Runtime, SELECTOR, Standby, Validate, VolumeId, VolumeMountRequest,
+    Runtime, SELECTOR, Validate, VolumeId, VolumeMountRequest,
     access::Principal,
     bundle,
     error::{Error, Result},
@@ -431,13 +431,9 @@ impl ClassSpec {
             }],
             _ => Vec::new(),
         };
-        Ok(RunSpec {
+        Ok(RunSpec::new(
             name,
-            auto_remove: false,
-            sleep_after_ms: None,
-            standby: Standby::None,
-            standby_every_ms: None,
-            launch: Launch {
+            Launch {
                 pull_policy: PullPolicy::Never,
                 argv: self.argv.clone(),
                 environment: self.environment.clone(),
@@ -454,7 +450,7 @@ impl ClassSpec {
                 placement: self.placement.clone(),
                 ..Launch::new(image.to_owned())
             },
-        })
+        ))
     }
 }
 

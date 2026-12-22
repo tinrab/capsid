@@ -2,7 +2,6 @@ mod directory;
 mod keyring;
 mod launch;
 mod ledger;
-mod private;
 mod random;
 mod sealed;
 mod sealed_file;
@@ -31,12 +30,12 @@ use rustix::{
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+pub use capsid_core::files::{read_private, read_private_at};
 pub use capsid_protocol::secrets::MAX_SECRET_BYTES;
 pub use directory::{KeyDirectory, MEMORY};
 pub use keyring::Keyring;
 pub use launch::LaunchEnvironment;
 pub use ledger::{ENTRY_OVERHEAD, LedgerCipher, SNAPSHOT_IV_BYTES};
-pub use private::{read_private, read_private_at};
 pub use random::{random_bytes, random_hex};
 pub use sealed::{SealedReader, SealedWriter, StreamBinding};
 pub use sealed_file::{
@@ -483,7 +482,7 @@ impl SealingKey {
 
     pub fn load(path: &Path) -> Result<Self> {
         let (directory, name) = key_parent(path)?;
-        let bytes = read_private_at(&directory, Path::new(&name), len_u64(KEY_BYTES))?;
+        let bytes = read_private_at(&directory, &name, len_u64(KEY_BYTES))?;
         Self::from_bytes(&bytes)
     }
 

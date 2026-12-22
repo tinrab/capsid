@@ -21,7 +21,6 @@ named_enum! {
     }
 }
 
-#[cfg(feature = "sql")]
 capsid_core::sql_text!(Runtime);
 
 // What a launch or an instance asks of its runtime.

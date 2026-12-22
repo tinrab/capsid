@@ -14,7 +14,7 @@ use capsid_model::{
     metrics::Times,
     profile::Terms,
     project::{Measure, queue_refusal, queue_share},
-    time::{Backoff, UnixMillis},
+    time::{RetryPolicy, UnixMillis},
     usage::{MILLI, Meter},
 };
 use capsid_protocol::ContentDigest;
@@ -35,7 +35,7 @@ use crate::{
 // it. This is how much longer it may take to say so.
 const TIMEOUT_MARGIN_MS: u64 = 2 * SECOND_MS;
 
-const RETRY: Backoff = Backoff {
+const RETRY: RetryPolicy = RetryPolicy {
     initial_ms: 100,
     max_ms: 30_000,
 };

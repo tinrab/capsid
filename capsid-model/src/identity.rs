@@ -30,7 +30,6 @@ named_enum! {
     }
 }
 
-#[cfg(feature = "sql")]
 capsid_core::sql_text!(KeyKind);
 
 named_enum! {
@@ -45,7 +44,6 @@ named_enum! {
     }
 }
 
-#[cfg(feature = "sql")]
 capsid_core::sql_text!(KeyState);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

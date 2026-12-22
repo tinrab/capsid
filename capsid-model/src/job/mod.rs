@@ -14,7 +14,7 @@ use crate::{
     error::{Error, Result},
     failure::Uncertainty,
     placement::Blocked,
-    time::{Backoff, UnixMillis},
+    time::{RetryPolicy, UnixMillis},
 };
 
 const MAX_RETRY_DELAY_MS: u64 = MINUTE_MS;
@@ -87,7 +87,7 @@ impl Settings {
     }
 
     pub fn delay_ms(&self, attempts: u16) -> u64 {
-        Backoff {
+        RetryPolicy {
             initial_ms: self.backoff_ms,
             max_ms: MAX_RETRY_DELAY_MS,
         }

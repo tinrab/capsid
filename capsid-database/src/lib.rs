@@ -6,7 +6,7 @@ pub mod target;
 
 use std::{borrow::Cow, fmt, io, result};
 
-use capsid_core::{Categorized, Category, Failure, io_category, named_enum, range};
+use capsid_core::{Categorized, Category, Failure, io_category, named_enum};
 use capsid_model::{api::NOT_LEADER, placement::Refusal};
 use serde::{Deserialize, Serialize};
 
@@ -101,30 +101,10 @@ impl StoreError {
         Self::Authority(message.into())
     }
 
-    pub fn into_io(self) -> io::Error {
-        match self {
-            Self::Io(error) => error,
-            Self::Failure(failure) => failure.into_io(),
-            error => Failure::wrap(error).into_io(),
-        }
-    }
-
     pub fn refusal(&self) -> Option<&Refusal> {
         match self {
             Self::Unplaced(refusal) => Some(refusal),
             _ => None,
-        }
-    }
-
-    // Placement found no room, or the target was busy or over its quota; a
-    // later attempt may succeed where retrying now would not.
-    pub fn is_temporary_refusal(&self) -> bool {
-        match self {
-            Self::Unplaced(_) => true,
-            Self::Failure(failure) => {
-                matches!(failure.category(), Category::Busy | Category::QuotaExceeded)
-            }
-            _ => false,
         }
     }
 
@@ -246,14 +226,4 @@ named_enum! {
     }
 }
 
-impl From<capsid_core::UnknownName> for StoreError {
-    fn from(error: capsid_core::UnknownName) -> Self {
-        Self::Model(error.into())
-    }
-}
-
-impl From<range::OutOfRange> for StoreError {
-    fn from(error: range::OutOfRange) -> Self {
-        Self::invalid(error.to_string())
-    }
-}
+capsid_core::failure_conversions!(StoreError);

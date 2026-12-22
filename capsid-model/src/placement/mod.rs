@@ -335,7 +335,6 @@ named_enum! {
     }
 }
 
-#[cfg(feature = "sql")]
 capsid_core::sql_text!(Kind);
 
 // Something that waits for room on a worker.

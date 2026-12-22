@@ -1,6 +1,6 @@
 use std::{io, result};
 
-use capsid_core::{Categorized, Category, Failure, io_category, thread::Panicked};
+use capsid_core::{Categorized, Category, Failure, io_category};
 use capsid_model::api::{FailureBody, NOT_LEADER};
 use hyper::StatusCode;
 use tokio::task::JoinError;
@@ -42,14 +42,6 @@ pub enum Error {
 
 impl Error {
     capsid_core::failure_constructors!();
-
-    pub fn into_io(self) -> io::Error {
-        match self {
-            Self::Io(error) => error,
-            Self::Failure(failure) => failure.into_io(),
-            error => Failure::wrap(error).into_io(),
-        }
-    }
 
     pub fn category(&self) -> Category {
         match self {
@@ -102,11 +94,7 @@ impl From<JoinError> for Error {
     }
 }
 
-impl From<Panicked> for Error {
-    fn from(error: Panicked) -> Self {
-        Self::internal(error.to_string())
-    }
-}
+capsid_core::failure_conversions!(Error);
 
 capsid_core::errno_conversion!(Error);
 

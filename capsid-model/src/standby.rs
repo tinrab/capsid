@@ -8,7 +8,7 @@ use crate::{
     CheckpointId, NodeId,
     error::{Error, Result},
     failure::GRACE_MS,
-    time::{Backoff, UnixMillis},
+    time::{RetryPolicy, UnixMillis},
 };
 
 // How long a sandbox sleeps before it gets its standby. One that pauses for
@@ -137,7 +137,7 @@ impl Saves {
         self.next = None;
         self.failures = self.failures.saturating_add(1);
         self.error = Some(error);
-        let wait = Backoff {
+        let wait = RetryPolicy {
             initial_ms: every_ms,
             max_ms: MAX_RETRY_MS.max(every_ms),
         };

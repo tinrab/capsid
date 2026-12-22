@@ -1,6 +1,9 @@
 use std::time::Instant;
 
-use capsid_core::{rates::Buckets, units::SECOND_MS};
+use capsid_core::{
+    rates::{Buckets, Empty},
+    units::SECOND_MS,
+};
 use capsid_error::{Error, Result};
 use capsid_model::{ProjectId, TokenId, access::Principal};
 
@@ -42,10 +45,12 @@ impl Rates {
         }
 
         let keys: Vec<(Key, u32)> = wanted.iter().map(|(key, rate, _)| (*key, *rate)).collect();
-        self.0.take(&keys, Instant::now()).map_err(|(index, wait)| {
-            let (_, rate, who) = &wanted[index];
-            over(who, *rate, wait)
-        })
+        self.0
+            .take(&keys, Instant::now())
+            .map_err(|Empty { index, wait_ms }| {
+                let (_, rate, who) = &wanted[index];
+                over(who, *rate, wait_ms)
+            })
     }
 }
 

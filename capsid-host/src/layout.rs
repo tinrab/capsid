@@ -6,11 +6,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use capsid_core::{
+    files::private_directory,
+    lock_file::{FileLock, try_lock_file},
+};
 use capsid_model::{
     AttemptId, BackupId, CheckpointId, DiskStagingId, DurableClassId, InstanceId, LedgerId,
     PreparationId, ProjectId, VolumeId, WorkloadId, image::ConversionKey, logs::LogStream,
 };
 use capsid_protocol::ContentDigest;
+
+use crate::error::Result;
 
 pub const IMAGE_MANIFEST: &str = "prepared.json";
 
@@ -302,6 +308,12 @@ directory! {
         // Each object's database file and the record of its last commit.
         objects = "objects";
     }
+}
+
+// One process owns a node's state directory: the daemon, enrollment, or recovery.
+pub fn lock_state(root: &StateRoot) -> Result<Option<FileLock>> {
+    private_directory(root)?;
+    Ok(try_lock_file(&root.daemon_lock())?)
 }
 
 impl StateRoot {

@@ -1,6 +1,6 @@
 use std::{io, result};
 
-use capsid_core::{Categorized, Category, Failure, category_of, io_category, thread::Panicked};
+use capsid_core::{Categorized, Category, Failure, category_of, io_category};
 use nix::errno::Errno;
 
 #[derive(Debug, thiserror::Error)]
@@ -52,8 +52,4 @@ impl From<Errno> for Error {
 
 capsid_core::errno_conversion!(Error);
 
-impl From<Panicked> for Error {
-    fn from(error: Panicked) -> Self {
-        Self::Io(error.into())
-    }
-}
+capsid_core::failure_conversions!(Error);

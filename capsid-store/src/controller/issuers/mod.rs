@@ -13,7 +13,7 @@ use capsid_model::{
         PostgresUrl, validate_issuer_name,
     },
     project::Policy,
-    time::{Backoff, UnixMillis},
+    time::{RetryPolicy, UnixMillis},
 };
 use capsid_protocol::secrets::{CredentialBinding, CredentialValue, CredentialValues, Delivery};
 use rusqlite::{Connection, params};
@@ -31,7 +31,7 @@ use crate::{
 };
 
 // When a failed database operation is tried again.
-const BACKOFF: Backoff = Backoff {
+const BACKOFF: RetryPolicy = RetryPolicy {
     initial_ms: 10_000,
     max_ms: 600_000,
 };

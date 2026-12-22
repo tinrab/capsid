@@ -12,7 +12,6 @@ named_enum! {
     }
 }
 
-#[cfg(feature = "sql")]
 capsid_core::sql_text!(SealKind);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

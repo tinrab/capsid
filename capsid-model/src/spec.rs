@@ -464,6 +464,17 @@ pub struct RunSpec {
 }
 
 impl RunSpec {
+    pub fn new(name: Name, launch: Launch) -> Self {
+        Self {
+            name,
+            auto_remove: false,
+            sleep_after_ms: None,
+            standby: Standby::None,
+            standby_every_ms: None,
+            launch,
+        }
+    }
+
     // The image's defaults apply where the run leaves a setting out.
     pub fn resolve(&self, prepared: &PreparedRecord) -> Result<InstanceSpec> {
         let defaults = &prepared.defaults;

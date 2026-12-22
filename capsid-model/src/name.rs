@@ -112,7 +112,6 @@ string_newtype! {
     error = Error;
 }
 
-#[cfg(feature = "sql")]
 capsid_core::sql_text!(Name);
 
 impl Name {

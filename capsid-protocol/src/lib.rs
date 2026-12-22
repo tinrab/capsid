@@ -27,6 +27,7 @@ pub mod reason;
 pub mod secrets;
 pub mod session;
 pub mod stream;
+pub mod time;
 pub mod volume;
 pub mod workspace;
 

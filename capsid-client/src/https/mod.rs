@@ -165,7 +165,8 @@ impl Credentials {
 
     pub fn read(path: &Path) -> Result<Self> {
         let bytes = read_private(path, MAX_CREDENTIALS_BYTES).map_err(|error| {
-            Error::failure(error.category(), format!("read {}", path.display())).with_source(error)
+            Error::failure(io_category(&error), format!("read {}", path.display()))
+                .with_source(error)
         })?;
         let credentials: Self = serde_json::from_slice(&bytes)?;
         credentials.validate()?;

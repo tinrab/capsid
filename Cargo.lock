@@ -1162,6 +1162,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -1852,6 +1853,7 @@ dependencies = [
  "base64 0.22.1",
  "capsid-core",
  "capsid-oci-spec",
+ "jiff",
  "percent-encoding",
  "schemars",
  "serde",

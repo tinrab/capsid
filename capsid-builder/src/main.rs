@@ -94,6 +94,12 @@ impl Error {
     }
 }
 
+impl Categorized for Error {
+    fn category(&self) -> Category {
+        Self::category(self)
+    }
+}
+
 impl From<capsid_guest::Error> for Error {
     fn from(error: capsid_guest::Error) -> Self {
         match error {

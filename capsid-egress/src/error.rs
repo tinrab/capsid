@@ -33,14 +33,6 @@ pub enum Error {
 impl Error {
     capsid_core::failure_constructors!();
 
-    pub fn into_io(self) -> io::Error {
-        match self {
-            Self::Io(error) => error,
-            Self::Failure(failure) => failure.into_io(),
-            error => Failure::wrap(error).into_io(),
-        }
-    }
-
     pub fn category(&self) -> Category {
         match self {
             Self::Failure(failure) => failure.category(),

@@ -251,7 +251,6 @@ named_enum! {
     }
 }
 
-#[cfg(feature = "sql")]
 capsid_core::sql_text!(Share);
 
 // A project and the projects above it, top first: what finds the image names

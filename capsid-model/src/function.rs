@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, CallId, FunctionId, InstanceId, InstanceSpec, Launch, Name, ProjectId, RequestId,
-    RunSpec, Standby, Validate,
+    RunSpec, Validate,
     access::Principal,
     dataset,
     error::{Error, Result},
@@ -337,14 +337,7 @@ impl Spec {
     }
 
     pub fn run(&self) -> RunSpec {
-        RunSpec {
-            name: self.name.clone(),
-            auto_remove: false,
-            sleep_after_ms: None,
-            standby: Standby::None,
-            standby_every_ms: None,
-            launch: self.launch.clone(),
-        }
+        RunSpec::new(self.name.clone(), self.launch.clone())
     }
 }
 
@@ -1222,7 +1215,6 @@ string_newtype! {
     error = Error;
 }
 
-#[cfg(feature = "sql")]
 capsid_core::sql_text!(StepName);
 
 impl StepName {
@@ -1251,7 +1243,6 @@ named_enum! {
     }
 }
 
-#[cfg(feature = "sql")]
 capsid_core::sql_text!(StepKind);
 
 // What a call recorded under a name.

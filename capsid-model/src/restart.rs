@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AttemptId, Instance, ObservedState, OperationSource, RequestId, StartupStage,
     error::{Error, Result},
-    time::{Backoff, UnixMillis},
+    time::{RetryPolicy, UnixMillis},
 };
 
 named_enum! {
@@ -70,7 +70,7 @@ pub enum Phase {
         running_since: Option<UnixMillis>,
     },
 
-    Backoff {
+    RetryPolicy {
         plan: Box<Plan>,
 
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -125,7 +125,7 @@ pub const MAX_DELAY_MS: u64 = MINUTE_MS;
 pub const RESET_AFTER_MS: u64 = MINUTE_MS;
 
 pub fn delay_ms(consecutive: u32) -> u64 {
-    Backoff {
+    RetryPolicy {
         initial_ms: INITIAL_DELAY_MS,
         max_ms: MAX_DELAY_MS,
     }

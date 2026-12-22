@@ -414,6 +414,15 @@ pub struct Completion {
 }
 
 impl ObservedState {
+    pub fn stopped(&self) -> bool {
+        matches!(self, Self::Stopped { .. })
+    }
+
+    // Stopped or failed: nothing of the attempt runs, and its records remain.
+    pub fn ended(&self) -> bool {
+        matches!(self, Self::Stopped { .. } | Self::Failed { .. })
+    }
+
     pub fn serves_traffic(&self, probed: bool) -> bool {
         match self {
             Self::Running {
@@ -467,12 +476,7 @@ impl Instance {
             return false;
         }
 
-        if matches!(self.observed, ObservedState::Stopped { .. })
-            && !matches!(
-                observed,
-                ObservedState::Stopped { .. } | ObservedState::Removed
-            )
-        {
+        if self.observed.stopped() && !observed.stopped() && *observed != ObservedState::Removed {
             return false;
         }
 
@@ -498,13 +502,12 @@ impl Instance {
             _ => {}
         }
 
-        if matches!(
-            self.observed,
-            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-        ) && matches!(
-            observed,
-            ObservedState::Pending { .. } | ObservedState::Running { .. }
-        ) {
+        if self.observed.ended()
+            && matches!(
+                observed,
+                ObservedState::Pending { .. } | ObservedState::Running { .. }
+            )
+        {
             return false;
         }
 

@@ -11,12 +11,12 @@ use capsid_model::{
         State,
     },
     run::State as RunState,
-    time::Backoff,
+    time::RetryPolicy,
 };
 
 use crate::updates;
 
-const REPLENISH_BACKOFF: Backoff = Backoff {
+const REPLENISH_BACKOFF: RetryPolicy = RetryPolicy {
     initial_ms: 1_000,
     max_ms: 30_000,
 };

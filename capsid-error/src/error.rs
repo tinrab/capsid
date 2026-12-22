@@ -5,10 +5,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use capsid_core::{
-    Categorized, Category, ErrorReport, Failure, find, io_category, range::OutOfRange,
-    thread::Panicked,
-};
+use capsid_core::{Categorized, Category, ErrorReport, Failure, find, io_category};
 use capsid_database::StoreError;
 use capsid_model::{
     PendingReason,
@@ -193,14 +190,6 @@ impl Error {
 
     pub fn not_leader(leader: Option<String>) -> Self {
         Self::NotLeader { leader }
-    }
-
-    pub fn into_io(self) -> io::Error {
-        match self {
-            Self::Io(error) => error,
-            Self::Failure(failure) => failure.into_io(),
-            error => Failure::wrap(error).into_io(),
-        }
     }
 
     // Why the work this error holds back waits, with the workers that refused
@@ -430,22 +419,6 @@ impl Serialize for Error {
     }
 }
 
-impl From<capsid_core::UnknownName> for Error {
-    fn from(error: capsid_core::UnknownName) -> Self {
-        Self::Model(error.into())
-    }
-}
-
-impl From<Panicked> for Error {
-    fn from(error: Panicked) -> Self {
-        Self::internal(error.to_string())
-    }
-}
-
-impl From<OutOfRange> for Error {
-    fn from(error: OutOfRange) -> Self {
-        Self::invalid(error.to_string())
-    }
-}
+capsid_core::failure_conversions!(Error);
 
 capsid_core::errno_conversion!(Error);

@@ -128,7 +128,6 @@ impl From<ContentDigest> for String {
 }
 
 // Columns hold the `sha256:<hex>` form, like JSON.
-#[cfg(feature = "sql")]
 capsid_core::sql_text!(ContentDigest);
 
 #[derive(Clone, Default)]

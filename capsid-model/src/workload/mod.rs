@@ -433,12 +433,10 @@ impl Template {
 
     fn run_for_name(&self, name: Name) -> RunSpec {
         RunSpec {
-            name,
-            auto_remove: false,
             sleep_after_ms: self.sleep_after_ms,
             standby: self.standby(),
             standby_every_ms: self.standby_every_ms,
-            launch: self.launch.clone(),
+            ..RunSpec::new(name, self.launch.clone())
         }
     }
 }
@@ -713,6 +711,13 @@ pub struct Replica {
 }
 
 impl Replica {
+    // The rollout that still replaces the replica's instance.
+    pub fn active_rollout(&self) -> Option<&Rollout> {
+        self.rollout
+            .as_ref()
+            .filter(|rollout| !rollout.phase.terminal())
+    }
+
     // Whether the replica runs the template generation or has a rollout to it.
     pub fn targets(&self, generation: u64) -> bool {
         self.generation == generation

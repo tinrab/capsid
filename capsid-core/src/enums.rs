@@ -1,5 +1,7 @@
 use std::{error, fmt};
 
+use crate::error::{Categorized, Category};
+
 // A name that no variant of a `named_enum!` enum carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnknownName {
@@ -39,6 +41,12 @@ impl fmt::Display for UnknownName {
 }
 
 impl error::Error for UnknownName {}
+
+impl Categorized for UnknownName {
+    fn category(&self) -> Category {
+        Category::InvalidInput
+    }
+}
 
 // Declares an enum whose serde names, `as_str`, `FromStr`, and `Display` come
 // from one table, so the wire names and the text cannot drift apart.

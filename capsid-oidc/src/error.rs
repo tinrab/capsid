@@ -23,7 +23,7 @@ pub enum Error {
 }
 
 impl Error {
-    capsid_core::failure_constructors!();
+    capsid_core::failure_constructors!(no Io);
 
     pub fn category(&self) -> Category {
         match self {

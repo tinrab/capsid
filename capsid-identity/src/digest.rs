@@ -10,7 +10,6 @@ string_newtype! {
     error = Error;
 }
 
-#[cfg(feature = "sql")]
 capsid_core::sql_text!(PeerDigest);
 
 impl PeerDigest {
