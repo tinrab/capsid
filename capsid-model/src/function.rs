@@ -676,7 +676,7 @@ pub struct Runner {
     // Counts from the time that its program started, so copying an image or a
     // dataset doesn't use it up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub start_deadline: Option<UnixMillis>,
+    pub start_deadline_at: Option<UnixMillis>,
 }
 
 impl Runner {

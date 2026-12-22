@@ -106,7 +106,7 @@ impl ControllerStore {
         if replayed.is_none() {
             let mode = match &input {
                 Mutation::Drain { timeout_ms, .. } => Mode::Draining {
-                    deadline: now.after(*timeout_ms),
+                    deadline_at: now.after(*timeout_ms),
                 },
                 Mutation::Resume { .. } => Mode::Enabled,
             };
@@ -416,7 +416,7 @@ impl ControllerStore {
         if let Some(handover) = instance.handover.filter(|handover| !handover.answered) {
             reason = format!(
                 "{HANDOVER_REASON}: waiting for the replica to answer until {}",
-                handover.deadline.timestamp()
+                handover.deadline_at.timestamp()
             );
         }
         Ok(Blocker::Service {

@@ -117,8 +117,8 @@ fn test_receipt_expiry_and_dead_owners_release_reservations_without_reaping_live
     let directory = writer.staging()?.to_owned();
     let path = directory.join(LEASE_RECORD);
     let mut lease: CacheLease = capsid_host::read_json(&path)?;
-    if let LeaseState::Writing { deadline, .. } = &mut lease.state {
-        *deadline = UnixMillis::from_ms(0);
+    if let LeaseState::Writing { deadline_at, .. } = &mut lease.state {
+        *deadline_at = UnixMillis::from_ms(0);
     }
     {
         let guard = cache.lock()?;

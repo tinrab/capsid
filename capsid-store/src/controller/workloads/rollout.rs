@@ -249,7 +249,7 @@ fn migration_target(
         let Some(policy) = drain::policy(connection, node)? else {
             continue;
         };
-        if matches!(policy.mode, Mode::Draining { deadline } if now >= deadline)
+        if matches!(policy.mode, Mode::Draining { deadline_at } if now >= deadline_at)
             || instance.desired != DesiredState::Running
             || instance.spec.has_exclusive_storage()
             || manual_stop(connection, &instance)?

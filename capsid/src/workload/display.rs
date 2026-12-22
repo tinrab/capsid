@@ -318,7 +318,7 @@ fn describe(out: &mut impl Write, inspection: &Inspection) -> io::Result<()> {
                     "handover\t{}\treason={}\tdeadline={}\tanswered={}",
                     entry.replica.id,
                     handover.reason,
-                    handover.deadline.timestamp(),
+                    handover.deadline_at.timestamp(),
                     handover.answered
                 )?;
             }

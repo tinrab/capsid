@@ -607,13 +607,13 @@ fn retire(context: &mut Context<'_>, workload: &Workload, replica: &Replica) -> 
     } else {
         None
     };
-    let RetirementPhase::Draining { deadline } = phase else {
-        let deadline = context.wall.after(*drain_timeout_ms);
+    let RetirementPhase::Draining { deadline_at } = phase else {
+        let deadline_at = context.wall.after(*drain_timeout_ms);
         let draining = State::Retiring {
             stop: *stop,
             remove: *remove,
             drain_timeout_ms: *drain_timeout_ms,
-            phase: RetirementPhase::Draining { deadline },
+            phase: RetirementPhase::Draining { deadline_at },
         };
         context.store.observe_replica(
             workload.id,
@@ -628,7 +628,7 @@ fn retire(context: &mut Context<'_>, workload: &Workload, replica: &Replica) -> 
         return Ok(());
     }
 
-    if !deadline.reached_by(context.wall)
+    if !deadline_at.reached_by(context.wall)
         && in_use(context.store, &instances, publication.as_ref())?
     {
         return Ok(());

@@ -155,7 +155,7 @@ pub struct UpdateStatus {
     pub updated: u16,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deadline: Option<UnixMillis>,
+    pub deadline_at: Option<UnixMillis>,
 
     #[serde(default, skip_serializing_if = "is_default")]
     pub promoted: bool,
@@ -178,7 +178,7 @@ impl UpdateStatus {
             revision,
             started_at,
             updated: 0,
-            deadline: None,
+            deadline_at: None,
             promoted: false,
             traffic: None,
             state: UpdateState::Progressing,
@@ -283,7 +283,7 @@ pub enum UpdatePhase {
     },
 
     Starting {
-        deadline: UnixMillis,
+        deadline_at: UnixMillis,
 
         // When the candidate first answered ready, while it must stay ready
         // for `min_healthy_ms`.
@@ -294,7 +294,7 @@ pub enum UpdatePhase {
     Switching,
 
     Draining {
-        deadline: UnixMillis,
+        deadline_at: UnixMillis,
     },
 
     Retiring,

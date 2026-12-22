@@ -92,7 +92,7 @@ fn gate(
 
     instance.handover = Some(Handover {
         reason,
-        deadline: now.after(handover_ms),
+        deadline_at: now.after(handover_ms),
         answered: false,
     });
     update_instance(connection, &instance, now)?;

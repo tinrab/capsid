@@ -31,7 +31,7 @@ impl Validate for DrainRequest {
 pub enum Mode {
     Enabled,
 
-    Draining { deadline: UnixMillis },
+    Draining { deadline_at: UnixMillis },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,7 +213,7 @@ impl Inspection {
     // that isn't drained.
     pub fn block(&mut self, blockers: Vec<Blocker>, now: UnixMillis) {
         let Some(Policy {
-            mode: Mode::Draining { deadline },
+            mode: Mode::Draining { deadline_at },
             ..
         }) = &self.policy
         else {
@@ -222,7 +222,7 @@ impl Inspection {
         self.blockers.extend(blockers);
         self.phase = if self.blockers.is_empty() {
             Phase::Drained
-        } else if now >= *deadline {
+        } else if now >= *deadline_at {
             Phase::DeadlineExceeded
         } else if self.blockers.iter().any(Blocker::requires_operator) {
             Phase::Blocked

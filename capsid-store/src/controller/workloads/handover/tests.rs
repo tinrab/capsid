@@ -41,7 +41,7 @@ fn test_a_retired_replica_stops_once_its_attempt_answers() -> Result {
         told.handover,
         Some(Handover {
             reason: StopReason::Retire,
-            deadline: NOW.after(60_000),
+            deadline_at: NOW.after(60_000),
             answered: false,
         })
     );

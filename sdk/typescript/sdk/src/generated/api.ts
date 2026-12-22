@@ -1088,7 +1088,7 @@ export type GuestWorkspaceMount = {
 
 export type Handover = {
   answered?: boolean;
-  deadline: number;
+  deadline_at: number;
   reason: StopReason;
 };
 
@@ -1785,7 +1785,7 @@ export type PutStatusRequest = {
 };
 
 export type QueuePhase = {
-  deadline: number;
+  deadline_at: number;
   kind: "quiescing";
 } | {
   kind: "idle";
@@ -2089,7 +2089,7 @@ export type Restriction = {
 export type RetirementPhase = {
   kind: "withdrawing";
 } | {
-  deadline: number;
+  deadline_at: number;
   kind: "draining";
 };
 
@@ -2624,13 +2624,13 @@ export type UpdatePhase = {
   blocked?: string | null;
   kind: "preparing";
 } | {
-  deadline: number;
+  deadline_at: number;
   kind: "starting";
   ready_since?: number | null;
 } | {
   kind: "switching";
 } | {
-  deadline: number;
+  deadline_at: number;
   kind: "draining";
 } | {
   kind: "retiring";
@@ -2672,7 +2672,7 @@ export type UpdateState = {
 };
 
 export type UpdateStatus = {
-  deadline?: number | null;
+  deadline_at?: number | null;
   promoted?: boolean;
   reverts?: Revert | null;
   revision: RevisionId;

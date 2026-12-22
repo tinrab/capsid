@@ -127,7 +127,7 @@ impl WriterKind {
 enum LeaseState {
     Writing {
         owner: ProcessOnBoot,
-        deadline: UnixMillis,
+        deadline_at: UnixMillis,
         writer: WriterKind,
     },
 
@@ -153,11 +153,11 @@ impl CacheLease {
         Ok(match &self.state {
             LeaseState::Writing {
                 owner,
-                deadline,
+                deadline_at,
                 writer,
             } => {
                 owner.is_live(boot)?
-                    && (matches!(writer, WriterKind::Preparation) || now < *deadline)
+                    && (matches!(writer, WriterKind::Preparation) || now < *deadline_at)
             }
             LeaseState::Ready { expires_at } => now < *expires_at,
         })
@@ -431,7 +431,7 @@ impl CacheLock {
             manifest,
             state: LeaseState::Writing {
                 owner: ProcessOnBoot::current()?,
-                deadline: UnixMillis::now().after(UPLOAD_TIMEOUT_MS),
+                deadline_at: UnixMillis::now().after(UPLOAD_TIMEOUT_MS),
                 writer: kind,
             },
         };
@@ -708,8 +708,8 @@ impl Writer {
     pub fn renew(&self) -> Result<()> {
         let record = self.staging()?.join(LEASE_RECORD);
         let (_guard, mut lease) = self.live_lease()?;
-        if let LeaseState::Writing { deadline, .. } = &mut lease.state {
-            *deadline = UnixMillis::now().after(UPLOAD_TIMEOUT_MS);
+        if let LeaseState::Writing { deadline_at, .. } = &mut lease.state {
+            *deadline_at = UnixMillis::now().after(UPLOAD_TIMEOUT_MS);
         }
         Ok(capsid_host::atomic_json(&record, &lease)?)
     }

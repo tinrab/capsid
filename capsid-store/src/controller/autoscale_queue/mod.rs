@@ -255,7 +255,7 @@ fn acknowledge_idle(
     }
 
     match &operation.phase {
-        Phase::Quiescing { deadline } if !deadline.reached_by(now) => {
+        Phase::Quiescing { deadline_at } if !deadline_at.reached_by(now) => {
             operation.phase = Phase::Idle;
         }
         Phase::Idle => {}
@@ -446,7 +446,7 @@ impl ControllerStore {
             workload_generation: current.generation,
             authority,
             phase: Phase::Quiescing {
-                deadline: now.after(idle_timeout_ms),
+                deadline_at: now.after(idle_timeout_ms),
             },
         });
         put(&tx, current.id, &state)?;
@@ -464,7 +464,7 @@ impl ControllerStore {
         let old = state.clone();
         if let Some(operation) = &mut state.retirement {
             match &operation.phase {
-                Phase::Quiescing { deadline } if deadline.reached_by(now) => {
+                Phase::Quiescing { deadline_at } if deadline_at.reached_by(now) => {
                     operation.phase = Phase::Cancelling {
                         reason: "idle acknowledgement deadline expired; worker preserved".into(),
                     }

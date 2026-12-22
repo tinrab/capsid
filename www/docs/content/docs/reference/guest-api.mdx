@@ -83,7 +83,7 @@ After a wake, the clock is set from the host and the kernel's random pool gets f
 A replica of a workload with [`handover_ms`](/docs/reference/manifest#disruption) gets `stopping` before Capsid stops it for a scale-down or a preemption (`retire`), an `update`, a `drain`, or a `move`.
 `deadline_at` is milliseconds since the epoch.
 The replica keeps running and serving; it hands its work over, such as releasing a ledger's claim, then answers with `POST /v1/self/stop`, which the guest gateway takes to the controller.
-`POST /v1/self/stop` answers with the stop's `reason`, `deadline`, and `answered`, and with 409 when Capsid is stopping nothing.
+`POST /v1/self/stop` answers with the stop's `reason`, `deadline_at`, and `answered`, and with 409 when Capsid is stopping nothing.
 
 A hold counts as use, so a sandbox with [`--sleep-after`](/docs/guides/let-idle-sandboxes-sleep) doesn't sleep while it lasts.
 Renew it before it runs out to hold longer: a program that crashes then can't keep the sandbox awake.

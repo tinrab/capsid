@@ -421,7 +421,7 @@ fn add(connection: &Connection, function: FunctionId, group: &Group) -> Result<R
         placed_at: None,
         ready_at: None,
         idle_since: None,
-        start_deadline: None,
+        start_deadline_at: None,
     };
     records::execute(
         connection,
@@ -561,7 +561,7 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let mut runner = find(&tx, request)?;
         if runner.state != RunnerState::Starting
-            || runner.placed_at.is_some() && (!running || runner.start_deadline.is_some())
+            || runner.placed_at.is_some() && (!running || runner.start_deadline_at.is_some())
         {
             return Ok(());
         }
@@ -569,7 +569,7 @@ impl ControllerStore {
         runner.placed_at.get_or_insert(now);
         if running {
             let spec = revision(&tx, runner.function, runner.revision)?.spec;
-            runner.start_deadline = Some(now.after(spec.setup_timeout_ms));
+            runner.start_deadline_at = Some(now.after(spec.setup_timeout_ms));
         }
 
         update(&tx, &runner)?;

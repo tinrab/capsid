@@ -79,14 +79,14 @@ named_enum! {
     }
 }
 
-// A stop that waits for the replica to answer, until `deadline`.
+// A stop that waits for the replica to answer, until `deadline_at`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Handover {
     pub reason: StopReason,
 
-    pub deadline: UnixMillis,
+    pub deadline_at: UnixMillis,
 
     #[serde(default, skip_serializing_if = "is_default")]
     pub answered: bool,
@@ -95,7 +95,7 @@ pub struct Handover {
 impl Handover {
     // Whether the stop may go on.
     pub fn over(&self, now: UnixMillis) -> bool {
-        self.answered || self.deadline.reached_by(now)
+        self.answered || self.deadline_at.reached_by(now)
     }
 }
 

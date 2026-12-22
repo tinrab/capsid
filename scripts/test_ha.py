@@ -341,7 +341,7 @@ def main():
             phase = (replica.get("rollout") or {}).get("phase", {})
             if phase.get("kind") != "starting" or not phase.get("ready_since"):
                 return None
-            return {key: phase[key] for key in ("ready_since", "deadline")}
+            return {key: phase[key] for key in ("ready_since", "deadline_at")}
 
         since = current.wait(lambda: healthy_since(current), 120)
         old, current = fail_over()

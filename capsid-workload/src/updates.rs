@@ -116,9 +116,9 @@ impl Update<'_> {
     }
 
     fn start(&self, context: &mut Context<'_>) -> Result<()> {
-        let deadline = context.wall.after(self.rollout.settings.ready_timeout_ms);
+        let deadline_at = context.wall.after(self.rollout.settings.ready_timeout_ms);
         let phase = UpdatePhase::Starting {
-            deadline,
+            deadline_at,
             ready_since: None,
         };
         self.enter(context, phase, None)
@@ -176,9 +176,9 @@ fn advance(context: &mut Context<'_>, update: &Update<'_>) -> Result<()> {
     match &rollout.phase {
         UpdatePhase::Preparing { .. } => prepare(context, update, candidate, &old),
         UpdatePhase::Starting {
-            deadline,
+            deadline_at,
             ready_since,
-        } => watch(context, update, candidate, *deadline, *ready_since),
+        } => watch(context, update, candidate, *deadline_at, *ready_since),
         UpdatePhase::Switching | UpdatePhase::Draining { .. } => {
             switch(context, update, candidate, &old)
         }
@@ -278,7 +278,7 @@ fn watch(
     context: &mut Context<'_>,
     update: &Update<'_>,
     candidate: Option<Instance>,
-    deadline: UnixMillis,
+    deadline_at: UnixMillis,
     ready_since: Option<UnixMillis>,
 ) -> Result<()> {
     if update.blocked(context, "rollout_created")? {
@@ -286,7 +286,7 @@ fn watch(
     }
 
     let candidate = candidate.ok_or_else(|| Error::internal("candidate instance disappeared"))?;
-    if ready_since.is_none() && deadline.reached_by(context.wall) {
+    if ready_since.is_none() && deadline_at.reached_by(context.wall) {
         return Err(Error::timed_out(format!(
             "candidate startup/readiness deadline expired; {}",
             candidate.observed
@@ -298,7 +298,7 @@ fn watch(
         match ready_since {
             None if healthy_ms > 0 => {
                 let phase = UpdatePhase::Starting {
-                    deadline,
+                    deadline_at,
                     ready_since: Some(context.wall),
                 };
                 return update.enter(context, phase, None);
@@ -357,8 +357,8 @@ fn switch(
     }
 
     if matches!(rollout.phase, UpdatePhase::Switching) {
-        let deadline = context.wall.after(rollout.settings.drain_timeout_ms);
-        update.enter(context, UpdatePhase::Draining { deadline }, None)
+        let deadline_at = context.wall.after(rollout.settings.drain_timeout_ms);
+        update.enter(context, UpdatePhase::Draining { deadline_at }, None)
     } else {
         update.enter(context, UpdatePhase::Retiring, None)
     }
@@ -374,8 +374,8 @@ fn traffic_moved(
     let revision = context
         .store
         .find_workload_revision(rollout.selection.revision)?;
-    let draining = matches!(&rollout.phase, UpdatePhase::Draining { deadline }
-        if !deadline.reached_by(context.wall));
+    let draining = matches!(&rollout.phase, UpdatePhase::Draining { deadline_at }
+        if !deadline_at.reached_by(context.wall));
     if draining
         && (!private_calls::finished(context.store, old)
             || context.store.instance_owns_durable_shards(old.id)?)

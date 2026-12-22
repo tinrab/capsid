@@ -226,7 +226,7 @@ def main():
 
         scale(0, "-d")
         pending = session.wait(lambda: draining(1))
-        deadline = pending["replicas"][0]["replica"]["state"]["phase"]["deadline"]
+        deadline_at = pending["replicas"][0]["replica"]["state"]["phase"]["deadline_at"]
         assert pending["publication"]["targets"] == []
         assert fetch(port) is None
         assert clients[0][1].readline() == b"tick\n"
@@ -236,8 +236,8 @@ def main():
         recovered = inspect()
         assert recovered["publication"]["process"] == publisher
         assert (
-            recovered["replicas"][0]["replica"]["state"]["phase"]["deadline"]
-            == deadline
+            recovered["replicas"][0]["replica"]["state"]["phase"]["deadline_at"]
+            == deadline_at
         )
         for connection, response, _ in clients:
             response.close()

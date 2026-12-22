@@ -156,7 +156,7 @@ fn poll_runner(context: &mut Context<'_>, runner: &Runner) -> Result<()> {
     }
 
     match (runner.state, end) {
-        (RunnerState::Starting, None) => match runner.start_deadline {
+        (RunnerState::Starting, None) => match runner.start_deadline_at {
             None => {
                 let running = matches!(instance.observed, ObservedState::Running { .. });
                 context

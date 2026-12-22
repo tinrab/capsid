@@ -434,7 +434,7 @@ impl ControllerStore {
             pool: record.id,
             lease_ms,
             renewal: 0,
-            deadline: now.after(wait_ms),
+            deadline_at: now.after(wait_ms),
             state: ClaimState::Waiting,
             detail: None,
             request,
@@ -482,7 +482,7 @@ impl ControllerStore {
         }
 
         if !assign(&tx, &mut value, online, now)? {
-            if !value.deadline.reached_by(now) {
+            if !value.deadline_at.reached_by(now) {
                 return Ok(());
             }
 

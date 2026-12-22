@@ -5372,7 +5372,7 @@
         "answered": {
           "type": "boolean"
         },
-        "deadline": {
+        "deadline_at": {
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -5383,7 +5383,7 @@
       },
       "required": [
         "reason",
-        "deadline"
+        "deadline_at"
       ],
       "type": "object"
     },
@@ -8724,7 +8724,7 @@
         {
           "additionalProperties": false,
           "properties": {
-            "deadline": {
+            "deadline_at": {
               "format": "uint64",
               "minimum": 0,
               "type": "integer"
@@ -8736,7 +8736,7 @@
           },
           "required": [
             "kind",
-            "deadline"
+            "deadline_at"
           ],
           "type": "object"
         },
@@ -10236,7 +10236,7 @@
         {
           "additionalProperties": false,
           "properties": {
-            "deadline": {
+            "deadline_at": {
               "format": "uint64",
               "minimum": 0,
               "type": "integer"
@@ -10248,7 +10248,7 @@
           },
           "required": [
             "kind",
-            "deadline"
+            "deadline_at"
           ],
           "type": "object"
         }
@@ -12819,7 +12819,7 @@
         {
           "additionalProperties": false,
           "properties": {
-            "deadline": {
+            "deadline_at": {
               "format": "uint64",
               "minimum": 0,
               "type": "integer"
@@ -12839,7 +12839,7 @@
           },
           "required": [
             "kind",
-            "deadline"
+            "deadline_at"
           ],
           "type": "object"
         },
@@ -12859,7 +12859,7 @@
         {
           "additionalProperties": false,
           "properties": {
-            "deadline": {
+            "deadline_at": {
               "format": "uint64",
               "minimum": 0,
               "type": "integer"
@@ -12871,7 +12871,7 @@
           },
           "required": [
             "kind",
-            "deadline"
+            "deadline_at"
           ],
           "type": "object"
         },
@@ -13082,7 +13082,7 @@
     "UpdateStatus": {
       "additionalProperties": false,
       "properties": {
-        "deadline": {
+        "deadline_at": {
           "format": "uint64",
           "minimum": 0,
           "type": [

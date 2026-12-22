@@ -325,7 +325,7 @@ pub struct Member {
 
     pub state: MemberState,
 
-    pub ready_deadline: Option<UnixMillis>,
+    pub ready_deadline_at: Option<UnixMillis>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -461,7 +461,7 @@ pub struct Claim {
     pub renewal: u32,
 
     // Until when it waits for a member.
-    pub deadline: UnixMillis,
+    pub deadline_at: UnixMillis,
 
     pub state: ClaimState,
 

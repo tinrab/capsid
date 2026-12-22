@@ -300,7 +300,7 @@ impl ControllerStore {
             stop_request: RequestId::internal(),
             remove_request: RequestId::internal(),
             state: MemberState::Starting,
-            ready_deadline: None,
+            ready_deadline_at: None,
         };
         records::execute(
             &tx,
@@ -392,8 +392,8 @@ impl ControllerStore {
         deadline: UnixMillis,
     ) -> Result<Member> {
         let mut next = old.clone();
-        if next.ready_deadline.is_none() {
-            next.ready_deadline = Some(deadline);
+        if next.ready_deadline_at.is_none() {
+            next.ready_deadline_at = Some(deadline_at);
         }
 
         let tx = self.connection.write()?;

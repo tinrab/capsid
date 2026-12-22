@@ -55,7 +55,7 @@ pub struct Observation {
 #[cfg_attr(feature = "schema", schemars(rename = "QueuePhase"))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Phase {
-    Quiescing { deadline: UnixMillis },
+    Quiescing { deadline_at: UnixMillis },
 
     Idle,
 

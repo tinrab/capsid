@@ -600,7 +600,7 @@ impl State {
 pub enum RetirementPhase {
     Withdrawing,
 
-    Draining { deadline: UnixMillis },
+    Draining { deadline_at: UnixMillis },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

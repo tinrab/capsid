@@ -117,7 +117,7 @@ pub(crate) fn track(
         .is_none_or(|status| status.template_generation != workload.template_generation)
     {
         let mut status = UpdateStatus::new(workload.template_generation, workload.revision, now);
-        status.deadline = deadline(&workload.update, now);
+        status.deadline_at = deadline(&workload.update, now);
         status.traffic = workload.update.canary_traffic;
         workload.update_status = Some(status);
     }
@@ -138,7 +138,7 @@ pub(crate) fn track(
     if survey.complete {
         status.state = UpdateState::Succeeded;
         status.updated = survey.updated;
-        status.deadline = None;
+        status.deadline_at = None;
         if workload.desired_replicas > 0 {
             workload.healthy = Some(status.revision);
         }
@@ -151,10 +151,10 @@ pub(crate) fn track(
 
     if survey.updated > status.updated {
         status.updated = survey.updated;
-        status.deadline = deadline(settings, now);
+        status.deadline_at = deadline(settings, now);
     }
 
-    if status.deadline.is_some_and(|deadline| now >= deadline) {
+    if status.deadline_at.is_some_and(|deadline| now >= deadline) {
         let reason = format!(
             "no replica finished updating within {} ms; {} of {} are on the revision",
             settings.progress_deadline_ms, survey.updated, workload.desired_replicas
@@ -168,7 +168,7 @@ pub(crate) fn track(
         && survey.running == 0
     {
         status.state = UpdateState::Paused;
-        status.deadline = None;
+        status.deadline_at = None;
     }
     Ok(())
 }
@@ -185,7 +185,7 @@ pub(crate) fn promote(workload: &mut Workload, now: UnixMillis) -> Result<()> {
         Some(status) if status.state == UpdateState::Paused => {
             status.promoted = true;
             status.state = UpdateState::Progressing;
-            status.deadline = deadline;
+            status.deadline_at = deadline;
             Ok(())
         }
         Some(status) if status.promoted && status.state == UpdateState::Progressing => Ok(()),
@@ -223,7 +223,7 @@ fn fail(
         return Ok(());
     };
     let aborted = format!("update failed: {reason}");
-    status.deadline = None;
+    status.deadline_at = None;
     status.state = match healthy {
         Some(revision)
             if auto_revert && status.reverts.is_none() && revision != status.revision =>
@@ -287,7 +287,7 @@ pub(crate) fn revert(
     }
 
     let mut status = UpdateStatus::new(workload.template_generation, revision, now);
-    status.deadline = deadline(&workload.update, now);
+    status.deadline_at = deadline(&workload.update, now);
     status.reverts = Some(Revert {
         template_generation,
         revision: failed,
