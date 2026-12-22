@@ -1,8 +1,10 @@
-use capsid_database::{Result, records, schema};
+use capsid_database::{Result, records, schema, sql::Transactions};
 use capsid_host::StateRoot;
-use capsid_model::RequestId;
+use capsid_model::{RequestId, time::UnixMillis};
 use rusqlite::{Connection, params};
 use serde::{Serialize, de::DeserializeOwned};
+
+use crate::RETENTION_MS;
 
 const SCHEMA: &str = include_str!("prunes.sql");
 
@@ -13,8 +15,14 @@ const PUT_PRUNE: &str = "
     ON CONFLICT(request) DO UPDATE SET
         record = excluded.record, plan = COALESCE(excluded.plan, prunes.plan)";
 
-const RUNNING_PRUNES: &str =
+const LIST_RUNNING_PRUNES: &str =
     "SELECT record, plan FROM prunes WHERE json_extract(record, '$.state.kind') = 'running'";
+
+const SETTLE_PRUNES: &str = "
+    UPDATE prunes SET settled = ?1
+    WHERE settled IS NULL AND json_extract(record, '$.state.kind') <> 'running'";
+
+const DELETE_EXPIRED_PRUNES: &str = "DELETE FROM prunes WHERE settled < ?1";
 
 pub struct PruneJournal {
     connection: Connection,
@@ -27,11 +35,19 @@ impl PruneJournal {
         })
     }
 
-    pub fn get<T: DeserializeOwned>(&self, request: RequestId) -> Result<Option<T>> {
+    pub fn get_prune<T: DeserializeOwned>(&self, request: RequestId) -> Result<Option<T>> {
         records::get(&self.connection, PRUNE_BY_REQUEST, [request])
     }
 
-    pub fn put<T: Serialize, P: Serialize>(
+    // Deletes the prunes that finished a day ago.
+    pub fn sweep(&mut self, now: UnixMillis) -> Result<()> {
+        let tx = self.connection.write()?;
+        records::execute(&tx, SETTLE_PRUNES, [now])?;
+        records::execute(&tx, DELETE_EXPIRED_PRUNES, [now.before(RETENTION_MS)])?;
+        Ok(tx.commit()?)
+    }
+
+    pub fn put_prune<T: Serialize, P: Serialize>(
         &self,
         request: RequestId,
         record: &T,
@@ -49,8 +65,10 @@ impl PruneJournal {
         Ok(())
     }
 
-    pub fn running<T: DeserializeOwned, P: DeserializeOwned>(&self) -> Result<Vec<(T, Option<P>)>> {
-        records::rows(&self.connection, RUNNING_PRUNES, [], |row| {
+    pub fn list_running_prunes<T: DeserializeOwned, P: DeserializeOwned>(
+        &self,
+    ) -> Result<Vec<(T, Option<P>)>> {
+        records::rows(&self.connection, LIST_RUNNING_PRUNES, [], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
         })?
         .into_iter()

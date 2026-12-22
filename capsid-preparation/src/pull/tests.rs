@@ -212,7 +212,7 @@ fn test_a_pull_that_can_not_be_imported_fails_and_lets_the_next_one_go_on() -> R
             }),
             preparation: None,
         };
-        journal.insert(request_id, ProjectId::DEFAULT, "app", &operation)?;
+        journal.insert_pull(request_id, ProjectId::DEFAULT, "app", &operation)?;
     }
 
     // The daemon restarted without its guest assets.

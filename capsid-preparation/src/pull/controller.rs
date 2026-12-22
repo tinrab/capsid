@@ -16,6 +16,7 @@ use capsid_model::{
         Availability, ImportRequest, ObjectSpec, State as PreparationState,
         pull::{Pinned, PullOperation, PullRequest, State},
     },
+    time::UnixMillis,
 };
 use capsid_placement::reservation::Reservations;
 use capsid_protocol::image::{FailureCategory, ImageFailure};
@@ -120,7 +121,7 @@ impl Puller {
     fn save(&self, operation: &PullOperation) -> Result<()> {
         Ok(self
             .journal
-            .update(operation.request.request_id, operation)?)
+            .update_pull(operation.request.request_id, operation)?)
     }
 
     pub fn start(
@@ -129,7 +130,7 @@ impl Puller {
         request: PullRequest,
         images: &Controller,
     ) -> Result<PullOperation> {
-        if let Some(old) = self.journal.get::<PullOperation>(request.request_id)? {
+        if let Some(old) = self.journal.get_pull::<PullOperation>(request.request_id)? {
             if old.project != project || old.request != request {
                 return Err(Error::conflict(
                     "pull request ID was already used with a different reference",
@@ -156,7 +157,7 @@ impl Puller {
             archive: None,
             preparation: None,
         };
-        self.journal.insert(
+        self.journal.insert_pull(
             operation.request.request_id,
             project,
             &operation.request.reference.to_string(),
@@ -165,8 +166,12 @@ impl Puller {
         Ok(operation)
     }
 
+    pub(crate) fn sweep(&mut self, awaited: &[RequestId], now: UnixMillis) -> Result<()> {
+        Ok(self.journal.sweep(awaited, now)?)
+    }
+
     fn queued(&self) -> Result<Vec<PullOperation>> {
-        let mut jobs = self.journal.pending::<PullOperation>()?;
+        let mut jobs = self.journal.list_pending_pulls::<PullOperation>()?;
         jobs.retain(PullOperation::pending);
         Ok(jobs)
     }
@@ -284,7 +289,9 @@ impl Puller {
     ) -> Result<()> {
         let reference = &job.request.reference;
         let project = job.project;
-        let owner = self.journal.name_owner(project, &reference.to_string())?;
+        let owner = self
+            .journal
+            .get_name_owner(project, &reference.to_string())?;
         if owner == Some(job.request.request_id) {
             images.publish_registry_name(
                 project,

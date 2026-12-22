@@ -21,6 +21,7 @@ use capsid_model::{
         prune::{PruneOperation, PruneRequest, Stage, State},
     },
     pool,
+    time::UnixMillis,
 };
 use capsid_protocol::{ContentDigest, HexDigest, read_bounded, reason};
 use capsid_runtime::docker;
@@ -106,14 +107,14 @@ impl Pruner {
 
     pub fn find(&self, id: RequestId) -> Result<PruneOperation> {
         self.journal
-            .get(id)?
+            .get_prune(id)?
             .ok_or_else(|| Error::not_found("cache prune operation not found"))
     }
 
     fn save(&self, operation: &PruneOperation, plan: Option<&Plan>) -> Result<()> {
         Ok(self
             .journal
-            .put(operation.request.request_id, operation, plan)?)
+            .put_prune(operation.request.request_id, operation, plan)?)
     }
 
     pub fn start(
@@ -122,7 +123,10 @@ impl Pruner {
         store: &ControllerStore,
         images: &Controller,
     ) -> Result<PruneOperation> {
-        if let Some(operation) = self.journal.get::<PruneOperation>(request.request_id)? {
+        if let Some(operation) = self
+            .journal
+            .get_prune::<PruneOperation>(request.request_id)?
+        {
             if operation.request != request {
                 return Err(Error::conflict(
                     "prune request ID was already used with a different policy",
@@ -152,6 +156,10 @@ impl Pruner {
         });
         self.work = Some(Work { request, receiver });
         Ok(operation)
+    }
+
+    pub(crate) fn sweep(&mut self, now: UnixMillis) -> Result<()> {
+        Ok(self.journal.sweep(now)?)
     }
 
     pub fn poll(&mut self, images: &mut Controller) -> Result<()> {
@@ -225,7 +233,7 @@ impl Pruner {
     }
 
     pub fn recover(&mut self, store: &ControllerStore, images: &mut Controller) -> Result<()> {
-        let pending: Vec<(PruneOperation, Option<Plan>)> = self.journal.running()?;
+        let pending: Vec<(PruneOperation, Option<Plan>)> = self.journal.list_running_prunes()?;
         for (operation, previous) in pending {
             let guard = ArtifactCache::open(&self.root).lock()?;
             let mut protected = roots(&self.root, store, images, operation.request.all)?;

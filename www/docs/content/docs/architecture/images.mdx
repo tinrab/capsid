@@ -73,6 +73,7 @@ When a second tag points to an image you've already converted, the builder stops
 
 Nothing is deleted behind your back.
 `capsid image prune` removes what nothing uses and no name points to, and `--all` also removes named images that nothing uses.
+A pull, an import, or a prune can be asked for again under its request ID until a day after it ended; then its record goes, and so does a preparation that failed or was pruned and that no name points to.
 Images that belong to an instance, a workload, a pool, or a durable class always stay.
 
 ## In a cluster

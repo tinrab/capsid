@@ -166,16 +166,28 @@ pub(crate) fn protect(
     roots: &mut Roots,
 ) -> Result<()> {
     let journal = PullJournal::open_existing(root)?;
-    for intent in store.list_pending_runs()? {
-        protect_source(journal.as_ref(), images, &intent.source, roots)?;
-    }
-
-    for source in store.list_revision_sources()? {
-        if let AcquisitionState::Acquiring { source, .. } = source.state {
-            protect_source(journal.as_ref(), images, &source, roots)?;
-        }
+    for source in list_waiting_sources(store)? {
+        protect_source(journal.as_ref(), images, &source, roots)?;
     }
     Ok(())
+}
+
+// Where the images come from that pending runs and acquiring workload
+// revisions wait for.
+pub(crate) fn list_waiting_sources(store: &ControllerStore) -> Result<Vec<RunSource>> {
+    let runs = store.list_pending_runs()?;
+    let revisions = store.list_revision_sources()?;
+    let acquiring = revisions
+        .into_iter()
+        .filter_map(|source| match source.state {
+            AcquisitionState::Acquiring { source, .. } => Some(source),
+            _ => None,
+        });
+    Ok(runs
+        .into_iter()
+        .map(|intent| intent.source)
+        .chain(acquiring)
+        .collect())
 }
 
 fn protect_source(

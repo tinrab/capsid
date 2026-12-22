@@ -1,9 +1,9 @@
 mod names;
 
-use std::{collections::HashMap, io, path::Path, process::Child, time::Instant};
+use std::{collections::HashMap, fs, io, path::Path, process::Child, time::Instant};
 
 use capsid_artifact::{ArtifactCache, Roots, WriterKind};
-use capsid_core::{files, units::MIB};
+use capsid_core::{IgnoreNotFound, files, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_image::ImageLimits;
@@ -16,7 +16,7 @@ use capsid_model::{
         Preparation, State,
     },
     project::{Lineage, Share},
-    time::BootId,
+    time::{BootId, UnixMillis},
     versions,
     worker::CleanupState,
 };
@@ -187,7 +187,7 @@ impl Controller {
             ))?
             .as_bytes(),
         );
-        let reusable = self.catalog.reusable(&cache_key)?;
+        let reusable = self.catalog.get_reusable_preparation(&cache_key)?;
         let created = reusable.is_none();
         // Registry preparations are already bounded by the pull queue.
         if created && alias.is_some() {
@@ -246,7 +246,7 @@ impl Controller {
     ) -> Result<Option<Preparation>> {
         let Some(((project, spec), id)) = self
             .catalog
-            .import::<(Option<ProjectId>, ImportRequest)>(request.request_id)?
+            .get_import::<(Option<ProjectId>, ImportRequest)>(request.request_id)?
         else {
             return Ok(None);
         };
@@ -270,7 +270,7 @@ impl Controller {
 
     // Sets who else sees a name of the project.
     pub fn share(&self, project: ProjectId, name: &str, share: Share) -> Result<()> {
-        if self.catalog.share(project, name, share)? {
+        if self.catalog.share_name(project, name, share)? {
             Ok(())
         } else {
             Err(Error::not_found(format!(
@@ -280,7 +280,7 @@ impl Controller {
     }
 
     pub fn holds(&self, lineage: &Lineage, id: PreparationId) -> Result<bool> {
-        Ok(self.catalog.holds(lineage, id)?)
+        Ok(self.catalog.has_visible_name(lineage, id)?)
     }
 
     // Whether a name the project sees resolves to this prepared image.
@@ -304,7 +304,7 @@ impl Controller {
 
     pub fn find(&self, id: PreparationId) -> Result<Preparation> {
         self.catalog
-            .preparation(id)?
+            .get_preparation(id)?
             .ok_or_else(|| Error::not_found("image preparation not found"))
     }
 
@@ -312,7 +312,7 @@ impl Controller {
     pub fn list(&self, lineage: Option<&Lineage>) -> Result<Vec<CatalogEntry>> {
         Ok(self
             .catalog
-            .catalog(lineage)?
+            .list_visible_names(lineage)?
             .into_iter()
             .map(|name| CatalogEntry {
                 project: name.project,
@@ -331,7 +331,7 @@ impl Controller {
     ) -> Result<CatalogEntry> {
         let found = self
             .catalog
-            .resolve(lineage, name, runtime)?
+            .get_visible_name(lineage, name, runtime)?
             .ok_or_else(|| Error::not_found("image is not imported"))?;
         Ok(CatalogEntry {
             project: found.project,
@@ -363,7 +363,7 @@ impl Controller {
             Err(error) if error.is_not_found() => {
                 let id = name.parse::<PreparationId>().map_err(|_| error)?;
                 // A preparation is visible only through a name the project sees.
-                if !self.catalog.holds(lineage, id)? {
+                if !self.catalog.has_visible_name(lineage, id)? {
                     return Err(Error::not_found("image is not imported"));
                 }
 
@@ -447,17 +447,25 @@ impl Controller {
             if ids.contains(&job.id) {
                 job.availability = Availability::Evicted;
                 transaction.update_preparation(job.id, job)?;
-                transaction.remove_names(job.id)?;
+                transaction.delete_names(job.id)?;
             }
         }
         Ok(transaction.commit()?)
+    }
+
+    pub(crate) fn sweep(&mut self, now: UnixMillis) -> Result<()> {
+        for id in self.catalog.sweep(now)? {
+            fs::remove_dir_all(self.root.preparation(id)).ignore_not_found()?;
+            self.catalog.delete_preparation(id)?;
+        }
+        Ok(())
     }
 
     // Queued builds start in turns by project, so one project's imports do
     // not hold every builder while another project waits.
     pub(crate) fn jobs(&self) -> Result<Vec<Preparation>> {
         Ok(in_turns(
-            self.catalog.preparations::<Preparation>()?,
+            self.catalog.list_preparations::<Preparation>()?,
             |job| job.project,
         ))
     }
@@ -465,7 +473,7 @@ impl Controller {
     fn admit_build(&self, project: ProjectId) -> Result<()> {
         let queued: Vec<Preparation> = self
             .catalog
-            .preparations::<Preparation>()?
+            .list_preparations::<Preparation>()?
             .into_iter()
             .filter(|job| matches!(job.state, State::Queued))
             .collect();
@@ -547,7 +555,8 @@ fn check_name_owner(
     request: &ImportRequest,
     id: PreparationId,
 ) -> Result<()> {
-    let owner = transaction.name_owner::<Preparation>(project, &request.name, request.runtime)?;
+    let owner =
+        transaction.get_name_owner::<Preparation>(project, &request.name, request.runtime)?;
     let Some((_, current)) = owner.filter(|(owner, _)| *owner != id) else {
         return Ok(());
     };

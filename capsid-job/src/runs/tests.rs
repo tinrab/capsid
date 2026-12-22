@@ -82,7 +82,7 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
     start(&mut core.context()?, cancelled, other)?;
     cancel(&mut core.store, cancelled)?;
     let transaction = catalog.transaction()?;
-    transaction.remove_names(id)?;
+    transaction.delete_names(id)?;
     transaction.commit()?;
     testing::reopen_store(&mut core)?;
     assert!(matches!(

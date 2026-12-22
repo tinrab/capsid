@@ -1,6 +1,6 @@
 use std::{fs, path::PathBuf};
 
-use capsid_core::{files, testing::Result};
+use capsid_core::{files, testing::Result, units::DAY_MS};
 use capsid_host::StateRoot;
 use capsid_model::{
     RequestId,
@@ -282,6 +282,36 @@ fn hold_image(root: &StateRoot, content: &[u8]) -> Result {
     let manifest = root.image(&ContentDigest::of(content)).manifest();
     fs::create_dir_all(manifest.parent().ok_or("a manifest has a directory")?)?;
     fs::write(manifest, b"{}")?;
+    Ok(())
+}
+
+#[test]
+fn test_a_preparation_goes_a_day_after_its_last_use() -> Result {
+    let temporary = tempfile::tempdir()?;
+    let (root, assets) = catalog_root(&temporary)?;
+    let mut images = open(&root, &assets)?;
+    let named = finish_import(&root, &mut images, "named", b"named")?;
+    let evicted = finish_import(&root, &mut images, "evicted", b"evicted")?;
+    for id in [named, evicted] {
+        let mut job = images.find(id)?;
+        job.cleanup = CleanupState::ResourcesRemoved;
+        images.save(&job)?;
+    }
+    images.evict(&[evicted])?;
+
+    let start = UnixMillis::from_ms(1);
+    images.sweep(start)?;
+    images.sweep(start.after(DAY_MS))?;
+    images.find(evicted)?;
+    images.sweep(start.after(DAY_MS + 1))?;
+    assert!(
+        images
+            .find(evicted)
+            .is_err_and(|error| error.is_not_found())
+    );
+    assert!(!root.preparation(evicted).try_exists()?);
+    images.find(named)?;
+    assert!(root.preparation(named).try_exists()?);
     Ok(())
 }
 

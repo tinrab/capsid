@@ -17,7 +17,10 @@ use capsid_guest_gateway::children;
 use capsid_host::StateRoot;
 use capsid_job::{self as job, group, runs};
 use capsid_model::{NodeId, WorkloadId, cluster::Labels};
-use capsid_preparation::pull::{self, AcquisitionAdmission as _};
+use capsid_preparation::{
+    self as preparation,
+    pull::{self, AcquisitionAdmission as _},
+};
 use capsid_relocation::{self as relocation, capture, restart};
 use capsid_store::{Requester, Scope, WorkerContact};
 use capsid_supervisor::snapshot;
@@ -42,7 +45,7 @@ pub(crate) const SWEEP_INTERVAL: Duration = Duration::from_secs(1);
 // for this long.
 const MAX_REQUEST_TIME: Duration = Duration::from_millis(250);
 
-// How often the leader deletes records whose removal finished a day ago.
+// How often the leader deletes records whose removal or work ended a day ago.
 pub(crate) const REAP_INTERVAL: Duration = Duration::from_secs(60);
 
 // How often the leader asks again for the removals a purge needs; each pass
@@ -315,6 +318,7 @@ impl Actor {
 
         if reaped.due() {
             report("removed records", context.store.reap_removed(context.wall));
+            report("ended image work", sweep_images(&mut context));
         }
 
         // Nothing starts while this host's reservations are unknown.
@@ -459,6 +463,16 @@ fn reconcile_pools(context: &mut Context<'_>) {
             context.pool_claims.finish(context.store),
         );
     }
+}
+
+fn sweep_images(context: &mut Context<'_>) -> Result<()> {
+    preparation::sweep(
+        context.store,
+        context.images,
+        context.pulls,
+        context.pruner,
+        context.wall,
+    )
 }
 
 fn poll_pulls(context: &mut Context<'_>) -> Result<()> {

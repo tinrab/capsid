@@ -1,4 +1,9 @@
-CREATE TABLE IF NOT EXISTS pulls (request TEXT PRIMARY KEY, record TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS pulls (
+    request TEXT PRIMARY KEY,
+    record TEXT NOT NULL,
+    -- When a sweep first found it finished.
+    settled INTEGER
+);
 CREATE TABLE IF NOT EXISTS registry_names (
     project TEXT NOT NULL,
     name TEXT NOT NULL,

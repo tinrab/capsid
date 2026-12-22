@@ -58,7 +58,7 @@ impl Controller {
             .map(|named| (named.key.clone(), named))
             .collect();
         let mut put = Vec::new();
-        for local in self.catalog.names::<Preparation>()? {
+        for local in self.catalog.list_names::<Preparation>()? {
             let known = self.names.known.contains(&local.key);
             match shared.remove(&local.key) {
                 Some(named) if same(&local, &named) => {
@@ -74,9 +74,9 @@ impl Controller {
                 // A removed project takes its names with it.
                 None if !store.project_exists(local.key.project)? => {
                     self.names.known.remove(&local.key);
-                    self.catalog.remove_name(&local.key)?;
+                    self.catalog.delete_name(&local.key)?;
                 }
-                None if !known && local.published => self.catalog.remove_name(&local.key)?,
+                None if !known && local.published => self.catalog.delete_name(&local.key)?,
                 // New here, so it replaces what is in the store once it is ready.
                 _ => put.extend(finished(local)),
             }
@@ -89,7 +89,7 @@ impl Controller {
             } else if self.root.image(&named.image).manifest().try_exists()? {
                 // What the builder left is on the controller that ran it.
                 named.preparation.cleanup = CleanupState::ResourcesRemoved;
-                self.catalog.adopt(&named)?;
+                self.catalog.adopt_name(&named)?;
                 self.names.known.insert(key);
             }
         }

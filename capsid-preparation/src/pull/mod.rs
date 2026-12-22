@@ -78,7 +78,7 @@ pub fn registry_login(
 
 pub fn find(journal: &PullJournal, id: RequestId) -> Result<PullOperation> {
     journal
-        .get(id)?
+        .get_pull(id)?
         .ok_or_else(|| Error::not_found("registry pull not found"))
 }
 
@@ -88,7 +88,7 @@ pub(crate) fn protect(root: &StateRoot, images: &Controller, roots: &mut Roots) 
         return Ok(());
     };
     for job in journal
-        .pending::<PullOperation>()?
+        .list_pending_pulls::<PullOperation>()?
         .into_iter()
         .filter(PullOperation::pending)
     {
