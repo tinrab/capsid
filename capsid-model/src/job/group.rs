@@ -106,7 +106,7 @@ named_enum! {
 pub struct Member {
     pub workload: WorkloadId,
 
-    pub name: String,
+    pub name: Name,
 
     pub submission: RequestId,
 

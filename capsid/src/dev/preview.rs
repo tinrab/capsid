@@ -7,7 +7,7 @@ use capsid_model::{
     Name, Validate as _,
     api::route,
     dev::BOX,
-    edge::{Access, Limits, PutRoute, Route, RouteSpec, Target},
+    edge::{Access, Limits, PutRouteRequest, Route, RouteSpec, Target},
 };
 
 use crate::output::Output;
@@ -54,7 +54,7 @@ pub(crate) async fn put(
         };
         spec.validate()?;
         let put = client
-            .post::<_, Route>(&route::edge_route(&name(*port)?), &PutRoute { spec })
+            .post::<_, Route>(&route::edge_route(&name(*port)?), &PutRouteRequest { spec })
             .await;
         match put {
             Ok(route) => urls.extend(route.url),

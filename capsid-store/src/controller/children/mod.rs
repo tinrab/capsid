@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    ChildBudget, DesiredState, EgressPolicy, Instance, InstanceId, NAME, ObservedState, ProjectId,
+    ChildBudget, DesiredState, EgressPolicy, Instance, InstanceId, Name, ObservedState, ProjectId,
     RequestId, ScriptId, Valid, Validate, WorkloadId, bucket, bundle, event,
     ledger::{self, Access},
     placement::Rules,
@@ -48,7 +48,7 @@ const INSERT_CHILD: &str = "
 const MAX_DEPTH: usize = 4;
 
 pub struct Child {
-    pub name: String,
+    pub name: Name,
 
     pub workload: Workload,
 }
@@ -162,7 +162,7 @@ impl Parent<'_> {
 // A child's definition after its parent's checks, on the parent's runtime and
 // placement, so its image resolves against what will run.
 pub struct ChildDefinition {
-    name: String,
+    name: Name,
 
     spec: Valid<Spec>,
 }
@@ -170,7 +170,6 @@ pub struct ChildDefinition {
 impl ChildDefinition {
     pub fn create(parent: Parent<'_>, mut spec: Spec) -> Result<Self> {
         let name = spec.template.name.clone();
-        NAME.validate(&name)?;
         check_definition(parent, &spec)?;
         // A sandbox's children follow it: onto its runtime, no higher than
         // its priority, and onto workers that carry its labels. A script's
@@ -186,7 +185,7 @@ impl ChildDefinition {
             };
         }
 
-        spec.template.name = workload_name(&parent.key(), &name);
+        spec.template.name = workload_name(&parent.key(), &name)?;
         Ok(Self {
             name,
             spec: Valid::create(spec)?,
@@ -200,13 +199,13 @@ struct Charge {
     memory_mib: u32,
 }
 
-fn workload_name(parent: &str, name: &str) -> String {
-    format!("{name}-{}", &parent[..8])
+fn workload_name(parent: &str, name: &Name) -> Result<Name> {
+    Ok(Name::create(format!("{name}-{}", &parent[..8]))?)
 }
 
 fn current(connection: &Connection, parent: &str) -> Result<Vec<Child>> {
     let rows = records::rows(connection, CHILDREN, [parent], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        Ok((row.get::<_, Name>(0)?, row.get::<_, String>(1)?))
     })?;
     let mut children = Vec::new();
     for (name, record) in rows {

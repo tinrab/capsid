@@ -18,7 +18,7 @@ use std::{
 use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    Launch, Resources, Runtime, Selector,
+    Launch, Name, Resources, Runtime, Selector,
     access::{Principal, Whoami},
     cluster::Labels,
     dev::{FILE, File, LOCK, Lock, MAX_FILE_BYTES, MAX_LOCK_BYTES},
@@ -311,7 +311,7 @@ pub(crate) fn tags(found: &Found, instance: Option<&str>) -> Result<Labels> {
 
 // One replica of `launch` as a workload of `kind`.
 pub(crate) fn workload_spec(
-    name: &str,
+    name: Name,
     kind: Kind,
     job: Option<Settings>,
     launch: Launch,
@@ -322,7 +322,7 @@ pub(crate) fn workload_spec(
         disruption: Default::default(),
         replicas: 1,
         template: Template {
-            name: name.to_owned(),
+            name,
             kind,
             tcp: Default::default(),
             job,

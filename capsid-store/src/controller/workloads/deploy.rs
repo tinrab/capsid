@@ -470,8 +470,8 @@ impl ControllerStore {
         let by = self.requester();
         let tx = self.connection.write()?;
         if replayed_deployment(&tx, project, id, &spec)?.is_none() {
-            refuse_name(&spec.template.name)?;
-            let before = existing(&tx, project, &spec.template.name)?;
+            refuse_name(spec.template.name.as_str())?;
+            let before = existing(&tx, project, spec.template.name.as_str())?;
             if let Some(expect) = expect {
                 check_expectation(expect, before.as_ref())?;
             }

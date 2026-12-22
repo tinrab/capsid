@@ -4,12 +4,12 @@ use std::collections::BTreeSet;
 
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    AttemptId, CustomObjectId, KindId, ProjectId, Validate,
+    AttemptId, CustomObjectId, KindId, Name, ProjectId, Validate,
     event::{Detail, Event, Kind as EventKind},
     kind::{
-        ApplyObject, CustomObject, Kind, KindSpec, MAX_FINALIZERS, MAX_KINDS, MAX_OBJECTS,
-        MAX_WORK_OBJECTS, PutFinalizer, PutStatus, RECONCILE_LEASE_MS, Reconciler, Work, WorkClaim,
-        validate_kind_name,
+        ApplyObjectRequest, CustomObject, Kind, KindName, KindSpec, MAX_FINALIZERS, MAX_KINDS,
+        MAX_OBJECTS, MAX_WORK_OBJECTS, PutFinalizerRequest, PutStatusRequest, RECONCILE_LEASE_MS,
+        Reconciler, Work, WorkClaim,
     },
     script::Delivery,
     time::UnixMillis,
@@ -249,8 +249,7 @@ fn compile(schema: &Value) -> Result<Validator> {
 }
 
 impl ControllerStore {
-    pub fn put_kind(&mut self, name: &str, spec: KindSpec, now: UnixMillis) -> Result<Kind> {
-        validate_kind_name(name)?;
+    pub fn put_kind(&mut self, name: &KindName, spec: KindSpec, now: UnixMillis) -> Result<Kind> {
         spec.validate()?;
         compile(&spec.schema)?;
         let project = self.project();
@@ -293,7 +292,7 @@ impl ControllerStore {
                 .as_ref()
                 .map_or_else(KindId::new, |current| current.id),
             project,
-            name: name.to_owned(),
+            name: name.clone(),
             spec,
             delivery: current
                 .as_ref()
@@ -339,17 +338,16 @@ impl ControllerStore {
     pub fn apply_custom_object(
         &mut self,
         kind: &str,
-        name: &str,
-        request: &ApplyObject,
+        name: &Name,
+        request: &ApplyObjectRequest,
         now: UnixMillis,
     ) -> Result<CustomObject> {
-        capsid_model::NAME.validate(name)?;
         request.validate()?;
         let project = self.project();
         let tx = self.connection.write()?;
         let kind = usable(&tx, project, kind)?;
         check_spec(&kind, &request.spec)?;
-        let current = object_in(&tx, project, kind.id, name)?;
+        let current = object_in(&tx, project, kind.id, name.as_str())?;
         let object = if let Some(current) = &current {
             check_revision(current, request.if_revision)?;
             if current.removing_since.is_some() {
@@ -394,7 +392,7 @@ impl ControllerStore {
                 kind: kind.id,
                 kind_name: kind.name.clone(),
                 project,
-                name: name.to_owned(),
+                name: name.clone(),
                 spec: request.spec.clone(),
                 status: Value::Null,
                 generation: 1,
@@ -524,7 +522,7 @@ impl ControllerStore {
         &mut self,
         kind: KindId,
         object: CustomObjectId,
-        request: &PutStatus,
+        request: &PutStatusRequest,
         now: UnixMillis,
     ) -> Result<CustomObject> {
         request.validate()?;
@@ -552,10 +550,9 @@ impl ControllerStore {
         &mut self,
         kind: KindId,
         object: CustomObjectId,
-        request: &PutFinalizer,
+        request: &PutFinalizerRequest,
         now: UnixMillis,
     ) -> Result<CustomObject> {
-        request.validate()?;
         let tx = self.connection.write()?;
         let current = object_of(&tx, kind, object)?;
         let mut finalizers = current.finalizers.clone();

@@ -7,7 +7,9 @@ use axum::{
 };
 use capsid_model::{
     CustomObjectId,
-    kind::{CustomObject, MAX_WORK_WAIT_MS, PutFinalizer, PutStatus, Work, WorkClaim},
+    kind::{
+        CustomObject, MAX_WORK_WAIT_MS, PutFinalizerRequest, PutStatusRequest, Work, WorkClaim,
+    },
 };
 
 use crate::{
@@ -56,7 +58,8 @@ pub(crate) async fn status(
     Path((kind, object)): Path<(String, CustomObjectId)>,
     body: Body,
 ) -> Reply<CustomObject> {
-    let status: PutStatus = json_body(body, MAX_STATUS_REQUEST_BYTES, "invalid status").await?;
+    let status: PutStatusRequest =
+        json_body(body, MAX_STATUS_REQUEST_BYTES, "invalid status").await?;
     let operation = KindOperation::Status {
         kind,
         object,
@@ -70,7 +73,8 @@ pub(crate) async fn finalizer(
     Path((kind, object)): Path<(String, CustomObjectId)>,
     body: Body,
 ) -> Reply<CustomObject> {
-    let finalizer: PutFinalizer = json_body(body, MAX_COMMAND_BYTES, "invalid finalizer").await?;
+    let finalizer: PutFinalizerRequest =
+        json_body(body, MAX_COMMAND_BYTES, "invalid finalizer").await?;
     let operation = KindOperation::Finalizer {
         kind,
         object,

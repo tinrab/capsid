@@ -1,9 +1,9 @@
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
-    CustomObjectId, RequestId, ScriptId,
+    CustomObjectId, Name, RequestId, ScriptId,
     access::{Action, Object, ObjectKind, Verb},
-    kind::{self, ApplyObject, CustomObject, Kind, Owned, PutKind},
+    kind::{self, ApplyObjectRequest, CustomObject, Kind, KindName, Owned, PutKindRequest},
 };
 use capsid_store::ControllerStore;
 
@@ -39,9 +39,9 @@ impl Owner {
 }
 
 pub(crate) struct Put {
-    pub name: String,
+    pub name: KindName,
 
-    pub request: PutKind,
+    pub request: PutKindRequest,
 }
 
 impl Request for Put {
@@ -91,9 +91,9 @@ impl Request for Remove {
 pub(crate) struct Apply {
     pub kind: String,
 
-    pub name: String,
+    pub name: Name,
 
-    pub request: ApplyObject,
+    pub request: ApplyObjectRequest,
 }
 
 impl Request for Apply {
@@ -146,7 +146,7 @@ pub(crate) struct RemoveObject {
 
     pub name: String,
 
-    pub request: kind::RemoveObject,
+    pub request: kind::RemoveObjectRequest,
 }
 
 impl Request for RemoveObject {

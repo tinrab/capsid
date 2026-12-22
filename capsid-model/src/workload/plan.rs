@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    InstanceId, NodeId, ReplicaId, RevisionId, WorkloadId,
+    InstanceId, Name, NodeId, ReplicaId, RevisionId, WorkloadId,
     admission::Outcome,
     placement::Blocked,
     workload::{Spec, UpdateSettings},
@@ -93,7 +93,7 @@ pub struct PlannedReplica {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DeployPlan {
-    pub name: String,
+    pub name: Name,
 
     pub action: Action,
 

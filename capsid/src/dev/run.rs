@@ -519,7 +519,7 @@ async fn fan_out(
             ..Settings::default()
         };
         let spec = workload_spec(
-            &format!("{name}-{}", job.index),
+            format!("{name}-{}", job.index).parse()?,
             Kind::Job,
             Some(settings),
             launch,

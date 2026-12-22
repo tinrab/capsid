@@ -1,6 +1,6 @@
 use capsid_database::{Result, records, target::Target};
 use capsid_model::{
-    HookId, RequestId, Valid,
+    HookId, Name, RequestId, Valid,
     admission::{
         Admitted, Decision, Hook, HookFailure, HookSpec, MAX_HOOKS, Mode, Operation, Outcome,
         bounded_reason,
@@ -64,11 +64,14 @@ pub struct PathHook {
 }
 
 impl ControllerStore {
-    pub fn put_hook(&mut self, name: &str, spec: Valid<HookSpec>) -> Result<Hook> {
+    pub fn put_hook(&mut self, name: &Name, spec: Valid<HookSpec>) -> Result<Hook> {
         let project = self.project();
         let tx = self.connection.write()?;
-        let current: Option<Hook> =
-            named::get_named(&tx, Scope::Project(project), &Target::Name(name.to_owned()))?;
+        let current: Option<Hook> = named::get_named(
+            &tx,
+            Scope::Project(project),
+            &Target::Name(name.to_string()),
+        )?;
         if current.is_none() {
             quota::admit_counted(&tx, self.home, project, COUNT_HOOKS, MAX_HOOKS, "hooks")?;
         }
@@ -78,7 +81,7 @@ impl ControllerStore {
                 .as_ref()
                 .map_or_else(HookId::new, |current| current.id),
             project,
-            name: name.to_owned(),
+            name: name.clone(),
             spec: spec.into_inner(),
             last_failure: current.and_then(|current| current.last_failure),
         };

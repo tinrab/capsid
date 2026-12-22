@@ -325,7 +325,7 @@ fn converged(inspection: &Inspection) -> Result<bool> {
 mod tests {
     use capsid_core::testing::Result;
     use capsid_model::{
-        AttemptId, ReplicaId, RequestId, RevisionId, placement::Blocked, workload::Replica,
+        AttemptId, Name, ReplicaId, RequestId, RevisionId, placement::Blocked, workload::Replica,
     };
 
     use super::*;
@@ -360,7 +360,7 @@ mod tests {
             }],
             desired_replicas: 1,
             id: WorkloadId::new(),
-            name: "pending".to_owned(),
+            name: Name::workload_run(id.as_uuid()),
             revision,
             state: Lifecycle::Active,
             update_status: None,

@@ -331,7 +331,7 @@ struct Start<'a> {
 // A box workload: the launch with a volume for the working directory.
 fn box_spec(name: &str, found: &Found, launch: Launch) -> Result<Spec> {
     let environment = &found.file.environment;
-    let mut spec = workload_spec(name, Kind::Service, None, launch);
+    let mut spec = workload_spec(name.parse()?, Kind::Service, None, launch);
     spec.template.volumes = BTreeMap::from([(
         "work".parse()?,
         Claim {
@@ -403,7 +403,7 @@ fn keep_standby(found: &Found, spec: &mut Spec, output: Output) {
 
 // Deploys `spec`, and wakes its replica if it sleeps with nothing to change.
 async fn deploy_awake(client: &Client, verb: &str, spec: Spec, output: Output) -> Result<()> {
-    let name: Selector = spec.template.name.parse()?;
+    let name: Selector = spec.template.name.as_str().parse()?;
     deploy(client, verb, spec, output).await?;
     awake_replica(client, &name).await?;
     Ok(())

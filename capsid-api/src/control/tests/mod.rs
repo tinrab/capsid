@@ -38,8 +38,8 @@ use capsid_model::{
         RevokeRequest, SubjectTarget, Token,
     },
     admission::{
-        Failure as HookFailure, HookSpec, Mode as HookMode, Operation as HookOperation, PutHook,
-        Target as HookTarget,
+        Failure as HookFailure, HookSpec, Mode as HookMode, Operation as HookOperation,
+        PutHookRequest, Target as HookTarget,
     },
     api::{
         CopyRequest, CreateRequest, Creation, InstanceRequest, RegistryLogin, RunRequest, route,
@@ -53,7 +53,7 @@ use capsid_model::{
     edge::{ApiKey, Hosts, KeyGrant, RouteSpec},
     fault, function,
     image::{ImportRequest, Preparation, ShareRequest, pull::PullRequest},
-    issuer::{IssuerSpec, PostgresIssuer},
+    issuer::{IssuerKind, IssuerSpec},
     job::{RetryRequest, group},
     kind,
     kms::{self, KeySpec, KeyType},
@@ -648,10 +648,10 @@ impl World {
                 secret: "token".into(),
             })?)?;
         core.store.put_hook(
-            "policy",
+            &"policy".parse()?,
             Valid::create(HookSpec {
                 target: HookTarget::Script {
-                    script: "policy".into(),
+                    script: "policy".parse()?,
                 },
                 operations: [HookOperation::Deploy].into(),
                 mode: HookMode::Validate,
@@ -676,14 +676,15 @@ impl World {
             "00",
         )?;
         core.store.put_issuer(
-            "orders",
-            IssuerSpec::Postgres(PostgresIssuer {
-                admin_secret: "token".into(),
+            &"orders".parse()?,
+            IssuerSpec {
+                kind: IssuerKind::Postgres,
+                admin_secret: "token".parse()?,
                 roles: Vec::new(),
                 lease_ms: 3_600_000,
                 max_live: 10,
                 guest_address: None,
-            }),
+            },
         )?;
         core.store.create_ca(
             &core.keyring,

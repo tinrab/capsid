@@ -7,10 +7,10 @@ use capsid_core::units::DAY_MS;
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_host::secret::{Context, Keyring, SealingKey, Value};
 use capsid_model::{
-    AttemptId, CredentialId, Instance, InstanceId, IssuerId, ObservedState, ProjectId, Validate,
+    AttemptId, CredentialId, Instance, InstanceId, IssuerId, Name, ObservedState, ProjectId,
+    Validate,
     issuer::{
-        Credential, CredentialState, Issuer, IssuerInspection, IssuerSpec, MAX_ISSUERS,
-        PostgresUrl, validate_issuer_name,
+        Credential, CredentialState, Issuer, IssuerInspection, IssuerSpec, MAX_ISSUERS, PostgresUrl,
     },
     project::Policy,
     time::{RetryPolicy, UnixMillis},
@@ -100,7 +100,7 @@ const LIVE: &str = "SELECT COUNT(*) FROM credentials WHERE issuer = ?1 AND state
 
 const UNREVOKED: &str = "
     SELECT record FROM credentials WHERE issuer = ?1 AND state <> 'revoked'
-    ORDER BY json_extract(record, '$.created') DESC";
+    ORDER BY json_extract(record, '$.created_at') DESC";
 
 const ACTIVE_CREDENTIALS: &str = "SELECT record FROM credentials WHERE state <> 'revoked'";
 
@@ -108,7 +108,7 @@ const UNENDED: &str = "SELECT record FROM credentials WHERE state IN ('issuing',
 
 const OF_INSTANCE: &str = "
     SELECT record FROM credentials WHERE json_extract(record, '$.instance') = ?1
-    ORDER BY json_extract(record, '$.created') DESC LIMIT 32";
+    ORDER BY json_extract(record, '$.created_at') DESC LIMIT 32";
 
 const INSERT_CREDENTIAL: &str = "
     INSERT INTO credentials
@@ -123,7 +123,7 @@ const FORGET_PASSWORD: &str =
 
 const REAP: &str = "
     DELETE FROM credentials WHERE state = 'revoked'
-        AND json_extract(record, '$.revoked') < ?1";
+        AND json_extract(record, '$.revoked_at') < ?1";
 
 // What the database work for one credential needs, handed to the runner
 // outside the control actor.
@@ -243,15 +243,14 @@ fn running(instance: Option<&Instance>, attempt: AttemptId) -> bool {
 }
 
 impl ControllerStore {
-    pub fn put_issuer(&mut self, name: &str, spec: IssuerSpec) -> Result<Issuer> {
-        validate_issuer_name(name)?;
+    pub fn put_issuer(&mut self, name: &Name, spec: IssuerSpec) -> Result<Issuer> {
         spec.validate()?;
         let project = self.project();
         let tx = self.connection.write()?;
-        if secrets::get(&tx, project, spec.admin_secret())?.is_none() {
+        if secrets::get(&tx, project, spec.admin_secret.as_str())?.is_none() {
             return Err(StoreError::conflict(format!(
                 "secret {} does not exist in the project",
-                spec.admin_secret()
+                spec.admin_secret
             )));
         }
 
@@ -265,7 +264,7 @@ impl ControllerStore {
         let issuer = Issuer {
             id: current.map_or_else(IssuerId::new, |current| current.id),
             project,
-            name: name.to_owned(),
+            name: name.clone(),
             spec,
         };
         records::execute(
@@ -283,7 +282,6 @@ impl ControllerStore {
 
     pub fn inspect_issuer(&self, name: &str) -> Result<IssuerInspection> {
         let tx = self.connection.snapshot()?;
-        validate_issuer_name(name)?;
         let issuer = issuer_by_name(&tx, self.project(), name)?;
         Ok(IssuerInspection {
             credentials: records::list(&tx, UNREVOKED, [issuer.id])?,
@@ -295,7 +293,6 @@ impl ControllerStore {
     // Removes an issuer once nothing binds it and every user it issued is
     // dropped.
     pub fn remove_issuer(&mut self, name: &str) -> Result<Issuer> {
-        validate_issuer_name(name)?;
         let project = self.project();
         let tx = self.connection.write()?;
         let issuer = issuer_by_name(&tx, project, name)?;
@@ -393,14 +390,14 @@ impl ControllerStore {
                 BY_ID,
                 [credential.issuer],
                 Resource::Issuer,
-                &credential.issuer_name,
+                credential.issuer_name.as_str(),
             )?;
             let admin = open_secret(
                 &self.connection,
                 &root,
                 authority,
                 issuer.project,
-                issuer.spec.admin_secret(),
+                issuer.spec.admin_secret.as_str(),
             )?;
             let admin = PostgresUrl::parse(
                 str::from_utf8(admin.expose())
@@ -415,10 +412,10 @@ impl ControllerStore {
                     url: admin.with_login(
                         &credential.username,
                         password,
-                        issuer.spec.guest_address(),
+                        issuer.spec.guest_address.as_deref(),
                     )?,
                     password: password.to_owned(),
-                    valid_until_ms: credential.valid_until.map_or(0, UnixMillis::as_ms),
+                    valid_until_ms: credential.expires_at.map_or(0, UnixMillis::as_ms),
                     username: credential.username,
                 },
             );
@@ -502,7 +499,7 @@ impl ControllerStore {
                 &root,
                 authority,
                 issuer.project,
-                issuer.spec.admin_secret(),
+                issuer.spec.admin_secret.as_str(),
             )?;
             let password = match step {
                 CredentialStep::Issue => Some(open_password(
@@ -518,7 +515,7 @@ impl ControllerStore {
                 step,
                 username: credential.username.clone(),
                 password,
-                roles: issuer.spec.roles().to_vec(),
+                roles: issuer.spec.roles.clone(),
                 valid_until: (step != CredentialStep::Revoke)
                     .then(|| wall.after(credential.lease_ms)),
                 admin,
@@ -533,7 +530,7 @@ impl ControllerStore {
     // expires on its own if revocation never comes.
     fn renews(&self, credential: &Credential, wall: UnixMillis) -> Result<bool> {
         let renew_at = credential
-            .valid_until
+            .expires_at
             .map(|until| until.before(credential.lease_ms / 2));
         if renew_at.is_none_or(|at| at > wall) {
             return Ok(false);
@@ -579,13 +576,13 @@ impl ControllerStore {
             match step {
                 CredentialStep::Issue => {
                     credential.state = CredentialState::Issued;
-                    credential.valid_until = valid_until;
+                    credential.expires_at = valid_until;
                     tx.secret_changed();
                 }
-                CredentialStep::Renew => credential.valid_until = valid_until,
+                CredentialStep::Renew => credential.expires_at = valid_until,
                 CredentialStep::Revoke => {
                     credential.state = CredentialState::Revoked;
-                    credential.revoked = Some(wall);
+                    credential.revoked_at = Some(wall);
                     records::execute(&tx, FORGET_PASSWORD, [credential.id])?;
                 }
             }
@@ -616,11 +613,10 @@ fn create(
 ) -> Result<Credential> {
     let issuer = issuer_by_name(tx, instance.project, binding.issuer.as_str())?;
     let live = records::count(tx, LIVE, [issuer.id])?;
-    if live >= u64::from(issuer.spec.max_live()) {
+    if live >= u64::from(issuer.spec.max_live) {
         return Err(StoreError::conflict(format!(
             "issuer {} already has its {} users",
-            issuer.name,
-            issuer.spec.max_live()
+            issuer.name, issuer.spec.max_live
         )));
     }
 
@@ -634,10 +630,10 @@ fn create(
         attempt: instance.attempt,
         binding: name.to_owned(),
         username: Credential::username(id),
-        lease_ms: issuer.spec.lease_ms(),
-        created: wall,
-        valid_until: None,
-        revoked: None,
+        lease_ms: issuer.spec.lease_ms,
+        created_at: wall,
+        expires_at: None,
+        revoked_at: None,
         state: CredentialState::Issuing,
         failures: 0,
         retry_at: None,

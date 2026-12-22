@@ -4,7 +4,7 @@
 // `reconcile` once at a time for each object, again after a failure.
 
 import { NotFound } from '../errors.ts';
-import type { CustomObject, PutFinalizer, PutStatus, Work } from '../generated/api.ts';
+import type { CustomObject, PutFinalizerRequest, PutStatusRequest, Work } from '../generated/api.ts';
 import { MAX_WORK_WAIT_MS } from '../generated/constants.ts';
 import { segment } from '../route.ts';
 import { deadline, sleep } from '../time.ts';
@@ -73,11 +73,11 @@ async function run(
   });
   try {
     if (status !== undefined && JSON.stringify(status.value) !== JSON.stringify(object.status)) {
-      const body: PutStatus = { status: status.value, if_revision: found.revision };
+      const body: PutStatusRequest = { status: status.value, if_revision: found.revision };
       await transport.call('POST', `${route}/status`, { body });
     }
     const held = new Set(object.finalizers);
-    const changes: PutFinalizer[] = [
+    const changes: PutFinalizerRequest[] = [
       ...finalize.filter((name) => !held.has(name)).map((name) => ({ name, held: true })),
       ...release.filter((name) => held.has(name)).map((name) => ({ name, held: false })),
     ];

@@ -14,7 +14,7 @@ use capsid_model::{
         AnswersRequest, CancelRequest, Part, PartRequest, Payload, ReceiveRequest, Report,
         SendRequest, SleepRequest, StepName, StreamRequest, SubmitRequest,
     },
-    kind::{PutFinalizer, PutStatus, WorkClaim},
+    kind::{PutFinalizerRequest, PutStatusRequest, WorkClaim},
     kms,
     ledger::SnapshotObject,
     logs::LogStream,
@@ -277,7 +277,7 @@ pub enum KindOperation {
 
         object: CustomObjectId,
 
-        status: PutStatus,
+        status: PutStatusRequest,
     },
 
     Finalizer {
@@ -285,7 +285,7 @@ pub enum KindOperation {
 
         object: CustomObjectId,
 
-        finalizer: PutFinalizer,
+        finalizer: PutFinalizerRequest,
     },
 }
 

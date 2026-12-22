@@ -172,7 +172,7 @@ impl ControllerStore {
 
     // False while the project's last host is still being removed.
     fn deploy_script_host(&mut self, project: &Project, now: UnixMillis) -> Result<bool> {
-        let spec = Valid::create(project.script_host.workload())?;
+        let spec = Valid::create(project.script_host.workload()?)?;
         let tx = self.connection.write()?;
         if let Some(existing) = workloads::existing(&tx, project.id, HOST_WORKLOAD)? {
             if existing.script_host.is_none() {

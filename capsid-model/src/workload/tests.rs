@@ -223,7 +223,7 @@ fn test_volume_claims_make_a_service_stateful_and_updated_one_at_a_time() -> Res
     let update = spec.template.effective_update();
     assert_eq!(update.strategy, UpdateStrategy::StopBeforeStart);
     assert_eq!(update.max_parallel, 1);
-    let claims = spec.template.claims(2)?;
+    let claims = spec.template.claims(2);
     assert_eq!(claims[0].0.volume_name()?.as_str(), "db-data-2");
 
     let refused = |change: serde_json::Value| -> Result<bool> {

@@ -4,7 +4,7 @@ use capsid_core::{UnknownName, named_enum, units::DAY_MS};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, InstanceId, NodeId, ProjectId, ReplicaId, RevisionId, access::ObjectKind,
+    AttemptId, InstanceId, Name, NodeId, ProjectId, ReplicaId, RevisionId, access::ObjectKind,
     admission::Outcome, durable::MoveReason, error::Result, ledger::SegmentReason, run::RunStage,
     time::UnixMillis,
 };
@@ -303,7 +303,7 @@ pub enum Detail {
 
     // The names that hold an object's removal.
     Finalizers {
-        finalizers: BTreeSet<String>,
+        finalizers: BTreeSet<Name>,
     },
 
     // A durable sandbox's worker was gone, and the key starts elsewhere.
@@ -388,7 +388,7 @@ impl fmt::Display for Detail {
             Self::Generation { generation } => write!(formatter, "generation={generation}"),
             Self::Status => formatter.write_str("status"),
             Self::Finalizers { finalizers } => {
-                let names: Vec<&str> = finalizers.iter().map(String::as_str).collect();
+                let names: Vec<&str> = finalizers.iter().map(Name::as_str).collect();
                 write!(formatter, "finalizers={}", names.join(","))
             }
             Self::ShardMoved {

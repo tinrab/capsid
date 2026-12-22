@@ -278,7 +278,7 @@ async fn call(
             let guest = broker
                 .open(host, attachment::Operation::Tcp { port })
                 .await?;
-            exchange(guest, script, "/", Some(script), body).await?
+            exchange(guest, script.as_str(), "/", Some(script.as_str()), body).await?
         }
         Target::Url { url } => {
             let url = validate_url(url)?;

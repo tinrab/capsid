@@ -7,7 +7,7 @@ use serde_json::Value;
 use url::Url;
 
 use crate::{
-    HookId, NAME, ProjectId, RequestId, Validate,
+    HookId, Name, ProjectId, RequestId, Validate,
     error::{Error, Result},
     time::UnixMillis,
 };
@@ -68,7 +68,7 @@ named_enum! {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Target {
     // A script of the hook's project, served by one of its script hosts.
-    Script { script: String },
+    Script { script: Name },
 
     // An HTTPS endpoint outside the cluster's blocked ranges.
     Url { url: String },
@@ -116,7 +116,7 @@ impl Validate for HookSpec {
         )?;
 
         match &self.target {
-            Target::Script { script } => Ok(NAME.validate(script)?),
+            Target::Script { .. } => Ok(()),
             Target::Url { url } => validate_url(url).map(|_| ()),
         }
     }
@@ -141,10 +141,6 @@ pub fn validate_url(url: &str) -> Result<Url> {
     Ok(parsed)
 }
 
-pub fn validate_hook_name(name: &str) -> Result<()> {
-    Ok(NAME.validate(name)?)
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -153,7 +149,7 @@ pub struct Hook {
 
     pub project: ProjectId,
 
-    pub name: String,
+    pub name: Name,
 
     pub spec: HookSpec,
 
@@ -174,7 +170,7 @@ pub struct HookFailure {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-pub struct PutHook {
+pub struct PutHookRequest {
     pub spec: HookSpec,
 }
 
@@ -216,7 +212,7 @@ pub struct HookAnswer {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Outcome {
-    pub hook: String,
+    pub hook: Name,
 
     // The path of the hook's project.
     pub project: String,

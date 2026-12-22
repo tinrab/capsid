@@ -839,7 +839,7 @@ fn test_a_seed_gives_a_new_replica_the_volumes_of_its_claims() -> Result {
     let replica = &db.replicas[0];
     let owners = revision
         .spec
-        .claims(replica.ordinal)?
+        .claims(replica.ordinal)
         .into_iter()
         .map(|(owner, _)| ClaimedVolume {
             owner,

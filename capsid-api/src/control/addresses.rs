@@ -4,13 +4,13 @@ use capsid_error::Result;
 use capsid_model::{
     Name, Valid,
     drain::Inspection as Drain,
-    edge::addresses::{AddressInspection, PutAddress, SharedAddress},
+    edge::addresses::{AddressInspection, PutAddressRequest, SharedAddress},
 };
 
 pub(crate) struct Put {
     pub name: Name,
 
-    pub wanted: PutAddress,
+    pub wanted: PutAddressRequest,
 }
 
 impl Request for Put {

@@ -36,7 +36,7 @@ impl ControllerStore {
         let project = self.project();
         let by = self.requester();
         let tx = self.connection.write()?;
-        let before = existing(&tx, project, &spec.template.name)?;
+        let before = existing(&tx, project, spec.template.name.as_str())?;
         let previous = before
             .as_ref()
             .map(|workload| revision(&tx, workload.revision))

@@ -77,13 +77,13 @@ pub fn execute(
             if let Some((script, object)) = owner {
                 store.own(script, object, Owned::Workload(child.workload.id))?;
             }
-            describe(root, store, &child.name, child.workload)
+            describe(root, store, child.name.as_str(), child.workload)
         }
         ChildOperation::List => Ok(GuestReply::Children(
             store
                 .list_children(parent)?
                 .into_iter()
-                .map(|child| describe_child(root, store, &child.name, child.workload))
+                .map(|child| describe_child(root, store, child.name.as_str(), child.workload))
                 .collect::<Result<Vec<_>, _>>()?,
         )),
         ChildOperation::Inspect { name } => {

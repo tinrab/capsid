@@ -6,7 +6,7 @@ use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{
     NodeId, RequestId, Valid,
     drain::{Blocker, DrainRequest},
-    edge::addresses::{AddressState, AddressStatus, BgpPassword, PutAddress, SharedAddress},
+    edge::addresses::{AddressState, AddressStatus, BgpPassword, PutAddressRequest, SharedAddress},
     time::UnixMillis,
 };
 use capsid_store::{ControllerStore, testing};
@@ -62,7 +62,7 @@ impl World {
             "edges": edges,
             "bgp": {"asn": 65512, "peers": [{"address": "gateway", "asn": 65512}]},
         }))?;
-        let wanted = Valid::create(PutAddress {
+        let wanted = Valid::create(PutAddressRequest {
             spec,
             password: password.map(BgpPassword::create).transpose()?,
         })?;

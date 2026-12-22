@@ -255,7 +255,7 @@ fn seeded(
         .manifest
         .as_ref()
         .ok_or_else(|| Error::conflict("the seed has no complete manifest"))?;
-    let claims = revision.spec.claims(replica.ordinal)?;
+    let claims = revision.spec.claims(replica.ordinal);
     let mut claimed = Vec::new();
     for mount in &manifest.spec.mounts {
         let (owner, claim) = claims

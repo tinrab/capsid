@@ -5,8 +5,9 @@ use axum::{
 };
 use capsid_error::Result;
 use capsid_model::{
+    Name,
     access::ObjectKind,
-    admission::{Hook, PutHook},
+    admission::{Hook, PutHookRequest},
     api::route,
 };
 
@@ -18,8 +19,8 @@ use crate::{
 
 async fn put(
     state: ApiState,
-    Path(name): Path<String>,
-    Json(request): Json<PutHook>,
+    Path(name): Path<Name>,
+    Json(request): Json<PutHookRequest>,
 ) -> Result<Json<Hook>> {
     state.reply(control::Put { name, request }).await
 }

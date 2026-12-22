@@ -2,22 +2,21 @@ use capsid_attachment as attachment;
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    HookId, RequestId, Valid,
-    admission::{Admitted, Hook, Operation, Outcome, PutHook, Target, validate_hook_name},
+    HookId, Name, RequestId, Valid,
+    admission::{Admitted, Hook, Operation, Outcome, PutHookRequest, Target},
 };
 use capsid_store::PathHook;
 
 pub(crate) struct Put {
-    pub name: String,
+    pub name: Name,
 
-    pub request: PutHook,
+    pub request: PutHookRequest,
 }
 
 impl Request for Put {
     type Reply = Hook;
 
     fn run(self, context: Context<'_>) -> Result<Hook> {
-        validate_hook_name(&self.name)?;
         Ok(context
             .store
             .put_hook(&self.name, Valid::create(self.request.spec)?)?)

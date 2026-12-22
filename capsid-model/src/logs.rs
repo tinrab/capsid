@@ -84,7 +84,7 @@ impl Validate for Sink {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-pub struct SetSink {
+pub struct SetSinkRequest {
     // Without one, the logs go where a project above sends them, if it does.
     pub sink: Option<Sink>,
 }

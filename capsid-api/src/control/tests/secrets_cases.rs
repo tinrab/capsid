@@ -193,7 +193,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
                 caller: world.caller.clone(),
                 kind: postgres(),
                 name: "main".into(),
-                request: kind::RemoveObject { force: false },
+                request: kind::RemoveObjectRequest { force: false },
             },
             &mut world.core,
         ),
@@ -210,11 +210,11 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     // Setting world.a hook of that name makes one in the world.caller's own project.
     let own = dispatch(
         hooks::Put {
-            name: "policy".into(),
-            request: PutHook {
+            name: "policy".parse()?,
+            request: PutHookRequest {
                 spec: HookSpec {
                     target: HookTarget::Script {
-                        script: "policy".into(),
+                        script: "policy".parse()?,
                     },
                     operations: [HookOperation::Run].into(),
                     mode: HookMode::Validate,

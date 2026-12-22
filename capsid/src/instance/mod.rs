@@ -337,7 +337,7 @@ async fn credentials(client: &Client, target: &Selector, output: Output) -> Resu
             credential.issuer_name,
             credential.username,
             credential.state,
-            or_dash(credential.valid_until),
+            or_dash(credential.expires_at),
             credential.attempt,
             or_dash(credential.error.as_ref())
         ));

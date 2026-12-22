@@ -181,7 +181,7 @@ impl Request for ListKeys {
 }
 
 pub(crate) struct CreateKey {
-    pub request: edge::CreateKey,
+    pub request: edge::CreateKeyRequest,
 }
 
 impl Request for CreateKey {
@@ -192,7 +192,7 @@ impl Request for CreateKey {
     }
 
     fn run(self, context: Context<'_>) -> Result<CreatedKey> {
-        let edge::CreateKey {
+        let edge::CreateKeyRequest {
             request_id,
             name,
             grant,

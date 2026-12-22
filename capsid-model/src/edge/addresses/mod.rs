@@ -403,14 +403,14 @@ impl fmt::Debug for BgpPassword {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-pub struct PutAddress {
+pub struct PutAddressRequest {
     pub spec: AddressSpec,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<BgpPassword>,
 }
 
-impl Validate for PutAddress {
+impl Validate for PutAddressRequest {
     fn validate(&self) -> Result<()> {
         self.spec.validate()?;
         if self.password.is_some() && matches!(self.spec.sharing, Sharing::Floating(_)) {

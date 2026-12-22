@@ -1,14 +1,15 @@
 use std::{collections::BTreeSet, fmt};
 
 use capsid_core::{
-    len_u64, range,
+    len_u64, range, sql_text, string_newtype,
     units::{DAY_MS, KIB, MINUTE_MS, SECOND_MS},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    BucketId, CustomObjectId, KindId, NAME, ProjectId, RequestId, Validate, VolumeId, WorkloadId,
+    BucketId, CustomObjectId, KindId, NAME, Name, ProjectId, RequestId, Validate, VolumeId,
+    WorkloadId,
     access::ObjectKind,
     error::{Error, Result},
     script::Delivery,
@@ -47,35 +48,42 @@ pub const MAX_WORK_WAIT_MS: u64 = 10 * SECOND_MS;
 // Names the object that owns what a request of the kind's script creates.
 pub const OWNER_HEADER: &str = "x-capsid-owner";
 
-// A kind's name: a name in lowercase that no built-in kind of record has, since
-// grants and actions name both the same way.
-pub fn validate_kind_name(name: &str) -> Result<()> {
-    NAME.validate(name)?;
-    if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
-        return Err(Error::invalid(format!(
-            "a kind's name is in lowercase: {name}"
-        )));
-    }
-
-    if ObjectKind::from_name(name).is_some() || name == "object" {
-        return Err(Error::invalid(format!(
-            "{name} is the name of one of Capsid's own kinds"
-        )));
-    }
-    Ok(())
+string_newtype! {
+    // A name in lowercase that no built-in kind of record has, since grants
+    // and actions name both the same way.
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct KindName(String);
+    error = Error;
 }
 
-pub fn validate_finalizer(name: &str) -> Result<()> {
-    Ok(NAME.validate(name)?)
+sql_text!(KindName);
+
+impl KindName {
+    pub fn create(value: impl Into<String>) -> Result<Self> {
+        let value = value.into();
+        NAME.validate(&value)?;
+        if value.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            return Err(Error::invalid(format!(
+                "a kind's name is in lowercase: {value}"
+            )));
+        }
+
+        if ObjectKind::from_name(&value).is_some() || value == "object" {
+            return Err(Error::invalid(format!(
+                "{value} is the name of one of Capsid's own kinds"
+            )));
+        }
+        Ok(Self(value))
+    }
 }
 
 // Who reconciles a kind's objects: a script of the kind's project, or the
 // sandboxes of one of its workloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reconciler<'a> {
-    Script(&'a str),
+    Script(&'a Name),
 
-    Workload(&'a str),
+    Workload(&'a Name),
 }
 
 impl fmt::Display for Reconciler<'_> {
@@ -95,10 +103,10 @@ pub struct KindSpec {
     // The script or the workload of the kind's project that reconciles its
     // objects; a kind names one of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub script: Option<String>,
+    pub script: Option<Name>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workload: Option<String>,
+    pub workload: Option<Name>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resync_every_ms: Option<u64>,
@@ -125,10 +133,7 @@ impl KindSpec {
 
 impl Validate for KindSpec {
     fn validate(&self) -> Result<()> {
-        match self.reconciler()? {
-            Reconciler::Script(name) | Reconciler::Workload(name) => NAME.validate(name)?,
-        }
-
+        self.reconciler()?;
         if let Some(every) = self.resync_every_ms {
             range::check(
                 "resync_every_ms",
@@ -150,37 +155,16 @@ impl Validate for KindSpec {
     }
 }
 
-// A kind as `capsid kind deploy` reads it from a file.
+// A kind as `capsid kind deploy` reads it from a file. The flattened spec takes
+// its own fields; what is left over is unknown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct KindFile {
-    pub name: String,
+    pub name: KindName,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub script: Option<String>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workload: Option<String>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resync_every_ms: Option<u64>,
-
-    pub schema: Value,
-}
-
-impl KindFile {
-    pub fn into_parts(self) -> (String, KindSpec) {
-        (
-            self.name,
-            KindSpec {
-                script: self.script,
-                workload: self.workload,
-                resync_every_ms: self.resync_every_ms,
-                schema: self.schema,
-            },
-        )
-    }
+    #[serde(flatten)]
+    pub spec: KindSpec,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,7 +175,7 @@ pub struct Kind {
 
     pub project: ProjectId,
 
-    pub name: String,
+    pub name: KindName,
 
     pub spec: KindSpec,
 
@@ -206,7 +190,7 @@ pub struct Kind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-pub struct PutKind {
+pub struct PutKindRequest {
     pub spec: KindSpec,
 }
 
@@ -219,11 +203,11 @@ pub struct CustomObject {
 
     pub kind: KindId,
 
-    pub kind_name: String,
+    pub kind_name: KindName,
 
     pub project: ProjectId,
 
-    pub name: String,
+    pub name: Name,
 
     pub spec: Value,
 
@@ -240,7 +224,7 @@ pub struct CustomObject {
 
     // Names that the reconciler holds the object's removal with.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub finalizers: BTreeSet<String>,
+    pub finalizers: BTreeSet<Name>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removing_since: Option<UnixMillis>,
@@ -278,7 +262,7 @@ pub fn kind_of_access_id(id: &str) -> Option<&str> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-pub struct ApplyObject {
+pub struct ApplyObjectRequest {
     pub request_id: RequestId,
 
     pub spec: Value,
@@ -287,7 +271,7 @@ pub struct ApplyObject {
     pub if_revision: Option<u64>,
 }
 
-impl Validate for ApplyObject {
+impl Validate for ApplyObjectRequest {
     fn validate(&self) -> Result<()> {
         bounded("spec", &self.spec, MAX_SPEC_BYTES)
     }
@@ -296,7 +280,7 @@ impl Validate for ApplyObject {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-pub struct RemoveObject {
+pub struct RemoveObjectRequest {
     // Drops the finalizers of an object whose reconciler is gone.
     #[serde(default)]
     pub force: bool,
@@ -307,9 +291,9 @@ pub struct RemoveObject {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ObjectFile {
-    pub kind: String,
+    pub kind: KindName,
 
-    pub name: String,
+    pub name: Name,
 
     pub spec: Value,
 }
@@ -365,14 +349,14 @@ pub struct Work {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-pub struct PutStatus {
+pub struct PutStatusRequest {
     pub status: Value,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub if_revision: Option<u64>,
 }
 
-impl Validate for PutStatus {
+impl Validate for PutStatusRequest {
     fn validate(&self) -> Result<()> {
         bounded("status", &self.status, MAX_STATUS_BYTES)
     }
@@ -381,17 +365,11 @@ impl Validate for PutStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-pub struct PutFinalizer {
-    pub name: String,
+pub struct PutFinalizerRequest {
+    pub name: Name,
 
     // Holds the removal if true, and lets it go if false.
     pub held: bool,
-}
-
-impl Validate for PutFinalizer {
-    fn validate(&self) -> Result<()> {
-        validate_finalizer(&self.name)
-    }
 }
 
 fn bounded(what: &str, value: &Value, limit: u64) -> Result<()> {
@@ -408,20 +386,22 @@ mod tests {
     use capsid_core::testing::Result;
 
     use super::*;
+    use crate::testing::valid_name;
 
     #[test]
     fn test_a_kind_is_named_in_lowercase_and_not_after_a_built_in_kind() -> Result {
-        validate_kind_name("postgres")?;
-        assert!(validate_kind_name("Postgres").is_err());
-        assert!(validate_kind_name("instance").is_err());
-        assert!(validate_kind_name("object").is_err());
+        KindName::create("postgres")?;
+        for refused in ["Postgres", "instance", "object"] {
+            assert!(KindName::create(refused).is_err(), "{refused}");
+        }
+
         Ok(())
     }
 
     #[test]
     fn test_a_kind_spec_takes_an_object_schema_and_a_bounded_resync() -> Result {
         let spec = |schema: Value, resync_every_ms| KindSpec {
-            script: Some("operator".to_owned()),
+            script: Some(valid_name("operator")),
             workload: None,
             resync_every_ms,
             schema,
@@ -433,16 +413,30 @@ mod tests {
     }
 
     #[test]
+    fn test_a_kind_file_takes_the_fields_of_the_spec_and_no_others() -> Result {
+        let mut file = serde_json::json!({
+            "name": "postgres",
+            "script": "operator",
+            "schema": {"type": "object"},
+        });
+        let parsed: KindFile = serde_json::from_value(file.clone())?;
+        assert_eq!(parsed.spec.script, Some(valid_name("operator")));
+        file["scripts"] = "operator".into();
+        assert!(serde_json::from_value::<KindFile>(file).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn test_a_kind_names_one_reconciler() -> Result {
         let spec = |script: Option<&str>, workload: Option<&str>| KindSpec {
-            script: script.map(str::to_owned),
-            workload: workload.map(str::to_owned),
+            script: script.map(valid_name),
+            workload: workload.map(valid_name),
             resync_every_ms: None,
             schema: serde_json::json!({}),
         };
         assert_eq!(
             spec(None, Some("operator")).reconciler()?,
-            Reconciler::Workload("operator")
+            Reconciler::Workload(&valid_name("operator"))
         );
         assert!(spec(Some("operator"), Some("operator")).validate().is_err());
         assert!(spec(None, None).validate().is_err());

@@ -7,8 +7,10 @@ use std::{
 
 use capsid_core::{Category, ErrorReport, diagnostic, millis, retry::Backoff, sync::lock};
 use capsid_model::{
-    CustomObjectId,
-    kind::{CustomObject, MAX_WORK_WAIT_MS, PutFinalizer, PutStatus, Work, WorkClaim},
+    CustomObjectId, Name,
+    kind::{
+        CustomObject, MAX_WORK_WAIT_MS, PutFinalizerRequest, PutStatusRequest, Work, WorkClaim,
+    },
 };
 use capsid_protocol::ContentDigest;
 use serde::Deserialize;
@@ -153,7 +155,7 @@ impl Catalog {
         if let Some(status) = reconciled.status
             && status != object.status
         {
-            let request = PutStatus {
+            let request = PutStatusRequest {
                 status,
                 if_revision: Some(object.revision),
             };
@@ -174,7 +176,7 @@ impl Catalog {
             .filter(|name| object.finalizers.contains(name))
             .map(|name| (name, false));
         for (finalizer, held) in holds.chain(lets_go) {
-            let request = PutFinalizer {
+            let request = PutFinalizerRequest {
                 name: finalizer,
                 held,
             };
@@ -195,10 +197,10 @@ struct Reconciled {
     status: Option<Value>,
 
     #[serde(default)]
-    finalize: Vec<String>,
+    finalize: Vec<Name>,
 
     #[serde(default)]
-    release: Vec<String>,
+    release: Vec<Name>,
 
     #[serde(default)]
     after_ms: Option<u64>,

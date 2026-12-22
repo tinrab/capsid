@@ -10,7 +10,7 @@ use capsid_model::{
     api::route,
     certificate::{AcmeAccount, AcmeSpec, Certificate},
     edge::{
-        ApiKey, CreateKey, CreatedKey, Entrance, PutRoute, Route,
+        ApiKey, CreateKeyRequest, CreatedKey, Entrance, PutRouteRequest, Route,
         passes::{Address, ENTER_PATH, OpenRoute, Opened, TICKET_PARAMETER},
     },
 };
@@ -44,7 +44,7 @@ async fn located(state: &ApiState, mut route: Route) -> Route {
 async fn put(
     state: ApiState,
     Path(name): Path<Name>,
-    Json(request): Json<PutRoute>,
+    Json(request): Json<PutRouteRequest>,
 ) -> Result<Json<Route>> {
     let spec = request.spec;
     let caller = state.caller()?.clone();
@@ -91,7 +91,10 @@ async fn list_keys(state: ApiState) -> Result<Json<Vec<ApiKey>>> {
     state.reply(control::ListKeys).await
 }
 
-async fn create_key(state: ApiState, Json(request): Json<CreateKey>) -> Result<Json<CreatedKey>> {
+async fn create_key(
+    state: ApiState,
+    Json(request): Json<CreateKeyRequest>,
+) -> Result<Json<CreatedKey>> {
     state.reply(control::CreateKey { request }).await
 }
 

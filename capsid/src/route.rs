@@ -12,8 +12,8 @@ use capsid_model::{
     Name, RequestId, Validate as _,
     api::route,
     edge::{
-        Access, ApiKey, CreateKey, CreatedKey, KeyGrant, Limits, PutRoute, Route, RouteSpec,
-        Target,
+        Access, ApiKey, CreateKeyRequest, CreatedKey, KeyGrant, Limits, PutRouteRequest, Route,
+        RouteSpec, Target,
         passes::{OpenRoute, Opened},
     },
     time::UnixMillis,
@@ -211,7 +211,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         Command::Put(args) => {
             let path = route::edge_route(&args.name);
             let spec = args.spec()?;
-            let put: Route = client.post(&path, &PutRoute { spec }).await?;
+            let put: Route = client.post(&path, &PutRouteRequest { spec }).await?;
             output.describe(&put)?;
         }
         Command::Ls => {
@@ -328,7 +328,7 @@ pub(crate) async fn run_key(
                 requests_per_minute,
             };
             grant.validate()?;
-            let request = CreateKey {
+            let request = CreateKeyRequest {
                 request_id: RequestId::new(),
                 name,
                 grant,

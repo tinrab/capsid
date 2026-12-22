@@ -125,7 +125,7 @@ named_enum! {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Template {
-    pub name: String,
+    pub name: Name,
 
     pub kind: Kind,
 
@@ -359,20 +359,18 @@ impl Template {
 
     // The owners of the volumes a replica with `ordinal` mounts, with their
     // claims.
-    pub fn claims(&self, ordinal: u16) -> Result<Vec<(Owner, &Claim)>> {
-        let workload = Name::create(self.name.clone())?;
-        Ok(self
-            .volumes
+    pub fn claims(&self, ordinal: u16) -> Vec<(Owner, &Claim)> {
+        self.volumes
             .iter()
             .map(|(claim, spec)| {
                 let owner = Owner {
-                    workload: workload.clone(),
+                    workload: self.name.clone(),
                     claim: claim.clone(),
                     ordinal,
                 };
                 (owner, spec)
             })
-            .collect())
+            .collect()
     }
 
     fn validate_claims(&self) -> Result<()> {
@@ -499,17 +497,11 @@ impl Validate for Template {
             ));
         }
 
-        if launch
-            .placement
-            .avoid
-            .iter()
-            .any(|name| name.as_str() == self.name)
-        {
+        if launch.placement.avoid.contains(&self.name) {
             return Err(Error::invalid("a workload cannot avoid itself"));
         }
 
-        self.run_for_name(Name::create(self.name.clone())?)
-            .validate()
+        self.run_for_name(self.name.clone()).validate()
     }
 }
 
@@ -650,7 +642,7 @@ pub struct Workload {
 
     pub project: ProjectId,
 
-    pub name: String,
+    pub name: Name,
 
     pub revision: RevisionId,
 
@@ -753,7 +745,7 @@ impl Replica {
 impl Workload {
     pub fn replica_environment(&self, replica: &Replica) -> BTreeMap<String, String> {
         BTreeMap::from([
-            (WORKLOAD_ENVIRONMENT.to_owned(), self.name.clone()),
+            (WORKLOAD_ENVIRONMENT.to_owned(), self.name.to_string()),
             (
                 REPLICA_ENVIRONMENT.to_owned(),
                 format!("{}-{}", self.name, replica.ordinal),

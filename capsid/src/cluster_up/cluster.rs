@@ -14,7 +14,7 @@ use capsid_model::{
     checkpoint::Checkpoint,
     cluster::Role,
     cluster_file::{ClusterFile, Host},
-    edge::{Access, AllowEdge, Limits, PutRoute, Route, RouteSpec, Target},
+    edge::{Access, AllowEdge, Limits, PutRouteRequest, Route, RouteSpec, Target},
 };
 use capsid_placement::node::Ingress;
 use capsid_protocol::ContentDigest;
@@ -180,7 +180,7 @@ pub(crate) async fn configure(file: &ClusterFile, leader: &Client, edges: &[Node
         let path = route::edge_route(API_ROUTE);
         let route: Option<Route> = found(leader.get(&path).await)?;
         if route.is_none_or(|route| route.spec != spec) {
-            let _: Route = leader.post(&path, &PutRoute { spec }).await?;
+            let _: Route = leader.post(&path, &PutRouteRequest { spec }).await?;
         }
     }
     Ok(())

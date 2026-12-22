@@ -6,8 +6,8 @@ use capsid_model::{
     Name, RequestId, Validate,
     api::route,
     kind::{
-        ApplyObject, CustomObject, Kind, KindFile, ObjectFile, PutKind, RemoveObject,
-        validate_kind_name,
+        ApplyObjectRequest, CustomObject, Kind, KindFile, KindName, ObjectFile, PutKindRequest,
+        RemoveObjectRequest,
     },
 };
 use clap::Subcommand;
@@ -32,12 +32,12 @@ pub(crate) enum Command {
     Ls,
 
     Get {
-        name: String,
+        name: KindName,
     },
 
     #[command(about = "Removes a kind of this project, once it has no objects")]
     Rm {
-        name: String,
+        name: KindName,
     },
 }
 
@@ -54,11 +54,11 @@ pub(crate) enum ObjectCommand {
     },
 
     Ls {
-        kind: String,
+        kind: KindName,
     },
 
     Get {
-        kind: String,
+        kind: KindName,
 
         name: Name,
     },
@@ -67,7 +67,7 @@ pub(crate) enum ObjectCommand {
         about = "Removes an object; it goes once the kind's script lets it go, or at once with --force"
     )]
     Rm {
-        kind: String,
+        kind: KindName,
 
         name: Name,
 
@@ -83,10 +83,9 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
     match command {
         Command::Deploy { file } => {
             let file: KindFile = capsid_host::read_toml(&file, MAX_DEFINITION_BYTES)?;
-            let (name, spec) = file.into_parts();
-            validate_kind_name(&name)?;
-            spec.validate()?;
-            let kind: Kind = client.post(&route::kind(&name), &PutKind { spec }).await?;
+            file.spec.validate()?;
+            let request = PutKindRequest { spec: file.spec };
+            let kind: Kind = client.post(&route::kind(&file.name), &request).await?;
             output.describe(&kind)?;
         }
         Command::Ls => {
@@ -129,7 +128,7 @@ pub(crate) async fn run_object(
     match command {
         ObjectCommand::Apply { file, if_revision } => {
             let file: ObjectFile = capsid_host::read_toml(&file, MAX_DEFINITION_BYTES)?;
-            let request = ApplyObject {
+            let request = ApplyObjectRequest {
                 request_id: RequestId::new(),
                 spec: file.spec,
                 if_revision,
@@ -145,7 +144,7 @@ pub(crate) async fn run_object(
             let mut table =
                 Table::listing(client, "NAME\tSTATE\tGENERATION\tREVISION\tFINALIZERS").await?;
             for object in &objects {
-                let finalizers: Vec<&str> = object.finalizers.iter().map(String::as_str).collect();
+                let finalizers: Vec<&str> = object.finalizers.iter().map(Name::as_str).collect();
                 table.project_row(
                     object.project,
                     format_args!(
@@ -173,7 +172,7 @@ pub(crate) async fn run_object(
             let object: CustomObject = client
                 .post(
                     &route::kind_object_remove(&kind, &name),
-                    &RemoveObject { force },
+                    &RemoveObjectRequest { force },
                 )
                 .await?;
             output.describe(&object)?;

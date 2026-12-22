@@ -784,7 +784,7 @@ fn kind(
 ) -> Result<GuestReply> {
     let workload;
     let reconciler = if let Some((script, _)) = &caller.script {
-        Reconciler::Script(script.name.as_str())
+        Reconciler::Script(&script.name)
     } else {
         workload = store.acting_workload(caller.instance)?;
         Reconciler::Workload(&workload.name)

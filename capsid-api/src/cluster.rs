@@ -19,7 +19,7 @@ use capsid_model::{
     drain::{DrainRequest, Inspection as Drain, Mode},
     edge::{
         AllowEdge,
-        addresses::{AddressInspection, PutAddress, SharedAddress},
+        addresses::{AddressInspection, PutAddressRequest, SharedAddress},
     },
     failure::LostWorker,
     gpu::Withdrawal,
@@ -142,7 +142,7 @@ async fn address(state: ApiState, Path(name): Path<String>) -> Result<Json<Addre
 async fn put_address(
     state: ApiState,
     Path(name): Path<Name>,
-    Json(wanted): Json<PutAddress>,
+    Json(wanted): Json<PutAddressRequest>,
 ) -> Result<Json<SharedAddress>> {
     state.reply(addresses::Put { name, wanted }).await
 }

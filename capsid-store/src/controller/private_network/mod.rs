@@ -7,8 +7,8 @@ use std::{
 
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    DesiredState, EgressPolicy, Instance, InstanceId, LedgerId, NetworkId, NodeId, ObservedState,
-    ProjectId, RequestId, RevisionId, ServiceId, Valid,
+    DesiredState, EgressPolicy, Instance, InstanceId, LedgerId, Name, NetworkId, NodeId,
+    ObservedState, ProjectId, RequestId, RevisionId, ServiceId, Valid,
     ledger::{Ledger, Writer},
     load::Wakes,
     private_network::{
@@ -96,7 +96,7 @@ struct PrivateRole {
     may_call: bool,
     may_serve: bool,
     // The workload the instance is a replica of, for callers rules.
-    workload: Option<String>,
+    workload: Option<Name>,
     // The serving replica's ordinal, which its ordinal names reach.
     ordinal: Option<u16>,
     // The serving replica's revision, and the split its workload's update

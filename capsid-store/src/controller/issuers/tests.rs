@@ -4,7 +4,7 @@ use capsid_core::{Category, testing::Result};
 use capsid_host::secret;
 use capsid_model::{
     Instance, ObservedState, RequestId,
-    issuer::{CredentialState, IssuerSpec, PostgresIssuer},
+    issuer::{CredentialState, IssuerKind, IssuerSpec},
     time::UnixMillis,
 };
 use capsid_protocol::{
@@ -19,9 +19,10 @@ use crate::{
 
 const ADMIN: &[u8] = b"postgres://admin:hunter2@db.example:5432/orders";
 
-fn issuer(max_live: u16) -> IssuerSpec {
-    IssuerSpec::Postgres(PostgresIssuer {
-        admin_secret: "orders-admin".into(),
+fn issuer(max_live: u16) -> Result<IssuerSpec> {
+    Ok(IssuerSpec {
+        kind: IssuerKind::Postgres,
+        admin_secret: "orders-admin".parse()?,
         roles: vec!["readers".into()],
         lease_ms: 600_000,
         max_live,
@@ -40,7 +41,7 @@ fn setup(max_live: u16) -> Result<(ControllerStore, secret::Keyring)> {
         ADMIN,
         UnixMillis::now(),
     )?;
-    store.put_issuer("orders", issuer(max_live))?;
+    store.put_issuer(&"orders".parse()?, issuer(max_live)?)?;
     Ok((store, key))
 }
 
@@ -233,15 +234,16 @@ fn test_issuers_cap_their_users_and_hold_their_secret_and_bindings() -> Result {
         .err()
         .ok_or("an issuer's secret was removed")?;
     assert!(secret.to_string().contains("issuers orders"), "{secret}");
-    assert!(store.put_issuer("other", issuer(1)).is_ok());
-    let missing = IssuerSpec::Postgres(PostgresIssuer {
-        admin_secret: "missing".into(),
+    assert!(store.put_issuer(&"other".parse()?, issuer(1)?).is_ok());
+    let missing = IssuerSpec {
+        kind: IssuerKind::Postgres,
+        admin_secret: "missing".parse()?,
         roles: Vec::new(),
         lease_ms: 600_000,
         max_live: 1,
         guest_address: None,
-    });
-    assert!(store.put_issuer("broken", missing).is_err());
+    };
+    assert!(store.put_issuer(&"broken".parse()?, missing).is_err());
     Ok(())
 }
 
@@ -290,7 +292,7 @@ fn test_a_revoked_credential_stays_a_day_after_its_revocation() -> Result {
         .instance_credentials(instance.id)?
         .try_into()
         .map_err(|_| "one credential")?;
-    assert_eq!(revoked.revoked, Some(ended));
+    assert_eq!(revoked.revoked_at, Some(ended));
 
     store.sweep_credentials(ended.after(24 * 60 * 60 * 1000 + 1))?;
     assert_eq!(store.instance_credentials(instance.id)?, []);

@@ -38,7 +38,7 @@ async fn deploy(
     Json(mut request): Json<DeployRequest>,
 ) -> Result<Json<Inspection>> {
     let owner = kinds::owner(&state, &headers)?;
-    let name = request.spec.template.name.clone();
+    let name = request.spec.template.name.to_string();
     request.spec = admission::admit(
         &state,
         Operation::Deploy,

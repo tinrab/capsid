@@ -2,7 +2,7 @@ use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_host::secret::{Context, Keyring};
 use capsid_model::{
     Name, SharedAddressId, Valid,
-    edge::addresses::{BgpPassword, MAX_ADDRESSES, PutAddress, SharedAddress, Sharing},
+    edge::addresses::{BgpPassword, MAX_ADDRESSES, PutAddressRequest, SharedAddress, Sharing},
     time::UnixMillis,
 };
 use rusqlite::{Connection, params};
@@ -40,7 +40,7 @@ fn find(connection: &Connection, target: &Target<SharedAddressId>) -> Result<Sha
 
 // Two edges announce one address by BGP to different routers, and two groups
 // of hosts hold different floating addresses.
-fn check_conflicts(connection: &Connection, name: &Name, wanted: &PutAddress) -> Result<()> {
+fn check_conflicts(connection: &Connection, name: &Name, wanted: &PutAddressRequest) -> Result<()> {
     for other in records::list::<SharedAddress>(connection, LIST_ADDRESSES, [])? {
         if other.name == *name {
             continue;
@@ -76,7 +76,7 @@ impl ControllerStore {
         &mut self,
         keyring: &Keyring,
         name: &Name,
-        wanted: Valid<PutAddress>,
+        wanted: Valid<PutAddressRequest>,
         now: UnixMillis,
     ) -> Result<SharedAddress> {
         let epoch = self.authority_epoch().uuid();
@@ -91,7 +91,7 @@ impl ControllerStore {
             })?;
         }
 
-        let PutAddress { spec, password } = wanted.into_inner();
+        let PutAddressRequest { spec, password } = wanted.into_inner();
         let address = SharedAddress {
             id: held
                 .as_ref()
@@ -178,23 +178,23 @@ mod tests {
 
     const NOW: UnixMillis = UnixMillis::from_ms(1_000);
 
-    fn bgp(address: &str, password: Option<&str>) -> Result<Valid<PutAddress>> {
+    fn bgp(address: &str, password: Option<&str>) -> Result<Valid<PutAddressRequest>> {
         let spec: AddressSpec = serde_json::from_value(serde_json::json!({
             "address": address,
             "bgp": {"asn": 65512, "peers": [{"address": "gateway", "asn": 65512}]},
         }))?;
-        Ok(Valid::create(PutAddress {
+        Ok(Valid::create(PutAddressRequest {
             spec,
             password: password.map(BgpPassword::create).transpose()?,
         })?)
     }
 
-    fn floating(address: &str, router_id: u8) -> Result<Valid<PutAddress>> {
+    fn floating(address: &str, router_id: u8) -> Result<Valid<PutAddressRequest>> {
         let spec: AddressSpec = serde_json::from_value(serde_json::json!({
             "address": address,
             "floating": {"router_id": router_id},
         }))?;
-        Ok(Valid::create(PutAddress {
+        Ok(Valid::create(PutAddressRequest {
             spec,
             password: None,
         })?)

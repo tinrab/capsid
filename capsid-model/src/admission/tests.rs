@@ -1,4 +1,5 @@
 use super::*;
+use crate::testing::valid_name;
 
 fn spec(target: Target) -> HookSpec {
     HookSpec {
@@ -13,7 +14,7 @@ fn spec(target: Target) -> HookSpec {
 #[test]
 fn test_a_hook_needs_an_operation_a_bounded_timeout_and_an_https_url() {
     let script = spec(Target::Script {
-        script: "require-labels".into(),
+        script: valid_name("require-labels"),
     });
     assert!(script.validate().is_ok());
     assert!(

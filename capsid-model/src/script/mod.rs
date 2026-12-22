@@ -754,7 +754,7 @@ impl Validate for HostSettings {
 impl HostSettings {
     // The service workload that runs the project's scripts with these
     // settings.
-    pub fn workload(&self) -> workload::Spec {
+    pub fn workload(&self) -> Result<workload::Spec> {
         let mut launch = Launch::new(HOST_IMAGE.to_owned());
         launch.argv = vec![HOST_PROGRAM.to_owned(), "serve".to_owned()];
         launch.exposed_ports = vec![CONTROL_PORT];
@@ -769,7 +769,7 @@ impl HostSettings {
             memory_mib: self.memory_mib,
             ..Resources::default()
         };
-        workload::Spec {
+        Ok(workload::Spec {
             failover: workload::FailoverPolicy::ReplaceUnreachable,
             autoscale: (self.max_replicas > self.replicas).then(|| Policy {
                 min_replicas: self.replicas,
@@ -783,7 +783,7 @@ impl HostSettings {
             disruption: Disruption::default(),
             replicas: self.replicas,
             template: Template {
-                name: HOST_WORKLOAD.to_owned(),
+                name: HOST_WORKLOAD.parse()?,
                 kind: Kind::Service,
                 tcp: Default::default(),
                 job: None,
@@ -800,7 +800,7 @@ impl HostSettings {
                 standby: None,
                 standby_every_ms: None,
             },
-        }
+        })
     }
 }
 

@@ -1,18 +1,20 @@
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
-use capsid_model::issuer::{Credential, Issuer, IssuerInspection, PutIssuer, validate_issuer_name};
+use capsid_model::{
+    Name,
+    issuer::{Credential, Issuer, IssuerInspection, PutIssuerRequest},
+};
 
 pub(crate) struct Put {
-    pub name: String,
+    pub name: Name,
 
-    pub request: PutIssuer,
+    pub request: PutIssuerRequest,
 }
 
 impl Request for Put {
     type Reply = Issuer;
 
     fn run(self, context: Context<'_>) -> Result<Issuer> {
-        validate_issuer_name(&self.name)?;
         Ok(context.store.put_issuer(&self.name, self.request.spec)?)
     }
 }
@@ -28,28 +30,26 @@ impl Request for List {
 }
 
 pub(crate) struct Get {
-    pub name: String,
+    pub name: Name,
 }
 
 impl Request for Get {
     type Reply = IssuerInspection;
 
     fn run(self, context: Context<'_>) -> Result<IssuerInspection> {
-        validate_issuer_name(&self.name)?;
-        Ok(context.store.inspect_issuer(&self.name)?)
+        Ok(context.store.inspect_issuer(self.name.as_str())?)
     }
 }
 
 pub(crate) struct Remove {
-    pub name: String,
+    pub name: Name,
 }
 
 impl Request for Remove {
     type Reply = Issuer;
 
     fn run(self, context: Context<'_>) -> Result<Issuer> {
-        validate_issuer_name(&self.name)?;
-        Ok(context.store.remove_issuer(&self.name)?)
+        Ok(context.store.remove_issuer(self.name.as_str())?)
     }
 }
 

@@ -1,3 +1,4 @@
+use crate::testing::valid_name;
 use capsid_core::testing;
 
 use super::*;
@@ -79,7 +80,7 @@ fn admits(rule: &HttpRule, method: &str, path: &str, caller: &Identity) -> bool 
 fn test_rules_match_paths_methods_callers_and_headers() -> testing::Result {
     let web = Identity {
         instance: "web-0".parse()?,
-        workload: Some("web".into()),
+        workload: Some(valid_name("web")),
     };
     let job = Identity {
         instance: "job".parse()?,

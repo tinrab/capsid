@@ -1,7 +1,7 @@
 use capsid_core::Category;
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    CustomObjectId, ProjectId, RequestId, ScriptId,
+    CustomObjectId, Name, ProjectId, RequestId, ScriptId,
     kind::{CustomObject, Owned, Reconciler},
     time::UnixMillis,
 };
@@ -92,7 +92,7 @@ fn check(
     owner: CustomObjectId,
     project: ProjectId,
 ) -> Result<CustomObject> {
-    let (script_project, script_name): (ProjectId, String) =
+    let (script_project, script_name): (ProjectId, Name) =
         records::one_row(connection, SCRIPT, [script], |row| {
             Ok((row.get(0)?, row.get(1)?))
         })?;

@@ -5,7 +5,9 @@ use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_model::{
     Name, Validate,
-    admission::{DEFAULT_TIMEOUT_MS, Failure, Hook, HookSpec, Mode, Operation, PutHook, Target},
+    admission::{
+        DEFAULT_TIMEOUT_MS, Failure, Hook, HookSpec, Mode, Operation, PutHookRequest, Target,
+    },
     api::route,
     time::UnixMillis,
 };
@@ -31,7 +33,7 @@ pub(crate) enum Command {
             required_unless_present = "url",
             help = "A script of this project, served by one of its script hosts"
         )]
-        script: Option<String>,
+        script: Option<Name>,
 
         #[arg(long, help = "An HTTPS endpoint that receives a POST for each request")]
         url: Option<String>,
@@ -91,7 +93,9 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 failure,
             };
             spec.validate()?;
-            let hook: Hook = client.post(&route::hook(&name), &PutHook { spec }).await?;
+            let hook: Hook = client
+                .post(&route::hook(&name), &PutHookRequest { spec })
+                .await?;
             output.describe(&hook)?;
         }
         Command::Ls => {

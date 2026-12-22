@@ -422,7 +422,7 @@ pub(crate) fn purpose(
         };
         return Ok(Some(Purpose {
             kind,
-            name: workload.name.clone(),
+            name: workload.name.to_string(),
             class,
         }));
     }

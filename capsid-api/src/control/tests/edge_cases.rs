@@ -52,7 +52,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     // A key opens only routes of its own project.
     let foreign = dispatch(
         CreateKey {
-            request: edge::CreateKey {
+            request: edge::CreateKeyRequest {
                 request_id: RequestId::new(),
                 name: "theirs".parse()?,
                 grant: KeyGrant {

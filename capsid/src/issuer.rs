@@ -4,11 +4,11 @@ use capsid_client::Client;
 use capsid_core::millis;
 use capsid_error::Result;
 use capsid_model::{
-    Name, Validate,
+    Name, SecretName, Validate,
     api::route,
     issuer::{
-        DEFAULT_LEASE_MS, DEFAULT_MAX_LIVE, Issuer, IssuerInspection, IssuerSpec, PostgresIssuer,
-        PutIssuer,
+        DEFAULT_LEASE_MS, DEFAULT_MAX_LIVE, Issuer, IssuerInspection, IssuerKind, IssuerSpec,
+        PutIssuerRequest,
     },
 };
 use clap::Subcommand;
@@ -30,7 +30,7 @@ pub(crate) enum Command {
             long,
             help = "A secret whose value is postgres://USER:PASSWORD@HOST:PORT/DATABASE for a role with CREATEROLE"
         )]
-        admin_secret: String,
+        admin_secret: SecretName,
 
         #[arg(
             long = "role",
@@ -76,16 +76,17 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             max_live,
             guest_address,
         } => {
-            let spec = IssuerSpec::Postgres(PostgresIssuer {
+            let spec = IssuerSpec {
+                kind: IssuerKind::Postgres,
                 admin_secret,
                 roles,
                 lease_ms: lease.map_or(DEFAULT_LEASE_MS, millis),
                 max_live,
                 guest_address,
-            });
+            };
             spec.validate()?;
             let issuer: Issuer = client
-                .post(&route::issuer(&name), &PutIssuer { spec })
+                .post(&route::issuer(&name), &PutIssuerRequest { spec })
                 .await?;
             output.describe(&issuer)?;
         }
@@ -98,9 +99,9 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                     format_args!(
                         "{}\t{}\t{}\t{}",
                         issuer.name,
-                        issuer.spec.kind(),
-                        issuer.spec.admin_secret(),
-                        issuer.spec.lease_ms()
+                        issuer.spec.kind,
+                        issuer.spec.admin_secret,
+                        issuer.spec.lease_ms
                     ),
                 );
             }

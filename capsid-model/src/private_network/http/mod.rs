@@ -66,13 +66,13 @@ pub struct Identity {
     pub instance: Name,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workload: Option<String>,
+    pub workload: Option<Name>,
 }
 
 impl Identity {
     pub fn is(&self, caller: &Caller) -> bool {
         match caller {
-            Caller::Workload(name) => self.workload.as_deref() == Some(name.as_str()),
+            Caller::Workload(name) => self.workload.as_ref() == Some(name),
             Caller::Instance(name) => *name == self.instance,
         }
     }

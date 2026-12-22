@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    InstanceSpec, NodeId, ProjectId, RequestId, Valid, VolumeMount, WorkloadId,
+    InstanceSpec, Name, NodeId, ProjectId, RequestId, Valid, VolumeMount, WorkloadId,
     time::UnixMillis,
     volume::{Owner, State as VolumeState, Volume},
     workload::{State, Template, Workload},
@@ -66,7 +66,7 @@ pub(crate) fn check_names(
     replicas: u16,
 ) -> Result<()> {
     for ordinal in 0..replicas {
-        for (owner, claim) in template.claims(ordinal)? {
+        for (owner, claim) in template.claims(ordinal) {
             let Some(volume) = claimed(connection, project, &owner)? else {
                 continue;
             };
@@ -92,7 +92,7 @@ pub(crate) fn check_names(
 pub(crate) fn owned(
     connection: &Connection,
     project: ProjectId,
-    workload: &str,
+    workload: &Name,
 ) -> Result<Vec<Volume>> {
     records::list(connection, OWNED, params![project, workload])
 }
@@ -127,7 +127,7 @@ impl ControllerStore {
         let mut mounts = Vec::new();
         let mut existing = Vec::new();
         let mut missing = false;
-        for (owner, claim) in template.claims(ordinal)? {
+        for (owner, claim) in template.claims(ordinal) {
             let Some(volume) = claimed(&self.connection, workload.project, &owner)? else {
                 missing = true;
                 continue;
@@ -184,7 +184,7 @@ impl ControllerStore {
     ) -> Result<()> {
         let workload = find(&self.connection, workload)?;
         self.in_scope(Scope::Project(workload.project), |store| {
-            for (owner, claim) in template.claims(ordinal)? {
+            for (owner, claim) in template.claims(ordinal) {
                 if claimed(&store.connection, workload.project, &owner)?.is_some() {
                     continue;
                 }

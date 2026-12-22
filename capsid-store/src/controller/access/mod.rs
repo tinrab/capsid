@@ -615,7 +615,7 @@ impl ControllerStore {
                         id: kind.id.to_string(),
                     },
                     project: Some(self.project()),
-                    name: kind.name,
+                    name: kind.name.to_string(),
                 })
             }
             (ObjectKind::Object, Some(name)) => {

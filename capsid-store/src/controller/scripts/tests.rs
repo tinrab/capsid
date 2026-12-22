@@ -476,7 +476,7 @@ fn test_a_project_has_a_script_host_from_its_first_script_to_its_last() -> Resul
     );
     assert!(
         store
-            .deploy_workload(RequestId::new(), Valid::create(settings.workload())?, now)
+            .deploy_workload(RequestId::new(), Valid::create(settings.workload()?)?, now)
             .is_err()
     );
 

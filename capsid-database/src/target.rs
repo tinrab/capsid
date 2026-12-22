@@ -3,7 +3,7 @@ use std::{fmt, str::FromStr};
 use capsid_model::{
     ApiKeyId, AuthorityId, BackupId, BucketId, CallId, CheckpointId, DatasetId, DurableClassId,
     FaultId, FunctionId, HookId, InstanceId, IssuerId, JobGroupId, JobRunId, KindId, KmsKeyId,
-    LedgerId, NetworkId, OidcId, PoolId, ProjectId, RequestId, RevisionId, RouteId, ScriptId,
+    LedgerId, Name, NetworkId, OidcId, PoolId, ProjectId, RequestId, RevisionId, RouteId, ScriptId,
     SharedAddressId, TokenId, VolumeId, WorkloadId, WorkspaceId,
 };
 
@@ -68,6 +68,12 @@ macro_rules! target {
         impl From<&str> for Target<$id> {
             fn from(target: &str) -> Self {
                 Self::parse(target)
+            }
+        }
+
+        impl From<&Name> for Target<$id> {
+            fn from(target: &Name) -> Self {
+                Self::Name(target.to_string())
             }
         }
 

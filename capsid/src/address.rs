@@ -10,7 +10,7 @@ use capsid_model::{
     Name, NodeId, Validate as _,
     api::route,
     edge::addresses::{
-        AddressInspection, AddressStatus, BgpPassword, PutAddress, SharedAddress, Sharing,
+        AddressInspection, AddressStatus, BgpPassword, PutAddressRequest, SharedAddress, Sharing,
     },
     time::UnixMillis,
 };
@@ -61,7 +61,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             file,
             password_file,
         } => {
-            let wanted = PutAddress {
+            let wanted = PutAddressRequest {
                 spec: read_definition(&file)?,
                 password: password_file
                     .map(|path| -> Result<_> { Ok(BgpPassword::create(read_secret(&path)?)?) })

@@ -406,7 +406,7 @@ pub struct Route {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-pub struct PutRoute {
+pub struct PutRouteRequest {
     pub spec: RouteSpec,
 }
 
@@ -473,7 +473,7 @@ impl Validate for KeyGrant {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct CreateKey {
+pub struct CreateKeyRequest {
     pub request_id: RequestId,
 
     pub name: Name,

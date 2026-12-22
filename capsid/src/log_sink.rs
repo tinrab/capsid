@@ -5,7 +5,7 @@ use capsid_error::Result;
 use capsid_model::{
     Validate as _,
     api::route,
-    logs::{SetSink, Sink, SinkStatus},
+    logs::{SetSinkRequest, Sink, SinkStatus},
 };
 use clap::Subcommand;
 
@@ -43,13 +43,13 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 })?,
             };
             sink.validate()?;
-            let request = SetSink { sink: Some(sink) };
+            let request = SetSinkRequest { sink: Some(sink) };
             client.post(route::LOG_SINK, &request).await?
         }
         Command::Show => client.get(route::LOG_SINK).await?,
         Command::Rm => {
             client
-                .post(route::LOG_SINK, &SetSink { sink: None })
+                .post(route::LOG_SINK, &SetSinkRequest { sink: None })
                 .await?
         }
     };

@@ -630,7 +630,7 @@ fn test_admission_limit_counts_live_declarations_and_does_not_bind_rejected_requ
     let mut store = testing::store()?;
     for index in 0..MAX_WORKLOADS {
         let mut input = spec()?;
-        input.template.name = format!("service-{index}");
+        input.template.name = valid_name(format!("service-{index}"));
         store.deploy_workload(RequestId::new(), Valid::create(input)?, UnixMillis::now())?;
     }
     let request = RequestId::new();
@@ -735,7 +735,7 @@ fn test_a_new_secret_revision_rolls_the_services_that_restart_on_it() -> Result 
         UnixMillis::now(),
     )?;
     let mut quiet = spec()?;
-    quiet.template.name = "quiet".into();
+    quiet.template.name = valid_name("quiet");
     quiet
         .template
         .launch
@@ -1050,7 +1050,7 @@ fn test_pages_hold_each_workload_of_a_project_once() -> Result {
     let mut store = testing::store()?;
     for index in 0..COUNT {
         let mut input = spec()?;
-        input.template.name = format!("service-{index}");
+        input.template.name = valid_name(format!("service-{index}"));
         store.deploy_workload(RequestId::new(), Valid::create(input)?, UnixMillis::now())?;
     }
 

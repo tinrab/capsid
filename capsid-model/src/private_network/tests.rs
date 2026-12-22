@@ -1,7 +1,7 @@
 use capsid_core::testing::Result;
 
 use super::*;
-use crate::{Resources, RunSpec};
+use crate::{Resources, RunSpec, testing::valid_name};
 
 #[test]
 fn test_rejects_ambiguous_names_ports_and_duplicates() -> Result {
@@ -195,7 +195,7 @@ fn test_callers_name_a_workload_or_an_instance_of_a_providing_attachment() -> Re
     };
     let web = Identity {
         instance: "web-1".parse()?,
-        workload: Some("web".into()),
+        workload: Some(valid_name("web")),
     };
     assert!(attachment.admits(&tools));
     assert!(!attachment.admits(&web));
