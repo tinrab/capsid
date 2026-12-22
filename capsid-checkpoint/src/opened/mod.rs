@@ -163,8 +163,8 @@ pub fn link(copy: &Path, vm: &Path, disk: &Path, mode: RuntimeMode) -> Result<()
     )
 }
 
-// Clones a captured disk to `disk`, grown to `bytes` if given, so that a crash
-// leaves the whole clone or none.
+// Clones a captured disk to `disk`, so that a crash leaves the whole clone or
+// none. With `bytes`, a source of another size fails.
 pub fn clone_disk(source: &Path, disk: &Path, bytes: Option<u64>, nobody: bool) -> Result<()> {
     let staging = Scratch::new(disk.with_extension("clone.tmp"));
     fs::remove_file(staging.path()).ignore_not_found()?;
