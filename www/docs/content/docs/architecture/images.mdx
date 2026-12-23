@@ -1,11 +1,11 @@
 ---
 title: Images
-description: How Capsid turns an OCI image into a disk a VM can boot, why that happens inside a VM, what it caches, how capsid commit works, and how capsid build runs BuildKit in a sandbox.
+description: How Capsid turns an OCI image into a disk that a VM boots from, what it caches, and how commit and build work.
 ---
 
-A container image is a stack of archives.
-A VM needs a disk.
-This page is about getting from one to the other.
+A container image is a stack of archives, and a VM boots from a disk.
+Capsid downloads the archives once, converts them to a disk inside a VM made for that, and keeps the disk in a cache.
+Every VM of the image shares that disk and writes its changes to a private one.
 
 ## From registry to disk
 
@@ -17,128 +17,162 @@ flowchart LR
   disk --> cache[("Cache")]
 ```
 
-First, the daemon resolves the name you gave, such as `alpine:3.22`, to a digest.
-A tag can point to something else tomorrow, but a digest is the hash of the content, so from here on everyone means the same image.
-
-Then it downloads the layers, checks each one against its hash, and packs them into one archive.
-
-Next comes a **builder VM**.
-It gets three extra disks: the archive, read-only, some scratch space, and an empty output disk.
-It has no network.
-A small program inside, `capsid-builder`, unpacks the layers on top of each other and writes the result to the output disk as an ext4 filesystem.
-
-When the builder has shut down, the daemon checks its report, trims the disk to the size it needs, and puts it in the cache.
+1. The daemon resolves the name you gave, such as `alpine:3.22`, to a digest, the hash of the image's content.
+   A tag can point to another image tomorrow, so every later step uses the digest.
+2. It downloads the layers, checks each one against its hash, and packs them into one archive.
+3. It starts a **builder VM** without a network and with three extra disks: the archive, read-only, some scratch space, and an empty output disk.
+   A program in the VM unpacks the layers on top of each other and writes the result to the output disk as an ext4 filesystem.
+4. When the builder has shut down, the daemon checks its report, trims the disk to the size it needs, and puts it in the cache.
 
 A daemon runs two builders at a time.
-`--builder-concurrency` changes that, up to four.
+`--builder-concurrency` raises that to up to four.
 
-## Why use a VM for this
+## Why the builder is a VM
 
-Anyone can publish an image, and images are complicated.
-They hold symlinks, device files, odd permissions, and compressed data that can grow to any size.
-Programs that unpack them have had their share of security bugs.
+Anyone can publish an image, and an image can hold symlinks, device files, unusual permissions, and compressed data that expands to any size.
+Programs that unpack such archives have had many security bugs.
 
-Capsid never unpacks a VM's image on the host, and it never mounts the finished disk there either.
-A hostile image can attack the builder VM, which holds nothing worth stealing and is gone a moment later.
+Capsid never unpacks a VM's image on the host, and it never mounts the finished disk there.
+A hostile image can attack the builder VM, which holds no secrets and is removed when the conversion ends.
 
-Docker images and the host runtime are different.
-Docker gets the archive and unpacks it itself, and the host runtime unpacks the image as an ordinary user inside a user namespace.
+The other runtimes have no builder VM.
+For them, the daemon only checks the archive and stores it:
+
+| Runtime  | Who unpacks the archive                                                                                                               |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `docker` | Docker, on each worker.                                                                                                               |
+| `gvisor` | The worker, once for each image, in a process that can reach only the new directory. All its sandboxes of the image share the result. |
+| `host`   | The worker, for each instance, as an ordinary user in a user namespace.                                                               |
 
 ## What's in a prepared image
 
-A VM boots from three things: a kernel, a small disk with the guest agent, and the disk with your image's files.
-A prepared image names all three by hash, together with the image's default command, environment, and user.
+A VM boots from a kernel, a small disk with the guest agent, and the disk with your image's files.
+A **prepared image** names all three by hash, with the image's default command, environment, and user.
 
-The kernel and the agent disk always come from the host's guest assets: the builder puts them in, and nothing else can make a prepared image.
-Before a VM boots, its worker checks that both are the ones in its own guest assets, or in those of a release it had before with the same guest protocol, and refuses the image otherwise.
-A worker keeps that list in `guest-bundles.json` in its state directory.
-So an image keeps its old kernel and agent after an upgrade; pull or import it again to prepare it with the new ones.
+The kernel and the agent's disk come from the host's guest assets, and nothing but the builder can make a prepared image.
+Before a VM boots, its worker checks that both belong to its own guest assets, or to those of an earlier release with the same guest protocol.
+It refuses the image otherwise.
+A worker keeps the list of these assets in `guest-bundles.json` in its state directory.
 
-A prepared image's ID is the hash of what it names, and the builder writes the same disk from the same image every time.
-It sorts the files, gives the filesystem an ID and hash seed derived from the image's digest, and keeps each file's modification time, using it for the other two times as well, so the time of the conversion never reaches the disk.
-So the same image converted with the same guest assets gets the same ID on any host, and a worker, a pool, or a snapshot that names that ID finds the same files after the cache was pruned and the image prepared again.
+An image therefore keeps its kernel and agent after an upgrade of Capsid.
+To prepare it with the newer ones, pull or import it again.
 
-The image's disk is read-only and shared by every VM that uses it.
-Each VM gets a private disk for its own changes, and the guest lays one over the other.
-So a hundred VMs from the same image store it once.
+The ID of a prepared image is the hash of what it names, and the builder writes the same disk from the same image every time.
+To do that, it sorts the files, derives the filesystem's ID from the image's digest, and writes no time of its own to the disk.
+The same image converted with the same guest assets has the same ID on every host.
+A worker, a pool, or a snapshot that names the ID finds the same files even if the cache was pruned and the image prepared again.
+
+The image's disk is read-only, and every VM of the image uses it.
+Each VM has a private disk for its changes, and the guest lays one over the other.
+A hundred VMs of one image store its files once.
 
 ## The cache
 
 Everything in the cache is named by the hash of its content.
-If two images share a file, such as the kernel, it's stored once.
-A VM's start checks its kernel and disks against their hashes; a file that passed keeps a note of it in an extended attribute, with its size and modification time, and later starts skip the hash while those are unchanged.
+A file that two images share, such as the kernel, is stored once.
 
-Capsid also remembers conversions: this image, with this version of the guest tools, became that disk.
-When a second tag points to an image you've already converted, the builder stops as soon as it has worked out which image it is.
+Before a VM starts, the worker checks the kernel and the disks against their hashes.
+A file that passed gets a note in an extended attribute with its size and modification time.
+Later starts skip the hash while both are unchanged.
 
-Nothing is deleted behind your back.
-`capsid image prune` removes what nothing uses and no name points to, and `--all` also removes named images that nothing uses.
-A pull, an import, or a prune can be asked for again under its request ID until a day after it ended; then its record goes, and so does a preparation that failed or was pruned and that no name points to.
-Images that belong to an instance, a workload, a pool, or a durable class always stay.
+Capsid also remembers which disk an image became with which guest assets.
+If a second tag points to an image that is already converted, the builder stops as soon as it knows which image it is.
+
+A controller removes no image unless you ask it to.
+`capsid image prune` removes the images that nothing uses and no name points to, and `--all` also removes named images that nothing uses.
+Images that belong to an instance, a workload, a pool, a function, or a durable class always stay.
+
+You can ask for the result of a pull, an import, or a prune under its request ID until a day after it ended.
+Then Capsid removes the record, and with it a preparation that failed or was pruned.
 
 ## In a cluster
 
-Controllers copy prepared images to each other, and their names are in the replicated store, so a new leader can run the same images by the same names.
-An import or pull that was still running when the leader died has to be started again.
-A worker fetches the ones it needs from a controller, in pieces, and checks the hashes itself.
-While it does, `capsid inspect` says that the worker is fetching the image.
+Controllers copy prepared images to each other, and the names of images are in the replicated database.
+A controller that becomes the leader can run the same images by the same names.
+A pull or an import that was running when the leader failed has to be started again.
 
-Cached images may take half of the filesystem, or what you set with `--image-storage`, such as `--image-storage 500GiB`.
-A worker that needs room removes the images that no instance on it uses, starting with the one that was unused for the longest.
-A controller keeps its images until you run `capsid image prune`.
+A worker fetches the images it needs from a controller in pieces, and checks the hashes itself.
+Meanwhile, `capsid inspect` says that the worker is fetching the image.
 The scheduler counts the disk that an image still needs on a worker.
+
+The cache may use half of the filesystem, and at least 8 GiB.
+`--image-storage` sets another limit, such as `--image-storage 500GiB`.
+When a worker on a host without a controller needs room, it removes images that no instance on it uses, the longest unused first.
+A worker on a controller's host shares the controller's cache and removes nothing.
 
 ## How commit works
 
 `capsid commit` saves a sandbox's changes as a new image.
 
-Your changes are all in the instance's writable files, since the image's files are read-only.
-The guest agent pauses the sandbox's processes, reads those files, and sends the changes to the host as one more layer.
+The image's files are read-only, so all changes are on the instance's private disk.
+The guest agent pauses the sandbox's processes, reads the changed files, and sends them to the host as one layer.
 The daemon adds the layer to the original image's archive and prepares the result like any other image.
 
-That's why commit needs the original archive, and asks you to pull or import the base image again if the archive has been pruned.
-The other controllers keep copies of the archives of named images, so commit also works after another controller takes over.
+Commit needs the original archive.
+If it was pruned, Capsid asks you to pull or import the base image again.
+The other controllers keep copies of the archives of named images, so commit also works after another controller has become the leader.
 
 ## Packages from nixpkgs
 
-`capsid dev build` adds the store paths of a [development environment](/docs/concepts/development-environments)'s packages to its base image as one layer.
-The CLI fetches each path's compressed archive from the binary cache that signed it, checks that it decompresses to the signed `NarHash` and `NarSize` (a cache may serve other bytes than the unsigned `FileHash` names), and stores it in the project's `nix-store` dataset under that `NarHash`, so a path is fetched once per project and the projects below.
-The controller then reads the archives from that dataset, decompresses them, and writes their entries as a tar layer under `nix/store`, checking each archive's `NarHash` and `NarSize` against the lock; `capsid-nix` reads the Nix archive format from its specification, without Nix.
-Nothing of an archive is written to the host as a tree, and the result is imported like a commit.
+`capsid dev build` adds the packages of a [development environment](/docs/concepts/development-environments) to its base image as one layer.
+
+1. The CLI fetches the compressed archive of each package from the binary cache that signed it.
+   It checks that the archive decompresses to the hash and size that were signed.
+2. It stores the archives in the project's `nix-store` dataset, which the projects below can read too.
+   The next build fetches only the archives that the newest version of the dataset lacks.
+3. The controller reads the archives from the dataset, checks each against the hash and size in `capsid.lock`, and writes their files as a layer under `/nix/store`.
+
+The controller needs no Nix for this, and it never writes the files of an archive to the host's filesystem.
+The result is imported like the result of a commit.
 
 ## How build works
 
-`capsid build` runs from the CLI, through the same calls as `run`, `exec`, `cp`, and `image import`.
-The guest assets carry a second image besides the script host's: BuildKit, runc, CA certificates, BusyBox, and `capsid-build`, a wrapper that starts `buildkitd`, runs one `buildctl build`, and stops it.
-The first build in a project imports that image as `capsid-buildkit`, and a build after the host's guest assets change points the name at the new image.
-`capsid-buildkit` and `capsid-isolate` are reserved: an import or a commit can't take either name.
+`capsid build` runs BuildKit in a sandbox.
+It's a program of the CLI that uses the same requests as `capsid run`, `capsid exec`, `capsid cp`, and `capsid image import`.
 
-The CLI imports the context folder as a bundle, starts a Firecracker sandbox of `capsid-buildkit` with the bundle at `/context`, and runs `capsid-build` in it through exec, so BuildKit's output streams back as the build goes.
-BuildKit writes the result as an OCI archive to `/out/image.tar`; the CLI copies it out, imports it like any other archive, and stops the sandbox, which removes itself.
-Each step of the Dockerfile runs in a runc container inside the VM, and BuildKit copies layers rather than stacking overlays, since the VM's root is an overlay already.
+1. The CLI imports the context folder as a bundle.
+2. It starts a Firecracker sandbox of the build image, with the bundle at `/context`.
+3. It runs the build in the sandbox through exec, so BuildKit's output reaches your terminal as it's written.
+4. BuildKit writes the result as an OCI archive, and the CLI copies it out and imports it.
+5. The CLI stops the sandbox, which removes itself.
+
+The build image is part of the guest assets, and holds BuildKit, runc, BusyBox, and CA certificates.
+The first build in a project imports it under the name `capsid-buildkit`.
+A build after an upgrade of the guest assets points the name at the new image.
+You can't give an image of your own the name `capsid-buildkit` or `capsid-isolate`.
+
+Each step of the Dockerfile runs in a runc container inside the VM.
+BuildKit copies layers there and doesn't stack overlays, because the VM's root is an overlay already.
 
 ## Limits
 
-An image can have up to 128 layers, compressed with gzip, zstd, or not at all.
-How large it can be depends on the runtime:
+Capsid takes images for `linux/amd64`.
+An image can have up to 128 layers, compressed with gzip or zstd, or not compressed.
+Its largest size depends on the runtime:
 
 | Runtime                    | Layers as downloaded | Unpacked | Files     |
 | -------------------------- | -------------------- | -------- | --------- |
 | `firecracker`              | 4 GiB                | 8 GiB    | 500,000   |
 | `gvisor`, `docker`, `host` | 64 GiB               | 64 GiB   | 4,000,000 |
 
-A pull has no time limit of its own.
-It fails when the registry sends nothing for 10 seconds, three times in a row, or is slower than 256 KiB a second.
-A pull or a copy to a worker that breaks off goes on where it stopped, for up to a day.
+## If a pull breaks off
 
-Capsid takes `linux/amd64` images.
+A pull has no time limit.
+It fails when the registry sends nothing for 10 seconds, three times in a row, or sends less than 256 KiB a second.
+
+What was downloaded stays for a day.
+If you pull the same image again within that time, the pull continues from where it stopped, and so does a copy to a worker.
 
 ## Where the code is
 
-| Crate                | What it holds                     |
-| -------------------- | --------------------------------- |
-| `capsid-registry`    | Talking to registries             |
-| `capsid-image`       | Reading and checking OCI images   |
-| `capsid-preparation` | Pulls, builder VMs, and pruning   |
-| `capsid-builder`     | The program inside the builder VM |
-| `capsid-artifact`    | The cache                         |
+| Crate                  | What it holds                                          |
+| ---------------------- | ------------------------------------------------------ |
+| `capsid-registry`      | Talking to registries                                  |
+| `capsid-image`         | Reading and checking OCI images                        |
+| `capsid-preparation`   | Pulls, builder VMs, and pruning                        |
+| `capsid-builder`       | The program in the builder VM                          |
+| `capsid-artifact`      | The cache                                              |
+| `capsid-image-catalog` | The records of images, pulls, and prunes               |
+| `capsid-nix`           | Reading Nix archives, written from their specification |
+| `capsid-runtime`       | Unpacking for gVisor and the host runtime, in `host`   |
+| `capsid`               | `capsid build`, and the packages of `capsid dev build` |
