@@ -65,7 +65,8 @@ None of them sees what another one does.
 
 ## Go back
 
-Stop the sandbox, and continue it from the checkpoint:
+Stop the sandbox, and continue it from the checkpoint.
+Its files and its volumes go back too, so what it wrote since then is lost:
 
 ```sh
 capsid stop tally
@@ -73,7 +74,7 @@ capsid restore tally-ready
 capsid exec tally -- cat /root/n
 ```
 
-The counter is back at the checkpoint's number, and so are the files.
+The counter is back at the checkpoint's number.
 You can restore the same checkpoint as often as you like.
 
 ## Copy a sandbox with a volume
@@ -90,7 +91,6 @@ capsid checkpoint fork writer-ready --name writer-copy
 
 `writer-copy` mounts a new volume, `writer-copy-drafts`, which starts as `drafts` was at the checkpoint.
 What `writer-copy` writes stays in its own volume, which is also still there after you remove `writer-copy`.
-A restore of `writer` puts `drafts` back as it was at the checkpoint.
 
 The checkpoint takes the volumes' size on disk too.
 On XFS or Btrfs, the copies share their blocks until one side writes.
@@ -99,7 +99,7 @@ On ext4, each is a full copy, and the sandbox stays paused while it's made.
 ## Copy a sandbox on a private network
 
 A fork of a sandbox on a [private network](/docs/guides/connect-services) joins the same network and can call the services the original could.
-It provides none of them, so callers keep reaching the original and not a copy with data of its own.
+It provides none of them, so callers keep reaching the original.
 
 To run a fork in the original's place, give it a network made like the original's, here `app`:
 
@@ -158,8 +158,12 @@ capsid deploy pages-copies.toml
 ```
 
 Every new replica of `pages-copies` continues from the checkpoint.
-The service has to run what the checkpoint ran, with the same image, command, environment, resources, and secrets, or the deploy fails with the first field that differs.
-[Manifest](/docs/reference/manifest) has the rules for volumes and restarts.
+
+- The service has to run what the checkpoint ran, with the same image, command, environment, resources, and secrets, or the deploy fails with the first field that differs.
+- Its [`[volumes]`](/docs/reference/manifest) have to be the checkpoint's, at the same paths and sizes. Each replica gets copies of them, under its own names.
+- Only a replica's first start uses the seed. A restart, or a replica that already has its volumes, boots as usual, so a seed never rolls data back.
+- The memory still holds the variables of the source, such as its `CAPSID_REPLICA_ORDINAL`.
+- Once you remove the checkpoint, new replicas boot.
 
 ## Share with projects below
 
