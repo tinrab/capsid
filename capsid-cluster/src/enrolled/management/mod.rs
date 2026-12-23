@@ -24,7 +24,9 @@ use tokio_util::sync::CancellationToken;
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(35);
+
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 // What wakes the worker thread before its next pass is due.

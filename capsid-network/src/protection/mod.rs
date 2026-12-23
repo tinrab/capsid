@@ -22,7 +22,9 @@ use crate::{
 };
 
 const MAX_ADDRESSES: usize = 1024;
+
 const MAX_TABLE_ELEMENTS: usize = 4096;
+
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Serialize, Deserialize)]

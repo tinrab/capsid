@@ -31,6 +31,7 @@ use crate::{
 };
 
 const PROXY_STOP_TIMEOUT: Duration = Duration::from_secs(5);
+
 const GUEST_LINK: &str = "guest0";
 
 // The container end of a veth, which waits in the attempt namespace until the

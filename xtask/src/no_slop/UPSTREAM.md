@@ -80,5 +80,6 @@ Local deviations to keep:
     - `no-unchecked-exists` (`rules/unchecked_exists.rs`) rejects `exists()` without arguments, outside tests.
     - `no-long-inline-tests` (`rules/long_inline_tests.rs`) rejects an inline test module over 120 lines.
     - `require-field-spacing` (`rules/readable_spacing.rs`) asks for a blank line between the fields of a struct, and has a fix.
+- `require-readable-spacing` also asks for a blank line between constants, which upstream lets stand together.
 - `no-log-and-return` also recognizes `capsid_core::diagnostic::error!` and `warning!`, the workspace's only logging.
 - Upstream's `no-dense-statement-runs` is removed: it found 974 runs, had no fix, and was off from the start.

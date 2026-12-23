@@ -38,6 +38,7 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 // Between reports of private calls: at least, while they change, and at most.
 const CALLS_INTERVAL: Duration = Duration::from_millis(250);
+
 const CALLS_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
 
 // Requests through routes are counted this late.

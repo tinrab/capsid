@@ -21,13 +21,21 @@ use crate::{
 };
 
 const MAX_LOOKUPS: usize = 8;
+
 const MAX_ADDRESSES: usize = 16;
+
 const DNS_TIMEOUT: Duration = Duration::from_secs(3);
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+
 const ADDRESS_TIMEOUT: Duration = Duration::from_secs(1);
+
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
+
 const CACHE_SIZE: u64 = 64;
+
 const MAX_POSITIVE_TTL: Duration = Duration::from_secs(30);
+
 const MAX_NEGATIVE_TTL: Duration = Duration::from_secs(5);
 
 // Addresses protected now, read again before every screen and connection because they change

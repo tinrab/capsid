@@ -52,11 +52,14 @@ pub use value::Value;
 use crate::error::{Error, Result};
 
 const HEADER: &[u8; 8] = b"CAPSIDK1";
+
 const NONCE_BYTES: usize = 12;
+
 pub(crate) const TAG_BYTES: usize = 16;
 
 // What `SealingKey::seal` adds to its plaintext.
 pub(crate) const ENVELOPE_OVERHEAD: usize = HEADER.len() + NONCE_BYTES + TAG_BYTES;
+
 pub(crate) const KEY_BYTES: usize = 32;
 
 // The key of dm-crypt's AES-XTS with AES-256: two keys of 256 bits.

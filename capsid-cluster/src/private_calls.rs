@@ -15,6 +15,7 @@ use crate::{edge::Share, private_services::RouteTable};
 
 // For one service or sandbox, and for all of them.
 const MAX_WAITING: u32 = 32;
+
 const MAX_WAITING_TOTAL: u32 = 256;
 
 // The private calls that this worker carries, shared by the gateway of its

@@ -14,7 +14,9 @@ use serde::Serialize;
 use tokio::task;
 
 const ENABLED: bool = cfg!(feature = "fault-injection");
+
 const HOLD_INTERVAL: Duration = Duration::from_millis(10);
+
 const FAST_RESTART_DELAY: Duration = Duration::from_millis(10);
 
 const MAX_SELECTION_BYTES: u64 = 32;

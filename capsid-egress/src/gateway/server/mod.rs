@@ -58,14 +58,23 @@ use crate::{
 };
 
 const MAX_CONNECTIONS: usize = 64;
+
 const MAX_HEADERS: usize = 64;
+
 const MAX_BUFFER_BYTES: usize = bytes_usize(32 * KIB);
+
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(5);
+
 const FIRST_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
+
 const MAX_MONITOR_DELAY: Duration = Duration::from_secs(30);
+
 const RENEW_MARGIN: Duration = Duration::from_secs(1);
+
 const TUNNEL_DRAIN_GRACE: Duration = Duration::from_secs(1);
+
 const ERROR_HEADER: &str = "x-capsid-egress-error";
 
 struct Upstreams {

@@ -8,16 +8,25 @@ use serde::Deserialize;
 // The table and set names that `rules/node.nft` and `rules/protection.nft`
 // declare; ownership checks and slot selection look them up by these names.
 pub(crate) const TABLE_PREFIX: &str = "capsid_";
+
 pub(crate) const LEASE_SET: &str = "lease4";
+
 pub(crate) const PROTECTED_SET: &str = "protected4";
 
 const EGRESS: &str = include_str!("../rules/egress.nft");
+
 const EGRESS_PROTECTED: &str = include_str!("../rules/egress-protected.nft");
+
 const EGRESS_PROXY: &str = include_str!("../rules/egress-proxy.nft");
+
 const EGRESS_SERVICES: &str = include_str!("../rules/egress-services.nft");
+
 const PRIVATE: &str = include_str!("../rules/private.nft");
+
 const PRIVATE_PROXY: &str = include_str!("../rules/private-proxy.nft");
+
 const NODE: &str = include_str!("../rules/node.nft");
+
 const PROTECTION: &str = include_str!("../rules/protection.nft");
 
 static BUDGET: LazyLock<serde_json::Result<Budget>> =

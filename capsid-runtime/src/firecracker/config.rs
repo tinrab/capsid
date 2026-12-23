@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::Result;
 
 const GUEST_CID: u32 = 3;
+
 const KERNEL_ARGUMENTS: &str = "console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/init";
 
 #[derive(Serialize)]

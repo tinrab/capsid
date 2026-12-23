@@ -7,6 +7,7 @@ use capsid_model::RuntimeMode;
 use crate::Uplink;
 
 const CAP_NET_ADMIN: u32 = 12;
+
 const CAP_SYS_ADMIN: u32 = 21;
 
 const TOOLS: [&str; 7] = [

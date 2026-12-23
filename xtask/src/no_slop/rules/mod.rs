@@ -159,7 +159,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         id: "require-readable-spacing",
         fixable: true,
-        description: "Separate sibling declarations with blank lines while preserving compact imports, modules, and constants.",
+        description: "Separate sibling declarations with blank lines while preserving compact imports and modules.",
         check: readable_spacing::check,
     },
     Rule {

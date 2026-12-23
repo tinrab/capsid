@@ -18,9 +18,13 @@ use capsid_task::{AttemptTask, Invocation};
 use crate::{command::THREAD_NAMESPACE, lease::LeaseRecord};
 
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(3);
+
 const PROXY_STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
+
 const CONNECT_PROBE_TIMEOUT: Duration = Duration::from_millis(20);
+
 const MAX_LOG_DETAIL: usize = 4096;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

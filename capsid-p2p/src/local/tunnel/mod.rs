@@ -15,8 +15,11 @@ use crate::{
 const CHUNK: usize = bytes_usize(16 * KIB);
 
 const DATA: u8 = 1;
+
 const FIN: u8 = 2;
+
 const COMPLETE: u8 = 3;
+
 const FAILED: u8 = 4;
 
 struct Packet {

@@ -1,7 +1,6 @@
-use proc_macro2::Span;
 use syn::{
-    Attribute, Block, Fields, File, ForeignItem, ImplItem, Item, ItemForeignMod, ItemImpl, ItemMod,
-    ItemStruct, ItemTrait, Stmt, TraitItem,
+    Attribute, Block, Fields, File, Item, ItemForeignMod, ItemImpl, ItemMod, ItemStruct, ItemTrait,
+    Stmt,
     spanned::Spanned,
     visit::{self, Visit},
 };
@@ -12,7 +11,6 @@ use crate::no_slop::{context::Context, diagnostic::Diagnostic, fix};
 enum Group {
     Imports,
     Modules,
-    Constants,
 }
 
 struct Check<'a> {
@@ -120,26 +118,17 @@ impl<'ast> Visit<'ast> for Check<'_> {
     }
 
     fn visit_item_impl(&mut self, item: &'ast ItemImpl) {
-        self.pairs(&item.items, |item| match item {
-            ImplItem::Const(item) => compact_group(item.span(), &item.attrs, Group::Constants),
-            _ => None,
-        });
+        self.pairs(&item.items, |_| None);
         visit::visit_item_impl(self, item);
     }
 
     fn visit_item_trait(&mut self, item: &'ast ItemTrait) {
-        self.pairs(&item.items, |item| match item {
-            TraitItem::Const(item) => compact_group(item.span(), &item.attrs, Group::Constants),
-            _ => None,
-        });
+        self.pairs(&item.items, |_| None);
         visit::visit_item_trait(self, item);
     }
 
     fn visit_item_foreign_mod(&mut self, item: &'ast ItemForeignMod) {
-        self.pairs(&item.items, |item| match item {
-            ForeignItem::Static(item) => compact_group(item.span(), &item.attrs, Group::Constants),
-            _ => None,
-        });
+        self.pairs(&item.items, |_| None);
         visit::visit_item_foreign_mod(self, item);
     }
 
@@ -208,32 +197,34 @@ pub(crate) fn check_fields(file: &File, context: &Context<'_>) -> Vec<Diagnostic
 
 fn item_group(item: &Item) -> Option<Group> {
     match item {
-        Item::Use(item) => compact_group(item.span(), &item.attrs, Group::Imports),
-        Item::ExternCrate(item) => compact_group(item.span(), &item.attrs, Group::Imports),
-        Item::Mod(item) if item.content.is_none() => {
-            compact_group(item.span(), &item.attrs, Group::Modules)
-        }
-        Item::Const(item) => compact_group(item.span(), &item.attrs, Group::Constants),
-        Item::Static(item) => compact_group(item.span(), &item.attrs, Group::Constants),
+        Item::Use(item) => compact_group(&item.attrs, Group::Imports),
+        Item::ExternCrate(item) => compact_group(&item.attrs, Group::Imports),
+        Item::Mod(item) if item.content.is_none() => compact_group(&item.attrs, Group::Modules),
         _ => None,
     }
 }
 
-fn compact_group(span: Span, attrs: &[Attribute], group: Group) -> Option<Group> {
-    if attrs.iter().any(|attr| attr.path().is_ident("doc")) {
-        return None;
-    }
-
-    if group == Group::Constants && span.start().line != span.end().line {
-        return None;
-    }
-    Some(group)
+fn compact_group(attrs: &[Attribute], group: Group) -> Option<Group> {
+    (!attrs.iter().any(|attr| attr.path().is_ident("doc"))).then_some(group)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::check_fields;
+    use super::{check, check_fields};
     use crate::no_slop::testing::findings;
+
+    #[test]
+    fn test_adjacent_constants_are_reported() {
+        let code = r"
+use std::fs;
+use std::io;
+const FIRST: u64 = 1;
+const SECOND: u64 = 2;
+
+const THIRD: u64 = 3;
+";
+        assert_eq!(findings(check, code).len(), 2);
+    }
 
     #[test]
     fn test_fields_without_a_blank_line_are_reported() {

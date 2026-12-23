@@ -18,7 +18,9 @@ use serde_json::{Value, json};
 // Where the SDKs read what they share with the model, relative to the
 // repository.
 const SCHEMA: &str = "sdk/typescript/sdk/schema/api.json";
+
 const TYPESCRIPT_CONSTANTS: &str = "sdk/typescript/sdk/src/generated/constants.ts";
+
 const PYTHON_CONSTANTS: &str = "sdk/python/capsid/constants.py";
 
 // Writes the JSON Schema of the API types that the TypeScript SDK uses and

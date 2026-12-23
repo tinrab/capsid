@@ -41,7 +41,7 @@ Where older code differs, change it to match when you touch it.
   A conversion wraps the other crate's error and unwraps only its `Io` variant.
   Stored state that is missing or does not parse is `corrupt`; `conflict` is for a real ownership or version mismatch.
   A type-erased error is classified by `capsid_core::category_of` or `io_category`, which find the `Failure` in its chain; an error crosses an `io::Result` boundary through `Failure::into_io` so its category survives.
-  No variant carries only a `&'static str` or a `String` message,; a message-only failure is a constructor call such as `Error::conflict("...")`, and a peer's reply of the wrong kind is `Error::unexpected_reply(who)`.
+  No variant carries only a `&'static str` or a `String` message; a message-only failure is a constructor call such as `Error::conflict("...")`, and a peer's reply of the wrong kind is `Error::unexpected_reply(who)`.
   A free function builds an error only when it takes arguments, or when several places fail the same way and it returns the crate's own error type; what one place calls is written there.
   Branch on an error with `is_not_found()`, `is_busy()`, or `category()`, not by matching another crate's variants, and turn an absent file or record into `None` with `capsid_core::IgnoreNotFound::ignore_not_found()`.
   `io::Error` is for I/O. Do not build `io::Error::other` for validation, conflicts, or missing records, do not carry a category in an `ErrorKind`, and do not `map_err(io::Error::other)` a typed error that already converts.

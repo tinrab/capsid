@@ -19,6 +19,7 @@ use crate::{
 pub(crate) const SLOTS: u16 = 16384;
 
 const LEASE_NETWORK: Ipv4Addr = Ipv4Addr::new(100, 127, 0, 0);
+
 pub(crate) const SUBNET_PREFIX: u8 = 30;
 
 pub(crate) fn address(slot: u16, suffix: u8) -> Ipv4Addr {

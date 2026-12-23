@@ -31,9 +31,13 @@ use crate::{
 pub const GRANT_TTL: Duration = Duration::from_secs(60);
 
 const DRAIN_GRACE: Duration = Duration::from_secs(3);
+
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
+
 const CLAIM_TTL: Duration = Duration::from_secs(10);
+
 const MANAGED_CLAIM_TTL: Duration = Duration::from_secs(45);
+
 const REAP_INTERVAL: Duration = Duration::from_millis(500);
 
 // A valid check may use the full control request budget after its polling delay.

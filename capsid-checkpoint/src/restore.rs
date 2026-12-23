@@ -44,7 +44,9 @@ use crate::{
 };
 
 pub const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
+
 const API_POLL_INTERVAL: Duration = Duration::from_millis(20);
+
 const BIND_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 // What the host mixes into a restored guest's random pool.

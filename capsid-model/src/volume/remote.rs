@@ -15,6 +15,7 @@ use crate::{
 // Tombstones remain in the catalogue. Refuse new allocations at the bound;
 // never silently forget an identity merely to reclaim a slot.
 pub const CAPACITY: u64 = 256;
+
 pub const MAX_BYTES: usize = bytes_usize(512 * KIB);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

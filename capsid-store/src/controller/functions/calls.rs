@@ -601,7 +601,9 @@ pub(crate) fn meter_calls(
 // Enough open calls to keep every sandbox busy.
 fn window(function: &Function, revision: &Revision) -> usize {
     const PER_SLOT: usize = 4;
+
     const LEAST: usize = 16;
+
     const MOST: usize = 1000;
     (PER_SLOT * usize::from(function.max_sandboxes) * usize::from(revision.spec.calls_per_sandbox))
         .clamp(LEAST, MOST)

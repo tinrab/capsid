@@ -12,7 +12,9 @@ use crate::{
 };
 
 const MAX_PROTECTED: usize = 1024;
+
 const MAX_INTERFACE_NAME: usize = 15;
+
 pub(crate) const UPLINK_LINK: &str = "uplink0";
 
 // Connects the new namespace to the node through a veth pair and installs the
