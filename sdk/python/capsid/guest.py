@@ -264,7 +264,7 @@ def broker(name: str, client: Client | None = None) -> str:
     for route in brokers(client):
         if route["name"] == name:
             return route["url"]
-    raise NotFound(f"no broker route named {name}")
+    raise NotFound(f"no broker route {name}")
 
 
 def events(

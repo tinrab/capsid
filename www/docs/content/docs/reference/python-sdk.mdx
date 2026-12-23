@@ -223,7 +223,7 @@ That needs a function without `reuse`.
 
 | Method                   | Does                                                                                                                                   |
 | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `get(timeout=None)`      | Waits for the value, or raises the exception. `TimeoutError` after `timeout` seconds                                                   |
+| `get(timeout=None)`      | Waits for the value, or raises the exception. `TimedOut` after `timeout` seconds                                                       |
 | `done()`                 | Whether it has ended                                                                                                                   |
 | `cancel()`               | Stops it                                                                                                                               |
 | `logs()`                 | What it has printed. Not from inside a sandbox                                                                                         |
@@ -251,7 +251,7 @@ def order(id):
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `capsid.step(name, fn, *args, **kw)` | Runs `fn` once for the call and records what it returns; a re-run returns that. If `fn` raises, nothing is recorded                               |
 | `capsid.sleep(seconds, name=None)`   | Ends the attempt and puts the call back until the time is over. A sleep without a name is numbered by its order among the call's sleeps           |
-| `capsid.receive(name, timeout=None)` | Returns the message `name`, or ends the attempt until it comes; raises `TimeoutError` once `timeout` seconds passed without it; `None` is 30 days |
+| `capsid.receive(name, timeout=None)` | Returns the message `name`, or ends the attempt until it comes; raises `TimedOut` once `timeout` seconds passed without it; `None` is 30 days     |
 
 The sleep's end and the wait's deadline are recorded the first time the call gets there, so a re-run doesn't start them again.
 A sleeping or waiting call keeps its retries: only errors and timeouts of attempts use them.
@@ -418,7 +418,7 @@ Relative paths start at the sandbox's `workdir`.
 | `chmod(path, mode)`                               | Sets the permission bits, such as `0o640`, following a symlink                          |
 | `list(path=".")`                                  | Returns a directory's entries in name order                                             |
 | `read(path, offset=0, length=None)`               | Returns the file's bytes, or a range of them                                            |
-| `write(path, data, append=False)`                 | Writes bytes or text, making the file or replacing what it held                         |
+| `write(path, data, append=False, mode=None)`      | Writes bytes or text, making the file with `mode` or replacing what it held             |
 | `mkdir(path, parents=False)`                      | Makes a directory, and with `parents` the missing ones above it                         |
 | `remove(path, recursive=False, missing_ok=False)` | Removes a file, a symlink, or a directory                                               |
 | `rename(source, target)`                          | Renames a file or directory                                                             |
@@ -595,7 +595,7 @@ A `Bucket` reads and writes the objects of a [bucket](/docs/reference/guest-api#
 | `open(key, range=None, if_match=None)`, `download(key, path)`                  | Streams the bytes, or writes them to a file                                 |
 | `head(key)`                                                                    | Returns the `Object` without its bytes                                      |
 | `copy(source, key, source_bucket=None, if_absent=False)`                       | Writes another object's bytes under `key`                                   |
-| `delete(key, if_match=None)`                                                   | Deletes the object and returns it, or `None`                                |
+| `remove(key, if_match=None)`                                                   | Removes the object and returns it, or `None`                                |
 | `list(prefix="", delimiter=None)`, `page(...)`                                 | Yields every `Object` under the prefix, or returns one page with `prefixes` |
 
 An `Object` has `key`, `etag`, `size`, `content_type`, `written_at`, and `metadata`.
@@ -649,7 +649,7 @@ With `CAPSID_CREDENTIALS` set, all of them go to the cluster it names.
 A `CapsidError` is an instance of its category's class, such as `capsid.NotFound` or `capsid.Conflict`, which [Failures and exit codes](/docs/reference/failures) lists.
 It has `category`, `reason`, `status`, the HTTP status or `None` for a failure of the `capsid` command, and `details`, the failure's other fields, such as a refused ledger write's `next` and `epoch`.
 `SandboxError` and `ExecError` are `Internal`, and `BundleError` is an `InvalidInput`.
-`UnknownOutcome`, a ledger write whose retries ran out, is a `TimedOut`.
+`UnknownOutcome`, a ledger write whose retries ran out, is a `TimedOut`, as is a command or a call that ran past its `timeout`.
 
 The `kind` of a `RemoteError` is the name of the exception's type, or one of these:
 

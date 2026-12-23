@@ -3,6 +3,7 @@
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
+from capsid.guest import _milliseconds
 from capsid.options import BUILD_TIMEOUT, DEFAULT_IMAGE, PIP_INSTALL, _document
 
 if TYPE_CHECKING:
@@ -126,7 +127,7 @@ def _table(step: Step) -> str:
         "memory_mib": step.memory_mib,
         "writable_mib": step.writable_mib,
         "egress": step.egress,
-        "timeout_ms": max(1, round(step.timeout * 1000)),
+        "timeout_ms": max(1, _milliseconds(step.timeout)),
     }
     if step.gpu is not None:
         table["gpu"] = step.gpu

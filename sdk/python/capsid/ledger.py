@@ -39,7 +39,7 @@ from capsid.guest import (
 
 # How long a write is sent again under its request ID after a 503, a 504, or
 # a dropped connection; the ledger recognizes a retry for 60 s.
-RETRY_FOR = 30.0
+RETRY_TIMEOUT = 30.0
 RETRY_INTERVAL = 0.5
 
 # The longest a read waits for entries.
@@ -184,9 +184,9 @@ class Ledger:
         request_id: str | None,
     ) -> Any:
         """Send a write, and again under the same request ID while the ledger
-        is busy or the connection drops, for up to `RETRY_FOR` seconds."""
+        is busy or the connection drops, for up to `RETRY_TIMEOUT` seconds."""
         headers = _request_id(request_id) | {"content-type": content_type}
-        deadline = time.monotonic() + RETRY_FOR
+        deadline = time.monotonic() + RETRY_TIMEOUT
         while True:
             try:
                 status, _, data = self.client.request(
@@ -202,7 +202,9 @@ class Ledger:
                     raise from_body(data, status)
                 if time.monotonic() >= deadline:
                     refused = from_body(data, status)
-                    raise UnknownOutcome(refused.reason, status=status)
+                    raise UnknownOutcome(
+                        refused.reason, status=status, details=refused.details
+                    )
             time.sleep(RETRY_INTERVAL)
 
     def append(
@@ -296,7 +298,7 @@ class Ledger:
     def release(self, request_id: str | None = None) -> Claimed:
         """Give up the claim; until the next claim the ledger takes no writes."""
         if self.epoch is None:
-            raise ValueError("the ledger is not claimed by this sandbox")
+            raise ValueError("this sandbox has not claimed the ledger")
         query = {"epoch": self.epoch}
         reply = self._write(
             "POST", "/release", query, b"", LEDGER_ENTRIES_TYPE, request_id

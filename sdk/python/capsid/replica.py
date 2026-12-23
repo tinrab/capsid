@@ -168,7 +168,7 @@ class Replica:
             except Exception as error:
                 if not self.closed.wait(self.interval):
                     print(
-                        f"capsid: the replica of {self.ledger.name} tries again: {error!r}",
+                        f"capsid: the replica of ledger {self.ledger.name} failed: {error}",
                         file=sys.stderr,
                     )
 

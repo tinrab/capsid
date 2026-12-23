@@ -41,9 +41,9 @@ SCRIPT_MODULE = "__capsid_main__"
 WAIT_MS = 30_000
 RETRY_INTERVAL = 0.25
 # A report is worth more than the sandbox's time: without it the call runs again.
-REPORT_SECONDS = 600
+REPORT_TIMEOUT = 600
 # Kept free at the end of the grace to give back calls.
-HAND_BACK_SECONDS = 2
+HAND_BACK_GRACE = 2
 MAX_TEXT = 64 * 1024
 STREAM_BYTES = 256 * 1024
 MAX_OPEN_LINE = 16 * 1024
@@ -106,12 +106,12 @@ def _request(path, body, seconds, until=lambda: None, method="POST"):
 
 def _connect():
     """Wait until Capsid answers, so that the function's code can rely on it."""
-    _request("/self", None, REPORT_SECONDS, method="GET")
+    _request("/self", None, REPORT_TIMEOUT, method="GET")
 
 
 def _payload(format, data):
     def keep(part):
-        return _request("/call-parts", part, REPORT_SECONDS)
+        return _request("/call-parts", part, REPORT_TIMEOUT)
 
     return remote._payload(format, data, keep)
 
@@ -121,7 +121,7 @@ def _bytes(work):
 
     def fetch(index):
         path = f"/calls/{work['call']}/input/{index}"
-        return _request(path, None, REPORT_SECONDS, method="GET")
+        return _request(path, None, REPORT_TIMEOUT, method="GET")
 
     return remote._data(work["input"], fetch)
 
@@ -411,7 +411,7 @@ class Runner:
         if self.hand_back_at is not None:
             return
         has_exit = self.object is not None and classes.members(self.function, "exit")
-        kept = self.grace / 2 if has_exit else min(HAND_BACK_SECONDS, self.grace / 2)
+        kept = self.grace / 2 if has_exit else min(HAND_BACK_GRACE, self.grace / 2)
         self.hand_back_at = time.monotonic() + self.grace - kept
         if self.waiting:
             raise _Stopped
@@ -539,7 +539,7 @@ class Runner:
             self.reporting.add(call)
         self.succeeded = verdict == "returned"
         try:
-            self.report(call, verdict, payload, REPORT_SECONDS)
+            self.report(call, verdict, payload, REPORT_TIMEOUT)
         except (CapsidError, OSError):
             # A call without a report goes to another sandbox.
             if self.hand_back_at is None:
@@ -560,7 +560,7 @@ class Runner:
     def _report_until(self):
         if self.hand_back_at is None:
             return None
-        return self.hand_back_at + HAND_BACK_SECONDS / 2
+        return self.hand_back_at + HAND_BACK_GRACE / 2
 
     def close(self):
         """Wait for the calls that are left, or give them back, and clean up."""
@@ -572,7 +572,7 @@ class Runner:
             left, self.holding = list(self.holding), {}
         for call in left:
             try:
-                self.report(call, "handed_back", None, HAND_BACK_SECONDS / 2)
+                self.report(call, "handed_back", None, HAND_BACK_GRACE / 2)
             except (CapsidError, OSError):
                 # It goes back to the queue when the sandbox is gone.
                 break
@@ -749,7 +749,7 @@ def main():
         text = "".join(traceback.format_exception(error))
         sys.stderr.write(text)
         _end_output(None)
-        _request("/calls/setup-failed", {"error": text[-MAX_TEXT:]}, REPORT_SECONDS)
+        _request("/calls/setup-failed", {"error": text[-MAX_TEXT:]}, REPORT_TIMEOUT)
         return 1
 
     signal.signal(signal.SIGTERM, runner.stop)

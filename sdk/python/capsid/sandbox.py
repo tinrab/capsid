@@ -19,7 +19,7 @@ from typing import Any, Self
 from capsid.constants import MAX_FILE_PIECE_BYTES
 from capsid.dataset import Dataset
 from capsid.errors import CapsidError, Internal, NotFound, TimedOut
-from capsid.guest import _segment
+from capsid.guest import _milliseconds, _segment
 from capsid.host import Cli, cli_failure
 
 # The main process waits until it is stopped, with any image's /bin/sh.
@@ -35,11 +35,11 @@ CHECKPOINT_TIMEOUT = 300
 COMMIT_TIMEOUT = 2400
 
 EXPORT_TIMEOUT = 660
+
 # Matches the CLI's wait for a move, plus the time the command takes to start.
 MOVE_TIMEOUT = 660
 
-
-POLL_SECONDS = 0.2
+POLL_INTERVAL = 0.2
 
 # How long a timed-out command has to exit after SIGTERM before the CLI is killed.
 TERMINATE_GRACE = 10
@@ -104,9 +104,15 @@ class Files:
                 break
         return data
 
-    def write(self, path: str, data: bytes | str, append: bool = False) -> None:
-        """Write bytes or text to the file, making it if needed, and replacing
-        what it held unless `append`."""
+    def write(
+        self,
+        path: str,
+        data: bytes | str,
+        append: bool = False,
+        mode: int | None = None,
+    ) -> None:
+        """Write bytes or text to the file, replacing what it held unless
+        `append`, or making it with the permission bits `mode`."""
         path = self.sandbox._path(path)
         data = data.encode() if isinstance(data, str) else bytes(data)
         offset = 0
@@ -126,6 +132,7 @@ class Files:
                     "data": base64.b64encode(part).decode(),
                     "create": True,
                     "truncate": start == 0 and not append,
+                    "mode": mode,
                 }
             )
             start += len(part)
@@ -398,13 +405,13 @@ class Sandbox:
         for key, value in (labels or {}).items():
             command += ["--label", f"{key}={value}"]
         if lifetime is not None:
-            command += ["--lifetime", f"{max(1, int(lifetime))}s"]
+            command += ["--lifetime", f"{_milliseconds(lifetime)}ms"]
         if sleep_after is not None:
-            command += ["--sleep-after", f"{int(sleep_after)}s"]
+            command += ["--sleep-after", f"{_milliseconds(sleep_after)}ms"]
         if standby != "none":
             command += ["--standby", standby]
         if standby_every is not None:
-            command += ["--standby-every", f"{int(standby_every)}s"]
+            command += ["--standby-every", f"{_milliseconds(standby_every)}ms"]
         if network is not None:
             command += ["--network", network]
         command += [flag for port in provide for flag in ("--private-service", port)]
@@ -455,7 +462,7 @@ class Sandbox:
 
         `input` (bytes or str) is the command's standard input; `stream=True`
         writes its output here as it arrives; `timeout` sends SIGTERM to the
-        command and raises `TimeoutError`; `check=True` raises `ExecError` on a
+        command and raises `TimedOut`; `check=True` raises `ExecError` on a
         failure status.
         """
         if not argv:
@@ -614,7 +621,7 @@ class Sandbox:
                 raise SandboxError(
                     f"sandbox {self.name} did not start: {json.dumps(observed)}"
                 )
-            time.sleep(POLL_SECONDS)
+            time.sleep(POLL_INTERVAL)
 
     def _run_exec(self, process, arguments, input, timeout, stream):
         import subprocess
@@ -668,7 +675,7 @@ class Sandbox:
         stderr = child.stderr.read().decode(errors="replace")
         status = child.wait()
         if timed_out:
-            raise TimeoutError(f"{' '.join(process.argv)} ran longer than {timeout} s")
+            raise TimedOut(f"{' '.join(process.argv)} ran longer than {timeout} s")
         if not exited:
             raise cli_failure(stderr, status)
         return process

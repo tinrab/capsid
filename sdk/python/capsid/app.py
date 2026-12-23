@@ -41,10 +41,10 @@ from capsid.image import Image, build
 from capsid.options import (
     CODE,
     DEFAULT_IMAGE,
-    LEASE_SECONDS,
+    LEASE_TTL,
     PYTHON,
-    REMOVE_SECONDS,
-    RENEW_SECONDS,
+    REMOVE_TIMEOUT,
+    RENEW_INTERVAL,
     RUNNER,
     STOP_GRACE,
     CallOptions,
@@ -355,7 +355,7 @@ class App:
             self._images = {}
 
     def _renew(self, ended):
-        while not ended.wait(RENEW_SECONDS):
+        while not ended.wait(RENEW_INTERVAL):
             for function in self.functions.values():
                 # One that is yet to be deployed has nothing to renew, and the
                 # next round comes before a lease ends.
@@ -380,7 +380,7 @@ class App:
         for found in request(client, "GET", f"/durable-classes/{name}/durables"):
             key = _segment(found["key"])
             request(client, "POST", f"/durable-classes/{name}/durables/{key}/remove")
-        deadline = time.monotonic() + REMOVE_SECONDS
+        deadline = time.monotonic() + REMOVE_TIMEOUT
         while True:
             try:
                 request(client, "POST", f"/durable-classes/{name}/remove")
@@ -583,7 +583,7 @@ class App:
             spec["target_calls"] = running.target_calls
         body = {"spec": spec}
         if self._run is not None:
-            body["lease_ms"] = _milliseconds(LEASE_SECONDS)
+            body["lease_ms"] = _milliseconds(LEASE_TTL)
         elif function.schedule:
             spec["schedule"] = function.schedule
         request(self.cli.client(), "POST", "/functions", body)

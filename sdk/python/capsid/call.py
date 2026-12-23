@@ -12,22 +12,22 @@ from typing import Any, NamedTuple
 
 from capsid import guest
 from capsid.constants import MAX_BATCH, MAX_BATCH_BYTES
-from capsid.errors import CapsidError
+from capsid.errors import CapsidError, TimedOut
 from capsid.guest import in_sandbox
 from capsid.host import Cli
 from capsid.remote import _input, _outcome, _unpickle
 
-WAIT_SECONDS = 20
+ANSWER_WAIT = 20
 
 # How long a request is sent again while the controllers pick a leader.
-RETRY_SECONDS = 120
+RETRY_TIMEOUT = 120
 RETRY_INTERVAL = 0.5
 # 421 comes from a controller that no longer leads, and 502 from `capsid api`
 # when it reaches none.
 PASSING = (421, 502, 503, 504)
 
 # After this long, a program that is watched says what its calls wait for.
-NOTICE_SECONDS = 3
+NOTICE_WAIT = 3
 
 
 class Target(NamedTuple):
@@ -92,7 +92,7 @@ def _client(cli: Cli | None) -> guest.Client:
 
 def request(client: guest.Client, method: str, path: str, body: Any = None) -> Any:
     """Send a request that may arrive twice until a controller answers it."""
-    deadline = time.monotonic() + RETRY_SECONDS
+    deadline = time.monotonic() + RETRY_TIMEOUT
     while True:
         try:
             return client.call(method, path, body=body)
@@ -136,7 +136,7 @@ class Call:
     def get(self, timeout: float | None = None) -> Any:
         """Wait for the call, and return its value or raise its exception.
 
-        After `timeout` seconds it raises `TimeoutError`, and the call goes on.
+        After `timeout` seconds it raises `TimedOut`, and the call goes on.
         """
         if self._outcome is None:
             self._outcome = self._wait(timeout)
@@ -179,14 +179,14 @@ class Call:
     def _wait(self, timeout, notices=None):
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
-            wait = WAIT_SECONDS if notices is None else NOTICE_SECONDS
+            wait = ANSWER_WAIT if notices is None else NOTICE_WAIT
             if deadline is not None:
                 wait = min(wait, max(0, deadline - time.monotonic()))
             answers = self._answers(wait)
             if answers:
                 return _ended(_client(self._cli), self.function, answers[0])
             if deadline is not None and time.monotonic() >= deadline:
-                raise TimeoutError(f"{self.id} is still going after {timeout:g} s")
+                raise TimedOut(f"{self.id} is still going after {timeout:g} s")
             if notices is not None:
                 notices.show()
 
@@ -229,7 +229,7 @@ def stream(target, args, kwargs, cli, shown=False) -> Iterator[Any]:
     rest, ended = b"", None
     try:
         while ended is None:
-            wait = WAIT_SECONDS if notices is None else NOTICE_SECONDS
+            wait = ANSWER_WAIT if notices is None else NOTICE_WAIT
             body["wait_ms"] = guest._milliseconds(wait)
             page = request(client, "POST", f"/functions/{function}/stream", body)
             data = base64.b64decode(page.get("data", ""))
@@ -280,7 +280,7 @@ def each(target, inputs, order, return_exceptions, cli, shown=False) -> Iterator
             asked = list(waiting)[:MAX_BATCH]
             if shown and notices is None:
                 notices = Notices(client, function)
-            wait = NOTICE_SECONDS if shown else WAIT_SECONDS
+            wait = NOTICE_WAIT if shown else ANSWER_WAIT
             answers = _answers(client, function, asked, received, wait)
             received = []
             if not answers and notices is not None:

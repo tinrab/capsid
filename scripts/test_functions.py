@@ -175,7 +175,7 @@ if __name__ == "__main__":
         seen["total"] = tasks.total.remote([1, 2, 3])
         try:
             tasks.slow.remote()
-        except TimeoutError as error:
+        except capsid.TimedOut as error:
             seen["timeout"] = str(error)
         cancelled = tasks.slow.spawn()
         cancelled.cancel()
@@ -367,7 +367,7 @@ if __name__ == "__main__":
     beside = model.where.spawn(5)
     try:
         stuck.get()
-    except TimeoutError:
+    except capsid.TimedOut:
         seen["timeout"] = True
     seen["beside"] = beside.get()
     seen["after"] = model.where.remote()

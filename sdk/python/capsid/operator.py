@@ -35,8 +35,8 @@ from capsid.errors import CapsidError, NotFound
 from capsid.guest import Client, _client, _milliseconds, _segment
 
 # How long a failed `reconcile` waits first, and at most.
-RETRY = 1.0
-MOST_RETRY = 300.0
+RETRY_DELAY = 1.0
+MAX_RETRY_DELAY = 300.0
 
 # The longest one ask for work waits.
 MAX_WAIT = MAX_WORK_WAIT_MS / 1000
@@ -130,7 +130,7 @@ def operator(
                         f"capsid: reconciling {kind}/{found['name']} failed: {error}",
                         file=sys.stderr,
                     )
-                    wait = min(RETRY * 2**failures, MOST_RETRY)
+                    wait = min(RETRY_DELAY * 2**failures, MAX_RETRY_DELAY)
                     due.setdefault(key, (found, now + wait, failures + 1))
                     continue
                 if again is not None:
@@ -139,7 +139,7 @@ def operator(
             everything = resync_at is None or resync_at <= now
             # A run that ends may have changed an object or asked to run
             # again soon, so the ask waits no more than a retry while one runs.
-            longest = RETRY if busy else MAX_WAIT
+            longest = RETRY_DELAY if busy else MAX_WAIT
             waits = [at - now for key, (_, at, _) in due.items() if key not in busy]
             wait = 0.0 if more else max(0.0, min([longest, *waits]))
             claim: dict[str, Any] = {"all": everything, "wait_ms": _milliseconds(wait)}

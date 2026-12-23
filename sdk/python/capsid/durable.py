@@ -50,7 +50,7 @@ READY_PATH = "/__capsid/ready"
 # The port the class file names; a test may serve on another.
 PORT_VARIABLE = "CAPSID_DURABLE_PORT"
 PORT = 8000
-STORAGE_WAIT_SECONDS = 120
+STORAGE_TIMEOUT = 120
 
 
 def _blob(value):
@@ -269,7 +269,7 @@ class DurableClass:
 
 def _wait_for_storage():
     """The guest agent loads the key's database from its replicas as the sandbox starts."""
-    deadline = time.monotonic() + STORAGE_WAIT_SECONDS
+    deadline = time.monotonic() + STORAGE_TIMEOUT
     while True:
         try:
             alarm.get()

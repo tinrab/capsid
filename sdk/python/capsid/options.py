@@ -24,7 +24,7 @@ ANSWER_INTERVAL = 0.2
 ANSWER_TIMEOUT = 30
 STOP_TIMEOUT = 60
 # How long a temporary durable class waits for its keys' sandboxes to stop.
-REMOVE_SECONDS = 120
+REMOVE_TIMEOUT = 120
 # How long a pull, or a step of an image, may take.
 BUILD_TIMEOUT = 1800
 PIP_INSTALL = [
@@ -42,8 +42,8 @@ DEPLOY_TIMEOUT = 600
 STOP_GRACE = 10.0
 
 # A temporary app is gone this long after its program stopped without a word.
-LEASE_SECONDS = 120
-RENEW_SECONDS = 20
+LEASE_TTL = 120
+RENEW_INTERVAL = 20
 
 MAX_NAME = 63
 

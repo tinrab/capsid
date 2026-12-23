@@ -5,6 +5,7 @@ import io
 import pickle
 
 from capsid.constants import MAX_PAYLOAD_BYTES, MAX_PAYLOAD_PARTS
+from capsid.errors import TimedOut
 
 
 class RemoteError(Exception):
@@ -79,7 +80,7 @@ def _outcome(call, outcome, fetch=None):
         error = _raised(_value(outcome["error"], fetch))
     elif kind == "timed_out":
         seconds = outcome["timeout_ms"] / 1000
-        error = TimeoutError(f"the call ran longer than {seconds:g} s")
+        error = TimedOut(f"the call ran longer than {seconds:g} s")
     elif kind == "cancelled":
         error = RemoteError("capsid.Cancelled", "the call was cancelled")
     else:

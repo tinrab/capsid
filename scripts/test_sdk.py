@@ -275,7 +275,7 @@ def order(counter):
 def impatient():
     try:
         capsid.receive("never", timeout=0.3)
-    except TimeoutError:
+    except capsid.TimedOut:
         return "gave up"
 
 
@@ -1103,7 +1103,7 @@ class Sdk(unittest.TestCase):
         self.addCleanup(guest.server_close)
         self.addCleanup(guest.shutdown)
         client = capsid.Client(str(self.directory / "guest.sock"))
-        with mock.patch.object(sys.modules["capsid.operator"], "RETRY", 0.01):
+        with mock.patch.object(sys.modules["capsid.operator"], "RETRY_DELAY", 0.01):
             with contextlib.redirect_stderr(io.StringIO()) as said:
                 capsid.operator("counter", reconcile, client=client, stop=stop)
         self.assertEqual(runs, ["one", "one"])
@@ -1141,7 +1141,7 @@ class Sdk(unittest.TestCase):
         start = always.index("--standby")
         self.assertEqual(
             always[start : start + 4],
-            ["--standby", "always", "--standby-every", "300s"],
+            ["--standby", "always", "--standby-every", "300000ms"],
         )
 
     def test_a_sandboxs_files_are_read_and_written_in_pieces(self):
@@ -1224,7 +1224,7 @@ class Sdk(unittest.TestCase):
     def test_ends_without_a_value_say_why(self):
         tasks = self.module("tasks", TASKS)
         with tasks.app.run():
-            with self.assertRaisesRegex(TimeoutError, "longer than 0.5 s"):
+            with self.assertRaisesRegex(capsid.TimedOut, "longer than 0.5 s"):
                 tasks.slow.remote()
             with self.assertRaises(capsid.RemoteError) as raised:
                 tasks.unsent.remote()
@@ -1276,7 +1276,7 @@ class Sdk(unittest.TestCase):
         tasks = self.module("tasks", TASKS)
         with tasks.app.run():
             call = tasks.slow.spawn()
-            with self.assertRaisesRegex(TimeoutError, "still going"):
+            with self.assertRaisesRegex(capsid.TimedOut, "still going"):
                 call.get(timeout=0.05)
             call.cancel()
             with self.assertRaises(capsid.RemoteError) as raised:

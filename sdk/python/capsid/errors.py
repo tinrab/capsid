@@ -31,10 +31,13 @@ class CapsidError(Exception):
         status: int | None = None,
         details: dict[str, Any] | None = None,
     ) -> None:
-        super().__init__(f"{self.category}: {reason}")
+        super().__init__(reason)
         self.reason = reason
         self.status = status
         self.details = details or {}
+
+    def __str__(self) -> str:
+        return f"{self.category}: {self.reason}"
 
 
 class Internal(CapsidError):

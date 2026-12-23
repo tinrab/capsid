@@ -600,7 +600,7 @@ def runs_commands(report, box):
     try:
         box.exec("sleep", "60", timeout=2)
         raise AssertionError("timeout did not raise")
-    except TimeoutError:
+    except capsid.TimedOut:
         elapsed = time.monotonic() - started
     report.check("a timeout ends a command", elapsed < 20)
 
