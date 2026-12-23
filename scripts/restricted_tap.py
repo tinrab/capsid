@@ -16,9 +16,7 @@ from acceptance_arguments import EGRESS_PROXY
 from acceptance_network import command, links, node_names, tables
 from guest_images import STATE_RECORD_VERSION
 from proxy_fixture import UPSTREAM_DNS, control, end, enter, line
-from restricted_lab import LIMITS
-
-PROXY = "172.30.0.1:3128"
+from restricted_lab import LIMITS, PROXY
 
 
 def complete_checksum(packet):

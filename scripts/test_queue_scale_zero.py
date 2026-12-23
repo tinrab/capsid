@@ -50,8 +50,7 @@ def main():
         root = session.root
         queue = Queue(session)
         wait, hold = queue.wait, queue.hold
-        capacity = root / "faults/service_capacity_busy"
-        report.defer(capacity.unlink, missing_ok=True)
+        report.defer(session.release_faults)
         port = unused_port()
 
         def live_vmms():
@@ -155,8 +154,7 @@ def main():
             "a bound publication at zero does not buffer requests or wake workers"
         )
         if faults:
-            capacity.parent.mkdir(exist_ok=True)
-            capacity.touch()
+            capacity = session.pause("service_capacity_busy")
         queue.enqueue(4)
         if faults:
             blocked = wait(
@@ -358,7 +356,7 @@ def main():
         )
         report.check("workload removal rejects later reports")
         if faults:
-            capacity.touch()
+            capacity = session.pause("service_capacity_busy")
             deploy(spec)
             stuck = Queue(session)
             stuck.register()

@@ -49,8 +49,7 @@ def main():
             grant = root / f"w{index}.json"
             current.command("cluster", "token", "--output", grant)
             nodes.append(join(current, state, grant, timeout=60))
-            (state / "faults").mkdir(mode=0o700)
-            (state / "faults" / "simulate_sandboxes").touch()
+            current.pause("simulate_sandboxes", root=state)
             states.append(state)
             workers.append(
                 start_worker(

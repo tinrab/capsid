@@ -30,8 +30,7 @@ def main():
         report.defer(NodeObserver(session).close)
         report.defer(session.stop_daemon)
         report.defer(session.remove_everything)
-        capacity = root / "faults/service_capacity_busy"
-        report.defer(capacity.unlink, missing_ok=True)
+        report.defer(session.release_faults)
         coordinator = Coordinator(session)
         wait, hold = coordinator.wait, coordinator.hold
 
@@ -75,8 +74,7 @@ def main():
             not coordinator.inspect()["revision"]["spec"].get("published_ports"),
         )
         if faults:
-            capacity.parent.mkdir(mode=0o700, exist_ok=True)
-            capacity.touch()
+            session.pause("service_capacity_busy")
         coordinator.enqueue(2)
         decision = wait(
             lambda value: (
@@ -103,7 +101,7 @@ def main():
             and [entry["id"] for entry in coordinator.inspect()["workload"]["replicas"]]
             == replicas_before_restart,
         )
-        capacity.unlink(missing_ok=True)
+        session.release_faults()
         wait(
             lambda value: (
                 len(coordinator.ready(value)) == 2 and len(coordinator.active) == 2

@@ -30,19 +30,13 @@ def stop_attempts(root):
             kill(saved["runtime"]["process"], signal.SIGTERM)
 
 
-def join(session, state, enrollment, timeout=15):
+def join(session, state, enrollment, *arguments, timeout=15):
     """Join a node from `enrollment` into `state` and return its node ID."""
     # `node join` acts on the invoking host and refuses a daemon socket.
     joined = subprocess.run(
         [
-            str(session.capsid),
-            "--json",
-            "node",
-            "join",
-            "--state-dir",
-            str(state),
-            "--enrollment-file",
-            str(enrollment),
+            *(session.capsid, "--json", "node", "join", "--state-dir", state),
+            *("--enrollment-file", enrollment, *arguments),
         ],
         capture_output=True,
         text=True,

@@ -10,11 +10,13 @@ from acceptance_arguments import CAPSID
 from acceptance_http import free_endpoint, listening
 from acceptance_process import stop
 from cli_session import CliSession, seal_key
-from cluster_fixture import start_worker
+from cluster_fixture import join, start_worker
 from node_observer import NodeObserver
 from proxy_fixture import UPSTREAM_DNS
 from restricted_peer_path import PeerPath
 
+# Where a restricted sandbox finds its proxy.
+PROXY = "172.30.0.1:3128"
 LIMITS = {
     "concurrent": 2,
     "requests": 64,
@@ -124,17 +126,7 @@ class Lab:
             )
         enrollment = self.root / "enrollment.json"
         session.command("cluster", "token", "--output", enrollment)
-        joined = subprocess.run(
-            [
-                *(session.capsid, "--json", "node", "join", "--state-dir", state),
-                *("--enrollment-file", enrollment, *joining),
-            ],
-            capture_output=True,
-            check=True,
-            timeout=30,
-            env=session.environment,
-        )
-        self.node = json.loads(joined.stdout)["node"]
+        self.node = join(session, state, enrollment, *joining, timeout=30)
         self.worker = start_worker(
             session,
             state,

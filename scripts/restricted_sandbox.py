@@ -6,9 +6,7 @@ from acceptance_arguments import APP
 from acceptance_network import links, node_names, tables
 from acceptance_process import process
 from repository import REPO
-from restricted_lab import LIMITS, broker_route, page_policy
-
-PROXY = "172.30.0.1:3128"
+from restricted_lab import LIMITS, PROXY, broker_route, page_policy
 
 # The broker replaces these headers of the caller.
 CALLER_HEADERS = {
