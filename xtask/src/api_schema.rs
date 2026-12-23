@@ -66,7 +66,7 @@ fn output(name: &str, text: &str, check: bool) -> Result<()> {
 fn typescript_constants() -> Result<String> {
     let mut text =
         "// Written by `cargo xtask api-schema` from the model; don't edit by hand.\n\n".to_owned();
-    for (name, value) in constants() {
+    for (name, value) in shared_constants().into_iter().chain(client_constants()) {
         writeln!(text, "export const {name} = {value};")?;
     }
     Ok(text)
@@ -75,38 +75,21 @@ fn typescript_constants() -> Result<String> {
 fn python_constants() -> Result<String> {
     let mut text =
         "# Written by `cargo xtask api-schema` from the model; don't edit by hand.\n\n".to_owned();
-    for (name, value) in constants() {
+    for (name, value) in shared_constants().into_iter().chain(app_constants()) {
         writeln!(text, "{name} = {value}")?;
     }
     Ok(text)
 }
 
-// What the SDKs repeat of the model and the guest protocol, under the names
-// they have in both SDKs. A number or a string in JSON reads the same in both
-// languages.
-fn constants() -> Vec<(&'static str, Value)> {
+// What both SDKs repeat of the model and the guest protocol, under the same
+// names. A number or a string in JSON reads the same in both languages.
+fn shared_constants() -> Vec<(&'static str, Value)> {
     vec![
-        ("API_VERSION", json!(api::VERSION)),
-        ("GUEST_PROTOCOL_VERSION", json!(VERSION)),
-        ("EXEC_PROTOCOL", json!(api::EXEC_PROTOCOL)),
-        ("VERSION_HEADER", json!(api::VERSION_HEADER)),
-        ("PROJECT_HEADER", json!(api::PROJECT_HEADER)),
-        ("NEXT_HEADER", json!(api::NEXT_HEADER)),
-        ("FOLLOWER_HEADER", json!(api::FOLLOWER_HEADER)),
-        ("LEADER_NODE_HEADER", json!(api::LEADER_NODE_HEADER)),
         ("GUEST_SOCKET", json!(guest::SOCKET)),
         ("REQUEST_HEADER", json!(guest::REQUEST_HEADER)),
-        ("MAX_FRAME_BYTES", json!(MAX_FRAME_BYTES)),
-        ("SESSION_CHUNK_BYTES", json!(session::CHUNK)),
         ("MAX_FILE_PIECE_BYTES", json!(files::MAX_DATA_BYTES)),
-        ("MAX_BUNDLE_BYTES", json!(bundle::MAX_BYTES)),
-        ("MAX_BUNDLE_ENTRIES", json!(bundle::MAX_ENTRIES)),
         ("MAX_PAYLOAD_BYTES", json!(function::MAX_PAYLOAD_BYTES)),
         ("MAX_PAYLOAD_PARTS", json!(function::MAX_PARTS)),
-        ("MAX_BATCH", json!(function::MAX_BATCH)),
-        ("MAX_BATCH_BYTES", json!(function::MAX_BATCH_BYTES)),
-        ("MAX_STEP_BYTES", json!(function::MAX_STEP_BYTES)),
-        ("MAX_SLEEP_MS", json!(function::MAX_SLEEP_MS)),
         ("MAX_WORK_WAIT_MS", json!(kind::MAX_WORK_WAIT_MS)),
         (
             "BUCKET_METADATA_PREFIX",
@@ -123,6 +106,36 @@ fn constants() -> Vec<(&'static str, Value)> {
             json!(guest::SNAPSHOT_DIGEST_HEADER),
         ),
         ("MAX_LEDGER_WAIT_MS", json!(ledger::MAX_WAIT_MS)),
+    ]
+}
+
+// What only the TypeScript SDK needs, whose client speaks the daemon's API
+// itself, where the Python SDK runs `capsid`.
+fn client_constants() -> Vec<(&'static str, Value)> {
+    vec![
+        ("API_VERSION", json!(api::VERSION)),
+        ("GUEST_PROTOCOL_VERSION", json!(VERSION)),
+        ("EXEC_PROTOCOL", json!(api::EXEC_PROTOCOL)),
+        ("VERSION_HEADER", json!(api::VERSION_HEADER)),
+        ("PROJECT_HEADER", json!(api::PROJECT_HEADER)),
+        ("NEXT_HEADER", json!(api::NEXT_HEADER)),
+        ("FOLLOWER_HEADER", json!(api::FOLLOWER_HEADER)),
+        ("LEADER_NODE_HEADER", json!(api::LEADER_NODE_HEADER)),
+        ("MAX_FRAME_BYTES", json!(MAX_FRAME_BYTES)),
+        ("SESSION_CHUNK_BYTES", json!(session::CHUNK)),
+    ]
+}
+
+// What only the Python SDK needs, which deploys functions and durable
+// classes and runs them in their sandboxes.
+fn app_constants() -> Vec<(&'static str, Value)> {
+    vec![
+        ("MAX_BUNDLE_BYTES", json!(bundle::MAX_BYTES)),
+        ("MAX_BUNDLE_ENTRIES", json!(bundle::MAX_ENTRIES)),
+        ("MAX_BATCH", json!(function::MAX_BATCH)),
+        ("MAX_BATCH_BYTES", json!(function::MAX_BATCH_BYTES)),
+        ("MAX_STEP_BYTES", json!(function::MAX_STEP_BYTES)),
+        ("MAX_SLEEP_MS", json!(function::MAX_SLEEP_MS)),
         ("MAX_DURABLE_CLASS_NAME", json!(durable::MAX_CLASS_NAME_LEN)),
         ("DURABLE_METHOD_HEADER", json!(durable::METHOD_HEADER)),
         ("DURABLE_FAILURE_HEADER", json!(durable::FAILURE_HEADER)),
